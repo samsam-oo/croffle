@@ -14,3 +14,8 @@ Thumbs.db
 node_modules/
 target/
 dist/
+
+# Web tooling output
+web/src/generated/
+coverage/
+*.tsbuildinfo

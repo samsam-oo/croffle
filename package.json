@@ -1,0 +1,13 @@
+{
+  "name": "croffle",
+  "private": true,
+  "packageManager": "pnpm@12.14.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "quality": "bash scripts/quality.sh",
+    "lint:design": "pnpm --dir web run lint:design",
+    "test:design": "pnpm --dir web run test:design"
+  }
+}
