@@ -3,6 +3,11 @@
 - Status: accepted
 - Date: 2026-12-19
 - Deciders: project owner
+- Note (2026-12-19): for local and local-network use, the TLS requirement
+  below is replaced by the owner's direction recorded in the proposed
+  [0015](0015-local-network-transport-and-ingress.md): plain HTTP by
+  default, HTTPS as an optional Compose profile. Caddy as the reverse proxy
+  and TLS for public exposure still stand. The text below is unchanged.
 
 ## Context
 

@@ -1,0 +1,20 @@
+# Optional HTTPS ingress on https://localhost:8443 (service `caddy-https`,
+# Compose profile `https`). Local development only: the certificate comes from
+# Caddy's own local CA and names only `localhost`.
+{
+	# No admin API, no HTTP->HTTPS redirect listener, no attempt to install
+	# the local CA into a trust store, and no config autosave.
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+	persist_config off
+	servers {
+		# TCP only; HTTP/3 would need an extra UDP listener.
+		protocols h1 h2
+	}
+}
+
+https://localhost:8443 {
+	tls internal
+	import engine-proxy.caddyfile
+}

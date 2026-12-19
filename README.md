@@ -30,21 +30,40 @@ DATABASE_URL='postgres://<USER>:<PASSWORD>@localhost/<DB>' \
   cargo run -p croffle-engine     # engine on 127.0.0.1:3000, GET /healthz
 ```
 
-Local Docker Compose stack (engine, PostgreSQL, Caddy). Put random,
-URL-safe values (for example `openssl rand -hex 32`) into a local `.env`,
-which is never committed:
+Local Docker Compose stack (engine, PostgreSQL, Caddy). Fill a local `.env`,
+which is never committed, with a fresh `openssl rand -hex 32` value for
+each of `POSTGRES_PASSWORD`, `CROFFLE_DB_PASSWORD`, and `CROFFLE_PROXY_KEY`:
 
 ```sh
-cp .env.example .env              # then replace both placeholder values
+cp .env.example .env              # then replace every placeholder value
 docker compose --env-file .env -f deploy/compose.yaml up --build
-curl -k https://localhost:8443/healthz
+curl http://localhost:8080/healthz
 docker compose --env-file .env -f deploy/compose.yaml down   # -v deletes data
 ```
 
-Only `https://localhost:8443` on loopback is published, with a certificate
-from Caddy's internal local CA, so `curl -k` or the exported local root
-certificate is needed. Validate the Compose file without starting it:
+By default only Caddy is published, as plain HTTP on `127.0.0.1:8080`. To
+use it from other devices on a trusted LAN, set `CROFFLE_BIND_ADDR` in
+`.env` to the host's LAN interface address (`<LAN_IP>`); never `0.0.0.0`.
+The engine admits only loopback, private, ULA, and link-local client
+addresses; `CROFFLE_ALLOW_PUBLIC=1` turns that off and is risky. Traffic is
+plaintext and not safe on a shared or hostile network; see
+[docs/security.md](docs/security.md#local-network-transport) and
+[ADR 0015](docs/adr/0015-local-network-transport-and-ingress.md).
+
+Optional HTTPS for `https://localhost:8443` on the host, with Caddy's
+internal CA (HTTP stays up):
+
+```sh
+docker compose --env-file .env -f deploy/compose.yaml --profile https up --build
+docker compose --env-file .env -f deploy/compose.yaml --profile https \
+  cp caddy-https:/data/caddy/pki/authorities/local/root.crt /tmp/croffle-local-root.crt
+curl --cacert /tmp/croffle-local-root.crt https://localhost:8443/healthz
+```
+
+Validate the Compose file without starting it:
 `docker compose --env-file .env.example -f deploy/compose.yaml config --quiet`.
+`docker compose config` and `docker inspect` print the secrets from `.env`;
+do not share their output.
 
 See [docs/quality.md](docs/quality.md) for every gate and
 [ADR 0014](docs/adr/0014-m1-workspace-and-tooling.md) for the workspace and

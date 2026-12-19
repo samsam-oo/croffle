@@ -28,7 +28,8 @@ tied to a single bot: one node holds separate sessions for several bots.
 - **Pre-alpha.** As of 2026-12-19 only the milestone M1 skeleton exists,
   the foundation for the first demo:
   - engine: an axum service with only `GET`/`HEAD /healthz` (including a
-    database check), environment configuration, a PostgreSQL pool with SQLx
+    database check), a local-network address policy with an optional
+    trusted-proxy key, environment configuration, a PostgreSQL pool with SQLx
     migrations at startup (the first one creates an empty private `croffle`
     schema; no product tables), and JSON logs;
   - node: a minimal offline Apache-2.0 binary with no capabilities;
@@ -38,8 +39,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   - web: a static three-column shell (bot roster, chat, screen panel) with
     placeholder content, light and dark themes, and the design-system lint
     from [0013](docs/adr/0013-design-system.md);
-  - deploy: a local Docker Compose stack (engine, PostgreSQL, Caddy on
-    loopback with an internal CA);
+  - deploy: a local Docker Compose stack (engine, PostgreSQL, Caddy serving
+    plain HTTP on loopback by default or a chosen LAN address, plus an
+    optional HTTPS profile with an internal CA);
   - one quality runner (`pnpm quality`) and a GitHub Actions workflow that
     runs it.
 - Not implemented: chat, bots, LLM CLIs, node control, screen viewing,
@@ -48,8 +50,10 @@ tied to a single bot: one node holds separate sessions for several bots.
 - Every "decided" item below is an agreed **plan**, not existing behavior,
   unless the list above says it exists. The M1 implementation defaults are
   recorded in the proposed [0014](docs/adr/0014-m1-workspace-and-tooling.md);
-  security boundaries of the skeleton are in
-  [docs/security.md](docs/security.md#m1-implementation-boundaries).
+  the local network transport is in the proposed
+  [0015](docs/adr/0015-local-network-transport-and-ingress.md); security
+  boundaries of the skeleton are in
+  [docs/security.md](docs/security.md#implementation-boundaries).
 
 ## Decided
 
@@ -64,7 +68,7 @@ implemented). Proposed ADRs are listed under
 | [0003](docs/adr/0003-transport-and-wire-format.md) | WebSocket with binary frames carrying protobuf messages. State is an append-only event log streamed with resumable cursors; the app is a view of the log. A single writer appends events, and token deltas are coalesced before storage. |
 | [0004](docs/adr/0004-database.md) | PostgreSQL as a Compose container, no Redis. Live fan-out is an in-process broadcast; the database serves replay by cursor. SQLite was rejected because it cannot support rolling updates. |
 | [0005](docs/adr/0005-client-app-and-ui-stack.md) | One codebase: a Tauri v2 shell plus the engine-served web UI, built with React and Vite. Liquid Glass starts as a CSS approximation. Goal: very light and web-optimized. A validation spike is still open. |
-| [0006](docs/adr/0006-reverse-proxy-and-tls.md) | Caddy as reverse proxy with automatic certificates. How certificates are obtained with a single exposed port is still open. |
+| [0006](docs/adr/0006-reverse-proxy-and-tls.md) | Caddy as reverse proxy with automatic certificates. How certificates are obtained with a single exposed port is still open. On 2026-12-19 the owner replaced the TLS requirement for local and local-network use (see [0015](docs/adr/0015-local-network-transport-and-ingress.md), proposed). |
 | [0007](docs/adr/0007-pairing-and-authentication.md) | Pairing by URL plus a random single-use, short-lived token, followed by a per-device key. Nodes pair the same way and are approved in the app with per-node scopes. Optional OLLO account login for push and cloud only. Open permissions by default; only risky actions need approval. |
 | [0008](docs/adr/0008-screen-control-and-viewing.md) | Screen control through cua-driver; viewing in the OLLO Linux VM image through VNC with a noVNC client. macOS and Windows nodes without a screen capability start in command/file-only mode. |
 | [0009](docs/adr/0009-channels-and-push.md) | Slack, Discord, and Telegram channels with minimal libraries, focused on receiving events; extra features exposed as command-style adapters. Push notifications come from a closed OLLO-hosted server. |
@@ -83,7 +87,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Windows support in cua-driver | open | Windows support and its license are unverified ([0008](docs/adr/0008-screen-control-and-viewing.md)). |
 | Codex CLI license | open | Terms for running it inside the engine image need checking ([0002](docs/adr/0002-engine-runtime.md)). |
 | Subscription login terms | open (risk) | Using subscription logins carries a terms-of-service risk, accepted at the same level as OpenMausBot. |
-| Certificate provisioning | open | DNS-01 or provisioning by the OLLO platform, since HTTP-01 needs ports 80/443 ([0006](docs/adr/0006-reverse-proxy-and-tls.md)). |
+| Certificate provisioning | open | For public exposure: DNS-01 or provisioning by the OLLO platform, since HTTP-01 needs ports 80/443 ([0006](docs/adr/0006-reverse-proxy-and-tls.md)). |
+| Local network transport | proposed | Directed by the owner on 2026-12-19 ([0015](docs/adr/0015-local-network-transport-and-ingress.md)): Compose serves plain HTTP (`ws://` for clients) on `127.0.0.1:8080` or a LAN address from `CROFFLE_BIND_ADDR`, HTTPS only as the `https` profile; the engine admits only loopback, private, ULA, and link-local addresses unless `CROFFLE_ALLOW_PUBLIC=1`, and trusts `X-Forwarded-For` only with the Caddy proxy key. Not safe on a hostile LAN. Open: DNS-rebinding checks, iOS connection by IP or `.local` name. |
 | First demo target | proposed | "Chat with a bot in the app and run a command on the VM", in about two weeks. |
 | Design system | proposed | shadcn/ui on Tailwind v4 with CSS-variable tokens, enforced by real ESLint rules so a violation fails lint, the quality gate, and CI (`lint:design`, implemented in M1; see [docs/quality.md](docs/quality.md)). Decided by the owner on 2026-12-19: a Grok Bot-like light theme (main) and a Linear-like dark theme as token sets over the same layout, tweakcn used once only to generate the initial tokens, and the layout structure (bot roster left, chat center, right panel for the bot's screen with status/preview/takeover, routines list whose position is not decided). The ESLint plugin (`eslint-plugin-better-tailwindcss`), the spacing scale (4px grid with a fixed step list), and the other token scales and lint rules are no longer open: owner-delegated decisions on 2026-12-19, made by the assistant on the owner's explicit delegation. Remaining: owner acceptance of the ADR as a whole ([0013](docs/adr/0013-design-system.md)). |
 | M1 workspace and tooling | proposed | Defaults used by the M1 code ([0014](docs/adr/0014-m1-workspace-and-tooling.md)): one Cargo workspace plus a pnpm `web/` package; SQLx migrations; offline codegen (Prost with vendored `protoc`, local Buf with Protobuf-ES); strict wire validation; ephemeral Unix-socket PostgreSQL for tests; loopback-only Caddy with an internal CA; web shell served by Vite, not the engine; no stylelint, an empty inline `style` allowlist, and a zero disable budget. The owner approved these as M1 defaults on 2026-12-19 and confirmed the licensing items (AGPL-3.0-or-later for the root, engine, `proto/`, and `web/`; no shared code linked into the Apache-2.0 node); the ADR itself is not accepted. |
@@ -123,5 +128,8 @@ These items are not decided. Do not treat any of them as a requirement.
   which bots receive events and reply.
 - **routine**: A scheduled or triggered task that a bot runs without a direct
   user message.
+- **proxy key**: The random `CROFFLE_PROXY_KEY` shared by Caddy and the
+  engine. Caddy sends it with each request to prove that the forwarded
+  client address came from Caddy.
 - **OLLO**: The commercial cloud brand that sells VMs running the OLLO VM
   image (engine and node preinstalled).

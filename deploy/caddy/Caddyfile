@@ -1,17 +1,18 @@
+# Default ingress: plain HTTP on port 8080 (service `caddy` in compose.yaml).
+# Traffic, including future pairing tokens and device keys, is unencrypted:
+# expose it only on loopback or a trusted internal network, never on an
+# untrusted or shared LAN. Use the `https` Compose profile for TLS.
 {
-	# No admin API, no HTTP->HTTPS redirect listener, no attempt to install
-	# the local CA into a trust store.
+	# No admin API, no automatic HTTPS, and no config autosave.
 	admin off
-	auto_https disable_redirects
-	skip_install_trust
+	auto_https off
+	persist_config off
 	servers {
-		# TCP only; HTTP/3 would need an extra UDP listener.
-		protocols h1 h2
+		# Cleartext HTTP/1.1 only (no h2c).
+		protocols h1
 	}
 }
 
-# Local development only: certificate from Caddy's own local CA, no ACME.
-https://localhost:8443 {
-	tls internal
-	reverse_proxy engine:3000
+http://:8080 {
+	import engine-proxy.caddyfile
 }

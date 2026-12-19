@@ -1,9 +1,10 @@
 # Documentation index
 
 croffle is pre-alpha. Only the milestone M1 skeleton exists (engine health
-check, minimal node binary, protobuf pipeline, static web shell, local
-Compose stack, quality runner); everything else described here is planned,
-not implemented. Start with [CONTEXT.md](../CONTEXT.md).
+check with a local-network address policy, minimal node binary, protobuf
+pipeline, static web shell, local Compose stack, quality runner); everything
+else described here is planned, not implemented. Start with
+[CONTEXT.md](../CONTEXT.md).
 
 ## Documents
 
@@ -29,7 +30,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0003](adr/0003-transport-and-wire-format.md) | Transport and wire format | accepted |
 | [0004](adr/0004-database.md) | Database | accepted |
 | [0005](adr/0005-client-app-and-ui-stack.md) | Client app and UI stack | accepted |
-| [0006](adr/0006-reverse-proxy-and-tls.md) | Reverse proxy and TLS | accepted |
+| [0006](adr/0006-reverse-proxy-and-tls.md) | Reverse proxy and TLS | accepted; TLS requirement for local use replaced by 0015 (proposed) |
 | [0007](adr/0007-pairing-and-authentication.md) | Pairing and authentication | accepted |
 | [0008](adr/0008-screen-control-and-viewing.md) | Screen control and viewing | accepted |
 | [0009](adr/0009-channels-and-push.md) | Channels and push notifications | accepted |
@@ -38,6 +39,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0012](adr/0012-security-principles.md) | Security principles | accepted |
 | [0013](adr/0013-design-system.md) | Design system | proposed |
 | [0014](adr/0014-m1-workspace-and-tooling.md) | M1 workspace layout and tooling | proposed |
+| [0015](adr/0015-local-network-transport-and-ingress.md) | Local network transport and ingress policy | proposed |
 
 ## Adding an ADR
 

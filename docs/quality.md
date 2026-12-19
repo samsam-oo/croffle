@@ -157,4 +157,4 @@ Enforcement details and what is still unverified are listed in
   diff; no code gates are needed.
 - The runner and CI cover the M1 skeleton only. Starting the Compose stack is
   not a gate; `docker compose ... config` validation and any local run are
-  reported separately (see [security.md](security.md#m1-implementation-boundaries)).
+  reported separately (see [security.md](security.md#implementation-boundaries)).

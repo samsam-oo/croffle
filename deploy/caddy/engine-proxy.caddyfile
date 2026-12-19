@@ -1,0 +1,28 @@
+# Reverse proxy to the engine, imported by every Caddy site in deploy/caddy.
+#
+# The engine trusts forwarded client addresses only from a request that
+# carries X-Croffle-Proxy-Key with the shared CROFFLE_PROXY_KEY, and rejects
+# any request with a duplicated or mismatched key or X-Forwarded-For, or with
+# Forwarded or X-Real-IP present. So every proxied request gets exactly one of
+# each, overwriting whatever the client sent:
+#   - X-Croffle-Proxy-Key: read from the container environment per request by
+#     the {env.*} placeholder, so the key never appears in the adapted JSON
+#     config, the autosave file, or the Caddyfile itself.
+#   - X-Forwarded-For: the address of the TCP peer, never a client-supplied
+#     value. Caddy logs an "Unnecessary header_up X-Forwarded-For" warning at
+#     startup; the explicit header is intended, so it cannot be changed by
+#     adding trusted_proxies later. Do not configure trusted_proxies.
+# Other forwarding headers are removed so nothing downstream can trust them.
+#
+# Do not enable the `debug` global option or `log_credentials`: debug logs
+# include the request headers sent upstream, which contain the key.
+reverse_proxy engine:3000 {
+	header_up X-Croffle-Proxy-Key {env.CROFFLE_PROXY_KEY}
+	header_up X-Forwarded-For {remote_host}
+	header_up -Forwarded
+	header_up -X-Real-IP
+	header_up -X-Forwarded-Host
+	header_up -X-Forwarded-Proto
+	header_up -X-Forwarded-Port
+	header_up -X-Forwarded-Server
+}

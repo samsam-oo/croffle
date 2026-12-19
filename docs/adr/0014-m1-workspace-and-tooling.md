@@ -8,6 +8,9 @@
   does not accept this ADR, or any other ADR, as a whole. The owner also
   confirmed the shared schema licensing default and AGPL-3.0-or-later as
   the AGPL version.
+- Note: item 7 describes the M1 stack. The Compose transport was later
+  changed to plain HTTP by default with HTTPS as an option; see the
+  proposed [0015](0015-local-network-transport-and-ingress.md).
 
 ## Context
 
@@ -57,7 +60,7 @@ Defaults used by the M1 code until the owner accepts or replaces them.
    readiness check (`503` when unavailable), behind bounded request limits.
    Log levels apply to the engine's own logs only. The engine talks to a
    local, private PostgreSQL without TLS. Limits are listed in
-   [security.md](../security.md#m1-implementation-boundaries).
+   [security.md](../security.md#implementation-boundaries).
 5. **Wire defaults.** For `croffle-proto` (`proto/croffle/v1/envelope.proto`,
    package `croffle.v1`), the Rust `decode_envelope` and `encode_envelope`
    accept only canonical encodings (no unknown fields; a re-encoded message
