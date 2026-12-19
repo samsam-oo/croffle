@@ -19,7 +19,7 @@
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -81,6 +81,9 @@ const UNREACHABLE: &str = "could not connect to the engine";
 const PAIR_FAILED: &str = "pairing request failed";
 const BAD_RESPONSE: &str = "the engine sent an invalid pairing response";
 const PROTOCOL: &str = "the engine broke the node protocol";
+const ALREADY_PAIRED: &str = "this node is already paired; to pair it again, remove the node in \
+                              the app, delete the state file, and run `croffle-node pair`";
+const NOT_ABSOLUTE: &str = "CROFFLE_NODE_STATE must be an absolute file path";
 const LOST: &str = "the link to the engine was lost";
 
 /// Parses `CROFFLE_NODE_SCOPES`: unset means [`DEFAULT_SCOPES`], `none` means
@@ -189,26 +192,50 @@ pub fn parse_link(link: &str) -> Result<(Engine, String), &'static str> {
     Ok((Engine::checked(url)?, token))
 }
 
-/// Reads exactly one pairing link line from `input`.
+const UNREADABLE_LINK: &str = "expected one pairing link line <origin>/#pair=<token>";
+/// Most bytes read for a link, including surrounding whitespace.
+const MAX_LINK_INPUT: u64 = MAX_LINK_BYTES as u64 + 64;
+
+/// Reads all of `input`, a pipe or file, which must hold exactly one link
+/// line. Surrounding whitespace, such as the line break a clipboard tool or
+/// PowerShell adds, is ignored.
 pub fn read_link(input: impl Read) -> Result<String, &'static str> {
-    const UNREADABLE: &str = "expected exactly one pairing link line on stdin";
     let mut raw = Vec::new();
     input
-        .take(MAX_LINK_BYTES as u64 + 3)
+        .take(MAX_LINK_INPUT + 1)
         .read_to_end(&mut raw)
-        .map_err(|_| UNREADABLE)?;
-    let text = String::from_utf8(raw).map_err(|_| UNREADABLE)?;
-    let line = text
-        .strip_suffix("\r\n")
-        .or_else(|| text.strip_suffix('\n'))
-        .unwrap_or(&text);
+        .map_err(|_| UNREADABLE_LINK)?;
+    clean_link(&raw)
+}
+
+/// Reads one link line from a terminal: up to the first line break, without
+/// waiting for the end of input. Ctrl-D on a non-empty line also ends it.
+pub fn read_link_line(input: impl BufRead) -> Result<String, &'static str> {
+    let mut raw = Vec::new();
+    input
+        .take(MAX_LINK_INPUT + 1)
+        .read_until(b'\n', &mut raw)
+        .map_err(|_| UNREADABLE_LINK)?;
+    clean_link(&raw)
+}
+
+/// The link in `raw` without surrounding ASCII whitespace; anything else
+/// that is not a visible character, such as a second line, is refused, and
+/// so is input cut at the read bound.
+fn clean_link(raw: &[u8]) -> Result<String, &'static str> {
+    if raw.len() as u64 > MAX_LINK_INPUT {
+        return Err(UNREADABLE_LINK);
+    }
+    let line = std::str::from_utf8(raw)
+        .map_err(|_| UNREADABLE_LINK)?
+        .trim_ascii();
     let clean = !line.is_empty()
         && line.len() <= MAX_LINK_BYTES
         && !line.chars().any(|c| c.is_whitespace() || c.is_control());
     if clean {
         Ok(line.to_owned())
     } else {
-        Err(UNREADABLE)
+        Err(UNREADABLE_LINK)
     }
 }
 
@@ -280,21 +307,17 @@ impl State {
     /// Checks that `path` is a usable new state file: absolute, in an
     /// existing directory that only its owner can write, and not existing.
     pub fn check_new(path: &Path) -> Result<(), &'static str> {
-        state_dir(path)?;
-        match fs::symlink_metadata(path) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            _ => Err("the state file already exists; remove it to pair again"),
-        }
+        new_state_dir(path).map(|_| ())
     }
 
-    /// Writes a fresh state file, readable only by its owner on Unix. The
-    /// content is written to a private temporary file and then linked into
-    /// place, so the file appears complete or not at all and is never
-    /// replaced.
+    /// Writes a fresh state file, readable only by its owner: mode 0600 on
+    /// Unix; on Windows it inherits the owner-only access list checked on
+    /// its directory. The content is written to a private temporary file
+    /// and then linked into place, so the file appears complete or not at
+    /// all and is never replaced.
     pub fn save(&self, path: &Path) -> Result<(), &'static str> {
         const WRITE_FAILED: &str = "could not write the state file";
-        Self::check_new(path)?;
-        let dir = state_dir(path)?;
+        let dir = new_state_dir(path)?;
         let stored = serde_json::to_vec(&Stored {
             engine: self.engine.origin(),
             id: self.id,
@@ -320,7 +343,7 @@ impl State {
         let removed = fs::remove_file(&temp);
         match written {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                return Err("the state file already exists; remove it to pair again");
+                return Err(ALREADY_PAIRED);
             }
             Err(_) => return Err(WRITE_FAILED),
             Ok(()) => removed.map_err(|_| WRITE_FAILED)?,
@@ -337,7 +360,10 @@ impl State {
     /// Unix) any permission for group or others.
     pub fn load(path: &Path) -> Result<Self, &'static str> {
         const UNREADABLE: &str = "could not read the state file";
-        state_dir(path)?;
+        if !path.is_absolute() {
+            return Err(NOT_ABSOLUTE);
+        }
+        // A missing directory also means the node was never paired here.
         let metadata = fs::symlink_metadata(path).map_err(|error| {
             if error.kind() == ErrorKind::NotFound {
                 "no state file; pair first with `croffle-node pair`"
@@ -345,8 +371,16 @@ impl State {
                 UNREADABLE
             }
         })?;
+        state_dir(path)?;
         if !metadata.is_file() {
             return Err("the state file must be a regular file, not a link");
+        }
+        #[cfg(windows)]
+        {
+            if crate::acl::is_reparse(&metadata) {
+                return Err(crate::acl::LINKED);
+            }
+            crate::acl::check(path, crate::acl::Mode::Existing)?;
         }
         let file = File::open(path).map_err(|_| UNREADABLE)?;
         let opened = file.metadata().map_err(|_| UNREADABLE)?;
@@ -374,15 +408,28 @@ impl State {
     }
 }
 
-/// The directory of a state file path, which must be absolute and (on Unix)
-/// writable only by its owner, so nobody else can swap the file.
-fn state_dir(path: &Path) -> Result<&Path, &'static str> {
-    if !path.is_absolute() || path.file_name().is_none() {
-        return Err("CROFFLE_NODE_STATE must be an absolute file path");
+/// The directory of a state file path that must not exist yet.
+fn new_state_dir(path: &Path) -> Result<&Path, &'static str> {
+    let dir = state_dir(path)?;
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(dir),
+        _ => Err(ALREADY_PAIRED),
     }
-    let dir = path
-        .parent()
-        .ok_or("CROFFLE_NODE_STATE must be an absolute file path")?;
+}
+
+/// The directory of an absolute state file path.
+fn state_parent(path: &Path) -> Result<&Path, &'static str> {
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err(NOT_ABSOLUTE);
+    }
+    path.parent().ok_or(NOT_ABSOLUTE)
+}
+
+/// The directory of a state file path, which must be absolute and private,
+/// so nobody else can swap the file: on Unix writable only by its owner; on
+/// Windows not a reparse point and with an owner-only access list.
+fn state_dir(path: &Path) -> Result<&Path, &'static str> {
+    let dir = state_parent(path)?;
     let metadata = fs::metadata(dir).map_err(|_| "the state file's directory does not exist")?;
     if !metadata.is_dir() {
         return Err("the state file's directory does not exist");
@@ -393,6 +440,15 @@ fn state_dir(path: &Path) -> Result<&Path, &'static str> {
         if metadata.permissions().mode() & 0o022 != 0 {
             return Err("the state file's directory must not be writable by group or others");
         }
+    }
+    #[cfg(windows)]
+    {
+        let link =
+            fs::symlink_metadata(dir).map_err(|_| "could not inspect the state directory")?;
+        if crate::acl::is_reparse(&link) {
+            return Err(crate::acl::LINKED);
+        }
+        crate::acl::check(dir, crate::acl::Mode::Existing)?;
     }
     Ok(dir)
 }
@@ -409,7 +465,7 @@ pub fn check_root(root: &Path, state: &Path) -> Result<PathBuf, &'static str> {
     if !root.is_dir() {
         return Err(BAD_ROOT);
     }
-    let dir = fs::canonicalize(state_dir(state)?)
+    let dir = fs::canonicalize(state_parent(state)?)
         .map_err(|_| "the state file's directory does not exist")?;
     if dir.starts_with(&root) {
         return Err("the state file must be outside CROFFLE_NODE_ROOT");
@@ -429,10 +485,11 @@ impl Config {
     /// Loads the state file and checks the working directory. `scopes` are
     /// the locally offered capabilities.
     pub fn new(state: &Path, root: &Path, scopes: u32) -> Result<Self, &'static str> {
-        let root = check_root(root, state)?;
+        // Load first: without a pairing, the root does not matter yet.
+        let state_file = State::load(state)?;
         Ok(Self {
-            state: State::load(state)?,
-            root,
+            root: check_root(root, state)?,
+            state: state_file,
             scopes,
         })
     }
@@ -556,7 +613,8 @@ async fn redeem(engine: Engine, token: &str) -> Result<State, &'static str> {
             StatusCode::OK => {}
             StatusCode::UNAUTHORIZED => {
                 return Err(
-                    "the pairing link is invalid, expired, already used, or not for a node",
+                    "the pairing link is invalid, expired, already used, or not for a node; \
+                     create a new node link in the app and try again",
                 );
             }
             StatusCode::TOO_MANY_REQUESTS => {
@@ -952,20 +1010,84 @@ mod tests {
     #[test]
     fn stdin_takes_exactly_one_link_line() {
         let link = format!("https://engine.example.com/#pair={KEY}");
-        for input in [link.clone(), format!("{link}\n"), format!("{link}\r\n")] {
+        for input in [
+            link.clone(),
+            format!("{link}\n"),
+            format!("{link}\r\n"),
+            format!(" {link}\r\n\r\n"),
+            format!("\t{link}\n\n"),
+        ] {
             assert_eq!(read_link(input.as_bytes()).as_deref(), Ok(link.as_str()));
         }
         for input in [
             String::new(),
             "\n".to_owned(),
             format!("{link}\n{link}\n"),
-            format!(" {link}"),
-            format!("{link}\n\n"),
+            format!("{link}\nx\n"),
+            format!("{link} x"),
+            format!("{link}\u{a0}"),
             "x".repeat(MAX_LINK_BYTES + 1),
+            format!("{}{link}", " ".repeat(MAX_LINK_BYTES)),
         ] {
-            assert!(read_link(input.as_bytes()).is_err(), "{input:?}");
+            assert_eq!(
+                read_link(input.as_bytes()),
+                Err(UNREADABLE_LINK),
+                "{input:?}"
+            );
         }
         assert!(read_link(&[0xff, b'\n'][..]).is_err());
+    }
+
+    /// A terminal: the typed line, then input that never ends.
+    struct Terminal(std::io::Cursor<Vec<u8>>);
+
+    impl Read for Terminal {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let read = self.0.read(buf)?;
+            assert!(read > 0, "read past the line; a terminal would block here");
+            Ok(read)
+        }
+    }
+
+    fn terminal(typed: &str) -> std::io::BufReader<Terminal> {
+        // A one-byte buffer, so no read reaches past the line break.
+        std::io::BufReader::with_capacity(1, Terminal(std::io::Cursor::new(typed.into())))
+    }
+
+    #[test]
+    fn a_terminal_takes_one_line_without_waiting_for_the_end() {
+        let link = format!("https://engine.example.com/#pair={KEY}");
+        for typed in [
+            format!("{link}\nrest that is never read"),
+            format!("  {link} \r\nrest"),
+        ] {
+            assert_eq!(
+                read_link_line(terminal(&typed)).as_deref(),
+                Ok(link.as_str())
+            );
+        }
+        assert_eq!(
+            read_link_line(std::io::BufReader::new(link.as_bytes())).as_deref(),
+            Ok(link.as_str()),
+            "the end of input also ends the line"
+        );
+        for typed in [
+            "\nrest".to_owned(),
+            format!("{link} {link}\n"),
+            format!("{}\n", "x".repeat(MAX_LINK_BYTES + 1)),
+        ] {
+            assert_eq!(
+                read_link_line(terminal(&typed)),
+                Err(UNREADABLE_LINK),
+                "{typed:?}"
+            );
+        }
+        // An endless line stops at the bound instead of growing.
+        let endless = "x".repeat(MAX_LINK_BYTES * 4);
+        assert_eq!(
+            read_link_line(std::io::BufReader::new(endless.as_bytes())),
+            Err(UNREADABLE_LINK)
+        );
     }
 
     #[test]

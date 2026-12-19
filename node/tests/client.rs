@@ -120,7 +120,8 @@ async fn pairing_fails_on_refusals_redirects_and_bad_answers() {
         (
             "401 Unauthorized",
             r#"{"error":"unauthorized"}"#.to_owned(),
-            "the pairing link is invalid, expired, already used, or not for a node",
+            "the pairing link is invalid, expired, already used, or not for a node; create a \
+             new node link in the app and try again",
         ),
         ("302 Found", String::new(), "the engine refused pairing"),
         (
@@ -197,7 +198,10 @@ fn state_file_is_fresh_private_and_checked_on_load() {
     assert_eq!(loaded.engine().origin(), "https://engine.example.com");
     assert_eq!(
         State::check_new(&paths.state),
-        Err("the state file already exists; remove it to pair again")
+        Err(
+            "this node is already paired; to pair it again, remove the node in the app, delete \
+             the state file, and run `croffle-node pair`"
+        )
     );
     let engine = Engine::parse("https://engine.example.com").expect("engine");
     let again = State::new(engine, 9, KEY.to_owned()).expect("state");

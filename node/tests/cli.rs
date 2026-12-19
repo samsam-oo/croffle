@@ -13,6 +13,11 @@ const KEY: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543
 fn node() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_croffle-node"));
     command.env_clear();
+    // Windows checks access lists with the system's PowerShell.
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
     command
 }
 
@@ -86,6 +91,13 @@ fn other_invocations_fail_with_usage_and_no_stdout() {
     }
 }
 
+/// The variable that locates the default state file on this platform.
+const BASE_ENV: &str = if cfg!(windows) {
+    "LOCALAPPDATA"
+} else {
+    "HOME"
+};
+
 #[test]
 fn commands_need_their_environment() {
     let output = run(&["pair"]);
@@ -93,7 +105,20 @@ fn commands_need_their_environment() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         text(output.stderr),
-        "croffle-node: CROFFLE_NODE_STATE must name the node state file\n"
+        format!(
+            "croffle-node: {BASE_ENV} is not set to an absolute path, so there is no default \
+             state file; set CROFFLE_NODE_STATE to an absolute file path\n"
+        )
+    );
+
+    let output = run_with(
+        &["pair"],
+        &[("CROFFLE_NODE_STATE", Path::new("node.state"))],
+        "",
+    );
+    assert_eq!(
+        text(output.stderr),
+        "croffle-node: CROFFLE_NODE_STATE must be an absolute file path\n"
     );
 
     let dir = private_dir();
@@ -102,7 +127,9 @@ fn commands_need_their_environment() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         text(output.stderr),
-        "croffle-node: CROFFLE_NODE_ROOT must name the node working directory\n"
+        "croffle-node: CROFFLE_NODE_ROOT is not set: set it to the absolute path of an existing \
+         directory the node may work in (its shell and file tools act there), for example a new \
+         empty folder\n"
     );
 
     let root = private_dir();
@@ -117,12 +144,15 @@ fn commands_need_their_environment() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         text(output.stderr),
-        "croffle-node: no state file; pair first with `croffle-node pair`\n"
+        format!(
+            "croffle-node: no state file; pair first with `croffle-node pair` (state file {})\n",
+            state.display()
+        )
     );
 }
 
-#[test]
-fn pair_reads_the_link_from_stdin_and_writes_a_private_state_file() {
+/// A one-shot engine that pairs node `id` and returns the request it got.
+fn mock_engine(id: i64) -> (String, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let origin = format!("http://{}", listener.local_addr().expect("addr"));
     let engine = std::thread::spawn(move || {
@@ -138,7 +168,7 @@ fn pair_reads_the_link_from_stdin_and_writes_a_private_state_file() {
             assert!(read > 0, "request ended early");
             request.extend_from_slice(&chunk[..read]);
         }
-        let body = format!(r#"{{"id":12,"key":"{KEY}","kind":"node"}}"#);
+        let body = format!(r#"{{"id":{id},"key":"{KEY}","kind":"node"}}"#);
         write!(
             stream,
             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
@@ -146,20 +176,43 @@ fn pair_reads_the_link_from_stdin_and_writes_a_private_state_file() {
         )
         .expect("respond");
     });
+    (origin, engine)
+}
 
-    let dir = private_dir();
-    let state = dir.path().join("node.state");
-    let link = format!("{origin}/#pair={TOKEN}\n");
-    let output = run_with(&["pair"], &[("CROFFLE_NODE_STATE", state.as_path())], &link);
+/// Pairs through a mock engine with `envs` and returns the output.
+fn pair_with(envs: &[(&str, &Path)], id: i64) -> (String, Output) {
+    let (origin, engine) = mock_engine(id);
+    // Clipboard tools and PowerShell may add surrounding line breaks.
+    let link = format!("{origin}/#pair={TOKEN}\r\n\r\n");
+    let output = run_with(&["pair"], envs, &link);
     // Check the node first: if it failed before connecting, the mock engine
     // is still waiting in `accept` and joining it would never return.
-    assert_eq!(text(output.stderr), "");
+    assert_eq!(text(output.stderr.clone()), "");
     assert_eq!(output.status.code(), Some(0));
     engine.join().expect("engine");
+    (origin, output)
+}
+
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).expect("meta").permissions().mode() & 0o777
+}
+
+#[test]
+fn pair_reads_the_link_from_stdin_and_writes_a_private_state_file() {
+    let dir = private_dir();
+    let state = dir.path().join("node.state");
+    let envs = [("CROFFLE_NODE_STATE", state.as_path())];
+    let (origin, output) = pair_with(&envs, 12);
     let stdout = text(output.stdout);
     assert_eq!(
         stdout,
-        format!("paired node 12 with {origin}; approve it in the app before it can act\n")
+        format!(
+            "paired node 12 with {origin}; approve it in the app before it can act\nstate saved \
+             in {}\n",
+            state.display()
+        )
     );
     assert!(!stdout.contains(KEY), "the key is never printed");
     let saved: serde_json::Value =
@@ -167,29 +220,142 @@ fn pair_reads_the_link_from_stdin_and_writes_a_private_state_file() {
     assert_eq!(saved["engine"], origin.as_str());
     assert_eq!(saved["id"], 12);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&state)
-            .expect("meta")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
+    assert_eq!(mode(&state), 0o600);
 
     // A second pairing refuses before reading the link or contacting anyone.
-    let output = run_with(&["pair"], &[("CROFFLE_NODE_STATE", state.as_path())], &link);
+    let link = format!("{origin}/#pair={TOKEN}\n");
+    let output = run_with(&["pair"], &envs, &link);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         text(output.stderr),
-        "croffle-node: the state file already exists; remove it to pair again\n"
+        format!(
+            "croffle-node: this node is already paired; to pair it again, remove the node in the \
+             app, delete the state file, and run `croffle-node pair` (state file {})\n",
+            state.display()
+        )
     );
+}
+
+/// The default state file below a home directory on this Unix platform.
+#[cfg(unix)]
+fn default_state(home: &Path) -> std::path::PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/croffle/node.state")
+    } else {
+        home.join(".config/croffle/node.state")
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pair_and_run_use_the_private_default_state_file() {
+    let home = private_dir();
+    let root = private_dir();
+    let state = default_state(home.path());
+    let dir = state.parent().expect("dir");
+
+    // `run` before pairing points at `pair` and creates nothing.
+    let output = run_with(
+        &["run"],
+        &[("HOME", home.path()), ("CROFFLE_NODE_ROOT", root.path())],
+        "",
+    );
+    assert_eq!(
+        text(output.stderr),
+        format!(
+            "croffle-node: no state file; pair first with `croffle-node pair` (state file {})\n",
+            state.display()
+        )
+    );
+    assert_eq!(
+        std::fs::read_dir(home.path()).expect("home").count(),
+        0,
+        "nothing created"
+    );
+
+    let (origin, output) = pair_with(&[("HOME", home.path())], 7);
+    assert_eq!(
+        text(output.stdout),
+        format!(
+            "paired node 7 with {origin}; approve it in the app before it can act\nstate saved \
+             in {}\n",
+            state.display()
+        )
+    );
+    assert_eq!(mode(&state), 0o600);
+    // Every directory the node created is private.
+    let mut created = dir.to_owned();
+    while created != home.path() {
+        assert_eq!(mode(&created), 0o700, "{}", created.display());
+        created.pop();
+    }
+
+    let output = run_with(&["pair"], &[("HOME", home.path())], "");
+    assert_eq!(
+        text(output.stderr),
+        format!(
+            "croffle-node: this node is already paired; to pair it again, remove the node in the \
+             app, delete the state file, and run `croffle-node pair` (state file {})\n",
+            state.display()
+        )
+    );
+
+    // A loosened directory or file is refused, naming the file.
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    let output = run_with(
+        &["run"],
+        &[("HOME", home.path()), ("CROFFLE_NODE_ROOT", root.path())],
+        "",
+    );
+    assert_eq!(
+        text(output.stderr),
+        format!(
+            "croffle-node: the state file must be accessible only by its owner (chmod 600) \
+             (state file {})\n",
+            state.display()
+        )
+    );
+    std::fs::remove_file(&state).expect("remove");
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o777)).expect("chmod");
+    let output = run_with(&["pair"], &[("HOME", home.path())], "");
+    assert_eq!(
+        text(output.stderr),
+        format!(
+            "croffle-node: the state file's directory must not be writable by group or others \
+             (state file {})\n",
+            state.display()
+        )
+    );
+    assert!(!state.exists());
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn pair_prefers_an_absolute_xdg_config_home() {
+    let home = private_dir();
+    let config = private_dir();
+    let (_, output) = pair_with(
+        &[("HOME", home.path()), ("XDG_CONFIG_HOME", config.path())],
+        8,
+    );
+    let state = config.path().join("croffle/node.state");
+    assert!(text(output.stdout).ends_with(&format!("state saved in {}\n", state.display())));
+    assert_eq!(mode(&state), 0o600);
+    assert_eq!(mode(state.parent().expect("dir")), 0o700);
+    assert_eq!(std::fs::read_dir(home.path()).expect("home").count(), 0);
 }
 
 #[test]
 fn pair_refuses_a_link_in_place_of_a_line() {
     let dir = private_dir();
     let state = dir.path().join("node.state");
-    for input in ["", "not a link\n", "https://engine.example.com/#pair=x\n"] {
+    for input in [
+        "",
+        "not a link\n",
+        "https://engine.example.com/#pair=x\n",
+        "https://engine.example.com/#pair=x\nsecond line\n",
+    ] {
         let output = run_with(&["pair"], &[("CROFFLE_NODE_STATE", state.as_path())], input);
         assert_eq!(output.status.code(), Some(1), "{input:?}");
         assert!(!state.exists());
