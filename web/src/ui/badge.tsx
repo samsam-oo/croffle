@@ -5,24 +5,24 @@ import { cn } from "./cn";
 
 export const badgeVariants = cva(
   `
-    inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5
-    text-xs font-medium whitespace-nowrap
+    inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs
+    font-medium whitespace-nowrap
   `,
   {
     variants: {
       variant: {
-        default: "border-transparent bg-primary text-primary-foreground",
-        secondary: "border-transparent bg-secondary text-secondary-foreground",
-        outline: "border-border text-foreground",
-        success: "border-success/20 bg-success/10 text-success",
-        warning: "border-warning/25 bg-warning/10 text-warning",
-        destructive: "border-destructive/20 bg-destructive/10 text-destructive",
-        idle: "border-idle/20 bg-idle/10 text-idle",
-        thinking: "border-thinking/20 bg-thinking/10 text-thinking",
-        working: "border-working/20 bg-working/10 text-working",
-        waiting: "border-waiting/25 bg-waiting/10 text-waiting",
-        blocked: "border-blocked/20 bg-blocked/10 text-blocked",
-        done: "border-done/20 bg-done/10 text-done",
+        default: "bg-primary text-primary-foreground",
+        secondary: "bg-secondary text-secondary-foreground",
+        outline: "bg-input text-foreground",
+        success: "bg-success/10 text-success",
+        warning: "bg-warning/10 text-warning",
+        destructive: "bg-destructive/10 text-destructive",
+        idle: "bg-idle/10 text-idle",
+        thinking: "bg-thinking/10 text-thinking",
+        working: "bg-working/10 text-working",
+        waiting: "bg-waiting/10 text-waiting",
+        blocked: "bg-blocked/10 text-blocked",
+        done: "bg-done/10 text-done",
       },
     },
     defaultVariants: {

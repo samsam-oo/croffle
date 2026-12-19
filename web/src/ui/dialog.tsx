@@ -57,16 +57,16 @@ export function DialogContent({
         data-slot="dialog-overlay"
         className="
           pointer-events-auto fixed inset-0 z-overlay flex animate-fade-in
-          overflow-y-auto overscroll-contain bg-overlay p-4
+          overflow-y-auto overscroll-contain bg-overlay px-4 pt-4 safe-bottom
         "
       >
         <DialogPrimitive.Content
           data-slot="dialog-content"
           className={cn(
             `
-              relative z-modal m-auto flex w-full animate-dialog-in flex-col
-              gap-4 rounded-lg border border-border bg-card p-5
-              text-card-foreground shadow-md
+              relative z-modal m-auto flex w-full min-w-0 animate-dialog-in
+              flex-col gap-5 rounded-2xl bg-surface-raised p-6 wrap-break-word
+              text-foreground shadow-md
               sm:w-2/3
               md:w-3/5
               lg:w-2/5
@@ -82,7 +82,7 @@ export function DialogContent({
               variant="ghost"
               size="icon"
               aria-label={closeLabel}
-              className="absolute top-3 right-3"
+              className="absolute top-4 right-4"
             >
               <XIcon aria-hidden="true" className="size-4" />
             </Button>

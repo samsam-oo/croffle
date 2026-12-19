@@ -7,6 +7,9 @@
  * important modifier (`!p-7`, `p-7!`).
  */
 
+/** Radius tokens (`--radius-*`); `rounded-full` is built in. */
+export const RADIUS_TOKENS = ["sm", "md", "lg", "xl", "2xl"];
+
 /** Spacing steps of the 4px grid (`--spacing: 0.25rem`). */
 export const SPACING_STEPS = [
   "0",
@@ -196,10 +199,9 @@ export const TOKEN_RESTRICTIONS = [
   },
   {
     pattern: cls(
-      "rounded(?:-(?:[setrbl]|ss|se|ee|es|tl|tr|br|bl))?(?:-(?!(?:sm|md|lg|full)!?$)[^-\\s!]+)?",
+      `rounded(?:-(?:[setrbl]|ss|se|ee|es|tl|tr|br|bl))?(?:-(?!(?:${[...RADIUS_TOKENS, "full"].join("|")})!?$)[^-\\s!]+)?`,
     ),
-    message:
-      '"$0": radius must be rounded-sm, rounded-md, rounded-lg, or rounded-full.',
+    message: `"$0": radius must be rounded-${RADIUS_TOKENS.join(", rounded-")}, or rounded-full.`,
   },
   {
     pattern: cls(
