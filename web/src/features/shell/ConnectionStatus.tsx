@@ -14,7 +14,10 @@ const labels: Readonly<
   offline: { text: "Offline", variant: "warning" },
 };
 
-/** Live connection state of a paired device, announced politely. */
+/**
+ * Live connection state of a paired device, announced politely. Below `sm`
+ * only the colored dot shows; the label stays for assistive technology.
+ */
 export function ConnectionStatus({
   status,
 }: {
@@ -24,7 +27,14 @@ export function ConnectionStatus({
   return (
     <span role="status" aria-label="Connection" className="flex">
       <Badge variant={variant} dot>
-        {text}
+        <span
+          className="
+            sr-only
+            sm:not-sr-only
+          "
+        >
+          {text}
+        </span>
       </Badge>
     </span>
   );

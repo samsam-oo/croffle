@@ -29,7 +29,19 @@ export function TopBar({
         sm:px-4
       "
     >
-      <CroffleMark />
+      {/* Paired, the actions need the room of the mark on the narrowest touch screens. */}
+      {actions === null ? (
+        <CroffleMark />
+      ) : (
+        <span
+          className="
+            hidden
+            sm:flex
+          "
+        >
+          <CroffleMark />
+        </span>
+      )}
       <span
         className="
           hidden text-base font-semibold tracking-tight text-foreground

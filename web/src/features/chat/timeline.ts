@@ -1,11 +1,18 @@
 import type { ChatEvent } from "../connection";
-import { parseAction } from "./text";
+import {
+  parseAction,
+  parseChannelCommand,
+  parseChannelEvent,
+  type ChannelMessage,
+} from "./text";
 
-/** Outcome of a node action: its output, or an engine error code. */
+/** Outcome of a node action or a channel command: its output, or an engine error code. */
 export interface Outcome {
   readonly kind: "result" | "error";
   readonly text: string;
   readonly actorId: bigint;
+  /** Answers `/say` or `/react` rather than a node action. */
+  readonly channel: boolean;
 }
 
 export interface Decision {
@@ -22,6 +29,7 @@ export type Item =
       readonly actorId: bigint;
     }
   | ({ readonly type: "outcome"; readonly key: string } & Outcome)
+  | ({ readonly type: "channel"; readonly key: string } & ChannelMessage)
   | {
       readonly type: "approval";
       readonly key: string;
@@ -47,6 +55,8 @@ export function buildTimeline(
 ): readonly Item[] {
   const items: Item[] = [];
   const approvals = new Map<bigint, number>();
+  // An outcome without an approval answers the session's latest command.
+  let channelCommand = false;
   const update = (approvalId: bigint, change: Partial<Approval>): boolean => {
     const index = approvals.get(approvalId);
     const current = index === undefined ? undefined : items[index];
@@ -70,6 +80,9 @@ export function buildTimeline(
     const { kind, text, actorId, approvalId } = event;
     switch (kind) {
       case "user":
+        channelCommand = parseChannelCommand(text) !== null;
+        items.push({ type: kind, key, kind, text, actorId });
+        break;
       case "assistant":
         items.push({ type: kind, key, kind, text, actorId });
         break;
@@ -95,15 +108,30 @@ export function buildTimeline(
           items.push({ type: "note", key, kind, text, actorId });
         }
         break;
+      case "channel": {
+        // Malformed channel events stay visible as plain notes.
+        const message = parseChannelEvent(text);
+        items.push(
+          message === null
+            ? { type: "note", key, kind, text, actorId }
+            : { type: "channel", key, ...message },
+        );
+        break;
+      }
       case "result":
-      case "error":
-        if (
-          approvalId === 0n ||
-          !update(approvalId, { outcome: { kind, text, actorId } })
-        ) {
-          items.push({ type: "outcome", key, kind, text, actorId });
+      case "error": {
+        const index = approvalId === 0n ? undefined : approvals.get(approvalId);
+        const approval = index === undefined ? undefined : items[index];
+        const channel =
+          approval?.type === "approval"
+            ? parseChannelCommand(approval.action) !== null
+            : channelCommand;
+        const outcome = { kind, text, actorId, channel };
+        if (approvalId === 0n || !update(approvalId, { outcome })) {
+          items.push({ type: "outcome", key, ...outcome });
         }
         break;
+      }
       default:
         items.push({ type: "note", key, kind, text, actorId });
     }
@@ -118,9 +146,13 @@ export function activityOf(items: readonly Item[]): Activity {
   if (items.some((item) => item.type === "approval" && !item.decision)) {
     return "waiting";
   }
-  const last = items.at(-1);
+  // Incoming channel messages arrive at any time and never end a turn.
+  const last = items.findLast((item) => item.type !== "channel");
   if (last?.type === "user") {
-    return parseAction(last.text) ? "running" : "replying";
+    // Commands get a result or an error event, never a reply.
+    return parseAction(last.text) || parseChannelCommand(last.text)
+      ? "running"
+      : "replying";
   }
   if (
     last?.type === "approval" &&

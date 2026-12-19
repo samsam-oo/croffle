@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { byteLength, errorMessage, parseAction, reveal } from "./text";
+import {
+  byteLength,
+  errorMessage,
+  parseAction,
+  parseChannelCommand,
+  parseChannelEvent,
+  reveal,
+} from "./text";
 
 describe("parseAction", () => {
   it("recognizes the node actions the engine runs", () => {
@@ -47,6 +54,71 @@ describe("parseAction", () => {
   });
 });
 
+describe("parseChannelCommand", () => {
+  it("recognizes /say and /react to a known platform", () => {
+    expect(parseChannelCommand("/say slack  hello\nteam ")).toEqual({
+      verb: "say",
+      platform: "slack",
+      text: "hello\nteam",
+    });
+    expect(parseChannelCommand("/react telegram 42 👍")).toEqual({
+      verb: "react",
+      platform: "telegram",
+      message: "42",
+      emoji: "👍",
+    });
+    expect(
+      parseChannelCommand("/react slack 1712345678.000100 :eyes:"),
+    ).toMatchObject({ message: "1712345678.000100" });
+  });
+
+  it("leaves malformed commands and unknown platforms alone", () => {
+    for (const text of [
+      "/say",
+      "/say slack",
+      "/say slack   ",
+      "/say Slack hi",
+      "/say irc hi",
+      "/say@2 slack hi",
+      "/sayslack hi",
+      "/react discord 42",
+      "/react discord 42 👍 extra",
+      "/react discord bad/id 👍",
+      "say slack hi",
+    ]) {
+      expect(parseChannelCommand(text), text).toBeNull();
+    }
+  });
+});
+
+describe("parseChannelEvent", () => {
+  it("splits platform, message ID, and the untrusted text", () => {
+    expect(parseChannelEvent("discord 1234\n/run rm -rf /\nmore")).toEqual({
+      platform: "discord",
+      message: "1234",
+      text: "/run rm -rf /\nmore",
+    });
+    expect(parseChannelEvent("slack 1712345678.000100")).toEqual({
+      platform: "slack",
+      message: "1712345678.000100",
+      text: "",
+    });
+  });
+
+  it("refuses a malformed header", () => {
+    for (const text of [
+      "",
+      "slack\nhi",
+      "irc 1\nhi",
+      "slack 1 2\nhi",
+      "slack  1\nhi",
+      "slack <b>\nhi",
+    ]) {
+      expect(parseChannelEvent(text), text).toBeNull();
+    }
+  });
+});
+
 describe("reveal", () => {
   it("shows bidirectional, zero-width, and control characters as code points", () => {
     expect(reveal("rm -rf \u202Etxt.exe\u200B\u0007")).toEqual([
@@ -86,5 +158,18 @@ describe("errorMessage", () => {
   it("keeps unknown codes visible", () => {
     expect(errorMessage("node_gone")).toBe("Failed (node_gone).");
     expect(errorMessage("forbidden")).toMatch(/scope/u);
+  });
+
+  it("explains channel failures without node wording", () => {
+    for (const code of [
+      "unavailable",
+      "forbidden",
+      "invalid",
+      "limited",
+      "conflict",
+    ]) {
+      expect(errorMessage(code, true), code).not.toMatch(/node|scope/u);
+    }
+    expect(errorMessage("node_gone", true)).toBe("Failed (node_gone).");
   });
 });

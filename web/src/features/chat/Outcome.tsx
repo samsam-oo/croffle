@@ -1,10 +1,16 @@
-import { CircleAlert, SquareTerminal } from "lucide-react";
+import { CircleAlert, CircleCheck, SquareTerminal } from "lucide-react";
 
 import { PlainText } from "./PlainText";
 import { errorMessage } from "./text";
 import type { Outcome as OutcomeData } from "./timeline";
 
-/** Node output shown verbatim, or an engine error as actionable copy. */
+/** What the engine reports after delivering `/say` or `/react`. */
+const channelResults: Readonly<Record<string, string>> = {
+  sent: "Sent to the linked room",
+  reacted: "Reaction added in the linked room",
+};
+
+/** Node output shown verbatim, a channel delivery, or an engine error as actionable copy. */
 export function Outcome({
   outcome,
   actor,
@@ -19,7 +25,19 @@ export function Outcome({
         <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
         <span>
           <span className="font-medium">Error</span> ·{" "}
-          {errorMessage(outcome.text)}
+          {errorMessage(outcome.text, outcome.channel)}
+        </span>
+      </p>
+    );
+  }
+  const delivered = outcome.channel ? channelResults[outcome.text] : undefined;
+  if (delivered !== undefined) {
+    return (
+      <p className="flex items-start gap-2 text-sm text-muted-foreground">
+        <CircleCheck aria-hidden="true" className="size-4 shrink-0" />
+        <span>
+          <span className="font-medium text-foreground">{delivered}</span> · for{" "}
+          {actor}
         </span>
       </p>
     );
