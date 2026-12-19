@@ -4,8 +4,10 @@
 - Date: 2026-12-19
 - Deciders: project owner
 - Note: the visual direction, the tweakcn usage and the layout reference were
-  decided by the project owner on 2026-12-19; the remaining parts are
-  proposed.
+  decided by the project owner on 2026-12-19. The ESLint plugin, the token
+  scales, and the lint rules were decided by the assistant on the owner's
+  explicit delegation (owner-delegated, 2026-12-19). The base stack and the
+  ADR as a whole stay proposed until the owner accepts it.
 
 ## Context
 
@@ -22,9 +24,11 @@ fails the quality gate and CI. The setup must let the look change without
 rewriting components.
 
 The visual direction, the tweakcn usage, and the layout reference were decided
-by the project owner on 2026-12-19. The rest of this ADR is a **proposal
-pending acceptance by the project owner**. Nothing described here is
-implemented: there is no app code, component library, theme, ESLint
+by the project owner on 2026-12-19. On the same day the owner delegated the
+remaining undecided items (the ESLint plugin, the token scales, and the lint
+rules) to the assistant, which decided them. The ADR as a whole is still a
+**proposal pending acceptance by the project owner**. Nothing described here
+is implemented: there is no app code, component library, theme, ESLint
 configuration, quality runner, or CI.
 
 ## Decision
@@ -52,9 +56,60 @@ Decided by the project owner on 2026-12-19:
      preview, and takeover;
    - a routines list. Its position in the layout is not decided.
 
-### Proposed
+### Owner-delegated decisions (2026-12-19)
 
-Proposed, not accepted:
+On 2026-12-19 the project owner delegated the remaining undecided items to the
+assistant and asked for them to be confirmed. The assistant decided them on
+that explicit delegation; their provenance is **owner-delegated,
+2026-12-19**. They are decided, but the ADR's status stays `proposed` until
+the owner accepts the ADR as a whole. Nothing here is installed or tested.
+
+1. **ESLint plugin.** `eslint-plugin-better-tailwindcss` with its
+   `recommended-error` config (every rule reports as an error), with
+   `entryPoint` set to the token CSS file. `eslint-plugin-tailwindcss` is not
+   used. ESLint core `no-restricted-syntax` and `no-restricted-imports`, plus
+   small local rules, cover the rest. None of this is installed or tested
+   yet: the first implementation task must prove that each rule actually
+   fails on a bad sample, with a rule test per rule.
+2. **Token scales.** App code uses only these:
+
+   | Area | Decision |
+   |---|---|
+   | Spacing (`p`, `m`, `gap`, `space`, `inset`) | 4px base grid, `--spacing: 0.25rem`. Allowed steps 0, 0.5, 1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24 (= 0, 2, 4, 8, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96 px). Everything else (7, 9, 11, 13 and up outside the list, any arbitrary value) fails, via a `no-restricted-classes` regex. |
+   | Typography | Geist (sans) and Geist Mono. Sizes only `text-xs` 12, `text-sm` 13, `text-base` 14, `text-lg` 16, `text-xl` 20, `text-2xl` 24, `text-3xl` 32 px, mapped to tokens (a dense app scale). Weights only 400/500/600 (`font-normal`, `font-medium`, `font-semibold`). Line height and letter spacing from tokens only. |
+   | Radius | Tokens `sm` 6 px, `md` 8 px, `lg` 12 px, plus `rounded-full` for pills and avatars. No `rounded-[..]`, no other steps. |
+   | Color | Semantic tokens only: background, foreground, card, muted, border, primary, accent, destructive, success, warning, and the bot-state colors idle, thinking, working, waiting, blocked, done. The default palette is reset with `--color-*: initial`, so palette classes such as `bg-red-500` do not exist. No raw hex, `rgb()`, or `hsl()` in TSX. |
+   | Borders and shadows | Border width 1px only (the focus ring is 2px, via the ring token). Shadows only `none`, `sm`, `md`. A thin-border look is preferred. |
+   | Sizes | `w`/`h` from the spacing scale, fractions, `full`, `screen`, `min`, `max` only. Icon sizes only `size-4`, `size-5`, `size-6` (16, 20, 24 px). Interactive elements have a minimum height of `h-8` on desktop and `h-11` on touch. |
+   | z-index | Named layer tokens only: base, sticky, overlay, modal, toast. No `z-[..]`, no raw numbers. |
+   | Breakpoints | Default `sm`, `md`, `lg`, `xl` only. No `min-[..]` or `max-[..]` arbitrary variants. |
+   | Motion | Duration tokens 100, 150, 200, 300 ms and named easing tokens. `prefers-reduced-motion` is respected. |
+   | Dark mode | The `.dark` class swaps token values. Feature code must not use `dark:` color overrides; `dark:` is allowed only inside `ui/` and the token file. |
+
+   `h-11` (44 px) is not in the spacing step list; it is an explicit allowed
+   exception for touch targets.
+3. **Other class rules.** No `!` important modifier. Classes are composed
+   only through `cn()` or `cva`. The canonical class order is enforced.
+4. **Local rules.**
+   - Raw `<button>`, `<input>`, `<select>`, `<textarea>`, and `<dialog>`
+     elements are forbidden in feature code (allowed inside `ui/`).
+   - Radix and other primitive imports are allowed only inside `ui/`.
+   - The inline `style` prop is forbidden, except for a documented allowlist
+     of dynamic numeric values (for example the remote-screen canvas size)
+     passed through CSS variables.
+5. **Escape hatch.** Disabling a design rule with `eslint-disable` requires a
+   description (`eslint-comments/require-description` or an equivalent), and
+   the CI gate counts the disables. Blanket file-level disables are not
+   allowed.
+6. **Scope.** The rules apply to the web app source. The `ui/` package is
+   exempt only from the raw-element and import rules, never from the token
+   rules.
+7. **Visual direction.** The visual direction recorded under the owner
+   decisions above stays as is.
+
+### Still proposed
+
+Proposed, pending the owner's acceptance of this ADR as a whole:
 
 - The UI design system is **shadcn/ui** on **Tailwind CSS v4**, on top of the
   React + Vite stack from [0005](0005-client-app-and-ui-stack.md).
@@ -63,36 +118,24 @@ Proposed, not accepted:
 - The design system is enforced by **ESLint rules that fail lint**, not by a
   convention. A violation fails the design-system gate, and therefore the
   quality gate and CI.
+- **Optional stylelint** for the token CSS file only: token naming, and no
+  stray hard-coded values outside the tokens file. Whether stylelint is used,
+  and with which rules, is not decided.
+- The owner-delegated decisions above take effect when the owner accepts this
+  ADR as a whole.
 
 ### Planned enforcement
 
-All of this is proposed; the tooling notes below record what was checked on
-2026-12-19 and what was not.
+Nothing of this exists yet:
 
-1. **ESLint with a Tailwind plugin.** Candidates are
-   `eslint-plugin-better-tailwindcss` and `eslint-plugin-tailwindcss`. Both
-   currently advertise Tailwind v4 support and read the v4 CSS-first config
-   from a CSS entry file; see the tooling verification below. The plugin is
-   not chosen.
-2. **Rules on Tailwind classes:**
-   - no arbitrary values such as `p-[13px]`, `text-[#fff]`, or `w-[..]`;
-   - only spacing, size, radius, color, and font classes that exist in the
-     token scale (unknown classes fail);
-   - no conflicting classes and no duplicate classes;
-   - a canonical class order;
-   - spacing limited to the agreed scale (for example a 4px grid).
-3. **Rules on TSX outside class strings:** no raw hex, `rgb()`, or `hsl()`
-   color values, and no inline `style` colors or spacing.
-4. **Custom local ESLint rules** where a plugin cannot do it, for example:
-   - UI primitives may be imported only from the shared `ui/` package;
-   - no raw `<button>` or `<input>` elements in feature code.
-
-   ESLint core `no-restricted-imports` and `no-restricted-syntax` are
-   candidates for some of these (see below); anything they cannot express
-   becomes a custom local rule.
-5. **Optional stylelint** for the token CSS file only: token naming, and no
-   stray hard-coded values outside the tokens file. Whether stylelint is used,
-   and with which rules, is not decided.
+1. ESLint runs with `eslint-plugin-better-tailwindcss` (`recommended-error`),
+   the ESLint core restricted-syntax and restricted-imports rules, and the
+   local rules decided above. A violation fails the design-system gate, the
+   quality gate, and CI.
+2. Each design rule has a rule test that proves it fails on a bad sample.
+   The first implementation task writes these tests.
+3. Design-rule `eslint-disable` comments need a description, and the CI gate
+   counts them.
 
 The same design-system gate runs in the root quality runner and in CI, and is
 listed in [quality.md](../quality.md) under the planned command name
@@ -100,7 +143,9 @@ listed in [quality.md](../quality.md) under the planned command name
 
 ### Tooling verification (2026-12-19)
 
-Verified from the sources linked here, on 2026-12-19:
+Verified from the sources linked here, on 2026-12-19. These checks informed
+the plugin decision above. `eslint-plugin-tailwindcss` is not used; its
+entry is kept as a historical comparison.
 
 - **`eslint-plugin-better-tailwindcss`**
   ([README](https://github.com/schoero/eslint-plugin-better-tailwindcss),
@@ -124,7 +169,7 @@ Verified from the sources linked here, on 2026-12-19:
     `tailwindConfig` is for v3-style JS configs.
   - Stylistic rules report as warnings by default; a `recommended-error`
     config reports every rule as an error.
-- **`eslint-plugin-tailwindcss`**
+- **`eslint-plugin-tailwindcss`** (not used; comparison only)
   ([README at v4.4.0](https://github.com/francoismassart/eslint-plugin-tailwindcss/blob/v4.4.0/README.md),
   [npm](https://www.npmjs.com/package/eslint-plugin-tailwindcss)):
   - Latest release v4.4.0, published 2026-08-21
@@ -147,28 +192,53 @@ Verified from the sources linked here, on 2026-12-19:
   ("Disallow specified modules when loaded by `import`", supports patterns)
   and [`no-restricted-syntax`](https://eslint.org/docs/latest/rules/no-restricted-syntax)
   ("Disallow specified syntax", using AST selectors) exist.
+- **`@eslint-community/eslint-plugin-eslint-comments`**
+  ([npm](https://www.npmjs.com/package/@eslint-community/eslint-plugin-eslint-comments)):
+  latest release v4.8.1, published 2026-09-12. The rule
+  [`require-description`](https://github.com/eslint-community/eslint-plugin-eslint-comments/blob/main/docs/rules/require-description.md)
+  exists, full name `@eslint-community/eslint-comments/require-description`;
+  it reports directive comments, including `eslint-disable`, that have no
+  `-- description`.
 - **Tailwind v4 theme:** a default theme namespace can be removed with
   `--color-*: initial`, and the whole default theme with `--*: initial`
   ([theme docs](https://tailwindcss.com/docs/theme)). Spacing utilities such
   as `p-<number>` compile to `calc(var(--spacing) * <number>)`
   ([padding docs](https://tailwindcss.com/docs/padding)).
+- **Tailwind v4 theme namespaces** (the
+  [namespace table](https://tailwindcss.com/docs/theme#theme-variable-namespaces),
+  docs v4.3) used by the decided tokens: `--color-*` (colors), `--font-*`
+  (font family), `--text-*` (font size), `--font-weight-*` (font weight),
+  `--leading-*` (line height), `--tracking-*` (letter spacing), `--spacing-*`
+  (spacing and sizing), `--radius-*` (border radius), `--shadow-*` (box
+  shadow), `--breakpoint-*` (responsive variants), and `--ease-*` (transition
+  timing function).
+- **No z-index or duration namespace.** The namespace table has no entry for
+  z-index or transition duration. `z-<number>` compiles to
+  `z-index: <number>` ([z-index docs](https://tailwindcss.com/docs/z-index))
+  and `duration-<number>` to `transition-duration: <number>ms`
+  ([transition-duration docs](https://tailwindcss.com/docs/transition-duration)).
+  Implementation note: the named z-layer tokens need custom `@utility` or
+  `@theme` work, and the duration tokens need either that or a lint
+  restriction to the allowed `duration-<number>` values. This is an
+  implementation detail, not a new decision.
 
 Not verified, or ambiguous:
 
-- `eslint-plugin-tailwindcss` still has an old `master` branch whose README
-  says v4 development is "ongoing" with only partial beta support, while the
-  default `v4` branch and the v4.4.0 README say it is made for v4. The `v4`
-  branch is taken as current. Neither plugin was installed or tried against
-  this stack, so v4 support is documented, not tested.
-- Whether `no-unknown-classes` or `no-custom-classname` reject default
-  Tailwind classes (for example `bg-red-500`) once the default theme
-  namespaces are reset to `initial` is expected but not tested.
-- Limiting spacing to an agreed scale is **not** covered by unknown-class
-  rules alone: in v4 any `p-<number>` is a valid class. A candidate is a
-  `no-restricted-classes` pattern or a custom local rule; not tested.
+- (Comparison only.) `eslint-plugin-tailwindcss` still has an old `master`
+  branch whose README says v4 development is "ongoing" with only partial beta
+  support, while the default `v4` branch and the v4.4.0 README say it is made
+  for v4. Neither plugin was installed or tried against this stack, so v4
+  support is documented, not tested.
+- Whether `no-unknown-classes` rejects default Tailwind classes (for example
+  `bg-red-500`) once the default theme namespaces are reset to `initial` is
+  expected but not tested.
+- Limiting spacing to the decided steps is **not** covered by unknown-class
+  rules alone: in v4 any `p-<number>` is a valid class. The decided
+  `no-restricted-classes` regex is not tested.
 - Whether `no-restricted-syntax` selectors are enough for raw hex/`rgb()`/
-  `hsl()` literals, inline `style` values, and raw `<button>`/`<input>`
-  elements, or whether custom local rules are needed, is not tested.
+  `hsl()` literals, the inline `style` rule, and the raw-element rule, or
+  which of these need small local rules, is not tested.
+- How the CI gate counts `eslint-disable` comments is not designed.
 - No stylelint rule set for the token file was checked.
 
 ## Alternatives considered
@@ -178,6 +248,11 @@ Not verified, or ambiguous:
 - Other component libraries or styling approaches: none recorded; not
   evaluated in depth.
 - Warm cream/caramel style: considered, not chosen.
+- `eslint-plugin-tailwindcss`: considered, not chosen (owner-delegated,
+  2026-12-19). In the comparison above it listed no duplicate-class rule and
+  had no release since 2026-08-21.
+- Spacing scales other than the 4px grid with the listed steps: not chosen
+  (owner-delegated, 2026-12-19).
 
 ## Consequences
 
@@ -186,21 +261,22 @@ Not verified, or ambiguous:
 - tweakcn adds no runtime or build dependency; it is used once, for the
   initial token set only.
 - App code loses the freedom to use one-off values; any needed value must
-  first become a token or a shared `ui/` component.
+  first become a token or a shared `ui/` component. Dark mode is a token
+  swap, not `dark:` overrides in feature code.
 - A design-system violation fails lint, the quality gate, and CI
-  ([quality.md](../quality.md)).
-- Some checks (the spacing scale, raw elements, imports outside `ui/`) may
-  need custom local ESLint rules, which then have to be written and tested.
+  ([quality.md](../quality.md)). Every rule needs a rule test that proves it
+  fails on a bad sample, and every disable needs a description and is counted.
+- The raw-element, import, and inline `style` rules need ESLint core
+  restricted-syntax/imports rules or small local rules, which then have to be
+  written and tested. The named z-layer and duration tokens need extra theme
+  or lint work, because Tailwind v4 has no theme namespace for them.
 - Nothing is implemented. The rules, the gate, and the `lint:design` command
   do not exist until code lands and the owner accepts this ADR.
 
 ## Open questions
 
-- **ESLint plugin:** `eslint-plugin-better-tailwindcss` or
-  `eslint-plugin-tailwindcss`.
-- **Spacing scale:** a 4px grid or another scale, and which steps are allowed.
 - How the light and dark themes relate to the Liquid Glass CSS approximation
   in [0005](0005-client-app-and-ui-stack.md).
-- Acceptance of the proposed parts of this ADR (the stack and the lint
-  enforcement) by the project owner. Tracked in
+- Acceptance of this ADR as a whole by the project owner, including the stack,
+  the lint enforcement, and the owner-delegated decisions. Tracked in
   [CONTEXT.md](../../CONTEXT.md).

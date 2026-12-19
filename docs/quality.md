@@ -50,22 +50,35 @@ until it is filled in together with the code that implements it.
 
 ### Design-system lint (proposed)
 
-Proposed in [ADR 0013](adr/0013-design-system.md), which the project owner
-has not accepted yet. If accepted, the web UI gets an ESLint-based
+Defined in [ADR 0013](adr/0013-design-system.md), which the project owner
+has not accepted as a whole yet. The web UI gets an ESLint-based
 design-system gate. A violation fails lint, and therefore fails the quality
-gate and CI. The gate covers five groups:
+gate and CI.
 
-1. ESLint with a Tailwind plugin (`eslint-plugin-better-tailwindcss` or
-   `eslint-plugin-tailwindcss`; not chosen).
-2. Tailwind class rules: no arbitrary values, only classes from the token
-   scale, no conflicting or duplicate classes, canonical class order, and
-   spacing limited to the agreed scale.
-3. TSX rules: no raw hex, `rgb()`, or `hsl()` colors and no inline `style`
-   colors or spacing.
-4. Custom local ESLint rules where plugins cannot help, such as importing UI
-   primitives only from the shared `ui/` package and no raw `<button>` or
-   `<input>` in feature code.
-5. Optional stylelint for the token CSS file only.
+The plugin and the rules were decided by the assistant on the owner's
+explicit delegation (owner-delegated, 2026-12-19):
+
+- **Plugin:** `eslint-plugin-better-tailwindcss` with its `recommended-error`
+  config and `entryPoint` set to the token CSS file, plus ESLint core
+  `no-restricted-syntax` and `no-restricted-imports` and small local rules.
+  `eslint-plugin-tailwindcss` is not used.
+- **Enforced categories:** spacing on a 4px grid with a fixed step list;
+  typography (Geist, fixed sizes and weights, token line height and letter
+  spacing); radius; semantic colors only, with the default palette removed
+  and no raw color values in TSX; border width and shadows; sizes and icon
+  sizes; named z-index layers; default breakpoints only; motion tokens; dark
+  mode by token swap with no `dark:` color overrides in feature code; no
+  arbitrary values, no `!` modifier, classes only through `cn()`/`cva`, and
+  canonical order; no raw form or dialog elements and no primitive imports
+  outside `ui/`; no inline `style` outside a documented allowlist.
+- **Rule tests:** every rule has a rule test that proves it fails on a bad
+  sample. The first implementation task writes them; nothing is installed or
+  tested yet.
+- **Disables:** an `eslint-disable` of a design rule needs a description, no
+  blanket file-level disables are allowed, and the CI gate counts the
+  disables.
+
+Whether stylelint is also used for the token CSS file is still proposed.
 
 The gate would run in the root quality runner and in CI, like the other
 gates. The planned command name is `lint:design`; it **does not exist yet**,
