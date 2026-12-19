@@ -7,12 +7,37 @@ import { takePairingFragment } from "./features/connection";
 const container = document.getElementById("root");
 if (container === null) throw new Error("Missing #root element in index.html");
 
-// Taken once, before the first render: the token leaves the address bar and
-// history immediately and is redeemed at most once, also under StrictMode.
-const pairingLink = takePairingFragment();
+const root = createRoot(container);
 
-createRoot(container).render(
-  <StrictMode>
-    <App pairingLink={pairingLink} />
-  </StrictMode>,
-);
+// Dev only (removed from production builds): the design preview on fixture
+// data. `#design-preview` is the width switch, `#design-preview-app` the app
+// shell inside its frame, which never reaches an engine.
+if (
+  import.meta.env.DEV &&
+  (window.location.hash === "#design-preview" ||
+    window.location.hash === "#design-preview-app")
+) {
+  const frame = window.location.hash === "#design-preview-app";
+  void Promise.all([
+    import("./preview/DesignPreview"),
+    frame ? import("./preview/api") : null,
+  ]).then(([{ DesignPreview, DesignPreviewApp }, api]) => {
+    // Before the first render, so the shell's requests get fixture answers.
+    api?.installFixtureApi();
+    root.render(
+      <StrictMode>
+        {frame ? <DesignPreviewApp /> : <DesignPreview />}
+      </StrictMode>,
+    );
+  });
+} else {
+  // Taken once, before the first render: the token leaves the address bar and
+  // history immediately and is redeemed at most once, also under StrictMode.
+  const pairingLink = takePairingFragment();
+
+  root.render(
+    <StrictMode>
+      <App pairingLink={pairingLink} />
+    </StrictMode>,
+  );
+}
