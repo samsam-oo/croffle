@@ -1,0 +1,43 @@
+# 0007 — Pairing and authentication
+
+- Status: accepted
+- Date: 2026-12-19
+- Deciders: project owner
+
+## Context
+
+croffle runs a single engine for a single user ([0001](0001-product-scope-and-architecture.md)). A username/password system would add account management, password storage and recovery flows that a single-user deployment does not need. The engine port is exposed to the internet, so whatever replaces passwords must resist guessing and replay. Nodes also connect to the engine and need their own trust relationship, with limits on what the engine may do on each node.
+
+## Decision
+
+- Devices pair with the engine through a pairing link: the engine URL plus a random pairing token. There is no username or password.
+- Pairing tokens:
+  - carry at least 128 bits of randomness;
+  - are single-use;
+  - have a short time-to-live;
+  - are stored only as a hash, never in plain form;
+  - are rate limited on redemption attempts.
+- After a successful pairing the engine issues a per-device key. Later requests authenticate with that key, not with the pairing token.
+- Paired devices are listed in the app and can be revoked from it.
+- Nodes pair the same way. A pending node is approved in the app, and the approval grants per-node scopes: `shell`, `files`, `screen`. The engine may only use the capabilities a node has been granted.
+- Logging in with an OLLO account is optional. It is needed only for push notifications ([0009](0009-channels-and-push.md)) and OLLO cloud features; the engine works without it.
+- Permissions are open by default. Only risky actions require explicit user approval.
+
+## Alternatives considered
+
+- Username and password: rejected; unnecessary for a single-user engine and adds credential storage and recovery.
+- Mandatory OLLO account: rejected; the engine must be usable self-hosted without an external account.
+- Approval for every action: rejected; too much friction for a personal bot platform.
+
+## Consequences
+
+- The pairing token is the only secret needed to join; its entropy, single use, TTL and rate limiting are the primary defense and must not be weakened.
+- Device keys become long-lived credentials; revocation must take effect immediately on live connections.
+- Node scopes must be enforced by the engine and checked again by the node, not just shown in the UI.
+- Open-by-default permissions mean the classification of "risky" actions carries real security weight.
+- Further security principles are in [0012](0012-security-principles.md) and [../security.md](../security.md).
+
+## Open questions
+
+- Exact list of risky actions that require approval.
+- Concrete pairing token TTL value and rate-limit thresholds.
