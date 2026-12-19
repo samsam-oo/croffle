@@ -55,7 +55,15 @@ const commands: readonly { readonly usage: string; readonly what: string }[] = [
     what: "writes the lines that follow to a file",
   },
   { usage: "/read <path>", what: "reads a file" },
-  { usage: "/run @2 <command>", what: "picks node 2 explicitly" },
+  { usage: "/run@2 <command>", what: "picks node 2 explicitly" },
+  {
+    usage: "/say <platform> <text>",
+    what: "sends to the linked slack, discord, or telegram room",
+  },
+  {
+    usage: "/react <platform> <message-id> <emoji>",
+    what: "reacts to a message from that room",
+  },
 ];
 
 export function HelpDialog() {
@@ -88,6 +96,15 @@ export function HelpDialog() {
                 </li>
               ))}
             </ul>
+          </Section>
+          <Section id="help-channels" title="Linked rooms">
+            <p>
+              The engine operator can link one Slack, Discord, or Telegram room
+              per platform. Its messages appear in the conversation marked as
+              external and untrusted; they never run commands or reach a bot on
+              their own. Replies and reactions go only to that room, and text
+              that looks sensitive waits for approval.
+            </p>
           </Section>
           <Section id="help-nodes" title="Nodes and screens">
             <p>

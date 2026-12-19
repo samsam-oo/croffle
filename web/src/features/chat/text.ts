@@ -135,6 +135,83 @@ export function parseAction(text: string): Action | null {
   return { verb, node: nodeId, target, contents: null };
 }
 
+/** Chat platforms the engine can link one room each of. */
+export const PLATFORMS = ["slack", "discord", "telegram"] as const;
+export type Platform = (typeof PLATFORMS)[number];
+
+export const platformNames: Readonly<Record<Platform, string>> = {
+  slack: "Slack",
+  discord: "Discord",
+  telegram: "Telegram",
+};
+
+function isPlatform(value: string): value is Platform {
+  return (PLATFORMS as readonly string[]).includes(value);
+}
+
+/** A message ID as the engine stores it for an incoming channel message. */
+const MESSAGE_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
+
+/** `/say` or `/react` to the linked room of one platform. */
+export type ChannelCommand =
+  | { readonly verb: "say"; readonly platform: Platform; readonly text: string }
+  | {
+      readonly verb: "react";
+      readonly platform: Platform;
+      readonly message: string;
+      readonly emoji: string;
+    };
+
+/**
+ * Parses `/say <platform> <text>` and `/react <platform> <message-id>
+ * <emoji>` the way the engine does; null means not a channel command. The
+ * engine decides and binds the room; this only labels what it shows.
+ */
+export function parseChannelCommand(text: string): ChannelCommand | null {
+  const match = /^\/(say|react)\s+(\S+)(?:\s+([\s\S]*))?$/u.exec(
+    text.trimStart(),
+  );
+  if (match === null) {
+    return null;
+  }
+  const [, verb, platform, rest = ""] = match;
+  if (platform === undefined || !isPlatform(platform)) {
+    return null;
+  }
+  const body = rest.trim();
+  if (verb === "say") {
+    return body === "" ? null : { verb, platform, text: body };
+  }
+  const args = body.split(/\s+/u);
+  const [message = "", emoji = ""] = args;
+  return args.length === 2 && MESSAGE_ID.test(message)
+    ? { verb: "react", platform, message, emoji }
+    : null;
+}
+
+/** An incoming message from a linked room, as the engine logs it. */
+export interface ChannelMessage {
+  readonly platform: Platform;
+  readonly message: string;
+  /** Untrusted external text; may be empty. */
+  readonly text: string;
+}
+
+/** Splits a `channel` event's `<platform> <message-id>\n<text>`; null if malformed. */
+export function parseChannelEvent(text: string): ChannelMessage | null {
+  const newline = text.indexOf("\n");
+  const head = newline === -1 ? text : text.slice(0, newline);
+  const [platform = "", message = "", ...extra] = head.split(" ");
+  if (extra.length > 0 || !isPlatform(platform) || !MESSAGE_ID.test(message)) {
+    return null;
+  }
+  return {
+    platform,
+    message,
+    text: newline === -1 ? "" : text.slice(newline + 1),
+  };
+}
+
 export const actionLabels: Readonly<Record<ActionVerb, string>> = {
   run: "Run command",
   read: "Read file",
@@ -143,7 +220,21 @@ export const actionLabels: Readonly<Record<ActionVerb, string>> = {
 };
 
 /** Short, actionable copy for engine error codes; unknown codes stay visible. */
-export function errorMessage(code: string): string {
+export function errorMessage(code: string, channel = false): string {
+  if (channel) {
+    switch (code) {
+      case "unavailable":
+        return "Not sent. No room is linked for this platform, or it could not be reached.";
+      case "forbidden":
+        return "Not allowed. The device that links this room is no longer active.";
+      case "invalid":
+        return "Rejected as invalid. Check the command format and use a message ID from the linked room.";
+      case "limited":
+        return "Too many messages to this room. Try again shortly.";
+      case "conflict":
+        return "Not sent. The linked room changed since the approval.";
+    }
+  }
   switch (code) {
     case "unavailable":
       return "Unavailable. No reply came back, or no online node has the needed scope.";

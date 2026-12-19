@@ -14,12 +14,15 @@
  * adapter, serving web/dist; pairs a device through the pairing form, a
  * node through `croffle-node pair` on stdin, and grants the node in the app.
  * It then checks Echo chat, `/run` output, a denied and an approved risky
- * action, the live viewer against a loopback mock VNC server (view-only
- * preview, takeover input), a second device paired from a `#pair=` link
- * seeing the same conversation and revoked from the first, the stored key
+ * action, that `/say` to an unlinked platform is refused without being
+ * stored, the first-use usage report question (opted out) and Settings with
+ * the optional OLLO login absent, the live viewer against a loopback mock
+ * VNC server (view-only preview, takeover input), a second device paired
+ * from a `#pair=` link seeing the same conversation and the engine-wide
+ * answer, revoked from the first, the stored key
  * surviving a browser restart without pairing again, accessibility with axe
  * in both themes and on a narrow screen, and that no request leaves the
- * engine origin or carries a key in its URL.
+ * engine origin, carries a key in its URL, or sends a usage report.
  *
  * Everything runs in a private temporary directory that is deleted at the
  * end, also after a failure. Pairing links, tokens, and keys are never
@@ -317,6 +320,10 @@ function guard(context, origin, label) {
     if (HEX_KEY.test(url) || /pair/i.test(new URL(url).search)) {
       problems.push(`${label}: ${kind} URL carries a credential`);
     }
+    // The run opts out and the engine has no report endpoint.
+    if (target.pathname === "/api/telemetry/report") {
+      problems.push(`${label}: usage report sent`);
+    }
   };
   const watch = (page) => {
     page.on("request", (request) => inspect("request", request.url()));
@@ -530,6 +537,36 @@ function conversation(page) {
   return page.getByRole("log", { name: /^Conversation with / });
 }
 
+function usageQuestion(page) {
+  return page.getByRole("region", { name: "Share usage and crash reports?" });
+}
+
+/** Opens Settings and checks the stored choice and the absent OLLO login. */
+async function checkSettings(page, label) {
+  await page
+    .getByRole("banner")
+    .getByRole("button", { name: "Settings", exact: true })
+    .click();
+  const dialog = await visible(page.getByRole("dialog", { name: "Settings" }));
+  const toggle = dialog.getByRole("checkbox", {
+    name: "Send usage and crash reports",
+  });
+  await visible(toggle);
+  check(!(await toggle.isChecked()), "Settings shows reports as on");
+  await visible(
+    dialog.getByText(
+      "Not set up on this engine. croffle works fully without it.",
+    ),
+  );
+  check(
+    (await dialog.getByLabel("One-time code").count()) === 0,
+    "OLLO login offered without an OLLO endpoint",
+  );
+  await axe(page, label);
+  await page.keyboard.press("Escape");
+  await gone(dialog);
+}
+
 async function send(page, text) {
   await page.getByRole("textbox", { name: "Message" }).fill(text);
   await page.getByRole("button", { name: "Send message" }).click();
@@ -624,6 +661,13 @@ async function demo(work) {
   await gone(pairingField(page));
   await assertNoKeyInDom(page, "after pairing");
   await assertKeyStored(page, "after pairing");
+  const question = await visible(usageQuestion(page));
+  check(
+    await question
+      .getByRole("checkbox", { name: "Send usage and crash reports" })
+      .isChecked(),
+    "the usage report question does not start checked",
+  );
   const firstDevices = await devices(engineEnv);
   check(
     firstDevices.filter((entry) => entry.kind === "device").length === 1,
@@ -638,6 +682,15 @@ async function demo(work) {
   await axe(page, "the paired app (dark)");
   await screenshot(page, shots, "paired-dark");
   await page.getByRole("button", { name: "Switch to light theme" }).click();
+
+  // The first-use question: opt out, then confirm it in Settings.
+  await question
+    .getByRole("checkbox", { name: "Send usage and crash reports" })
+    .click();
+  await question.getByRole("button", { name: "Save choice" }).click();
+  await gone(question);
+  await checkSettings(page, "settings");
+  log("usage reports opted out; Settings shows no OLLO login");
 
   // Node: paired through the operator CLI on stdin, granted in the app.
   const nodeState = path.join(work, "node-state");
@@ -731,6 +784,21 @@ async function demo(work) {
   );
   log("approved action ran on the node");
 
+  // No room is linked for any platform: /say is refused and never stored.
+  const say = `/say slack e2e ${tag}`;
+  await send(page, say);
+  await visible(
+    page.getByRole("alert").filter({
+      hasText: "The engine could not finish this request.",
+    }),
+  );
+  await sleep(1_000);
+  check(
+    (await chat.getByText(say, { exact: true }).count()) === 0,
+    "a refused /say was stored",
+  );
+  log("/say to an unlinked platform was refused");
+
   // Live screen: noVNC through the engine and node to the mock VNC server.
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   const viewer = await visible(
@@ -807,6 +875,12 @@ async function demo(work) {
     conversation(secondPage).getByText(echo, { exact: true }),
     2,
   );
+  // Settings shows the loaded engine-wide answer; no question is left.
+  await checkSettings(secondPage, "settings (device 2)");
+  check(
+    (await usageQuestion(secondPage).count()) === 0,
+    "device 2 was asked again after the engine-wide answer",
+  );
   const known = new Set(firstDevices.map((entry) => entry.id));
   const secondId = (await devices(engineEnv)).find(
     (entry) => entry.kind === "device" && !known.has(entry.id),
@@ -860,6 +934,7 @@ async function demo(work) {
   await visible(connection(page));
   await axe(page, "the paired app (narrow)");
   await screenshot(page, shots, "narrow");
+  await checkSettings(page, "settings (narrow)");
   await page.setViewportSize(DESKTOP);
 
   // Disconnect forgets the key on this browser.

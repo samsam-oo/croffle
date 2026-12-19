@@ -6,7 +6,13 @@ import { Button, cn } from "../../ui";
 import { actorName } from "./actors";
 import { Outcome } from "./Outcome";
 import { PlainText } from "./PlainText";
-import { actionLabels, parseAction, reveal } from "./text";
+import {
+  actionLabels,
+  parseAction,
+  parseChannelCommand,
+  platformNames,
+  reveal,
+} from "./text";
 import type { Item } from "./timeline";
 
 type Approval = Extract<Item, { type: "approval" }>;
@@ -14,9 +20,19 @@ type Approval = Extract<Item, { type: "approval" }>;
 /** The action awaiting a decision, exactly as it will run, hidden characters shown. */
 function ActionDetails({ text }: { readonly text: string }) {
   const action = parseAction(text);
+  const channel = action ? null : parseChannelCommand(text);
   const hidden = reveal(text, true).some((segment) => segment.hidden);
   return (
     <div className="flex min-w-0 flex-col gap-2">
+      {channel ? (
+        <p className="text-sm text-muted-foreground">
+          <span className="font-medium text-foreground">
+            {channel.verb === "say" ? "Send message" : "Add reaction"}
+          </span>{" "}
+          to the {platformNames[channel.platform]} room linked when this was
+          requested
+        </p>
+      ) : null}
       {action ? (
         <p className="text-sm text-muted-foreground">
           <span className="font-medium text-foreground">
@@ -144,7 +160,11 @@ export function ApprovalCard({
       {decision ? (
         <p className="text-sm text-muted-foreground">
           {title} by {actorName(decision.actorId, engine)}
-          {decision.approve && !outcome ? " · running on a node" : null}
+          {decision.approve && !outcome
+            ? parseChannelCommand(approval.action)
+              ? " · sending"
+              : " · running on a node"
+            : null}
         </p>
       ) : (
         <div className="flex flex-wrap items-center gap-2">

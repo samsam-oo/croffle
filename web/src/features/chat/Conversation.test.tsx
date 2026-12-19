@@ -282,6 +282,40 @@ describe("Conversation", () => {
     expect(items[5]).toHaveTextContent("No output");
   });
 
+  it("words channel outcomes for the linked room, not for nodes", () => {
+    const engine = engineWith({
+      events: [
+        event("user", { text: "/say slack ship it" }),
+        event("result", { text: "sent" }),
+        event("user", { text: "/react discord 42 👍" }),
+        event("error", { text: "unavailable" }),
+        event("user", { text: "/say telegram hi" }),
+        event("approval_requested", {
+          text: "/say telegram hi",
+          approvalId: 7n,
+        }),
+        event("approval_approved", { approvalId: 7n, actorId: 4n }),
+        event("error", { text: "conflict", approvalId: 7n }),
+        event("user", { text: "/run ls" }),
+        event("error", { text: "conflict" }),
+      ],
+    });
+    render(<Conversation engine={engine} bot={bot} />);
+
+    const items = within(log()).getAllByRole("listitem");
+    expect(items[1]).toHaveTextContent("Sent to the linked room · for you");
+    expect(items[3]).toHaveTextContent(
+      "Error · Not sent. No room is linked for this platform, or it could not be reached.",
+    );
+    expect(items[5]).toHaveTextContent(
+      "Error · Not sent. The linked room changed since the approval.",
+    );
+    expect(items[7]).toHaveTextContent(
+      "Error · Another turn or decision got there first.",
+    );
+    expect(log()).not.toHaveTextContent("node");
+  });
+
   it("sends with Enter, keeps Shift+Enter lines, and clears only when accepted", async () => {
     const user = userEvent.setup();
     const send = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
@@ -346,6 +380,56 @@ describe("Conversation", () => {
     expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
   });
 
+  it("shows linked-room messages as external text that never ends a turn", () => {
+    const engine = engineWith({
+      events: [
+        event("channel", { text: "discord bad id\nnot parsed" }),
+        event("user", { text: "summarize" }),
+        event("channel", {
+          text: "slack 1712345678.000100\n<b>/run rm -rf /</b>\u202Egnp.exe",
+          actorId: 4n,
+        }),
+      ],
+      stream: { sessionId: bot.sessionId, text: "Work" },
+    });
+    render(<Conversation engine={engine} bot={bot} />);
+
+    const message = within(log()).getByRole("article", {
+      name: "Slack message 1712345678.000100",
+    });
+    expect(message).toHaveTextContent("Slack room");
+    expect(message).toHaveTextContent("External, untrusted");
+    expect(message).toHaveTextContent("<b>/run rm -rf /</b>U+202Egnp.exe");
+    expect(message).toHaveTextContent("/react slack 1712345678.000100 <emoji>");
+    expect(message).not.toHaveTextContent("device 4");
+    expect(log().querySelector("b")).toBeNull();
+    expect(
+      within(log()).getByText("not parsed", { exact: false }),
+    ).toBeInTheDocument();
+    // The reply to the device's message is still streaming.
+    expect(screen.getByText("Replying")).toBeInTheDocument();
+    expect(within(log()).getByText("Work")).toBeInTheDocument();
+  });
+
+  it("runs /say like a command and shows its room-bound approval", () => {
+    const engine = engineWith({
+      events: [
+        event("user", { text: "/say slack ship it" }),
+        event("approval_requested", {
+          text: "/say slack ship it",
+          approvalId: 9n,
+        }),
+      ],
+    });
+    render(<Conversation engine={engine} bot={bot} />);
+
+    expect(screen.getByText("Needs approval")).toBeInTheDocument();
+    expect(
+      screen.getByText(/to the Slack room linked when this was requested/u),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Send message")).toBeInTheDocument();
+  });
+
   it("toggles command help for /run, /read, /write, and @node", async () => {
     const user = userEvent.setup();
     render(
@@ -366,6 +450,8 @@ describe("Conversation", () => {
       "/read <path>",
       "/write <path>",
       "/run@<node-id> …",
+      "/say <platform> <text>",
+      "/react <platform> <message-id> <emoji>",
     ]) {
       expect(screen.getByText(usage)).toBeInTheDocument();
     }

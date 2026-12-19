@@ -5,6 +5,7 @@ import { BotAvatar } from "../bots/BotAvatar";
 import { Badge, cn, type BadgeProps } from "../../ui";
 import { actorName } from "./actors";
 import { ApprovalCard } from "./ApprovalCard";
+import { ChannelEntry } from "./ChannelEntry";
 import { CommandHelp } from "./CommandHelp";
 import { Composer } from "./Composer";
 import { Outcome } from "./Outcome";
@@ -15,7 +16,7 @@ import {
   type Activity,
   type Item,
 } from "./timeline";
-import { parseAction } from "./text";
+import { parseAction, parseChannelCommand } from "./text";
 
 const activityBadges: Readonly<
   Record<Activity, { label: string; variant: BadgeProps["variant"] }>
@@ -52,7 +53,9 @@ function Entry({
                 max-w-full rounded-lg bg-muted px-4 py-2 leading-normal
                 wrap-break-word whitespace-pre-wrap text-foreground
               `,
-              parseAction(item.text) ? "font-mono text-sm" : "text-base",
+              parseAction(item.text) || parseChannelCommand(item.text)
+                ? "font-mono text-sm"
+                : "text-base",
             )}
           >
             <PlainText text={item.text} />
@@ -83,6 +86,12 @@ function Entry({
       return (
         <li className="flex flex-col">
           <ApprovalCard approval={item} engine={engine} />
+        </li>
+      );
+    case "channel":
+      return (
+        <li className="flex flex-col pr-12">
+          <ChannelEntry message={item} />
         </li>
       );
     case "outcome":
