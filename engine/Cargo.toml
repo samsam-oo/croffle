@@ -20,6 +20,7 @@ axum = { version = "0.8.9", default-features = false, features = ["matched-path"
 hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["http1", "server", "server-graceful", "service", "tokio"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio"] }
+subtle = { version = "2.6", default-features = false }
 tokio = { version = "1.54.2", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "json", "std"] }

@@ -72,7 +72,7 @@ async fn invalid_settings_fail_without_echoing_values() {
     let good_url = format!("postgres://croffle_engine:{FAKE_PASSWORD}@db.example.com/croffle");
     let bad_url = format!("mysql://croffle_engine:{FAKE_PASSWORD}@db.example.com/croffle");
     let bad_bind = format!("{FAKE_PASSWORD}:3000");
-    let cases: [(&[(&str, &str)], &str); 4] = [
+    let cases: [(&[(&str, &str)], &str); 7] = [
         (&[("DATABASE_URL", &bad_url)], "DATABASE_URL"),
         (
             &[("DATABASE_URL", &good_url), ("BIND_ADDR", &bad_bind)],
@@ -85,6 +85,24 @@ async fn invalid_settings_fail_without_echoing_values() {
         (
             &[("DATABASE_URL", &good_url), ("RUST_LOG", "sqlx=trace")],
             "RUST_LOG",
+        ),
+        (
+            &[
+                ("DATABASE_URL", &good_url),
+                ("CROFFLE_ALLOW_PUBLIC", "true"),
+            ],
+            "CROFFLE_ALLOW_PUBLIC",
+        ),
+        (
+            &[
+                ("DATABASE_URL", &good_url),
+                ("CROFFLE_PROXY_KEY", FAKE_PASSWORD),
+            ],
+            "CROFFLE_PROXY_KEY",
+        ),
+        (
+            &[("DATABASE_URL", &good_url), ("CROFFLE_PROXY_KEY", "")],
+            "CROFFLE_PROXY_KEY",
         ),
     ];
     for (env, variable) in cases {

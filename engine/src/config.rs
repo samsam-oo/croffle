@@ -12,6 +12,8 @@ use std::str::FromStr;
 
 use sqlx::postgres::PgConnectOptions;
 
+use crate::ingress::IngressPolicy;
+
 /// Name of the variable holding the PostgreSQL connection URL (required).
 pub const DATABASE_URL: &str = "DATABASE_URL";
 /// Name of the variable holding the HTTP listen address (optional).
@@ -28,6 +30,7 @@ const APPLICATION_NAME: &str = "croffle-engine";
 pub struct Config {
     database: PgConnectOptions,
     bind_addr: SocketAddr,
+    ingress: IngressPolicy,
 }
 
 impl Config {
@@ -41,9 +44,11 @@ impl Config {
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<OsString>) -> Result<Self, ConfigError> {
         let database = database_from_lookup(&lookup)?;
         let bind_addr = bind_addr_from_lookup(&lookup)?;
+        let ingress = IngressPolicy::from_lookup(&lookup)?;
         Ok(Self {
             database,
             bind_addr,
+            ingress,
         })
     }
 
@@ -56,6 +61,11 @@ impl Config {
     pub fn bind_addr(&self) -> SocketAddr {
         self.bind_addr
     }
+
+    /// Admission policy for incoming requests.
+    pub fn ingress(&self) -> &IngressPolicy {
+        &self.ingress
+    }
 }
 
 impl fmt::Debug for Config {
@@ -65,6 +75,7 @@ impl fmt::Debug for Config {
         f.debug_struct("Config")
             .field("database", &"<redacted>")
             .field("bind_addr", &self.bind_addr)
+            .field("ingress", &self.ingress)
             .finish()
     }
 }
@@ -363,9 +374,27 @@ mod tests {
 
     #[test]
     fn debug_output_redacts_credentials() {
-        let shown = format!("{:?}", load(&[(DATABASE_URL, &db_url())]));
+        let key = "5ec2e7".repeat(10) + "abcd";
+        let config = load(&[(DATABASE_URL, &db_url()), (crate::ingress::PROXY_KEY, &key)]);
+        assert!(config.ingress().trusts_proxy());
+        let shown = format!("{config:?}");
         assert!(!shown.contains(SECRET), "{shown}");
+        assert!(!shown.contains("5ec2e7"), "{shown}");
         assert!(shown.contains("127.0.0.1:3000"), "{shown}");
+    }
+
+    #[test]
+    fn invalid_ingress_settings_fail_startup() {
+        let err = load_err(&[
+            (DATABASE_URL, &db_url()),
+            (crate::ingress::ALLOW_PUBLIC, "true"),
+        ]);
+        assert_eq!(err.variable(), crate::ingress::ALLOW_PUBLIC);
+        let err = load_err(&[
+            (DATABASE_URL, &db_url()),
+            (crate::ingress::PROXY_KEY, "not-a-key"),
+        ]);
+        assert_eq!(err.variable(), crate::ingress::PROXY_KEY);
     }
 
     #[test]

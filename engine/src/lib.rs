@@ -5,5 +5,6 @@ pub mod config;
 pub mod db;
 pub mod healthcheck;
 pub mod http;
+pub mod ingress;
 pub mod logging;
 pub mod server;

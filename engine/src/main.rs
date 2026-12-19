@@ -76,13 +76,19 @@ async fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let ingress = config.ingress();
     match listener.local_addr() {
-        Ok(addr) => tracing::info!(addr = %addr, "listening"),
+        Ok(addr) => tracing::info!(
+            addr = %addr,
+            ingress.allow_public = ingress.allow_public(),
+            ingress.trusted_proxy = ingress.trusts_proxy(),
+            "listening"
+        ),
         Err(err) => tracing::warn!(error = %err, "listening on an unknown address"),
     }
 
     let app = http::router(http::AppState::new(pool.clone()));
-    let result = server::serve(listener, app, shutdown_signal()).await;
+    let result = server::serve(listener, app, ingress.clone(), shutdown_signal()).await;
     pool.close().await;
     match result {
         Ok(()) => {

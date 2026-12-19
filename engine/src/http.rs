@@ -123,10 +123,22 @@ async fn harden(request: Request, next: Next) -> Response {
             Err(_) => json(StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"timeout"}"#),
         }
     };
+    add_security_headers(&mut response);
+    response
+}
+
+fn add_security_headers(response: &mut Response) {
     let headers = response.headers_mut();
     for (name, value) in SECURITY_HEADERS {
         headers.insert(name, HeaderValue::from_static(value));
     }
+}
+
+/// Response for a request the ingress policy denies: the same for every
+/// reason, with the security headers of every other response.
+pub(crate) fn forbidden() -> Response {
+    let mut response = json(StatusCode::FORBIDDEN, r#"{"error":"forbidden"}"#);
+    add_security_headers(&mut response);
     response
 }
 
@@ -159,7 +171,7 @@ async fn access_log(request: Request, next: Next) -> Response {
 
 /// Standard methods are logged by name; extension methods are client
 /// controlled and logged only as `OTHER`.
-fn method_label(method: &Method) -> &'static str {
+pub(crate) fn method_label(method: &Method) -> &'static str {
     match *method {
         Method::GET => "GET",
         Method::HEAD => "HEAD",

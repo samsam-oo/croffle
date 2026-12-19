@@ -7,6 +7,8 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use axum::Router;
+use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::{db, http, server};
 use sqlx::postgres::{PgConnectOptions, PgPool};
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
@@ -140,13 +142,21 @@ pub struct TestServer {
 
 impl TestServer {
     pub async fn start(pool: PgPool) -> Self {
+        Self::serve(
+            http::router(http::AppState::new(pool)),
+            IngressPolicy::default(),
+        )
+        .await
+    }
+
+    /// Serves any `app` behind the real listener and `ingress` policy.
+    pub async fn serve(app: Router, ingress: IngressPolicy) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind ephemeral port");
         let addr = listener.local_addr().expect("listener address");
         let (stop, stopped) = oneshot::channel::<()>();
-        let app = http::router(http::AppState::new(pool));
-        let task = tokio::spawn(server::serve(listener, app, async {
+        let task = tokio::spawn(server::serve(listener, app, ingress, async {
             // A dropped sender also stops the server.
             let _ = stopped.await;
         }));
