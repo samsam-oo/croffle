@@ -4,10 +4,10 @@
 - Date: 2026-12-19
 - Deciders: project owner
 - Note: on 2026-12-19 the project owner approved the defaults marked
-  "approved for M1" below as defaults for the M1 code. That approval does
-  not accept this ADR, or any other ADR, as a whole. The owner also
-  confirmed the shared schema licensing default. Only the AGPL version
-  ("only" or "or later") is pending.
+  "approved for M1" below as defaults for the M1 code. That approval
+  does not accept this ADR, or any other ADR, as a whole. The owner also
+  confirmed the shared schema licensing default and AGPL-3.0-or-later as
+  the AGPL version.
 
 ## Context
 
@@ -104,14 +104,15 @@ Defaults used by the M1 code until the owner accepts or replaces them.
     is linked into the Apache-2.0 node: it does not depend on `croffle-proto`
     or any other root-licensed code. Wire compatibility is proved by the
     shared byte vectors instead.
-
-### Pending owner decision
-
-13. **AGPL version.** The root `Cargo.toml` sets `license = "AGPL-3.0-only"`
-    in `[workspace.package]`, inherited by `croffle-engine` and
-    `croffle-proto`, until the owner decides between "only" and "or later".
-    `croffle-node` declares `Apache-2.0` explicitly and has its own
-    `node/LICENSE`.
+13. **AGPL version** (confirmed by the owner, 2026-12-19). The root, the
+    engine, `proto/`, and `web/` are licensed under AGPL-3.0-or-later,
+    clarifying the version policy of
+    [0010](0010-licensing-and-contributions.md). The root `Cargo.toml` sets
+    `license = "AGPL-3.0-or-later"` in `[workspace.package]`, inherited by
+    `croffle-engine` and `croffle-proto`; the private `web/` package is
+    covered by the root `LICENSE`. `croffle-node` stays `Apache-2.0`,
+    declared explicitly with its own `node/LICENSE`, and links no
+    root-licensed code.
 
 ## Alternatives considered
 
@@ -124,6 +125,8 @@ Defaults used by the M1 code until the owner accepts or replaces them.
 - Committing generated code: not chosen; it can drift from the schema.
 - An Apache-2.0 license or exception for shared schema code: not chosen by
   the owner (2026-12-19).
+- AGPL-3.0-only: not chosen by the owner (2026-12-19); AGPL-3.0-or-later
+  was confirmed instead.
 - Accepting unknown protobuf fields: not chosen for M1; the compatibility
   policy is open.
 - Defining event tables in the first migration: deferred until event storage
@@ -141,9 +144,9 @@ Defaults used by the M1 code until the owner accepts or replaces them.
 - One command runs every gate for every app; see [quality.md](../quality.md).
   It needs PostgreSQL server binaries on the machine or CI runner.
 - CI may test against a different PostgreSQL major version than Compose.
-- The Apache-2.0 node cannot link the AGPL-3.0 schema crate, so node-to-engine
-  messaging needs its own node-side implementation of the wire format or a
-  later licensing decision.
+- The Apache-2.0 node cannot link the AGPL-3.0-or-later schema crate, so
+  node-to-engine messaging needs its own node-side implementation of the
+  wire format or a later licensing decision.
 - The local stack's certificate is not trusted by browsers by default; it is
   for local checks only.
 - Moving to an engine-served UI later adds routes and a new trust boundary
@@ -153,7 +156,6 @@ Defaults used by the M1 code until the owner accepts or replaces them.
 ## Open questions
 
 - Acceptance of this ADR as a whole.
-- AGPL-3.0-only versus or-later ([0010](0010-licensing-and-contributions.md)).
 - Wire compatibility policy for unknown fields
   ([0003](0003-transport-and-wire-format.md)).
 - When the engine starts serving the web assets

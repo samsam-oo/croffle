@@ -68,8 +68,8 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## License
 
-The engine is licensed under AGPL-3.0 (see [LICENSE](LICENSE)); the root
-license also covers `proto/` and `web/`; no shared code is linked into the
-node. The `node/` directory carries its own Apache-2.0 license
+The engine is licensed under AGPL-3.0-or-later (see [LICENSE](LICENSE)); the
+root license also covers `proto/` and `web/`; no shared code is linked into
+the node. The `node/` directory carries its own Apache-2.0 license
 ([node/LICENSE](node/LICENSE)), and `image/` will when it is created. See
 [docs/adr/0010-licensing-and-contributions.md](docs/adr/0010-licensing-and-contributions.md).

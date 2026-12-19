@@ -3,6 +3,12 @@
 - Status: accepted
 - Date: 2026-12-19
 - Deciders: project owner
+- Clarification (2026-12-19): the decision above names AGPL-3.0 without a
+  version policy. The project owner has since confirmed
+  AGPL-3.0-or-later for the root, the engine, the shared schema (`proto/`),
+  and the web app (`web/`). This does not change the license family or the
+  original decision. The node stays under Apache-2.0 and does not link
+  root-licensed code ([0014](0014-m1-workspace-and-tooling.md)).
 
 ## Context
 

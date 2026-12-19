@@ -6,7 +6,7 @@ members = ["engine", "node", "proto"]
 edition = "2024"
 rust-version = "1.99.1"
 publish = false
-license = "AGPL-3.0-only"
+license = "AGPL-3.0-or-later"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
