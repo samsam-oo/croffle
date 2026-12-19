@@ -1,0 +1,301 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { Engine, NodeInfo } from "../connection";
+import { AddNode } from "./AddNode";
+import { INVITE_LIFETIME_MS, isLoopback } from "./invite";
+
+/** Not real secrets; fabricated so leaks into the page are easy to spot. */
+const KEY = "0123456789abcdef".repeat(4);
+const TOKEN = "fedcba98".repeat(8);
+const ORIGIN = window.location.origin;
+
+interface Call {
+  path: string;
+  method: string;
+  authorization: string | null;
+  body: unknown;
+}
+
+let calls: Call[];
+let reply: () => Response;
+
+function tokenReply(): Response {
+  return new Response(JSON.stringify({ token: TOKEN }), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function fakeEngine(nodes: readonly NodeInfo[] = []): Engine {
+  return {
+    status: "online",
+    error: null,
+    deviceId: 1n,
+    key: KEY,
+    bots: [],
+    nodes,
+    devices: [],
+    events: [],
+    pair: vi.fn(),
+    disconnect: vi.fn(),
+    send: vi.fn(() => true),
+    decide: vi.fn(),
+    cancel: vi.fn(() => Promise.resolve(true)),
+    grant: vi.fn(),
+    revoke: vi.fn(),
+    createBot: vi.fn(),
+    refresh: vi.fn(),
+  };
+}
+
+function setSecure(secure: boolean) {
+  Object.defineProperty(window, "isSecureContext", {
+    configurable: true,
+    value: secure,
+  });
+}
+
+beforeEach(() => {
+  calls = [];
+  reply = tokenReply;
+  setSecure(true);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((path: string, init: RequestInit) => {
+      calls.push({
+        path,
+        method: init.method ?? "GET",
+        authorization: new Headers(init.headers).get("Authorization"),
+        body: typeof init.body === "string" ? JSON.parse(init.body) : null,
+      });
+      return Promise.resolve(reply());
+    }),
+  );
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+async function openDialog(user: UserEvent) {
+  await user.click(screen.getByRole("button", { name: "Add node" }));
+  return screen.findByRole("dialog", { name: "Add node" });
+}
+
+function commands(dialog: HTMLElement): string[] {
+  return within(dialog)
+    .getAllByRole("group")
+    .flatMap((group) =>
+      Array.from(group.querySelectorAll("code"), (code) => code.textContent),
+    );
+}
+
+describe("Add node", () => {
+  it("issues a one-time link and copies it, never into the page or a command", async () => {
+    const user = userEvent.setup();
+    render(<AddNode engine={fakeEngine()} />);
+    const dialog = await openDialog(user);
+    const copyLink = within(dialog).getByRole("button", { name: "Copy link" });
+    await waitFor(() => {
+      expect(copyLink).toBeEnabled();
+    });
+    expect(calls).toEqual([
+      {
+        path: "/api/nodes/pair",
+        method: "POST",
+        authorization: `Bearer ${KEY}`,
+        body: {},
+      },
+    ]);
+
+    for (const os of ["Linux", "macOS", "Windows"]) {
+      await user.click(within(dialog).getByRole("button", { name: os }));
+      for (const method of ["Clipboard", "Terminal prompt"]) {
+        await user.click(within(dialog).getByRole("button", { name: method }));
+        for (const command of commands(dialog)) {
+          expect(command).not.toContain(TOKEN);
+          expect(command).not.toContain("pair=");
+          expect(command).not.toContain(ORIGIN);
+        }
+      }
+    }
+    expect(document.body.innerHTML).not.toContain(TOKEN);
+
+    await user.click(copyLink);
+    await expect(navigator.clipboard.readText()).resolves.toBe(
+      `${ORIGIN}/#pair=${TOKEN}`,
+    );
+    expect(within(dialog).getByRole("status")).toHaveTextContent("Link copied");
+
+    await user.click(within(dialog).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await openDialog(user);
+    await waitFor(() => {
+      expect(calls).toHaveLength(2);
+    });
+  });
+
+  it("shows install and pair lines that read the link from stdin", async () => {
+    const user = userEvent.setup();
+    render(<AddNode engine={fakeEngine()} />);
+    const dialog = await openDialog(user);
+
+    await user.click(within(dialog).getByRole("button", { name: "macOS" }));
+    await user.click(within(dialog).getByRole("button", { name: "Clipboard" }));
+    const install = within(dialog).getByRole("group", {
+      name: "Install and pair",
+    });
+    expect(install).toHaveTextContent(
+      "cargo install --locked --path node && pbpaste | croffle-node pair",
+    );
+
+    await user.click(within(dialog).getByRole("button", { name: "Windows" }));
+    expect(install).toHaveTextContent(
+      "cargo install --locked --path node; if ($?) { Get-Clipboard | croffle-node pair }",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Terminal prompt" }),
+    );
+    expect(install).toHaveTextContent(
+      "cargo install --locked --path node; if ($?) { croffle-node pair }",
+    );
+    expect(
+      within(
+        within(dialog).getByRole("group", {
+          name: "Pair only (already installed)",
+        }),
+      ).getByText("croffle-node pair", { selector: "code" }),
+    ).toBeInTheDocument();
+  });
+
+  it("drops an expired link and issues a new one on request", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<AddNode engine={fakeEngine()} />);
+    const dialog = await openDialog(user);
+    const copyLink = within(dialog).getByRole("button", { name: "Copy link" });
+    await waitFor(() => {
+      expect(copyLink).toBeEnabled();
+    });
+
+    await act(() => vi.advanceTimersByTimeAsync(INVITE_LIFETIME_MS));
+    expect(within(dialog).getByText(/This link expired/)).toBeInTheDocument();
+    expect(copyLink).toBeDisabled();
+
+    await user.click(within(dialog).getByRole("button", { name: "New link" }));
+    await waitFor(() => {
+      expect(copyLink).toBeEnabled();
+    });
+    expect(calls).toHaveLength(2);
+  });
+
+  it("offers the link for manual copy where the page cannot use the clipboard", async () => {
+    setSecure(false);
+    const user = userEvent.setup();
+    render(<AddNode engine={fakeEngine()} />);
+    const dialog = await openDialog(user);
+    expect(
+      within(dialog).queryByRole("button", { name: "Copy link" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("button", { name: "Copy command" }),
+    ).not.toBeInTheDocument();
+
+    const show = within(dialog).getByRole("button", { name: "Show link" });
+    await waitFor(() => {
+      expect(show).toBeEnabled();
+    });
+    await user.click(show);
+    expect(within(dialog).getByLabelText("Pairing link")).toHaveValue(
+      `${ORIGIN}/#pair=${TOKEN}`,
+    );
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.body.innerHTML).not.toContain(TOKEN);
+  });
+
+  it("drops the link once a new node pairs and points to approval", async () => {
+    const user = userEvent.setup();
+    const existing: NodeInfo = { id: 3, scopes: 7, online: true };
+    const { rerender } = render(<AddNode engine={fakeEngine([existing])} />);
+    const dialog = await openDialog(user);
+    await user.click(within(dialog).getByRole("button", { name: "Clipboard" }));
+    const show = within(dialog).getByRole("button", { name: "Show link" });
+    await waitFor(() => {
+      expect(show).toBeEnabled();
+    });
+    await user.click(show);
+
+    rerender(
+      <AddNode
+        engine={fakeEngine([existing, { id: 9, scopes: 0, online: false }])}
+      />,
+    );
+    expect(
+      within(dialog).getByText(/Node 9 is paired and waits for approval/),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "Copy link" }),
+    ).toBeDisabled();
+    expect(document.body.innerHTML).not.toContain(TOKEN);
+  });
+
+  it("explains a refused request and lets the user retry", async () => {
+    reply = () =>
+      new Response(JSON.stringify({ error: "forbidden" }), { status: 403 });
+    const user = userEvent.setup();
+    render(<AddNode engine={fakeEngine()} />);
+    const dialog = await openDialog(user);
+
+    expect(
+      await within(dialog).findByText(/This device may not add nodes/),
+    ).toBeInTheDocument();
+    reply = tokenReply;
+    await user.click(within(dialog).getByRole("button", { name: "New link" }));
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("button", { name: "Copy link" }),
+      ).toBeEnabled();
+    });
+  });
+
+  it("refuses a reply that is not a 64-hex token", async () => {
+    reply = () =>
+      new Response(JSON.stringify({ token: "not-a-token" }), { status: 200 });
+    const user = userEvent.setup();
+    render(<AddNode engine={fakeEngine()} />);
+    const dialog = await openDialog(user);
+
+    expect(
+      await within(dialog).findByText(/Could not create a link/),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "Copy link" }),
+    ).toBeDisabled();
+  });
+
+  it("cannot be opened while the engine is offline", () => {
+    render(<AddNode engine={{ ...fakeEngine(), status: "offline" }} />);
+    expect(screen.getByRole("button", { name: "Add node" })).toBeDisabled();
+  });
+});
+
+describe("isLoopback", () => {
+  it("recognizes loopback hosts only", () => {
+    for (const host of ["localhost", "app.localhost", "127.0.0.1", "[::1]"]) {
+      expect(isLoopback(host), host).toBe(true);
+    }
+    for (const host of [
+      "192.0.2.20",
+      "engine.example.com",
+      "127.example.com",
+      "localhost.example.com",
+    ]) {
+      expect(isLoopback(host), host).toBe(false);
+    }
+  });
+});

@@ -47,11 +47,11 @@ function engineWith(overrides: Partial<Engine> = {}): Engine {
       { id: 5, kind: "device", revoked: true },
     ],
     events: [],
-    stream: null,
     pair: vi.fn(),
     disconnect: vi.fn(),
     send: vi.fn(() => true),
     decide: vi.fn(),
+    cancel: vi.fn(() => Promise.resolve(true)),
     grant: vi.fn(),
     revoke: vi.fn(),
     createBot: vi.fn(),
@@ -87,43 +87,201 @@ describe("Conversation", () => {
     expect(log()).not.toHaveTextContent("other bot");
   });
 
-  it("streams the open reply once and replaces it with the stored reply", () => {
-    const user = event("user", { text: "tell me" });
-    const engine = engineWith({
-      events: [user],
-      stream: { sessionId: bot.sessionId, text: "Partial ans" },
-    });
+  it("streams the open reply in place and replaces it with the full stored reply", () => {
+    const streamed = [
+      event("user", { text: "tell me" }),
+      event("ai_started"),
+      event("ai_delta", { text: "Partial " }),
+      event("ai_delta", { text: "ans", sessionId: 11n }),
+      event("ai_delta", { text: "ans" }),
+    ];
+    const engine = engineWith({ events: streamed });
     const { rerender } = render(<Conversation engine={engine} bot={bot} />);
 
     expect(log()).toHaveAttribute("aria-busy", "true");
-    expect(within(log()).getByText("Partial ans")).toBeInTheDocument();
+    const items = within(log()).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(items[1]).toHaveTextContent("Scout · replyingPartial ans");
     expect(screen.getByText("Replying")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Stop the reply" }),
+    ).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Send message" })).toBeNull();
 
-    // The stored reply arrives while the stream has not been cleared yet.
+    // The reply overflowed into a part; together they are the full text.
     rerender(
       <Conversation
         engine={{
           ...engine,
-          events: [user, event("assistant", { text: "Partial answer" })],
+          events: [
+            ...streamed,
+            event("assistant_part", { text: "Partial " }),
+            event("assistant", { text: "answer" }),
+          ],
         }}
         bot={bot}
       />,
     );
 
+    expect(within(log()).getAllByRole("listitem")).toHaveLength(2);
     expect(within(log()).getAllByText(/Partial/u)).toHaveLength(1);
     expect(within(log()).getByText("Partial answer")).toBeInTheDocument();
+    expect(log()).not.toHaveTextContent("replying");
     expect(log()).toHaveAttribute("aria-busy", "false");
     expect(screen.getByText("Idle")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop the reply" })).toBeNull();
+    // Send is back and no longer blocked; it stays disabled only while the
+    // draft is empty.
+    expect(
+      screen.getByRole("button", { name: "Send message" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("textbox", { name: "Message" }),
+    ).toHaveAccessibleDescription("Enter to send, Shift+Enter for a new line.");
   });
 
-  it("ignores a stream for another session", () => {
+  it("ignores reply pieces for another session", () => {
     const engine = engineWith({
-      events: [event("user", { text: "tell me" })],
-      stream: { sessionId: 11n, text: "elsewhere" },
+      events: [
+        event("user", { text: "tell me" }),
+        event("ai_started", { sessionId: 11n }),
+        event("ai_delta", { text: "elsewhere", sessionId: 11n }),
+      ],
     });
     render(<Conversation engine={engine} bot={bot} />);
 
     expect(log()).not.toHaveTextContent("elsewhere");
+    expect(screen.queryByRole("button", { name: "Stop the reply" })).toBeNull();
+  });
+
+  it("stops the open turn once and keeps what was said before", async () => {
+    const user = userEvent.setup();
+    const started = event("ai_started");
+    const streamed = [
+      event("user", { text: "write a poem" }),
+      started,
+      event("ai_delta", { text: "Roses are" }),
+    ];
+    let resolve: (accepted: boolean) => void = () => undefined;
+    const cancel = vi.fn(
+      () =>
+        new Promise<boolean>((done) => {
+          resolve = done;
+        }),
+    );
+    const engine = engineWith({ events: streamed, cancel });
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+
+    await user.click(screen.getByRole("button", { name: "Stop the reply" }));
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(
+      bot.sessionId,
+      started.cursor,
+    );
+    const stop = screen.getByRole("button", { name: "Stop the reply" });
+    expect(stop).toBeDisabled();
+    expect(stop).toHaveTextContent("Stopping…");
+
+    // A failed request lets the user try again.
+    resolve(false);
+    await vi.waitFor(() => {
+      expect(stop).toBeEnabled();
+    });
+
+    rerender(
+      <Conversation
+        engine={{
+          ...engine,
+          events: [...streamed, event("ai_cancelled", { actorId: 4n })],
+        }}
+        bot={bot}
+      />,
+    );
+    const items = within(log()).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(items[1]).toHaveTextContent("Roses are");
+    expect(items[1]).toHaveTextContent("Reply stopped by device 4");
+    expect(screen.getByText("Idle")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send message" })).toBeVisible();
+  });
+
+  it("shows account fallbacks and why a reply failed", () => {
+    const engine = engineWith({
+      events: [
+        event("user", { text: "hello" }),
+        event("ai_started"),
+        event("ai_fallback", { text: "codex:12" }),
+        event("ai_fallback", { text: "claude:34" }),
+        event("ai_fallback", { text: "evil:1\nhttps://example.com" }),
+        event("ai_failed", { text: "limited" }),
+        event("user", { text: "again" }),
+        event("ai_started"),
+        event("ai_delta", { text: "Half" }),
+        event("ai_failed", { text: "unavailable" }),
+      ],
+    });
+    render(<Conversation engine={engine} bot={bot} />);
+
+    const items = within(log()).getAllByRole("listitem");
+    expect(items[1]).toHaveTextContent("Switched to Codex account 12");
+    expect(items[1]).toHaveTextContent("Switched to Claude account 34");
+    expect(items[1]).toHaveTextContent(
+      "Reply failed · Every account in this bot's order is rate limited or out of quota.",
+    );
+    // A malformed fallback stays a plain note and never a link.
+    expect(items[2]).toHaveTextContent("ai_fallback · evil:1");
+    expect(log().querySelector("a")).toBeNull();
+    expect(items[4]).toHaveTextContent("Half");
+    expect(items[4]).toHaveTextContent(
+      "Reply failed · The AI provider did not answer or timed out.",
+    );
+    expect(screen.getByText("Idle")).toBeInTheDocument();
+  });
+
+  it("shows the AI's actions, its approvals, and approvals that expired", () => {
+    const engine = engineWith({
+      events: [
+        event("user", { text: "check the disk" }),
+        event("ai_started"),
+        event("ai_tool", { text: "/run df -h" }),
+        event("result", { text: "/dev/sda1 50%" }),
+        event("approval_requested", {
+          approvalId: 3n,
+          text: "/run rm -rf /tmp/x",
+        }),
+        event("approval_denied", { approvalId: 3n, text: "expired" }),
+        event("ai_cancelled"),
+        event("ai_tool", { text: "/read /etc/hostname" }),
+      ],
+    });
+    render(<Conversation engine={engine} bot={bot} />);
+
+    const items = within(log()).getAllByRole("listitem");
+    expect(items[2]).toHaveTextContent("Run command by Scout");
+    expect(items[2]).toHaveTextContent("/run df -h");
+    expect(items[2]).toHaveTextContent("Output · for you/dev/sda1 50%");
+    const card = within(log()).getByRole("article", { name: "Expired" });
+    expect(card).toHaveTextContent("Requested by the bot for you · approval 3");
+    expect(card).toHaveTextContent(
+      "Expired because the reply that asked for it ended",
+    );
+    expect(within(card).queryByRole("button")).toBeNull();
+    // An action still waiting for its outcome keeps the session running.
+    expect(items[4]).toHaveTextContent(
+      "Read file by Scout · running on a node",
+    );
+    expect(screen.getByText("Running")).toBeInTheDocument();
+  });
+
+  it("streams a turn whose start is no longer in memory, without Stop", () => {
+    const engine = engineWith({
+      events: [event("ai_delta", { text: "tail of a reply" })],
+    });
+    render(<Conversation engine={engine} bot={bot} />);
+
+    expect(within(log()).getByText("tail of a reply")).toBeInTheDocument();
+    expect(screen.getByText("Replying")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop the reply" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
   });
 
   it("links an approval to who asked, who decided, and the result", async () => {
@@ -282,7 +440,8 @@ describe("Conversation", () => {
     expect(items[5]).toHaveTextContent("No output");
   });
 
-  it("words channel outcomes for the linked room, not for nodes", () => {
+  it("words logged channel outcomes from before M6 for the linked room", () => {
+    // Devices could type /say and /react until M6; such logs stay readable.
     const engine = engineWith({
       events: [
         event("user", { text: "/say slack ship it" }),
@@ -385,12 +544,13 @@ describe("Conversation", () => {
       events: [
         event("channel", { text: "discord bad id\nnot parsed" }),
         event("user", { text: "summarize" }),
+        event("ai_started"),
         event("channel", {
           text: "slack 1712345678.000100\n<b>/run rm -rf /</b>\u202Egnp.exe",
           actorId: 4n,
         }),
+        event("ai_delta", { text: "Work" }),
       ],
-      stream: { sessionId: bot.sessionId, text: "Work" },
     });
     render(<Conversation engine={engine} bot={bot} />);
 
@@ -400,7 +560,8 @@ describe("Conversation", () => {
     expect(message).toHaveTextContent("Slack room");
     expect(message).toHaveTextContent("External, untrusted");
     expect(message).toHaveTextContent("<b>/run rm -rf /</b>U+202Egnp.exe");
-    expect(message).toHaveTextContent("/react slack 1712345678.000100 <emoji>");
+    expect(message).toHaveTextContent("Message ID 1712345678.000100");
+    expect(message).not.toHaveTextContent("/react");
     expect(message).not.toHaveTextContent("device 4");
     expect(log().querySelector("b")).toBeNull();
     expect(
@@ -411,23 +572,73 @@ describe("Conversation", () => {
     expect(within(log()).getByText("Work")).toBeInTheDocument();
   });
 
-  it("runs /say like a command and shows its room-bound approval", () => {
+  it("treats a device's /say as chat and shows the AI's room-bound approval", () => {
+    const typed = event("user", { text: "/say slack ship it" });
+    const engine = engineWith({ events: [typed] });
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+
+    // Plain chat waiting for the bot's reply, not a command.
+    expect(screen.getByText("Replying")).toBeInTheDocument();
+    expect(within(log()).getByText("/say slack ship it")).toHaveClass(
+      "text-base",
+    );
+
+    rerender(
+      <Conversation
+        engine={{
+          ...engine,
+          events: [
+            typed,
+            event("ai_started"),
+            event("approval_requested", {
+              text: "/say slack ship it",
+              approvalId: 9n,
+            }),
+          ],
+        }}
+        bot={bot}
+      />,
+    );
+    const card = within(log()).getByRole("article", {
+      name: "Approval needed",
+    });
+    expect(screen.getByText("Needs approval")).toBeInTheDocument();
+    expect(card).toHaveTextContent("Requested by the bot for you · approval 9");
+    expect(card).toHaveTextContent(
+      "Send message to the Slack room linked when this was requested",
+    );
+  });
+
+  it("words the AI's channel actions for the room and marks read messages untrusted", () => {
     const engine = engineWith({
       events: [
-        event("user", { text: "/say slack ship it" }),
-        event("approval_requested", {
-          text: "/say slack ship it",
-          approvalId: 9n,
-        }),
+        event("user", { text: "post it and check replies" }),
+        event("ai_started"),
+        event("ai_tool", { text: "/say slack ship it" }),
+        event("result", { text: "sent" }),
+        event("ai_tool", { text: "/react discord 42 👍" }),
+        event("error", { text: "unavailable" }),
+        event("ai_tool", { text: "/recent slack" }),
+        event("result", { text: '"<b>hi</b>"' }),
+        event("assistant", { text: "Done" }),
       ],
     });
     render(<Conversation engine={engine} bot={bot} />);
 
-    expect(screen.getByText("Needs approval")).toBeInTheDocument();
-    expect(
-      screen.getByText(/to the Slack room linked when this was requested/u),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Send message")).toBeInTheDocument();
+    const items = within(log()).getAllByRole("listitem");
+    expect(items[2]).toHaveTextContent("Send message · Slack room by Scout");
+    expect(items[2]).toHaveTextContent("Sent to the linked room · for you");
+    expect(items[3]).toHaveTextContent("Add reaction · Discord room by Scout");
+    expect(items[3]).toHaveTextContent(
+      "Error · Not sent. No room is linked for this platform, or it could not be reached.",
+    );
+    expect(items[4]).toHaveTextContent(
+      "Read recent messages · Slack room by Scout",
+    );
+    expect(items[4]).toHaveTextContent("External, untrusted");
+    expect(items[4]).toHaveTextContent('"<b>hi</b>"');
+    expect(log().querySelector("b")).toBeNull();
+    expect(log()).not.toHaveTextContent("node");
   });
 
   it("toggles command help for /run, /read, /write, and @node", async () => {
@@ -450,10 +661,10 @@ describe("Conversation", () => {
       "/read <path>",
       "/write <path>",
       "/run@<node-id> …",
-      "/say <platform> <text>",
-      "/react <platform> <message-id> <emoji>",
     ]) {
       expect(screen.getByText(usage)).toBeInTheDocument();
     }
+    // Channel actions are the bot's, never commands the user types.
+    expect(screen.queryByText(/\/say|\/react/u)).not.toBeInTheDocument();
   });
 });

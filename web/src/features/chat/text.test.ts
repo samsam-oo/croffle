@@ -55,7 +55,7 @@ describe("parseAction", () => {
 });
 
 describe("parseChannelCommand", () => {
-  it("recognizes /say and /react to a known platform", () => {
+  it("recognizes the AI's /say, /react, and /recent to a known platform", () => {
     expect(parseChannelCommand("/say slack  hello\nteam ")).toEqual({
       verb: "say",
       platform: "slack",
@@ -70,6 +70,10 @@ describe("parseChannelCommand", () => {
     expect(
       parseChannelCommand("/react slack 1712345678.000100 :eyes:"),
     ).toMatchObject({ message: "1712345678.000100" });
+    expect(parseChannelCommand(" /recent discord ")).toEqual({
+      verb: "recent",
+      platform: "discord",
+    });
   });
 
   it("leaves malformed commands and unknown platforms alone", () => {
@@ -84,6 +88,9 @@ describe("parseChannelCommand", () => {
       "/react discord 42",
       "/react discord 42 👍 extra",
       "/react discord bad/id 👍",
+      "/recent",
+      "/recent irc",
+      "/recent slack 10",
       "say slack hi",
     ]) {
       expect(parseChannelCommand(text), text).toBeNull();

@@ -20,6 +20,8 @@ import {
   DialogTrigger,
   Input,
 } from "../../ui";
+import { AiSection } from "../ai/AiSection";
+import type { Bot } from "../connection";
 import * as api from "./api";
 import { REPORT_CONTENTS } from "./TelemetryNotice";
 import type { Telemetry } from "./useTelemetry";
@@ -213,13 +215,21 @@ function HostedSection({ engineKey }: { readonly engineKey: string }) {
   );
 }
 
-/** Engine-wide choices: usage and crash reports, and the optional OLLO login. */
+/**
+ * Engine-wide choices: usage and crash reports, the AI of each bot and the
+ * engine's AI accounts, and the optional OLLO login.
+ */
 export function SettingsDialog({
   telemetry,
   engineKey,
+  bots,
+  aiRevision,
 }: {
   readonly telemetry: Telemetry;
   readonly engineKey: string;
+  readonly bots: readonly Bot[];
+  /** Cursor of the newest AI setting change seen; a change reloads them. */
+  readonly aiRevision: bigint;
 }) {
   return (
     <Dialog
@@ -243,6 +253,13 @@ export function SettingsDialog({
         </DialogHeader>
         <div className="flex flex-col gap-5">
           <TelemetrySection telemetry={telemetry} />
+          <Section id="settings-ai" title="AI engines">
+            <AiSection
+              engineKey={engineKey}
+              bots={bots}
+              revision={aiRevision}
+            />
+          </Section>
           <HostedSection engineKey={engineKey} />
         </div>
         <DialogFooter>

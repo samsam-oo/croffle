@@ -5,7 +5,6 @@ export type {
   Engine,
   EngineStatus,
   NodeInfo,
-  Stream,
 } from "./types";
 export {
   MAX_FRAME_BYTES,

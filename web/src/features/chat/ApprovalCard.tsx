@@ -8,6 +8,7 @@ import { Outcome } from "./Outcome";
 import { PlainText } from "./PlainText";
 import {
   actionLabels,
+  channelLabels,
   parseAction,
   parseChannelCommand,
   platformNames,
@@ -27,7 +28,7 @@ function ActionDetails({ text }: { readonly text: string }) {
       {channel ? (
         <p className="text-sm text-muted-foreground">
           <span className="font-medium text-foreground">
-            {channel.verb === "say" ? "Send message" : "Add reaction"}
+            {channelLabels[channel.verb]}
           </span>{" "}
           to the {platformNames[channel.platform]} room linked when this was
           requested
@@ -104,8 +105,11 @@ export function ApprovalCard({
   const title = decision
     ? decision.approve
       ? "Approved"
-      : "Denied"
+      : decision.expired
+        ? "Expired"
+        : "Denied"
     : "Approval needed";
+  const requester = actorName(approval.requestedBy, engine);
   const decide = (approve: boolean) => {
     engine.decide(approval.approvalId, approve);
     setSent(true);
@@ -149,15 +153,21 @@ export function ApprovalCard({
             {title}
           </h3>
           <p className="text-xs text-muted-foreground">
-            Requested by {actorName(approval.requestedBy, engine)} · approval{" "}
-            {approval.approvalId.toString()}
+            {approval.byBot
+              ? `Requested by the bot for ${requester}`
+              : `Requested by ${requester}`}{" "}
+            · approval {approval.approvalId.toString()}
           </p>
         </div>
       </header>
 
       <ActionDetails text={approval.action} />
 
-      {decision ? (
+      {decision?.expired === true ? (
+        <p className="text-sm text-muted-foreground">
+          Expired because the reply that asked for it ended
+        </p>
+      ) : decision ? (
         <p className="text-sm text-muted-foreground">
           {title} by {actorName(decision.actorId, engine)}
           {decision.approve && !outcome

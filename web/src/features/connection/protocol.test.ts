@@ -2,7 +2,6 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  DeltaSchema,
   type Envelope,
   EnvelopeSchema,
   EventSchema,
@@ -134,13 +133,9 @@ describe("frames", () => {
     expect(decode(new Uint8Array())).toBeNull();
     expect(decode(new Uint8Array([0xff, 0xff]))).toBeNull();
     expect(decode(authenticateFrame("ab", 0n))).toBeNull();
+    // The retired Delta frame (field 10: session 1, text "a").
     expect(
-      decode(
-        frame({
-          case: "delta",
-          value: create(DeltaSchema, { sessionId: 1n, text: "" }),
-        }),
-      ),
+      decode(new Uint8Array([0x52, 0x05, 0x08, 0x01, 0x12, 0x01, 0x61])),
     ).toBeNull();
     expect(decode(new Uint8Array(MAX_FRAME_BYTES + 1))).toBeNull();
   });

@@ -25,6 +25,7 @@ export function useEngine(): Engine {
       disconnect: client.disconnect,
       send: client.send,
       decide: client.decide,
+      cancel: client.cancel,
       grant: client.grant,
       revoke: client.revoke,
       createBot: client.createBot,

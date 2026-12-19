@@ -1,7 +1,10 @@
+import { create } from "@bufbuild/protobuf";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { settingsRevisions } from "./revisions";
 import { SettingsDialog } from "./SettingsDialog";
 import { TelemetryNotice } from "./TelemetryNotice";
 import { useTelemetry } from "./useTelemetry";
@@ -114,12 +117,17 @@ function crash() {
   });
 }
 
-function Harness() {
-  const telemetry = useTelemetry(KEY, true);
+function Harness({ revision = 0n }: { readonly revision?: bigint }) {
+  const telemetry = useTelemetry(KEY, true, revision);
   return (
     <>
       <TelemetryNotice telemetry={telemetry} />
-      <SettingsDialog telemetry={telemetry} engineKey={KEY} />
+      <SettingsDialog
+        telemetry={telemetry}
+        engineKey={KEY}
+        bots={[]}
+        aiRevision={0n}
+      />
     </>
   );
 }
@@ -315,6 +323,25 @@ describe("settings", () => {
     expect(reports()).toEqual([{ kind: "app_open" }]);
   });
 
+  it("follows an opt-out from another device", async () => {
+    server.telemetry = { enabled: true, asked: true, configured: true };
+    const { rerender } = render(<Harness />);
+    await waitFor(() => {
+      expect(reports()).toEqual([{ kind: "app_open" }]);
+    });
+
+    server.telemetry = { enabled: false, asked: true, configured: true };
+    rerender(<Harness revision={9n} />);
+    await waitFor(() => {
+      expect(
+        server.calls.filter((call) => call.path === "/api/telemetry"),
+      ).toHaveLength(2);
+    });
+    crash();
+    await act(() => Promise.resolve());
+    expect(reports()).toEqual([{ kind: "app_open" }]);
+  });
+
   it("logs in to OLLO with a masked one-use code and logs out", async () => {
     server.hosted = { configured: true, logged_in: false };
     const user = userEvent.setup();
@@ -351,6 +378,23 @@ describe("settings", () => {
         .filter((call) => call.path.startsWith("/api/hosted/"))
         .map((call) => call.body),
     ).toEqual([{ code: "fake-rejected-code" }, { code: GOOD_CODE }, {}]);
+  });
+
+  it("tracks the newest telemetry and AI setting changes", () => {
+    const event = (cursor: bigint, kind: string, text: string) =>
+      create(EventSchema, { cursor, kind, text, actorId: 1n });
+
+    expect(
+      settingsRevisions([
+        event(1n, "settings_changed", "telemetry"),
+        event(2n, "settings_changed", "bot.4.ai"),
+        event(3n, "settings_changed", "channels"),
+        event(4n, "user", "telemetry"),
+        event(5n, "settings_changed", "ai.default"),
+        event(6n, "settings_changed", "bot.x.ai"),
+      ]),
+    ).toEqual({ telemetry: 1n, ai: 5n });
+    expect(settingsRevisions([])).toEqual({ telemetry: 0n, ai: 0n });
   });
 
   it("explains an engine without OLLO", async () => {

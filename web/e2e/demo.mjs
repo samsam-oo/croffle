@@ -11,14 +11,24 @@
  * a throwaway database and an isolated HOME.
  *
  * The run starts the engine on a random loopback port with the Echo AI
- * adapter, serving web/dist; checks that a node link pasted into the device
- * pairing form is refused without creating anything; pairs a device through
- * the pairing form, the node with that same link through `croffle-node pair`
- * on stdin, and grants the node in the app.
+ * adapter, serving web/dist; checks that a node link from
+ * `croffle-engine pair node` pasted into the device pairing form is refused
+ * without creating anything; pairs a device through the pairing form; opens
+ * Add node in the app, checks its install and pair commands for every OS
+ * (accessible, no link, token, or origin in them), and copies the one-time
+ * node link with the dialog's button; checks that an unpaired browser
+ * refuses that link as a device link without spending it; pairs the node
+ * with it through `croffle-node pair` on stdin with no state variable set,
+ * so the state lands on the default path in a 0700 directory as a 0600
+ * file; and grants the node in the app.
  * It then checks Echo chat, `/run` output, a denied and an approved risky
- * action, that `/say` to an unlinked platform is refused without being
- * stored, the first-use usage report question (opted out) and Settings with
- * the optional OLLO login absent, the live viewer against a loopback mock
+ * action, that `/say` and `/react` typed by the user are plain chat that
+ * Echo repeats, the first-use usage report question (opted out) and Settings with
+ * the optional OLLO login absent, the AI settings with no AI CLI on the
+ * engine's PATH (a bot's provider and model saved, reloaded, and set back
+ * to Echo; an added account whose sign-in reports the missing tool, then
+ * removed with no profile directory left; Settings also fits a 320px
+ * screen), the live viewer against a loopback mock
  * VNC server (view-only preview, takeover input), a second device paired
  * from a `#pair=` link seeing the same conversation and the engine-wide
  * answer, revoked from the first, the stored key
@@ -29,7 +39,8 @@
  * or sends a usage report.
  *
  * Everything runs in a private temporary directory that is deleted at the
- * end, also after a failure. Pairing links, tokens, and keys are never
+ * end, also after a failure; every child process gets an empty HOME inside
+ * it and no XDG or state variables. Pairing links, tokens, and keys are never
  * printed; diagnostics are redacted. The whole run is bounded by
  * RUN_TIMEOUT_MS. Set CROFFLE_E2E_SCREENSHOTS to an existing absolute
  * directory outside the repository to save screenshots there.
@@ -68,6 +79,7 @@ const DIAGNOSTIC_TIMEOUT_MS = 3_000;
 const LOG_LINES = 60;
 const DESKTOP = { width: 1280, height: 800 };
 const NARROW = { width: 390, height: 844 };
+const SMALLEST = { width: 320, height: 640 };
 const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 const HEX_KEY = /[0-9a-f]{64}/i;
 
@@ -87,6 +99,8 @@ const services = new Set();
 const cleanups = [];
 const fatal = Promise.withResolvers();
 let finished = false;
+/** The isolated HOME of every child process, inside the run's directory. */
+let childHome = "";
 
 /** Removes anything that looks like a token, key, or pairing fragment. */
 function redact(text) {
@@ -162,9 +176,13 @@ function collect(stream, lines, onLine) {
 }
 
 function childEnv(extra) {
+  check(childHome !== "", "the isolated HOME is not set up");
   return {
     PATH: process.env.PATH ?? "/usr/bin:/bin",
-    HOME: process.env.HOME ?? os.tmpdir(),
+    HOME: childHome,
+    ...(process.platform === "win32"
+      ? { LOCALAPPDATA: path.join(childHome, "AppData", "Local") }
+      : {}),
     TMPDIR: os.tmpdir(),
     LANG: "C.UTF-8",
     ...extra,
@@ -583,7 +601,32 @@ async function settled(dialog, stage) {
   check(overlay, `${stage}: the dialog has no overlay`);
 }
 
-/** Opens Settings and checks the stored choice and the absent OLLO login. */
+/** Neither the dialog nor its scrolling overlay scrolls sideways. */
+async function assertDialogFits(dialog, stage) {
+  const overflow = await dialog.evaluate((element) => {
+    const scrim = element.closest('[data-slot="dialog-overlay"]');
+    return Math.max(
+      element.scrollWidth - element.clientWidth,
+      scrim === null ? 0 : scrim.scrollWidth - scrim.clientWidth,
+    );
+  });
+  check(
+    overflow <= 0,
+    `${stage}: the dialog scrolls sideways by ${String(overflow)}px`,
+  );
+}
+
+/** The AI part of Settings, once its choices are loaded. */
+async function aiSettings(dialog) {
+  const ai = dialog.getByRole("region", { name: "AI engines", exact: true });
+  await visible(ai.getByRole("group", { name: "Bot", exact: true }));
+  return ai;
+}
+
+/**
+ * Opens Settings and checks the stored choice, the absent OLLO login, and
+ * that the loaded AI settings show the default Echo provider.
+ */
 async function checkSettings(page, label) {
   await page
     .getByRole("banner")
@@ -604,11 +647,125 @@ async function checkSettings(page, label) {
     (await dialog.getByLabel("One-time code").count()) === 0,
     "OLLO login offered without an OLLO endpoint",
   );
+  const ai = await aiSettings(dialog);
+  check(
+    (await ai
+      .getByRole("group", { name: "Provider", exact: true })
+      .getByRole("button", { name: "Echo (test)", exact: true })
+      .getAttribute("aria-pressed")) === "true",
+    `${label}: the bot does not use Echo`,
+  );
   await settled(dialog, label);
   await assertNoHorizontalOverflow(page, label);
+  await assertDialogFits(dialog, label);
   await axe(page, label);
   await page.keyboard.press("Escape");
   await gone(dialog);
+}
+
+/** Profile directory names under the AI home, at any depth. */
+async function profileDirs(aiHome) {
+  const entries = await fs.readdir(aiHome, {
+    recursive: true,
+    withFileTypes: true,
+  });
+  return entries.filter(
+    (entry) => entry.isDirectory() && /^[0-9a-f]{32}$/.test(entry.name),
+  ).length;
+}
+
+/**
+ * AI settings without any AI CLI: a bot's provider and model are saved and
+ * survive reopening, then go back to Echo for the chat checks; an added
+ * account starts its sign-in at once, which reports the missing tool, and
+ * is removed after confirmation without leaving a profile directory. No
+ * vendor page is opened and no sign-in link or code exists.
+ */
+async function checkAiSettings(page, aiHome, shots) {
+  const open = async () => {
+    await page
+      .getByRole("banner")
+      .getByRole("button", { name: "Settings", exact: true })
+      .click();
+    const dialog = await visible(
+      page.getByRole("dialog", { name: "Settings" }),
+    );
+    return { dialog, ai: await aiSettings(dialog) };
+  };
+  const close = async (dialog) => {
+    await page.keyboard.press("Escape");
+    await gone(dialog);
+  };
+  const provider = (ai, name) =>
+    ai
+      .getByRole("group", { name: "Provider", exact: true })
+      .getByRole("button", { name, exact: true });
+  const save = async (ai) => {
+    await ai
+      .getByRole("button", { name: "Save AI choice", exact: true })
+      .click();
+    await visible(ai.getByText("Saved.", { exact: true }));
+  };
+
+  let { dialog, ai } = await open();
+  await visible(ai.getByText("No accounts yet.", { exact: true }));
+  await settled(dialog, "AI settings");
+  await ai.scrollIntoViewIfNeeded();
+  await screenshot(page, shots, "settings-ai");
+
+  await provider(ai, "Codex").click();
+  await ai.getByLabel("Model (optional)", { exact: true }).fill("e2e-model");
+  await save(ai);
+  await close(dialog);
+  ({ dialog, ai } = await open());
+  check(
+    (await provider(ai, "Codex").getAttribute("aria-pressed")) === "true" &&
+      (await ai
+        .getByLabel("Model (optional)", { exact: true })
+        .inputValue()) === "e2e-model",
+    "the saved AI choice did not survive reopening Settings",
+  );
+  await provider(ai, "Echo (test)").click();
+  await save(ai);
+  log("a bot's AI provider and model were saved, reloaded, and reset to Echo");
+
+  await ai
+    .getByRole("group", { name: "Provider of the new account", exact: true })
+    .getByRole("button", { name: "Claude Code", exact: true })
+    .click();
+  await ai.getByLabel("Account name", { exact: true }).fill("E2E account");
+  await ai
+    .getByRole("button", { name: "Add and sign in", exact: true })
+    .click();
+  await visible(
+    ai.getByRole("alert").filter({
+      hasText: "The sign-in tool is not available on this engine right now.",
+    }),
+  );
+  const row = await visible(
+    ai.getByRole("group", { name: "Account E2E account", exact: true }),
+  );
+  check(
+    (await dialog.getByRole("link").count()) === 0 &&
+      (await row.getByText("Claude Code · Not checked").count()) === 1,
+    "a sign-in without a CLI shows a link or changed the account's status",
+  );
+  await assertDialogFits(dialog, "AI settings with an account");
+  await axe(page, "AI settings with an account");
+  await row
+    .getByRole("button", { name: "Remove E2E account", exact: true })
+    .click();
+  await row
+    .getByRole("button", { name: "Remove account", exact: true })
+    .click();
+  await gone(row);
+  await visible(ai.getByText("E2E account was removed.", { exact: true }));
+  check(
+    (await profileDirs(aiHome)) === 0,
+    "a removed AI account left a profile directory",
+  );
+  await close(dialog);
+  log("an AI account without a CLI reported the missing tool and was removed");
 }
 
 async function send(page, text) {
@@ -649,6 +806,202 @@ async function pairingLink(env, origin, kind) {
   return link;
 }
 
+/**
+ * Pastes a node link into the device pairing form of an unpaired `page`:
+ * it is refused like an invalid token, and nothing is created or stored.
+ */
+async function refuseNodeLink(page, env, link, stage) {
+  const before = (await devices(env)).length;
+  const pairButton = page.getByRole("button", {
+    name: "Pair device",
+    exact: true,
+  });
+  await pairingField(page).fill(link);
+  await pairButton.click();
+  await visible(page.getByRole("main").getByRole("alert"));
+  await until(
+    "the pairing form to accept input again",
+    async () =>
+      (await pairingField(page).isEnabled()) && (await pairButton.isEnabled()),
+  );
+  check(
+    (await pairingField(page).getAttribute("aria-invalid")) === "true",
+    `${stage}: the refused node link is not reported on the pairing field`,
+  );
+  check(
+    (await devices(env)).length === before,
+    `${stage}: a node link in the device form created a device or node`,
+  );
+  const refused = await storageSnapshot(page);
+  check(
+    refused.keys.length === 0 && refused.records === 0,
+    `${stage}: a refused node link left stored credentials`,
+  );
+  await assertNoKeyInDom(page, `${stage}, after the refusal`);
+}
+
+/** The text of the command in the Add node group named `name`. */
+async function commandText(dialog, name) {
+  const code = dialog.getByRole("group", { name, exact: true }).locator("code");
+  await countIs(`one command in "${name}"`, code, 1);
+  return (await code.textContent()) ?? "";
+}
+
+/** Presses the toggle button `name` in `group` and waits until it is on. */
+async function choose(group, name) {
+  const toggle = group.getByRole("button", { name, exact: true });
+  await toggle.click();
+  await until(
+    `${name} to be chosen`,
+    async () => (await toggle.getAttribute("aria-pressed")) === "true",
+  );
+}
+
+/** Each OS, with the clipboard reader its clipboard commands must use. */
+const NODE_SYSTEMS = [
+  ["Linux", "wl-paste"],
+  ["macOS", "pbpaste"],
+  ["Windows", "Get-Clipboard"],
+];
+
+/**
+ * Opens Add node on the paired `page`, checks the install and pair commands
+ * for every OS and both ways to read the link, and copies the one-time node
+ * link with the dialog's own button. Returns the open dialog and the link;
+ * the link is never shown in the page, logged, or saved in a screenshot.
+ */
+async function addNodeLink(page, context, origin, shots) {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin,
+  });
+  const issued = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/api/nodes/pair",
+  );
+  await page.getByRole("button", { name: "Add node", exact: true }).click();
+  const dialog = await visible(page.getByRole("dialog", { name: "Add node" }));
+  const response = await issued;
+  check(response.status() === 200, "the app could not issue a node link");
+  check(
+    /\bno-store\b/.test(response.headers()["cache-control"] ?? ""),
+    "the issued node link may be cached",
+  );
+  const copyLink = dialog.getByRole("button", {
+    name: "Copy link",
+    exact: true,
+  });
+  await until("Add node to be ready", () => copyLink.isEnabled());
+  await settled(dialog, "the Add node dialog");
+
+  const system = dialog.getByRole("group", {
+    name: "Operating system",
+    exact: true,
+  });
+  const method = dialog.getByRole("group", {
+    name: "How the node reads the link",
+    exact: true,
+  });
+  for (const [name, reader] of NODE_SYSTEMS) {
+    await choose(system, name);
+    for (const way of ["Clipboard", "Terminal prompt"]) {
+      await choose(method, way);
+      const install = await commandText(dialog, "Install and pair");
+      const pairOnly = await commandText(
+        dialog,
+        "Pair only (already installed)",
+      );
+      const stage = `Add node (${name}, ${way})`;
+      check(
+        install.includes("cargo install --locked --path node"),
+        `${stage}: the install command does not build from a checkout`,
+      );
+      for (const command of [install, pairOnly]) {
+        check(
+          command.includes("croffle-node pair"),
+          `${stage}: a command does not pair`,
+        );
+        check(
+          !HEX_KEY.test(command) &&
+            !/pair=/i.test(command) &&
+            !command.includes(origin),
+          `${stage}: a command holds the link, token, or origin`,
+        );
+        check(
+          command.includes(reader) === (way === "Clipboard"),
+          `${stage}: a command does not read the link the chosen way`,
+        );
+      }
+      const start = await commandText(dialog, "Start the node");
+      check(
+        start.includes("croffle-node run") &&
+          !HEX_KEY.test(start) &&
+          !/pair=/i.test(start),
+        `${stage}: the start command does not just run the node`,
+      );
+    }
+  }
+  await choose(method, "Clipboard");
+  await assertNoKeyInDom(page, "the Add node dialog");
+  await axe(page, "the Add node dialog");
+  await screenshot(page, shots, "add-node");
+
+  // The node reads the link the way the commands do: from the clipboard
+  // the dialog's button wrote, never from the page. It is cleared after.
+  await copyLink.click();
+  await visible(dialog.getByRole("status").filter({ hasText: "Link copied" }));
+  const link = await page.evaluate(() =>
+    globalThis.navigator.clipboard.readText(),
+  );
+  await page.evaluate(() => globalThis.navigator.clipboard.writeText(""));
+  check(
+    link.startsWith(`${origin}/#pair=`) &&
+      /^[0-9a-f]{64}$/.test(link.slice(origin.length + 7)),
+    "Copy link did not copy a pairing link for this engine",
+  );
+  await assertNoKeyInDom(page, "the Add node dialog after Copy link");
+  return { dialog, link };
+}
+
+/** Where `croffle-node` keeps its state when CROFFLE_NODE_STATE is unset. */
+function defaultNodeState() {
+  switch (process.platform) {
+    case "darwin":
+      return path.join(
+        childHome,
+        "Library",
+        "Application Support",
+        "croffle",
+        "node.state",
+      );
+    case "win32":
+      return path.join(childHome, "AppData", "Local", "croffle", "node.state");
+    default:
+      return path.join(childHome, ".config", "croffle", "node.state");
+  }
+}
+
+/** The node state is a regular file only its owner can use (on Unix). */
+async function assertPrivateState(file) {
+  const state = await fs.lstat(file).catch(() => {
+    throw new Error("croffle-node pair wrote no state on the default path");
+  });
+  check(state.isFile(), "the node state is no regular file");
+  if (process.platform === "win32") {
+    return;
+  }
+  const dir = await fs.lstat(path.dirname(file));
+  const uid = process.getuid?.();
+  check(
+    dir.isDirectory() && (dir.mode & 0o777) === 0o700 && dir.uid === uid,
+    "the node state directory is not private to this user (0700)",
+  );
+  check(
+    (state.mode & 0o777) === 0o600 && state.uid === uid,
+    "the node state file is not private to this user (0600)",
+  );
+}
+
 async function launchPersistent(profile, origin) {
   check(!finished, "browser not started: the run already ended");
   const context = await chromium.launchPersistentContext(profile, {
@@ -666,12 +1019,22 @@ async function launchPersistent(profile, origin) {
 
 async function demo(work) {
   const shots = await screenshotDir();
+  childHome = path.join(work, "home");
+  await fs.mkdir(childHome, { mode: 0o700 });
   const tag = randomBytes(4).toString("hex");
+  // The engine finds no AI CLI: its PATH is an empty private directory, and
+  // AI profiles live in a private directory that is checked after removal.
+  const noTools = path.join(work, "no-tools");
+  const aiHome = path.join(work, "ai");
+  await fs.mkdir(noTools, { mode: 0o700 });
+  await fs.mkdir(aiHome, { mode: 0o700 });
   const engineEnv = childEnv({
     DATABASE_URL: process.env.DATABASE_URL ?? "",
     BIND_ADDR: "127.0.0.1:0",
     CROFFLE_WEB_ROOT: WEB_ROOT,
     CROFFLE_AI: "echo",
+    CROFFLE_AI_HOME: aiHome,
+    PATH: noTools,
   });
 
   log("starting the engine on a random loopback port");
@@ -698,38 +1061,22 @@ async function demo(work) {
   await axe(page, "the pairing page");
   await screenshot(page, shots, "unpaired");
 
-  // A node link pasted into the device form is refused like an invalid
-  // token and stays unspent: nothing is created, and the node pairs with
-  // the same link below. No screenshot is taken while a link is entered.
-  const nodeLink = await pairingLink(engineEnv, origin, "node");
+  // A node link from the operator CLI pasted into the device form is
+  // refused like an invalid token: nothing is created. The app's node link
+  // gets the same check below, and the node pairs with it after that. No
+  // screenshot is taken while a link is entered.
+  await refuseNodeLink(
+    page,
+    engineEnv,
+    await pairingLink(engineEnv, origin, "node"),
+    "the operator's node link",
+  );
+  log("a node link was refused by the device pairing form");
+
   const pairButton = page.getByRole("button", {
     name: "Pair device",
     exact: true,
   });
-  await pairingField(page).fill(nodeLink);
-  await pairButton.click();
-  await visible(page.getByRole("main").getByRole("alert"));
-  await until(
-    "the pairing form to accept input again",
-    async () =>
-      (await pairingField(page).isEnabled()) && (await pairButton.isEnabled()),
-  );
-  check(
-    (await pairingField(page).getAttribute("aria-invalid")) === "true",
-    "the refused node link is not reported on the pairing field",
-  );
-  check(
-    (await devices(engineEnv)).length === 0,
-    "a node link in the device form created a device or node",
-  );
-  const refused = await storageSnapshot(page);
-  check(
-    refused.keys.length === 0 && refused.records === 0,
-    "a refused node link left stored credentials",
-  );
-  await assertNoKeyInDom(page, "after a refused node link");
-  log("a node link was refused by the device pairing form");
-
   const deviceLink = await pairingLink(engineEnv, origin, "device");
   await pairingField(page).fill(deviceLink);
   await pairButton.click();
@@ -767,22 +1114,43 @@ async function demo(work) {
   await gone(question);
   await checkSettings(page, "settings");
   log("usage reports opted out; Settings shows no OLLO login");
+  await checkAiSettings(page, aiHome, shots);
 
-  // Node: paired through the operator CLI on stdin, granted in the app.
-  const nodeState = path.join(work, "node-state");
-  const nodeRoot = path.join(work, "node-root");
-  await fs.mkdir(nodeState, { mode: 0o700 });
-  await fs.mkdir(nodeRoot, { mode: 0o700 });
-  const keep = path.join(nodeRoot, "e2e-keep.txt");
-  await fs.writeFile(keep, "kept until an approved removal\n");
-  const nodeEnv = childEnv({
-    CROFFLE_NODE_STATE: path.join(nodeState, "node.json"),
-    CROFFLE_NODE_ROOT: nodeRoot,
-    CROFFLE_NODE_SCOPES: "shell,files,screen",
-    CROFFLE_VNC_PORT: String(rfb.port),
+  // Node: the app issues a one-time link in Add node, an unpaired browser
+  // refuses it as a device link without spending it, and `croffle-node
+  // pair` redeems it on stdin with only HOME set, onto the default state
+  // path. The node is then granted in the app.
+  const { dialog: addNode, link: nodeLink } = await addNodeLink(
+    page,
+    context,
+    origin,
+    shots,
+  );
+  log("Add node issued a link and shows commands without it");
+  check(!finished, "browser not started: the run already ended");
+  const stranger = await chromium.launch({ headless: true });
+  cleanups.push(() => stranger.close());
+  const strangerContext = await stranger.newContext({
+    viewport: DESKTOP,
+    locale: "en-US",
+    serviceWorkers: "block",
   });
+  guard(strangerContext, origin, "unpaired browser");
+  const strangerPage = await strangerContext.newPage();
+  await strangerPage.goto(origin);
+  await visible(pairingField(strangerPage));
+  await refuseNodeLink(
+    strangerPage,
+    engineEnv,
+    nodeLink,
+    "the app's node link",
+  );
+  await stranger.close();
+  log("an unpaired browser refused the app's node link");
+
+  const nodeState = defaultNodeState();
   const paired = await run("croffle-node pair", NODE_BIN, ["pair"], {
-    env: nodeEnv,
+    env: childEnv({}),
     input: `${nodeLink}\n`,
   });
   const nodeId = Number(/paired node (\d+) /.exec(paired)?.[1]);
@@ -794,8 +1162,36 @@ async function demo(work) {
     nodes.length === 1 && nodes[0].id === nodeId,
     "the node link refused by the device form did not pair exactly one node",
   );
-  log("the node paired with the link the device form refused");
-  const node = service("croffle-node", NODE_BIN, ["run"], nodeEnv);
+  check(
+    paired.includes(`state saved in ${nodeState}`),
+    "croffle-node pair did not report the default state path",
+  );
+  await assertPrivateState(nodeState);
+  log("the node paired with the app's link; its state is private");
+  await visible(
+    addNode.getByText(
+      `Node ${String(nodeId)} is paired and waits for approval`,
+    ),
+    NODE_TIMEOUT_MS,
+  );
+  await addNode.getByRole("button", { name: "Done", exact: true }).click();
+  await gone(addNode);
+  await assertNoKeyInDom(page, "after Add node closed");
+
+  const nodeRoot = path.join(work, "node-root");
+  await fs.mkdir(nodeRoot, { mode: 0o700 });
+  const keep = path.join(nodeRoot, "e2e-keep.txt");
+  await fs.writeFile(keep, "kept until an approved removal\n");
+  const node = service(
+    "croffle-node",
+    NODE_BIN,
+    ["run"],
+    childEnv({
+      CROFFLE_NODE_ROOT: nodeRoot,
+      CROFFLE_NODE_SCOPES: "shell,files,screen",
+      CROFFLE_VNC_PORT: String(rfb.port),
+    }),
+  );
   cleanups.push(() => stopService(node));
 
   const nodeRow = page.getByRole("group", {
@@ -867,20 +1263,30 @@ async function demo(work) {
   );
   log("approved action ran on the node");
 
-  // No room is linked for any platform: /say is refused and never stored.
-  const say = `/say slack e2e ${tag}`;
-  await send(page, say);
-  await visible(
-    page.getByRole("alert").filter({
-      hasText: "The engine could not finish this request.",
-    }),
-  );
+  // Channel actions belong to the agent: the user's /say and /react, also
+  // malformed, are plain chat that Echo repeats, with no channel action,
+  // approval, or error.
+  for (const text of [
+    `/say slack e2e ${tag}`,
+    `/react slack 1 thumbsup ${tag}`,
+    `/say ${tag}`,
+  ]) {
+    await send(page, text);
+    await countIs(
+      "the message and its Echo reply",
+      chat.getByText(text, { exact: true }),
+      2,
+    );
+  }
   await sleep(1_000);
   check(
-    (await chat.getByText(say, { exact: true }).count()) === 0,
-    "a refused /say was stored",
+    (await page
+      .getByRole("alert")
+      .filter({ hasText: "The engine could not finish this request." })
+      .count()) === 0 && (await pending.count()) === 0,
+    "a user /say or /react was handled as a channel action",
   );
-  log("/say to an unlinked platform was refused");
+  log("/say and /react from the user are plain chat");
 
   // Live screen: noVNC through the engine and node to the mock VNC server.
   await page.getByRole("button", { name: "Preview", exact: true }).click();
@@ -1019,6 +1425,11 @@ async function demo(work) {
   await axe(page, "the paired app (narrow)");
   await screenshot(page, shots, "narrow");
   await checkSettings(page, "settings (narrow)");
+  // The smallest supported phone width: Settings stays reachable and fits.
+  await page.setViewportSize(SMALLEST);
+  await visible(connection(page));
+  await assertNoHorizontalOverflow(page, "the paired app (320px)");
+  await checkSettings(page, "settings (320px)");
   await page.setViewportSize(DESKTOP);
 
   // Disconnect forgets the key on this browser.

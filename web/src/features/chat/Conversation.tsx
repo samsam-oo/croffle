@@ -10,13 +10,16 @@ import { CommandHelp } from "./CommandHelp";
 import { Composer } from "./Composer";
 import { Outcome } from "./Outcome";
 import { PlainText } from "./PlainText";
+import { Reply } from "./Reply";
 import {
   activityOf,
   buildTimeline,
+  openReply,
   type Activity,
   type Item,
 } from "./timeline";
-import { parseAction, parseChannelCommand } from "./text";
+import { ToolCall } from "./ToolCall";
+import { parseAction } from "./text";
 
 const activityBadges: Readonly<
   Record<Activity, { label: string; variant: BadgeProps["variant"] }>
@@ -53,9 +56,7 @@ function Entry({
                 max-w-full rounded-lg bg-muted px-4 py-2 leading-normal
                 wrap-break-word whitespace-pre-wrap text-foreground
               `,
-              parseAction(item.text) || parseChannelCommand(item.text)
-                ? "font-mono text-sm"
-                : "text-base",
+              parseAction(item.text) ? "font-mono text-sm" : "text-base",
             )}
           >
             <PlainText text={item.text} />
@@ -63,23 +64,12 @@ function Entry({
         </li>
       );
     }
-    case "assistant":
+    case "reply":
+      return <Reply reply={item} bot={bot} engine={engine} />;
+    case "tool":
       return (
-        <li className="flex gap-3 pr-12">
-          <BotAvatar name={bot.name} />
-          <div className="flex min-w-0 flex-col gap-1">
-            <span className="text-xs font-medium text-foreground">
-              {bot.name}
-            </span>
-            <p
-              className="
-                text-base leading-normal wrap-break-word whitespace-pre-wrap
-                text-foreground
-              "
-            >
-              <PlainText text={item.text} />
-            </p>
-          </div>
+        <li className="flex flex-col">
+          <ToolCall tool={item} bot={bot} engine={engine} />
         </li>
       );
     case "approval":
@@ -122,7 +112,7 @@ function Entry({
 
 /**
  * The conversation of one bot's session: the shared event log as messages,
- * node results, and approval cards, the reply streaming in, and the
+ * node results, approval cards, and AI replies streaming in, and the
  * composer. Every text from the engine is rendered as plain text.
  */
 export function Conversation({
@@ -141,12 +131,7 @@ export function Conversation({
     [engine.events, bot.sessionId],
   );
   const activity = activityOf(items);
-  // The stream belongs to the open turn; once the stored reply arrives it
-  // is shown from the log instead, never twice.
-  const stream =
-    engine.stream?.sessionId === bot.sessionId && activity === "replying"
-      ? engine.stream.text
-      : "";
+  const reply = openReply(items);
   const badge = activityBadges[activity];
 
   useEffect(() => {
@@ -158,7 +143,7 @@ export function Conversation({
     if (element && following.current) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [items, stream, bot.sessionId]);
+  }, [items, bot.sessionId]);
 
   return (
     <section
@@ -200,7 +185,7 @@ export function Conversation({
         <div
           role="log"
           aria-label={`Conversation with ${bot.name}`}
-          aria-busy={stream !== ""}
+          aria-busy={reply !== null}
           className="
             mx-auto flex w-full flex-1 flex-col gap-6
             xl:w-5/6
@@ -233,27 +218,6 @@ export function Conversation({
               {items.map((item) => (
                 <Entry key={item.key} item={item} bot={bot} engine={engine} />
               ))}
-              {stream === "" ? null : (
-                <li className="flex gap-3 pr-12">
-                  <BotAvatar name={bot.name} />
-                  <div className="flex min-w-0 flex-col gap-1">
-                    <span className="text-xs text-muted-foreground">
-                      <span className="font-medium text-foreground">
-                        {bot.name}
-                      </span>{" "}
-                      · replying
-                    </span>
-                    <p
-                      className="
-                        text-base leading-normal wrap-break-word
-                        whitespace-pre-wrap text-foreground
-                      "
-                    >
-                      <PlainText text={stream} />
-                    </p>
-                  </div>
-                </li>
-              )}
             </ol>
           )}
         </div>
@@ -267,7 +231,12 @@ export function Conversation({
           lg:static
         "
       >
-        <Composer engine={engine} bot={bot} activity={activity} />
+        <Composer
+          engine={engine}
+          bot={bot}
+          replying={reply !== null || activity === "replying"}
+          turn={reply?.turn ?? 0n}
+        />
       </div>
     </section>
   );

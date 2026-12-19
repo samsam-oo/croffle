@@ -1,6 +1,9 @@
+import { useMemo } from "react";
+
 import { useEngine } from "./features/connection";
 import { PairingPage } from "./features/pairing/PairingPage";
 import { usePairingOffer } from "./features/pairing/usePairingOffer";
+import { settingsRevisions } from "./features/settings/revisions";
 import { SettingsDialog } from "./features/settings/SettingsDialog";
 import { TelemetryNotice } from "./features/settings/TelemetryNotice";
 import { useTelemetry } from "./features/settings/useTelemetry";
@@ -25,7 +28,15 @@ export default function App({
   const offer = usePairingOffer(engine, pairingLink);
   const { status } = engine;
   const unpaired = status === "unpaired" || status === "pairing";
-  const telemetry = useTelemetry(engine.key, status === "online");
+  const revisions = useMemo(
+    () => settingsRevisions(engine.events),
+    [engine.events],
+  );
+  const telemetry = useTelemetry(
+    engine.key,
+    status === "online",
+    revisions.telemetry,
+  );
   const currentId = engine.deviceId > 0n ? Number(engine.deviceId) : null;
 
   return (
@@ -48,7 +59,12 @@ export default function App({
                 onRevoke={engine.revoke}
                 disabled={status !== "online"}
               />
-              <SettingsDialog telemetry={telemetry} engineKey={engine.key} />
+              <SettingsDialog
+                telemetry={telemetry}
+                engineKey={engine.key}
+                bots={engine.bots}
+                aiRevision={revisions.ai}
+              />
               <DisconnectDialog onDisconnect={engine.disconnect} />
             </>
           )

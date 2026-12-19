@@ -20,16 +20,6 @@ const commands: readonly {
     description:
       "Targets one node, for example /read@2 notes.txt. Without it, any online node with the scope runs the action.",
   },
-  {
-    usage: "/say <platform> <text>",
-    description:
-      "Sends the text to the room linked for slack, discord, or telegram. Text that looks sensitive waits for approval.",
-  },
-  {
-    usage: "/react <platform> <message-id> <emoji>",
-    description:
-      "Reacts to a message received from that room; its ID is shown under the message.",
-  },
 ];
 
 /** How to act on nodes from chat; everything else is chat with the bot. */
@@ -59,8 +49,10 @@ export function CommandHelp({ botName }: { readonly botName: string }) {
       </dl>
       <p className="text-muted-foreground">
         Risky actions wait until a paired device approves them. Anything else is
-        a message to {botName}. Messages from linked rooms are shown as external
-        text and never run or reach {botName} on their own.
+        a message to {botName}. Ask {botName} to post, react, or read recent
+        messages in a linked room; text that looks sensitive waits for approval.
+        Messages from linked rooms are shown as external text and never run or
+        reach {botName} on their own.
       </p>
     </div>
   );

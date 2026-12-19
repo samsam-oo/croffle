@@ -32,7 +32,19 @@ export interface Paired {
   key: string;
 }
 
-type Json = bigint | string | boolean | null | Json[] | { [key: string]: Json };
+/** A parsed JSON reply; every number is an exact bigint. */
+export type Json =
+  bigint | string | boolean | null | Json[] | { [key: string]: Json };
+
+/** A JSON request value; a bigint is written as a bare JSON number. */
+export type Body =
+  | bigint
+  | number
+  | string
+  | boolean
+  | null
+  | readonly Body[]
+  | { readonly [key: string]: Body };
 
 /**
  * Parses JSON with every number as an exact bigint. Uses the number's
@@ -61,25 +73,54 @@ function parse(raw: string): Json {
   ) as Json;
 }
 
-function invalid(): RequestError {
+/**
+ * Serializes a request body. Unlike `JSON.stringify`, bigints become exact
+ * JSON numbers; non-finite numbers are refused.
+ */
+function serialize(value: Body): string {
+  switch (typeof value) {
+    case "bigint":
+      return value.toString();
+    case "number":
+      if (!Number.isFinite(value)) {
+        throw invalid();
+      }
+      return JSON.stringify(value);
+    case "string":
+    case "boolean":
+      return JSON.stringify(value);
+    default:
+      if (value === null) {
+        return "null";
+      }
+      if (Array.isArray(value)) {
+        return `[${(value as readonly Body[]).map(serialize).join(",")}]`;
+      }
+      return `{${Object.entries(value)
+        .map(([key, item]) => `${JSON.stringify(key)}:${serialize(item)}`)
+        .join(",")}}`;
+  }
+}
+
+export function invalid(): RequestError {
   return new RequestError(0, "invalid");
 }
 
-function record(value: Json): Record<string, Json> {
+export function record(value: Json): Record<string, Json> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw invalid();
   }
   return value;
 }
 
-function list(value: Json): Json[] {
+export function list(value: Json): Json[] {
   if (!Array.isArray(value) || value.length > MAX_ITEMS) {
     throw invalid();
   }
   return value;
 }
 
-function id(value: Json | undefined): number {
+export function id(value: Json | undefined): number {
   if (typeof value !== "bigint" || value <= 0n) {
     throw invalid();
   }
@@ -90,14 +131,14 @@ function id(value: Json | undefined): number {
   return number;
 }
 
-function text(value: Json | undefined): string {
+export function text(value: Json | undefined): string {
   if (typeof value !== "string") {
     throw invalid();
   }
   return value;
 }
 
-function flag(value: Json | undefined): boolean {
+export function flag(value: Json | undefined): boolean {
   if (typeof value !== "boolean") {
     throw invalid();
   }
@@ -135,11 +176,16 @@ function device(value: Json): Device {
   };
 }
 
-async function request(
+/**
+ * One same-origin JSON request: the key, if any, only in the
+ * `Authorization` header, no caching or redirects, a bounded reply parsed
+ * with exact numbers. A refusal throws `RequestError` with the engine's code.
+ */
+export async function request(
   method: "GET" | "POST",
   path: string,
   key: string | null,
-  body?: Record<string, string | number>,
+  body?: Readonly<Record<string, Body>>,
 ): Promise<Json> {
   const headers = new Headers({ Accept: "application/json" });
   if (key !== null) {
@@ -151,7 +197,7 @@ async function request(
   const response = await fetch(path, {
     method,
     headers,
-    body: body === undefined ? null : JSON.stringify(body),
+    body: body === undefined ? null : serialize(body),
     cache: "no-store",
     credentials: "same-origin",
     redirect: "error",

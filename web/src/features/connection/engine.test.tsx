@@ -4,7 +4,6 @@ import { StrictMode, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  DeltaSchema,
   type Envelope,
   EnvelopeSchema,
   ErrorSchema,
@@ -14,7 +13,13 @@ import {
 import type { Engine } from "./types";
 
 import { clearKey, loadKey, saveKey } from "../storage";
-import { EngineClient, MESSAGES, RETRY_BASE_MS, type Snapshot } from "./client";
+import {
+  EngineClient,
+  MAX_EVENTS,
+  MESSAGES,
+  RETRY_BASE_MS,
+  type Snapshot,
+} from "./client";
 import { useEngine } from "./useEngine";
 
 vi.mock("../storage", () => ({
@@ -111,13 +116,6 @@ function ready(deviceId: bigint, cursor: bigint): Payload {
   return {
     case: "ready",
     value: create(ReadySchema, { deviceId, cursor }),
-  };
-}
-
-function delta(sessionId: bigint, text: string): Payload {
-  return {
-    case: "delta",
-    value: create(DeltaSchema, { sessionId, text }),
   };
 }
 
@@ -602,36 +600,98 @@ describe("event stream", () => {
     expect(state().events.map((item) => item.cursor)).toEqual([4n, 9n]);
   });
 
-  it("shows events from every device but deltas only as a stream", async () => {
-    const { engine, state, socket } = await online();
+  it("publishes reply pieces live and drops them once the full reply is stored", async () => {
+    const { engine, state, socket } = await online([
+      // A stopped turn keeps its pieces: they are all that was said.
+      event(1n, "ai_started"),
+      event(2n, "ai_delta", { text: "cut " }),
+      event(3n, "ai_cancelled"),
+    ]);
     expect(engine.send(1n, "hello")).toBe(true);
     expect(socket.sent.at(-1)).toMatchObject({
       case: "sendChat",
       value: { sessionId: 1n, text: "hello" },
     });
-    expect(state().events).toEqual([]);
 
-    socket.receive(event(1n, "user", { actorId: 2n, text: "hello" }));
-    socket.receive(delta(1n, "Echo: "));
-    socket.receive(delta(1n, "hello"));
-    expect(state().stream).toEqual({ sessionId: 1n, text: "Echo: hello" });
-    socket.receive(event(2n, "user", { actorId: 7n, sessionId: 9n }));
-    expect(state().stream).toEqual({ sessionId: 1n, text: "Echo: hello" });
-    socket.receive(
-      event(3n, "assistant", { actorId: 2n, text: "Echo: hello" }),
-    );
-    expect(state().stream).toBeNull();
-    expect(
-      state().events.map((item) => [item.kind, item.actorId, item.sessionId]),
-    ).toEqual([
-      ["user", 2n, 1n],
-      ["user", 7n, 9n],
-      ["assistant", 2n, 1n],
+    socket.receive(event(4n, "user", { actorId: 2n, text: "hello" }));
+    socket.receive(event(5n, "ai_started", { actorId: 2n }));
+    socket.receive(event(6n, "ai_delta", { text: "Echo: " }));
+    socket.receive(event(7n, "ai_delta", { sessionId: 9n, text: "other" }));
+    socket.receive(event(8n, "ai_delta", { text: "hello" }));
+    expect(state().events.map((item) => item.cursor)).toEqual([
+      1n,
+      2n,
+      3n,
+      4n,
+      5n,
+      6n,
+      7n,
+      8n,
     ]);
 
-    socket.receive(delta(1n, "partial"));
-    socket.receive(event(4n, "error", { text: "unavailable" }));
-    expect(state().stream).toBeNull();
+    socket.receive(event(9n, "assistant_part", { text: "Echo: " }));
+    socket.receive(event(10n, "assistant", { text: "hello" }));
+    expect(
+      state().events.map((item) => [item.kind, item.sessionId, item.text]),
+    ).toEqual([
+      ["ai_started", 1n, ""],
+      ["ai_delta", 1n, "cut "],
+      ["ai_cancelled", 1n, ""],
+      ["user", 1n, "hello"],
+      ["ai_started", 1n, ""],
+      ["ai_delta", 9n, "other"],
+      ["assistant_part", 1n, "Echo: "],
+      ["assistant", 1n, "hello"],
+    ]);
+  });
+
+  it("keeps an open turn whole past the event cap and drops ended turns whole", async () => {
+    const users = (from: bigint, count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        event(from + BigInt(index), "user", { sessionId: 3n }),
+      );
+    const { state, socket } = await online([
+      // An ended turn in session 1, then an open one in session 2.
+      event(1n, "ai_started"),
+      event(2n, "assistant_part", { text: "first " }),
+      event(3n, "assistant", { text: "half" }),
+      event(4n, "ai_started", { sessionId: 2n }),
+      event(5n, "ai_delta", { sessionId: 2n, text: "Hel" }),
+      ...users(6n, MAX_EVENTS - 5),
+    ]);
+    expect(state().events).toHaveLength(MAX_EVENTS);
+    const cursors = () => state().events.map((item) => item.cursor);
+
+    // One over the cap: the ended turn goes with all of its reply.
+    const next = BigInt(MAX_EVENTS) + 1n;
+    socket.receive(event(next, "user", { sessionId: 3n }));
+    expect(cursors().slice(0, 3)).toEqual([4n, 5n, 6n]);
+    expect(state().events).toHaveLength(MAX_EVENTS - 2);
+
+    // A full cap later the open turn is still there, start and pieces.
+    for (const payload of users(next + 1n, MAX_EVENTS)) {
+      socket.receive(payload);
+    }
+    socket.receive(
+      event(next + BigInt(MAX_EVENTS) + 1n, "ai_delta", {
+        sessionId: 2n,
+        text: "lo",
+      }),
+    );
+    const open = state().events.filter((item) => item.sessionId === 2n);
+    expect(open.map((item) => [item.kind, item.text])).toEqual([
+      ["ai_started", ""],
+      ["ai_delta", "Hel"],
+      ["ai_delta", "lo"],
+    ]);
+    expect(state().events).toHaveLength(MAX_EVENTS);
+
+    // Once ended, the turn ages out like any other, still whole.
+    const end = next + BigInt(MAX_EVENTS) + 2n;
+    socket.receive(event(end, "ai_cancelled", { sessionId: 2n }));
+    socket.receive(event(end + 1n, "user", { sessionId: 3n }));
+    expect(state().events.some((item) => item.sessionId === 2n)).toBe(false);
+    expect(state().events.length).toBeLessThanOrEqual(MAX_EVENTS);
   });
 
   it("refreshes bots when a bot is created on any device", async () => {
@@ -763,6 +823,30 @@ describe("api actions", () => {
     await settle();
     expect(state().error).toBe(MESSAGES.forbidden);
     expect(state().nodes).toEqual([{ id: 3, scopes: 0, online: true }]);
+  });
+
+  it("stops a turn with exact IDs and treats an ended turn as stopped", async () => {
+    route("POST", "/api/ai/cancel", 200, `{"ok":true}`);
+    const { engine, state } = await online();
+    await expect(engine.cancel(9007199254740993n, 5n)).resolves.toBe(true);
+    expect(calls.at(-1)).toEqual({
+      method: "POST",
+      url: "/api/ai/cancel",
+      authorization: `Bearer ${KEY}`,
+      body: `{"session_id":9007199254740993,"turn":5}`,
+    });
+
+    route("POST", "/api/ai/cancel", 409, `{"error":"conflict"}`);
+    await expect(engine.cancel(1n, 5n)).resolves.toBe(true);
+    expect(state().error).toBeNull();
+
+    route("POST", "/api/ai/cancel", 503, `{"error":"unavailable"}`);
+    await expect(engine.cancel(1n, 6n)).resolves.toBe(false);
+    expect(state().error).toBe(MESSAGES.unavailable);
+
+    const before = calls.length;
+    await expect(engine.cancel(1n, 0n)).resolves.toBe(false);
+    expect(calls).toHaveLength(before);
   });
 
   it("polls nodes and devices while online", async () => {
