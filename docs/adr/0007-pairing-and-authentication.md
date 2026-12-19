@@ -25,15 +25,15 @@ croffle runs a single engine for a single user ([0001](0001-product-scope-and-ar
 
 ## Alternatives considered
 
-- Username and password: rejected; unnecessary for a single-user engine and adds credential storage and recovery.
-- Mandatory OLLO account: rejected; the engine must be usable self-hosted without an external account.
-- Approval for every action: rejected; too much friction for a personal bot platform.
+- Username and password: not chosen; pairing by URL plus token was decided instead. The reasoning in Context (no need for credential storage and recovery in a single-user engine) is not owner-stated.
+- Mandatory OLLO account: not chosen; the OLLO account is optional and needed only for push and OLLO cloud features.
+- Approval for every action: not chosen; permissions are open by default and only risky actions need approval. No further reason was owner-stated.
 
 ## Consequences
 
 - The pairing token is the only secret needed to join; its entropy, single use, TTL and rate limiting are the primary defense and must not be weakened.
-- Device keys become long-lived credentials; revocation must take effect immediately on live connections.
-- Node scopes must be enforced by the engine and checked again by the node, not just shown in the UI.
+- Device keys become long-lived credentials, so revocation is their main control. Likely implication (not decided): revocation also ends live connections immediately.
+- Node scopes limit what the engine may do on a node. Where they are enforced is not decided; a candidate is enforcement by the engine with a second check on the node, not just display in the UI.
 - Open-by-default permissions mean the classification of "risky" actions carries real security weight.
 - Further security principles are in [0012](0012-security-principles.md) and [../security.md](../security.md).
 
@@ -41,3 +41,5 @@ croffle runs a single engine for a single user ([0001](0001-product-scope-and-ar
 
 - Exact list of risky actions that require approval.
 - Concrete pairing token TTL value and rate-limit thresholds.
+- Whether revoking a device or node terminates its live connections immediately.
+- Where node scopes are enforced (engine, node, or both).

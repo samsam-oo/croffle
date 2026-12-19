@@ -12,24 +12,26 @@ croffle is developed in a public repository. The engine is exposed on the intern
 
 - Public repository hygiene: no secrets, tokens, `.env` content, private host names, IP addresses, internal service names or customer data are ever committed.
 - Authentication, input validation and permission boundaries are designed in from the start, not added later. This covers pairing and device keys ([0007](0007-pairing-and-authentication.md)), node scopes, and every message crossing the wire ([0003](0003-transport-and-wire-format.md)).
-- Account tokens (AI accounts, channel tokens) are encrypted at rest.
+- Account tokens are encrypted at rest.
 - The encryption key is supplied from outside the disk: through an environment variable, or injected by the OLLO platform on OLLO cloud VMs. The key is never stored in the repository or in plain files.
 - Threat-model notes are kept in [../security.md](../security.md) and updated as the design changes.
 
 ## Alternatives considered
 
 - Storing account tokens in plain files or in the database without encryption: rejected.
-- Storing the encryption key on the same disk as the encrypted data: rejected; a disk or backup leak would expose both.
+- Storing the encryption key on the same disk as the encrypted data: rejected; the key comes from outside the disk. A likely reason (not owner-stated) is that a disk or backup leak would expose both.
 
 ## Consequences
 
-- The engine cannot decrypt account tokens without the external key; startup must fail clearly when it is missing.
-- Losing the key means re-authenticating accounts; key handling must be documented for self-hosted users.
-- Reviews of every change must check for leaked secrets or internal data, since the repository is public.
-- Every new feature that touches nodes, accounts or external input needs a threat-model note in [../security.md](../security.md).
-- Vulnerability reporting follows the repository's `SECURITY.md`.
+- The engine cannot decrypt account tokens without the external key. Likely implication (not decided): startup fails clearly when it is missing.
+- Losing the key means re-authenticating accounts. Recommendation (not decided): document key handling for self-hosted users.
+- Recommendation (not decided): reviews check every change for leaked secrets or internal data, since the repository is public.
+- Recommendation (not decided): new features that touch nodes, accounts or external input add a threat-model note in [../security.md](../security.md).
+- The repository's `SECURITY.md` describes how to report vulnerabilities; that process was not decided in this ADR.
 
 ## Open questions
 
 - Encryption scheme and key rotation procedure.
 - Automated secret scanning for the repository.
+- Which stored credentials count as account tokens: AI account auth state on CLI volumes ([0002](0002-engine-runtime.md)), channel bot tokens ([0009](0009-channels-and-push.md)), or both.
+- Engine behavior when the encryption key is missing at startup.

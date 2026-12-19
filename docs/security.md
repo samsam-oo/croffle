@@ -4,12 +4,14 @@
 - Date: 2026-12-19
 
 Nothing here is implemented. This document records the assets, trust
-boundaries, and rules that the design must respect, based on
+boundaries, decided rules, and proposed mitigations. Only the rules under
+[Rules](#rules) are decided; they come from
 [ADR 0012](adr/0012-security-principles.md),
 [ADR 0007](adr/0007-pairing-and-authentication.md), and
-[ADR 0011](adr/0011-telemetry-and-crash-reports.md). It will be extended as
-components are designed and built. To report a vulnerability, see
-[SECURITY.md](../SECURITY.md).
+[ADR 0011](adr/0011-telemetry-and-crash-reports.md). Everything under
+[Proposed mitigations](#proposed-mitigations-not-decided) is a candidate, not
+a requirement. This document will be extended as components are designed and
+built. To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 
 ## Assets
 
@@ -42,18 +44,18 @@ components are designed and built. To report a vulnerability, see
 - No secrets, tokens, keys, `.env` files, internal host names, IP addresses,
   internal domains, or customer data in the repository. See
   [AGENTS.md](../AGENTS.md).
-- Examples use clearly fake placeholders.
+- Examples use clearly fake placeholders (repository rule in
+  [AGENTS.md](../AGENTS.md)).
 
 ### Designed in from the start
 
 - Authentication, input validation, and permission boundaries are part of
   the first design of every component, not added later.
-- Every message crossing a trust boundary is validated before use.
-- UI hiding is not authorization; the engine enforces permissions.
 
 ### Secrets at rest
 
-- LLM account tokens are encrypted at rest.
+- Account tokens are encrypted at rest. Which stored credentials count as
+  account tokens is still open.
 - The encryption key comes from outside the disk: an environment variable or
   a key injected by the OLLO platform. It is never stored in the repository or
   in plain files next to the data.
@@ -76,6 +78,29 @@ components are designed and built. To report a vulnerability, see
 - Reports never contain secrets, tokens, keys, or user content (chat
   messages, screen contents, files, command output).
 
+## Proposed mitigations (not decided)
+
+These are candidates written while drafting the ADRs. None of them is an
+owner decision or a requirement.
+
+- Validate every message crossing a trust boundary before use.
+- Treat UI hiding as no authorization: the engine enforces permissions, and
+  the node checks its granted scopes again.
+- End a revoked device's or node's live connections immediately.
+- Relay the VNC stream through the engine behind device authentication
+  instead of exposing VNC on its own port.
+- Gate both screen control and live viewing with the node's `screen` scope.
+- Fail engine startup clearly when the at-rest encryption key is missing.
+- Filter telemetry and crash reports through a field allowlist before data
+  leaves the engine or node, with extra filtering for crash reports.
+- Keep push notification payloads to the minimum content needed.
+- Encrypt channel bot tokens and CLI auth state on volumes at rest like other
+  account tokens.
+- Check every change for leaked secrets or internal data during review, and
+  add automated secret scanning.
+- Add a threat-model note here for each new feature that touches nodes,
+  accounts, or external input.
+
 ## Open items
 
 - Definition of "risky actions" that require approval.
@@ -83,3 +108,7 @@ components are designed and built. To report a vulnerability, see
 - Certificate provisioning with a single exposed port
   ([ADR 0006](adr/0006-reverse-proxy-and-tls.md)).
 - Mitigations for prompt injection from untrusted content.
+- Which stored credentials count as account tokens: CLI auth state on volumes
+  ([ADR 0002](adr/0002-engine-runtime.md)), channel bot tokens
+  ([ADR 0009](adr/0009-channels-and-push.md)), or both.
+- Which of the proposed mitigations above become decisions.

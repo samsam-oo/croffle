@@ -33,24 +33,27 @@ Nothing described here is implemented yet.
 
 ## Alternatives considered
 
-- JSON text frames: not evaluated in depth; protobuf binary frames were chosen
-  for size and schema evolution.
-- Server-Sent Events or plain HTTP polling: not evaluated in depth; they do not
-  give a single bidirectional channel for both clients and nodes.
+- JSON text frames: not evaluated in depth. Likely advantages of protobuf
+  binary frames are size and schema evolution (not owner-stated reasons).
+- Server-Sent Events or plain HTTP polling: not evaluated in depth. They do not
+  give a single bidirectional channel for both clients and nodes (not an
+  owner-stated reason).
 - Multiple concurrent writers with database sequences: rejected because of the
   sequence-versus-commit-order gap described above.
 
 ## Consequences
 
 - A shared protobuf schema becomes the contract between engine, nodes, and
-  clients; schema changes must stay backward compatible.
-- Binary frames are harder to inspect by hand; debugging tools for decoding
-  frames will be needed.
-- The single writer is a throughput ceiling and must stay cheap per event.
+  clients. Likely implication (not decided): schema changes stay backward
+  compatible.
+- Binary frames are harder to inspect by hand. Likely implication (not
+  decided): tooling for decoding frames.
+- The single writer is a throughput ceiling, so work per appended event
+  affects overall throughput.
 - Replay by cursor is served from the database, while live fan-out is
   in-process (see [0004](0004-database.md)).
 - Coalescing means the stored log is not a byte-exact record of streamed
-  deltas; the final content is preserved.
+  deltas. Likely intent (not decided): the final content is preserved.
 
 ## Open questions
 
@@ -58,3 +61,4 @@ Nothing described here is implemented yet.
 - Cursor format and retention policy for old events.
 - Whether live subscribers receive uncoalesced deltas or only the coalesced
   events.
+- Schema compatibility and versioning policy for the protobuf contract.

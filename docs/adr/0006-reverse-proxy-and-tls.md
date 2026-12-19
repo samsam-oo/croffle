@@ -16,20 +16,20 @@ Nothing described here is implemented yet.
 
 ## Decision
 
-- **Caddy** runs as the reverse proxy in front of the engine in the Compose
-  stack (see [0002](0002-engine-runtime.md)).
+- **Caddy** is the reverse proxy in front of the engine.
 - Caddy's **automatic certificate** management provides TLS.
 
 ## Alternatives considered
 
-- Other reverse proxies (for example nginx or Traefik): not evaluated in depth;
-  Caddy was chosen for built-in automatic certificates.
+- Other reverse proxies (for example nginx or Traefik): not evaluated in depth.
+  Caddy was chosen together with its automatic certificates; no comparison was
+  made.
 - Terminating TLS inside the engine: not evaluated in depth.
 
 ## Consequences
 
 - Certificate issuance and renewal are delegated to Caddy.
-- Caddy is another container to configure and keep updated.
+- Caddy is another component to configure and keep updated.
 - The default ACME HTTP-01 challenge conflicts with the single-port rule; see
   Open questions.
 
@@ -42,3 +42,5 @@ Nothing described here is implemented yet.
   - **Certificate provisioning by the OLLO platform** for OLLO cloud VMs.
 - How self-hosters outside OLLO obtain certificates under whichever option is
   chosen.
+- Whether Caddy runs as a container in the Compose stack
+  ([0002](0002-engine-runtime.md)) or elsewhere.

@@ -6,7 +6,7 @@
 
 ## Context
 
-croffle is open source, and the commercial goal is selling OLLO cloud VMs ([0001](0001-product-scope-and-architecture.md)). The engine is a network service, so a permissive license would let others run modified hosted versions without sharing changes. The node and the OLLO VM image are meant to be installed widely on users' machines and in images, where a permissive license lowers friction. The project is at a very early stage and does not yet have a process for reviewing outside contributions.
+croffle is open source, and the commercial goal is selling OLLO cloud VMs ([0001](0001-product-scope-and-architecture.md)). The engine is a network service. The node and the OLLO VM image are installed on users' machines and in images. The project is at a very early stage.
 
 This is not legal advice.
 
@@ -21,16 +21,16 @@ This is not legal advice.
 
 ## Alternatives considered
 
-- Apache-2.0 or MIT for everything: not chosen for the engine; it would allow closed hosted forks.
-- AGPL-3.0 for everything: not chosen for the node and image; it adds friction where wide installation is the goal.
-- A CLA: not adopted now; DCO is lighter and enough once contributions open.
+- Apache-2.0 or MIT for everything: not chosen for the engine. A likely reason (not owner-stated) is that a permissive license would allow closed hosted forks of a network service.
+- AGPL-3.0 for everything: not chosen for the node and image. A likely reason (not owner-stated) is that a permissive license lowers friction for wide installation.
+- A CLA: not adopted now; DCO sign-off was chosen for when contributions open. No reason was owner-stated.
 
 ## Consequences
 
-- The repository is mixed-license; every directory's license must be clear, and code must not move between engine and node/image without checking license compatibility.
+- The repository is mixed-license. Recommendation (not decided): keep each directory's license clear and check license compatibility before moving code between engine and node/image.
 - When `node/` and `image/` are created, their Apache-2.0 `LICENSE` files must be added at the same time.
-- Without a CLA, relicensing later requires consent from contributors; until contributions open, this does not arise.
-- Forks may use the code under its license but not the trademark.
+- Likely implication (not legal advice): without a CLA, relicensing later would need consent from contributors; until contributions open, this does not arise.
+- The trademark is handled separately from the code licenses; what forks may do with the name and marks depends on the open trademark policy.
 
 ## Open questions
 

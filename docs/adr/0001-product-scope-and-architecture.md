@@ -53,10 +53,11 @@ Connectivity rules:
 
 - Nodes can sit behind NAT or firewalls without inbound rules, since they dial
   out to the engine.
-- Self-hosters must make one engine port reachable themselves; OLLO cloud VMs
-  can do this for the user.
+- Self-hosters must make one engine port reachable themselves (port
+  forwarding). Whether OLLO cloud VMs handle this for the user is not decided.
 - The engine is a single point of control and failure for all bots.
-- A node must isolate per-bot sessions from each other.
+- Likely implication (not decided): a node isolates per-bot sessions from each
+  other. How strong that isolation must be is an open question.
 - Using MCP for node capabilities keeps the engine-to-node contract explicit
   and tool-shaped, which also constrains how node features are designed.
 - Wire format, runtime, storage, and UI are decided separately in
@@ -69,3 +70,5 @@ Connectivity rules:
   first. Tracked in [CONTEXT.md](../../CONTEXT.md).
 - First demo target ("chat with a bot in the app and run a command on the VM").
   Tracked in [CONTEXT.md](../../CONTEXT.md).
+- Required isolation between per-bot sessions on one node.
+- Whether OLLO cloud VMs set up engine reachability on the user's behalf.

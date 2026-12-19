@@ -13,8 +13,8 @@ watching each bot's browser or screen live (see
 mobile and also be reachable from a plain browser served by the engine.
 
 The UI should feel native and light, with a Liquid Glass visual style, while
-staying web-optimized. Maintaining separate native codebases per platform is
-not affordable for the project.
+staying web-optimized. The owner chose a single codebase over separate native
+codebases per platform.
 
 Nothing described here is implemented yet.
 
@@ -45,7 +45,8 @@ started. The spike may lead to a superseding ADR.
 - The engine must serve the built web assets.
 - The look on iOS depends on how well CSS can approximate the glass effect, and
   on WebView performance with blur effects and a live screen viewer.
-- Keeping the bundle small is an explicit constraint on dependencies.
+- Likely implication (not decided): the "very light" goal favors a small
+  bundle and few dependencies. No concrete size budget is set.
 
 ## Open questions
 

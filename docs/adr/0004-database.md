@@ -27,8 +27,9 @@ Nothing described here is implemented yet.
 
 - **SQLite**: simpler to operate and embed, but rejected because it cannot
   support rolling updates with two engine processes sharing the data.
-- **Redis** for pub/sub fan-out: rejected; with a single engine, in-process
-  broadcast is enough and avoids another service to run and secure.
+- **Redis** for pub/sub fan-out: rejected in favor of in-process broadcast. A
+  likely reason (not owner-stated) is that a single engine does not need an
+  external broker and avoids another service to run and secure.
 
 ## Consequences
 
@@ -40,7 +41,8 @@ Nothing described here is implemented yet.
 - Clients must handle the boundary between replayed and live events without
   gaps or duplicates.
 - Backups of the database are the OLLO platform's concern and out of scope for
-  this repository; self-hosters manage their own.
+  this repository. Backup guidance for self-hosters outside OLLO is not
+  decided.
 
 ## Open questions
 

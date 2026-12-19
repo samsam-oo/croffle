@@ -11,20 +11,20 @@ croffle runs on users' own machines and VMs, so problems are not visible to the 
 ## Decision
 
 - Telemetry and crash reports are enabled by default.
-- On first start the user is asked explicitly whether to keep them enabled; opting out is possible at that point and later.
+- On first start the user is asked explicitly whether to keep them enabled, with an explicit opt-out.
 - Reports never contain secrets (tokens, keys, credentials) or user content (messages, files, screen contents, command output).
 
 ## Alternatives considered
 
-- Off by default (opt-in only): not chosen; too little data to be useful early on.
-- Enabled silently with no first-start question: rejected; users must make an explicit, informed choice.
+- Off by default (opt-in only): not chosen; enabled by default was decided. No reason was owner-stated.
+- Enabled silently with no first-start question: not chosen; the owner decided the user is asked at first start.
 
 ## Consequences
 
-- The first-start flow must include the telemetry question before any report is sent.
-- Report payloads need an allowlist of fields; scrubbing must happen before data leaves the engine or node.
-- Crash reports are the riskiest path because stack traces and error messages can include content; they need extra filtering.
-- The opt-out must cover both telemetry and crash reports and be honored by every component.
+- The first-start flow includes the telemetry question. Whether any report may be sent before it is answered is not decided.
+- Keeping secrets and content out of reports needs some filtering. Candidate (not decided): an allowlist of fields, scrubbed before data leaves the engine or node.
+- Crash reports are a likely leak path because stack traces and error messages can include content. Candidate (not decided): extra filtering for crash reports.
+- Likely implication (not decided): the opt-out covers both telemetry and crash reports and is honored by every component.
 - Related security principles: [0012](0012-security-principles.md).
 
 ## Open questions
@@ -32,3 +32,6 @@ croffle runs on users' own machines and VMs, so problems are not visible to the 
 - Exact fields collected in telemetry and crash reports.
 - Collection endpoint.
 - Retention period.
+- Whether reports may be sent before the first-start question is answered.
+- Whether the user can change the choice later, and whether telemetry and crash reports can be opted out of separately.
+- How reports are filtered (for example a field allowlist) and which components enforce it.

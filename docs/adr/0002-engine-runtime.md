@@ -42,14 +42,17 @@ Nothing described here is implemented yet.
 ## Consequences
 
 - Docker Compose is a prerequisite for self-hosting.
-- Volumes holding CLI auth state contain credentials; they fall under the
-  secret-handling rules in [0012](0012-security-principles.md).
+- Volumes holding CLI auth state contain credentials. How the at-rest
+  encryption of account tokens in [0012](0012-security-principles.md) applies
+  to them is an open question.
 - Installing the CLI at build or first run adds a network dependency and
-  version drift between installs; builds should pin or record the version used.
+  version drift between installs. Recommendation (not decided): pin or record
+  the version used.
 - Multi-account fallback and per-bot accounts require the engine to track
-  account health and route each bot's work to the right account.
-- The Compose stack also includes the database and reverse proxy, see
-  [0004](0004-database.md) and [0006](0006-reverse-proxy-and-tls.md).
+  which account each bot uses and when to fall back.
+- The Compose stack also includes the database ([0004](0004-database.md)).
+  Whether the reverse proxy ([0006](0006-reverse-proxy-and-tls.md)) also runs
+  in it is not decided.
 
 ## Open questions
 
@@ -58,3 +61,8 @@ Nothing described here is implemented yet.
   [CONTEXT.md](../../CONTEXT.md).
 - License of the Codex CLI and whether it may be installed or redistributed in
   the engine image. Tracked in [CONTEXT.md](../../CONTEXT.md).
+- Whether and how CLI auth state on volumes is encrypted at rest, given that
+  the CLIs read their own credential files.
+- Whether the Claude CLI version is pinned or recorded per install.
+- Fallback trigger for multi-account fallback (for example rate limits or
+  failed authentication).
