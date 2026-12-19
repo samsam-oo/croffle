@@ -26,8 +26,8 @@ tied to a single bot: one node holds separate sessions for several bots.
 ## Current status
 
 - **Pre-alpha.** As of 2026-12-19 the code consists of the milestone M1
-  skeleton, the M2 engine core, and the M3 self-hosted node. M1, the
-  foundation for the first demo:
+  skeleton, the M2 engine core, the M3 self-hosted node, and the M4 app.
+  M1, the foundation for the first demo:
   - engine: an axum service with only `GET`/`HEAD /healthz` (including a
     database check), a local-network address policy with an optional
     trusted-proxy key, environment configuration, a PostgreSQL pool with SQLx
@@ -40,7 +40,7 @@ tied to a single bot: one node holds separate sessions for several bots.
     nothing sends these messages yet;
   - web: a static three-column shell (bot roster, chat, screen panel) with
     placeholder content, light and dark themes, and the design-system lint
-    from [0013](docs/adr/0013-design-system.md);
+    from [0013](docs/adr/0013-design-system.md) (replaced by the M4 app);
   - deploy: a local Docker Compose stack (engine, PostgreSQL, Caddy serving
     plain HTTP on loopback by default or a chosen LAN address, plus an
     optional HTTPS profile with an internal CA);
@@ -78,13 +78,38 @@ tied to a single bot: one node holds separate sessions for several bots.
   - `image/`: a SHA-256-checked node installer for Linux and macOS and an
     OLLO Linux VM image definition (cloud-init seed with the engine and
     node), tested offline only.
-- Not implemented: a web client for pairing, chat, node approval, and
-  viewing (the screen relay has no viewer yet), in-app device management,
-  per-bot node sessions, channels, push, telemetry, the Tauri shell, the
-  engine serving the web UI, and any release. Not verified: the Codex and
-  Claude Code adapters and the opt-in CLI build (tested only against fake
-  executables or not run), a real desktop, VNC server, or Cua Driver,
-  Windows and macOS node runs, and building or booting the VM image.
+- M4, the app, with defaults in the proposed
+  [0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md):
+  - the engine serves the built web UI on its own origin (`/` and
+    `/assets/`, from `CROFFLE_WEB_ROOT`), with a self-only content
+    security policy;
+  - a web client that pairs from the one-time link or a pasted token,
+    shows the shared conversation with streamed replies and inline
+    approvals, creates bots, approves and edits node scopes, lists and
+    revokes devices, and shows a node's screen with a noVNC viewer
+    (view-only preview or deliberate takeover);
+  - `GET /api/devices` and `POST /api/devices/{id}/revoke` for any active
+    device;
+  - device keys that survive a restart (owner-directed, see
+    [0007](docs/adr/0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys)):
+    encrypted under a non-extractable Web Crypto key in IndexedDB when
+    available, otherwise in `localStorage`; in the native shell only in the
+    OS credential store; chat is not persisted;
+  - `native/`: a Tauri v2 shell for one configured engine origin, with
+    keychain commands as its only native capability; Android is a target
+    platform, but the key store fails closed there until an Android
+    Keystore implementation exists (owner-approved, 2026-12-20);
+  - a browser end-to-end demo and the offline image tests in the quality
+    runner.
+- Not implemented: per-bot node sessions, channels, push, telemetry,
+  external-event marking in chat, and any release or signed app. Not
+  verified: the Codex and Claude Code adapters and the opt-in CLI build
+  (tested only against fake executables or not run), a real desktop, VNC
+  server, or Cua Driver, Windows and macOS node runs, building or booting
+  the VM image, bundling or running the native shell on any platform
+  (including iOS and Android; the quality runner only compiles and
+  unit-tests it for its host), OS credential stores, and the web client
+  in browsers other than the Chromium used by the end-to-end demo.
 - Every "decided" item below is an agreed **plan**, not existing behavior,
   unless the list above says it exists. The M1 implementation defaults are
   recorded in the proposed [0014](docs/adr/0014-m1-workspace-and-tooling.md);
@@ -93,7 +118,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   defaults are in the proposed
   [0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md); the M3
   defaults are in the proposed
-  [0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md); security
+  [0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md); the M4
+  defaults are in the proposed
+  [0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md); security
   boundaries of the code are in
   [docs/security.md](docs/security.md#implementation-boundaries).
 
@@ -111,7 +138,7 @@ implemented). Proposed ADRs are listed under
 | [0004](docs/adr/0004-database.md) | PostgreSQL as a Compose container, no Redis. Live fan-out is an in-process broadcast; the database serves replay by cursor. SQLite was rejected because it cannot support rolling updates. |
 | [0005](docs/adr/0005-client-app-and-ui-stack.md) | One codebase: a Tauri v2 shell plus the engine-served web UI, built with React and Vite. Liquid Glass starts as a CSS approximation. Goal: very light and web-optimized. A validation spike is still open. |
 | [0006](docs/adr/0006-reverse-proxy-and-tls.md) | Caddy as reverse proxy with automatic certificates. How certificates are obtained with a single exposed port is still open. On 2026-12-19 the owner replaced the TLS requirement for local and local-network use (see [0015](docs/adr/0015-local-network-transport-and-ingress.md), proposed). |
-| [0007](docs/adr/0007-pairing-and-authentication.md) | Pairing by URL plus a random single-use, short-lived token, followed by a per-device key. Nodes pair the same way and are approved in the app with per-node scopes. Optional OLLO account login for push and cloud only. Open permissions by default; only risky actions need approval. |
+| [0007](docs/adr/0007-pairing-and-authentication.md) | Pairing by URL plus a random single-use, short-lived token, followed by a per-device key. Nodes pair the same way and are approved in the app with per-node scopes. Optional OLLO account login for push and cloud only. Open permissions by default; only risky actions need approval. Clarified by the owner on 2026-12-19: device keys survive a browser or app restart, in an encrypted IndexedDB store or else `localStorage` on the web and only the OS keychain in the native app; no chat is persisted, and same-origin script and plain-HTTP attackers can still read the key. |
 | [0008](docs/adr/0008-screen-control-and-viewing.md) | Screen control through cua-driver; viewing in the OLLO Linux VM image through VNC with a noVNC client. macOS and Windows nodes without a screen capability start in command/file-only mode. |
 | [0009](docs/adr/0009-channels-and-push.md) | Slack, Discord, and Telegram channels with minimal libraries, focused on receiving events; extra features exposed as command-style adapters. Push notifications come from a closed OLLO-hosted server. |
 | [0010](docs/adr/0010-licensing-and-contributions.md) | Engine under AGPL-3.0; node and VM image under Apache-2.0; trademark handled separately. No CLA; no external contributions at first; DCO sign-off once contributions open. Clarified by the owner on 2026-12-19: AGPL-3.0-or-later for the root, engine, `proto/`, and `web/`; the Apache-2.0 node links no root-licensed code. |
@@ -125,7 +152,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Item | State | Notes |
 |---|---|---|
 | First release scope | open | Ship macOS/Windows/Linux nodes first, or the OLLO Linux VM image first. |
-| Tauri spike | open | Validate chat, the noVNC viewer, and CSS glass on a real iOS device ([0005](docs/adr/0005-client-app-and-ui-stack.md)). Not started. |
+| Tauri spike | open | Validate chat, the noVNC viewer, and CSS glass on a real iOS device ([0005](docs/adr/0005-client-app-and-ui-stack.md)). Not started: M4 adds the shell and its mobile build definition ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)), but it has not been built or run on any device. |
 | Windows support in cua-driver | open | Cua Driver itself is MIT-licensed (its optional `cua-perception` extension is not and is not used), and its documentation describes Windows 10/11, macOS 14+, and 64-bit Linux (with limits); croffle has not verified any of them on a real desktop ([0008](docs/adr/0008-screen-control-and-viewing.md), [0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). |
 | Codex CLI license | owner-directed (2026-12-19) | The Codex CLI is Apache-2.0 with bundled third-party components (for example LGPL libraries); Claude Code is proprietary. Neither is in the default engine image or the VM image: an operator installs them only into a private build with `INSTALL_CODEX_CLI=1` or `INSTALL_CLAUDE_CLI=1`, and such an image is not redistributed ([0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md) item 8). Whether a redistributed image could carry Codex was not evaluated. |
 | Subscription login terms | open (risk) | Using subscription logins carries a terms-of-service risk, accepted at the same level as OpenMausBot. |
@@ -140,7 +167,10 @@ These items are not decided. Do not treat any of them as a requirement.
 | Viewing on macOS and Windows nodes | open | The relay needs a VNC server on the node's loopback; how macOS and Windows nodes provide one is not decided ([0008](docs/adr/0008-screen-control-and-viewing.md)). |
 | Node key rotation | open | A node key lives in a 0600 state file until the node is revoked; there is no rotation ([0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). |
 | Risky actions | proposed | Classification in [0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md) item 6: destructive deletion, credential and key access, system path writes, external transfers, privilege elevation, and opaque execution. It is a heuristic, not a sandbox ([docs/security.md](docs/security.md#m2-risky-actions)). Completeness is open. |
-| Device management in the app | open | [0007](docs/adr/0007-pairing-and-authentication.md) plans listing and revocation in the app; M2 offers them only through the operator CLI. |
+| M4 app | proposed | Defaults used by the M4 code ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): the engine serves the web UI on one origin; the web client pairs, chats, approves, grants node scopes, views screens, and manages devices; the Tauri shell opens one configured engine origin. Directed by the owner on 2026-12-19: persistent device key storage as recorded in [0007](docs/adr/0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys). The rest is drafted; the ADR is not accepted. |
+| Device management in the app | proposed | Implemented in M4 as a default ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): any active device lists devices and revokes any of them, itself included. Whether every device should hold that power is open. |
+| Android native shell | owner-approved (2026-12-20) | Android is a target platform of the native shell. In M4 its key commands fail closed on Android (no plaintext or web storage fallback), so it cannot stay paired there; an Android Keystore implementation is remaining roadmap work ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)). |
+| Stored device key lifetime | open | Device keys persist until revoked; expiry, rotation, or a local unlock before use are not decided ([0007](docs/adr/0007-pairing-and-authentication.md)). |
 
 ## Out of scope
 
@@ -171,9 +201,10 @@ These items are not decided. Do not treat any of them as a requirement.
 - **pairing**: Joining a device or node to an engine with a pairing link
   (engine URL plus a random single-use token), after which a per-device key
   is issued.
-- **device**: A client (app or browser) paired with the engine. Devices are
-  meant to be revocable from the app; in M2 only the operator CLI revokes.
-  All active devices share one conversation.
+- **device**: A client (app or browser) paired with the engine. Any active
+  device can list and revoke devices in the app (M4); the operator CLI can
+  too. A device keeps its key across restarts until it is revoked or
+  disconnected. All active devices share one conversation.
 - **actor**: The device that caused an event, recorded by the engine as the
   event's `actor_id`.
 - **approval**: A pending decision on a risky action. Any active device can
@@ -196,3 +227,9 @@ These items are not decided. Do not treat any of them as a requirement.
   client address came from Caddy.
 - **OLLO**: The commercial cloud brand that sells VMs running the OLLO VM
   image (engine and node preinstalled).
+- **native shell**: The Tauri v2 app in `native/` that opens the
+  engine-served web UI of one configured engine origin and keeps the
+  device key in the operating system's credential store.
+- **takeover**: The interactive mode of the screen panel, in which the
+  user's mouse and keyboard reach the node's screen; the default preview
+  is view-only.
