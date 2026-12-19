@@ -1,6 +1,7 @@
 //! `croffle-engine` binary.
 //!
-//! - no arguments: run the engine (connect to PostgreSQL, apply migrations,
+//! - no arguments: run the engine (load the web UI from `CROFFLE_WEB_ROOT`
+//!   or `web/dist` when present, connect to PostgreSQL, apply migrations,
 //!   serve HTTP until SIGTERM or Ctrl-C);
 //! - `healthcheck`: probe `/healthz` on the local engine and exit 0 only if
 //!   it reports ready;
@@ -32,7 +33,7 @@ use std::sync::Arc;
 use croffle_engine::Fault;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::config::{self, Config};
-use croffle_engine::{ai, db, healthcheck, http, logging, node_wire, nodes, server};
+use croffle_engine::{ai, db, healthcheck, http, logging, node_wire, nodes, server, web};
 use sqlx::PgPool;
 use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;
@@ -209,7 +210,9 @@ async fn execute(pool: &PgPool, operation: Operation) -> Result<(), Option<Fault
                 println!("{} {} {state}", device.id, device.kind.as_str());
             }
         }
-        Operation::Revoke(id) => auth.revoke(id).await?,
+        Operation::Revoke(id) => {
+            auth.revoke(id).await?;
+        }
         Operation::Grant { node, scopes } => nodes::grant(pool, node, scopes).await?,
         Operation::Import(provider) => {
             let limit = u64::try_from(ai::MAX_CREDENTIAL + 1).unwrap_or(u64::MAX);
@@ -244,6 +247,14 @@ async fn run() -> ExitCode {
         Ok(config) => config,
         Err(err) => {
             tracing::error!(config.variable = err.variable(), error = %err, "invalid configuration");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Read once, before serving; the error names neither path nor content.
+    let web = match config.web_root().load() {
+        Ok(web) => web,
+        Err(err) => {
+            tracing::error!(error = %err, "cannot load the web UI");
             return ExitCode::FAILURE;
         }
     };
@@ -291,12 +302,17 @@ async fn run() -> ExitCode {
             addr = %addr,
             ingress.allow_public = ingress.allow_public(),
             ingress.trusted_proxy = ingress.trusts_proxy(),
+            web.assets = web.as_ref().map(web::WebAssets::asset_count),
             "listening"
         ),
         Err(err) => tracing::warn!(error = %err, "listening on an unknown address"),
     }
 
-    let app = http::router(http::AppState::with_adapter(pool.clone(), adapter));
+    let mut state = http::AppState::with_adapter(pool.clone(), adapter);
+    if let Some(web) = web {
+        state = state.with_web(web);
+    }
+    let app = http::router(state);
     let result = server::serve(listener, app, ingress.clone(), shutdown_signal()).await;
     pool.close().await;
     match result {

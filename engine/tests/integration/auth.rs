@@ -291,13 +291,22 @@ async fn invalid_and_revoked_credentials_are_refused() {
         assert_eq!(s.auth.revoke(id).await, Err(Fault::Invalid));
     }
 
-    assert_eq!(s.auth.revoke(a.id).await, Ok(()));
+    let revoked = DeviceInfo {
+        id: a.id,
+        kind: Kind::Device,
+        revoked: true,
+    };
+    assert_eq!(s.auth.revoke(a.id).await, Ok(revoked));
     assert_eq!(s.auth.verify(&a.key).await, Err(Fault::Unauthorized));
     assert_eq!(
         s.auth.check(a.id, Kind::Device).await,
         Err(Fault::Unauthorized)
     );
-    assert_eq!(s.auth.revoke(a.id).await, Ok(()), "revoking is idempotent");
+    assert_eq!(
+        s.auth.revoke(a.id).await,
+        Ok(revoked),
+        "revoking is idempotent"
+    );
     assert_eq!(s.auth.verify(&a.key).await, Err(Fault::Unauthorized));
 
     // Other devices are unaffected.

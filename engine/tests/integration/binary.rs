@@ -266,7 +266,7 @@ async fn invalid_settings_fail_without_echoing_values() {
     let good_url = format!("postgres://croffle_engine:{FAKE_PASSWORD}@db.example.com/croffle");
     let bad_url = format!("mysql://croffle_engine:{FAKE_PASSWORD}@db.example.com/croffle");
     let bad_bind = format!("{FAKE_PASSWORD}:3000");
-    let cases: [(&[(&str, &str)], &str); 7] = [
+    let cases: [(&[(&str, &str)], &str); 8] = [
         (&[("DATABASE_URL", &bad_url)], "DATABASE_URL"),
         (
             &[("DATABASE_URL", &good_url), ("BIND_ADDR", &bad_bind)],
@@ -298,6 +298,10 @@ async fn invalid_settings_fail_without_echoing_values() {
             &[("DATABASE_URL", &good_url), ("CROFFLE_PROXY_KEY", "")],
             "CROFFLE_PROXY_KEY",
         ),
+        (
+            &[("DATABASE_URL", &good_url), ("CROFFLE_WEB_ROOT", "")],
+            "CROFFLE_WEB_ROOT",
+        ),
     ];
     for (env, variable) in cases {
         let output = run(&[], env).await;
@@ -307,6 +311,25 @@ async fn invalid_settings_fail_without_echoing_values() {
         assert!(!text.contains(FAKE_PASSWORD), "value leaked: {text}");
         assert!(!text.contains("db.example.com"), "value leaked: {text}");
     }
+}
+
+/// A configured web root must load; the error names neither the path nor
+/// anything read from it, and nothing is served.
+#[tokio::test]
+async fn missing_web_root_fails_startup_without_echoing_it() {
+    let good_url = format!("postgres://croffle_engine:{FAKE_PASSWORD}@db.example.com/croffle");
+    let root = format!("/nonexistent/croffle-web-{FAKE_PASSWORD}");
+    let output = run(
+        &[],
+        &[("DATABASE_URL", &good_url), ("CROFFLE_WEB_ROOT", &root)],
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let text = combined(&output);
+    assert!(text.contains("cannot load the web UI"), "{text}");
+    assert!(text.contains("CROFFLE_WEB_ROOT"), "{text}");
+    assert!(!text.contains(FAKE_PASSWORD), "value leaked: {text}");
+    assert!(!text.contains("listening"), "{text}");
 }
 
 #[tokio::test]

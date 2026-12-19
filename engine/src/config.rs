@@ -13,6 +13,7 @@ use std::str::FromStr;
 use sqlx::postgres::PgConnectOptions;
 
 use crate::ingress::IngressPolicy;
+use crate::web::WebRoot;
 
 /// Name of the variable holding the PostgreSQL connection URL (required).
 pub const DATABASE_URL: &str = "DATABASE_URL";
@@ -31,6 +32,7 @@ pub struct Config {
     database: PgConnectOptions,
     bind_addr: SocketAddr,
     ingress: IngressPolicy,
+    web_root: WebRoot,
 }
 
 impl Config {
@@ -45,10 +47,12 @@ impl Config {
         let database = database_from_lookup(&lookup)?;
         let bind_addr = bind_addr_from_lookup(&lookup)?;
         let ingress = IngressPolicy::from_lookup(&lookup)?;
+        let web_root = WebRoot::from_lookup(&lookup)?;
         Ok(Self {
             database,
             bind_addr,
             ingress,
+            web_root,
         })
     }
 
@@ -66,6 +70,11 @@ impl Config {
     pub fn ingress(&self) -> &IngressPolicy {
         &self.ingress
     }
+
+    /// Where the web UI is loaded from.
+    pub fn web_root(&self) -> &WebRoot {
+        &self.web_root
+    }
 }
 
 impl fmt::Debug for Config {
@@ -76,6 +85,7 @@ impl fmt::Debug for Config {
             .field("database", &"<redacted>")
             .field("bind_addr", &self.bind_addr)
             .field("ingress", &self.ingress)
+            .field("web_root", &self.web_root)
             .finish()
     }
 }
