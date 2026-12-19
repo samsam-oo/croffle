@@ -7,7 +7,10 @@
   decided by the project owner on 2026-12-19. The ESLint plugin, the token
   scales, and the lint rules were decided by the assistant on the owner's
   explicit delegation (owner-delegated, 2026-12-19). The base stack and the
-  ADR as a whole stay proposed until the owner accepts it.
+  ADR as a whole stay proposed until the owner accepts it. Milestone M1
+  implemented the decided rules (see
+  [M1 implementation status](#m1-implementation-status)); implementation is
+  not acceptance.
 
 ## Context
 
@@ -27,9 +30,9 @@ The visual direction, the tweakcn usage, and the layout reference were decided
 by the project owner on 2026-12-19. On the same day the owner delegated the
 remaining undecided items (the ESLint plugin, the token scales, and the lint
 rules) to the assistant, which decided them. The ADR as a whole is still a
-**proposal pending acceptance by the project owner**. Nothing described here
-is implemented: there is no app code, component library, theme, ESLint
-configuration, quality runner, or CI.
+**proposal pending acceptance by the project owner**. Milestone M1
+implemented the tokens, the `ui/` components, and the lint gate; see
+[M1 implementation status](#m1-implementation-status).
 
 ## Decision
 
@@ -120,26 +123,110 @@ Proposed, pending the owner's acceptance of this ADR as a whole:
   quality gate and CI.
 - **Optional stylelint** for the token CSS file only: token naming, and no
   stray hard-coded values outside the tokens file. Whether stylelint is used,
-  and with which rules, is not decided.
+  and with which rules, is not decided. The M1 default is not to use it
+  ([0014](0014-m1-workspace-and-tooling.md)).
 - The owner-delegated decisions above take effect when the owner accepts this
   ADR as a whole.
 
-### Planned enforcement
+### Enforcement
 
-Nothing of this exists yet:
+Implemented in M1 as described under
+[M1 implementation status](#m1-implementation-status):
 
 1. ESLint runs with `eslint-plugin-better-tailwindcss` (`recommended-error`),
    the ESLint core restricted-syntax and restricted-imports rules, and the
    local rules decided above. A violation fails the design-system gate, the
    quality gate, and CI.
 2. Each design rule has a rule test that proves it fails on a bad sample.
-   The first implementation task writes these tests.
 3. Design-rule `eslint-disable` comments need a description, and the CI gate
    counts them.
 
 The same design-system gate runs in the root quality runner and in CI, and is
-listed in [quality.md](../quality.md) under the planned command name
-`lint:design`. That command does not exist yet.
+listed in [quality.md](../quality.md) as `lint:design`.
+
+### M1 implementation status
+
+Implemented on 2026-12-19 for milestone M1. The M1 defaults (no stylelint,
+empty inline `style` allowlist, zero disable budget, routines not placed,
+light theme at startup with a session-only toggle) are recorded in
+[0014](0014-m1-workspace-and-tooling.md).
+
+- **Tokens.** `web/src/tokens.css` is the Tailwind entry point and the only
+  token file. It resets the default theme (`--*: initial`,
+  `--color-*: initial`) and defines the decided scales, the semantic and
+  bot-state colors, named z-layer and motion tokens, Geist fonts (bundled
+  with `@fontsource-variable`), reduced-motion handling, and a `.dark` token
+  swap.
+- **tweakcn seed.** The initial tokens were seeded once from tweakcn's public
+  "vercel" preset (`https://tweakcn.com/r/themes/vercel.json`, a shadcn
+  registry item fetched on 2026-12-19; tweakcn is Apache-2.0, the preset
+  holds only OKLCH values). It is not vendored and is not a runtime or build
+  dependency. Kept: the neutral role structure and names, Geist and Geist
+  Mono, `--spacing: 0.25rem`, the 8 px base radius. Changed: an off-white
+  light background, an ink (not pure black) primary, softer borders, a
+  Linear-like low-contrast dark theme instead of pure black, quieter shadows,
+  radius 6/8/12 px. Added: success, warning, overlay, the bot-state colors,
+  the dense type scale, and line-height, letter-spacing, easing, and z-layer
+  tokens. Dropped: chart, sidebar, popover, serif, and extra shadow and
+  tracking steps.
+- **Components.** `web/src/ui/` exports `Button`, `Input`, `Card`, `Badge`,
+  `Dialog` (Radix), and `cn`.
+- **Lint configuration.** `web/eslint.config.js` applies
+  `better-tailwindcss` `recommended-error` with `entryPoint` set to
+  `src/tokens.css`, `enforce-canonical-classes` without collapsing `h-*`
+  and `w-*` into `size-*`, and `no-restricted-classes` patterns from
+  `web/lint/design-policy.js` that match whole classes including variants and
+  the `!` modifier. `no-restricted-syntax` allows `className` only as a
+  static string or `cn()`, and forbids dynamic class building in
+  `cn`/`cva`, `dangerouslySetInnerHTML`, `<style>`, and numeric size props.
+  Feature code (outside `src/ui/`) additionally may not use raw `button`,
+  `input`, `select`, `textarea`, or `dialog` elements (also through
+  `createElement`), height classes on `Button`/`Input`, or imports of Radix
+  and other primitives, `clsx`, `tailwind-merge`, or deep `ui/` paths;
+  `src/ui/` may not import feature code.
+- **Local rules** (`web/lint/plugin.js`): `croffle/no-inline-style` (the
+  `style` prop, with an empty allowlist), `croffle/no-raw-color` (hex and CSS
+  color functions in TypeScript), `croffle/icon-size` (`lucide-react` icons
+  only `size-4`/`5`/`6`), and `croffle/interactive-min-height` (raw controls
+  in `src/ui/` carry `min-h-8` and `pointer-coarse:min-h-11`).
+- **Disables.** `eslint-comments` rules require a description, forbid
+  blanket, block, and file-level disables and inline configuration (only
+  `eslint-disable-next-line` and `eslint-disable-line`), and unused disables
+  are errors. The gate script `web/lint/design-gate.js` lints every file,
+  fails on any error or warning, and counts every suppressed problem against
+  a budget of zero.
+- **Rule tests.** `web/lint/*.test.js` lint bad and valid samples with the
+  real configuration and assert the exact rule IDs, separately for feature
+  code and `src/ui/`. They include the required negative cases `p-7`,
+  `p-[13px]`, `text-[#fff]`, `bg-red-500`, a raw `<button>` in feature code,
+  a hex color in TSX, and a Radix import outside `ui/`, plus spacing
+  violations under variants.
+- **Commands.** `pnpm lint:design` runs the gate; `pnpm test:design` runs
+  the rule tests (`node --test`). Both also run inside `pnpm quality`
+  ([quality.md](../quality.md#gate-commands)). This document does not record
+  a run; see [quality.md](../quality.md#reporting-rule).
+
+Interpretations beyond the wording above, made while implementing: margins
+also allow `auto`; `border-0` is allowed; `h-11` and `min-h-11` are allowed
+only under `pointer-coarse:`; ring and outline widths and offsets are exactly
+2; the duration allowlist also restricts `delay-*`; the z-index, easing,
+line-height, letter-spacing, and font allowlists mirror the token names.
+
+Not enforced, or not verified, in M1:
+
+- `tokens.css` and other CSS (including `@apply`) are not linted, because
+  stylelint is not used.
+- `prefers-reduced-motion` is handled by a media query in `tokens.css`; no
+  rule checks it.
+- Icons that are not imported directly from `lucide-react` (for example
+  passed as props) escape `croffle/icon-size`.
+- Buttons rendered by Radix components (for example the dialog close and
+  trigger) are not covered by `croffle/interactive-min-height`.
+- `better-tailwindcss` lints only class strings in `class`, `className`,
+  `classes`, `styles`, `cn()`, and `cva()`; class strings stored elsewhere
+  are not linted.
+- `croffle/no-raw-color` can report literal text that looks like a hex
+  color (for example `"#123"`).
 
 ### Tooling verification (2026-12-19)
 
@@ -222,7 +309,8 @@ entry is kept as a historical comparison.
   restriction to the allowed `duration-<number>` values. This is an
   implementation detail, not a new decision.
 
-Not verified, or ambiguous:
+Not verified, or ambiguous, at the time of this tooling check (before M1;
+M1 results are under [M1 implementation status](#m1-implementation-status)):
 
 - (Comparison only.) `eslint-plugin-tailwindcss` still has an old `master`
   branch whose README says v4 development is "ongoing" with only partial beta
@@ -270,8 +358,8 @@ Not verified, or ambiguous:
   restricted-syntax/imports rules or small local rules, which then have to be
   written and tested. The named z-layer and duration tokens need extra theme
   or lint work, because Tailwind v4 has no theme namespace for them.
-- Nothing is implemented. The rules, the gate, and the `lint:design` command
-  do not exist until code lands and the owner accepts this ADR.
+- M1 implements the rules, the gate, and `lint:design`, but the ADR stays
+  proposed; the owner may still change or reject any of it.
 
 ## Open questions
 

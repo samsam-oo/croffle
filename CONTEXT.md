@@ -25,12 +25,31 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
-- **Pre-alpha, design phase.** As of 2026-12-19 nothing is implemented: there
-  is no engine, node, app, VM image, CI, or release.
-- The repository contains documentation and decision records only.
-- Every "decided" item below is an agreed **plan**. None of it describes
-  existing behavior. When code lands, actual implementation status will be
-  recorded separately from these plans.
+- **Pre-alpha.** As of 2026-12-19 only the milestone M1 skeleton exists,
+  the foundation for the first demo:
+  - engine: an axum service with only `GET`/`HEAD /healthz` (including a
+    database check), environment configuration, a PostgreSQL pool with SQLx
+    migrations at startup (the first one creates an empty private `croffle`
+    schema; no product tables), and JSON logs;
+  - node: a minimal offline Apache-2.0 binary with no capabilities;
+  - proto: a small protobuf schema (`Envelope` with `Hello`, `Ping`,
+    `ChatMessage`) with Rust and TypeScript codegen and shared byte fixtures;
+    nothing sends these messages yet;
+  - web: a static three-column shell (bot roster, chat, screen panel) with
+    placeholder content, light and dark themes, and the design-system lint
+    from [0013](docs/adr/0013-design-system.md);
+  - deploy: a local Docker Compose stack (engine, PostgreSQL, Caddy on
+    loopback with an internal CA);
+  - one quality runner (`pnpm quality`) and a GitHub Actions workflow that
+    runs it.
+- Not implemented: chat, bots, LLM CLIs, node control, screen viewing,
+  pairing, authentication, channels, push, telemetry, the Tauri shell, the
+  engine serving the web UI, the VM image, and any release.
+- Every "decided" item below is an agreed **plan**, not existing behavior,
+  unless the list above says it exists. The M1 implementation defaults are
+  recorded in the proposed [0014](docs/adr/0014-m1-workspace-and-tooling.md);
+  security boundaries of the skeleton are in
+  [docs/security.md](docs/security.md#m1-implementation-boundaries).
 
 ## Decided
 
@@ -66,7 +85,10 @@ These items are not decided. Do not treat any of them as a requirement.
 | Subscription login terms | open (risk) | Using subscription logins carries a terms-of-service risk, accepted at the same level as OpenMausBot. |
 | Certificate provisioning | open | DNS-01 or provisioning by the OLLO platform, since HTTP-01 needs ports 80/443 ([0006](docs/adr/0006-reverse-proxy-and-tls.md)). |
 | First demo target | proposed | "Chat with a bot in the app and run a command on the VM", in about two weeks. |
-| Design system | proposed | shadcn/ui on Tailwind v4 with CSS-variable tokens, enforced by real ESLint rules so a violation fails lint, the quality gate, and CI (planned `lint:design`, does not exist yet). Decided by the owner on 2026-12-19: a Grok Bot-like light theme (main) and a Linear-like dark theme as token sets over the same layout, tweakcn used once only to generate the initial tokens, and the layout structure (bot roster left, chat center, right panel for the bot's screen with status/preview/takeover, routines list whose position is not decided). The ESLint plugin (`eslint-plugin-better-tailwindcss`), the spacing scale (4px grid with a fixed step list), and the other token scales and lint rules are no longer open: owner-delegated decisions on 2026-12-19, made by the assistant on the owner's explicit delegation. Remaining: owner acceptance of the ADR as a whole ([0013](docs/adr/0013-design-system.md)). |
+| Design system | proposed | shadcn/ui on Tailwind v4 with CSS-variable tokens, enforced by real ESLint rules so a violation fails lint, the quality gate, and CI (`lint:design`, implemented in M1; see [docs/quality.md](docs/quality.md)). Decided by the owner on 2026-12-19: a Grok Bot-like light theme (main) and a Linear-like dark theme as token sets over the same layout, tweakcn used once only to generate the initial tokens, and the layout structure (bot roster left, chat center, right panel for the bot's screen with status/preview/takeover, routines list whose position is not decided). The ESLint plugin (`eslint-plugin-better-tailwindcss`), the spacing scale (4px grid with a fixed step list), and the other token scales and lint rules are no longer open: owner-delegated decisions on 2026-12-19, made by the assistant on the owner's explicit delegation. Remaining: owner acceptance of the ADR as a whole ([0013](docs/adr/0013-design-system.md)). |
+| M1 workspace and tooling | proposed | Defaults used by the M1 code ([0014](docs/adr/0014-m1-workspace-and-tooling.md)): one Cargo workspace plus a pnpm `web/` package; SQLx migrations; offline codegen (Prost with vendored `protoc`, local Buf with Protobuf-ES); strict wire validation; ephemeral Unix-socket PostgreSQL for tests; loopback-only Caddy with an internal CA; web shell served by Vite, not the engine; no stylelint, an empty inline `style` allowlist, and a zero disable budget. The owner approved these as M1 defaults on 2026-12-19; the ADR itself is not accepted. |
+| AGPL version | open | Rust manifests declare `AGPL-3.0-only` for the engine and `proto/` until the owner decides between "only" and "or later" ([0014](docs/adr/0014-m1-workspace-and-tooling.md)). Confirmed by the owner on 2026-12-19: `proto/` stays under the root AGPL-3.0 license, and no shared code is linked into the Apache-2.0 node. |
+| Routines list placement | open | Not placed in the M1 web shell ([0013](docs/adr/0013-design-system.md)). |
 
 ## Out of scope
 

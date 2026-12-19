@@ -3,10 +3,12 @@
 - Status: proposed
 - Date: 2026-12-19
 
-This is a skeleton. No application code, tooling, or CI exists yet, so none of
-the gates below are implemented or enforced. Each section will be filled in
-when the first code for that app lands, and the contract becomes binding once
-the project owner accepts it.
+The gates below are implemented for the milestone M1 skeleton by one root
+runner and a GitHub Actions workflow. The contract stays proposed and becomes
+binding once the project owner accepts it. The tooling choices behind it are
+proposed defaults in [ADR 0014](adr/0014-m1-workspace-and-tooling.md). A
+command listed here is not evidence that it passes; see
+[Reporting rule](#reporting-rule).
 
 ## One standard for all apps
 
@@ -16,8 +18,9 @@ the others.
 | App | Language / stack | Planned in |
 |---|---|---|
 | engine | Rust (axum) | [ADR 0002](adr/0002-engine-runtime.md) |
-| node | not decided | [ADR 0001](adr/0001-product-scope-and-architecture.md) |
-| web UI and Tauri shell | React + Vite, Tauri v2 | [ADR 0005](adr/0005-client-app-and-ui-stack.md) |
+| node | Rust in M1 (language not decided by an ADR) | [ADR 0001](adr/0001-product-scope-and-architecture.md), [ADR 0014](adr/0014-m1-workspace-and-tooling.md) |
+| proto (shared schema) | protobuf, Prost (Rust) and Protobuf-ES (TypeScript) | [ADR 0003](adr/0003-transport-and-wire-format.md), [ADR 0014](adr/0014-m1-workspace-and-tooling.md) |
+| web UI and Tauri shell | React + Vite + TypeScript; Tauri v2 not set up yet | [ADR 0005](adr/0005-client-app-and-ui-stack.md) |
 
 Every app must have:
 
@@ -34,26 +37,73 @@ approved by the project owner.
 
 ## Gate commands
 
-To be defined. The table lists gates, not commands; no command below exists
-until it is filled in together with the code that implements it.
+Run every gate from the repository root:
 
-| Gate | engine | node | web UI |
-|---|---|---|---|
-| Format check | TBD | TBD | TBD |
-| Lint | TBD | TBD | TBD |
-| Type check | TBD | TBD | TBD |
-| Unit tests | TBD | TBD | TBD |
-| Integration tests | TBD | TBD | TBD |
-| Build | TBD | TBD | TBD |
-| Design-system lint (proposed, [ADR 0013](adr/0013-design-system.md)) | n/a | n/a | planned: `lint:design` (does not exist yet) |
-| Run all required gates | TBD | TBD | TBD |
+```sh
+pnpm quality    # runs bash scripts/quality.sh
+```
+
+Requirements: Rust 1.99.1 with `rustfmt` and `clippy`, Node 24, pnpm
+12.14.0, and PostgreSQL server binaries (`initdb`, `pg_ctl`, `createdb`).
+The runner looks for them in `$PG_BINDIR`, then `pg_config --bindir`, then
+`initdb` on `PATH`, then the newest `/usr/lib/postgresql/*/bin`. It must run
+as a non-root user. It unsets `DATABASE_URL` and the libpq `PG*` variables
+(except `PG_BINDIR`) at start.
+
+The runner stops at the first failing gate with a non-zero exit code and
+prints a summary of the gates that passed. Gates, in order:
+
+| # | Gate | Command |
+|---|---|---|
+| 1 | Dependencies (frozen lockfile) | `pnpm install --frozen-lockfile` |
+| 2 | Format check, Rust | `cargo fmt --all --check` |
+| 3 | Format check, web (Prettier) | `pnpm --dir web run format:check` |
+| 4 | Format check, protobuf | `pnpm --dir web exec buf format --diff --exit-code ../proto` |
+| 5 | Lint, Rust (warnings are errors) | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| 6 | Lint, protobuf | `pnpm --dir web exec buf lint ../proto` |
+| 7 | Lint, web, including the design-system gate | `pnpm --dir web run lint` |
+| 8 | Type check, Rust | `cargo check --workspace --all-targets --locked` |
+| 9 | Type check, web | `pnpm --dir web run typecheck` |
+| 10 | Tests, Rust (unit, PostgreSQL integration, wire interop) | `cargo test --workspace --locked` |
+| 11 | Tests, web (Vitest and design rule tests) | `pnpm --dir web run test` |
+| 12 | Build, Rust release | `cargo build --workspace --release --locked` |
+| 13 | Build, web | `pnpm --dir web run build` |
+
+- **Codegen.** `cargo build`/`test` generate the Rust protobuf types; the web
+  `dev`, `build`, `typecheck`, `test`, and `lint` scripts first generate the
+  TypeScript types into `web/src/generated/` (not tracked) with the local
+  Buf CLI.
+- **Rust lints.** Workspace lints forbid `unsafe_code` and deny
+  `clippy::unwrap_used`, `dbg_macro`, `todo`, and `unimplemented`, in tests
+  too.
+- **Test database.** For gate 10 only, the runner creates a throwaway cluster
+  in a fresh private directory (`mktemp -d`, mode 0700) with `initdb`, no TCP
+  listener (`listen_addresses=''`), a Unix socket in that directory, trust
+  authentication, and `fsync` off, then sets `DATABASE_URL` to
+  `postgres://croffle@localhost:5432/croffle_test?host=<tmp>/socket`. The
+  cluster is stopped and deleted on exit; if it cannot be stopped, the
+  directory is kept and the run fails.
+- **CI.** [`.github/workflows/quality.yml`](../.github/workflows/quality.yml)
+  runs `pnpm quality` on `ubuntu-24.04` for pushes to `main`, pull requests,
+  and manual runs, with read-only `contents` permission. It uses the
+  PostgreSQL binaries preinstalled on the runner image, so the major version
+  may differ from the Compose stack. The workflow has not run on GitHub
+  because nothing has been pushed.
+
+Individual gates for one area can be run with the commands in the table.
+The design-system lint and its rule tests also run on their own:
+
+```sh
+pnpm lint:design
+pnpm test:design
+```
 
 ### Design-system lint (proposed)
 
 Defined in [ADR 0013](adr/0013-design-system.md), which the project owner
-has not accepted as a whole yet. The web UI gets an ESLint-based
-design-system gate. A violation fails lint, and therefore fails the quality
-gate and CI.
+has not accepted as a whole yet. The web UI has an ESLint-based
+design-system gate, implemented in M1. A violation fails lint, and therefore
+fails the quality gate and CI.
 
 The plugin and the rules were decided by the assistant on the owner's
 explicit delegation (owner-delegated, 2026-12-19):
@@ -72,17 +122,15 @@ explicit delegation (owner-delegated, 2026-12-19):
   canonical order; no raw form or dialog elements and no primitive imports
   outside `ui/`; no inline `style` outside a documented allowlist.
 - **Rule tests:** every rule has a rule test that proves it fails on a bad
-  sample. The first implementation task writes them; nothing is installed or
-  tested yet.
+  sample; they run in `pnpm test:design` and in gate 11.
 - **Disables:** an `eslint-disable` of a design rule needs a description, no
-  blanket file-level disables are allowed, and the CI gate counts the
+  blanket file-level disables are allowed, and the gate counts the
   disables.
+- **M1 defaults** ([ADR 0014](adr/0014-m1-workspace-and-tooling.md)):
+  stylelint is not used, and the inline `style` allowlist is empty.
 
-Whether stylelint is also used for the token CSS file is still proposed.
-
-The gate would run in the root quality runner and in CI, like the other
-gates. The planned command name is `lint:design`; it **does not exist yet**,
-and neither does any rule set, runner, or CI job for it.
+Enforcement details and what is still unverified are listed in
+[ADR 0013](adr/0013-design-system.md#m1-implementation-status).
 
 ## Test principles
 
@@ -107,3 +155,6 @@ and neither does any rule set, runner, or CI job for it.
   it exists.
 - For docs-only changes, verify links, status values, consistency, and the
   diff; no code gates are needed.
+- The runner and CI cover the M1 skeleton only. Starting the Compose stack is
+  not a gate; `docker compose ... config` validation and any local run are
+  reported separately (see [security.md](security.md#m1-implementation-boundaries)).

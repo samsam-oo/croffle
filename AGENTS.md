@@ -1,8 +1,9 @@
 # Working rules for agents and contributors
 
 These rules apply to every human or AI agent working in this repository.
-croffle is in the design phase: no application code exists yet. See
-[CONTEXT.md](CONTEXT.md) for the current status.
+croffle is pre-alpha: only the milestone M1 skeleton exists. See
+[CONTEXT.md](CONTEXT.md) for the current status and
+[docs/quality.md](docs/quality.md) for the commands every change must pass.
 
 ## Before you start
 

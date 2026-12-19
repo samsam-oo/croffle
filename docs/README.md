@@ -1,7 +1,9 @@
 # Documentation index
 
-croffle is in the design phase; nothing described here is implemented yet.
-Start with [CONTEXT.md](../CONTEXT.md).
+croffle is pre-alpha. Only the milestone M1 skeleton exists (engine health
+check, minimal node binary, protobuf pipeline, static web shell, local
+Compose stack, quality runner); everything else described here is planned,
+not implemented. Start with [CONTEXT.md](../CONTEXT.md).
 
 ## Documents
 
@@ -9,8 +11,8 @@ Start with [CONTEXT.md](../CONTEXT.md).
 |---|---|
 | [CONTEXT.md](../CONTEXT.md) | Product scope, current status, decided and open items, glossary. |
 | [AGENTS.md](../AGENTS.md) | Working rules for agents and contributors, including commit rules. |
-| [quality.md](quality.md) | Shared quality contract for all apps (proposed skeleton). |
-| [security.md](security.md) | Threat-model notes and security rules (living skeleton). |
+| [quality.md](quality.md) | Shared quality contract and gate commands (proposed). |
+| [security.md](security.md) | Threat-model notes, security rules, and M1 boundaries (living skeleton). |
 | [SECURITY.md](../SECURITY.md) | How to report a vulnerability. |
 | [adr/0000-template.md](adr/0000-template.md) | Template for new decision records. |
 
@@ -35,6 +37,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0011](adr/0011-telemetry-and-crash-reports.md) | Telemetry and crash reports | accepted |
 | [0012](adr/0012-security-principles.md) | Security principles | accepted |
 | [0013](adr/0013-design-system.md) | Design system | proposed |
+| [0014](adr/0014-m1-workspace-and-tooling.md) | M1 workspace layout and tooling | proposed |
 
 ## Adding an ADR
 
