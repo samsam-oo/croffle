@@ -1,0 +1,101 @@
+# Local Docker Compose stack: engine + PostgreSQL + Caddy.
+# Local development only. Caddy serves https://localhost:8443 on the loopback
+# interface with a certificate from its own local CA; nothing else is
+# published. Run from the repository root with an env file, for example:
+#   docker compose --env-file .env -f deploy/compose.yaml up --build
+# See .env.example for the required variables.
+
+name: croffle
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    user: postgres
+    environment:
+      # Bootstrap superuser; reachable only through the socket inside the
+      # container (see postgres/initdb). The engine never uses it.
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in the env file}
+      # Password for the croffle_engine role created on first start.
+      CROFFLE_DB_PASSWORD: ${CROFFLE_DB_PASSWORD:?set CROFFLE_DB_PASSWORD in the env file}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./postgres/initdb:/docker-entrypoint-initdb.d:ro
+    networks:
+      - backend
+    healthcheck:
+      # TCP probe: the temporary server used during first-start init listens
+      # on the socket only, so this passes once the real server is up.
+      test:
+        - CMD
+        - pg_isready
+        - --host=127.0.0.1
+        - --port=5432
+        - --dbname=croffle
+        - --username=croffle_engine
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  engine:
+    build:
+      context: ..
+      dockerfile: deploy/engine.Dockerfile
+    image: croffle-engine:local
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # croffle_engine owns the croffle database and is not a superuser.
+      DATABASE_URL: postgres://croffle_engine:${CROFFLE_DB_PASSWORD:?set CROFFLE_DB_PASSWORD in the env file}@postgres:5432/croffle
+    # Health: the image runs `croffle-engine healthcheck` (GET /healthz).
+    networks:
+      - backend
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  caddy:
+    image: caddy:2.11-alpine
+    restart: unless-stopped
+    depends_on:
+      engine:
+        condition: service_healthy
+    ports:
+      - 127.0.0.1:8443:8443/tcp
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - edge
+      - backend
+    read_only: true
+    # Runs as the image's root user, but with every capability dropped;
+    # port 8443 needs no privilege.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  # Only Caddy joins this network, to publish its port on the host.
+  edge: {}
+  # Engine and database: no route outside the Compose stack.
+  backend:
+    internal: true
+
+volumes:
+  postgres-data: {}
+  caddy-data: {}
+  caddy-config: {}

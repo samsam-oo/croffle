@@ -1,0 +1,17 @@
+{
+	# No admin API, no HTTP->HTTPS redirect listener, no attempt to install
+	# the local CA into a trust store.
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+	servers {
+		# TCP only; HTTP/3 would need an extra UDP listener.
+		protocols h1 h2
+	}
+}
+
+# Local development only: certificate from Caddy's own local CA, no ACME.
+https://localhost:8443 {
+	tls internal
+	reverse_proxy engine:3000
+}

@@ -1,0 +1,22 @@
+# Allowlist: the engine image is built from the repository root, but only the
+# Rust workspace is sent to the builder. Everything else (docs, web, deploy,
+# git metadata, env files, keys, build output) stays out of the context.
+*
+!Cargo.toml
+!Cargo.lock
+!engine/
+!node/
+!proto/
+
+# Never send build output, dependencies, or secrets, even inside allowed dirs.
+**/target/
+**/node_modules/
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.crt
+**/*.p12
+**/secrets/
+**/.DS_Store
+**/.git/
