@@ -11,6 +11,10 @@
 - Note: item 7 describes the M1 stack. The Compose transport was later
   changed to plain HTTP by default with HTTPS as an option; see the
   proposed [0015](0015-local-network-transport-and-ingress.md).
+- Note: items 1 and 9 describe M1. Since M4 the engine serves the built
+  web UI and the workspace has a fourth member, `native/` (a Tauri shell);
+  see the proposed
+  [0018](0018-m4-app-client-shell-and-device-credentials.md).
 
 ## Context
 

@@ -170,7 +170,12 @@ light theme at startup with a session-only toggle) are recorded in
   tokens. Dropped: chart, sidebar, popover, serif, and extra shadow and
   tracking steps.
 - **Components.** `web/src/ui/` exports `Button`, `Input`, `Card`, `Badge`,
-  `Dialog` (Radix), and `cn`.
+  `Dialog` (Radix), and `cn`. M4 adds `Textarea` and `Checkbox` under the
+  same token and control-height rules. Because the engine's content
+  security policy refuses injected `<style>` elements, the dialog scrim is
+  a plain element and `tokens.css` locks page scrolling while a dialog is
+  open, instead of Radix's scroll lock. The token scales and lint rules
+  are unchanged.
 - **Lint configuration.** `web/eslint.config.js` applies
   `better-tailwindcss` `recommended-error` with `entryPoint` set to
   `src/tokens.css`, `enforce-canonical-classes` without collapsing `h-*`

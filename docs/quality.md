@@ -4,8 +4,8 @@
 - Date: 2026-12-19
 
 The gates below are implemented for the milestone M1 skeleton, the M2
-engine core, and the M3 self-hosted node by one root runner and a GitHub
-Actions workflow. The contract
+engine core, the M3 self-hosted node, and the M4 app by one root runner
+and a GitHub Actions workflow. The contract
 stays proposed and becomes binding once the project owner accepts it. The
 tooling choices behind it are proposed defaults in
 [ADR 0014](adr/0014-m1-workspace-and-tooling.md). A
@@ -23,7 +23,8 @@ the others.
 | node | Rust since M1 (language not decided by an ADR) | [ADR 0001](adr/0001-product-scope-and-architecture.md), [ADR 0014](adr/0014-m1-workspace-and-tooling.md), [ADR 0017](adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md) |
 | image (installer, VM seed) | POSIX `sh` and Bash scripts | [ADR 0017](adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md) |
 | proto (shared schema) | protobuf, Prost (Rust) and Protobuf-ES (TypeScript) | [ADR 0003](adr/0003-transport-and-wire-format.md), [ADR 0014](adr/0014-m1-workspace-and-tooling.md) |
-| web UI and Tauri shell | React + Vite + TypeScript; Tauri v2 not set up yet | [ADR 0005](adr/0005-client-app-and-ui-stack.md) |
+| web UI | React + Vite + TypeScript | [ADR 0005](adr/0005-client-app-and-ui-stack.md), [ADR 0018](adr/0018-m4-app-client-shell-and-device-credentials.md) |
+| native shell (`native/`) | Rust, Tauri v2 | [ADR 0005](adr/0005-client-app-and-ui-stack.md), [ADR 0018](adr/0018-m4-app-client-shell-and-device-credentials.md) |
 
 Every app must have:
 
@@ -51,7 +52,17 @@ Requirements: Rust 1.99.1 with `rustfmt` and `clippy`, Node 24, pnpm
 The runner looks for them in `$PG_BINDIR`, then `pg_config --bindir`, then
 `initdb` on `PATH`, then the newest `/usr/lib/postgresql/*/bin`. It must run
 as a non-root user. It unsets `DATABASE_URL` and the libpq `PG*` variables
-(except `PG_BINDIR`) at start.
+(except `PG_BINDIR`) at start. Since M4 it also needs:
+
+- the system libraries of the Tauri shell, which is a workspace member:
+  on Debian or Ubuntu `pkg-config`, `libwebkit2gtk-4.1-dev`, and
+  `libdbus-1-dev` (the packages CI installs); other platforms need Tauri's
+  documented prerequisites;
+- the Playwright Chromium headless shell for the current user, installed
+  once after `pnpm install` with
+  `pnpm --dir web exec playwright install --only-shell chromium` (into
+  `PLAYWRIGHT_BROWSERS_PATH` or the user cache; a missing browser fails
+  gate 15). The runner installs nothing itself.
 
 The runner stops at the first failing gate with a non-zero exit code and
 prints a summary of the gates that passed. Gates, in order:
@@ -67,10 +78,12 @@ prints a summary of the gates that passed. Gates, in order:
 | 7 | Lint, web, including the design-system gate | `pnpm --dir web run lint` |
 | 8 | Type check, Rust | `cargo check --workspace --all-targets --locked` |
 | 9 | Type check, web | `pnpm --dir web run typecheck` |
-| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI adapter contract, wire interop, node link and screen relay, node program) | `cargo test --workspace --locked` |
-| 11 | Tests, web (Vitest and design rule tests) | `pnpm --dir web run test` |
-| 12 | Build, Rust release | `cargo build --workspace --release --locked` |
-| 13 | Build, web | `pnpm --dir web run build` |
+| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI adapter contract, wire interop, node link and screen relay, node program, device routes and web UI serving, native shell origin and command checks) | `cargo test --workspace --locked` |
+| 11 | Tests, web (Vitest for the app, connection, storage, chat, and screen panel, plus design rule tests) | `pnpm --dir web run test` |
+| 12 | Tests, image scripts (offline) | `bash image/tests/run.sh` |
+| 13 | Build, Rust release | `cargo build --workspace --release --locked` |
+| 14 | Build, web | `pnpm --dir web run build` |
+| 15 | End-to-end app demo (release engine and node, Chromium, mock VNC) | `node web/e2e/demo.mjs` (with the environment below) |
 
 - **Codegen.** `cargo build`/`test` generate the Rust protobuf types; the web
   `dev`, `build`, `typecheck`, `test`, and `lint` scripts first generate the
@@ -100,18 +113,52 @@ prints a summary of the gates that passed. Gates, in order:
   test touches a real screen, VNC server, Cua Driver, or remote host. Both
   the engine and the node check the node wire format against the same
   byte fixtures, written separately into each side's tests.
-- **Image tests (separate, not a gate).** `bash image/tests/run.sh` tests
-  the node installer, the VM seed builder, and first-boot bundle
-  verification offline with fake artifacts; `docker`, `curl`, `wget`, and
-  `xorriso` are replaced by stubs that fail the run if called. It is not
-  part of `pnpm quality` or CI in M3, and it needs no network. The image
-  scripts have no format or lint gate.
+- **Native shell.** `native/` is a Cargo workspace member, so gates 2, 5,
+  8, 10, and 13 format, lint, check, test (origin policy and command
+  checks), and compile it for the host. No gate bundles it with the Tauri
+  CLI, signs it, builds a mobile target, or starts it.
+- **Image tests (gate 12 since M4).** `bash image/tests/run.sh` tests the
+  node installer, the VM seed builder, and first-boot bundle verification
+  offline with fake artifacts; `docker`, `curl`, `wget`, and `xorriso` are
+  replaced by stubs that fail the run if called. It needs no network. The
+  image scripts have no format or lint gate.
+- **End-to-end demo (gate 15).** `web/e2e/demo.mjs` drives the built app
+  in the Playwright Chromium headless shell against the release
+  `croffle-engine` and `croffle-node` and `web/dist`. The runner creates a
+  fresh database `croffle_e2e` in the throwaway cluster and runs the
+  script with an empty environment (`env -i`) except `PATH`, `LANG`, a
+  private `HOME` and `TMPDIR` under a fresh 0700 directory, `DATABASE_URL`,
+  `PLAYWRIGHT_BROWSERS_PATH`, and, if set, `CROFFLE_E2E_SCREENSHOTS`. The
+  engine listens on a random loopback port with `CROFFLE_AI=echo`, and a
+  mock VNC server (RFB 3.8, no authentication, one small raw frame) on
+  another. The demo pairs a device through the pairing form, pairs a node
+  with `croffle-engine pair node` and `croffle-node pair` on stdin,
+  approves it in the app with every scope preselected, checks an Echo
+  reply, the output and exit status of a `/run printf` command, a risky
+  `/run rm` denied (file kept) and then approved (file removed), the noVNC
+  preview (the mock frame on the canvas, no input) and pointer input after
+  "Take over", a second device paired from a `#pair=` link (fragment
+  removed, same conversation) and revoked from the first, a browser
+  restart with the same profile that stays paired (a non-extractable
+  AES-GCM key in IndexedDB, nothing in `localStorage` or
+  `sessionStorage`), "Disconnect" clearing the stored records, and axe
+  (WCAG 2.0, 2.1, and 2.2 A and AA tags; any violation fails) on the
+  pairing page, in both themes, and at 390 × 844. It fails on any request
+  to another origin, a key or token in a URL or the page, a page error, or
+  a content security policy violation. The run is bounded to 6 minutes
+  (30 s per step), always stops its browsers and processes and deletes its
+  directory, and redacts 64-hex strings and `pair=` fragments from its
+  output. `CROFFLE_E2E_SCREENSHOTS`, set to an existing absolute directory
+  outside the repository, saves screenshots there; nothing is written into
+  the repository.
 - **CI.** [`.github/workflows/quality.yml`](../.github/workflows/quality.yml)
   runs `pnpm quality` on `ubuntu-24.04` for pushes to `main`, pull requests,
-  and manual runs, with read-only `contents` permission. It uses the
-  PostgreSQL binaries preinstalled on the runner image, so the major version
-  may differ from the Compose stack. The workflow has not run on GitHub
-  because nothing has been pushed.
+  and manual runs, with read-only `contents` permission and a 60-minute
+  limit. Before it, the workflow installs the Tauri system packages above
+  with `apt-get`, the web dependencies, and the Playwright Chromium
+  headless shell. It uses the PostgreSQL binaries preinstalled on the
+  runner image, so the major version may differ from the Compose stack.
+  The workflow has not run on GitHub because nothing has been pushed.
 
 Individual gates for one area can be run with the commands in the table.
 The design-system lint and its rule tests also run on their own:
@@ -171,7 +218,12 @@ Enforcement details and what is still unverified are listed in
   table, including bypass attempts. For M3 it means pending nodes, scope
   grants and withdrawals, revoked nodes and devices, scope intersection on
   both sides, root escapes in file paths, shell timeouts and output
-  bounds, and malformed or oversized node frames.
+  bounds, and malformed or oversized node frames. For M4 it means device
+  listing and revocation by devices only, the static file boundary of the
+  web UI, keys kept out of URLs, logs, and the page, the stored key's
+  storage choice and failure handling, the native shell's origin and
+  command checks, and pairing, revocation, and persistence in the
+  end-to-end demo.
 - Tests never use real accounts, real customer data, or production services.
 - No test without an assertion, and no test that merely mirrors the
   implementation.
@@ -185,11 +237,12 @@ Enforcement details and what is still unverified are listed in
   it exists.
 - For docs-only changes, verify links, status values, consistency, and the
   diff; no code gates are needed.
-- The runner and CI cover the M1 skeleton, the M2 engine core, and the M3
-  node against mocks. Real AI CLIs, a real desktop, VNC server, or Cua
-  Driver, Windows and macOS node runs, and a connected web client are not
-  covered. Starting the Compose stack, building an opt-in AI CLI image,
-  building or booting the VM image, and `bash image/tests/run.sh` are not
-  gates; `docker compose ... config` validation, the image tests, and any
-  local run are reported separately (see
-  [security.md](security.md#implementation-boundaries)).
+- The runner and CI cover the M1 skeleton, the M2 engine core, the M3
+  node against mocks, and the M4 web client in headless Chromium against
+  a local engine, node, and mock VNC server. Real AI CLIs, a real desktop,
+  VNC server, or Cua Driver, Windows and macOS node runs, other browsers,
+  and running the native shell on any platform are not covered. Starting
+  the Compose stack, building an opt-in AI CLI image, building or booting
+  the VM image, and bundling the native shell are not gates;
+  `docker compose ... config` validation and any local run are reported
+  separately (see [security.md](security.md#implementation-boundaries)).

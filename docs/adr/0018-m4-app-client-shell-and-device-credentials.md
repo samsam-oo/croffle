@@ -1,0 +1,189 @@
+# 0018 — M4 app: engine-served web client, native shell, and device credentials
+
+- Status: proposed
+- Date: 2026-12-19
+- Deciders: project owner
+- Note: on 2026-12-19 the project owner directed that paired device keys
+  survive a browser or app restart, stored as described in item 4, and
+  recorded that clarification with its reason and risks in
+  [0007](0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys).
+  The other items are implementation defaults drafted for M4; the ADR is
+  not accepted.
+- Note: on 2026-12-20 the project owner approved that the native shell
+  fails closed on Android in M4 (item 6): Android is a target platform,
+  but the key commands fail there until an Android Keystore store exists,
+  which is remaining roadmap work. There is no plaintext or web storage
+  fallback. That approval does not accept this ADR as a whole.
+
+## Context
+
+M1 to M3 built the engine, the node, and a static web shell that talks to
+neither ([0014](0014-m1-workspace-and-tooling.md) item 9 kept the web UI on
+the Vite dev server). M4 connects them in the app, the first demo target
+"chat with a bot in the app and run a command on the VM" (proposed,
+[CONTEXT](../../CONTEXT.md#undecided-and-proposed)).
+
+Earlier decisions constrain it:
+
+- The app is a Tauri v2 shell around the engine-served web UI, one React
+  and Vite codebase ([0005](0005-client-app-and-ui-stack.md)).
+- Devices pair by link and are listed and revoked in the app; nodes are
+  approved in the app with per-node scopes
+  ([0007](0007-pairing-and-authentication.md)). M2 left device management
+  to the operator CLI ([0016](0016-m2-core-pairing-events-chat-approvals.md)
+  item 3).
+- Live viewing uses a noVNC client
+  ([0008](0008-screen-control-and-viewing.md)) over the authenticated
+  screen relay of [0017](0017-m3-self-hosted-nodes-and-computer-use-licensing.md)
+  item 7.
+- Local use runs over plain HTTP on loopback or a trusted LAN
+  ([0015](0015-local-network-transport-and-ingress.md)). Browsers treat a
+  LAN `http://` origin as an insecure context, without Web Crypto.
+- The layout and look follow the proposed
+  [0013](0013-design-system.md).
+
+## Decision
+
+Defaults for M4 until the owner accepts or replaces them.
+
+1. **One origin.** The engine serves the built web UI itself, so the UI,
+   `/api/*`, `/ws`, and the screen relay share one origin behind the same
+   ingress (Caddy in Compose). `CROFFLE_WEB_ROOT` names the build output
+   (default `web/dist`). Only `/` (the `index.html` page) and regular files
+   below `/assets/` are served, with their media type and `HEAD`; there is
+   no directory listing, no fallback from unknown paths to the page or to
+   the API, no path traversal, and no CORS. Every response keeps a content
+   security policy; the page's policy allows scripts, styles, images, and
+   fonts from its own origin only, connections to its own origin over
+   HTTP and WebSocket, and no inline scripts or third-party resources.
+   Without a web root the engine still runs, without the UI.
+2. **Device management in the app.** `GET /api/devices` lists every
+   paired device and node, revoked ones included, as
+   `[{"id","kind","revoked"}]`, and `POST /api/devices/{id}/revoke` with
+   the body `{}` revokes one. Both need a device key; a node key is
+   refused. Any active device may revoke any device or node, itself
+   included, the same trust as approvals and node grants
+   ([0016](0016-m2-core-pairing-events-chat-approvals.md) item 6). The
+   app asks for confirmation before revoking. A revoked key's live
+   connections end through the existing checks.
+3. **Web client.** The client pairs from the one-time link's `#pair=`
+   fragment or from a pasted link or 64-hex token. The fragment is read
+   and removed from the address before the app renders, and a token is
+   redeemed at most once. An existing stored key is never replaced
+   without the user's consent. The client posts the token to
+   `POST /api/pair`, then uses `Authorization: Bearer <key>` for
+   `/api/bots`, `/api/nodes`, and `/api/devices`, and authenticates `/ws`
+   with a first binary `Authenticate` frame carrying the key and its last
+   cursor. Keys never appear in URLs, logs, or the page. It reconnects
+   with backoff (1 s doubling to 30 s) and resumes from its cursor,
+   accumulates streamed deltas until the stored reply or an error,
+   refreshes the roster when a bot event arrives, and polls nodes and
+   devices every 15 seconds. Actions are shown when the engine confirms
+   them, not optimistically. Chat and events live in memory only. An
+   `unauthorized` answer clears the stored key and the events and returns
+   to pairing; "Disconnect" clears only this device's stored key and does
+   not revoke it.
+4. **Device key storage** (owner-directed, 2026-12-19; see
+   [0007](0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys)).
+   - Browser: when the page is a secure context (`https`, `localhost`, or
+     a loopback address) with IndexedDB and Web Crypto, a non-extractable
+     256-bit AES-GCM key generated in the browser stays in IndexedDB and
+     encrypts the device key, which is stored there as ciphertext.
+     Otherwise, for example on a LAN `http://` origin, the device key alone
+     is stored in `localStorage`. Nothing else is persisted, and
+     `sessionStorage` is not used. Stored data that cannot be read or
+     decrypted is an error that asks the user to pair again, not a reason
+     to switch stores; clearing removes the key from both stores.
+   - Native shell: the device key goes only to the operating system's
+     credential store (Keychain on Apple platforms, Secret Service on
+     Linux, Credential Manager on Windows) through three commands,
+     `load_key`, `save_key`, and `clear_key`. If the store fails, the app
+     reports the failure and stores nothing in web storage.
+5. **Node approval and the screen panel.** The right panel shows the
+   nodes with their state. A pending node is approved with every scope
+   preselected, and scopes can be edited or withdrawn later through
+   `POST /api/nodes/{id}/scopes`. The panel has three levels: status, a
+   view-only preview, and a deliberate interactive takeover with an exit
+   control. The viewer is noVNC 1.7.0, loaded on demand before the screen
+   socket opens. After the relay's `ready` message the client hands the
+   authenticated socket to noVNC, so no RFB byte is lost. The app stores
+   no VNC password. The relay allows one viewer per node; takeover does
+   not lock out `computer` actions.
+6. **Native shell.** A Tauri v2 shell in `native/` (a Cargo workspace
+   member, AGPL-3.0-or-later, the same lint settings) opens one window on
+   one configured engine origin (`CROFFLE_ENGINE_ORIGIN`, default
+   `http://127.0.0.1:8080`; plain `http` only for local addresses). It
+   refuses navigation to other origins, new windows, downloads, and web
+   permission requests other than notifications, and grants the three
+   keychain commands only to its main window showing that exact origin.
+   It has no other native capabilities and reads no key or token from its
+   environment. Android is a target platform, but M4 has no Android
+   credential store: the key commands fail there with `unsupported`, so a
+   device key cannot be stored on Android and there is no plaintext or
+   web storage fallback (owner-approved, 2026-12-20). An Android Keystore
+   store is remaining roadmap work. The quality runner compiles and tests
+   the crate for its host; bundling, signing, mobile builds, and running
+   the shell are manual and unverified.
+7. **Quality.** The quality runner also runs the offline image tests and
+   a browser end-to-end demo against freshly built release binaries, a
+   fresh database, an isolated home directory, and random loopback ports.
+   The demo pairs a device through the pairing form, pairs a node through
+   the operator CLI, approves it in the app, chats with the `echo`
+   adapter, runs one command on the node, checks basic accessibility, and
+   checks that a closed and reopened page stays paired without the key in
+   `localStorage`.
+
+## Alternatives considered
+
+- Keep the key only for the browser session (`sessionStorage`): the
+  earlier M4 plan, replaced by the owner because a restart lost the
+  pairing.
+- Always store the key in clear in `localStorage`: not chosen; where Web
+  Crypto exists, the encrypted form keeps the raw key out of the stored
+  data, although same-origin script can still decrypt it.
+- An `HttpOnly` cookie session: not evaluated in depth; it would add
+  server-side sessions and cross-site request protection to every route.
+- Web storage as a fallback in the native shell: rejected by the owner.
+- Serving the UI from a separate origin (the Vite server or a CDN): not
+  chosen; it would need CORS and a wider content security policy.
+- A single-page fallback for every unknown path: not chosen; the app has
+  one page, and unknown paths stay errors so they never reach the API.
+
+## Consequences
+
+- The engine gains a static file boundary and device management routes;
+  both are listed in [security.md](../security.md#implementation-boundaries).
+- Same-origin script can use the stored key: an injected script, a
+  malicious build, or a browser extension with page access defeats the
+  non-extractable key. On plain HTTP a network attacker can also inject
+  such script. See [security.md](../security.md#m4-app-and-device-keys).
+- Keys are bound to one origin, including scheme and port. Changing the
+  engine address means pairing again; the old key stays valid until it is
+  revoked in the app.
+- Any active device can revoke every other device, including the
+  operator's other devices; a stolen key can lock out the owner's devices
+  until the operator pairs a new one with the CLI.
+- [0014](0014-m1-workspace-and-tooling.md) item 9 (web served separately)
+  no longer describes the code. [0008](0008-screen-control-and-viewing.md)'s
+  open question on how the VNC stream reaches the app is answered by the
+  relay plus noVNC, as a default.
+- Not part of M4: telemetry, push, channels, per-bot node sessions,
+  external-event marking in the chat, a signed or published app, and a
+  run of the native shell on a real device.
+
+## Open questions
+
+- Whether this ADR is accepted.
+- The Android Keystore implementation of the native key store (Android
+  is a target platform; M4 fails closed there).
+- The Tauri spike on a real iOS device
+  ([0005](0005-client-app-and-ui-stack.md)), and whether the iOS app
+  reaches the engine by IP address or `.local` name
+  ([0015](0015-local-network-transport-and-ingress.md)).
+- Whether every active device should be able to revoke every other
+  device, or only some.
+- Expiry, rotation, or local unlock for stored device keys
+  ([0007](0007-pairing-and-authentication.md)).
+- `Host` checks against DNS rebinding
+  ([0015](0015-local-network-transport-and-ingress.md)), which matter more
+  now that the engine serves script.
