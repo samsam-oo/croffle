@@ -14,6 +14,7 @@ export const buttonVariants = cva(
     aria-pressed:bg-primary aria-pressed:text-primary-foreground
     aria-pressed:hover:bg-primary/88 aria-pressed:hover:text-primary-foreground
     pointer-coarse:min-h-11
+    toggle:transition-none
   `,
   {
     variants: {
@@ -60,7 +61,9 @@ export type ButtonProps = ComponentProps<"button"> &
 
 /**
  * A button. `type` defaults to "button"; icon-only buttons (`size="icon"`)
- * need an `aria-label`.
+ * need an `aria-label`. Toggle buttons (with `aria-pressed`) change color
+ * without a transition: fading between the inverted pressed fill and the
+ * plain one passes through unreadable label/fill pairs.
  */
 export function Button({
   className,

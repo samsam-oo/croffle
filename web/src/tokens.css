@@ -16,6 +16,9 @@
 @custom-variant state-open (&[data-state="open"]);
 @custom-variant state-closed (&[data-state="closed"]);
 
+/* Toggle buttons carry `aria-pressed` whether on or off. */
+@custom-variant toggle (&[aria-pressed]);
+
 @theme {
   --*: initial;
   --color-*: initial;
