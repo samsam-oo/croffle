@@ -1,0 +1,33 @@
+#cloud-config
+# SPDX-License-Identifier: Apache-2.0
+#
+# croffle VM (OLLO Linux VM image definition) for a Debian 13 (trixie) cloud
+# image booted with a NoCloud seed volume. Rendered by `image/build.sh seed`;
+# edit image/vm/user-data.in, not the rendered copy.
+#
+# Trust chain: this file pins the SHA-256 of the seed's croffle/SHA256SUMS,
+# which pins every file of the bundle (node binary, engine/PostgreSQL/Caddy
+# image archives, Compose files, licenses, corresponding source). Debian
+# packages are verified by apt's signed repositories.
+#
+# The node is installed but never paired or started here.
+
+ssh_pwauth: false
+disable_root: true
+ssh_authorized_keys:
+  - "@SSH_PUBLIC_KEY@"
+
+package_update: true
+packages:
+  - docker.io
+  - docker-compose
+
+write_files:
+  - path: /usr/local/libexec/croffle-firstboot
+    owner: root:root
+    permissions: "0700"
+    encoding: b64
+    content: @FIRSTBOOT_B64@
+
+runcmd:
+  - [/usr/local/libexec/croffle-firstboot, install, "@MANIFEST_SHA256@"]
