@@ -1,10 +1,13 @@
-// croffle wire protocol, version 1 (M1 pipeline proof only).
+// croffle wire protocol, version 1.
 //
-// This schema is the first, minimal contract between the engine, nodes, and
-// clients (ADR 0003). Nothing sends or receives these messages yet; it exists
-// to prove the Rust (prost) and TypeScript (protobuf-es) code generation and
-// their byte-level interoperability. The schema compatibility policy is still
-// open (ADR 0003), so field numbers and semantics are not stable yet.
+// This schema is the contract between the engine and clients (ADR 0003).
+// Clients speak it over a binary WebSocket: the first frame authenticates,
+// the engine replays the shared event log after the client's cursor, sends
+// Ready, and then streams live events. The schema compatibility policy is
+// still open (ADR 0003), so field numbers and semantics are not stable yet.
+//
+// IDs are positive int64 values; zero means "not set" where a field allows
+// it. Text fields hold at most 16384 bytes of UTF-8.
 
 syntax = "proto3";
 
@@ -17,10 +20,24 @@ message Envelope {
   oneof payload {
     // Opens a conversation and announces the sender's protocol version.
     Hello hello = 1;
-    // Liveness probe.
+    // Liveness probe. The engine echoes it unchanged.
     Ping ping = 2;
-    // A chat message.
+    // A chat message. Interop example only; the socket does not use it.
     ChatMessage chat_message = 3;
+    // Client to engine: authenticates the connection. Must be the first frame.
+    Authenticate authenticate = 4;
+    // Client to engine: sends chat text to a session.
+    SendChat send_chat = 5;
+    // Client to engine: answers a pending approval.
+    Decide decide = 6;
+    // Engine to client: one entry of the shared event log.
+    Event event = 7;
+    // Engine to client: a request failed.
+    Error error = 8;
+    // Engine to client: the initial replay is complete.
+    Ready ready = 9;
+    // Engine to client: a streamed, unpersisted piece of a reply.
+    Delta delta = 10;
   }
 }
 
@@ -40,4 +57,74 @@ message Ping {
 message ChatMessage {
   // Message text. Must be non-empty and at most 16384 bytes of UTF-8.
   string text = 1;
+}
+
+// Authenticates a connection with a paired device key.
+message Authenticate {
+  // Device key: 1 to 128 lowercase hexadecimal characters.
+  string key = 1;
+  // Resume after this event cursor; zero replays the whole log. Must not be
+  // negative.
+  int64 cursor = 2;
+}
+
+// Sends chat text to a session.
+message SendChat {
+  // Target session. Must be positive.
+  int64 session_id = 1;
+  // Message text. Must be non-empty and at most 16384 bytes of UTF-8.
+  string text = 2;
+}
+
+// Answers a pending approval.
+message Decide {
+  // The approval being answered. Must be positive.
+  int64 approval_id = 1;
+  // True approves the action, false denies it.
+  bool approve = 2;
+}
+
+// One entry of the append-only event log.
+message Event {
+  // Position in the log. Must be positive; clients resume after it.
+  int64 cursor = 1;
+  // Event type, for example "user", "assistant", or "approval_requested":
+  // 1 to 64 characters of lowercase ASCII letters, digits, and underscores,
+  // starting with a letter. New types may appear without a schema change.
+  string kind = 2;
+  // Related bot, or zero when not relevant. Must not be negative.
+  int64 bot_id = 3;
+  // Related session, or zero when not relevant. Must not be negative.
+  int64 session_id = 4;
+  // Event text, at most 16384 bytes of UTF-8. May be empty.
+  string text = 5;
+  // Related approval, or zero when not relevant. Must not be negative.
+  int64 approval_id = 6;
+  // Device that caused the event, set by the engine. Must be positive.
+  int64 actor_id = 7;
+}
+
+// Reports a failed request.
+message Error {
+  // Machine-readable reason: 1 to 64 characters of lowercase ASCII letters,
+  // digits, and underscores, starting with a letter.
+  string code = 1;
+}
+
+// Marks the end of the initial replay.
+message Ready {
+  // The authenticated device. Must be positive.
+  int64 device_id = 1;
+  // Log position the client is caught up to, or zero for an empty log. Must
+  // not be negative.
+  int64 cursor = 2;
+}
+
+// A streamed piece of a reply that is not stored; the complete reply arrives
+// later as an Event.
+message Delta {
+  // Session the reply belongs to. Must be positive.
+  int64 session_id = 1;
+  // Text piece. Must be non-empty and at most 16384 bytes of UTF-8.
+  string text = 2;
 }

@@ -2,7 +2,9 @@
 //! client (web/src/wire.test.ts).
 
 use croffle_proto::v1::envelope::Payload;
-use croffle_proto::v1::{ChatMessage, Envelope, Hello, Ping};
+use croffle_proto::v1::{
+    Authenticate, ChatMessage, Decide, Delta, Envelope, Error, Event, Hello, Ping, Ready, SendChat,
+};
 use croffle_proto::{WireError, decode_envelope, encode_envelope};
 
 const VECTORS: &str = include_str!("../testdata/envelope-vectors.txt");
@@ -59,6 +61,59 @@ fn expected(name: &str) -> Envelope {
         "chat-message-utf8" => Payload::ChatMessage(ChatMessage {
             text: "croffle \u{2615}".to_owned(),
         }),
+        "authenticate" => Payload::Authenticate(Authenticate {
+            key: "00ff".to_owned(),
+            cursor: 42,
+        }),
+        "authenticate-from-start" => Payload::Authenticate(Authenticate {
+            key: "abc123".to_owned(),
+            cursor: 0,
+        }),
+        "send-chat" => Payload::SendChat(SendChat {
+            session_id: 7,
+            text: "hi \u{2615}".to_owned(),
+        }),
+        "decide-approve" => Payload::Decide(Decide {
+            approval_id: 3,
+            approve: true,
+        }),
+        "decide-deny" => Payload::Decide(Decide {
+            approval_id: 3,
+            approve: false,
+        }),
+        "event" => Payload::Event(Event {
+            cursor: 300,
+            kind: "assistant".to_owned(),
+            bot_id: 1,
+            session_id: 2,
+            text: "hello".to_owned(),
+            approval_id: 0,
+            actor_id: 9,
+        }),
+        "event-max-ids" => Payload::Event(Event {
+            cursor: i64::MAX,
+            kind: "approval_requested".to_owned(),
+            bot_id: i64::MAX,
+            session_id: i64::MAX,
+            text: "/run ls".to_owned(),
+            approval_id: i64::MAX,
+            actor_id: i64::MAX,
+        }),
+        "error" => Payload::Error(Error {
+            code: "unauthorized".to_owned(),
+        }),
+        "ready" => Payload::Ready(Ready {
+            device_id: 5,
+            cursor: 300,
+        }),
+        "ready-empty-log" => Payload::Ready(Ready {
+            device_id: 5,
+            cursor: 0,
+        }),
+        "delta" => Payload::Delta(Delta {
+            session_id: 2,
+            text: "hel".to_owned(),
+        }),
         other => panic!("no expected message for vector {other:?}"),
     };
     Envelope {
@@ -72,7 +127,7 @@ fn valid_vectors_round_trip_byte_for_byte() {
         .into_iter()
         .filter(|v| v.kind == "valid")
         .collect();
-    assert_eq!(valid.len(), 6, "every expected message has a vector");
+    assert_eq!(valid.len(), 17, "every expected message has a vector");
     for vector in valid {
         let message = expected(vector.name);
         assert_eq!(
@@ -107,10 +162,27 @@ fn malformed_vectors_are_rejected() {
 }
 
 #[test]
+fn noncanonical_vectors_are_rejected_despite_equal_length() {
+    let noncanonical: Vec<_> = vectors()
+        .into_iter()
+        .filter(|v| v.kind == "noncanonical")
+        .collect();
+    assert_eq!(noncanonical.len(), 2);
+    for vector in noncanonical {
+        assert_eq!(
+            decode_envelope(&vector.bytes),
+            Err(WireError::NonCanonical),
+            "{} must be rejected as non-canonical",
+            vector.name
+        );
+    }
+}
+
+#[test]
 fn vector_kinds_are_known() {
     for vector in vectors() {
         assert!(
-            matches!(vector.kind, "valid" | "malformed"),
+            matches!(vector.kind, "valid" | "malformed" | "noncanonical"),
             "unknown kind {:?} for {}",
             vector.kind,
             vector.name

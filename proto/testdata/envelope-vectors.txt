@@ -3,9 +3,11 @@
 # Read by the Rust interop test (proto/tests/interop.rs) and the TypeScript
 # interop test (web/src/wire.test.ts). Both sides must encode the named
 # message to exactly these bytes and decode these bytes back to it.
-# Vectors marked "malformed" must be rejected by both decoders.
+# Vectors marked "malformed" must be rejected by both decoders. Vectors marked
+# "noncanonical" parse, but re-encode to different bytes of the same length,
+# so croffle-proto rejects them; a length comparison alone would not.
 #
-# Format: <valid|malformed> <name> <lowercase hex>
+# Format: <valid|malformed|noncanonical> <name> <lowercase hex>
 
 valid hello 0a020801
 valid ping-default 1200
@@ -13,5 +15,18 @@ valid ping 120308ac02
 valid ping-max-nonce 120b08ffffffffffffffffff01
 valid chat-message 1a100a0e68656c6c6f2c2063726f66666c65
 valid chat-message-utf8 1a0d0a0b63726f66666c6520e29895
+valid authenticate 22080a0430306666102a
+valid authenticate-from-start 22080a06616263313233
+valid send-chat 2a0a08071206686920e29895
+valid decide-approve 320408031001
+valid decide-deny 32020803
+valid event 3a1b08ac021209617373697374616e74180120022a0568656c6c6f3809
+valid event-max-ids 3a4f08ffffffffffffffff7f1212617070726f76616c5f72657175657374656418ffffffffffffffff7f20ffffffffffffffff7f2a072f72756e206c7330ffffffffffffffff7f38ffffffffffffffff7f
+valid error 420e0a0c756e617574686f72697a6564
+valid ready 4a05080510ac02
+valid ready-empty-log 4a020805
+valid delta 52070802120368656c
 malformed truncated 0a0208
 malformed invalid-utf8 1a030a01ff
+noncanonical send-chat-reordered 2a051201610801
+noncanonical decide-bool-two 320408011002

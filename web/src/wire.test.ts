@@ -62,6 +62,61 @@ const expected: Record<string, Envelope> = {
   "chat-message-utf8": create(EnvelopeSchema, {
     payload: { case: "chatMessage", value: { text: "croffle \u2615" } },
   }),
+  authenticate: create(EnvelopeSchema, {
+    payload: { case: "authenticate", value: { key: "00ff", cursor: 42n } },
+  }),
+  "authenticate-from-start": create(EnvelopeSchema, {
+    payload: { case: "authenticate", value: { key: "abc123", cursor: 0n } },
+  }),
+  "send-chat": create(EnvelopeSchema, {
+    payload: { case: "sendChat", value: { sessionId: 7n, text: "hi \u2615" } },
+  }),
+  "decide-approve": create(EnvelopeSchema, {
+    payload: { case: "decide", value: { approvalId: 3n, approve: true } },
+  }),
+  "decide-deny": create(EnvelopeSchema, {
+    payload: { case: "decide", value: { approvalId: 3n, approve: false } },
+  }),
+  event: create(EnvelopeSchema, {
+    payload: {
+      case: "event",
+      value: {
+        cursor: 300n,
+        kind: "assistant",
+        botId: 1n,
+        sessionId: 2n,
+        text: "hello",
+        approvalId: 0n,
+        actorId: 9n,
+      },
+    },
+  }),
+  "event-max-ids": create(EnvelopeSchema, {
+    payload: {
+      case: "event",
+      value: {
+        cursor: 9223372036854775807n,
+        kind: "approval_requested",
+        botId: 9223372036854775807n,
+        sessionId: 9223372036854775807n,
+        text: "/run ls",
+        approvalId: 9223372036854775807n,
+        actorId: 9223372036854775807n,
+      },
+    },
+  }),
+  error: create(EnvelopeSchema, {
+    payload: { case: "error", value: { code: "unauthorized" } },
+  }),
+  ready: create(EnvelopeSchema, {
+    payload: { case: "ready", value: { deviceId: 5n, cursor: 300n } },
+  }),
+  "ready-empty-log": create(EnvelopeSchema, {
+    payload: { case: "ready", value: { deviceId: 5n, cursor: 0n } },
+  }),
+  delta: create(EnvelopeSchema, {
+    payload: { case: "delta", value: { sessionId: 2n, text: "hel" } },
+  }),
 };
 
 function expectedFor(name: string): Envelope {
@@ -74,6 +129,7 @@ function expectedFor(name: string): Envelope {
 
 const valid = vectors.filter((vector) => vector.kind === "valid");
 const malformed = vectors.filter((vector) => vector.kind === "malformed");
+const noncanonical = vectors.filter((vector) => vector.kind === "noncanonical");
 
 describe("croffle.v1.Envelope wire interop", () => {
   it("covers every expected message and only known vector kinds", () => {
@@ -81,7 +137,10 @@ describe("croffle.v1.Envelope wire interop", () => {
       Object.keys(expected).sort(),
     );
     expect(malformed).toHaveLength(2);
-    expect(valid.length + malformed.length).toBe(vectors.length);
+    expect(noncanonical).toHaveLength(2);
+    expect(valid.length + malformed.length + noncanonical.length).toBe(
+      vectors.length,
+    );
   });
 
   it.each(valid)("encodes $name to the shared bytes", ({ name, bytes }) => {
@@ -96,4 +155,18 @@ describe("croffle.v1.Envelope wire interop", () => {
   it.each(malformed)("rejects malformed $name", ({ bytes }) => {
     expect(() => fromBinary(EnvelopeSchema, bytes)).toThrow();
   });
+
+  // The engine rejects these; a client check must compare the re-encoded
+  // bytes, because their lengths match the canonical encoding.
+  it.each(noncanonical)(
+    "re-encodes non-canonical $name to different bytes of the same length",
+    ({ bytes }) => {
+      const reencoded = toBinary(
+        EnvelopeSchema,
+        fromBinary(EnvelopeSchema, bytes),
+      );
+      expect(reencoded).toHaveLength(bytes.length);
+      expect(reencoded).not.toEqual(bytes);
+    },
+  );
 });
