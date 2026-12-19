@@ -1,0 +1,421 @@
+//! Engine link tests against mock engines on loopback: pairing over HTTP,
+//! the protected state file, and the node WebSocket protocol.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use croffle_node::client::{self, Config, Engine, State};
+use croffle_node::wire::{self, Frame};
+use futures_util::{SinkExt, StreamExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+const KEY: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+const WAIT: Duration = Duration::from_secs(10);
+
+async fn bind() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let origin = format!("http://{}", listener.local_addr().expect("addr"));
+    (listener, origin)
+}
+
+/// Reads one HTTP request (head and `Content-Length` body) as text.
+async fn read_request(stream: &mut TcpStream) -> String {
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        let read = stream.read(&mut chunk).await.expect("read");
+        assert!(read > 0, "request ended early");
+        raw.extend_from_slice(&chunk[..read]);
+        let text = String::from_utf8_lossy(&raw).to_string();
+        if let Some(end) = text.find("\r\n\r\n") {
+            let length = text[..end]
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().expect("length"))
+                })
+                .unwrap_or(0);
+            if raw.len() >= end + 4 + length {
+                return text;
+            }
+        }
+    }
+}
+
+/// Serves one pairing request with `status` and `body`; returns the request.
+fn pair_engine(listener: TcpListener, status: &'static str, body: String) -> JoinHandle<String> {
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let request = read_request(&mut stream).await;
+        let response = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\nlocation: http://127.0.0.1:1/\r\n\
+             content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.expect("write");
+        request
+    })
+}
+
+#[tokio::test]
+async fn pairing_posts_the_token_and_accepts_only_node_keys() {
+    let (listener, origin) = bind().await;
+    let engine = pair_engine(
+        listener,
+        "200 OK",
+        format!(r#"{{"id":5,"key":"{KEY}","kind":"node"}}"#),
+    );
+    let state = client::pair(&format!("{origin}/#pair={TOKEN}"))
+        .await
+        .expect("paired");
+    assert_eq!(state.id(), 5);
+    assert_eq!(state.engine().origin(), origin);
+    let request = timeout(WAIT, engine)
+        .await
+        .expect("engine answers")
+        .expect("engine");
+    let lower = request.to_ascii_lowercase();
+    assert!(
+        request.starts_with("POST /api/pair HTTP/1.1\r\n"),
+        "{request}"
+    );
+    assert!(lower.contains("content-type: application/json\r\n"));
+    assert!(!lower.contains("origin:"), "a node is not a browser");
+    assert!(!lower.contains("authorization:"));
+    assert!(request.ends_with(&format!(r#"{{"token":"{TOKEN}"}}"#)));
+
+    let (listener, origin) = bind().await;
+    let engine = pair_engine(
+        listener,
+        "200 OK",
+        format!(r#"{{"id":6,"key":"{KEY}","kind":"device"}}"#),
+    );
+    let refused = client::pair(&format!("{origin}/#pair={TOKEN}")).await;
+    assert_eq!(
+        refused,
+        Err("this pairing link is for a device, not a node")
+    );
+    timeout(WAIT, engine)
+        .await
+        .expect("engine answers")
+        .expect("engine");
+}
+
+#[tokio::test]
+async fn pairing_fails_on_refusals_redirects_and_bad_answers() {
+    for (status, body, expected) in [
+        (
+            "401 Unauthorized",
+            r#"{"error":"unauthorized"}"#.to_owned(),
+            "the pairing link is invalid, already used, or expired",
+        ),
+        ("302 Found", String::new(), "the engine refused pairing"),
+        (
+            "200 OK",
+            r#"{"id":1,"key":"short","kind":"node"}"#.to_owned(),
+            "the engine sent an invalid pairing response",
+        ),
+        (
+            "200 OK",
+            "x".repeat(5000),
+            "the engine sent an invalid pairing response",
+        ),
+    ] {
+        let (listener, origin) = bind().await;
+        let engine = pair_engine(listener, status, body);
+        let result = client::pair(&format!("{origin}/#pair={TOKEN}")).await;
+        assert_eq!(result, Err(expected), "{status}");
+        timeout(WAIT, engine)
+            .await
+            .expect("engine answers")
+            .expect("engine");
+    }
+    // Plain http to a public name never leaves the machine.
+    assert!(
+        client::pair(&format!("http://engine.example.com/#pair={TOKEN}"))
+            .await
+            .is_err()
+    );
+}
+
+struct Paths {
+    _dirs: [tempfile::TempDir; 2],
+    state: PathBuf,
+    root: PathBuf,
+}
+
+/// A fresh directory that only its owner can write, as the node requires
+/// for its state file, whatever the umask.
+fn private_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod");
+    }
+    dir
+}
+
+fn paths() -> Paths {
+    let home = private_dir();
+    let root = private_dir();
+    Paths {
+        state: home.path().join("node.state"),
+        root: root.path().to_owned(),
+        _dirs: [home, root],
+    }
+}
+
+fn save(path: &Path, origin: &str) {
+    let engine = Engine::parse(origin).expect("engine");
+    State::new(engine, 4, KEY.to_owned())
+        .expect("state")
+        .save(path)
+        .expect("saved");
+}
+
+#[test]
+fn state_file_is_fresh_private_and_checked_on_load() {
+    let paths = paths();
+    save(&paths.state, "https://engine.example.com");
+    let loaded = State::load(&paths.state).expect("loaded");
+    assert_eq!(loaded.id(), 4);
+    assert_eq!(loaded.engine().origin(), "https://engine.example.com");
+    assert_eq!(
+        State::check_new(&paths.state),
+        Err("the state file already exists; remove it to pair again")
+    );
+    let engine = Engine::parse("https://engine.example.com").expect("engine");
+    let again = State::new(engine, 9, KEY.to_owned()).expect("state");
+    assert!(again.save(&paths.state).is_err(), "never replaced");
+    assert_eq!(State::load(&paths.state).expect("loaded").id(), 4);
+    assert!(State::load(Path::new("relative.state")).is_err());
+    assert!(Config::new(&paths.state, &paths.root, 0).is_ok());
+    let nested = paths.root.join("node.state");
+    save(&nested, "https://engine.example.com");
+    assert_eq!(
+        Config::new(&nested, &paths.root, 0).map(|_| ()),
+        Err("the state file must be outside CROFFLE_NODE_ROOT")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn state_file_refuses_loose_permissions_and_links() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let paths = paths();
+    save(&paths.state, "https://engine.example.com");
+    let mode = fs::metadata(&paths.state)
+        .expect("meta")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    fs::set_permissions(&paths.state, fs::Permissions::from_mode(0o640)).expect("chmod");
+    assert!(State::load(&paths.state).is_err());
+    fs::set_permissions(&paths.state, fs::Permissions::from_mode(0o600)).expect("chmod");
+
+    let link = paths.state.with_file_name("link.state");
+    std::os::unix::fs::symlink(&paths.state, &link).expect("symlink");
+    assert_eq!(
+        State::load(&link).map(|_| ()),
+        Err("the state file must be a regular file, not a link")
+    );
+
+    let dir = paths.state.parent().expect("dir").to_owned();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).expect("chmod");
+    assert!(State::load(&paths.state).is_err());
+    assert!(State::check_new(&dir.join("other.state")).is_err());
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod");
+}
+
+type Socket = WebSocketStream<TcpStream>;
+
+async fn accept(listener: &TcpListener) -> Socket {
+    let (stream, _) = timeout(WAIT, listener.accept())
+        .await
+        .expect("node connects")
+        .expect("accept");
+    tokio_tungstenite::accept_async(stream)
+        .await
+        .expect("upgrade")
+}
+
+/// The next frame from the node, skipping keepalives.
+async fn next_frame(socket: &mut Socket) -> Frame {
+    loop {
+        match timeout(WAIT, socket.next()).await.expect("node sends") {
+            Some(Ok(Message::Binary(raw))) => return wire::decode(&raw).expect("valid frame"),
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            other => panic!("unexpected message: {other:?}"),
+        }
+    }
+}
+
+async fn send(socket: &mut Socket, frame: Frame) {
+    let raw = wire::encode(&frame).expect("encode");
+    socket
+        .send(Message::Binary(raw.into()))
+        .await
+        .expect("send");
+}
+
+fn frame(kind: &str, id: u64, text: &str, scopes: u32) -> Frame {
+    Frame {
+        kind: kind.to_owned(),
+        id,
+        text: text.to_owned(),
+        scopes,
+        ..Frame::default()
+    }
+}
+
+fn start(
+    paths: &Paths,
+    origin: &str,
+    scopes: u32,
+) -> (watch::Sender<bool>, JoinHandle<Result<(), &'static str>>) {
+    save(&paths.state, origin);
+    let config = Config::new(&paths.state, &paths.root, scopes).expect("config");
+    let (stop, stopped) = watch::channel(false);
+    (stop, tokio::spawn(client::run(config, stopped)))
+}
+
+async fn expect_auth(socket: &mut Socket, scopes: u32) {
+    let auth = next_frame(socket).await;
+    assert_eq!(auth, frame("auth", 0, KEY, scopes));
+}
+
+#[tokio::test]
+async fn serves_tasks_within_granted_and_local_scopes_and_stops_gracefully() {
+    let paths = paths();
+    let (listener, origin) = bind().await;
+    let (stop, node) = start(&paths, &origin, wire::FILES);
+    let mut socket = accept(&listener).await;
+    expect_auth(&mut socket, wire::FILES).await;
+    // The engine grants everything; locally only files are offered.
+    send(
+        &mut socket,
+        frame("ready", 0, "", wire::SHELL | wire::FILES | wire::SCREEN),
+    )
+    .await;
+
+    let list = r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#;
+    send(&mut socket, frame("task", 7, list, 0)).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!((result.kind.as_str(), result.id), ("result", 7));
+    let response: serde_json::Value = serde_json::from_str(&result.text).expect("json");
+    assert_eq!(response["jsonrpc"], "2.0");
+    assert_eq!(response["id"], 7);
+
+    let marker = paths.root.join("marker");
+    let shell = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "tools/call",
+        "params": {"name": "shell", "arguments": {"command": "echo hi > marker"}},
+    })
+    .to_string();
+    send(&mut socket, frame("task", 8, &shell, 0)).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!((result.kind.as_str(), result.id), ("result", 8));
+    let response: serde_json::Value = serde_json::from_str(&result.text).expect("json");
+    assert!(
+        response["result"]["isError"] == true || response.get("error").is_some(),
+        "shell is not offered locally: {response}"
+    );
+    assert!(!marker.exists(), "the command must not run");
+
+    stop.send(true).expect("stop");
+    loop {
+        match timeout(WAIT, socket.next()).await.expect("node closes") {
+            Some(Ok(Message::Close(_))) | None => break,
+            Some(Ok(_)) => {}
+            Some(Err(error)) => panic!("{error}"),
+        }
+    }
+    assert_eq!(
+        timeout(WAIT, node).await.expect("stops").expect("join"),
+        Ok(())
+    );
+}
+
+#[tokio::test]
+async fn pending_node_reconnects_when_the_grant_changes() {
+    let paths = paths();
+    let (listener, origin) = bind().await;
+    let (stop, node) = start(&paths, &origin, wire::SHELL | wire::FILES);
+
+    let mut socket = accept(&listener).await;
+    expect_auth(&mut socket, wire::SHELL | wire::FILES).await;
+    send(&mut socket, frame("ready", 0, "", 0)).await;
+    let grant_changed = CloseFrame {
+        code: CloseCode::Again,
+        reason: "".into(),
+    };
+    socket.close(Some(grant_changed)).await.expect("close");
+
+    let mut socket = accept(&listener).await;
+    expect_auth(&mut socket, wire::SHELL | wire::FILES).await;
+    send(&mut socket, frame("ready", 0, "", wire::SHELL)).await;
+    // A different grant without a close also forces a fresh link.
+    send(&mut socket, frame("ready", 0, "", wire::FILES)).await;
+    let mut socket = accept(&listener).await;
+    expect_auth(&mut socket, wire::SHELL | wire::FILES).await;
+
+    stop.send(true).expect("stop");
+    assert_eq!(
+        timeout(WAIT, node).await.expect("stops").expect("join"),
+        Ok(())
+    );
+}
+
+#[tokio::test]
+async fn rejected_key_stops_the_node() {
+    let paths = paths();
+    let (listener, origin) = bind().await;
+    let (_stop, node) = start(&paths, &origin, wire::FILES);
+    let mut socket = accept(&listener).await;
+    expect_auth(&mut socket, wire::FILES).await;
+    let rejected = CloseFrame {
+        code: CloseCode::Policy,
+        reason: "".into(),
+    };
+    socket.close(Some(rejected)).await.expect("close");
+    let result = timeout(WAIT, node).await.expect("ends").expect("join");
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn protocol_violations_end_the_link_and_retry() {
+    let paths = paths();
+    let (listener, origin) = bind().await;
+    let (stop, node) = start(&paths, &origin, wire::FILES);
+    let mut socket = accept(&listener).await;
+    expect_auth(&mut socket, wire::FILES).await;
+    socket
+        .send(Message::Text("ready".into()))
+        .await
+        .expect("send");
+    // The node drops the link and retries after the first backoff step.
+    let mut socket = accept(&listener).await;
+    expect_auth(&mut socket, wire::FILES).await;
+    stop.send(true).expect("stop");
+    assert_eq!(
+        timeout(WAIT, node).await.expect("stops").expect("join"),
+        Ok(())
+    );
+}

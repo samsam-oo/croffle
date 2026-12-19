@@ -1,0 +1,395 @@
+//! Screen link: relays one RFB (VNC) byte stream between the engine and a
+//! VNC server on this machine.
+//!
+//! The operator chooses the server with `CROFFLE_VNC_PORT`; the node only
+//! ever connects to that port on the IPv4 loopback address, so the engine
+//! cannot select a target. Without the variable, or without the `screen`
+//! scope, every `open` is answered with `close`.
+//!
+//! Protocol (frames from [`crate::wire`]): the engine sends `open` with a
+//! stream id, the node answers `opened` once the local TCP connection is
+//! established or `close` if it fails. Then `rfb` frames carry raw bytes
+//! both ways under that id until either side sends `close`. One stream
+//! exists at a time; a second `open` is refused with `close`. Dropping a
+//! [`Screen`] cancels its stream and closes the local connection. Nothing
+//! here logs: RFB bytes may contain screen contents and keystrokes.
+
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::task::JoinHandle;
+
+use crate::wire::{Frame, MAX_DATA, SCREEN};
+
+/// Environment variable naming the local VNC server's TCP port.
+pub const VNC_PORT_ENV: &str = "CROFFLE_VNC_PORT";
+/// Time the local VNC server has to accept the connection.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Engine-to-server chunks buffered before the stream is closed as stalled.
+const INPUT_QUEUE: usize = 64;
+
+/// Relays at most one RFB stream; see the module documentation.
+pub struct Screen {
+    tx: mpsc::Sender<Frame>,
+    port: Option<u16>,
+    link: Option<Link>,
+}
+
+/// The running stream: its id, the queue towards the VNC server, and the
+/// task that owns the TCP connection.
+struct Link {
+    id: u64,
+    input: mpsc::Sender<Vec<u8>>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Screen {
+    /// Screen link that sends its frames to `tx` and relays to the port in
+    /// [`VNC_PORT_ENV`], if the operator set a valid one.
+    pub fn new(tx: mpsc::Sender<Frame>) -> Self {
+        let port = std::env::var(VNC_PORT_ENV)
+            .ok()
+            .and_then(|value| parse_port(&value));
+        Self::with_port(tx, port)
+    }
+
+    fn with_port(tx: mpsc::Sender<Frame>, port: Option<u16>) -> Self {
+        Self {
+            tx,
+            port,
+            link: None,
+        }
+    }
+
+    /// Handles one `open`, `rfb`, or `close` frame from the engine under the
+    /// effective `scopes`. Other kinds are ignored. Losing the `screen`
+    /// scope closes the running stream.
+    pub async fn receive(&mut self, frame: Frame, scopes: u32) {
+        if self
+            .link
+            .as_ref()
+            .is_some_and(|link| link.input.is_closed())
+        {
+            // The stream already ended and reported its own `close`.
+            self.link = None;
+        }
+        if scopes & SCREEN == 0 {
+            self.shut().await;
+            if frame.kind == "open" {
+                self.refuse(frame.id).await;
+            }
+            return;
+        }
+        match frame.kind.as_str() {
+            "open" => self.open(frame.id).await,
+            "rfb" => self.forward(frame.id, frame.data).await,
+            "close" if self.link.as_ref().is_some_and(|link| link.id == frame.id) => {
+                self.link = None;
+            }
+            _ => {}
+        }
+    }
+
+    async fn open(&mut self, id: u64) {
+        let Some(port) = self.port.filter(|_| id != 0 && self.link.is_none()) else {
+            self.refuse(id).await;
+            return;
+        };
+        let (input, queue) = mpsc::channel(INPUT_QUEUE);
+        let task = tokio::spawn(relay(id, port, queue, self.tx.clone()));
+        self.link = Some(Link { id, input, task });
+    }
+
+    /// Queues bytes for the VNC server. A stream that cannot keep up is
+    /// closed rather than blocking the node's other work.
+    async fn forward(&mut self, id: u64, data: Vec<u8>) {
+        let Some(link) = self.link.as_ref().filter(|link| link.id == id) else {
+            return;
+        };
+        if data.is_empty() || data.len() > MAX_DATA {
+            self.shut().await;
+            return;
+        }
+        match link.input.try_send(data) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => self.shut().await,
+            // The relay task ended and sent `close` itself.
+            Err(TrySendError::Closed(_)) => self.link = None,
+        }
+    }
+
+    /// Cancels the running stream, if any, and tells the engine.
+    async fn shut(&mut self) {
+        if let Some(link) = self.link.take() {
+            let id = link.id;
+            drop(link);
+            self.refuse(id).await;
+        }
+    }
+
+    async fn refuse(&self, id: u64) {
+        // A closed channel means the connection is gone; nothing to tell.
+        let _ = self.tx.send(control("close", id)).await;
+    }
+}
+
+/// Connects to the VNC server and copies bytes both ways until either side
+/// ends; then reports `close`. Cancelled by aborting its task.
+async fn relay(id: u64, port: u16, mut input: mpsc::Receiver<Vec<u8>>, tx: mpsc::Sender<Frame>) {
+    let connected = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        TcpStream::connect((Ipv4Addr::LOCALHOST, port)),
+    )
+    .await;
+    let Ok(Ok(mut stream)) = connected else {
+        end(id, &mut input, &tx).await;
+        return;
+    };
+    if tx.send(control("opened", id)).await.is_err() {
+        return;
+    }
+    let (mut reader, mut writer) = stream.split();
+    let mut buffer = vec![0; MAX_DATA];
+    loop {
+        tokio::select! {
+            read = reader.read(&mut buffer) => {
+                let n = match read {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                let frame = Frame {
+                    kind: "rfb".to_owned(),
+                    id,
+                    data: buffer[..n].to_vec(),
+                    ..Frame::default()
+                };
+                if tx.send(frame).await.is_err() {
+                    return;
+                }
+            }
+            chunk = input.recv() => match chunk {
+                Some(chunk) => {
+                    if writer.write_all(&chunk).await.is_err() {
+                        break;
+                    }
+                }
+                None => return,
+            },
+        }
+    }
+    end(id, &mut input, &tx).await;
+}
+
+/// Marks the stream ended before reporting `close`, so that by the time the
+/// engine can answer with a new `open`, the slot is free.
+async fn end(id: u64, input: &mut mpsc::Receiver<Vec<u8>>, tx: &mpsc::Sender<Frame>) {
+    input.close();
+    let _ = tx.send(control("close", id)).await;
+}
+
+fn control(kind: &str, id: u64) -> Frame {
+    Frame {
+        kind: kind.to_owned(),
+        id,
+        ..Frame::default()
+    }
+}
+
+/// A decimal TCP port from 1 to 65535, digits only.
+fn parse_port(value: &str) -> Option<u16> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok().filter(|port| *port != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(10);
+    const GREETING: &[u8] = b"RFB 003.008\n";
+
+    fn frame(kind: &str, id: u64, data: &[u8]) -> Frame {
+        Frame {
+            kind: kind.to_owned(),
+            id,
+            data: data.to_vec(),
+            ..Frame::default()
+        }
+    }
+
+    async fn next(rx: &mut mpsc::Receiver<Frame>) -> Frame {
+        tokio::time::timeout(WAIT, rx.recv())
+            .await
+            .expect("frame in time")
+            .expect("sender alive")
+    }
+
+    /// A loopback mock VNC server and a screen link pointed at it.
+    async fn setup() -> (TcpListener, Screen, mpsc::Receiver<Frame>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("bind loopback");
+        let port = listener.local_addr().expect("address").port();
+        let (tx, rx) = mpsc::channel(16);
+        (listener, Screen::with_port(tx, Some(port)), rx)
+    }
+
+    async fn accept(listener: &TcpListener) -> TcpStream {
+        tokio::time::timeout(WAIT, listener.accept())
+            .await
+            .expect("connection in time")
+            .expect("accept")
+            .0
+    }
+
+    /// Reads until the peer closes; fails if it does not within [`WAIT`].
+    async fn assert_closed(server: &mut TcpStream) {
+        let mut rest = Vec::new();
+        tokio::time::timeout(WAIT, server.read_to_end(&mut rest))
+            .await
+            .expect("link closed in time")
+            .expect("read to end");
+    }
+
+    /// Opens stream `id` and returns the server side after `opened`.
+    async fn opened(
+        listener: &TcpListener,
+        screen: &mut Screen,
+        rx: &mut mpsc::Receiver<Frame>,
+        id: u64,
+    ) -> TcpStream {
+        screen.receive(frame("open", id, &[]), SCREEN).await;
+        let server = accept(listener).await;
+        assert_eq!(next(rx).await, control("opened", id));
+        server
+    }
+
+    #[tokio::test]
+    async fn relays_bytes_both_ways_and_closes_at_the_end() {
+        let (listener, mut screen, mut rx) = setup().await;
+        let mut server = opened(&listener, &mut screen, &mut rx, 7).await;
+
+        server.write_all(GREETING).await.expect("greet");
+        assert_eq!(next(&mut rx).await, frame("rfb", 7, GREETING));
+
+        screen.receive(frame("rfb", 7, GREETING), SCREEN).await;
+        let mut echoed = [0; GREETING.len()];
+        tokio::time::timeout(WAIT, server.read_exact(&mut echoed))
+            .await
+            .expect("bytes in time")
+            .expect("read");
+        assert_eq!(echoed, GREETING);
+
+        // A frame for another stream never reaches the server.
+        screen.receive(frame("rfb", 8, b"stray"), SCREEN).await;
+        drop(server);
+        assert_eq!(next(&mut rx).await, control("close", 7));
+
+        // The ended stream frees the slot for a new one.
+        let _server = opened(&listener, &mut screen, &mut rx, 9).await;
+    }
+
+    #[tokio::test]
+    async fn large_reads_are_split_into_bounded_chunks() {
+        let (listener, mut screen, mut rx) = setup().await;
+        let mut server = opened(&listener, &mut screen, &mut rx, 1).await;
+        let payload: Vec<u8> = (0..3 * MAX_DATA + 5).map(|i| (i % 251) as u8).collect();
+        server.write_all(&payload).await.expect("write");
+        drop(server);
+        let mut received = Vec::new();
+        loop {
+            let got = next(&mut rx).await;
+            if got.kind == "close" {
+                assert_eq!(got.id, 1);
+                break;
+            }
+            assert_eq!((got.kind.as_str(), got.id), ("rfb", 1));
+            assert!((1..=MAX_DATA).contains(&got.data.len()));
+            received.extend_from_slice(&got.data);
+        }
+        assert_eq!(received, payload);
+    }
+
+    #[tokio::test]
+    async fn engine_close_and_drop_cancel_the_stream() {
+        let (listener, mut screen, mut rx) = setup().await;
+        let mut server = opened(&listener, &mut screen, &mut rx, 3).await;
+        screen.receive(control("close", 3), SCREEN).await;
+        assert_closed(&mut server).await;
+
+        let mut server = opened(&listener, &mut screen, &mut rx, 4).await;
+        drop(screen);
+        assert_closed(&mut server).await;
+        // The engine already knows: it closed the stream or the connection.
+        assert!(rx.recv().await.is_none(), "no frame after drop");
+    }
+
+    #[tokio::test]
+    async fn only_one_stream_at_a_time() {
+        let (listener, mut screen, mut rx) = setup().await;
+        let _server = opened(&listener, &mut screen, &mut rx, 1).await;
+        screen.receive(frame("open", 2, &[]), SCREEN).await;
+        assert_eq!(next(&mut rx).await, control("close", 2));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), listener.accept())
+                .await
+                .is_err(),
+            "no second connection"
+        );
+    }
+
+    #[tokio::test]
+    async fn screen_scope_is_required() {
+        let (listener, mut screen, mut rx) = setup().await;
+        screen.receive(frame("open", 1, &[]), 0b011).await;
+        assert_eq!(next(&mut rx).await, control("close", 1));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), listener.accept())
+                .await
+                .is_err(),
+            "nothing connected without the scope"
+        );
+
+        // Losing the scope mid-stream closes it on both sides.
+        let mut server = opened(&listener, &mut screen, &mut rx, 2).await;
+        screen.receive(frame("rfb", 2, b"keys"), 0).await;
+        assert_eq!(next(&mut rx).await, control("close", 2));
+        assert_closed(&mut server).await;
+    }
+
+    #[tokio::test]
+    async fn unconfigured_or_unreachable_servers_are_refused() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut screen = Screen::with_port(tx, None);
+        screen.receive(frame("open", 5, &[]), SCREEN).await;
+        assert_eq!(next(&mut rx).await, control("close", 5));
+
+        let (listener, mut screen, mut rx) = setup().await;
+        drop(listener);
+        screen.receive(frame("open", 6, &[]), SCREEN).await;
+        assert_eq!(next(&mut rx).await, control("close", 6), "never opened");
+    }
+
+    #[test]
+    fn only_plain_nonzero_ports_are_accepted() {
+        assert_eq!(parse_port("5900"), Some(5900));
+        assert_eq!(parse_port("65535"), Some(65535));
+        for bad in ["", "0", "+5900", " 5900", "65536", "5900x", "-1"] {
+            assert_eq!(parse_port(bad), None, "{bad:?}");
+        }
+    }
+}

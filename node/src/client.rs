@@ -1,0 +1,973 @@
+//! The engine link: pairing links, the protected state file, the transport
+//! policy, and the outbound session that serves MCP tasks and screen streams.
+//!
+//! The node never listens. It pairs once over `POST /api/pair` and then keeps
+//! one outbound WebSocket to `<engine>/node`:
+//!
+//! - `https`/`wss` is verified against the operating system trust store
+//!   (`SSL_CERT_FILE` and `SSL_CERT_DIR` override it on Unix).
+//! - Plain `http`/`ws` is accepted only on a trusted local network: the name
+//!   `localhost`, which must resolve to loopback addresses only, or a
+//!   loopback, private IPv4, link-local, or IPv6 unique-local IP literal. It
+//!   is the engine's own rule for pairing links and is not safe on a hostile
+//!   network.
+//! - No proxy is used and no redirect is followed: pairing needs a `200` and
+//!   the link a `101`.
+//!
+//! The node key lives only in the state file and the `auth` frame; it is
+//! never logged or passed to a child process.
+
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt, StreamExt};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Bytes;
+use hyper::{Request, StatusCode, header};
+use hyper_util::rt::TokioIo;
+use rustls::pki_types::ServerName;
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpStream;
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
+use tokio_rustls::TlsConnector;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use url::{Host, Position, Url};
+
+use crate::screen::Screen;
+use crate::wire::{self, Frame};
+
+/// Scopes offered when `CROFFLE_NODE_SCOPES` is unset.
+pub const DEFAULT_SCOPES: u32 = wire::SHELL | wire::FILES;
+/// MCP tasks served at once per link; more get a "node busy" error.
+pub const MAX_TASKS: usize = 4;
+/// Shortest and longest wait before reconnecting after a failure.
+pub const BACKOFF_MIN: Duration = Duration::from_secs(1);
+pub const BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// Longest pairing link accepted on stdin, without the line break.
+pub const MAX_LINK_BYTES: usize = 2048;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const PAIR_TIMEOUT: Duration = Duration::from_secs(15);
+const READY_TIMEOUT: Duration = Duration::from_secs(10);
+const PING_INTERVAL: Duration = Duration::from_secs(20);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+const OUTBOUND_QUEUE: usize = 32;
+const MAX_STATE_BYTES: u64 = 4096;
+const MAX_RESPONSE_BYTES: usize = 4096;
+
+const BAD_LINK: &str = "invalid pairing link: expected <origin>/#pair=<token>";
+const BAD_ENGINE: &str = "invalid engine URL: expected a bare http or https origin";
+const PLAIN_HTTP: &str =
+    "plain http is allowed only for localhost or a loopback, private, or link-local IP address";
+const BAD_SCOPES: &str =
+    "invalid CROFFLE_NODE_SCOPES: use none or a comma list of shell, files, screen";
+const BAD_STATE: &str = "the state file is not a valid croffle node state";
+const UNREACHABLE: &str = "could not connect to the engine";
+const PAIR_FAILED: &str = "pairing request failed";
+const BAD_RESPONSE: &str = "the engine sent an invalid pairing response";
+const PROTOCOL: &str = "the engine broke the node protocol";
+const LOST: &str = "the link to the engine was lost";
+
+/// Parses `CROFFLE_NODE_SCOPES`: unset means [`DEFAULT_SCOPES`], `none` means
+/// no scope, otherwise a comma list of distinct `shell`, `files`, `screen`.
+pub fn parse_scopes(text: Option<&str>) -> Result<u32, &'static str> {
+    let Some(text) = text else {
+        return Ok(DEFAULT_SCOPES);
+    };
+    if text == "none" {
+        return Ok(0);
+    }
+    let mut scopes = 0;
+    for name in text.split(',') {
+        let bit = match name {
+            "shell" => wire::SHELL,
+            "files" => wire::FILES,
+            "screen" => wire::SCREEN,
+            _ => return Err(BAD_SCOPES),
+        };
+        if scopes & bit != 0 {
+            return Err(BAD_SCOPES);
+        }
+        scopes |= bit;
+    }
+    Ok(scopes)
+}
+
+/// Human-readable scope list, `none` for zero.
+pub fn scope_names(scopes: u32) -> String {
+    let names: Vec<&str> = [
+        (wire::SHELL, "shell"),
+        (wire::FILES, "files"),
+        (wire::SCREEN, "screen"),
+    ]
+    .into_iter()
+    .filter(|(bit, _)| scopes & bit != 0)
+    .map(|(_, name)| name)
+    .collect();
+    if names.is_empty() {
+        "none".to_owned()
+    } else {
+        names.join(",")
+    }
+}
+
+/// A validated engine origin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Engine {
+    url: Url,
+}
+
+impl Engine {
+    /// Parses a bare origin such as `https://engine.example.com`.
+    pub fn parse(origin: &str) -> Result<Self, &'static str> {
+        Self::checked(Url::parse(origin).map_err(|_| BAD_ENGINE)?)
+    }
+
+    fn checked(url: Url) -> Result<Self, &'static str> {
+        let bare = url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.host().is_some();
+        if !bare {
+            return Err(BAD_ENGINE);
+        }
+        match url.scheme() {
+            "https" => Ok(Self { url }),
+            "http" if trusted_plain(url.host()) => Ok(Self { url }),
+            "http" => Err(PLAIN_HTTP),
+            _ => Err(BAD_ENGINE),
+        }
+    }
+
+    /// The origin as `scheme://host[:port]`.
+    pub fn origin(&self) -> String {
+        self.url.origin().ascii_serialization()
+    }
+
+    fn tls(&self) -> bool {
+        self.url.scheme() == "https"
+    }
+
+    /// `host[:port]` for the `Host` header.
+    fn authority(&self) -> &str {
+        &self.url[Position::BeforeHost..Position::AfterPort]
+    }
+
+    fn socket_url(&self) -> String {
+        let scheme = if self.tls() { "wss" } else { "ws" };
+        format!("{scheme}://{}/node", self.authority())
+    }
+}
+
+/// Splits a pairing link `<origin>/#pair=<token>` into the engine and token.
+pub fn parse_link(link: &str) -> Result<(Engine, String), &'static str> {
+    let mut url = Url::parse(link).map_err(|_| BAD_LINK)?;
+    let token = url
+        .fragment()
+        .and_then(|fragment| fragment.strip_prefix("pair="))
+        .filter(|token| is_secret(token))
+        .ok_or(BAD_LINK)?
+        .to_owned();
+    url.set_fragment(None);
+    Ok((Engine::checked(url)?, token))
+}
+
+/// Reads exactly one pairing link line from `input`.
+pub fn read_link(input: impl Read) -> Result<String, &'static str> {
+    const UNREADABLE: &str = "expected exactly one pairing link line on stdin";
+    let mut raw = Vec::new();
+    input
+        .take(MAX_LINK_BYTES as u64 + 3)
+        .read_to_end(&mut raw)
+        .map_err(|_| UNREADABLE)?;
+    let text = String::from_utf8(raw).map_err(|_| UNREADABLE)?;
+    let line = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(&text);
+    let clean = !line.is_empty()
+        && line.len() <= MAX_LINK_BYTES
+        && !line.chars().any(|c| c.is_whitespace() || c.is_control());
+    if clean {
+        Ok(line.to_owned())
+    } else {
+        Err(UNREADABLE)
+    }
+}
+
+/// Exactly 64 lowercase hex characters: the engine's token and key form.
+fn is_secret(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn trusted_plain(host: Option<Host<&str>>) -> bool {
+    match host {
+        Some(Host::Domain(domain)) => domain == "localhost",
+        Some(Host::Ipv4(ip)) => local_ip(IpAddr::V4(ip)),
+        Some(Host::Ipv6(ip)) => local_ip(IpAddr::V6(ip)),
+        None => false,
+    }
+}
+
+/// Loopback, private IPv4, link-local, or IPv6 unique-local.
+fn local_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}
+
+/// The paired identity: engine origin, node id, and node key.
+#[derive(Clone, PartialEq, Eq)]
+pub struct State {
+    engine: Engine,
+    id: i64,
+    key: String,
+}
+
+impl fmt::Debug for State {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("State")
+            .field("engine", &self.engine.origin())
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stored {
+    engine: String,
+    id: i64,
+    key: String,
+}
+
+impl State {
+    /// Validates a node identity.
+    pub fn new(engine: Engine, id: i64, key: String) -> Result<Self, &'static str> {
+        if id > 0 && is_secret(&key) {
+            Ok(Self { engine, id, key })
+        } else {
+            Err(BAD_STATE)
+        }
+    }
+
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+
+    /// Checks that `path` is a usable new state file: absolute, in an
+    /// existing directory that only its owner can write, and not existing.
+    pub fn check_new(path: &Path) -> Result<(), &'static str> {
+        state_dir(path)?;
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            _ => Err("the state file already exists; remove it to pair again"),
+        }
+    }
+
+    /// Writes a fresh state file, readable only by its owner on Unix. The
+    /// content is written to a private temporary file and then linked into
+    /// place, so the file appears complete or not at all and is never
+    /// replaced.
+    pub fn save(&self, path: &Path) -> Result<(), &'static str> {
+        const WRITE_FAILED: &str = "could not write the state file";
+        Self::check_new(path)?;
+        let dir = state_dir(path)?;
+        let stored = serde_json::to_vec(&Stored {
+            engine: self.engine.origin(),
+            id: self.id,
+            key: self.key.clone(),
+        })
+        .map_err(|_| WRITE_FAILED)?;
+        let mut temp = path.as_os_str().to_owned();
+        temp.push(format!(".{}.tmp", std::process::id()));
+        let temp = PathBuf::from(temp);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp).map_err(|_| WRITE_FAILED)?;
+        let written = file
+            .write_all(&stored)
+            .and_then(|()| file.sync_all())
+            .and_then(|()| fs::hard_link(&temp, path));
+        drop(file);
+        let removed = fs::remove_file(&temp);
+        match written {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                return Err("the state file already exists; remove it to pair again");
+            }
+            Err(_) => return Err(WRITE_FAILED),
+            Ok(()) => removed.map_err(|_| WRITE_FAILED)?,
+        }
+        // Persist the new directory entry; not every platform can open a
+        // directory for syncing, and the file itself is already synced.
+        if let Ok(dir) = File::open(dir) {
+            dir.sync_all().map_err(|_| WRITE_FAILED)?;
+        }
+        Ok(())
+    }
+
+    /// Reads a state file, refusing symlinks, non-regular files, and (on
+    /// Unix) any permission for group or others.
+    pub fn load(path: &Path) -> Result<Self, &'static str> {
+        const UNREADABLE: &str = "could not read the state file";
+        state_dir(path)?;
+        let metadata = fs::symlink_metadata(path).map_err(|error| {
+            if error.kind() == ErrorKind::NotFound {
+                "no state file; pair first with `croffle-node pair`"
+            } else {
+                UNREADABLE
+            }
+        })?;
+        if !metadata.is_file() {
+            return Err("the state file must be a regular file, not a link");
+        }
+        let file = File::open(path).map_err(|_| UNREADABLE)?;
+        let opened = file.metadata().map_err(|_| UNREADABLE)?;
+        if !opened.is_file() || opened.len() > MAX_STATE_BYTES {
+            return Err(BAD_STATE);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            // The opened file must be the one checked above, not a link
+            // swapped in between.
+            if (opened.dev(), opened.ino()) != (metadata.dev(), metadata.ino()) {
+                return Err("the state file must be a regular file, not a link");
+            }
+            if opened.permissions().mode() & 0o077 != 0 {
+                return Err("the state file must be accessible only by its owner (chmod 600)");
+            }
+        }
+        let mut raw = Vec::new();
+        file.take(MAX_STATE_BYTES)
+            .read_to_end(&mut raw)
+            .map_err(|_| UNREADABLE)?;
+        let stored: Stored = serde_json::from_slice(&raw).map_err(|_| BAD_STATE)?;
+        Self::new(Engine::parse(&stored.engine)?, stored.id, stored.key)
+    }
+}
+
+/// The directory of a state file path, which must be absolute and (on Unix)
+/// writable only by its owner, so nobody else can swap the file.
+fn state_dir(path: &Path) -> Result<&Path, &'static str> {
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err("CROFFLE_NODE_STATE must be an absolute file path");
+    }
+    let dir = path
+        .parent()
+        .ok_or("CROFFLE_NODE_STATE must be an absolute file path")?;
+    let metadata = fs::metadata(dir).map_err(|_| "the state file's directory does not exist")?;
+    if !metadata.is_dir() {
+        return Err("the state file's directory does not exist");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o022 != 0 {
+            return Err("the state file's directory must not be writable by group or others");
+        }
+    }
+    Ok(dir)
+}
+
+/// The canonical working directory. The state file must lie outside it, so
+/// file tools and shell commands rooted there do not reach the node key by
+/// relative path.
+pub fn check_root(root: &Path, state: &Path) -> Result<PathBuf, &'static str> {
+    const BAD_ROOT: &str = "CROFFLE_NODE_ROOT must be an absolute path to an existing directory";
+    if !root.is_absolute() {
+        return Err(BAD_ROOT);
+    }
+    let root = fs::canonicalize(root).map_err(|_| BAD_ROOT)?;
+    if !root.is_dir() {
+        return Err(BAD_ROOT);
+    }
+    let dir = fs::canonicalize(state_dir(state)?)
+        .map_err(|_| "the state file's directory does not exist")?;
+    if dir.starts_with(&root) {
+        return Err("the state file must be outside CROFFLE_NODE_ROOT");
+    }
+    Ok(root)
+}
+
+/// Everything `run` needs.
+#[derive(Debug)]
+pub struct Config {
+    state: State,
+    root: PathBuf,
+    scopes: u32,
+}
+
+impl Config {
+    /// Loads the state file and checks the working directory. `scopes` are
+    /// the locally offered capabilities.
+    pub fn new(state: &Path, root: &Path, scopes: u32) -> Result<Self, &'static str> {
+        let root = check_root(root, state)?;
+        Ok(Self {
+            state: State::load(state)?,
+            root,
+            scopes,
+        })
+    }
+}
+
+/// Byte stream to the engine: TCP, optionally wrapped in TLS.
+trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+type Stream = Box<dyn Io>;
+type Socket = WebSocketStream<Stream>;
+
+/// Opens a transport to the engine under the policy in the module docs.
+async fn open(engine: &Engine) -> Result<Stream, &'static str> {
+    let host = engine.url.host().ok_or(BAD_ENGINE)?;
+    let port = engine.url.port_or_known_default().ok_or(BAD_ENGINE)?;
+    let connect = async {
+        let addrs: Vec<SocketAddr> = match host {
+            Host::Ipv4(ip) => vec![SocketAddr::new(IpAddr::V4(ip), port)],
+            Host::Ipv6(ip) => vec![SocketAddr::new(IpAddr::V6(ip), port)],
+            Host::Domain(name) => tokio::net::lookup_host((name, port))
+                .await
+                .map_err(|_| "could not resolve the engine host")?
+                .collect(),
+        };
+        // Plain HTTP to `localhost` must stay on this machine.
+        if !engine.tls()
+            && !addrs
+                .iter()
+                .all(|addr| addr.ip().to_canonical().is_loopback())
+        {
+            return Err(PLAIN_HTTP);
+        }
+        for addr in addrs {
+            if let Ok(tcp) = TcpStream::connect(addr).await {
+                return Ok(tcp);
+            }
+        }
+        Err::<TcpStream, &'static str>(UNREACHABLE)
+    };
+    let tcp = timeout(CONNECT_TIMEOUT, connect)
+        .await
+        .map_err(|_| UNREACHABLE)??;
+    tcp.set_nodelay(true).map_err(|_| UNREACHABLE)?;
+    if !engine.tls() {
+        return Ok(Box::new(tcp));
+    }
+    let name = match host {
+        Host::Domain(name) => ServerName::try_from(name.to_owned()).map_err(|_| BAD_ENGINE)?,
+        Host::Ipv4(ip) => ServerName::from(IpAddr::V4(ip)),
+        Host::Ipv6(ip) => ServerName::from(IpAddr::V6(ip)),
+    };
+    let tls = timeout(
+        HANDSHAKE_TIMEOUT,
+        TlsConnector::from(tls_config()?).connect(name, tcp),
+    )
+    .await
+    .map_err(|_| UNREACHABLE)?
+    .map_err(|_| "TLS handshake with the engine failed (is its certificate trusted?)")?;
+    Ok(Box::new(tls))
+}
+
+/// TLS client settings over the operating system trust store, loaded once.
+fn tls_config() -> Result<Arc<rustls::ClientConfig>, &'static str> {
+    static CONFIG: LazyLock<Option<Arc<rustls::ClientConfig>>> = LazyLock::new(|| {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        if roots.is_empty() {
+            return None;
+        }
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .ok()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Some(Arc::new(config))
+    });
+    CONFIG
+        .clone()
+        .ok_or("no trusted root certificates are available for TLS")
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Paired {
+    id: i64,
+    key: String,
+    kind: String,
+}
+
+/// Redeems a pairing link for a node and returns the new identity. The token
+/// is single-use: once the engine answers, the link is spent.
+pub async fn pair(link: &str) -> Result<State, &'static str> {
+    let (engine, token) = parse_link(link)?;
+    timeout(PAIR_TIMEOUT, redeem(engine, &token))
+        .await
+        .map_err(|_| "pairing timed out")?
+}
+
+async fn redeem(engine: Engine, token: &str) -> Result<State, &'static str> {
+    let io = TokioIo::new(open(&engine).await?);
+    let (mut sender, connection) = hyper::client::conn::http1::handshake::<_, Full<Bytes>>(io)
+        .await
+        .map_err(|_| PAIR_FAILED)?;
+    let driver = tokio::spawn(connection);
+    let request = Request::post("/api/pair")
+        .header(header::HOST, engine.authority())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(format!("{{\"token\":\"{token}\"}}"))))
+        .map_err(|_| PAIR_FAILED)?;
+    let answer = async {
+        sender.ready().await.map_err(|_| PAIR_FAILED)?;
+        let response = sender
+            .send_request(request)
+            .await
+            .map_err(|_| PAIR_FAILED)?;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::UNAUTHORIZED => {
+                return Err("the pairing link is invalid, already used, or expired");
+            }
+            StatusCode::TOO_MANY_REQUESTS => {
+                return Err("too many pairing attempts; wait a minute");
+            }
+            _ => return Err("the engine refused pairing"),
+        }
+        let body = Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
+            .collect()
+            .await
+            .map_err(|_| BAD_RESPONSE)?
+            .to_bytes();
+        let paired: Paired = serde_json::from_slice(&body).map_err(|_| BAD_RESPONSE)?;
+        if paired.kind != "node" {
+            return Err("this pairing link is for a device, not a node");
+        }
+        State::new(engine, paired.id, paired.key).map_err(|_| BAD_RESPONSE)
+    }
+    .await;
+    driver.abort();
+    answer
+}
+
+/// How one link ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    /// Shutdown was requested.
+    Shutdown,
+    /// The engine refused this node (close code 1008).
+    Rejected,
+    /// A link that reached `ready` ended; reconnect promptly.
+    Ended,
+    /// The link failed; reconnect with backoff.
+    Failed(&'static str),
+}
+
+/// Keeps the engine link up until `shutdown` turns true (returns `Ok`) or the
+/// engine rejects the node key (returns `Err`). Failures before `ready`
+/// back off from [`BACKOFF_MIN`] doubling to [`BACKOFF_MAX`]; a link that
+/// reached `ready` resets the backoff, so a grant change, which makes the
+/// engine close the link, is picked up after [`BACKOFF_MIN`].
+pub async fn run(config: Config, mut shutdown: watch::Receiver<bool>) -> Result<(), &'static str> {
+    let config = Arc::new(config);
+    let mut backoff = BACKOFF_MIN;
+    loop {
+        let delay = match session(&config, &mut shutdown).await {
+            Outcome::Shutdown => return Ok(()),
+            Outcome::Rejected => {
+                return Err(
+                    "the engine rejected this node: its key is revoked or another \
+                            process now uses it",
+                );
+            }
+            Outcome::Ended => {
+                backoff = BACKOFF_MIN;
+                report("disconnected; reconnecting");
+                BACKOFF_MIN
+            }
+            Outcome::Failed(reason) => {
+                let delay = backoff;
+                backoff = (backoff * 2).min(BACKOFF_MAX);
+                report(&format!("{reason}; retrying in {}s", delay.as_secs()));
+                delay
+            }
+        };
+        tokio::select! {
+            () = sleep(delay) => {}
+            () = stopped(&mut shutdown) => return Ok(()),
+        }
+    }
+}
+
+/// Resolves once shutdown is requested or its sender is gone. The borrow
+/// of the watched value ends here, so callers stay `Send`.
+async fn stopped(shutdown: &mut watch::Receiver<bool>) {
+    let _ = shutdown.wait_for(|stop| *stop).await;
+}
+
+fn report(message: &str) {
+    eprintln!("croffle-node: {message}");
+}
+
+/// One link: connect, authenticate, wait for `ready`, then serve.
+async fn session(config: &Arc<Config>, shutdown: &mut watch::Receiver<bool>) -> Outcome {
+    let connect = async {
+        let io = open(&config.state.engine).await?;
+        let limits = WebSocketConfig::default()
+            .max_message_size(Some(wire::MAX_FRAME))
+            .max_frame_size(Some(wire::MAX_FRAME));
+        let handshake = tokio_tungstenite::client_async_with_config(
+            config.state.engine.socket_url(),
+            io,
+            Some(limits),
+        );
+        let (mut socket, _) = timeout(HANDSHAKE_TIMEOUT, handshake)
+            .await
+            .map_err(|_| UNREACHABLE)?
+            .map_err(|_| "the engine refused the node link")?;
+        let auth = Frame {
+            kind: "auth".to_owned(),
+            text: config.state.key.clone(),
+            scopes: config.scopes,
+            ..Frame::default()
+        };
+        let auth = wire::encode(&auth).map_err(|_| PROTOCOL)?;
+        socket
+            .send(Message::Binary(auth.into()))
+            .await
+            .map_err(|_| LOST)?;
+        Ok::<_, &'static str>(socket)
+    };
+    let mut socket = tokio::select! {
+        socket = connect => match socket {
+            Ok(socket) => socket,
+            Err(reason) => return Outcome::Failed(reason),
+        },
+        () = stopped(shutdown) => return Outcome::Shutdown,
+    };
+    let granted = tokio::select! {
+        granted = timeout(READY_TIMEOUT, ready(&mut socket)) => match granted {
+            Ok(Ok(granted)) => granted,
+            Ok(Err(outcome)) => return outcome,
+            Err(_) => return Outcome::Failed("the engine did not answer"),
+        },
+        () = stopped(shutdown) => {
+            // Best effort: the process is stopping either way.
+            let _ = timeout(CLOSE_TIMEOUT, socket.close(None)).await;
+            return Outcome::Shutdown;
+        }
+    };
+    let effective = granted & config.scopes;
+    report(&format!(
+        "connected to {} as node {}; {}",
+        config.state.engine.origin(),
+        config.state.id,
+        if effective == 0 {
+            "waiting for approval in the app".to_owned()
+        } else {
+            format!("serving {}", scope_names(effective))
+        }
+    ));
+    let (sink, stream) = socket.split();
+    let (tx, rx) = mpsc::channel(OUTBOUND_QUEUE);
+    let (stop, stopped) = oneshot::channel();
+    let mut writer = tokio::spawn(write(sink, rx, stopped));
+    let outcome = serve(
+        config,
+        stream,
+        tx,
+        granted,
+        effective,
+        shutdown,
+        &mut writer,
+    )
+    .await;
+    if stop.send(()).is_ok() {
+        // The writer sends a close frame; give it a moment, then drop it.
+        if timeout(CLOSE_TIMEOUT, &mut writer).await.is_err() {
+            writer.abort();
+        }
+    }
+    outcome
+}
+
+/// Waits for `ready` and returns its granted scopes.
+async fn ready(socket: &mut Socket) -> Result<u32, Outcome> {
+    loop {
+        match socket.next().await {
+            Some(Ok(Message::Binary(raw))) => {
+                return match wire::decode(&raw) {
+                    Ok(frame) if frame.kind == "ready" => Ok(frame.scopes),
+                    _ => Err(Outcome::Failed(PROTOCOL)),
+                };
+            }
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            Some(Ok(Message::Close(frame))) => return Err(closed(frame.as_ref(), false)),
+            Some(Ok(Message::Text(_) | Message::Frame(_))) => {
+                return Err(Outcome::Failed(PROTOCOL));
+            }
+            Some(Err(_)) | None => return Err(Outcome::Failed(LOST)),
+        }
+    }
+}
+
+fn closed(frame: Option<&CloseFrame>, ready: bool) -> Outcome {
+    match frame {
+        Some(frame) if frame.code == CloseCode::Policy => Outcome::Rejected,
+        _ if ready => Outcome::Ended,
+        _ => Outcome::Failed("the engine closed the link"),
+    }
+}
+
+/// Serves one ready link until it ends.
+async fn serve(
+    config: &Arc<Config>,
+    mut stream: SplitStream<Socket>,
+    tx: mpsc::Sender<Frame>,
+    granted: u32,
+    effective: u32,
+    shutdown: &mut watch::Receiver<bool>,
+    writer: &mut JoinHandle<()>,
+) -> Outcome {
+    let mut screen = Screen::new(tx.clone());
+    let slots = Arc::new(Semaphore::new(MAX_TASKS));
+    let mut tasks = JoinSet::new();
+    let mut deadline = Instant::now() + IDLE_TIMEOUT;
+    loop {
+        let message = tokio::select! {
+            () = stopped(shutdown) => return Outcome::Shutdown,
+            _ = &mut *writer => return Outcome::Failed(LOST),
+            () = sleep_until(deadline) => return Outcome::Failed("the engine stopped responding"),
+            Some(_) = tasks.join_next() => continue,
+            message = stream.next() => message,
+        };
+        let raw = match message {
+            Some(Ok(Message::Binary(raw))) => raw,
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
+                deadline = Instant::now() + IDLE_TIMEOUT;
+                continue;
+            }
+            Some(Ok(Message::Close(frame))) => return closed(frame.as_ref(), true),
+            Some(Ok(Message::Text(_) | Message::Frame(_))) => return Outcome::Failed(PROTOCOL),
+            Some(Err(_)) | None => return Outcome::Ended,
+        };
+        deadline = Instant::now() + IDLE_TIMEOUT;
+        let Ok(frame) = wire::decode(&raw) else {
+            return Outcome::Failed(PROTOCOL);
+        };
+        match frame.kind.as_str() {
+            "task" => {
+                let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
+                    // Dropped when the queue is full; the engine times out.
+                    let _ = tx.try_send(reply(frame.id, busy(frame.id)));
+                    continue;
+                };
+                let config = Arc::clone(config);
+                let tx = tx.clone();
+                tasks.spawn(async move {
+                    let text =
+                        crate::mcp::handle(&config.root, effective, frame.id, &frame.text).await;
+                    // A closed queue means the link is gone; nothing to tell.
+                    let _ = tx.send(reply(frame.id, text)).await;
+                    drop(permit);
+                });
+            }
+            "open" | "rfb" | "close" => screen.receive(frame, effective).await,
+            // The engine closes the link on grant changes; a repeated
+            // `ready` must therefore carry the same grant.
+            "ready" if frame.scopes == granted => {}
+            "ready" => return Outcome::Ended,
+            _ => return Outcome::Failed(PROTOCOL),
+        }
+    }
+}
+
+/// A `result` frame, replaced by a JSON-RPC error when it would not fit.
+fn reply(id: u64, text: String) -> Frame {
+    let text = if text.is_empty() || text.len() > wire::MAX_TEXT {
+        error_response(id, "result too large")
+    } else {
+        text
+    };
+    Frame {
+        kind: "result".to_owned(),
+        id,
+        text,
+        ..Frame::default()
+    }
+}
+
+fn busy(id: u64) -> String {
+    error_response(id, "node busy")
+}
+
+fn error_response(id: u64, message: &str) -> String {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {"code": -32000, "message": message},
+    })
+    .to_string()
+}
+
+/// Sends queued frames and keepalive pings until stopped, then closes.
+async fn write(
+    mut sink: SplitSink<Socket, Message>,
+    mut rx: mpsc::Receiver<Frame>,
+    mut stop: oneshot::Receiver<()>,
+) {
+    let mut ping = tokio::time::interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
+    loop {
+        let message = tokio::select! {
+            biased;
+            _ = &mut stop => {
+                // Best effort: the link is ending either way.
+                let _ = sink.send(Message::Close(None)).await;
+                return;
+            }
+            frame = rx.recv() => match frame.map(|frame| wire::encode(&frame)) {
+                Some(Ok(raw)) => Message::Binary(raw.into()),
+                Some(Err(_)) => continue,
+                None => return,
+            },
+            _ = ping.tick() => Message::Ping(Bytes::new()),
+        };
+        if sink.send(message).await.is_err() {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn scopes_default_to_shell_and_files_and_parse_strictly() {
+        assert_eq!(parse_scopes(None), Ok(wire::SHELL | wire::FILES));
+        assert_eq!(parse_scopes(Some("none")), Ok(0));
+        assert_eq!(parse_scopes(Some("screen")), Ok(wire::SCREEN));
+        assert_eq!(parse_scopes(Some("files,shell,screen")), Ok(7));
+        for bad in [
+            "",
+            "shell,",
+            ",shell",
+            "shell,shell",
+            "Shell",
+            "shell files",
+            "all",
+            "none,shell",
+        ] {
+            assert_eq!(parse_scopes(Some(bad)), Err(BAD_SCOPES), "{bad:?}");
+        }
+        assert_eq!(scope_names(0), "none");
+        assert_eq!(scope_names(7), "shell,files,screen");
+    }
+
+    #[test]
+    fn links_need_a_bare_trusted_origin_and_a_canonical_token() {
+        let private = std::net::Ipv4Addr::new(10, 1, 2, 3);
+        for (origin, socket) in [
+            (
+                "https://engine.example.com",
+                "wss://engine.example.com/node",
+            ),
+            (
+                "https://engine.example.com:8443",
+                "wss://engine.example.com:8443/node",
+            ),
+            ("http://localhost:8080", "ws://localhost:8080/node"),
+            ("http://127.0.0.1:8080", "ws://127.0.0.1:8080/node"),
+            ("http://[::1]:8080", "ws://[::1]:8080/node"),
+        ] {
+            let (engine, token) = parse_link(&format!("{origin}/#pair={KEY}")).expect(origin);
+            assert_eq!(engine.origin(), origin);
+            assert_eq!(engine.socket_url(), socket);
+            assert_eq!(token, KEY);
+        }
+        let lan = format!("http://{private}:8080/#pair={KEY}");
+        assert!(parse_link(&lan).is_ok());
+
+        let public = std::net::Ipv4Addr::new(192, 0, 2, 1);
+        for bad in [
+            format!("http://engine.example.com/#pair={KEY}"),
+            format!("http://{public}/#pair={KEY}"),
+            format!("https://user:pass@engine.example.com/#pair={KEY}"),
+            format!("https://engine.example.com/app/#pair={KEY}"),
+            format!("https://engine.example.com/?a=b#pair={KEY}"),
+            format!("ws://localhost:8080/#pair={KEY}"),
+            format!("https://engine.example.com/#pair={}", KEY.to_uppercase()),
+            format!("https://engine.example.com/#pair={}", &KEY[1..]),
+            format!("https://engine.example.com/#token={KEY}"),
+            "https://engine.example.com/".to_owned(),
+        ] {
+            assert!(parse_link(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn stdin_takes_exactly_one_link_line() {
+        let link = format!("https://engine.example.com/#pair={KEY}");
+        for input in [link.clone(), format!("{link}\n"), format!("{link}\r\n")] {
+            assert_eq!(read_link(input.as_bytes()).as_deref(), Ok(link.as_str()));
+        }
+        for input in [
+            String::new(),
+            "\n".to_owned(),
+            format!("{link}\n{link}\n"),
+            format!(" {link}"),
+            format!("{link}\n\n"),
+            "x".repeat(MAX_LINK_BYTES + 1),
+        ] {
+            assert!(read_link(input.as_bytes()).is_err(), "{input:?}");
+        }
+        assert!(read_link(&[0xff, b'\n'][..]).is_err());
+    }
+
+    #[test]
+    fn state_debug_never_shows_the_key() {
+        let engine = Engine::parse("https://engine.example.com").expect("engine");
+        let state = State::new(engine, 3, KEY.to_owned()).expect("state");
+        assert!(!format!("{state:?}").contains(KEY));
+        let engine = Engine::parse("https://engine.example.com").expect("engine");
+        assert!(State::new(engine.clone(), 0, KEY.to_owned()).is_err());
+        assert!(State::new(engine, 1, "secret".to_owned()).is_err());
+    }
+
+    #[test]
+    fn replies_stay_within_the_wire_bound() {
+        let frame = reply(9, "x".repeat(wire::MAX_TEXT + 1));
+        let error: serde_json::Value = serde_json::from_str(&frame.text).expect("json");
+        assert_eq!(error["id"], 9);
+        assert_eq!(error["error"]["message"], "result too large");
+        assert!(wire::encode(&frame).is_ok());
+        assert_eq!(reply(9, "{}".to_owned()).text, "{}");
+    }
+}
