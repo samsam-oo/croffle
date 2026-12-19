@@ -1,24 +1,29 @@
 //! croffle engine library: configuration, database, HTTP, pairing, the
 //! shared event log, chat, the AI adapters, the node link and screen
-//! viewer, and the served web UI used by the `croffle-engine` binary and its
-//! tests.
+//! viewer, the served web UI, and the opt-in outbound integrations (linked
+//! chat channels, hosted push, telemetry) used by the `croffle-engine`
+//! binary and its tests.
 
 pub mod ai;
 pub mod api;
 pub mod auth;
+pub mod channels;
 pub mod chat;
 pub mod config;
 pub mod db;
 pub mod events;
 pub mod healthcheck;
+pub mod hosted;
 pub mod http;
 pub mod ingress;
 pub mod logging;
 pub mod node_wire;
 pub mod nodes;
+pub mod outbound;
 pub mod risk;
 pub mod server;
 pub mod socket;
+pub mod telemetry;
 pub mod viewer;
 pub mod web;
 

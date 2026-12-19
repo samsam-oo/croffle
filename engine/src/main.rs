@@ -2,7 +2,9 @@
 //!
 //! - no arguments: run the engine (load the web UI from `CROFFLE_WEB_ROOT`
 //!   or `web/dist` when present, connect to PostgreSQL, apply migrations,
-//!   serve HTTP until SIGTERM or Ctrl-C);
+//!   configure the opt-in channels, hosted push, and telemetry from the
+//!   environment (refusing to start when one is set but invalid), serve
+//!   HTTP until SIGTERM or Ctrl-C);
 //! - `healthcheck`: probe `/healthz` on the local engine and exit 0 only if
 //!   it reports ready;
 //! - operator commands, which work on the database named by `DATABASE_URL`
@@ -32,8 +34,11 @@ use std::sync::Arc;
 
 use croffle_engine::Fault;
 use croffle_engine::auth::{Auth, Kind};
+use croffle_engine::channels::Channels;
 use croffle_engine::config::{self, Config};
-use croffle_engine::{ai, db, healthcheck, http, logging, node_wire, nodes, server, web};
+use croffle_engine::hosted::Hosted;
+use croffle_engine::telemetry::Telemetry;
+use croffle_engine::{ai, db, healthcheck, http, logging, node_wire, nodes, outbound, server, web};
 use sqlx::PgPool;
 use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;
@@ -287,6 +292,20 @@ async fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let web_assets = web.as_ref().map(web::WebAssets::asset_count);
+    let mut state = http::AppState::with_adapter(pool.clone(), adapter);
+    if let Some(web) = web {
+        state = state.with_web(web);
+    }
+    if let Err((integration, fault)) = integrate(&mut state) {
+        tracing::error!(
+            integration,
+            integration.fault = fault.code(),
+            "invalid integration configuration"
+        );
+        pool.close().await;
+        return ExitCode::FAILURE;
+    }
 
     let listener = match TcpListener::bind(config.bind_addr()).await {
         Ok(listener) => listener,
@@ -302,16 +321,14 @@ async fn run() -> ExitCode {
             addr = %addr,
             ingress.allow_public = ingress.allow_public(),
             ingress.trusted_proxy = ingress.trusts_proxy(),
-            web.assets = web.as_ref().map(web::WebAssets::asset_count),
+            web.assets = web_assets,
             "listening"
         ),
         Err(err) => tracing::warn!(error = %err, "listening on an unknown address"),
     }
 
-    let mut state = http::AppState::with_adapter(pool.clone(), adapter);
-    if let Some(web) = web {
-        state = state.with_web(web);
-    }
+    state.channels.start(state.clone());
+    state.hosted.start(state.clone());
     let app = http::router(state);
     let result = server::serve(listener, app, ingress.clone(), shutdown_signal()).await;
     pool.close().await;
@@ -325,6 +342,17 @@ async fn run() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Configures the opt-in outbound integrations from the environment on one
+/// shared HTTP client. Each stays disabled unless its variables are set; an
+/// error names the integration, never a value.
+fn integrate(state: &mut http::AppState) -> Result<(), (&'static str, Fault)> {
+    let client = outbound::client().map_err(|fault| ("outbound", fault))?;
+    state.channels = Channels::configured(client.clone()).map_err(|fault| ("channels", fault))?;
+    state.hosted = Hosted::configured(client.clone()).map_err(|fault| ("hosted", fault))?;
+    state.telemetry = Telemetry::configured(client).map_err(|fault| ("telemetry", fault))?;
+    Ok(())
 }
 
 async fn run_healthcheck() -> ExitCode {

@@ -19,12 +19,15 @@
 //! then the stored events), and `Decide`. An action the chat layer releases
 //! (allowed by the classifier or approved) is sent as an MCP task to a node
 //! through [`Hub::execute`](crate::nodes::Hub::execute); the engine never
-//! executes commands itself. Its output is stored as a `result` event, a
-//! failure as an `error` event with the [`Fault`] code, both with the
-//! releasing device as actor. Approved actions run in the background, at
-//! most [`MAX_DISPATCHES`] per connection, so the connection keeps serving
-//! meanwhile. Failures are reported as `Error` frames with a [`Fault`] code
-//! and nothing else; frame contents are never logged.
+//! executes commands itself. A `/say` or `/react` goes only to the room it
+//! was bound to through
+//! [`Channels::dispatch`](crate::channels::Channels::dispatch), which
+//! refuses it once that room is no longer linked. Its output is stored as a
+//! `result` event, a failure as an `error` event with the [`Fault`] code,
+//! both with the releasing device as actor. Approved actions run in the
+//! background, at most [`MAX_DISPATCHES`] per connection, so the connection
+//! keeps serving meanwhile. Failures are reported as `Error` frames with a
+//! [`Fault`] code and nothing else; frame contents are never logged.
 
 use std::time::Duration;
 
@@ -287,7 +290,7 @@ impl Connection {
         let task = tokio::spawn(async move {
             let action = state
                 .chat
-                .send(device, session_id, &send.text, sender)
+                .send(device, session_id, &send.text, &state.channels, sender)
                 .await?;
             match action {
                 Some(action) => release(&state, device, action, 0).await,
@@ -401,10 +404,11 @@ impl Connection {
     }
 }
 
-/// Runs `action` on a node for `device` and records the node's output as a
-/// `result` event, or the failure as an `error` event with its code. The
-/// device is checked before dispatch and again before anything is stored,
-/// so a revoked device releases and records nothing.
+/// Runs `action` on a node, or sends a channel command to its bound room,
+/// for `device` and records the outcome as a `result` event, or the failure
+/// as an `error` event with its code. The device is checked before dispatch
+/// and again before anything is stored, so a revoked device releases and
+/// records nothing.
 async fn release(
     state: &AppState,
     device: i64,
@@ -412,7 +416,16 @@ async fn release(
     approval_id: i64,
 ) -> Result<(), Fault> {
     state.auth.check(device, Kind::Device).await?;
-    let (kind, text) = match state.nodes.execute(&state.pool, device, &action.text).await {
+    let outcome = match &action.room {
+        Some(room) => {
+            state
+                .channels
+                .dispatch(&state.pool, device, &action.text, room)
+                .await
+        }
+        None => state.nodes.execute(&state.pool, device, &action.text).await,
+    };
+    let (kind, text) = match outcome {
         Ok(mut output) => {
             output.truncate(output.floor_char_boundary(MAX_CHAT_TEXT_BYTES));
             ("result", output)

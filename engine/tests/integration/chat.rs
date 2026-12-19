@@ -1,14 +1,16 @@
 //! Shared chat against a real database: one roster and conversation for
 //! every active device, approvals decided by any active device with the
-//! deciding device recorded, and revoked or node keys locked out.
+//! deciding device recorded, revoked or node keys locked out, and channel
+//! commands bound to the room linked when they were requested.
 
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use croffle_engine::ai::Adapter;
 use croffle_engine::auth::{Auth, Kind};
+use croffle_engine::channels::{self, Channels, Command, Sink};
 use croffle_engine::chat::{Action, Bot, Chat};
 use croffle_engine::events::Events;
 use croffle_engine::{Fault, db, risk};
@@ -53,6 +55,61 @@ impl Adapter for Gate {
         self.release.notified().await;
         Ok(prompt.to_owned())
     }
+}
+
+/// A linked room that records every command sent to it and never
+/// receives anything.
+pub struct Linked {
+    platform: &'static str,
+    room: &'static str,
+    sent: Mutex<Vec<String>>,
+}
+
+impl Linked {
+    pub fn new(platform: &'static str, room: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            platform,
+            room,
+            sent: Mutex::default(),
+        })
+    }
+
+    pub fn sent(&self) -> Vec<String> {
+        self.sent.lock().expect("sent lock").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl channels::Adapter for Linked {
+    fn platform(&self) -> &'static str {
+        self.platform
+    }
+
+    fn room(&self) -> &str {
+        self.room
+    }
+
+    async fn receive(&self, _sink: &dyn Sink) -> Result<(), Fault> {
+        std::future::pending().await
+    }
+
+    async fn send(&self, command: Command<'_>) -> Result<(), Fault> {
+        let line = match command {
+            Command::Say(text) => text.to_owned(),
+            Command::React { message, emoji } => format!("{message} {emoji}"),
+        };
+        self.sent.lock().expect("sent lock").push(line);
+        Ok(())
+    }
+}
+
+/// Channels linking `rooms`, sponsored by `sponsor`.
+pub fn linked(sponsor: i64, rooms: &[&Arc<Linked>]) -> Channels {
+    let adapters = rooms
+        .iter()
+        .map(|room| Arc::clone(*room) as Arc<dyn channels::Adapter>)
+        .collect();
+    Channels::new(sponsor, adapters).expect("valid channels")
 }
 
 /// (kind, actor, bot, session, approval, text) of one stored event.
@@ -133,7 +190,10 @@ impl Fixture {
     /// Sends `RISKY` from `device` and returns the pending approval's ID.
     async fn request_approval(&self, device: i64, bot: &Bot) -> i64 {
         let (delta, _deltas) = mpsc::channel(8);
-        let sent = self.chat.send(device, bot.session_id, RISKY, delta).await;
+        let sent = self
+            .chat
+            .send(device, bot.session_id, RISKY, &Channels::default(), delta)
+            .await;
         assert_eq!(sent, Ok(None));
         let log = self.log().await;
         let (kind, actor, bot_id, session_id, approval_id, text) =
@@ -186,7 +246,9 @@ async fn devices_share_one_roster_and_conversation() {
     // A writes in the default session, B answers in the same one.
     let (delta, mut deltas) = mpsc::channel(8);
     assert_eq!(
-        fx.chat.send(a, default.session_id, "hello", delta).await,
+        fx.chat
+            .send(a, default.session_id, "hello", &Channels::default(), delta)
+            .await,
         Ok(None)
     );
     assert_eq!(deltas.recv().await.as_deref(), Some("olleh"));
@@ -194,7 +256,9 @@ async fn devices_share_one_roster_and_conversation() {
     let (delta, deltas) = mpsc::channel(8);
     drop(deltas);
     assert_eq!(
-        fx.chat.send(b, default.session_id, "again", delta).await,
+        fx.chat
+            .send(b, default.session_id, "again", &Channels::default(), delta)
+            .await,
         Ok(None)
     );
     assert_eq!(parrot.calls.load(Ordering::SeqCst), 2);
@@ -279,6 +343,7 @@ async fn another_device_approves_and_the_first_decision_wins() {
         session_id: bot.session_id,
         bot_id: bot.id,
         text: RISKY.into(),
+        room: None,
     };
     assert_eq!(fx.chat.decide(b, approval, true).await, Ok(Some(action)));
     assert_eq!(
@@ -411,7 +476,9 @@ async fn revoked_and_node_keys_are_locked_out() {
             Err(fault)
         );
         assert_eq!(
-            fx.chat.send(device, bot.session_id, "hi", delta).await,
+            fx.chat
+                .send(device, bot.session_id, "hi", &Channels::default(), delta)
+                .await,
             Err(fault)
         );
         assert_eq!(fx.chat.decide(device, approval, true).await, Err(fault));
@@ -429,6 +496,7 @@ async fn revoked_and_node_keys_are_locked_out() {
         session_id: bot.session_id,
         bot_id: bot.id,
         text: RISKY.into(),
+        room: None,
     };
     assert_eq!(fx.chat.decide(c, approval, true).await, Ok(Some(action)));
     assert_eq!(fx.approval(approval).await, ("approved".into(), a, Some(c)));
@@ -444,13 +512,17 @@ async fn allowed_actions_and_invalid_input() {
     assert!(!risk::requires_approval("/run pwd"), "test premise");
 
     let (delta, _deltas) = mpsc::channel(8);
-    let sent = fx.chat.send(a, bot.session_id, "/run pwd", delta).await;
+    let sent = fx
+        .chat
+        .send(a, bot.session_id, "/run pwd", &Channels::default(), delta)
+        .await;
     assert_eq!(
         sent,
         Ok(Some(Action {
             session_id: bot.session_id,
             bot_id: bot.id,
             text: "/run pwd".into(),
+            room: None,
         }))
     );
     let log = fx.log().await;
@@ -468,7 +540,9 @@ async fn allowed_actions_and_invalid_input() {
     ] {
         let (delta, _deltas) = mpsc::channel(8);
         assert_eq!(
-            fx.chat.send(a, session, text, delta).await,
+            fx.chat
+                .send(a, session, text, &Channels::default(), delta)
+                .await,
             Err(Fault::Invalid)
         );
     }
@@ -507,12 +581,15 @@ async fn one_turn_per_session_across_devices() {
     let session = bot.session_id;
     let first = tokio::spawn(async move {
         let (delta, _deltas) = mpsc::channel(8);
-        chat.send(a, session, "first", delta).await
+        chat.send(a, session, "first", &Channels::default(), delta)
+            .await
     });
     gate.entered.notified().await;
     let (delta, _deltas) = mpsc::channel(8);
     assert_eq!(
-        fx.chat.send(b, session, "second", delta).await,
+        fx.chat
+            .send(b, session, "second", &Channels::default(), delta)
+            .await,
         Err(Fault::Conflict)
     );
     gate.release.notify_one();
@@ -521,14 +598,20 @@ async fn one_turn_per_session_across_devices() {
     // The lease is free again right after the turn.
     gate.release.notify_one();
     let (delta, _deltas) = mpsc::channel(8);
-    assert_eq!(fx.chat.send(b, session, "third", delta).await, Ok(None));
+    assert_eq!(
+        fx.chat
+            .send(b, session, "third", &Channels::default(), delta)
+            .await,
+        Ok(None)
+    );
     gate.entered.notified().await;
 
     // A cancelled turn frees its session in the background.
     let chat = fx.chat.clone();
     let cancelled = tokio::spawn(async move {
         let (delta, _deltas) = mpsc::channel(8);
-        chat.send(a, session, "dropped", delta).await
+        chat.send(a, session, "dropped", &Channels::default(), delta)
+            .await
     });
     gate.entered.notified().await;
     cancelled.abort();
@@ -573,12 +656,121 @@ async fn revocation_during_a_reply_stores_no_answer() {
     let session = bot.session_id;
     let turn = tokio::spawn(async move {
         let (delta, _deltas) = mpsc::channel(8);
-        chat.send(a, session, "hello", delta).await
+        chat.send(a, session, "hello", &Channels::default(), delta)
+            .await
     });
     gate.entered.notified().await;
     fx.auth.revoke(a).await.expect("revoke");
     gate.release.notify_one();
     assert_eq!(turn.await.expect("turn"), Err(Fault::Unauthorized));
     assert_eq!(kinds(&fx.log().await)[2..], ["user"]);
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn channel_commands_bind_the_room_linked_at_request() {
+    let parrot = Arc::new(Parrot::default());
+    let mut fx = Fixture::start(parrot.clone()).await;
+    let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
+    let revoked = fx.pair(Kind::Device).await;
+    let bot = fx.default_bot(a).await;
+    fx.auth.revoke(revoked).await.expect("revoke");
+    let first = Linked::new("slack", "C-FIRST");
+    let channels = linked(a, &[&first]);
+    let send = async |chat: &Chat, channels: &Channels, text: &str| {
+        let (delta, _deltas) = mpsc::channel(8);
+        chat.send(a, bot.session_id, text, channels, delta).await
+    };
+    let bound = |text: &str, room: &str| Action {
+        session_id: bot.session_id,
+        bot_id: bot.id,
+        text: text.into(),
+        room: Some(room.into()),
+    };
+
+    // Ordinary replies and reactions to the linked room never prompt.
+    for text in [
+        "/say slack hello",
+        "/react slack 1712345678.000100 thumbsup",
+    ] {
+        assert!(!risk::requires_approval(text), "test premise");
+        assert_eq!(
+            send(&fx.chat, &channels, text).await,
+            Ok(Some(bound(text, "C-FIRST")))
+        );
+    }
+    let log = fx.log().await;
+    assert_eq!(kinds(&log)[2..], ["user", "user"], "no approval, no AI");
+
+    // Malformed commands and unlinked platforms store nothing and never
+    // reach the AI.
+    for (text, fault) in [
+        ("/say irc hello", Fault::Invalid),
+        ("/say@1 slack hello", Fault::Invalid),
+        ("/react slack 1", Fault::Invalid),
+        ("/say slack", Fault::Invalid),
+        ("/say discord hello", Fault::Unavailable),
+    ] {
+        assert_eq!(send(&fx.chat, &channels, text).await, Err(fault), "{text}");
+    }
+    assert_eq!(
+        send(&fx.chat, &Channels::default(), "/say slack hello").await,
+        Err(Fault::Unavailable)
+    );
+    // An inactive device learns nothing about commands or linked rooms.
+    for text in ["/say slack hello", "/say irc hello", "/say discord hello"] {
+        let (delta, _deltas) = mpsc::channel(8);
+        assert_eq!(
+            fx.chat
+                .send(revoked, bot.session_id, text, &channels, delta)
+                .await,
+            Err(Fault::Unauthorized),
+            "{text}"
+        );
+    }
+    assert_eq!(fx.log().await, log, "rejected commands store nothing");
+    assert_eq!(parrot.calls.load(Ordering::SeqCst), 0);
+
+    // Sensitive text waits for approval, bound to the room linked now.
+    let risky = "/say slack the password is hunter";
+    assert!(risk::requires_approval(risky), "test premise");
+    assert_eq!(send(&fx.chat, &channels, risky).await, Ok(None));
+    let (kind, _, _, _, approval, text) = fx.log().await.pop().expect("event");
+    assert_eq!(
+        (kind.as_str(), text.as_str()),
+        ("approval_requested", risky)
+    );
+    let room: Option<String> =
+        sqlx::query_scalar("SELECT room FROM croffle.approvals WHERE id = $1")
+            .bind(approval)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("read room");
+    assert_eq!(room.as_deref(), Some("C-FIRST"));
+    let rewrite = sqlx::query("UPDATE croffle.approvals SET room = 'C-SECOND' WHERE id = $1")
+        .bind(approval)
+        .execute(&fx.pool)
+        .await;
+    assert!(rewrite.is_err(), "the bound room cannot be rewritten");
+
+    // After a restart that relinks Slack to another room, the approval
+    // still names the first room and the new link refuses it.
+    let restarted = Chat::new(fx.pool.clone(), fx.events.clone(), parrot.clone());
+    let second = Linked::new("slack", "C-SECOND");
+    let relinked = linked(a, &[&second]);
+    let action = restarted
+        .decide(b, approval, true)
+        .await
+        .expect("decide")
+        .expect("approved action");
+    assert_eq!(action, bound(risky, "C-FIRST"));
+    assert_eq!(
+        relinked
+            .dispatch(&fx.pool, b, &action.text, "C-FIRST")
+            .await,
+        Err(Fault::Conflict)
+    );
+    assert_eq!(second.sent(), Vec::<String>::new());
+    assert_eq!(first.sent(), Vec::<String>::new());
     fx.finish().await;
 }

@@ -1,17 +1,22 @@
 //! The `/ws` event stream over real TCP: handshake rules, authentication,
-//! malformed frames, revocation, streamed chat replayed across devices, and
-//! shared approvals.
+//! malformed frames, revocation, streamed chat replayed across devices,
+//! shared approvals, and channel commands bound to their room across
+//! engine restarts.
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use croffle_engine::Fault;
 use croffle_engine::auth::{Auth, Credentials, Kind};
+use croffle_engine::channels::Channels;
+use croffle_engine::http::{self, AppState};
+use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::socket::PROTOCOL;
+use croffle_engine::{Fault, db};
 use croffle_proto::v1::envelope::Payload;
 use croffle_proto::v1::{self, Envelope};
 use croffle_proto::{MAX_ENVELOPE_BYTES, decode_envelope, encode_envelope};
 use futures_util::{SinkExt, StreamExt};
+use sqlx::PgPool;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -19,7 +24,8 @@ use tokio_tungstenite::tungstenite::http::header::{HeaderName, ORIGIN, SEC_WEBSO
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-use crate::support::Harness;
+use crate::chat::{Linked, linked};
+use crate::support::{Harness, TestDb, TestServer};
 
 /// Longest wait for one frame; covers the revocation poll.
 const WAIT: Duration = Duration::from_secs(15);
@@ -505,4 +511,114 @@ async fn approvals_are_shared_and_first_decision_wins() {
     a.close().await;
     b.close().await;
     harness.finish().await;
+}
+
+/// Serves `pool` with `channels` linked, as one engine run.
+async fn serve_linked(pool: &PgPool, channels: Channels) -> TestServer {
+    let mut state = AppState::new(pool.clone());
+    state.channels = channels;
+    TestServer::serve(http::router(state), IngressPolicy::default()).await
+}
+
+#[tokio::test]
+async fn channel_commands_reach_only_the_bound_room_across_restarts() {
+    let db = TestDb::create().await;
+    let pool = db.pool().await;
+    db::migrate(&pool).await.expect("migrate test database");
+    let auth = Auth::new(pool.clone());
+    let first = pair(&auth, Kind::Device, 1).await;
+    let second = pair(&auth, Kind::Device, 2).await;
+
+    // First run: Slack is linked to one room.
+    let original = Linked::new("slack", "C-FIRST");
+    let server = serve_linked(&pool, linked(first.id, &[&original])).await;
+    let (mut a, bootstrap, _) = Client::connect(server.addr(), &first.key, 0).await;
+    let session_id = bootstrap[1].session_id;
+
+    // An ordinary reply goes out at once, without approval or AI reply.
+    a.send(send_chat(session_id, "/say slack hello")).await;
+    let frames = a.until(is_kind("result")).await;
+    let sent = last_event(&frames);
+    assert_eq!((sent.text.as_str(), sent.approval_id), ("sent", 0));
+    assert!(
+        events(&frames)
+            .iter()
+            .all(|event| !matches!(event.kind.as_str(), "assistant" | "approval_requested")),
+        "{frames:?}"
+    );
+    assert_eq!(original.sent(), ["hello"]);
+
+    // Malformed and unlinked commands are refused and never sent.
+    for (text, code) in [
+        ("/say irc hello", "invalid"),
+        ("/react slack", "invalid"),
+        ("/say telegram hello", "unavailable"),
+    ] {
+        a.send(send_chat(session_id, text)).await;
+        let refused = a
+            .until(|payload| matches!(payload, Payload::Error(_)))
+            .await;
+        assert_eq!(
+            refused.last(),
+            Some(&Payload::Error(v1::Error { code: code.into() })),
+            "{text}"
+        );
+    }
+
+    // Sensitive text waits for approval.
+    let kept = "/say slack the token rotated";
+    a.send(send_chat(session_id, kept)).await;
+    let kept_id = last_event(&a.until(is_kind("approval_requested")).await).approval_id;
+    a.close().await;
+    server.stop().await;
+
+    // Second run, same link: the approval is released to its room.
+    let restarted = Linked::new("slack", "C-FIRST");
+    let server = serve_linked(&pool, linked(first.id, &[&restarted])).await;
+    let (mut b, _, _) = Client::connect(server.addr(), &second.key, 0).await;
+    b.send(Payload::Decide(v1::Decide {
+        approval_id: kept_id,
+        approve: true,
+    }))
+    .await;
+    let released = last_event(&b.until(is_kind("result")).await).clone();
+    assert_eq!(
+        (
+            released.text.as_str(),
+            released.approval_id,
+            released.actor_id
+        ),
+        ("sent", kept_id, second.id)
+    );
+    assert_eq!(restarted.sent(), ["the token rotated"]);
+
+    let moved = "/say slack secret plans";
+    b.send(send_chat(session_id, moved)).await;
+    let moved_id = last_event(&b.until(is_kind("approval_requested")).await).approval_id;
+    b.close().await;
+    server.stop().await;
+
+    // Third run: Slack now links another room. The approval stays bound to
+    // the room it was requested for and nothing is sent anywhere.
+    let relinked = Linked::new("slack", "C-SECOND");
+    let server = serve_linked(&pool, linked(first.id, &[&relinked])).await;
+    let (mut b, _, _) = Client::connect(server.addr(), &second.key, 0).await;
+    b.send(Payload::Decide(v1::Decide {
+        approval_id: moved_id,
+        approve: true,
+    }))
+    .await;
+    let refused = last_event(&b.until(is_kind("error")).await).clone();
+    assert_eq!(
+        (refused.text.as_str(), refused.approval_id),
+        (Fault::Conflict.code(), moved_id)
+    );
+    assert_eq!(relinked.sent(), Vec::<String>::new());
+    assert_eq!(restarted.sent(), ["the token rotated"]);
+    assert_eq!(original.sent(), ["hello"]);
+
+    b.close().await;
+    server.stop().await;
+    pool.close().await;
+    db.drop_database().await;
 }

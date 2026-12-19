@@ -2,8 +2,10 @@
 //!
 //! `RUST_LOG` takes a single level for the engine's own events. Dependencies
 //! are fixed at `warn`, so no setting can turn on driver statement or
-//! connection tracing. The engine itself never logs credentials, request
-//! paths, query strings, headers, or bodies; see `http` and `db::DbFailure`.
+//! connection tracing, and the HTTP, TLS, and WebSocket client crates are
+//! off entirely, since their messages can quote provider URLs, which may
+//! embed tokens. The engine itself never logs credentials, request paths,
+//! query strings, headers, or bodies; see `http` and `db::DbFailure`.
 
 use std::ffi::OsString;
 
@@ -19,6 +21,15 @@ pub const RUST_LOG: &str = "RUST_LOG";
 pub const DEFAULT_LEVEL: LevelFilter = LevelFilter::INFO;
 /// Fixed level for every other crate.
 pub const DEPENDENCY_LEVEL: LevelFilter = LevelFilter::WARN;
+/// Outbound client crates whose events are never recorded.
+const SILENCED: [&str; 6] = [
+    "hyper",
+    "hyper_util",
+    "reqwest",
+    "rustls",
+    "tokio_tungstenite",
+    "tungstenite",
+];
 
 const LEVEL_MAX_LEN: usize = 8;
 
@@ -52,9 +63,12 @@ pub fn level_from_lookup(
 
 /// Installs the global JSON subscriber.
 pub fn init(level: LevelFilter) {
-    let targets = Targets::new()
-        .with_default(DEPENDENCY_LEVEL)
-        .with_target(env!("CARGO_CRATE_NAME"), level);
+    let targets = SILENCED.into_iter().fold(
+        Targets::new()
+            .with_default(DEPENDENCY_LEVEL)
+            .with_target(env!("CARGO_CRATE_NAME"), level),
+        |targets, name| targets.with_target(name, LevelFilter::OFF),
+    );
     tracing_subscriber::fmt()
         .json()
         .flatten_event(true)
