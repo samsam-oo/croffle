@@ -5,6 +5,8 @@
 // the engine replays the shared event log after the client's cursor, sends
 // Ready, and then streams live events. The schema compatibility policy is
 // still open (ADR 0003), so field numbers and semantics are not stable yet.
+// Streamed AI replies are ordinary events in the log (see Event.kind), so
+// every device sees them live and cursor replay restores them.
 //
 // IDs are positive int64 values; zero means "not set" where a field allows
 // it. Text fields hold at most 16384 bytes of UTF-8.
@@ -16,6 +18,11 @@ package croffle.v1;
 // A single protocol frame. Exactly one payload must be set; receivers reject
 // frames without a payload.
 message Envelope {
+  // Retired: the unpersisted, sender-only Delta frame, replaced by durable
+  // ai_delta events. Never reuse its number or name.
+  reserved 10;
+  reserved "delta";
+
   // The message carried by this frame.
   oneof payload {
     // Opens a conversation and announces the sender's protocol version.
@@ -36,8 +43,6 @@ message Envelope {
     Error error = 8;
     // Engine to client: the initial replay is complete.
     Ready ready = 9;
-    // Engine to client: a streamed, unpersisted piece of a reply.
-    Delta delta = 10;
   }
 }
 
@@ -91,6 +96,12 @@ message Event {
   // Event type, for example "user", "assistant", or "approval_requested":
   // 1 to 64 characters of lowercase ASCII letters, digits, and underscores,
   // starting with a letter. New types may appear without a schema change.
+  // A streamed AI turn appends "ai_started" (empty text; its cursor
+  // identifies the turn), "ai_delta" pieces, then either "assistant_part"
+  // pieces followed by one final "assistant" whose texts together form the
+  // full reply, or "ai_cancelled" or "ai_failed" (empty text or a fault
+  // code). "ai_fallback" names the next account as "<provider>:<account id>".
+  // "settings_changed" carries the changed setting key as its text.
   string kind = 2;
   // Related bot, or zero when not relevant. Must not be negative.
   int64 bot_id = 3;
@@ -118,13 +129,4 @@ message Ready {
   // Log position the client is caught up to, or zero for an empty log. Must
   // not be negative.
   int64 cursor = 2;
-}
-
-// A streamed piece of a reply that is not stored; the complete reply arrives
-// later as an Event.
-message Delta {
-  // Session the reply belongs to. Must be positive.
-  int64 session_id = 1;
-  // Text piece. Must be non-empty and at most 16384 bytes of UTF-8.
-  string text = 2;
 }

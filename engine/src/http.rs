@@ -1,13 +1,18 @@
 //! HTTP routes and request hardening.
 //!
-//! Routes: `/healthz` (readiness), `POST /api/pair`, `GET`/`POST /api/bots`
-//! (see [`crate::api`]), `GET /api/nodes` and `POST /api/nodes/{id}/scopes`
-//! (see [`crate::nodes`]), `GET /ws` (see [`crate::socket`]),
+//! Routes: `/healthz` (readiness), `POST /api/pair`, `GET`/`POST /api/bots`,
+//! `POST /api/nodes/pair` (see [`crate::api`]), `GET /api/nodes` and
+//! `POST /api/nodes/{id}/scopes` (see [`crate::nodes`]), `GET /ws` (see
+//! [`crate::socket`]),
 //! `GET /api/nodes/{id}/screen` (see [`crate::viewer`]), `GET /api/devices`
 //! and `POST /api/devices/{id}/revoke` (see [`crate::api`]), `GET`/`POST
 //! /api/telemetry` and `POST /api/telemetry/report` (see
 //! [`crate::telemetry`]), `GET /api/hosted`, `POST /api/hosted/login`, and
-//! `POST /api/hosted/logout` (see [`crate::hosted`]), the node link
+//! `POST /api/hosted/logout` (see [`crate::hosted`]), `GET /api/ai`,
+//! `POST /api/ai/accounts`, `POST /api/ai/settings`, and
+//! `POST /api/ai/remove` (see [`crate::ai::data`]), `POST /api/ai/login`
+//! (see [`crate::ai::login`]), `POST /api/ai/cancel` (see
+//! [`crate::chat`]), the node link
 //! `GET /node` (see [`crate::nodes`]), and, when the web UI is loaded, `GET /`
 //! and `GET /assets/{name}` (see [`crate::web`]). Every HTTP response
 //! carries restrictive security headers and no CORS headers, so browsers
@@ -19,7 +24,6 @@
 //! the engine's own; the node link refuses every request that carries an
 //! `Origin`, since nodes are never browsers.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -31,7 +35,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use sqlx::PgPool;
 
-use crate::ai::{self, Adapter};
+use crate::ai::{self, Ai};
 use crate::auth::Auth;
 use crate::channels::Channels;
 use crate::chat::Chat;
@@ -41,7 +45,7 @@ use crate::ingress::ClientAddr;
 use crate::nodes::Hub;
 use crate::telemetry::Telemetry;
 use crate::web::WebAssets;
-use crate::{Fault, api, db, hosted, nodes, socket, telemetry, viewer};
+use crate::{Fault, api, chat, db, hosted, nodes, socket, telemetry, viewer};
 
 /// Longest accepted request target (path plus query), in bytes.
 pub const MAX_URI_LEN: usize = 2048;
@@ -64,13 +68,19 @@ const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
 
 /// Routes that accept a JSON body with `POST`, besides
 /// `/api/nodes/{id}/scopes` and `/api/devices/{id}/revoke`.
-const JSON_ROUTES: [&str; 6] = [
+const JSON_ROUTES: [&str; 12] = [
     "/api/pair",
     "/api/bots",
+    "/api/nodes/pair",
     "/api/telemetry",
     "/api/telemetry/report",
     "/api/hosted/login",
     "/api/hosted/logout",
+    "/api/ai/accounts",
+    "/api/ai/settings",
+    "/api/ai/remove",
+    "/api/ai/login",
+    "/api/ai/cancel",
 ];
 
 /// Shared state of the HTTP layer.
@@ -81,6 +91,10 @@ pub struct AppState {
     pub(crate) events: Events,
     pub(crate) chat: Chat,
     pub(crate) nodes: Hub,
+    /// Runs the vendor CLIs of the AI account profiles.
+    pub(crate) ai: Ai,
+    /// In-progress AI account logins, held in memory only.
+    pub(crate) logins: ai::login::Logins,
     /// Linked chat channels; none unless configured.
     pub channels: Channels,
     /// Optional hosted login and push; unconfigured by default.
@@ -91,9 +105,14 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// State whose bots answer with the [`ai::Echo`] adapter.
+    /// State for tests: bots answer with the stored provider (implicitly
+    /// `echo`), and the AI profile root is never written unless an account
+    /// is used.
     pub fn new(pool: PgPool) -> Self {
-        Self::with_adapter(pool, Arc::new(ai::Echo))
+        Self::with_ai(
+            pool,
+            Ai::new(std::env::temp_dir().join("croffle-ai-unused")),
+        )
     }
 
     /// The node hub that routes actions and screen streams to connected
@@ -102,16 +121,19 @@ impl AppState {
         &self.nodes
     }
 
-    /// State whose bots answer with `adapter`, for example the one
-    /// [`ai::configured`] selects. Channels, hosted push, and telemetry
-    /// start unconfigured.
-    pub fn with_adapter(pool: PgPool, adapter: Arc<dyn Adapter>) -> Self {
+    /// State whose AI accounts run under `ai`, for example
+    /// [`Ai::from_env`]. Channels, hosted push, and telemetry start
+    /// unconfigured.
+    pub fn with_ai(pool: PgPool, ai: Ai) -> Self {
         let events = Events::new(pool.clone());
+        let nodes = Hub::default();
         Self {
             auth: Auth::new(pool.clone()),
-            chat: Chat::new(pool.clone(), events.clone(), adapter),
+            chat: Chat::new(pool.clone(), events.clone(), ai.clone(), nodes.clone()),
             events,
-            nodes: Hub::default(),
+            nodes,
+            ai,
+            logins: ai::login::Logins::default(),
             channels: Channels::default(),
             hosted: Hosted::default(),
             telemetry: Telemetry::default(),
@@ -141,6 +163,10 @@ pub fn router(state: AppState) -> Router {
                 .fallback(method_not_allowed),
         )
         .route("/api/nodes", get(nodes::list).fallback(method_not_allowed))
+        .route(
+            "/api/nodes/pair",
+            post(api::pair_node).fallback(method_not_allowed),
+        )
         .route(
             "/api/nodes/{id}/scopes",
             post(nodes::set_scopes).fallback(method_not_allowed),
@@ -178,6 +204,27 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/hosted/logout",
             post(hosted::logout).fallback(method_not_allowed),
+        )
+        .route("/api/ai", get(ai::data::list).fallback(method_not_allowed))
+        .route(
+            "/api/ai/accounts",
+            post(ai::data::create).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/ai/settings",
+            post(ai::data::settings).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/ai/remove",
+            post(ai::data::remove).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/ai/login",
+            post(ai::login::handle).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/ai/cancel",
+            post(chat::cancel).fallback(method_not_allowed),
         )
         .route("/ws", get(socket::upgrade).fallback(method_not_allowed))
         .route_layer(middleware::from_fn(guard));
@@ -579,6 +626,21 @@ mod tests {
                 .expect("test request is well formed")
         };
         assert!(accepts_body(&req(Method::POST, "/api/pair", Some("1024"))));
+        assert!(accepts_body(&req(
+            Method::POST,
+            "/api/nodes/pair",
+            Some("2")
+        )));
+        assert!(!accepts_body(&req(
+            Method::GET,
+            "/api/nodes/pair",
+            Some("2")
+        )));
+        assert!(!accepts_body(&req(
+            Method::POST,
+            "/api/nodes/pair/",
+            Some("2")
+        )));
         assert!(accepts_body(&req(Method::POST, "/api/bots", None)));
         assert!(!accepts_body(&req(Method::POST, "/api/pair", Some("1025"))));
         assert!(!accepts_body(&req(Method::POST, "/api/pair", Some("+1"))));
@@ -590,6 +652,11 @@ mod tests {
             "/api/telemetry/report",
             "/api/hosted/login",
             "/api/hosted/logout",
+            "/api/ai/accounts",
+            "/api/ai/settings",
+            "/api/ai/remove",
+            "/api/ai/login",
+            "/api/ai/cancel",
         ] {
             assert!(
                 accepts_body(&req(Method::POST, path, Some("1024"))),
@@ -601,7 +668,15 @@ mod tests {
             );
             assert!(!accepts_body(&req(Method::GET, path, Some("1"))), "{path}");
         }
-        for path in ["/api/hosted", "/api/telemetry/", "/api/hosted/login/"] {
+        for path in [
+            "/api/hosted",
+            "/api/telemetry/",
+            "/api/hosted/login/",
+            "/api/ai",
+            "/api/ai/",
+            "/api/ai/login/",
+            "/api/ai/accounts/1",
+        ] {
             assert!(!accepts_body(&req(Method::POST, path, Some("1"))), "{path}");
         }
         assert!(accepts_body(&req(

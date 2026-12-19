@@ -41,17 +41,24 @@ pub struct Telegram {
     room: String,
 }
 
-/// Reads `CROFFLE_TELEGRAM_TOKEN` and `CROFFLE_TELEGRAM_ROOM`. Both unset or
-/// empty disables Telegram; only one set, or an invalid value, is
-/// [`Fault::Invalid`].
-pub fn configured(client: reqwest::Client) -> Result<Option<Arc<dyn Adapter>>, Fault> {
-    let adapter = settings(|name| std::env::var_os(name))?
+/// Reads `CROFFLE_TELEGRAM_TOKEN` and `CROFFLE_TELEGRAM_ROOM` through
+/// `lookup`. An unset or empty room falls back to `stored`, the saved room.
+/// An unset or empty token disables Telegram whatever room is saved; a room
+/// variable without a token, a token without any room, or an invalid value
+/// is [`Fault::Invalid`].
+pub(super) fn configured(
+    client: reqwest::Client,
+    lookup: impl Fn(&str) -> Option<OsString>,
+    stored: Option<&str>,
+) -> Result<Option<Arc<dyn Adapter>>, Fault> {
+    let adapter = settings(lookup, stored)?
         .map(|(token, chat)| Arc::new(Telegram::new(client, API, token, chat)) as Arc<dyn Adapter>);
     Ok(adapter)
 }
 
 fn settings(
     lookup: impl Fn(&str) -> Option<OsString>,
+    stored: Option<&str>,
 ) -> Result<Option<(Zeroizing<String>, i64)>, Fault> {
     let read = |name| {
         lookup(name)
@@ -64,9 +71,17 @@ fn settings(
             })
             .transpose()
     };
-    match (read(TOKEN_VAR)?, read(ROOM_VAR)?) {
-        (None, None) => Ok(None),
-        (Some(token), Some(room)) if valid_token(&token) => Ok(Some((token, chat_id(&room)?))),
+    let room = read(ROOM_VAR)?;
+    let Some(token) = read(TOKEN_VAR)? else {
+        return if room.is_none() {
+            Ok(None)
+        } else {
+            Err(Fault::Invalid)
+        };
+    };
+    let room = room.as_deref().map(String::as_str).or(stored);
+    match room {
+        Some(room) if valid_token(&token) => Ok(Some((token, chat_id(room)?))),
         _ => Err(Fault::Invalid),
     }
 }
@@ -617,16 +632,37 @@ mod tests {
 
     #[test]
     fn settings_require_both_valid_values_or_neither() {
-        let read = |token: Option<&str>, room: Option<&str>| {
-            settings(|name| match name {
-                TOKEN_VAR => token.map(OsString::from),
-                ROOM_VAR => room.map(OsString::from),
-                _ => None,
-            })
+        let read_stored = |token: Option<&str>, room: Option<&str>, stored: Option<&str>| {
+            settings(
+                |name| match name {
+                    TOKEN_VAR => token.map(OsString::from),
+                    ROOM_VAR => room.map(OsString::from),
+                    _ => None,
+                },
+                stored,
+            )
             .map(|found| found.map(|(token, chat)| (token.as_str().to_owned(), chat)))
         };
+        let read = |token: Option<&str>, room: Option<&str>| read_stored(token, room, None);
         assert_eq!(read(None, None), Ok(None));
         assert_eq!(read(Some(""), Some("")), Ok(None));
+        assert_eq!(read_stored(None, None, Some("42")), Ok(None));
+        assert_eq!(
+            read_stored(Some(TOKEN), None, Some("42")),
+            Ok(Some((TOKEN.to_owned(), 42)))
+        );
+        assert_eq!(
+            read_stored(Some(TOKEN), Some("7"), Some("42")),
+            Ok(Some((TOKEN.to_owned(), 7)))
+        );
+        assert_eq!(
+            read_stored(Some(TOKEN), None, Some("042")),
+            Err(Fault::Invalid)
+        );
+        assert_eq!(
+            read_stored(None, Some("7"), Some("42")),
+            Err(Fault::Invalid)
+        );
         assert_eq!(
             read(Some(TOKEN), Some("-100123")),
             Ok(Some((TOKEN.to_owned(), CHAT)))

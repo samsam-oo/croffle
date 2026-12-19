@@ -7,6 +7,11 @@
 //!   whole engine and answers the stored choice in the same form. It may
 //!   change at any time. With `"first":true` it applies only while the
 //!   question is unanswered; otherwise the stored choice stays as it is.
+//!
+//! The choice is the `telemetry` key of the engine settings
+//! ([`crate::settings`]): a JSON boolean, absent until the first answer.
+//! Every stored answer appends a `settings_changed` event naming the key,
+//! never the value, so every device sees the change live.
 //! - `POST /api/telemetry/report` `{"kind":"app_open"|"app_crash"}` answers
 //!   `{"sent":bool}`. The choice is re-read from the database for every
 //!   report, so a client that missed an opt-out still sends nothing.
@@ -27,12 +32,14 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sqlx::PgPool;
 use url::{Host, Url};
 
 use crate::Fault;
 use crate::api::{device, read_json, respond};
 use crate::http::{self, AppState};
+use crate::settings;
 
 /// Collector endpoint: an absolute `https` URL without credentials or
 /// fragment. Unset or empty disables transmission.
@@ -43,6 +50,9 @@ pub const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_REPORTS_PER_MINUTE: u32 = 30;
 
 const WINDOW: Duration = Duration::from_secs(60);
+
+/// Settings key of the engine-wide choice.
+const KEY: &str = "telemetry";
 
 /// Where reports go, if anywhere. The default sends nothing.
 #[derive(Clone, Default)]
@@ -169,7 +179,7 @@ fn endpoint(raw: &str, loopback_http: bool) -> Result<Url, Fault> {
     Ok(url)
 }
 
-/// The engine-wide answer; no row means not asked yet.
+/// The engine-wide answer; no setting means not asked yet.
 #[derive(Serialize)]
 struct Choice {
     enabled: bool,
@@ -178,19 +188,23 @@ struct Choice {
 
 impl Choice {
     async fn load(pool: &PgPool) -> Result<Self, Fault> {
-        let enabled: Option<bool> = sqlx::query_scalar("SELECT enabled FROM croffle.telemetry")
-            .fetch_optional(pool)
-            .await?;
-        Ok(enabled.map_or(
-            Self {
+        Self::from_setting(settings::get(pool, KEY).await?)
+    }
+
+    fn from_setting(value: Option<Value>) -> Result<Self, Fault> {
+        match value {
+            None => Ok(Self {
                 enabled: true,
                 asked: false,
-            },
-            |enabled| Self {
+            }),
+            Some(Value::Bool(enabled)) => Ok(Self {
                 enabled,
                 asked: true,
-            },
-        ))
+            }),
+            // The registry stores only booleans here; anything else must not
+            // be read as consent.
+            Some(_) => Err(Fault::Unavailable),
+        }
     }
 }
 
@@ -265,20 +279,16 @@ pub(crate) async fn set(State(state): State<AppState>, request: Request) -> Resp
         Err(response) => return response,
     };
     let saved = async {
-        let sql = if first {
-            "INSERT INTO croffle.telemetry (enabled, answered_by) VALUES ($1, $2) \
-             ON CONFLICT (singleton) DO NOTHING"
-        } else {
-            "INSERT INTO croffle.telemetry (enabled, answered_by) VALUES ($1, $2) \
-             ON CONFLICT (singleton) DO UPDATE SET enabled = EXCLUDED.enabled, \
-             answered_by = EXCLUDED.answered_by, answered_at = now()"
-        };
-        sqlx::query(sql)
-            .bind(enabled)
-            .bind(device)
-            .execute(&state.pool)
-            .await?;
-        Choice::load(&state.pool).await
+        let mut tx = state.pool.begin().await?;
+        let written = settings::put(&mut tx, device, KEY, &Value::Bool(enabled), first).await?;
+        // Under a concurrent first answer the loser reads the winner's
+        // committed choice here.
+        let choice = Choice::from_setting(settings::read_in(&mut tx, KEY).await?)?;
+        tx.commit().await?;
+        if written {
+            state.events.notify();
+        }
+        Ok::<_, Fault>(choice)
     };
     match saved.await {
         Ok(choice) => respond(

@@ -171,10 +171,6 @@ pub fn validate(envelope: &Envelope) -> Result<(), WireError> {
             check(ready.device_id > 0, "device_id")?;
             check(ready.cursor >= 0, "cursor")
         }
-        Some(Payload::Delta(delta)) => {
-            check(delta.session_id > 0, "session_id")?;
-            required_text(&delta.text)
-        }
     }
 }
 
@@ -220,9 +216,7 @@ fn is_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use v1::{
-        Authenticate, ChatMessage, Decide, Delta, Error, Event, Hello, Ping, Ready, SendChat,
-    };
+    use v1::{Authenticate, ChatMessage, Decide, Error, Event, Hello, Ping, Ready, SendChat};
 
     fn chat(text: String) -> Envelope {
         envelope(Payload::ChatMessage(ChatMessage { text }))
@@ -284,9 +278,11 @@ mod tests {
 
     #[test]
     fn rejects_non_canonical_encodings() {
-        let cases: [&[u8]; 6] = [
+        let cases: [&[u8]; 7] = [
             // Unknown envelope field 15 (a payload this version does not know).
             &[0x7a, 0x00],
+            // Retired Delta payload 10 {session_id: 2, text: "hel"}.
+            &[0x52, 0x07, 0x08, 0x02, 0x12, 0x03, 0x68, 0x65, 0x6c],
             // Unknown field 2 inside Hello.
             &[0x0a, 0x04, 0x08, 0x01, 0x10, 0x01],
             // Two payloads; the decoder would keep only the last one.
@@ -471,20 +467,6 @@ mod tests {
                     cursor: -1,
                 })),
                 invalid("cursor"),
-            ),
-            (
-                envelope(Payload::Delta(Delta {
-                    session_id: 1,
-                    text: String::new(),
-                })),
-                Err(WireError::EmptyChatText),
-            ),
-            (
-                envelope(Payload::Delta(Delta {
-                    session_id: -1,
-                    text: "a".to_owned(),
-                })),
-                invalid("session_id"),
             ),
         ];
         for (message, expected) in cases {
