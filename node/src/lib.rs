@@ -5,8 +5,11 @@
 //! This crate is Apache-2.0 and links no AGPL code: the wire format in
 //! [`wire`] is an independent implementation of the documented contract.
 
+#[cfg(any(windows, test))]
+mod acl;
 pub mod client;
 pub mod mcp;
 pub mod ops;
+pub mod paths;
 pub mod screen;
 pub mod wire;

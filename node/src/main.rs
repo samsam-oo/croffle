@@ -2,14 +2,18 @@
 //!
 //! - `croffle-node --version` prints the name and version.
 //! - `croffle-node pair` reads one pairing link `<origin>/#pair=<token>`
-//!   from stdin (never from arguments, which other users can see), redeems
-//!   it for a node key, and writes the new state file named by
-//!   `CROFFLE_NODE_STATE`. The engine keeps the node pending until it is
+//!   (never from arguments, which other users can see, nor from the shell
+//!   history): from a pipe, which must hold exactly that one line, or, when
+//!   stdin is a terminal, from one line typed or pasted at a prompt. It
+//!   redeems the link for a node key and writes a new state file (see
+//!   [`croffle_node::paths`] for its default location and
+//!   `CROFFLE_NODE_STATE`). The engine keeps the node pending until it is
 //!   approved in the app.
 //! - `croffle-node run` keeps the outbound engine link up, serving the
 //!   capabilities in `CROFFLE_NODE_SCOPES` (default `shell,files`) that the
-//!   engine granted, inside `CROFFLE_NODE_ROOT`. `SIGINT` or `SIGTERM`
-//!   closes the link and exits with status 0.
+//!   engine granted, inside `CROFFLE_NODE_ROOT`. The root has no default on
+//!   purpose: the operator picks what the node's tools may touch. `SIGINT`
+//!   or `SIGTERM` closes the link and exits with status 0.
 //!
 //! Any other invocation prints the usage and exits with status 64; failures
 //! print one line on stderr and exit with status 1. Arguments and
@@ -17,11 +21,12 @@
 //! valid UTF-8 is rejected instead of panicking.
 
 use std::ffi::OsString;
-use std::io::Write;
-use std::path::PathBuf;
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use croffle_node::client::{self, Config, State};
+use croffle_node::paths::StatePath;
 use tokio::sync::watch;
 
 const VERSION_LINE: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"));
@@ -34,7 +39,6 @@ const USAGE: &str = concat!(
 /// Exit status for invalid command-line usage (BSD `EX_USAGE`).
 const EXIT_USAGE: u8 = 64;
 
-const STATE_ENV: &str = "CROFFLE_NODE_STATE";
 const ROOT_ENV: &str = "CROFFLE_NODE_ROOT";
 const SCOPES_ENV: &str = "CROFFLE_NODE_SCOPES";
 
@@ -92,47 +96,69 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn state_path() -> Result<PathBuf, &'static str> {
-    env_path(STATE_ENV).ok_or("CROFFLE_NODE_STATE must name the node state file")
+/// Adds the state file path to a state file error, so the operator knows
+/// which file to fix or remove.
+fn at(path: &Path) -> impl Fn(&str) -> String {
+    move |message: &str| format!("{message} (state file {})", path.display())
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, &'static str> {
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .map_err(|_| "could not start the async runtime")
+        .map_err(|_| "could not start the async runtime".to_owned())
 }
 
-fn pair() -> Result<(), &'static str> {
-    let path = state_path()?;
+fn pair() -> Result<(), String> {
+    let state_path = StatePath::from_env()?;
+    state_path.prepare(true)?;
+    let path = state_path.file();
     // Check the destination before spending the single-use link.
-    State::check_new(&path)?;
+    State::check_new(path).map_err(at(path))?;
     if let Some(root) = env_path(ROOT_ENV) {
-        client::check_root(&root, &path)?;
+        client::check_root(&root, path)?;
     }
-    let link = client::read_link(std::io::stdin().lock())?;
+    let stdin = std::io::stdin();
+    let link = if stdin.is_terminal() {
+        let mut stderr = std::io::stderr();
+        write!(
+            stderr,
+            "Paste the node pairing link from the app and press Enter: "
+        )
+        .and_then(|()| stderr.flush())
+        .map_err(|_| "could not write to stderr")?;
+        client::read_link_line(stdin.lock())?
+    } else {
+        client::read_link(stdin.lock())?
+    };
     let state = runtime()?.block_on(client::pair(&link))?;
-    state.save(&path)?;
+    state.save(path).map_err(at(path))?;
     writeln!(
         std::io::stdout(),
-        "paired node {} with {}; approve it in the app before it can act",
+        "paired node {} with {}; approve it in the app before it can act\nstate saved in {}",
         state.id(),
         state.engine().origin(),
+        path.display(),
     )
-    .map_err(|_| "could not write to stdout")
+    .map_err(|_| "could not write to stdout".to_owned())
 }
 
-fn run() -> Result<(), &'static str> {
-    let path = state_path()?;
-    let root =
-        env_path(ROOT_ENV).ok_or("CROFFLE_NODE_ROOT must name the node working directory")?;
+fn run() -> Result<(), String> {
+    let state_path = StatePath::from_env()?;
+    state_path.prepare(false)?;
+    let path = state_path.file();
+    let root = env_path(ROOT_ENV).ok_or(
+        "CROFFLE_NODE_ROOT is not set: set it to the absolute path of an existing directory \
+         the node may work in (its shell and file tools act there), for example a new empty \
+         folder",
+    )?;
     let scopes = match std::env::var_os(SCOPES_ENV) {
         None => client::parse_scopes(None)?,
         Some(value) => client::parse_scopes(Some(
             value.to_str().ok_or("CROFFLE_NODE_SCOPES must be UTF-8")?,
         ))?,
     };
-    let config = Config::new(&path, &root, scopes)?;
+    let config = Config::new(path, &root, scopes).map_err(at(path))?;
     runtime()?.block_on(async {
         let (stop, stopped) = watch::channel(false);
         let signal = shutdown_signal()?;
@@ -143,7 +169,7 @@ fn run() -> Result<(), &'static str> {
         });
         client::run(config, stopped).await?;
         eprintln!("croffle-node: stopped");
-        Ok::<(), &'static str>(())
+        Ok::<(), String>(())
     })
 }
 
