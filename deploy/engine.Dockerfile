@@ -8,15 +8,17 @@
 # The image serves the production web UI, built here from the pnpm lockfile,
 # at / and /assets/ from CROFFLE_WEB_ROOT.
 #
-# Optional vendor CLIs (operator-only, off by default). Each build argument is
-# independent and must be 0 or 1:
+# Vendor CLIs (installed by default). Each build argument is independent and
+# must be 0 or 1; 0 leaves that CLI out:
 #   docker build -f deploy/engine.Dockerfile -t croffle-engine:local \
-#     --build-arg INSTALL_CODEX_CLI=1 --build-arg INSTALL_CLAUDE_CLI=1 .
-# They download the pinned official releases at build time (no credentials
-# are involved) and verify them before installing. An image built with either
-# contains third-party software you may not redistribute: keep it local and
-# never push, publish, or share it. Accounts are imported at runtime with
-# `croffle-engine import`; the image holds no credentials.
+#     --build-arg INSTALL_CODEX_CLI=0 --build-arg INSTALL_CLAUDE_CLI=0 .
+# With 1 the build downloads the pinned official release on the machine that
+# builds the image (no credentials are involved) and verifies it before
+# installing. An image built with either contains third-party software you
+# may not redistribute: keep it local and never push, publish, or share it.
+# The image holds no credentials: each AI account signs in through its CLI
+# from the app, and the CLI keeps its login in that account's profile
+# directory under CROFFLE_AI_HOME (a persistent volume in deploy/compose.yaml).
 
 ARG RUST_VERSION=1.99.1
 ARG NODE_VERSION=24
@@ -42,7 +44,9 @@ FROM rust:${RUST_VERSION}-slim-trixie AS build
 WORKDIR /src
 
 # Every workspace member must be present for Cargo to load the workspace;
-# only the engine is compiled (the app shell in native/ is not).
+# only the engine package is compiled (the app shell in native/ is not): the
+# engine and `croffle`, the helper an AI CLI runs during a chat turn to use
+# the bot's channel tools.
 COPY Cargo.toml Cargo.lock ./
 COPY engine engine
 COPY native native
@@ -51,12 +55,13 @@ COPY proto proto
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --locked --release --package croffle-engine \
-    && install -D -m 0755 target/release/croffle-engine /out/croffle-engine
+    cargo build --locked --release --package croffle-engine --bins \
+    && install -D -m 0755 -t /out target/release/croffle-engine target/release/croffle
 
-# Vendor CLIs. Produces /out/bin (for /usr/local/bin) and /out/opt (for /opt).
-# With both INSTALL_* arguments 0 (the default) they stay empty and nothing is
-# downloaded or installed.
+# Vendor CLIs. Produces /out/bin (for /usr/local/bin) and /out/opt (for /opt),
+# plus /out/true and the empty directories under /out/state, which every image
+# gets. With both INSTALL_* arguments 0 the CLI directories stay empty and
+# nothing is downloaded or installed.
 # Same Debian release as the runtime image, so the executable checks below
 # run against the glibc the runtime has.
 FROM rust:${RUST_VERSION}-slim-trixie AS vendor
@@ -67,7 +72,7 @@ ARG TARGETARCH
 # GitHub release, checked against the SHA-256 pinned here (the asset digest
 # in the release and in its codex-package_SHA256SUMS). Changing the version
 # needs the matching digests for codex-package-<target>.tar.gz.
-ARG INSTALL_CODEX_CLI=0
+ARG INSTALL_CODEX_CLI=1
 ARG CODEX_CLI_VERSION=0.179.0
 ARG CODEX_CLI_SHA256_AMD64=415bdd1152999b6d54c36986fb8f0b6fcf0ed6dfd1fdeab6f3137273cf1eb3cf
 ARG CODEX_CLI_SHA256_ARM64=2e03124a73bd05e332fca1d82beccdcdc05890ec3629fba919aa4044bec7d179
@@ -78,8 +83,13 @@ ARG CODEX_CLI_SHA256_ARM64=2e03124a73bd05e332fca1d82beccdcdc05890ec3629fba919aa4
 # come from the Claude Code release signing key pinned below by fingerprint
 # (documented under "Binary integrity" at code.claude.com/docs/en/setup).
 # Signed manifests exist from version 2.1.89 on.
-ARG INSTALL_CLAUDE_CLI=0
+ARG INSTALL_CLAUDE_CLI=1
 ARG CLAUDE_CLI_VERSION=2.1.352
+
+# Offline check of an installed CLI against what the engine relies on (its
+# version and the flags and protocol it uses), run as the runtime user with
+# a private home and no account; see the script.
+COPY --chmod=0755 deploy/vendor-cli-check.sh /usr/local/libexec/vendor-cli-check.sh
 
 RUN <<'EOF'
 set -eu
@@ -91,6 +101,33 @@ for flag in "$INSTALL_CODEX_CLI" "$INSTALL_CLAUDE_CLI"; do
     esac
 done
 install -d -m 0755 /out/bin /out/opt
+
+# The runtime image (distroless cc-debian13) has glibc, libgcc, libstdc++,
+# and CA certificates only.
+check_libraries() {
+    report=$(ldd "$1" 2>&1) || true
+    case "$report" in
+        *"statically linked"* | *"not a dynamic executable"*) return 0 ;;
+    esac
+    printf '%s\n' "$report" | awk '
+        { n = split($1, part, "/"); lib = part[n] }
+        /not found/ || lib !~ /^(linux-vdso\.so\.1|ld-linux-(x86-64|aarch64)\.so\.[12]|lib(c|m|dl|rt|pthread)\.so\.[0-9]+|libgcc_s\.so\.1|libstdc\+\+\.so\.6)$/ {
+            print "not in the runtime image: " $0 > "/dev/stderr"
+            bad = 1
+        }
+        END { exit bad }'
+}
+
+# The engine runs each CLI with BROWSER=true, so a sign-in never tries to
+# open a browser; the distroless runtime image has no `true` of its own.
+install -m 0755 /usr/bin/true /out/true
+check_libraries /out/true
+# /var/lib/croffle (root, 0755) and CROFFLE_AI_HOME /var/lib/croffle/ai
+# (runtime user, 0700): one profile directory per AI account. Docker copies
+# the owner and mode of ai into a fresh named volume mounted on it.
+install -d -m 0755 /out/state/lib/croffle
+install -d -o 65532 -g 65532 -m 0700 /out/state/croffle/ai
+
 if [ "$INSTALL_CODEX_CLI" = 0 ] && [ "$INSTALL_CLAUDE_CLI" = 0 ]; then
     exit 0
 fi
@@ -129,42 +166,6 @@ verify_sha256() { # file, expected digest
     echo "$2  $1" | sha256sum --check --strict --quiet -
 }
 
-# The runtime image (distroless cc-debian13) has glibc, libgcc, libstdc++,
-# and CA certificates only.
-check_libraries() {
-    report=$(ldd "$1" 2>&1) || true
-    case "$report" in
-        *"statically linked"* | *"not a dynamic executable"*) return 0 ;;
-    esac
-    printf '%s\n' "$report" | awk '
-        { n = split($1, part, "/"); lib = part[n] }
-        /not found/ || lib !~ /^(linux-vdso\.so\.1|ld-linux-(x86-64|aarch64)\.so\.[12]|lib(c|m|dl|rt|pthread)\.so\.[0-9]+|libgcc_s\.so\.1|libstdc\+\+\.so\.6)$/ {
-            print "not in the runtime image: " $0 > "/dev/stderr"
-            bad = 1
-        }
-        END { exit bad }'
-}
-
-# Runs `<executable> --version` like the engine runs a CLI: as the runtime
-# user 65532, with an empty environment and a private home. TMPDIR is a child
-# of the home, since Codex warns when CODEX_HOME is at or under TMPDIR. No
-# account is involved; the output must name the pinned version.
-check_version() { # executable, version
-    home=$(mktemp -d)
-    install -d -m 0700 "$home/tmp"
-    chown 65532:65532 "$home" "$home/tmp"
-    out=$(setpriv --reuid=65532 --regid=65532 --clear-groups \
-        env -i PATH=/usr/bin:/bin HOME="$home" TMPDIR="$home/tmp" \
-        CODEX_HOME="$home" CLAUDE_CONFIG_DIR="$home" \
-        DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
-        "$1" --version </dev/null)
-    rm -rf "$home"
-    case "$out" in
-        *"$2"*) ;;
-        *) echo "$1 --version did not report $2" >&2; exit 1 ;;
-    esac
-}
-
 if [ "$INSTALL_CODEX_CLI" = 1 ]; then
     require "$CODEX_CLI_VERSION" '[0-9]+\.[0-9]+\.[0-9]+' \
         "CODEX_CLI_VERSION must be a release version such as 0.179.0"
@@ -182,7 +183,7 @@ if [ "$INSTALL_CODEX_CLI" = 1 ]; then
         /out/opt/codex/codex-package.json >/dev/null
     ln -s /opt/codex/bin/codex /out/bin/codex
     check_libraries /out/opt/codex/bin/codex
-    check_version /out/opt/codex/bin/codex "$CODEX_CLI_VERSION"
+    sh /usr/local/libexec/vendor-cli-check.sh codex /out/opt/codex/bin/codex "$CODEX_CLI_VERSION"
 fi
 
 if [ "$INSTALL_CLAUDE_CLI" = 1 ]; then
@@ -211,7 +212,7 @@ if [ "$INSTALL_CLAUDE_CLI" = 1 ]; then
     verify_sha256 "$work/claude" "$checksum"
     install -m 0755 "$work/claude" /out/bin/claude
     check_libraries /out/bin/claude
-    check_version /out/bin/claude "$CLAUDE_CLI_VERSION"
+    sh /usr/local/libexec/vendor-cli-check.sh claude /out/bin/claude "$CLAUDE_CLI_VERSION"
 fi
 
 rm -rf "$work"
@@ -220,7 +221,7 @@ EOF
 # Same Debian release as the builder, so the glibc the binary links matches.
 FROM gcr.io/distroless/cc-debian13:nonroot
 
-COPY --from=build /out/croffle-engine /usr/local/bin/croffle-engine
+COPY --from=build /out/croffle-engine /out/croffle /usr/local/bin/
 # The built web UI: root-owned and read-only for the runtime user, loaded
 # once at startup.
 COPY --from=web --chown=0:0 --chmod=u=rwX,go=rX /src/web/dist/ /usr/share/croffle/web/
@@ -228,6 +229,14 @@ ENV CROFFLE_WEB_ROOT=/usr/share/croffle/web
 # Vendor CLIs, if any: root-owned and read-only for the runtime user.
 COPY --from=vendor --chown=0:0 /out/opt/ /opt/
 COPY --from=vendor --chown=0:0 /out/bin/ /usr/local/bin/
+COPY --from=vendor --chown=0:0 --chmod=0755 /out/true /usr/bin/true
+# AI account profiles (CLI logins). Only the runtime user may enter it; mount
+# a persistent volume here (deploy/compose.yaml does), or every login is lost
+# when the container is recreated. Each COPY creates one entry inside a
+# directory that already exists, so it gets exactly this owner and mode.
+COPY --from=vendor --chown=0:0 --chmod=0755 /out/state/lib/ /var/lib/
+COPY --from=vendor --chown=65532:65532 --chmod=0700 /out/state/croffle/ /var/lib/croffle/
+ENV CROFFLE_AI_HOME=/var/lib/croffle/ai
 
 # The engine finds codex and claude on PATH; set it explicitly instead of
 # relying on the base image's default.
