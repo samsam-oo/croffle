@@ -74,7 +74,11 @@ Defaults for M4 until the owner accepts or replaces them.
    `POST /api/pair`, then uses `Authorization: Bearer <key>` for
    `/api/bots`, `/api/nodes`, and `/api/devices`, and authenticates `/ws`
    with a first binary `Authenticate` frame carrying the key and its last
-   cursor. Keys never appear in URLs, logs, or the page. It reconnects
+   cursor. Before posting a token it checks that its key store can be
+   read, so a refused store (including Android) leaves the token unused;
+   if saving the new key fails afterwards, it revokes the new device with
+   that key, and if the revoke fails it names the device to revoke by
+   hand. Keys never appear in URLs, logs, or the page. It reconnects
    with backoff (1 s doubling to 30 s) and resumes from its cursor,
    accumulates streamed deltas until the stored reply or an error,
    refreshes the roster when a bot event arrives, and polls nodes and
@@ -119,11 +123,14 @@ Defaults for M4 until the owner accepts or replaces them.
    It has no other native capabilities and reads no key or token from its
    environment. Android is a target platform, but M4 has no Android
    credential store: the key commands fail there with `unsupported`, so a
-   device key cannot be stored on Android and there is no plaintext or
+   device key cannot be stored on Android, the app refuses to pair there
+   before using the token, and there is no plaintext or
    web storage fallback (owner-approved, 2026-12-20). An Android Keystore
    store is remaining roadmap work. The quality runner compiles and tests
-   the crate for its host; bundling, signing, mobile builds, and running
-   the shell are manual and unverified.
+   the crate for its host; bundling, signing, and mobile builds are
+   manual and unverified, and the shell has run only as a release build
+   on Linux under Xvfb with a throwaway Secret Service, where it paired
+   and stayed paired across a restart.
 7. **Quality.** The quality runner also runs the offline image tests and
    a browser end-to-end demo against freshly built release binaries, a
    fresh database, an isolated home directory, and random loopback ports.
@@ -169,7 +176,9 @@ Defaults for M4 until the owner accepts or replaces them.
   relay plus noVNC, as a default.
 - Not part of M4: telemetry, push, channels, per-bot node sessions,
   external-event marking in the chat, a signed or published app, and a
-  run of the native shell on a real device.
+  run of the native shell on a real device. Telemetry, a proposed push
+  interface, channels, and external-event marking came with M5
+  ([0019](0019-m5-channels-hosted-push-and-telemetry.md)).
 
 ## Open questions
 

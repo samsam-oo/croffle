@@ -12,23 +12,34 @@ Pre-alpha. Milestone M1 is a runnable skeleton: an engine with a `/healthz`
 endpoint backed by PostgreSQL, a minimal offline node binary, a small
 protobuf schema with Rust and TypeScript codegen, a static web shell with
 light and dark themes, a local Docker Compose stack, and one quality runner.
-Milestone M2 adds the engine core: pairing and device keys, one shared
-conversation per engine over a WebSocket, chat through an AI adapter, and
-approval of risky `/run`, `/write`, and `/read` actions. Milestone M3 adds
-self-hosted nodes: a `croffle-node` program you pair and start yourself,
-per-node scopes, shell, file, and Computer Use actions, a screen relay, a
-checksum-verified installer, and a VM image definition. Milestone M4 adds
+Milestone M2 adds the engine core: pairing and device keys, one
+conversation per bot shared by all paired devices over a WebSocket, chat
+through an AI adapter, and approval of risky `/run`, `/write`, and
+`/read` actions. Milestone M3 adds self-hosted nodes: a `croffle-node`
+program you pair and start yourself, per-node scopes, shell, file, and
+Computer Use actions, a screen relay, a checksum-verified installer, and
+a VM image definition. Milestone M4 adds
 the app: the engine serves the web client, which pairs, chats, approves
 actions and nodes, shows a node's screen through noVNC, and lists and
-revokes devices, plus a Tauri shell for one engine origin. The quality
-runner drives the web client in headless Chromium against a local engine,
-node, and mock VNC server; nothing has been tested on a real desktop or
-VM, and the native shell has not been bundled or run as part of this work.
+revokes devices, plus a Tauri shell for one engine origin. Milestone M5
+adds optional services whose external endpoints are all unset by
+default: Slack, Discord, and Telegram channels that receive messages from
+one linked room each and reply with `/say` and `/react`, a proposed OLLO
+login and approval push interface, and telemetry and crash reporting,
+preselected on but sent only after an explicit first-use answer and only
+to an operator-set endpoint. The quality runner drives the web client in
+headless Chromium against a local engine, node, and mock VNC server, and
+tests the M5 services only against local
+mocks: no real Slack, Discord, Telegram, OLLO, or report endpoint has
+been called. Nothing has been tested on a real desktop, VM, or phone;
+the native shell has not been bundled, and its release build has run
+only on Linux under Xvfb with a throwaway Secret Service.
 Most documents in this repository describe agreed directions, not
 existing features; see [CONTEXT.md](CONTEXT.md#current-status),
 [ADR 0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md),
 [ADR 0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md),
-and [ADR 0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md).
+[ADR 0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md),
+and [ADR 0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md).
 
 ## Quick start
 
@@ -103,16 +114,29 @@ dc exec -T engine croffle-engine import codex < auth.json   # or: import claude
 ```
 
 The link `http://localhost:8080/#pair=<PAIRING_TOKEN>` is valid once for 5
-minutes. Open it in a browser: the app removes the token from the address
-bar, redeems it, and stores the device key it receives. You can also paste
-the link or the 64-character token into the app's "Pairing link or token"
-field. If the browser already holds a key for that address, the app asks
-before replacing it. The key survives closing the browser; "Disconnect" in the
-app forgets it on that browser, and revoking the device (in the app or
-with `croffle-engine revoke`) ends it everywhere. The key is bound to the
-exact address: open the app under the same scheme, host, and port you
-paired with. On `http://localhost` or `http://127.0.0.1` the browser keeps
-the key encrypted under a non-extractable key in IndexedDB; on a LAN
+minutes and works only on the machine running the stack. To pair a
+browser, phone, or node on another machine of a trusted LAN (with
+`CROFFLE_BIND_ADDR` set, see above), create the link with that LAN
+origin instead of `localhost`, for example `croffle-engine pair device
+http://<LAN_IP>:8080`, and open the app at exactly that origin
+afterwards. Open the link in a browser: the app removes the token from
+the address bar, redeems it, and stores the device key it receives. You
+can also paste the link or the 64-character token into the app's
+"Pairing link or token" field. If the browser already holds a key for
+that address, the app asks
+before replacing it. Before it uses the link, the app checks that it can
+read its key store; if it cannot (a locked keychain, unreadable stored
+data, or Android), it says so and leaves the link unused. If storing the
+new key fails after the link was used, the app revokes the new device
+again; if that fails too, for example because the network dropped, it
+shows the device ID, which you then revoke from another device or with
+`croffle-engine revoke <ID>`. The key survives closing the browser;
+"Disconnect" in the app forgets it on that browser, and revoking the
+device (in the app or with `croffle-engine revoke`) ends it everywhere.
+The key is bound to the exact address: open the app under the same
+scheme, host, and port you paired with. On `http://localhost` or
+`http://127.0.0.1` the browser keeps the key encrypted under a
+non-extractable key in IndexedDB; on a LAN
 `http://` address browsers offer no Web Crypto, so the key is kept in
 clear in `localStorage`. Either way, script running on that address can
 read it; see
@@ -125,14 +149,16 @@ Validate the Compose file without starting it:
 `docker compose config` and `docker inspect` print the secrets from `.env`;
 do not share their output.
 
-### Native app shell (unverified)
+### Native app shell (largely unverified)
 
 `native/` (`croffle-native`) is a Tauri v2 window for one engine origin
 that keeps the device key in the OS credential store (never in web
-storage). It has not been bundled, signed, or run on any device as part of
-this work. `cargo build --workspace --release` compiles it into
-`target/release/croffle-native`; to run it on a desktop against an engine
-that serves the app:
+storage). It has not been bundled, signed, or run on a physical device,
+macOS, Windows, iOS, or Android; a release build was run only on Linux
+under Xvfb, where it paired and stayed paired across a restart with a
+throwaway Secret Service. `cargo build --workspace --release` compiles it
+into `target/release/croffle-native`; to run it on a desktop against an
+engine that serves the app:
 
 ```sh
 CROFFLE_ENGINE_ORIGIN=http://127.0.0.1:8080 cargo run -p croffle-native
@@ -147,10 +173,10 @@ or token into its pairing field, and pair again after switching origins.
 On Linux it needs a running, unlocked Secret Service keyring (for example
 GNOME Keyring or KWallet).
 Android is a target platform, but this milestone has no Android key store:
-the key commands fail closed there, so the shell cannot stay paired on
-Android, and there is no plaintext or web storage fallback (owner-approved,
-2026-12-20). Storing the key in the Android Keystore is remaining roadmap
-work.
+the key commands fail closed there, so the shell refuses to pair on
+Android (the link stays unused), and there is no plaintext or web storage
+fallback (owner-approved, 2026-12-20). Storing the key in the Android
+Keystore is remaining roadmap work.
 
 iOS (macOS with Xcode and the Tauri CLI 2, which this repository does not
 pin), with the origin set at build time:
@@ -192,6 +218,96 @@ push, publish, or share it (Claude Code is proprietary; Codex bundles
 third-party components). The build performs no login; credentials come
 only from `croffle-engine import` and stay sealed in PostgreSQL. See
 [docs/security.md](docs/security.md#opt-in-ai-clis).
+
+### Channels, OLLO login, and telemetry (optional, mock-tested only)
+
+Channels and the OLLO login are off, and no report endpoint is set, until
+you set their variables in `.env`; the commented block in
+[`.env.example`](.env.example) lists them with placeholders. The
+telemetry choice itself starts on but sends nothing before it is
+answered or without an endpoint. Empty means unset, and a partial or
+malformed set stops the engine at startup without printing the value.
+Any of them needs network egress, so add `deploy/compose.egress.yaml` to
+every `up`
+(`dc -f deploy/compose.egress.yaml up -d`, with `dc` defined above), and
+run only one engine while channels are linked. Tokens are read only from
+the environment, never stored in the database or logged; anyone who can
+read `.env` or the container environment has them. None of this has
+been run against the real services.
+
+**Channels.** Each platform receives messages from exactly one linked
+room over an outbound connection (no webhook, no public port) and puts
+them into the default bot's conversation, which every paired device
+sees, as external messages. They are never sent to the AI and never run
+anything. Pair a device for the channels to act as, and give its ID
+(from `croffle-engine devices`) in
+`CROFFLE_CHANNEL_DEVICE`; while that device is revoked, channels stop.
+
+- Slack (Socket Mode): create an app, enable Socket Mode, and create an
+  app-level token with `connections:write` (`CROFFLE_SLACK_APP_TOKEN`).
+  Give the bot the scopes `chat:write`, `reactions:write`, and
+  `channels:history` (public) or `groups:history` (private), subscribe
+  to the bot events `message.channels` or `message.groups`, install it
+  (`CROFFLE_SLACK_TOKEN`, the bot token), and invite it to the channel
+  whose ID (`C…` or `G…`) goes into `CROFFLE_SLACK_ROOM`. No request URL
+  is needed. Direct messages are not supported.
+- Discord (Gateway): create a bot with the privileged Message Content
+  intent (`CROFFLE_DISCORD_TOKEN`), add it to the server with View
+  Channel, Read Message History, Send Messages, and Add Reactions on the
+  channel, and set the channel ID in `CROFFLE_DISCORD_ROOM`. Threads are
+  not followed.
+- Telegram (long polling): create a bot with BotFather
+  (`CROFFLE_TELEGRAM_TOKEN`), add it to the chat, and set the numeric
+  chat ID (negative for groups) in `CROFFLE_TELEGRAM_ROOM`. To receive
+  every group message, turn privacy mode off (`/setprivacy`) or make the
+  bot an admin; otherwise Telegram sends it only commands, mentions, and
+  replies. The bot must have no webhook set, and no other program may
+  poll it.
+
+Only text from people is taken: bot messages (the bot's own included),
+edits, and attachments are skipped, and very long messages are cut or
+skipped. Reply from the app's chat:
+
+```text
+/say slack Deploy finished.
+/react slack <MESSAGE_ID> thumbsup
+/react discord <MESSAGE_ID> <EMOJI>
+```
+
+Received messages are marked "External, untrusted" and show the
+`/react` line with their message ID; a reaction works only on a message
+received from that room. Slack takes emoji names, Discord a Unicode or
+custom `name:id` emoji, and Telegram only its own reaction set. Replies
+go only to the platform's linked room, as plain text without mentions,
+and are at most 2000 characters. Replies and reactions are sent without
+approval unless they look sensitive (for example contain `password`,
+`token`, a private key marker, a croffle key or pairing link, or a long
+random-looking string); then they wait for approval like a risky action,
+and if the linked room changed in the meantime, nothing is sent ("Not
+sent. The linked room changed since the approval."). The
+check is a heuristic and misses some secrets; see
+[docs/security.md](docs/security.md#m5-services).
+
+**OLLO login (proposed interface).** `CROFFLE_OLLO_URL` names an OLLO
+service origin; there is no default, and no real service exists yet.
+Under "OLLO account (optional)" in the app's Settings you enter a
+one-time code from OLLO (a masked field the app does not keep); the
+engine keeps the resulting session only in memory (a restart logs out)
+and, while logged in, sends one push per new approval request that says
+only that an approval is waiting. Logging out stops pushes at once.
+
+**Telemetry and crash reports.** On first use after pairing, the app asks
+"Share usage and crash reports?" with "Send usage and crash reports"
+switched on; "Save choice" records the answer for the whole engine, and
+any paired device can change it at any time under "Usage and crash
+reports" in Settings. Nothing is sent before that answer, after an
+opt-out (which also stops other open tabs and devices at once), or when
+`CROFFLE_REPORT_URL` (an `https` URL) is unset, the default. Once on, the
+app reports one `app_open` per page load and one `app_crash` on its
+first uncaught error, without any detail of the error; the engine sends
+each as `{"kind":"app_open"}` or `{"kind":"app_crash"}` plus its
+version, once, without any ID, message, stack, or content. The receiving
+server still sees the engine's address.
 
 ### Self-hosted nodes
 
