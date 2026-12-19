@@ -1,61 +1,29 @@
 //! Shared chat against a real database: one roster and conversation for
-//! every active device, approvals decided by any active device with the
-//! deciding device recorded, revoked or node keys locked out, and channel
-//! commands bound to the room linked when they were requested.
+//! every active device, AI turns stored as events with the echo provider,
+//! one turn per session, turns left open failed before the next one and on
+//! recovery, cancellation and approvals bound to the running turn,
+//! approvals decided by any active device with the deciding device
+//! recorded, revoked or node keys locked out, and typed channel commands
+//! treated as chat.
 
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use croffle_engine::ai::Adapter;
+use croffle_engine::ai::Ai;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::{self, Channels, Command, Sink};
-use croffle_engine::chat::{Action, Bot, Chat};
+use croffle_engine::chat::{self, Action, Bot, Chat};
 use croffle_engine::events::Events;
+use croffle_engine::nodes::Hub;
 use croffle_engine::{Fault, db, risk};
+use croffle_proto::v1;
 use sqlx::PgPool;
-use tokio::sync::{Notify, mpsc};
 
 use crate::support::TestDb;
 
 /// Deletes a path: the classifier must hold it for approval.
 const RISKY: &str = "/run rm -rf /srv/data";
-
-/// Replies with the prompt reversed, streamed as one delta. Like every
-/// adapter, it ignores a client that stopped listening.
-#[derive(Default)]
-struct Parrot {
-    calls: AtomicUsize,
-}
-
-#[async_trait::async_trait]
-impl Adapter for Parrot {
-    async fn complete(&self, prompt: &str, delta: mpsc::Sender<String>) -> Result<String, Fault> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        let reply: String = prompt.chars().rev().collect();
-        // A send fails only when the client went away; the stored reply
-        // still reaches every other device.
-        let _ = delta.send(reply.clone()).await;
-        Ok(reply)
-    }
-}
-
-/// Holds every reply until the test releases it.
-#[derive(Default)]
-struct Gate {
-    entered: Notify,
-    release: Notify,
-}
-
-#[async_trait::async_trait]
-impl Adapter for Gate {
-    async fn complete(&self, prompt: &str, _delta: mpsc::Sender<String>) -> Result<String, Fault> {
-        self.entered.notify_one();
-        self.release.notified().await;
-        Ok(prompt.to_owned())
-    }
-}
 
 /// A linked room that records every command sent to it and never
 /// receives anything.
@@ -125,14 +93,22 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn start(adapter: Arc<dyn Adapter>) -> Self {
+    /// A migrated database without an AI default, so every bot answers
+    /// with the echo provider.
+    async fn start() -> Self {
         let db = TestDb::create().await;
         let pool = db.pool().await;
         db::migrate(&pool).await.expect("migrate test database");
         let events = Events::new(pool.clone());
         Self {
             auth: Auth::new(pool.clone()),
-            chat: Chat::new(pool.clone(), events.clone(), adapter),
+            chat: Chat::new(
+                pool.clone(),
+                events.clone(),
+                // Echo never touches the AI root.
+                Ai::new(PathBuf::from("/nonexistent/croffle-ai")),
+                Hub::default(),
+            ),
             events,
             pool,
             db,
@@ -156,22 +132,27 @@ impl Fixture {
     }
 
     async fn log(&self) -> Vec<Row> {
-        self.events
-            .page(0)
-            .await
-            .expect("read events")
-            .into_iter()
-            .map(|e| {
+        let mut log = Vec::new();
+        loop {
+            let after = log.last().map_or(0, |(cursor, _)| *cursor);
+            let page = self.events.page(after).await.expect("read events");
+            if page.is_empty() {
+                return log.into_iter().map(|(_, row)| row).collect();
+            }
+            log.extend(page.into_iter().map(|e| {
                 (
-                    e.kind,
-                    e.actor_id,
-                    e.bot_id,
-                    e.session_id,
-                    e.approval_id,
-                    e.text,
+                    e.cursor,
+                    (
+                        e.kind,
+                        e.actor_id,
+                        e.bot_id,
+                        e.session_id,
+                        e.approval_id,
+                        e.text,
+                    ),
                 )
-            })
-            .collect()
+            }));
+        }
     }
 
     async fn approval(&self, id: i64) -> (String, i64, Option<i64>) {
@@ -184,6 +165,18 @@ impl Fixture {
         .expect("read approval")
     }
 
+    /// (ai_turn, cancel_requested, lease held) of `session`.
+    async fn session(&self, session: i64) -> (Option<i64>, bool, bool) {
+        sqlx::query_as(
+            "SELECT ai_turn, cancel_requested, lease IS NOT NULL \
+             FROM croffle.sessions WHERE id = $1",
+        )
+        .bind(session)
+        .fetch_one(&self.pool)
+        .await
+        .expect("read session")
+    }
+
     /// Bootstraps through `device` and returns the default bot.
     async fn default_bot(&self, device: i64) -> Bot {
         self.chat.bootstrap(device).await.expect("bootstrap");
@@ -193,10 +186,9 @@ impl Fixture {
 
     /// Sends `RISKY` from `device` and returns the pending approval's ID.
     async fn request_approval(&self, device: i64, bot: &Bot) -> i64 {
-        let (delta, _deltas) = mpsc::channel(8);
         let sent = self
             .chat
-            .send(device, bot.session_id, RISKY, &Channels::default(), delta)
+            .send(device, bot.session_id, RISKY, &Channels::default())
             .await;
         assert_eq!(sent, Ok(None));
         let log = self.log().await;
@@ -210,6 +202,46 @@ impl Fixture {
         approval_id
     }
 
+    /// Marks an AI turn of `device` running in `bot`'s session, as a run
+    /// in progress or one whose engine died would leave it, and returns it.
+    async fn open_turn(&self, device: i64, bot: &Bot) -> i64 {
+        let started = self
+            .events
+            .append(
+                device,
+                v1::Event {
+                    kind: "ai_started".into(),
+                    bot_id: bot.id,
+                    session_id: bot.session_id,
+                    ..v1::Event::default()
+                },
+            )
+            .await
+            .expect("append ai_started");
+        sqlx::query("UPDATE croffle.sessions SET ai_turn = $2 WHERE id = $1")
+            .bind(bot.session_id)
+            .bind(started.cursor)
+            .execute(&self.pool)
+            .await
+            .expect("open turn");
+        started.cursor
+    }
+
+    /// A pending approval of an AI tool call in `turn`.
+    async fn tool_approval(&self, device: i64, bot: &Bot, turn: i64) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO croffle.approvals (session_id, requested_by, action, ai_turn) \
+             VALUES ($1, $2, $3, $4) RETURNING id",
+        )
+        .bind(bot.session_id)
+        .bind(device)
+        .bind(RISKY)
+        .bind(turn)
+        .fetch_one(&self.pool)
+        .await
+        .expect("insert tool approval")
+    }
+
     async fn finish(self) {
         self.pool.close().await;
         self.db.drop_database().await;
@@ -220,10 +252,27 @@ fn kinds(log: &[Row]) -> Vec<&str> {
     log.iter().map(|row| row.0.as_str()).collect()
 }
 
+/// The log without streamed `ai_delta` events, whose cut is not fixed.
+fn settled(log: Vec<Row>) -> Vec<Row> {
+    log.into_iter().filter(|row| row.0 != "ai_delta").collect()
+}
+
+/// Checks that every echo turn's `ai_delta` texts start its reply.
+fn assert_deltas_start_replies(log: &[Row]) {
+    let mut streamed = String::new();
+    for (kind, _, _, _, _, text) in log {
+        match kind.as_str() {
+            "ai_started" => streamed.clear(),
+            "ai_delta" => streamed.push_str(text),
+            "assistant" => assert!(text.starts_with(&streamed), "{log:?}"),
+            _ => {}
+        }
+    }
+}
+
 #[tokio::test]
 async fn devices_share_one_roster_and_conversation() {
-    let parrot = Arc::new(Parrot::default());
-    let mut fx = Fixture::start(parrot.clone()).await;
+    let mut fx = Fixture::start().await;
     let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
 
     let (first, second) = tokio::join!(fx.chat.bootstrap(a), fx.chat.bootstrap(b));
@@ -247,27 +296,21 @@ async fn devices_share_one_roster_and_conversation() {
         ("Research", research)
     );
 
-    // A writes in the default session, B answers in the same one.
-    let (delta, mut deltas) = mpsc::channel(8);
-    assert_eq!(
-        fx.chat
-            .send(a, default.session_id, "hello", &Channels::default(), delta)
-            .await,
-        Ok(None)
-    );
-    assert_eq!(deltas.recv().await.as_deref(), Some("olleh"));
-    // B stopped listening before its reply: the reply is still stored.
-    let (delta, deltas) = mpsc::channel(8);
-    drop(deltas);
-    assert_eq!(
-        fx.chat
-            .send(b, default.session_id, "again", &Channels::default(), delta)
-            .await,
-        Ok(None)
-    );
-    assert_eq!(parrot.calls.load(Ordering::SeqCst), 2);
+    // A writes in the default session, B answers in the same one; each
+    // send returns once its reply is stored.
+    for (device, text) in [(a, "hello there"), (b, "again and again")] {
+        assert_eq!(
+            fx.chat
+                .send(device, default.session_id, text, &Channels::default())
+                .await,
+            Ok(None)
+        );
+    }
+    assert_eq!(fx.session(default.session_id).await, (None, false, false));
 
-    let log = fx.log().await;
+    let full = fx.log().await;
+    assert_deltas_start_replies(&full);
+    let log = settled(full);
     assert_eq!(
         kinds(&log),
         [
@@ -276,8 +319,10 @@ async fn devices_share_one_roster_and_conversation() {
             "bot",
             "session",
             "user",
+            "ai_started",
             "assistant",
             "user",
+            "ai_started",
             "assistant"
         ]
     );
@@ -296,37 +341,24 @@ async fn devices_share_one_roster_and_conversation() {
     );
     assert_eq!(log[3].1, b, "B created the second bot");
     let turn = |row: &Row| (row.0.clone(), row.1, row.2, row.3, row.5.clone());
+    let event = |kind: &str, device: i64, text: &str| {
+        (
+            kind.to_owned(),
+            device,
+            default.id,
+            default.session_id,
+            text.to_owned(),
+        )
+    };
     assert_eq!(
         log[4..].iter().map(turn).collect::<Vec<_>>(),
         [
-            (
-                "user".into(),
-                a,
-                default.id,
-                default.session_id,
-                "hello".into()
-            ),
-            (
-                "assistant".into(),
-                a,
-                default.id,
-                default.session_id,
-                "olleh".into()
-            ),
-            (
-                "user".into(),
-                b,
-                default.id,
-                default.session_id,
-                "again".into()
-            ),
-            (
-                "assistant".into(),
-                b,
-                default.id,
-                default.session_id,
-                "niaga".into()
-            ),
+            event("user", a, "hello there"),
+            event("ai_started", a, ""),
+            event("assistant", a, "hello there"),
+            event("user", b, "again and again"),
+            event("ai_started", b, ""),
+            event("assistant", b, "again and again"),
         ]
     );
     fx.finish().await;
@@ -334,8 +366,7 @@ async fn devices_share_one_roster_and_conversation() {
 
 #[tokio::test]
 async fn another_device_approves_and_the_first_decision_wins() {
-    let parrot = Arc::new(Parrot::default());
-    let mut fx = Fixture::start(parrot.clone()).await;
+    let mut fx = Fixture::start().await;
     let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
     let bot = fx.default_bot(a).await;
     assert!(risk::requires_approval(RISKY), "test premise");
@@ -347,7 +378,6 @@ async fn another_device_approves_and_the_first_decision_wins() {
         session_id: bot.session_id,
         bot_id: bot.id,
         text: RISKY.into(),
-        room: None,
     };
     assert_eq!(fx.chat.decide(b, approval, true).await, Ok(Some(action)));
     assert_eq!(
@@ -375,9 +405,8 @@ async fn another_device_approves_and_the_first_decision_wins() {
     assert_eq!(
         kinds(&log)[2..],
         ["user", "approval_requested", "approval_approved"],
-        "one decision event, no AI reply"
+        "one decision event, no AI turn"
     );
-    assert_eq!(parrot.calls.load(Ordering::SeqCst), 0);
 
     // Concurrent answers from two devices: exactly one is recorded.
     let approval = fx.request_approval(a, &bot).await;
@@ -407,7 +436,7 @@ async fn another_device_approves_and_the_first_decision_wins() {
 
 #[tokio::test]
 async fn denial_is_final_and_never_dispatches() {
-    let mut fx = Fixture::start(Arc::new(Parrot::default())).await;
+    let mut fx = Fixture::start().await;
     let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
     let bot = fx.default_bot(a).await;
     let approval = fx.request_approval(a, &bot).await;
@@ -454,7 +483,7 @@ async fn denial_is_final_and_never_dispatches() {
 
 #[tokio::test]
 async fn revoked_and_node_keys_are_locked_out() {
-    let mut fx = Fixture::start(Arc::new(Parrot::default())).await;
+    let mut fx = Fixture::start().await;
     let (a, b, c) = (
         fx.pair(Kind::Device).await,
         fx.pair(Kind::Device).await,
@@ -463,6 +492,7 @@ async fn revoked_and_node_keys_are_locked_out() {
     let node = fx.pair(Kind::Node).await;
     let bot = fx.default_bot(a).await;
     let approval = fx.request_approval(a, &bot).await;
+    let turn = fx.open_turn(a, &bot).await;
 
     fx.auth.revoke(b).await.expect("revoke b");
     let log = fx.log().await;
@@ -471,7 +501,6 @@ async fn revoked_and_node_keys_are_locked_out() {
         (node, Fault::Forbidden),
         (i64::MAX, Fault::Unauthorized),
     ] {
-        let (delta, _deltas) = mpsc::channel(8);
         assert_eq!(fx.chat.bootstrap(device).await, Err(fault));
         assert_eq!(fx.chat.list(device).await, Err(fault));
         assert_eq!(fx.chat.create(device, "intruder").await, Err(fault));
@@ -481,13 +510,18 @@ async fn revoked_and_node_keys_are_locked_out() {
         );
         assert_eq!(
             fx.chat
-                .send(device, bot.session_id, "hi", &Channels::default(), delta)
+                .send(device, bot.session_id, "hi", &Channels::default())
                 .await,
             Err(fault)
         );
         assert_eq!(fx.chat.decide(device, approval, true).await, Err(fault));
+        assert_eq!(
+            fx.chat.cancel(device, bot.session_id, turn).await,
+            Err(fault)
+        );
     }
     assert_eq!(fx.approval(approval).await, ("pending".into(), a, None));
+    assert_eq!(fx.session(bot.session_id).await, (Some(turn), false, false));
     assert_eq!(fx.log().await, log, "locked-out keys store nothing");
 
     // The requester is revoked too; a third active device can still decide.
@@ -500,7 +534,6 @@ async fn revoked_and_node_keys_are_locked_out() {
         session_id: bot.session_id,
         bot_id: bot.id,
         text: RISKY.into(),
-        room: None,
     };
     assert_eq!(fx.chat.decide(c, approval, true).await, Ok(Some(action)));
     assert_eq!(fx.approval(approval).await, ("approved".into(), a, Some(c)));
@@ -509,16 +542,14 @@ async fn revoked_and_node_keys_are_locked_out() {
 
 #[tokio::test]
 async fn allowed_actions_and_invalid_input() {
-    let parrot = Arc::new(Parrot::default());
-    let mut fx = Fixture::start(parrot.clone()).await;
+    let mut fx = Fixture::start().await;
     let a = fx.pair(Kind::Device).await;
     let bot = fx.default_bot(a).await;
     assert!(!risk::requires_approval("/run pwd"), "test premise");
 
-    let (delta, _deltas) = mpsc::channel(8);
     let sent = fx
         .chat
-        .send(a, bot.session_id, "/run pwd", &Channels::default(), delta)
+        .send(a, bot.session_id, "/run pwd", &Channels::default())
         .await;
     assert_eq!(
         sent,
@@ -526,27 +557,25 @@ async fn allowed_actions_and_invalid_input() {
             session_id: bot.session_id,
             bot_id: bot.id,
             text: "/run pwd".into(),
-            room: None,
         }))
     );
     let log = fx.log().await;
-    assert_eq!(kinds(&log)[2..], ["user"], "no approval and no AI reply");
-    assert_eq!(parrot.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(kinds(&log)[2..], ["user"], "no approval and no AI turn");
 
     let oversized = "x".repeat(croffle_proto::MAX_CHAT_TEXT_BYTES + 1);
+    // Built here so that no credential-shaped literal sits in the source.
+    let credential = format!("use Authorization: Bearer {}", "Zq9vT2".repeat(8));
     for (session, text) in [
         (bot.session_id, ""),
         (bot.session_id, " \n\t"),
         (bot.session_id, "nul\0byte"),
         (bot.session_id, oversized.as_str()),
+        (bot.session_id, credential.as_str()),
         (bot.session_id + 1000, "hello"),
         (0, "hello"),
     ] {
-        let (delta, _deltas) = mpsc::channel(8);
         assert_eq!(
-            fx.chat
-                .send(a, session, text, &Channels::default(), delta)
-                .await,
+            fx.chat.send(a, session, text, &Channels::default()).await,
             Err(Fault::Invalid)
         );
     }
@@ -576,205 +605,260 @@ async fn allowed_actions_and_invalid_input() {
 
 #[tokio::test]
 async fn one_turn_per_session_across_devices() {
-    let gate = Arc::new(Gate::default());
-    let mut fx = Fixture::start(gate.clone()).await;
+    let mut fx = Fixture::start().await;
     let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
     let bot = fx.default_bot(a).await;
+    let other = fx.chat.create(a, "other").await.expect("create");
 
-    let chat = fx.chat.clone();
-    let session = bot.session_id;
-    let first = tokio::spawn(async move {
-        let (delta, _deltas) = mpsc::channel(8);
-        chat.send(a, session, "first", &Channels::default(), delta)
-            .await
-    });
-    gate.entered.notified().await;
-    let (delta, _deltas) = mpsc::channel(8);
+    // Another turn holds the session's lease.
+    let hold = |expires: &'static str| {
+        sqlx::query(
+            "UPDATE croffle.sessions SET lease = nextval('croffle.session_leases'), \
+             lease_expires = now() + $2::interval WHERE id = $1",
+        )
+        .bind(bot.session_id)
+        .bind(expires)
+        .execute(&fx.pool)
+    };
+    hold("1 hour").await.expect("hold lease");
+    let log = fx.log().await;
+    for device in [a, b] {
+        assert_eq!(
+            fx.chat
+                .send(device, bot.session_id, "second", &Channels::default())
+                .await,
+            Err(Fault::Conflict)
+        );
+    }
+    assert_eq!(fx.log().await, log, "a refused turn stores nothing");
+
+    // Other bots answer meanwhile.
     assert_eq!(
         fx.chat
-            .send(b, session, "second", &Channels::default(), delta)
-            .await,
-        Err(Fault::Conflict)
-    );
-    gate.release.notify_one();
-    assert_eq!(first.await.expect("first turn"), Ok(None));
-
-    // The lease is free again right after the turn.
-    gate.release.notify_one();
-    let (delta, _deltas) = mpsc::channel(8);
-    assert_eq!(
-        fx.chat
-            .send(b, session, "third", &Channels::default(), delta)
+            .send(b, other, "elsewhere", &Channels::default())
             .await,
         Ok(None)
     );
-    gate.entered.notified().await;
 
-    // A cancelled turn frees its session in the background.
-    let chat = fx.chat.clone();
-    let cancelled = tokio::spawn(async move {
-        let (delta, _deltas) = mpsc::channel(8);
-        chat.send(a, session, "dropped", &Channels::default(), delta)
-            .await
-    });
-    gate.entered.notified().await;
-    cancelled.abort();
-    assert!(cancelled.await.expect_err("cancelled").is_cancelled());
-    let freed = async {
-        loop {
-            let held: bool =
-                sqlx::query_scalar("SELECT lease IS NOT NULL FROM croffle.sessions WHERE id = $1")
-                    .bind(session)
-                    .fetch_one(&fx.pool)
-                    .await
-                    .expect("read lease");
-            if !held {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(5), freed)
-        .await
-        .expect("lease released after cancellation");
+    // An expired lease belongs to a dead engine and is free again, and a
+    // finished turn frees its lease at once.
+    hold("-1 second").await.expect("expire lease");
+    for text in ["third", "fourth"] {
+        assert_eq!(
+            fx.chat
+                .send(b, bot.session_id, text, &Channels::default())
+                .await,
+            Ok(None)
+        );
+        assert_eq!(fx.session(bot.session_id).await, (None, false, false));
+    }
 
     let replies: Vec<_> = fx
         .log()
         .await
         .into_iter()
         .filter(|row| row.0 == "assistant")
-        .map(|row| (row.1, row.5))
+        .map(|row| (row.1, row.3, row.5))
         .collect();
-    assert_eq!(replies, [(a, "first".into()), (b, "third".into())]);
+    assert_eq!(
+        replies,
+        [
+            (b, other, "elsewhere".into()),
+            (b, bot.session_id, "third".into()),
+            (b, bot.session_id, "fourth".into()),
+        ]
+    );
     fx.finish().await;
 }
 
 #[tokio::test]
-async fn revocation_during_a_reply_stores_no_answer() {
-    let gate = Arc::new(Gate::default());
-    let mut fx = Fixture::start(gate.clone()).await;
+async fn cancellation_names_the_running_turn() {
+    let mut fx = Fixture::start().await;
+    let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
+    let bot = fx.default_bot(a).await;
+
+    // Nothing runs yet.
+    assert_eq!(
+        fx.chat.cancel(b, bot.session_id, 1).await,
+        Err(Fault::Conflict)
+    );
+    for (session, turn) in [(0, 1), (bot.session_id, 0), (bot.session_id + 1000, 1)] {
+        assert_eq!(fx.chat.cancel(b, session, turn).await, Err(Fault::Invalid));
+    }
+
+    // Any active device may cancel the running turn, named by its cursor;
+    // a stale cursor is refused.
+    let turn = fx.open_turn(a, &bot).await;
+    assert_eq!(
+        fx.chat.cancel(b, bot.session_id, turn - 1).await,
+        Err(Fault::Conflict)
+    );
+    assert_eq!(fx.session(bot.session_id).await, (Some(turn), false, false));
+    assert_eq!(fx.chat.cancel(b, bot.session_id, turn).await, Ok(()));
+    assert_eq!(fx.chat.cancel(a, bot.session_id, turn).await, Ok(()));
+    assert_eq!(fx.session(bot.session_id).await, (Some(turn), true, false));
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn tool_approvals_are_decided_only_for_their_running_turn() {
+    let mut fx = Fixture::start().await;
+    let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
+    let bot = fx.default_bot(a).await;
+    let turn = fx.open_turn(a, &bot).await;
+    let current = fx.tool_approval(a, &bot, turn).await;
+    let stale = fx.tool_approval(a, &bot, turn - 1).await;
+    let cancelled = fx.tool_approval(a, &bot, turn).await;
+
+    // The waiting turn dispatches an approved tool call, not the caller.
+    assert_eq!(fx.chat.decide(b, current, true).await, Ok(None));
+    assert_eq!(fx.approval(current).await, ("approved".into(), a, Some(b)));
+    assert_eq!(
+        fx.log().await.last(),
+        Some(&(
+            "approval_approved".into(),
+            b,
+            bot.id,
+            bot.session_id,
+            current,
+            String::new()
+        ))
+    );
+
+    // An earlier turn's call, or one of a turn being cancelled, is not
+    // decided at all.
+    let log = fx.log().await;
+    assert_eq!(fx.chat.decide(b, stale, true).await, Err(Fault::Conflict));
+    fx.chat
+        .cancel(b, bot.session_id, turn)
+        .await
+        .expect("cancel");
+    assert_eq!(
+        fx.chat.decide(b, cancelled, true).await,
+        Err(Fault::Conflict)
+    );
+    for approval in [stale, cancelled] {
+        assert_eq!(fx.approval(approval).await, ("pending".into(), a, None));
+    }
+    assert_eq!(fx.log().await, log);
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn turns_left_open_fail_before_the_next_turn_and_on_recovery() {
+    let mut fx = Fixture::start().await;
+    let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
+    let bot = fx.default_bot(a).await;
+
+    // A run that was dropped left its turn and a tool approval open; the
+    // next message closes both first, on behalf of the turn's device.
+    let turn = fx.open_turn(a, &bot).await;
+    let approval = fx.tool_approval(a, &bot, turn).await;
+    let before = fx.log().await.len();
+    assert_eq!(
+        fx.chat
+            .send(b, bot.session_id, "next one", &Channels::default())
+            .await,
+        Ok(None)
+    );
+    let log = settled(fx.log().await);
+    let row = |kind: &str, device: i64, approval: i64, text: &str| {
+        (
+            kind.to_owned(),
+            device,
+            bot.id,
+            bot.session_id,
+            approval,
+            text.to_owned(),
+        )
+    };
+    assert_eq!(
+        log[before..],
+        [
+            row("approval_denied", a, approval, "expired"),
+            row("ai_failed", a, 0, "unavailable"),
+            row("user", b, 0, "next one"),
+            row("ai_started", b, 0, ""),
+            row("assistant", b, 0, "next one"),
+        ]
+    );
+    assert_eq!(fx.approval(approval).await, ("denied".into(), a, Some(a)));
+    assert_eq!(fx.session(bot.session_id).await, (None, false, false));
+
+    // An engine that stopped mid-turn left the turn, its cancel request,
+    // and its lease; startup recovery fails the turn and frees the lease.
+    let turn = fx.open_turn(b, &bot).await;
+    sqlx::query(
+        "UPDATE croffle.sessions SET cancel_requested = true, \
+         lease = nextval('croffle.session_leases'), lease_expires = now() + interval '1 hour' \
+         WHERE id = $1",
+    )
+    .bind(bot.session_id)
+    .execute(&fx.pool)
+    .await
+    .expect("leave lease");
+    let before = fx.log().await.len();
+    chat::recover(&fx.pool).await.expect("recover");
+    chat::recover(&fx.pool).await.expect("recover again");
+    let log = fx.log().await;
+    assert_eq!(log[before..], [row("ai_failed", b, 0, "unavailable")]);
+    assert_eq!(fx.session(bot.session_id).await, (None, false, false));
+    assert_eq!(
+        fx.chat.cancel(a, bot.session_id, turn).await,
+        Err(Fault::Conflict)
+    );
+    assert_eq!(
+        fx.chat
+            .send(a, bot.session_id, "after restart", &Channels::default())
+            .await,
+        Ok(None)
+    );
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn typed_channel_commands_are_chat() {
+    let mut fx = Fixture::start().await;
     let a = fx.pair(Kind::Device).await;
     let bot = fx.default_bot(a).await;
+    let room = Linked::new("slack", "C-FIRST");
+    let channels = linked(a, &[&room]);
 
-    let chat = fx.chat.clone();
-    let session = bot.session_id;
-    let turn = tokio::spawn(async move {
-        let (delta, _deltas) = mpsc::channel(8);
-        chat.send(a, session, "hello", &Channels::default(), delta)
-            .await
-    });
-    gate.entered.notified().await;
-    fx.auth.revoke(a).await.expect("revoke");
-    gate.release.notify_one();
-    assert_eq!(turn.await.expect("turn"), Err(Fault::Unauthorized));
-    assert_eq!(kinds(&fx.log().await)[2..], ["user"]);
-    fx.finish().await;
-}
-
-#[tokio::test]
-async fn channel_commands_bind_the_room_linked_at_request() {
-    let parrot = Arc::new(Parrot::default());
-    let mut fx = Fixture::start(parrot.clone()).await;
-    let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
-    let revoked = fx.pair(Kind::Device).await;
-    let bot = fx.default_bot(a).await;
-    fx.auth.revoke(revoked).await.expect("revoke");
-    let first = Linked::new("slack", "C-FIRST");
-    let channels = linked(a, &[&first]);
-    let send = async |chat: &Chat, channels: &Channels, text: &str| {
-        let (delta, _deltas) = mpsc::channel(8);
-        chat.send(a, bot.session_id, text, channels, delta).await
-    };
-    let bound = |text: &str, room: &str| Action {
-        session_id: bot.session_id,
-        bot_id: bot.id,
-        text: text.into(),
-        room: Some(room.into()),
-    };
-
-    // Ordinary replies and reactions to the linked room never prompt.
     for text in [
         "/say slack hello",
         "/react slack 1712345678.000100 thumbsup",
+        "/say slack the token rotated",
+        "/say@1 slack hello",
+        "/say irc hello",
+        "/say discord hello",
     ] {
-        assert!(!risk::requires_approval(text), "test premise");
         assert_eq!(
-            send(&fx.chat, &channels, text).await,
-            Ok(Some(bound(text, "C-FIRST")))
-        );
-    }
-    let log = fx.log().await;
-    assert_eq!(kinds(&log)[2..], ["user", "user"], "no approval, no AI");
-
-    // Malformed commands and unlinked platforms store nothing and never
-    // reach the AI.
-    for (text, fault) in [
-        ("/say irc hello", Fault::Invalid),
-        ("/say@1 slack hello", Fault::Invalid),
-        ("/react slack 1", Fault::Invalid),
-        ("/say slack", Fault::Invalid),
-        ("/say discord hello", Fault::Unavailable),
-    ] {
-        assert_eq!(send(&fx.chat, &channels, text).await, Err(fault), "{text}");
-    }
-    assert_eq!(
-        send(&fx.chat, &Channels::default(), "/say slack hello").await,
-        Err(Fault::Unavailable)
-    );
-    // An inactive device learns nothing about commands or linked rooms.
-    for text in ["/say slack hello", "/say irc hello", "/say discord hello"] {
-        let (delta, _deltas) = mpsc::channel(8);
-        assert_eq!(
-            fx.chat
-                .send(revoked, bot.session_id, text, &channels, delta)
-                .await,
-            Err(Fault::Unauthorized),
+            fx.chat.send(a, bot.session_id, text, &channels).await,
+            Ok(None),
             "{text}"
         );
     }
-    assert_eq!(fx.log().await, log, "rejected commands store nothing");
-    assert_eq!(parrot.calls.load(Ordering::SeqCst), 0);
-
-    // Sensitive text waits for approval, bound to the room linked now.
-    let risky = "/say slack the password is hunter";
-    assert!(risk::requires_approval(risky), "test premise");
-    assert_eq!(send(&fx.chat, &channels, risky).await, Ok(None));
-    let (kind, _, _, _, approval, text) = fx.log().await.pop().expect("event");
+    let replies: Vec<_> = settled(fx.log().await)
+        .into_iter()
+        .filter(|row| row.0 == "assistant")
+        .map(|row| row.5)
+        .collect();
     assert_eq!(
-        (kind.as_str(), text.as_str()),
-        ("approval_requested", risky)
+        replies,
+        [
+            "/say slack hello",
+            "/react slack 1712345678.000100 thumbsup",
+            "/say slack the token rotated",
+            "/say@1 slack hello",
+            "/say irc hello",
+            "/say discord hello",
+        ]
     );
-    let room: Option<String> =
-        sqlx::query_scalar("SELECT room FROM croffle.approvals WHERE id = $1")
-            .bind(approval)
-            .fetch_one(&fx.pool)
-            .await
-            .expect("read room");
-    assert_eq!(room.as_deref(), Some("C-FIRST"));
-    let rewrite = sqlx::query("UPDATE croffle.approvals SET room = 'C-SECOND' WHERE id = $1")
-        .bind(approval)
-        .execute(&fx.pool)
-        .await;
-    assert!(rewrite.is_err(), "the bound room cannot be rewritten");
-
-    // After a restart that relinks Slack to another room, the approval
-    // still names the first room and the new link refuses it.
-    let restarted = Chat::new(fx.pool.clone(), fx.events.clone(), parrot.clone());
-    let second = Linked::new("slack", "C-SECOND");
-    let relinked = linked(a, &[&second]);
-    let action = restarted
-        .decide(b, approval, true)
+    let approvals: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.approvals")
+        .fetch_one(&fx.pool)
         .await
-        .expect("decide")
-        .expect("approved action");
-    assert_eq!(action, bound(risky, "C-FIRST"));
-    assert_eq!(
-        relinked
-            .dispatch(&fx.pool, b, &action.text, "C-FIRST")
-            .await,
-        Err(Fault::Conflict)
-    );
-    assert_eq!(second.sent(), Vec::<String>::new());
-    assert_eq!(first.sent(), Vec::<String>::new());
+        .expect("count approvals");
+    assert_eq!(approvals, 0, "no approval, nothing to dispatch");
+    assert_eq!(room.sent(), Vec::<String>::new());
     fx.finish().await;
 }

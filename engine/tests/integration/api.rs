@@ -674,3 +674,206 @@ async fn device_routes_are_strict_and_refuse_nodes() {
     );
     harness.finish().await;
 }
+
+async fn invite_node(addr: SocketAddr, key: &str) -> RawResponse {
+    post(addr, "/api/nodes/pair", &[JSON, &bearer(key)], "{}").await
+}
+
+/// Mints a node pairing token from the app and checks its form.
+async fn node_token(addr: SocketAddr, key: &str) -> String {
+    let response = invite_node(addr, key).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    let body = parse(&response);
+    let token = body["token"].as_str().expect("string token").to_owned();
+    assert!(
+        token.len() == 64
+            && token
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "{body}"
+    );
+    assert_eq!(
+        body.as_object().map(|fields| fields.len()),
+        Some(1),
+        "{body}"
+    );
+    token
+}
+
+async fn pairing_tokens(harness: &Harness) -> Vec<(Vec<u8>, String)> {
+    sqlx::query_as("SELECT hash, kind FROM croffle.pairing_tokens")
+        .fetch_all(&harness.pool)
+        .await
+        .expect("list pairing tokens")
+}
+
+#[tokio::test]
+async fn devices_invite_nodes_with_single_use_node_tokens() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let unauthorized = r#"{"error":"unauthorized"}"#;
+    let (_, device) = pair(&harness, Kind::Device).await;
+
+    let token = node_token(addr, &device).await;
+    // Only the digest is stored, and only as a node token.
+    let stored = pairing_tokens(&harness).await;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].1, "node");
+    let raw = hex::decode(&token).expect("hex token");
+    assert_ne!(stored[0].0, raw);
+    assert_eq!(
+        stored[0].0,
+        <sha2::Sha256 as sha2::Digest>::digest(&raw).to_vec()
+    );
+
+    // The invite never pairs a device, and that attempt leaves it unused.
+    post(addr, "/api/pair", &[JSON], &pair_body(&token, Kind::Device))
+        .await
+        .assert_json(401, unauthorized);
+    let response = post(addr, "/api/pair", &[JSON], &pair_body(&token, Kind::Node)).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    let paired = parse(&response);
+    assert_eq!(paired["kind"], "node", "{paired}");
+    let node = paired["key"].as_str().expect("string key");
+    assert_ne!(node, token);
+    for kind in [Kind::Node, Kind::Device] {
+        post(addr, "/api/pair", &[JSON], &pair_body(&token, kind))
+            .await
+            .assert_json(401, unauthorized);
+    }
+    assert!(pairing_tokens(&harness).await.is_empty());
+
+    // Each invite is a fresh token.
+    let first = node_token(addr, &device).await;
+    let second = node_token(addr, &device).await;
+    assert_ne!(first, second);
+    assert_ne!(first, token);
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn node_invites_need_an_active_device_and_are_bounded() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let invalid = r#"{"error":"invalid"}"#;
+    let forbidden = r#"{"error":"forbidden"}"#;
+    let unauthorized = r#"{"error":"unauthorized"}"#;
+    let target = "/api/nodes/pair";
+    let (_, device) = pair(&harness, Kind::Device).await;
+    let (_, node) = pair(&harness, Kind::Node).await;
+    let (revoked_id, revoked) = pair(&harness, Kind::Device).await;
+    revoke(addr, &device, revoked_id)
+        .await
+        .assert_json(200, &listed(revoked_id, "device", true));
+
+    // Nodes, revoked devices, and missing or unknown keys mint nothing.
+    invite_node(addr, &node).await.assert_json(403, forbidden);
+    invite_node(addr, &revoked)
+        .await
+        .assert_json(401, unauthorized);
+    invite_node(addr, &"0".repeat(64))
+        .await
+        .assert_json(401, unauthorized);
+    post(addr, target, &[JSON], "{}")
+        .await
+        .assert_json(401, unauthorized);
+    post(
+        addr,
+        target,
+        &[
+            JSON,
+            &bearer(&device),
+            "Origin: https://attacker.example.com",
+        ],
+        "{}",
+    )
+    .await
+    .assert_json(403, forbidden);
+    post(
+        addr,
+        &format!("{target}?x=1"),
+        &[JSON, &bearer(&device)],
+        "{}",
+    )
+    .await
+    .assert_json(400, invalid);
+
+    // Only the empty JSON object is an invite request; a kind cannot be
+    // chosen.
+    let auth = bearer(&device);
+    for (headers, body, status, expected) in [
+        (
+            &[auth.as_str()][..],
+            "{}",
+            415,
+            r#"{"error":"unsupported_media_type"}"#,
+        ),
+        (&[JSON, auth.as_str()][..], "", 400, invalid),
+        (&[JSON, auth.as_str()][..], "[]", 400, invalid),
+        (&[JSON, auth.as_str()][..], "null", 400, invalid),
+        (
+            &[JSON, auth.as_str()][..],
+            r#"{"kind":"device"}"#,
+            400,
+            invalid,
+        ),
+        (
+            &[JSON, auth.as_str()][..],
+            r#"{"kind":"node"}"#,
+            400,
+            invalid,
+        ),
+        (&[JSON, auth.as_str()][..], "{} {}", 400, invalid),
+    ] {
+        post(addr, target, headers, body)
+            .await
+            .assert_json(status, expected);
+    }
+    let response = support::get(addr, target).await;
+    response.assert_json(405, r#"{"error":"method_not_allowed"}"#);
+    assert_eq!(response.header("allow"), Some("POST"));
+    assert!(pairing_tokens(&harness).await.is_empty());
+
+    // At most MAX_NODE_INVITES unexpired node tokens exist at once.
+    let max = usize::try_from(croffle_engine::auth::MAX_NODE_INVITES).expect("small bound");
+    let mut tokens = Vec::new();
+    for _ in 0..max {
+        tokens.push(node_token(addr, &device).await);
+    }
+    invite_node(addr, &device)
+        .await
+        .assert_json(429, r#"{"error":"limited"}"#);
+    assert_eq!(pairing_tokens(&harness).await.len(), max);
+
+    // Redeeming one frees a slot; so does expiry.
+    let response = post(
+        addr,
+        "/api/pair",
+        &[JSON],
+        &pair_body(&tokens[0], Kind::Node),
+    )
+    .await;
+    assert_eq!(response.status, 200, "{response:?}");
+    node_token(addr, &device).await;
+    invite_node(addr, &device)
+        .await
+        .assert_json(429, r#"{"error":"limited"}"#);
+    sqlx::query("UPDATE croffle.pairing_tokens SET expires_at = now() - interval '1 second'")
+        .execute(&harness.pool)
+        .await
+        .expect("expire pairing tokens");
+    let fresh = node_token(addr, &device).await;
+    assert_eq!(pairing_tokens(&harness).await.len(), 1);
+    // Expired invites no longer pair.
+    post(
+        addr,
+        "/api/pair",
+        &[JSON],
+        &pair_body(&tokens[1], Kind::Node),
+    )
+    .await
+    .assert_json(401, unauthorized);
+    let response = post(addr, "/api/pair", &[JSON], &pair_body(&fresh, Kind::Node)).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    harness.finish().await;
+}

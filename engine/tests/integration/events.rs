@@ -1,6 +1,6 @@
 //! The shared event log: actor attribution, cursor order under concurrent
-//! writers on separate engine instances, bounded replay, validation, and
-//! append-only enforcement.
+//! writers on separate engine instances, bounded replay, validation
+//! including the credential guard, and append-only enforcement.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
@@ -160,6 +160,15 @@ async fn invalid_events_are_rejected_before_storage() {
         ..user("x")
     };
     assert_eq!(events.append(actor, negative).await, Err(Fault::Invalid));
+    // Credential-shaped text never reaches the log, whatever the kind.
+    let bearer = format!("Authorization: Bearer {}", "Ab1".repeat(8));
+    for kind in ["user", "assistant", "ai_delta", "result", "channel"] {
+        let event = v1::Event {
+            kind: kind.to_owned(),
+            ..user(bearer.clone())
+        };
+        assert_eq!(events.append(actor, event).await, Err(Fault::Invalid));
+    }
     assert_eq!(events.append(0, user("x")).await, Err(Fault::Invalid));
     // The actor must be a paired device.
     assert!(events.append(actor + 1000, user("x")).await.is_err());
@@ -188,16 +197,18 @@ async fn stored_events_cannot_be_changed_or_removed() {
     let events = Events::new(pool.clone());
     let stored = events.append(actor, user("keep")).await.expect("append");
 
-    let refused = Some("42501".to_owned());
-    for statement in [
-        "UPDATE croffle.events SET text = 'changed'",
-        "DELETE FROM croffle.events",
-        "DELETE FROM croffle.events WHERE false",
-        "TRUNCATE croffle.events",
+    for (statement, refused) in [
+        ("UPDATE croffle.events SET text = 'changed'", "42501"),
+        ("DELETE FROM croffle.events", "42501"),
+        ("DELETE FROM croffle.events WHERE false", "42501"),
+        // Referenced by channel_messages.event_cursor, so a plain TRUNCATE
+        // fails on the foreign key first; CASCADE reaches the trigger.
+        ("TRUNCATE croffle.events", "0A000"),
+        ("TRUNCATE croffle.events CASCADE", "42501"),
     ] {
         assert_eq!(
-            sqlstate(sqlx::query(statement).execute(&pool).await),
-            refused,
+            sqlstate(sqlx::query(statement).execute(&pool).await).as_deref(),
+            Some(refused),
             "{statement}"
         );
     }
