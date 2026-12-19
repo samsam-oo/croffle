@@ -3,8 +3,8 @@
 - Status: living skeleton
 - Date: 2026-12-19
 
-Only the M1 skeleton, the M2 engine core, and the M3 self-hosted node
-described under
+Only the M1 skeleton, the M2 engine core, the M3 self-hosted node, and the
+M4 app described under
 [Implementation boundaries](#implementation-boundaries) exist; rules and
 mitigations not listed there are not implemented. This document records the
 assets, trust boundaries, decided rules, and proposed mitigations. Only the
@@ -71,6 +71,13 @@ built. To report a vulnerability, see [SECURITY.md](../SECURITY.md).
   short TTL, are stored only as hashes, and pairing attempts are rate limited.
 - After pairing, each device receives its own key. Devices can be revoked from
   the app.
+- Device keys survive a browser or app restart (owner clarification,
+  2026-12-19): on the web encrypted under a non-extractable Web Crypto key
+  in IndexedDB when available, otherwise in `localStorage`; in the native
+  app only in the OS keychain, failing closed. Nothing else, and no chat,
+  is persisted. This gives no protection against same-origin script or a
+  plain-HTTP attacker
+  ([ADR 0007](adr/0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys)).
 - Nodes pair the same way and must be approved in the app with explicit
   per-node scopes (shell, files, screen).
 - Permissions are open by default inside a paired engine; risky actions
@@ -93,29 +100,33 @@ built. To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 What the code exposes. These are implementation defaults from
 [ADR 0014](adr/0014-m1-workspace-and-tooling.md),
 [ADR 0015](adr/0015-local-network-transport-and-ingress.md),
-[ADR 0016](adr/0016-m2-core-pairing-events-chat-approvals.md), and
-[ADR 0017](adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)
-(all proposed; the owner approved parts of 0016 and 0017 as defaults),
-not decisions. There are no channels, push, telemetry, or web client yet,
-so none of those boundaries exist. Node risks are summarized under
-[M3 nodes](#m3-nodes).
+[ADR 0016](adr/0016-m2-core-pairing-events-chat-approvals.md),
+[ADR 0017](adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md), and
+[ADR 0018](adr/0018-m4-app-client-shell-and-device-credentials.md)
+(all proposed; the owner approved parts of 0016 and 0017 as defaults and
+directed the device key storage of 0018), not decisions. There are no
+channels, push, or telemetry yet, so none of those boundaries exist. Node
+risks are summarized under [M3 nodes](#m3-nodes), app and device key
+risks under [M4 app and device keys](#m4-app-and-device-keys).
 
 | Surface | Behavior |
 |---|---|
 | Engine ingress | Before routing, the client address must be loopback, private IPv4 (the three RFC 1918 ranges), link-local (IPv4 RFC 3927, IPv6 `fe80::/10`), or IPv6 ULA (`fc00::/7`); IPv4-mapped IPv6 is checked as IPv4. Unspecified, multicast, and broadcast addresses are always rejected. With `CROFFLE_PROXY_KEY`, non-loopback peers must send exactly one matching `X-Croffle-Proxy-Key` (constant-time compare) and exactly one `X-Forwarded-For` holding one bare IP; peer and client both pass the policy. Without a key, any `X-Croffle-Proxy-Key` or `X-Forwarded-For` is rejected. `Forwarded` and `X-Real-IP` are always rejected. A loopback request without proof or `X-Forwarded-For` is allowed (health check). Every rejection is the same `403` `{"error":"forbidden"}`. Proxy headers are stripped after admission. |
-| Engine HTTP | `GET`/`HEAD /healthz`: `200` when a database check succeeds within 2 s, otherwise `503` without error details. `POST /api/pair`, `GET`/`POST /api/bots`, `GET /ws`, `GET /api/nodes`, `POST /api/nodes/{id}/scopes`, `GET /api/nodes/{id}/screen`, and the node link `GET /node` are described below. Only the three `POST` routes accept a body: `application/json` (else `415`), at most 1 KiB (else `413`), unknown fields rejected. On `POST /api/*`, `GET /ws`, and `GET /api/nodes/{id}/screen`, an `Origin`, when present, must equal the request origin (scheme `http`, or `https` when Caddy with a valid proxy key sends `X-Forwarded-Proto: https`; `Host` authority, default ports normalized), else `403`; an absent `Origin` (non-browser client) is allowed. API errors are `{"error":"<code>"}` with `400`, `401`, `403`, `409`, `429`, or `503`. Everything else gets a fixed JSON error (`400` query string, `404`, `405`, `413` body, `414` URI over 2 KiB, `431` over 64 headers or 16 KiB head, `503` after 10 s). HTTP/1.1 only, 10 s header-read timeout, at most 512 connections. No CORS headers; `no-store`, `nosniff`, `no-referrer`, and a `default-src 'none'` CSP on every response. No debug endpoints. |
+| Engine HTTP | `GET`/`HEAD /healthz`: `200` when a database check succeeds within 2 s, otherwise `503` without error details. `POST /api/pair`, `GET`/`POST /api/bots`, `GET /ws`, `GET /api/nodes`, `POST /api/nodes/{id}/scopes`, `GET /api/nodes/{id}/screen`, `GET /api/devices`, `POST /api/devices/{id}/revoke`, the node link `GET /node`, and, when the web UI is loaded, `GET`/`HEAD /` and `/assets/{name}` are described below. Only the four `POST` routes accept a body: `application/json` (else `415`), at most 1 KiB (else `413`), unknown fields rejected. On `POST /api/*`, `GET /ws`, and `GET /api/nodes/{id}/screen`, an `Origin`, when present, must equal the request origin (scheme `http`, or `https` when Caddy with a valid proxy key sends `X-Forwarded-Proto: https`; `Host` authority, default ports normalized), else `403`; an absent `Origin` (non-browser client) is allowed. API errors are `{"error":"<code>"}` with `400`, `401`, `403`, `409`, `429`, or `503`. Everything else gets a fixed JSON error (`400` query string, `404`, `405`, `413` body, `414` URI over 2 KiB, `431` over 64 headers or 16 KiB head, `503` after 10 s). HTTP/1.1 only, 10 s header-read timeout, at most 512 connections. No CORS headers; `nosniff` and `no-referrer` on every response, and `no-store` plus a `default-src 'none'; frame-ancestors 'none'` CSP on every response except where the web UI sets its own (see Engine web UI). No debug endpoints. |
+| Engine web UI | `CROFFLE_WEB_ROOT` (at most 4096 bytes) names the built UI; unset means `web/dist` relative to the working directory, and the engine runs without UI when that directory does not exist, while a configured root that cannot be loaded stops startup. At startup the engine reads `index.html` and the regular files directly inside `assets/` into memory: names of ASCII letters, digits, `_`, `-`, and `.` (not leading, no `..`, at most 128 bytes) with a known media type (JavaScript, CSS, WOFF/WOFF2, SVG, PNG, JPEG, WebP, AVIF, GIF, ICO); directories, symbolic links, hidden and other files are skipped; at most 16 MiB per file, 64 MiB in total, and 1024 assets. Requests never touch the file system: `GET`/`HEAD /` serves the document and `/assets/{name}` an exact loaded name, both without a query string (else `400`); every other path, including unknown `/api/` routes, stays a JSON `404`, with no fallback document. The document has the CSP `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'` (no inline script or style, no third-party origin; `ipc:` and `http://ipc.localhost` are the Tauri IPC endpoints), `no-store`, and `Cross-Origin-Opener-Policy: same-origin`; assets get `Cache-Control: public, max-age=31536000, immutable`; both get `Cross-Origin-Resource-Policy: same-origin`. Load errors name neither paths nor contents. |
 | Pairing and device keys | `croffle-engine pair <device\|node> <base-url>` prints `<origin>/#pair=<token>` on stdout only. The base URL must be `http(s)://host[:port]` without credentials, path, query, or fragment; plain `http` only for `localhost` or loopback, private, link-local, or ULA IP literals. Tokens: 32 random bytes (64 lowercase hex), single-use, 5-minute TTL by the database clock, bound to their kind, stored only as SHA-256. `POST /api/pair` `{"token"}` returns `{"id","key","kind"}`; the key (32 random bytes, hex) is shown once and stored only as SHA-256. Every attempt, including malformed ones, counts against fixed 60 s windows in PostgreSQL: 10 per source (IPv4 address or IPv6 /64) and 100 in total, then `limited` without touching the token. Keys are checked against the database on every use: unknown or revoked → `unauthorized`, wrong kind → `forbidden`. A node starts pending, with no scopes, until it is granted some (see Node grants). |
-| Operator CLI | `croffle-engine devices` prints `id kind active\|revoked` per line, no keys; `croffle-engine revoke <id>` revokes once (idempotent; unknown ID fails); `croffle-engine grant <id> <shell,files,screen\|none>` sets the scopes of an active node (distinct lowercase names, comma-separated; `none` withdraws all; any other ID fails with `invalid`); `croffle-engine import <codex\|claude>` reads credentials from stdin (at most 64 KiB), never from arguments. Every command needs `DATABASE_URL`, applies migrations first, and exits `0`, `1` (failure), or `2` (usage). The CLI talks to the database directly and is trusted. No device can list, revoke, or manage another device. |
+| Operator CLI | `croffle-engine devices` prints `id kind active\|revoked` per line, no keys; `croffle-engine revoke <id>` revokes once (idempotent; unknown ID fails); `croffle-engine grant <id> <shell,files,screen\|none>` sets the scopes of an active node (distinct lowercase names, comma-separated; `none` withdraws all; any other ID fails with `invalid`); `croffle-engine import <codex\|claude>` reads credentials from stdin (at most 64 KiB), never from arguments. Every command needs `DATABASE_URL`, applies migrations first, and exits `0`, `1` (failure), or `2` (usage). The CLI talks to the database directly and is trusted. Devices list and revoke through the app routes below (Device management). |
+| Device management | `GET /api/devices` returns every paired device and node, revoked ones included, oldest first, as `[{"id","kind":"device"\|"node","revoked"}]`, never with key material. `POST /api/devices/{id}/revoke` with exactly the body `{}` revokes that device or node (the caller itself included) and returns it in the same form; repeating it is a no-op, an unknown or malformed ID is `invalid`. Both need `Authorization: Bearer <key>` of an active device (a node key gets `403`) and follow the JSON and `Origin` rules above. Live connections of a revoked key close at their next check (about 2 s). Any active device may revoke any device or node, the same trust as approvals and grants. |
 | Shared conversation | One bot and session roster and one event log per engine; every active device sees all of it. `GET /api/bots` returns `[{"id","name","session_id"}]` (creating the default bot and session once) and `POST /api/bots` `{"name"}` returns `201` `{"session_id"}`; both need `Authorization: Bearer <key>` of a device (a node key gets `403`). Bot names are 1 to 64 characters without control characters; at most 64 bots (else `limited`). One reply at a time per session, held by a database lease (a concurrent send gets `conflict`); an AI reply is cut off after 300 s. Every stored event carries `actor_id`, set by the engine from the authenticated device. |
 | Event log | `croffle.events` is append-only: a trigger refuses updates and deletes. A transaction-scoped advisory lock taken before cursor allocation keeps one writer across instances. Events are validated against the wire schema before storage. Token deltas are not stored. |
 | WebSocket `/ws` | Upgrade with subprotocol `croffle.v1` required (else `400`), no query string, `Origin` checked as above. The first frame must be a binary `Authenticate` within 10 s (else `unauthorized`, close 1008). Text, malformed, non-canonical, or unexpected frames (including a second `Authenticate`) get `invalid` and close 1007; frames over 64 KiB drop the connection. Unknown or revoked key → `unauthorized`, node key → `forbidden`, cursor beyond the log → `conflict`, each with close 1008. The device is checked again before every delivery (each wake and each 2 s poll) and every action, so a revoked device is closed within about 2 s. Replay in pages of 100, then `Ready`. One reply at a time per connection (a further `SendChat` waits until the previous reply is delivered), at most 32 queued deltas, 256 KiB write buffer, 10 s send timeout per frame. Deltas go only to the sending connection, before the stored event they complete; disconnecting does not cancel a reply. Errors carry only a code. |
 | Actions and approvals | `/run`, `/write`, `/read`, and `/computer` chat text is classified by the `risk` module (see [M2 risky actions](#m2-risky-actions)); every `/computer` action needs approval. Risky actions wait for approval; any active device decides, the first decision wins, later ones get `conflict`, and the deciding device is recorded. Authorization is checked again before dispatch. The engine never executes action text itself: a released action becomes one MCP `tools/call` task for a node (see [M3 nodes](#m3-nodes)). The node's text becomes a `result` event (at most 16 KiB); a failure becomes an `error` event whose text is a fault code: `invalid` (malformed action or JSON, or the node rejected the request), `unauthorized` (device revoked), `forbidden` (the named node lacks the scope), `conflict` (no `@<id>` and more than one eligible node), `unavailable` (no eligible online node, timeout, disconnect, or a malformed or failed reply), or `limited`. Either carries the releasing device as actor and keeps the approval ID. At most 4 approved actions run in the background per connection; more get `limited`. |
 | AI adapters | `CROFFLE_AI` selects `echo` (default), `codex`, or `claude`; `codex` and `claude` need the CLI on `PATH` and `CROFFLE_ACCOUNT_KEY`, or startup fails. Imported credentials (Codex `auth.json`, a Claude Code OAuth token from `claude setup-token`) are sealed with AES-256-GCM under `CROFFLE_ACCOUNT_KEY` with a random 96-bit nonce and the provider as associated data, one row per provider in `croffle.accounts`. Each run: one at a time, no shell, prompt on stdin (at most 64 KiB), output at most 16 KiB, 180 s timeout, stderr discarded. A fresh 0700 directory `croffle-ai-<random>` under `CROFFLE_AI_RUNTIME_DIR` (default `/dev/shm`; must be tmpfs or ramfs, checked every run) holds a 0700 `home/` (`HOME`, tool config, Codex `auth.json` with mode 0600), an empty 0700 `tmp/` (`TMPDIR`), and an empty 0700 `work/` (working directory); the whole directory is removed after the run, without overwriting. The environment is cleared except `PATH` (CLI directory, `/usr/local/bin:/usr/bin:/bin`), `HOME`, `TMPDIR`, and provider variables. Codex: `codex --disable shell_tool --disable unified_exec exec --sandbox read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules --color never -` with `CODEX_HOME`; a refreshed `auth.json` is sealed again. Claude Code: `claude --print --tools "" --output-format text --no-session-persistence --strict-mcp-config --disable-slash-commands` with `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, and `DISABLE_AUTOUPDATER=1`. Limits: the Codex shell-disabling flags come from the upstream source and are untried against a real CLI; prompt injection is not contained; the CLI still reaches its vendor over the network; processes it spawns are not killed with it. The CLIs are not in the default engine image, and the default Compose engine network has no egress: using them needs a private build with `INSTALL_CODEX_CLI=1` or `INSTALL_CLAUDE_CLI=1` and the `deploy/compose.egress.yaml` override (see [Opt-in AI CLIs](#opt-in-ai-clis)). Tests use fake executables only; the real CLIs are untested. |
-| Engine config | `DATABASE_URL` (required), `BIND_ADDR` (default `127.0.0.1:3000`), `RUST_LOG` (one level, default `info`; dependencies fixed at `warn`), `CROFFLE_ALLOW_PUBLIC` (unset or `0`; only `1` admits public addresses; anything else fails), `CROFFLE_PROXY_KEY` (optional, exactly 64 hex characters; never logged or echoed), `CROFFLE_AI` (`echo` default, `codex`, `claude`; anything else fails), `CROFFLE_ACCOUNT_KEY` (exactly 64 hex characters; needed for `codex`, `claude`, and `import`), `CROFFLE_AI_RUNTIME_DIR` (default `/dev/shm`). Invalid configuration or an unreachable database stops startup. The database URL is never logged. The database client has no TLS, so `sslmode=require` fails closed. |
+| Engine config | `DATABASE_URL` (required), `BIND_ADDR` (default `127.0.0.1:3000`), `RUST_LOG` (one level, default `info`; dependencies fixed at `warn`), `CROFFLE_ALLOW_PUBLIC` (unset or `0`; only `1` admits public addresses; anything else fails), `CROFFLE_PROXY_KEY` (optional, exactly 64 hex characters; never logged or echoed), `CROFFLE_AI` (`echo` default, `codex`, `claude`; anything else fails), `CROFFLE_ACCOUNT_KEY` (exactly 64 hex characters; needed for `codex`, `claude`, and `import`), `CROFFLE_AI_RUNTIME_DIR` (default `/dev/shm`), `CROFFLE_WEB_ROOT` (optional; see Engine web UI). Invalid configuration or an unreachable database stops startup. The database URL is never logged. The database client has no TLS, so `sslmode=require` fails closed. |
 | Engine database | The first migration creates a private `croffle` schema and revokes access from `PUBLIC`; later migrations add pairing tokens, pair attempts, devices, events, bots, sessions, approvals, sealed accounts, and node grants in that schema. |
 | Engine logs | One JSON line per request: method, route template (never the raw path or query), status, latency; a rejected request logs only `403` and a reason category, never addresses or header values. No headers or bodies; database errors only as a category and SQLSTATE. Keys, tokens, credentials, chat text, and action text are never logged. |
 | Compose stack | Only Caddy is published: service `caddy`, plain HTTP on `${CROFFLE_BIND_ADDR:-127.0.0.1}:8080`. Profile `https` adds `caddy-https` on the same address, port `8443`, with `tls internal` for `localhost` only: no ACME, no redirect, CA not installed anywhere. Both set the proxy key at runtime, replace `X-Forwarded-For` with the peer address, and drop other forwarding headers; admin API, config persistence, and access logs are off. The engine and PostgreSQL are on an internal network with no egress and no published ports; only the optional override `deploy/compose.egress.yaml`, which must be passed on every `up`, adds an unfiltered outbound `egress` network to the engine (no ports). `POSTGRES_PASSWORD`, `CROFFLE_DB_PASSWORD`, `CROFFLE_PROXY_KEY`, and `CROFFLE_ACCOUNT_KEY` are required, and `CROFFLE_AI` defaults to `echo`; Caddy also forwards `X-Forwarded-Proto`, which the engine trusts only with a valid proxy key. [`.env.example`](../.env.example) holds placeholders only, and a local `.env` is never committed. |
-| Containers | Engine: distroless non-root image (UID 65532), read-only root filesystem, all capabilities dropped, `no-new-privileges`. PostgreSQL: runs as `postgres`, all capabilities dropped, `no-new-privileges`. Caddy: image default root user but all capabilities dropped, read-only, `no-new-privileges`. |
+| Containers | Engine: distroless non-root image (UID 65532), read-only root filesystem, all capabilities dropped, `no-new-privileges`; the web UI, built in a separate stage from the pnpm lockfile, is root-owned and read-only in `/usr/share/croffle/web` (`CROFFLE_WEB_ROOT`). PostgreSQL: runs as `postgres`, all capabilities dropped, `no-new-privileges`. Caddy: image default root user but all capabilities dropped, read-only, `no-new-privileges`. |
 | Database roles | The `postgres` superuser is used only for bootstrap and only over the local socket. The engine connects as `croffle_engine` (login, no superuser, create-database, create-role, replication, or RLS bypass), owner of database `croffle` only so that it can run migrations. `CONNECT`/`TEMP` on database `postgres` is revoked from `PUBLIC`. |
 | Test database | Throwaway clusters on a private Unix socket with no TCP listener and trust authentication, removed after the run ([quality.md](quality.md#gate-commands)). |
 | Wire schema | `croffle_proto` validates before trusting input: size limits before parsing (64 KiB envelope, 16 KiB text), canonical encodings only (byte-compared round trip), no unknown fields, required positive IDs (defaults in [ADR 0014](adr/0014-m1-workspace-and-tooling.md) and [ADR 0016](adr/0016-m2-core-pairing-events-chat-approvals.md)). Used by `/ws`; `ChatMessage` stays an interop fixture only. The node link uses `NodeFrame` (`proto/croffle/v1/node.proto`) through the engine's `node_wire` module; the node has its own hand-written codec (`node/src/wire.rs`) with the same rules, checked against shared byte fixtures written into each side's tests. |
@@ -133,7 +144,10 @@ so none of those boundaries exist. Node risks are summarized under
 | Node screen link | `open` is answered with `close` unless the effective scopes include `screen` and `CROFFLE_VNC_PORT` names a port; the node then connects only to that port on `127.0.0.1` (5 s limit) and answers `opened`. One stream at a time; a second `open` gets `close`. RFB bytes are relayed both ways in chunks of at most 65536 bytes and never logged; ending the session or dropping the stream closes the local connection. |
 | Node installer | `image/install.sh --source <file\|https-url> --sha256 <64-hex> [--bin-dir <dir>]` (Linux and macOS): both arguments are mandatory and there is no default download location. The file is copied or downloaded (`https` only, TLS verified, `https`-only redirects; plain `http`, `file`, other schemes, and URLs with credentials are refused) into a private temporary directory, checked for size (at most 256 MiB), SHA-256, and executable format (ELF on Linux, Mach-O on macOS), and renamed atomically to `<bin-dir>/croffle-node` with mode 0755 (default `$HOME/.local/bin`, or `/usr/local/bin` for root). It never pairs, starts, installs a service, or edits `PATH` or profiles. The hash protects the binary, not the script: piping a downloaded script into `sh` runs whatever the server sent, so download it, read it, then run it. |
 | VM image | `image/build.sh` builds a NoCloud seed for a Debian 13 cloud image from a clean commit: `artifacts` (Docker, network, operator machine) builds the node and the default engine image with both opt-in CLI arguments `0`, pulls PostgreSQL and Caddy by digests from an operator-reviewed pins file, and adds the commit's source archive and licenses; `seed` (offline, deterministic) writes `SHA256SUMS` and a `user-data` that pins its hash, the first-boot script, and one SSH public key (password login and root login off); `iso` packs it. First boot (root, once) verifies the manifest hash and every file (no unlisted, missing, symbolic-link, special, or out-of-tree files), generates fresh engine secrets on the VM into `/etc/croffle/engine.env` (0600), loads the bundled images, and starts the stack on `127.0.0.1` with `CROFFLE_AI=echo`. It installs `croffle-node` for a system user `croffle-node` (not in the `docker` group) with `/var/lib/croffle-node/{work,state}` (0700) and the wrapper `croffle-node-session`, which runs the node as that user with a fixed environment (`CROFFLE_NODE_SCOPES=shell,files`); it never pairs or starts the node and installs no VNC server or Cua Driver. Debian packages (`docker.io`, `docker-compose`) come from apt's signed repositories. |
-| Web shell | Static sample content only (placeholder bots, a disabled composer and takeover, an empty preview, an About dialog), not connected to the engine or a node, and served by Vite, not by the engine. The light/dark choice is not persisted. |
+| Web client | Served by the engine (Engine web UI) and talking only to its own origin with path-only URLs: `POST /api/pair`, then the device key only in `Authorization: Bearer` for `/api/bots`, `/api/nodes`, and `/api/devices`, and only in the first binary `Authenticate` frame of `/ws` and of the screen relay. A `#pair=` fragment is taken from the address bar and history once, before the first render, and redeemed at most once (also under React StrictMode); the pairing field takes a bare 64-hex token or a link on the same origin, and links to other origins are refused. With a stored key, a link is redeemed only after the user agrees to replace it. `/ws` frames are bounded to 64 KiB both ways and decoded with the schema rules; IDs and cursors are exact `bigint`s, and JSON numbers a double cannot hold exactly are refused. It reconnects with backoff from 1 s doubling to 30 s, resumes from its last cursor, pings after 25 s of silence, and treats 60 s of silence as a dead socket; it polls nodes and devices every 15 s while online and reloads bots on a bot event. Events and the streamed reply live in memory only (at most 5000 events and 64 Ki characters of a reply); actions appear when the engine confirms them. `unauthorized` or `forbidden` on the socket, or `unauthorized` from the API, clears the stored key and every event and returns to pairing; "Disconnect" (after confirmation) clears this device's stored key without revoking it. Revoking a device in the Devices dialog asks for confirmation. Errors shown are fixed messages. The key is held in memory while the app runs and is never rendered or logged. The light/dark choice is not persisted. |
+| Device key storage | Only the device key is stored, chosen by platform: in the native shell the OS keychain only; in a browser that is a secure context with Web Crypto and IndexedDB (`https`, `localhost`, loopback addresses) the key is sealed with AES-GCM (256-bit key, 96-bit random IV, fixed associated data) under a non-extractable wrapping key generated anew on each save, both kept in IndexedDB database `croffle`, store `credentials`; elsewhere, for example plain `http` on a LAN address, the bare key in `localStorage` entry `croffle.device-key`. A key left in `localStorage` from an insecure visit moves into IndexedDB when the origin later offers Web Crypto. A store that fails, or holds a missing wrapping key, ciphertext that does not decrypt, or a value that is not a 64-hex key, is an error ("pair this device again"), never a reason to use another store. Clearing removes the key from IndexedDB and `localStorage`. `sessionStorage` is not used. |
+| Screen viewer | noVNC 1.7.0, loaded on first use before the relay socket opens (a failed load is retried next time). The client sends `Authenticate` with cursor `0` on `GET /api/nodes/{id}/screen` (same origin, `croffle.v1`), reads at most a 1 KiB `Error` refusal, and on the binary `ready` hands the open socket to noVNC in the same message callback, so no RFB byte is lost. The view starts view-only; "Take over" switches noVNC to interactive input until "Exit takeover", and "Stop preview" closes the session. A VNC login that the server asks for is requested in a dialog, sent once inside the relayed stream, and dropped; nothing is stored. The engine ends the stream when the device or the node's `screen` grant is no longer valid (Screen relay). |
+| Native shell | `croffle-native` (`native/`, Tauri v2, AGPL-3.0-or-later) opens one window, `main`, on one engine origin: `CROFFLE_ENGINE_ORIGIN` at run time (desktop only), else its value at build time, else `http://127.0.0.1:8080`. The origin must be `http(s)://host[:port]` without credentials, path, query, or fragment; plain `http` only for `localhost` or loopback, private, link-local, or ULA addresses; host names only ASCII letters, digits, hyphens, and dots. An invalid origin stops the shell (exit 1). Navigation to other origins, new windows and popups, downloads, and web permission requests other than notifications are refused; the drag-and-drop handler is off, the webview is incognito (no page data on disk), and developer tools exist only in debug builds. No plugins and no core Tauri API reach the page (`withGlobalTauri` off); a runtime capability grants only `load_key`, `save_key`, and `clear_key` to the remote engine origin (explicit port) in window and webview `main`, and none to local app URLs. Each call is checked again before it runs: the `main` webview in the `main` window, showing a page of the engine origin, authorized only through that capability; anything else gets `forbidden`. Errors are codes only: `forbidden`, `invalid` (a saved value that is not 64 lowercase hex), `corrupt` (a malformed stored entry, which is not cleared silently), `unavailable` (store locked, missing, or failed), `unsupported`. Keys go to the OS credential store, one entry per engine origin (service `croffle device key`, account the origin): Secret Service over D-Bus on Linux and the BSDs (a running, unlocked keyring such as GNOME Keyring or KWallet; 5 s bus timeout), the login keychain on macOS, the data protection keychain on iOS, and the Credential Manager with local, non-roaming persistence on Windows. Android has no store: every key command fails with `unsupported`, so pairing cannot persist there. There is no fallback to web storage or files. The iOS build merges `native/Info.ios.plist`, which sets `NSAllowsLocalNetworking` and `NSLocalNetworkUsageDescription` so plain HTTP to a LAN engine can load. |
 
 The rows above describe the implementation. The quality runner tests the
 engine HTTP and ingress behavior, configuration, pairing, the event log,
@@ -146,9 +160,16 @@ a mock VNC server on loopback). It does not start the Compose stack, a real
 desktop, a real VNC server, or a real Cua Driver, so the Caddy, container,
 TLS, database-role, and real-screen behavior is checked only when someone
 runs it. The installer and VM image rows are tested offline by
-`bash image/tests/run.sh`, which is not part of the quality runner and
-does not build, download, or boot anything; the image build and first
-boot are unverified.
+`bash image/tests/run.sh`, a quality gate since M4, which does not build,
+download, or boot anything; the image build and first boot are
+unverified. The web client, device key storage, screen viewer, device
+management, and engine web UI rows are covered by Vitest and engine tests
+and by the end-to-end demo in headless Chromium against the release
+engine and node and a mock VNC server
+([quality.md](quality.md#gate-commands)); the native shell's origin and
+command checks have unit tests, but the shell is compiled only for the
+quality host and never started, and no real OS credential store is used
+by a test.
 
 ## M2 risky actions
 
@@ -204,7 +225,8 @@ not every shell command or write.
   text itself; it sends released actions to a node
   ([M3 nodes](#m3-nodes)). Approval never widens a node's scopes or root.
 - **Shared approval.** Any active device can approve, including a stolen
-  but not yet revoked one; the operator CLI is the only revocation path.
+  but not yet revoked one, until it is revoked in the app (M4) or with the
+  operator CLI.
 
 ## M3 nodes
 
@@ -264,6 +286,69 @@ owner) adds self-hosted nodes. The details are in the
   Windows branches. Which of them the quality runner executes depends on
   its host (Linux in CI); Windows and macOS paths and every real-desktop
   path are unverified.
+
+## M4 app and device keys
+
+[ADR 0018](adr/0018-m4-app-client-shell-and-device-credentials.md)
+(proposed) adds the engine-served web client and the native shell. The
+owner directed on 2026-12-19 that device keys survive a restart and how
+they are stored
+([ADR 0007](adr/0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys)).
+The details are in the [implementation table](#implementation-boundaries).
+Known risks:
+
+- **Same-origin script reads the key.** The non-extractable Web Crypto key
+  only keeps the key material from being exported. Any script that runs in
+  the engine's origin can ask the browser to decrypt the stored device key,
+  and can use the key the running app holds in memory. That includes a
+  script injected through a bug, a tampered web build or engine image, and
+  a browser extension allowed on the page. The content security policy
+  (own origin only, no inline script) narrows injection; it does not
+  protect a key against script it allows. There is no guarantee against
+  same-origin JavaScript.
+- **`localStorage` fallback.** Where IndexedDB or Web Crypto is missing
+  (for example a LAN `http://` origin, which browsers treat as an insecure
+  context without `crypto.subtle`), the device key is stored in clear in
+  `localStorage`, readable by same-origin script and by anyone who can read
+  the browser profile on disk.
+- **Plain HTTP.** On `http://` the page, its scripts, the pairing token,
+  and the device key travel in clear. Anyone on the network path can read
+  the key, or change the page to add script that reads the stored key
+  later (see [Local network transport](#local-network-transport)). Use
+  loopback, a trusted LAN, or HTTPS.
+- **Origin binding.** Browser storage, and the native shell's single
+  trusted origin, are bound to scheme, host, and port. Opening the engine
+  under another address, port, or scheme starts unpaired; pairing there
+  creates a second device, and the key stored under the old origin stays
+  valid until it is revoked.
+- **Persistent keys.** A key stays on the device until it is revoked, the
+  user disconnects, or the engine answers `unauthorized`. Anyone who uses
+  that browser profile or device, or copies the profile, can act as that
+  device. There is no expiry, rotation, or local unlock. Revoke lost or
+  shared devices in the app (any active device can) or with
+  `croffle-engine revoke`.
+- **Shared revocation.** Any active device can revoke every device,
+  including the one in use and the owner's other devices. A stolen key can
+  therefore lock out the owner's devices; the operator CLI can always pair
+  a new device.
+- **Native keychain.** The native shell stores the key only in the OS
+  credential store and fails closed when it is unavailable. Any process
+  that the OS lets read that store entry (for example the same user's
+  processes on a Linux Secret Service without per-application access
+  control) can read the key. The keychain commands are offered only to the
+  main window on the configured engine origin; a compromised engine or
+  plain-HTTP attacker who controls that origin's script can still call
+  them.
+- **Screen takeover.** Takeover sends the user's mouse and keyboard input
+  to the node's desktop; preview is view-only, enforced by noVNC in the
+  browser, not by the relay. The relay allows one viewer per node, but
+  takeover does not lock out `computer` actions or a local user. noVNC
+  asks for a VNC password when the server requires one; the app does not
+  store it, but it travels inside the relayed stream, in clear on plain
+  HTTP.
+- **Not verified.** Browsers other than the Chromium used by the
+  end-to-end demo, the native shell on any platform, OS credential stores,
+  and mobile WebViews.
 
 ## Opt-in AI CLIs
 
@@ -380,7 +465,9 @@ owner decision or a requirement.
   ([M2 risky actions](#m2-risky-actions)), and how it treats untrusted
   content such as web pages or channel messages.
 - Key rotation and recovery for `CROFFLE_ACCOUNT_KEY`.
-- In-app device listing and revocation; M2 has only the operator CLI.
+- Whether every active device should be able to revoke every other device
+  (the M4 default), and expiry, rotation, or local unlock for stored device
+  keys ([ADR 0018](adr/0018-m4-app-client-shell-and-device-credentials.md)).
 - Certificate provisioning for public exposure
   ([ADR 0006](adr/0006-reverse-proxy-and-tls.md)).
 - `Host` checks against DNS rebinding, and whether the iOS app

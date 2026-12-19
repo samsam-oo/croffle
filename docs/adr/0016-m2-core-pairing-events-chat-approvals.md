@@ -18,6 +18,10 @@
   ([0017](0017-m3-self-hosted-nodes-and-computer-use-licensing.md)),
   authorized actions go to a paired node instead of ending as "no node
   available".
+- Note: item 3 describes M2. Since M4
+  ([0018](0018-m4-app-client-shell-and-device-credentials.md)), any active
+  device can also list and revoke devices in the app; the operator CLI
+  keeps both commands.
 
 ## Context
 
