@@ -5,6 +5,9 @@
 *.pem
 *.key
 secrets/
+# Default AI account profiles (CLI logins) of an engine run without
+# CROFFLE_AI_HOME, XDG_DATA_HOME, or HOME.
+.croffle-ai/
 
 # OS files
 .DS_Store

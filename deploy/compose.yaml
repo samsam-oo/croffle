@@ -11,16 +11,27 @@
 # are unset. Telemetry reporting sends nothing while CROFFLE_REPORT_URL is
 # unset; once it is set, the in-app usage and crash report choice is
 # preselected on and reports start after a paired user answers the first-use
-# question (see .env.example). Every one of them also needs the egress
-# override below.
+# question (see .env.example).
 #
-# Optional vendor CLIs (operator-only; see deploy/engine.Dockerfile): set
-# INSTALL_CODEX_CLI=1 and/or INSTALL_CLAUDE_CLI=1 in the env file, rebuild,
-# and add the egress override so the engine can reach the vendor:
-#   docker compose --env-file .env -f deploy/compose.yaml build engine
-#   docker compose --env-file .env -f deploy/compose.yaml \
-#     -f deploy/compose.egress.yaml up -d
-# Such an image contains third-party software: keep it local, never push it.
+# Vendor CLIs (see deploy/engine.Dockerfile): the engine image is built with
+# the OpenAI Codex CLI and Anthropic's Claude Code by default
+# (INSTALL_CODEX_CLI=1, INSTALL_CLAUDE_CLI=1 in the env file; set either to 0
+# to leave it out). The build downloads the pinned official releases on this
+# machine and verifies them. The image then contains third-party software you
+# may not redistribute: keep it local and never push, publish, or share it.
+# AI accounts sign in through the CLI from the app's settings; each account's
+# CLI login lives in its own directory on the `ai-profiles` volume.
+#
+# Outbound network: the engine joins the `egress` network and can reach the
+# internet (vendor APIs, linked channels, hosted push, telemetry), and with it
+# every address the Docker host can reach, including the host's LAN. To give
+# the engine no route out at all, add deploy/compose.isolated.yaml (see that
+# file); AI accounts other than echo and every outbound integration then fail.
+# Nothing in this stack filters egress. Where the host and its LAN must stay
+# out of reach, add host firewall rules for the subnet of the egress network
+# (`<project>_egress`, croffle_egress by default) as described in
+# docs/ai-engines.md; reapply them after a reboot or after the network is
+# recreated (for example after `down`), since its subnet can change.
 #
 # Only Caddy is published. The default service `caddy` serves plain HTTP on
 # ${CROFFLE_BIND_ADDR}:8080 (default 127.0.0.1, loopback only). To reach it
@@ -113,11 +124,13 @@ services:
     build:
       context: ..
       dockerfile: deploy/engine.Dockerfile
-      # Each 0 (default) or 1. Pinned versions and digests live in the
+      # Each 1 (default) or 0. Pinned versions and digests live in the
       # Dockerfile; override them with `build --build-arg NAME=value`.
+      # NEVER push, publish, or share an image built with either set to 1.
       args:
-        INSTALL_CODEX_CLI: ${INSTALL_CODEX_CLI:-0}
-        INSTALL_CLAUDE_CLI: ${INSTALL_CLAUDE_CLI:-0}
+        INSTALL_CODEX_CLI: ${INSTALL_CODEX_CLI:-1}
+        INSTALL_CLAUDE_CLI: ${INSTALL_CLAUDE_CLI:-1}
+    # Local name only: this image is for this machine and is never pushed.
     image: croffle-engine:local
     restart: unless-stopped
     depends_on:
@@ -131,22 +144,18 @@ services:
       CROFFLE_PROXY_KEY: ${CROFFLE_PROXY_KEY:?set CROFFLE_PROXY_KEY in the env file}
       # "1" disables the private-address check; anything else must stay "0".
       CROFFLE_ALLOW_PUBLIC: ${CROFFLE_ALLOW_PUBLIC:-0}
-      # Seals imported AI accounts; also read by `croffle-engine import`.
-      CROFFLE_ACCOUNT_KEY: ${CROFFLE_ACCOUNT_KEY:?set CROFFLE_ACCOUNT_KEY in the env file}
-      # echo (default) needs nothing else. codex and claude are opt-in: the
-      # default image does not contain those CLIs (the engine then refuses to
-      # start) and the internal backend network has no route out. Using one
-      # needs an image built with INSTALL_CODEX_CLI=1 or INSTALL_CLAUDE_CLI=1,
-      # an account imported with `croffle-engine import`, and the override
-      # deploy/compose.egress.yaml. Each run's credentials live only in a
-      # tmpfs directory under /dev/shm (CROFFLE_AI_RUNTIME_DIR).
+      # AI provider for a fresh database only: echo (default), codex, or
+      # claude. Afterwards each bot's provider, model, and account order are
+      # settings stored in the database and changed in the app; this value is
+      # no longer read for them. It must not be empty.
       CROFFLE_AI: ${CROFFLE_AI:-echo}
+      # The image sets CROFFLE_AI_HOME=/var/lib/croffle/ai, where the
+      # `ai-profiles` volume below is mounted.
       # Opt-in outbound integrations; each contacts nothing while its variables
       # are empty (see .env.example). Telemetry's in-app choice defaults to on,
       # but nothing is sent while CROFFLE_REPORT_URL is empty.
-      # Each reaches its provider only with deploy/compose.egress.yaml; none
-      # adds a listener, port, or webhook. Run a single engine container while
-      # any channel is linked.
+      # None adds a listener, port, or webhook. Run a single engine container
+      # while any channel is linked.
       CROFFLE_CHANNEL_DEVICE: ${CROFFLE_CHANNEL_DEVICE:-}
       CROFFLE_SLACK_TOKEN: ${CROFFLE_SLACK_TOKEN:-}
       CROFFLE_SLACK_APP_TOKEN: ${CROFFLE_SLACK_APP_TOKEN:-}
@@ -164,11 +173,22 @@ services:
     #     croffle-engine pair device http://localhost:8080
     #   docker compose ... exec engine croffle-engine devices
     #   docker compose ... exec engine croffle-engine revoke <ID>
-    #   docker compose ... exec -T engine croffle-engine import codex < auth.json
     # The pairing link carries a single-use token in its #fragment; give it
     # only to the device being paired.
+    volumes:
+      # CLI logins of every AI account, one 0700 directory per account,
+      # owned by the engine user (uid 65532; a fresh volume takes owner and
+      # mode from the image). Treat the volume as a secret: never copy it off
+      # this machine. `down --volumes` deletes it and every login with it.
+      - ai-profiles:/var/lib/croffle/ai
+    # The only other writable path: a private 0700 directory per AI turn
+    # holding the socket of the `croffle` helper (the channel tools the AI
+    # CLI runs) and a link to it; removed when the turn ends.
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777
     networks:
       - backend
+      - egress
     read_only: true
     cap_drop:
       - ALL
@@ -218,11 +238,14 @@ services:
 networks:
   # Only Caddy joins this network, to publish its port on the host.
   edge: {}
-  # Engine and database: no route outside the Compose stack. Only the opt-in
-  # deploy/compose.egress.yaml gives the engine a second, outbound network.
+  # Engine and database: no route outside the Compose stack.
   backend:
     internal: true
+  # Ordinary bridge with outbound NAT; only the engine joins it.
+  # deploy/compose.isolated.yaml makes it internal.
+  egress: {}
 
 volumes:
   postgres-data: {}
   caddy-data: {}
+  ai-profiles: {}

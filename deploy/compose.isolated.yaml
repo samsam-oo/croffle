@@ -1,0 +1,20 @@
+# Optional isolation override: the engine gets no route outside the Compose
+# stack. By default (deploy/compose.yaml alone) the engine reaches the
+# internet through the `egress` network; this file makes that network
+# internal instead, so nothing in the stack can connect out (Caddy still
+# publishes its port on the host as before).
+# Without egress, the Codex and Claude Code CLIs cannot reach their vendors,
+# so every AI account fails its sign-in, status check, and replies (bots set to
+# echo keep working), and linked chat channels, hosted push, and telemetry
+# fail too (channels retry with backoff). The CLIs are still in the image.
+# Pass it on every command that creates containers, after deploy/compose.yaml:
+#   docker compose --env-file .env -f deploy/compose.yaml \
+#     -f deploy/compose.isolated.yaml up -d
+# Switching an existing stack between isolated and default changes the
+# network, which Docker cannot do in place: run `down` (without --volumes, so
+# databases and logins stay) with the files the stack was started with, then
+# `up` with the new set. Running `up` later without this file restores egress.
+
+networks:
+  egress:
+    internal: true

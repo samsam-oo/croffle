@@ -1,7 +1,8 @@
 # Allowlist: the images are built from the repository root, but only the Rust
-# workspace and the web UI sources with their pnpm lockfile are sent to the
-# builder. Everything else (docs, deploy, git metadata, env files, keys, build
-# output) stays out of the context.
+# workspace, the web UI sources with their pnpm lockfile, and the vendor CLI
+# check script are sent to the builder. Everything else (docs, the rest of
+# deploy, git metadata, env files, keys, build output) stays out of the
+# context.
 *
 !Cargo.toml
 !Cargo.lock
@@ -13,6 +14,7 @@
 !pnpm-lock.yaml
 !pnpm-workspace.yaml
 !web/
+!deploy/vendor-cli-check.sh
 
 # Never send build output, generated code, test output, dependencies, or
 # secrets, even inside allowed dirs.
@@ -32,5 +34,6 @@ web/playwright-report/
 **/*.crt
 **/*.p12
 **/secrets/
+**/.croffle-ai/
 **/.DS_Store
 **/.git/
