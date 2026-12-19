@@ -66,7 +66,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Subscription login terms | open (risk) | Using subscription logins carries a terms-of-service risk, accepted at the same level as OpenMausBot. |
 | Certificate provisioning | open | DNS-01 or provisioning by the OLLO platform, since HTTP-01 needs ports 80/443 ([0006](docs/adr/0006-reverse-proxy-and-tls.md)). |
 | First demo target | proposed | "Chat with a bot in the app and run a command on the VM", in about two weeks. |
-| Design system | proposed | shadcn/ui on Tailwind v4 with CSS-variable tokens, enforced by lint rules; visual direction, lint tooling, and tweakcn use are open. Pending owner acceptance ([0013](docs/adr/0013-design-system.md)). |
+| Design system | proposed | shadcn/ui on Tailwind v4 with CSS-variable tokens, enforced by real ESLint rules so a violation fails lint, the quality gate, and CI (planned `lint:design`, does not exist yet). Open: the ESLint Tailwind plugin, the spacing scale (4px or other), the visual direction (token sets over an identical layout), and tweakcn use. Pending owner acceptance ([0013](docs/adr/0013-design-system.md)). |
 
 ## Out of scope
 

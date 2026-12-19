@@ -45,18 +45,31 @@ until it is filled in together with the code that implements it.
 | Unit tests | TBD | TBD | TBD |
 | Integration tests | TBD | TBD | TBD |
 | Build | TBD | TBD | TBD |
-| Design-system lint (proposed, [ADR 0013](adr/0013-design-system.md)) | n/a | n/a | TBD |
+| Design-system lint (proposed, [ADR 0013](adr/0013-design-system.md)) | n/a | n/a | planned: `lint:design` (does not exist yet) |
 | Run all required gates | TBD | TBD | TBD |
 
 ### Design-system lint (proposed)
 
 Proposed in [ADR 0013](adr/0013-design-system.md), which the project owner
-has not accepted yet. If accepted, the web UI gets a design-system lint gate
-that fails on hard-coded colors and Tailwind arbitrary values, on UI built
-outside the shared `ui/` components, and on Tailwind class-order or
-conflicting-class violations. The gate would run in the root quality runner
-and in CI, like the other gates. The tooling is to be decided; no command, rule set,
-runner, or CI job for it exists.
+has not accepted yet. If accepted, the web UI gets an ESLint-based
+design-system gate. A violation fails lint, and therefore fails the quality
+gate and CI. The gate covers five groups:
+
+1. ESLint with a Tailwind plugin (`eslint-plugin-better-tailwindcss` or
+   `eslint-plugin-tailwindcss`; not chosen).
+2. Tailwind class rules: no arbitrary values, only classes from the token
+   scale, no conflicting or duplicate classes, canonical class order, and
+   spacing limited to the agreed scale.
+3. TSX rules: no raw hex, `rgb()`, or `hsl()` colors and no inline `style`
+   colors or spacing.
+4. Custom local ESLint rules where plugins cannot help, such as importing UI
+   primitives only from the shared `ui/` package and no raw `<button>` or
+   `<input>` in feature code.
+5. Optional stylelint for the token CSS file only.
+
+The gate would run in the root quality runner and in CI, like the other
+gates. The planned command name is `lint:design`; it **does not exist yet**,
+and neither does any rule set, runner, or CI job for it.
 
 ## Test principles
 
