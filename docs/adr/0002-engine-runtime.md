@@ -1,0 +1,60 @@
+# 0002 — Engine runtime
+
+- Status: accepted
+- Date: 2026-12-19
+- Deciders: project owner
+
+## Context
+
+The engine (see [0001](0001-product-scope-and-architecture.md)) is a
+long-running server that hosts bots, holds the event log, and serves the web
+UI. It must be easy to install on a self-hosted machine and on OLLO cloud VMs,
+and it must support rolling updates.
+
+Bots are driven by agent CLIs such as Claude and Codex. These CLIs need to run
+next to the engine and keep their login state across restarts and upgrades.
+
+Nothing described here is implemented yet.
+
+## Decision
+
+- The engine is deployed with **Docker Compose**.
+- The engine is written in **Rust**, with **axum** as the preferred web
+  framework.
+- The Claude and Codex CLIs run **inside the engine image**. Their
+  authentication state is stored on **volumes**, not in the image.
+- The Claude CLI binary is **not bundled** in the repository or image layers we
+  publish. It is installed at build time or first run through the official
+  install path.
+- **Subscription login** is the default way to authenticate the CLIs. The
+  engine supports **multiple accounts with fallback** and **per-bot account**
+  assignment.
+
+## Alternatives considered
+
+- Other server languages or frameworks: not evaluated in depth; Rust with axum
+  is the stated preference.
+- Bundling the Claude CLI binary: rejected; it is installed through the
+  official path instead.
+- API-key-only authentication as the default: not chosen; subscription login is
+  the default.
+
+## Consequences
+
+- Docker Compose is a prerequisite for self-hosting.
+- Volumes holding CLI auth state contain credentials; they fall under the
+  secret-handling rules in [0012](0012-security-principles.md).
+- Installing the CLI at build or first run adds a network dependency and
+  version drift between installs; builds should pin or record the version used.
+- Multi-account fallback and per-bot accounts require the engine to track
+  account health and route each bot's work to the right account.
+- The Compose stack also includes the database and reverse proxy, see
+  [0004](0004-database.md) and [0006](0006-reverse-proxy-and-tls.md).
+
+## Open questions
+
+- Terms-of-service risk of using subscription login for automated bots. The
+  risk was accepted at the methodology-reference level and remains tracked in
+  [CONTEXT.md](../../CONTEXT.md).
+- License of the Codex CLI and whether it may be installed or redistributed in
+  the engine image. Tracked in [CONTEXT.md](../../CONTEXT.md).
