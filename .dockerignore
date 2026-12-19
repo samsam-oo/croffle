@@ -1,16 +1,30 @@
-# Allowlist: the engine image is built from the repository root, but only the
-# Rust workspace is sent to the builder. Everything else (docs, web, deploy,
-# git metadata, env files, keys, build output) stays out of the context.
+# Allowlist: the images are built from the repository root, but only the Rust
+# workspace and the web UI sources with their pnpm lockfile are sent to the
+# builder. Everything else (docs, deploy, git metadata, env files, keys, build
+# output) stays out of the context.
 *
 !Cargo.toml
 !Cargo.lock
 !engine/
+!native/
 !node/
 !proto/
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!web/
 
-# Never send build output, dependencies, or secrets, even inside allowed dirs.
+# Never send build output, generated code, test output, dependencies, or
+# secrets, even inside allowed dirs.
 **/target/
 **/node_modules/
+**/dist/
+native/gen/
+web/src/generated/
+web/test-results/
+web/playwright-report/
+**/coverage/
+**/*.tsbuildinfo
 **/.env
 **/.env.*
 **/*.pem

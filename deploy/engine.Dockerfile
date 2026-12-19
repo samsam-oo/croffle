@@ -1,8 +1,12 @@
 # syntax=docker/dockerfile:1
 
 # Engine image. Build from the repository root so the whole Cargo workspace
-# is available; .dockerignore keeps everything except the workspace out:
+# and the web UI sources are available; .dockerignore keeps everything else
+# (docs, build output, dependencies, secrets) out:
 #   docker build -f deploy/engine.Dockerfile -t croffle-engine:local .
+#
+# The image serves the production web UI, built here from the pnpm lockfile,
+# at / and /assets/ from CROFFLE_WEB_ROOT.
 #
 # Optional vendor CLIs (operator-only, off by default). Each build argument is
 # independent and must be 0 or 1:
@@ -15,13 +19,33 @@
 # `croffle-engine import`; the image holds no credentials.
 
 ARG RUST_VERSION=1.99.1
+ARG NODE_VERSION=24
+ARG PNPM_VERSION=12.14.0
+
+# Web UI. Its output is the same on every architecture, so it is built on
+# the build platform. The frozen lockfile pins every package; no install
+# script runs that the workspace does not allow.
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-trixie-slim AS web
+ARG PNPM_VERSION
+WORKDIR /src
+ENV CI=true
+RUN npm install --global --no-audit --no-fund "pnpm@${PNPM_VERSION}"
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY web/package.json web/
+RUN pnpm install --frozen-lockfile
+# The TypeScript protocol types are generated from proto/ during the build.
+COPY proto proto
+COPY web web
+RUN pnpm --dir web run build
 
 FROM rust:${RUST_VERSION}-slim-trixie AS build
 WORKDIR /src
 
-# Every workspace member must be present for Cargo to load the workspace.
+# Every workspace member must be present for Cargo to load the workspace;
+# only the engine is compiled (the app shell in native/ is not).
 COPY Cargo.toml Cargo.lock ./
 COPY engine engine
+COPY native native
 COPY node node
 COPY proto proto
 
@@ -197,6 +221,10 @@ EOF
 FROM gcr.io/distroless/cc-debian13:nonroot
 
 COPY --from=build /out/croffle-engine /usr/local/bin/croffle-engine
+# The built web UI: root-owned and read-only for the runtime user, loaded
+# once at startup.
+COPY --from=web --chown=0:0 --chmod=u=rwX,go=rX /src/web/dist/ /usr/share/croffle/web/
+ENV CROFFLE_WEB_ROOT=/usr/share/croffle/web
 # Vendor CLIs, if any: root-owned and read-only for the runtime user.
 COPY --from=vendor --chown=0:0 /out/opt/ /opt/
 COPY --from=vendor --chown=0:0 /out/bin/ /usr/local/bin/

@@ -2,6 +2,11 @@
 # Run from the repository root with an env file (see .env.example):
 #   docker compose --env-file .env -f deploy/compose.yaml up --build
 #
+# The engine image contains the built web UI and serves it at / through the
+# same Caddy ingress as the API, so the app opens at the published address
+# (for example http://localhost:8080) and a pairing link from
+# `croffle-engine pair device http://localhost:8080` opens it directly.
+#
 # Optional vendor CLIs (operator-only; see deploy/engine.Dockerfile): set
 # INSTALL_CODEX_CLI=1 and/or INSTALL_CLAUDE_CLI=1 in the env file, rebuild,
 # and add the egress override so the engine can reach the vendor:
