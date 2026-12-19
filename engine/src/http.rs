@@ -1,24 +1,36 @@
 //! HTTP routes and request hardening.
 //!
-//! The only route is `/healthz`. Every response is JSON, carries restrictive
-//! security headers, and has no CORS headers, so browsers keep the default
-//! same-origin policy.
+//! Routes: `/healthz` (readiness), `POST /api/pair`, `GET`/`POST /api/bots`
+//! (see [`crate::api`]), and `GET /ws` (see [`crate::socket`]). Every HTTP
+//! response carries restrictive security headers and no CORS headers, so
+//! browsers keep the default same-origin policy. Only the two JSON `POST`
+//! routes accept a request body, bounded by [`MAX_JSON_BYTES`]. The API and
+//! socket routes take no query string (credentials never travel in URLs) and
+//! refuse browser requests whose `Origin` is not the engine's own.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::header::{self, HeaderName, HeaderValue};
+use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use axum::http::{Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use sqlx::PgPool;
 
-use crate::db;
+use crate::ai::{self, Adapter};
+use crate::auth::Auth;
+use crate::chat::Chat;
+use crate::events::Events;
+use crate::ingress::ClientAddr;
+use crate::{Fault, api, db, socket};
 
 /// Longest accepted request target (path plus query), in bytes.
 pub const MAX_URI_LEN: usize = 2048;
+/// Largest accepted JSON request body, in bytes.
+pub const MAX_JSON_BYTES: usize = 1024;
 /// Upper bound for handling one request.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Upper bound for the database round trip of a readiness check.
@@ -34,26 +46,108 @@ const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
     (header::REFERRER_POLICY, "no-referrer"),
 ];
 
+/// Routes that accept a JSON body with `POST`.
+const JSON_ROUTES: [&str; 2] = ["/api/pair", "/api/bots"];
+
 /// Shared state of the HTTP layer.
 #[derive(Clone)]
 pub struct AppState {
-    pool: PgPool,
+    pub(crate) pool: PgPool,
+    pub(crate) auth: Auth,
+    pub(crate) events: Events,
+    pub(crate) chat: Chat,
 }
 
 impl AppState {
+    /// State whose bots answer with the [`ai::Echo`] adapter.
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self::with_adapter(pool, Arc::new(ai::Echo))
+    }
+
+    /// State whose bots answer with `adapter`, for example the one
+    /// [`ai::configured`] selects.
+    pub fn with_adapter(pool: PgPool, adapter: Arc<dyn Adapter>) -> Self {
+        let events = Events::new(pool.clone());
+        Self {
+            auth: Auth::new(pool.clone()),
+            chat: Chat::new(pool.clone(), events.clone(), adapter),
+            events,
+            pool,
+        }
     }
 }
 
 /// Builds the engine's HTTP application.
 pub fn router(state: AppState) -> Router {
+    let guarded = Router::new()
+        .route("/api/pair", post(api::pair).fallback(method_not_allowed))
+        .route(
+            "/api/bots",
+            get(api::bots)
+                .post(api::create_bot)
+                .fallback(method_not_allowed),
+        )
+        .route("/ws", get(socket::upgrade).fallback(method_not_allowed))
+        .route_layer(middleware::from_fn(guard));
     Router::new()
         .route("/healthz", get(healthz).fallback(method_not_allowed))
+        .merge(guarded)
         .fallback(not_found)
         .layer(middleware::from_fn(harden))
         .layer(middleware::from_fn(access_log))
         .with_state(state)
+}
+
+/// Checks shared by the API and socket routes: no query string, and a
+/// browser `Origin`, when present, equal to the engine's own origin.
+async fn guard(request: Request, next: Next) -> Response {
+    if request.uri().query().is_some() {
+        return fault(Fault::Invalid);
+    }
+    let same = request
+        .extensions()
+        .get::<ClientAddr>()
+        .is_some_and(|client| same_origin(request.headers(), client));
+    if !same {
+        return fault(Fault::Forbidden);
+    }
+    next.run(request).await
+}
+
+/// Whether the request carries no `Origin` (a non-browser client) or
+/// exactly one that names the origin the request was sent to: the scheme
+/// the client used (HTTPS only when the trusted proxy says so) and the
+/// `Host` authority, with default ports normalized. `Origin: null`, opaque,
+/// malformed, or duplicated values are refused.
+pub(crate) fn same_origin(headers: &HeaderMap, client: &ClientAddr) -> bool {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let Some(origin) = origins.next() else {
+        return true;
+    };
+    if origins.next().is_some() {
+        return false;
+    }
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let (Some(host), None) = (hosts.next(), hosts.next()) else {
+        return false;
+    };
+    let (Ok(origin), Ok(host)) = (origin.to_str(), host.to_str()) else {
+        return false;
+    };
+    if host.is_empty() || host.contains(['/', '\\', '@', '?', '#']) {
+        return false;
+    }
+    let scheme = if client.https() { "https" } else { "http" };
+    let (Ok(claimed), Ok(own)) = (
+        url::Url::parse(origin),
+        url::Url::parse(&format!("{scheme}://{host}")),
+    ) else {
+        return false;
+    };
+    // Browsers send the canonical serialization; anything else (a path,
+    // credentials, upper case, an explicit default port) is not an origin.
+    let claimed = claimed.origin();
+    claimed.is_tuple() && claimed.ascii_serialization() == origin && claimed == own.origin()
 }
 
 /// Readiness: 200 only when the database answers within
@@ -89,20 +183,37 @@ async fn not_found() -> Response {
     json(StatusCode::NOT_FOUND, r#"{"error":"not_found"}"#)
 }
 
+/// Responds with the JSON body `{"error":"<code>"}` and the status that
+/// matches `fault`.
+pub(crate) fn fault(fault: Fault) -> Response {
+    match fault {
+        Fault::Invalid => json(StatusCode::BAD_REQUEST, r#"{"error":"invalid"}"#),
+        Fault::Unauthorized => json(StatusCode::UNAUTHORIZED, r#"{"error":"unauthorized"}"#),
+        Fault::Forbidden => json(StatusCode::FORBIDDEN, r#"{"error":"forbidden"}"#),
+        Fault::Limited => json(StatusCode::TOO_MANY_REQUESTS, r#"{"error":"limited"}"#),
+        Fault::Conflict => json(StatusCode::CONFLICT, r#"{"error":"conflict"}"#),
+        Fault::Unavailable => json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            r#"{"error":"unavailable"}"#,
+        ),
+    }
+}
+
 /// Responds with a fixed JSON document.
-fn json(status: StatusCode, body: &'static str) -> Response {
+pub(crate) fn json(status: StatusCode, body: impl Into<axum::body::Body>) -> Response {
     (
         status,
         [(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         )],
-        body,
+        body.into(),
     )
         .into_response()
 }
 
-/// Rejects oversized targets and any request body, bounds handling time,
+/// Rejects oversized targets and request bodies (except on the JSON `POST`
+/// routes, which read at most [`MAX_JSON_BYTES`]), bounds handling time,
 /// and adds the security headers to every response.
 async fn harden(request: Request, next: Next) -> Response {
     let mut response = if request
@@ -111,8 +222,7 @@ async fn harden(request: Request, next: Next) -> Response {
         .is_some_and(|target| target.as_str().len() > MAX_URI_LEN)
     {
         json(StatusCode::URI_TOO_LONG, r#"{"error":"uri_too_long"}"#)
-    } else if declares_body(&request) {
-        // No route accepts a body yet, so any declared body is too large.
+    } else if declares_body(&request) && !accepts_body(&request) {
         json(
             StatusCode::PAYLOAD_TOO_LARGE,
             r#"{"error":"payload_too_large"}"#,
@@ -140,6 +250,25 @@ pub(crate) fn forbidden() -> Response {
     let mut response = json(StatusCode::FORBIDDEN, r#"{"error":"forbidden"}"#);
     add_security_headers(&mut response);
     response
+}
+
+/// Whether `request` is a `POST` to a JSON route whose declared length, if
+/// any, fits [`MAX_JSON_BYTES`]. Chunked bodies are bounded while reading.
+fn accepts_body(request: &Request) -> bool {
+    request.method() == Method::POST
+        && JSON_ROUTES.contains(&request.uri().path())
+        && request
+            .headers()
+            .get_all(header::CONTENT_LENGTH)
+            .iter()
+            .all(|value| {
+                value
+                    .to_str()
+                    .ok()
+                    .filter(|length| length.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|length| length.parse::<usize>().ok())
+                    .is_some_and(|length| length <= MAX_JSON_BYTES)
+            })
 }
 
 fn declares_body(request: &Request) -> bool {
@@ -195,6 +324,114 @@ mod tests {
         let custom = Method::from_bytes(b"EXFILTRATE").expect("valid extension method token");
         assert_eq!(method_label(&custom), "OTHER");
         assert_eq!(method_label(&Method::PATCH), "PATCH");
+    }
+
+    fn client(https: bool) -> ClientAddr {
+        let key = "ab".repeat(32);
+        let policy = crate::ingress::IngressPolicy::from_lookup(|name| {
+            (name == crate::ingress::PROXY_KEY).then(|| key.clone().into())
+        })
+        .expect("valid proxy key");
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            (crate::ingress::PROXY_KEY_HEADER, key.as_str()),
+            (crate::ingress::FORWARDED_FOR_HEADER, "127.0.0.1"),
+            (
+                HeaderName::from_static("x-forwarded-proto"),
+                if https { "https" } else { "http" },
+            ),
+        ] {
+            headers.insert(name, HeaderValue::from_str(value).expect("valid value"));
+        }
+        let peer = std::net::IpAddr::from([127, 0, 0, 1]);
+        policy.admit(peer, &mut headers).expect("admitted")
+    }
+
+    fn origin_allowed(host: Option<&str>, origins: &[&str], https: bool) -> bool {
+        let mut headers = HeaderMap::new();
+        if let Some(host) = host {
+            headers.insert(header::HOST, HeaderValue::from_str(host).expect("valid"));
+        }
+        for origin in origins {
+            headers.append(
+                header::ORIGIN,
+                HeaderValue::from_str(origin).expect("valid"),
+            );
+        }
+        same_origin(&headers, &client(https))
+    }
+
+    #[test]
+    fn origin_must_be_the_engines_own() {
+        let host = Some("localhost:8080");
+        assert!(origin_allowed(host, &[], false), "non-browser clients");
+        assert!(origin_allowed(host, &["http://localhost:8080"], false));
+        assert!(origin_allowed(
+            Some("LOCALHOST:8080"),
+            &["http://localhost:8080"],
+            false
+        ));
+        assert!(origin_allowed(
+            Some("engine.example.com"),
+            &["https://engine.example.com"],
+            true
+        ));
+        assert!(origin_allowed(
+            Some("engine.example.com:443"),
+            &["https://engine.example.com"],
+            true
+        ));
+        for bad in [
+            "null",
+            "https://localhost:8080",
+            "http://localhost:8081",
+            "http://localhost",
+            "http://evil.example.com",
+            "http://localhost:8080/",
+            "http://user@localhost:8080",
+            "HTTP://localhost:8080",
+            "file://localhost:8080",
+            "",
+        ] {
+            assert!(!origin_allowed(host, &[bad], false), "{bad}");
+        }
+        assert!(!origin_allowed(
+            host,
+            &["http://localhost:8080", "http://localhost:8080"],
+            false
+        ));
+        assert!(!origin_allowed(None, &["http://localhost:8080"], false));
+        assert!(!origin_allowed(
+            Some("localhost:8080@evil.example.com"),
+            &["http://evil.example.com"],
+            false
+        ));
+        // The scheme comes from the trusted proxy, not from the Origin.
+        assert!(!origin_allowed(
+            Some("engine.example.com"),
+            &["https://engine.example.com"],
+            false
+        ));
+    }
+
+    #[test]
+    fn only_json_routes_accept_bounded_bodies() {
+        let req = |method: Method, uri: &str, length: Option<&str>| {
+            let mut builder = Request::builder().method(method).uri(uri);
+            if let Some(length) = length {
+                builder = builder.header(header::CONTENT_LENGTH, length);
+            }
+            builder
+                .body(axum::body::Body::empty())
+                .expect("test request is well formed")
+        };
+        assert!(accepts_body(&req(Method::POST, "/api/pair", Some("1024"))));
+        assert!(accepts_body(&req(Method::POST, "/api/bots", None)));
+        assert!(!accepts_body(&req(Method::POST, "/api/pair", Some("1025"))));
+        assert!(!accepts_body(&req(Method::POST, "/api/pair", Some("+1"))));
+        assert!(!accepts_body(&req(Method::GET, "/api/bots", Some("1"))));
+        assert!(!accepts_body(&req(Method::POST, "/healthz", Some("1"))));
+        assert!(!accepts_body(&req(Method::POST, "/api/pair/", Some("1"))));
     }
 
     #[test]

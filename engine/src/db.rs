@@ -80,7 +80,7 @@ pub struct DbFailure {
 }
 
 impl DbFailure {
-    fn from_sqlx(err: &sqlx::Error) -> Self {
+    pub(crate) fn from_sqlx(err: &sqlx::Error) -> Self {
         let kind = match err {
             sqlx::Error::Configuration(_) => "configuration",
             sqlx::Error::Database(_) => "database",

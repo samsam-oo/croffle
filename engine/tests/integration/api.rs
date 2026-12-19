@@ -1,0 +1,345 @@
+//! JSON API: pairing over HTTP and the shared bot roster.
+
+use std::net::SocketAddr;
+
+use croffle_engine::auth::{Auth, Kind};
+use serde_json::Value;
+
+use crate::support::{self, Harness, RawResponse};
+
+const JSON: &str = "Content-Type: application/json";
+
+async fn post(addr: SocketAddr, target: &str, headers: &[&str], body: &str) -> RawResponse {
+    support::request_with_body(addr, "POST", target, headers, body).await
+}
+
+fn parse(response: &RawResponse) -> Value {
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/json"),
+        "{response:?}"
+    );
+    response.assert_security_headers();
+    serde_json::from_str(&response.body).expect("JSON body")
+}
+
+/// Issues a token directly and pairs it through `POST /api/pair`.
+async fn pair(harness: &Harness, kind: Kind) -> (i64, String) {
+    let token = Auth::new(harness.pool.clone())
+        .issue(kind)
+        .await
+        .expect("issue a pairing token");
+    let response = post(
+        harness.addr(),
+        "/api/pair",
+        &[JSON],
+        &format!(r#"{{"token":"{token}"}}"#),
+    )
+    .await;
+    assert_eq!(response.status, 200, "{response:?}");
+    let body = parse(&response);
+    let id = body["id"].as_i64().expect("numeric id");
+    let key = body["key"].as_str().expect("string key").to_owned();
+    assert!(id > 0, "{body}");
+    assert_eq!(body["kind"], kind.as_str(), "{body}");
+    assert_eq!(
+        body.as_object().map(|fields| fields.len()),
+        Some(3),
+        "{body}"
+    );
+    (id, key)
+}
+
+fn bearer(key: &str) -> String {
+    format!("Authorization: Bearer {key}")
+}
+
+async fn bots(addr: SocketAddr, key: &str) -> RawResponse {
+    support::request(addr, "GET", "/api/bots", &[&bearer(key)]).await
+}
+
+#[tokio::test]
+async fn pairing_redeems_a_token_exactly_once() {
+    let harness = Harness::start().await;
+    let token = Auth::new(harness.pool.clone())
+        .issue(Kind::Device)
+        .await
+        .expect("issue a pairing token");
+    let body = format!(r#"{{"token":"{token}"}}"#);
+
+    let first = post(harness.addr(), "/api/pair", &[JSON], &body).await;
+    assert_eq!(first.status, 200, "{first:?}");
+    let paired = parse(&first);
+    let key = paired["key"].as_str().expect("string key");
+    assert!(
+        key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "{paired}"
+    );
+    assert_eq!(paired["kind"], "device");
+
+    post(harness.addr(), "/api/pair", &[JSON], &body)
+        .await
+        .assert_json(401, r#"{"error":"unauthorized"}"#);
+
+    let (_, node_key) = pair(&harness, Kind::Node).await;
+    assert_ne!(node_key, key);
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn pairing_requests_are_strict() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let invalid = r#"{"error":"invalid"}"#;
+    let unknown_token = format!(r#"{{"token":"{}"}}"#, "0".repeat(64));
+    let unknown_token = unknown_token.as_str();
+    let unsupported = r#"{"error":"unsupported_media_type"}"#;
+
+    for (headers, body, status, expected) in [
+        (&[][..], unknown_token, 415, unsupported),
+        (
+            &["Content-Type: text/plain"][..],
+            unknown_token,
+            415,
+            unsupported,
+        ),
+        (
+            &["Content-Type: application/json-seq"][..],
+            unknown_token,
+            415,
+            unsupported,
+        ),
+        (&[JSON, JSON][..], unknown_token, 415, unsupported),
+        (&[JSON][..], "", 400, invalid),
+        (&[JSON][..], "{}", 400, invalid),
+        (&[JSON][..], r#"{"token":"a","extra":1}"#, 400, invalid),
+        (&[JSON][..], r#"{"token":"a","token":"b"}"#, 400, invalid),
+        (&[JSON][..], r#"{"token":1}"#, 400, invalid),
+        (&[JSON][..], r#"{"token":"a"} {}"#, 400, invalid),
+        (&[JSON][..], r#"["a"]"#, 400, invalid),
+    ] {
+        post(addr, "/api/pair", headers, body)
+            .await
+            .assert_json(status, expected);
+    }
+    post(addr, "/api/pair", &[JSON], unknown_token)
+        .await
+        .assert_json(401, r#"{"error":"unauthorized"}"#);
+    post(
+        addr,
+        "/api/pair",
+        &["Content-Type: application/json; charset=utf-8"],
+        unknown_token,
+    )
+    .await
+    .assert_json(401, r#"{"error":"unauthorized"}"#);
+
+    // A declared oversized body is refused from the head alone; a chunked
+    // one while it is read.
+    let declared = format!(
+        "Content-Length: {}",
+        croffle_engine::http::MAX_JSON_BYTES + 1
+    );
+    support::request(addr, "POST", "/api/pair", &[JSON, &declared])
+        .await
+        .assert_json(413, r#"{"error":"payload_too_large"}"#);
+    let chunked = format!(
+        "POST /api/pair HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{JSON}\r\n\
+         Transfer-Encoding: chunked\r\n\r\n800\r\n{}\r\n0\r\n\r\n",
+        " ".repeat(0x800)
+    );
+    support::send_raw(addr, chunked.as_bytes())
+        .await
+        .assert_json(413, r#"{"error":"payload_too_large"}"#);
+
+    // Credentials never travel in URLs.
+    post(addr, "/api/pair?token=x", &[JSON], unknown_token)
+        .await
+        .assert_json(400, invalid);
+    let response = support::get(addr, "/api/pair").await;
+    response.assert_json(405, r#"{"error":"method_not_allowed"}"#);
+    assert_eq!(response.header("allow"), Some("POST"));
+
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn browsers_may_only_call_from_the_engines_own_origin() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let token = Auth::new(harness.pool.clone())
+        .issue(Kind::Device)
+        .await
+        .expect("issue a pairing token");
+    let body = format!(r#"{{"token":"{token}"}}"#);
+
+    for origin in [
+        "Origin: https://attacker.example.com",
+        "Origin: null",
+        "Origin: https://localhost",
+        "Origin: http://localhost:1",
+    ] {
+        let response = post(addr, "/api/pair", &[JSON, origin], &body).await;
+        response.assert_json(403, r#"{"error":"forbidden"}"#);
+    }
+    // The token survived the refused attempts.
+    let response = post(
+        addr,
+        "/api/pair",
+        &[JSON, "Origin: http://localhost"],
+        &body,
+    )
+    .await;
+    assert_eq!(response.status, 200, "{response:?}");
+    assert!(
+        !response.has_header_prefix("access-control-"),
+        "{response:?}"
+    );
+    let key = parse(&response)["key"]
+        .as_str()
+        .expect("string key")
+        .to_owned();
+
+    let preflight = support::request(
+        addr,
+        "OPTIONS",
+        "/api/bots",
+        &[
+            "Origin: https://attacker.example.com",
+            "Access-Control-Request-Method: POST",
+            "Access-Control-Request-Headers: authorization, content-type",
+        ],
+    )
+    .await;
+    preflight.assert_json(403, r#"{"error":"forbidden"}"#);
+
+    let cross = support::request(
+        addr,
+        "GET",
+        "/api/bots",
+        &[&bearer(&key), "Origin: https://attacker.example.com"],
+    )
+    .await;
+    cross.assert_json(403, r#"{"error":"forbidden"}"#);
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn bots_need_an_active_device_key() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let unauthorized = r#"{"error":"unauthorized"}"#;
+
+    support::get(addr, "/api/bots")
+        .await
+        .assert_json(401, unauthorized);
+    bots(addr, &"0".repeat(64))
+        .await
+        .assert_json(401, unauthorized);
+    let (_, device_key) = pair(&harness, Kind::Device).await;
+    for header in [
+        format!("Authorization: bearer {device_key}"),
+        format!("Authorization: Basic {device_key}"),
+        format!("Authorization: Bearer  {device_key}"),
+    ] {
+        support::request(addr, "GET", "/api/bots", &[&header])
+            .await
+            .assert_json(401, unauthorized);
+    }
+    let twice = bearer(&device_key);
+    support::request(addr, "GET", "/api/bots", &[&twice, &twice])
+        .await
+        .assert_json(401, unauthorized);
+    support::request(addr, "GET", &format!("/api/bots?key={device_key}"), &[])
+        .await
+        .assert_json(400, r#"{"error":"invalid"}"#);
+
+    let (_, node_key) = pair(&harness, Kind::Node).await;
+    bots(addr, &node_key)
+        .await
+        .assert_json(403, r#"{"error":"forbidden"}"#);
+    post(
+        addr,
+        "/api/bots",
+        &[JSON, &bearer(&node_key)],
+        r#"{"name":"x"}"#,
+    )
+    .await
+    .assert_json(403, r#"{"error":"forbidden"}"#);
+
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn every_device_sees_the_same_roster() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let (first_id, first) = pair(&harness, Kind::Device).await;
+    let (_, second) = pair(&harness, Kind::Device).await;
+
+    let initial = bots(addr, &first).await;
+    assert_eq!(initial.status, 200, "{initial:?}");
+    let roster = parse(&initial);
+    let listed = roster.as_array().expect("a list of bots");
+    assert_eq!(listed.len(), 1, "one default bot: {roster}");
+    for field in ["id", "session_id"] {
+        assert!(
+            listed[0][field].as_i64().is_some_and(|id| id > 0),
+            "{roster}"
+        );
+    }
+    assert!(listed[0]["name"].is_string(), "{roster}");
+
+    let created = post(
+        addr,
+        "/api/bots",
+        &[JSON, &bearer(&second)],
+        r#"{"name":"Research"}"#,
+    )
+    .await;
+    assert_eq!(created.status, 201, "{created:?}");
+    let session_id = parse(&created)["session_id"]
+        .as_i64()
+        .expect("numeric session id");
+
+    let seen_by_first = parse(&bots(addr, &first).await);
+    let seen_by_second = parse(&bots(addr, &second).await);
+    assert_eq!(seen_by_first, seen_by_second);
+    let listed = seen_by_first.as_array().expect("a list of bots");
+    assert_eq!(listed.len(), 2, "{seen_by_first}");
+    assert_eq!(listed[1]["name"], "Research");
+    assert_eq!(listed[1]["session_id"], session_id);
+
+    for (body, status, expected) in [
+        (r#"{"name":""}"#, 400, r#"{"error":"invalid"}"#),
+        (
+            r#"{"name":"a","extra":true}"#,
+            400,
+            r#"{"error":"invalid"}"#,
+        ),
+        (r#"{}"#, 400, r#"{"error":"invalid"}"#),
+    ] {
+        post(addr, "/api/bots", &[JSON, &bearer(&first)], body)
+            .await
+            .assert_json(status, expected);
+    }
+
+    Auth::new(harness.pool.clone())
+        .revoke(first_id)
+        .await
+        .expect("revoke the first device");
+    bots(addr, &first)
+        .await
+        .assert_json(401, r#"{"error":"unauthorized"}"#);
+    post(
+        addr,
+        "/api/bots",
+        &[JSON, &bearer(&first)],
+        r#"{"name":"x"}"#,
+    )
+    .await
+    .assert_json(401, r#"{"error":"unauthorized"}"#);
+    assert_eq!(parse(&bots(addr, &second).await), seen_by_second);
+
+    harness.finish().await;
+}

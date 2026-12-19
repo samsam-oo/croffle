@@ -3,29 +3,199 @@
 //! - no arguments: run the engine (connect to PostgreSQL, apply migrations,
 //!   serve HTTP until SIGTERM or Ctrl-C);
 //! - `healthcheck`: probe `/healthz` on the local engine and exit 0 only if
-//!   it reports ready.
+//!   it reports ready;
+//! - operator commands, which work on the database named by `DATABASE_URL`
+//!   (applying pending migrations first) and never go through HTTP:
+//!   - `pair <device|node> <base-url>`: issue a single-use pairing token and
+//!     print the pairing link `<origin>/#pair=<token>` on stdout. The token
+//!     sits in the URL fragment, which browsers never send to a server.
+//!     Plain `http` is accepted only for `localhost` and loopback, private,
+//!     or link-local IP addresses; any other host needs `https`;
+//!   - `devices`: list paired devices and nodes as `<id> <kind>
+//!     <active|revoked>`, without key material;
+//!   - `revoke <id>`: revoke a device or node;
+//!   - `import <codex|claude>`: store an AI account credential read from
+//!     stdin (never from arguments, which other local users can see).
 //!
 //! Exit codes: 0 success, 1 failure, 2 usage error.
 
+use std::ffi::OsString;
+use std::net::IpAddr;
 use std::process::ExitCode;
+use std::sync::Arc;
 
+use croffle_engine::Fault;
+use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::config::{self, Config};
-use croffle_engine::{db, healthcheck, http, logging, server};
+use croffle_engine::{ai, db, healthcheck, http, logging, server};
+use sqlx::PgPool;
+use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;
+use url::{Host, Url};
+use zeroize::Zeroizing;
 
-const USAGE: &str = "usage: croffle-engine [healthcheck]";
+const USAGE: &str = "usage: croffle-engine [healthcheck | pair <device|node> <base-url> | devices | revoke <id> | import <codex|claude>]";
+
+/// An operator command run against the database.
+enum Operation {
+    Pair { kind: Kind, origin: String },
+    Devices,
+    Revoke(i64),
+    Import(&'static str),
+}
+
+enum Command {
+    Run,
+    Healthcheck,
+    Operate(Operation),
+}
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1);
-    match (args.next(), args.next()) {
-        (None, _) => run().await,
-        (Some(command), None) if command == "healthcheck" => run_healthcheck().await,
-        _ => {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match parse(&args) {
+        Ok(Command::Run) => run().await,
+        Ok(Command::Healthcheck) => run_healthcheck().await,
+        Ok(Command::Operate(operation)) => operate(operation).await,
+        Err(problem) => {
+            if let Some(problem) = problem {
+                eprintln!("croffle-engine: {problem}");
+            }
             eprintln!("{USAGE}");
             ExitCode::from(2)
         }
     }
+}
+
+/// Parses the arguments; `Err` carries an optional explanation that never
+/// repeats the argument itself.
+fn parse(args: &[OsString]) -> Result<Command, Option<&'static str>> {
+    let args: Vec<&str> = args
+        .iter()
+        .map(|arg| arg.to_str())
+        .collect::<Option<_>>()
+        .ok_or(None)?;
+    let operation = match args.as_slice() {
+        [] => return Ok(Command::Run),
+        ["healthcheck"] => return Ok(Command::Healthcheck),
+        ["pair", kind, base] => Operation::Pair {
+            kind: kind.parse().map_err(|_| None)?,
+            origin: pairing_origin(base).ok_or(Some(
+                "the base URL must be http(s)://host[:port] with nothing after the authority; \
+                 plain http only for localhost or a loopback, private, or link-local address",
+            ))?,
+        },
+        ["devices"] => Operation::Devices,
+        ["revoke", id] => Operation::Revoke(
+            Some(*id)
+                .filter(|id| id.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|id| id.parse().ok())
+                .filter(|id| *id > 0)
+                .ok_or(None)?,
+        ),
+        ["import", "codex"] => Operation::Import("codex"),
+        ["import", "claude"] => Operation::Import("claude"),
+        _ => return Err(None),
+    };
+    Ok(Command::Operate(operation))
+}
+
+/// The origin pairing links are built on, or `None` when `base` is not a
+/// bare origin or would send the device key over plain HTTP to a host that
+/// is not local.
+fn pairing_origin(base: &str) -> Option<String> {
+    let url = Url::parse(base).ok()?;
+    let bare = url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none();
+    let trusted = match url.scheme() {
+        "https" => true,
+        "http" => match url.host()? {
+            Host::Domain(domain) => domain == "localhost",
+            Host::Ipv4(ip) => local(IpAddr::V4(ip)),
+            Host::Ipv6(ip) => local(IpAddr::V6(ip)),
+        },
+        _ => false,
+    };
+    (bare && trusted).then(|| url.origin().ascii_serialization())
+}
+
+/// Loopback, private IPv4, link-local, or IPv6 unique-local.
+fn local(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}
+
+/// Runs an operator command on a migrated database. Errors are reported as
+/// codes only.
+async fn operate(operation: Operation) -> ExitCode {
+    let config = match Config::from_env() {
+        Ok(config) => config,
+        Err(err) => {
+            eprintln!("croffle-engine: invalid configuration: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let pool = match db::connect(config.database().clone()).await {
+        Ok(pool) => pool,
+        Err(failure) => {
+            eprintln!("croffle-engine: database connection failed: {failure}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = match db::migrate(&pool).await {
+        Ok(()) => execute(&pool, operation).await,
+        Err(failure) => {
+            eprintln!("croffle-engine: database migration failed: {failure}");
+            Err(None)
+        }
+    };
+    pool.close().await;
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(fault) => {
+            if let Some(fault) = fault {
+                eprintln!("croffle-engine: failed: {}", fault.code());
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn execute(pool: &PgPool, operation: Operation) -> Result<(), Option<Fault>> {
+    let auth = Auth::new(pool.clone());
+    match operation {
+        Operation::Pair { kind, origin } => {
+            let token = auth.issue(kind).await?;
+            println!("{origin}/#pair={token}");
+        }
+        Operation::Devices => {
+            for device in auth.devices().await? {
+                let state = if device.revoked { "revoked" } else { "active" };
+                println!("{} {} {state}", device.id, device.kind.as_str());
+            }
+        }
+        Operation::Revoke(id) => auth.revoke(id).await?,
+        Operation::Import(provider) => {
+            let limit = u64::try_from(ai::MAX_CREDENTIAL + 1).unwrap_or(u64::MAX);
+            let mut bytes = Zeroizing::new(Vec::new());
+            if tokio::io::stdin()
+                .take(limit)
+                .read_to_end(&mut bytes)
+                .await
+                .is_err()
+            {
+                eprintln!("croffle-engine: cannot read the credential from stdin");
+                return Err(None);
+            }
+            ai::import(pool, provider, &bytes).await?;
+        }
+    }
+    Ok(())
 }
 
 async fn run() -> ExitCode {
@@ -67,6 +237,14 @@ async fn run() -> ExitCode {
         pool.close().await;
         return ExitCode::FAILURE;
     }
+    let adapter: Arc<dyn ai::Adapter> = match ai::configured(pool.clone()) {
+        Ok(adapter) => adapter,
+        Err(fault) => {
+            tracing::error!(ai.fault = fault.code(), "invalid AI configuration");
+            pool.close().await;
+            return ExitCode::FAILURE;
+        }
+    };
 
     let listener = match TcpListener::bind(config.bind_addr()).await {
         Ok(listener) => listener,
@@ -87,7 +265,7 @@ async fn run() -> ExitCode {
         Err(err) => tracing::warn!(error = %err, "listening on an unknown address"),
     }
 
-    let app = http::router(http::AppState::new(pool.clone()));
+    let app = http::router(http::AppState::with_adapter(pool.clone(), adapter));
     let result = server::serve(listener, app, ingress.clone(), shutdown_signal()).await;
     pool.close().await;
     match result {
@@ -142,4 +320,92 @@ async fn shutdown_signal() {
         () = terminate => {}
     }
     tracing::info!("shutdown requested");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairing_links_use_trusted_bare_origins() {
+        // Private test addresses are built, never written as literals.
+        let private = format!("http://{}:8080", std::net::Ipv4Addr::new(10, 1, 2, 3));
+        let unique_local = format!(
+            "http://[{}]",
+            std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1)
+        );
+        for (base, origin) in [
+            (private.as_str(), private.as_str()),
+            (unique_local.as_str(), unique_local.as_str()),
+            ("http://localhost:8080", "http://localhost:8080"),
+            ("http://localhost:8080/", "http://localhost:8080"),
+            ("http://127.0.0.1:8080", "http://127.0.0.1:8080"),
+            ("http://[::1]:8080", "http://[::1]:8080"),
+            ("https://engine.example.com", "https://engine.example.com"),
+            (
+                "https://engine.example.com:443/",
+                "https://engine.example.com",
+            ),
+            (
+                "HTTPS://Engine.Example.com:8443",
+                "https://engine.example.com:8443",
+            ),
+        ] {
+            assert_eq!(pairing_origin(base).as_deref(), Some(origin), "{base}");
+        }
+        for base in [
+            "http://engine.example.com",
+            "http://203.0.113.7:8080",
+            "http://[2001:db8::1]",
+            "http://localhost.example.com",
+            "https://engine.example.com/app",
+            "https://engine.example.com/?x=1",
+            "https://engine.example.com/#pair=x",
+            "https://user:pass@engine.example.com",
+            "ws://localhost:8080",
+            "localhost:8080",
+            "",
+        ] {
+            assert_eq!(pairing_origin(base), None, "{base}");
+        }
+    }
+
+    #[test]
+    fn arguments_parse_strictly() {
+        let parse = |args: &[&str]| {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            parse(&args)
+        };
+        assert!(matches!(parse(&[]), Ok(Command::Run)));
+        assert!(matches!(parse(&["healthcheck"]), Ok(Command::Healthcheck)));
+        assert!(matches!(
+            parse(&["pair", "node", "http://localhost:8080"]),
+            Ok(Command::Operate(Operation::Pair {
+                kind: Kind::Node,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            parse(&["revoke", "42"]),
+            Ok(Command::Operate(Operation::Revoke(42)))
+        ));
+        assert!(matches!(
+            parse(&["import", "claude"]),
+            Ok(Command::Operate(Operation::Import("claude")))
+        ));
+        for bad in [
+            &["pair", "admin", "http://localhost:8080"][..],
+            &["pair", "device"][..],
+            &["pair", "device", "http://engine.example.com"][..],
+            &["revoke", "0"][..],
+            &["revoke", "-1"][..],
+            &["revoke", "+1"][..],
+            &["revoke", "x"][..],
+            &["import", "other"][..],
+            &["import", "codex", "secret"][..],
+            &["devices", "extra"][..],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
 }

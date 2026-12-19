@@ -6,7 +6,13 @@
 //! are never skipped. The ingress tests serve a probe router and need no
 //! database.
 
+mod ai;
+mod api;
+mod auth;
 mod binary;
+mod chat;
+mod events;
 mod http;
 mod ingress;
+mod socket;
 mod support;

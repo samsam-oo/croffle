@@ -118,6 +118,7 @@ impl IngressPolicy {
                 ClientAddr {
                     ip: peer,
                     via_proxy: false,
+                    https: false,
                 }
             }
             (None, Some(_)) => return Err(Denial::ProofNotConfigured),
@@ -134,9 +135,16 @@ impl IngressPolicy {
                 if !self.allows(ip) {
                     return Err(Denial::ClientNotAllowed);
                 }
+                let https = match single(headers, &X_FORWARDED_PROTO) {
+                    Ok(None) => false,
+                    Ok(Some(value)) if value == "http" => false,
+                    Ok(Some(value)) if value == "https" => true,
+                    _ => return Err(Denial::ForwardedInvalid),
+                };
                 ClientAddr {
                     ip,
                     via_proxy: true,
+                    https,
                 }
             }
         };
@@ -238,6 +246,7 @@ fn nibble(digit: u8) -> Option<u8> {
 pub struct ClientAddr {
     ip: IpAddr,
     via_proxy: bool,
+    https: bool,
 }
 
 impl ClientAddr {
@@ -250,6 +259,13 @@ impl ClientAddr {
     /// Whether the address came from the trusted proxy.
     pub fn via_proxy(&self) -> bool {
         self.via_proxy
+    }
+
+    /// Whether the client reached the trusted proxy over HTTPS, as stated by
+    /// the proxy's `X-Forwarded-Proto`. Always `false` in direct mode, where
+    /// the engine serves plain HTTP and forwarded values are not trusted.
+    pub fn https(&self) -> bool {
+        self.https
     }
 }
 
@@ -483,7 +499,8 @@ mod tests {
                 admit(&direct(), ip, &[]),
                 Ok(ClientAddr {
                     ip,
-                    via_proxy: false
+                    via_proxy: false,
+                    https: false,
                 }),
                 "{ip}"
             );
@@ -493,7 +510,8 @@ mod tests {
                     as_mapped,
                     Ok(ClientAddr {
                         ip,
-                        via_proxy: false
+                        via_proxy: false,
+                        https: false,
                     }),
                     "{ip}"
                 );
@@ -566,7 +584,8 @@ mod tests {
             admit(&policy, loopback(), &[]),
             Ok(ClientAddr {
                 ip: loopback(),
-                via_proxy: false
+                via_proxy: false,
+                https: false,
             })
         );
         assert!(admit(&policy, IpAddr::V6(Ipv6Addr::LOCALHOST), &[]).is_ok());
@@ -588,7 +607,8 @@ mod tests {
             admit_forwarded(&policy, &lan.to_string()),
             Ok(ClientAddr {
                 ip: IpAddr::V4(lan),
-                via_proxy: true
+                via_proxy: true,
+                https: false,
             })
         );
         let inner = private_v4(2, 3);
@@ -596,14 +616,16 @@ mod tests {
             admit_forwarded(&policy, &inner.to_ipv6_mapped().to_string()),
             Ok(ClientAddr {
                 ip: IpAddr::V4(inner),
-                via_proxy: true
+                via_proxy: true,
+                https: false,
             })
         );
         assert_eq!(
             admit_forwarded(&policy, &ula().to_string()),
             Ok(ClientAddr {
                 ip: IpAddr::V6(ula()),
-                via_proxy: true
+                via_proxy: true,
+                https: false,
             })
         );
         // The proxy may also reach the engine over loopback.
@@ -742,7 +764,8 @@ mod tests {
             admit_forwarded(&public_proxied(), public_client),
             Ok(ClientAddr {
                 ip: v4(203, 0, 113, 7),
-                via_proxy: true
+                via_proxy: true,
+                https: false,
             })
         );
         for never in [
@@ -789,7 +812,33 @@ mod tests {
         assert!(map.contains_key(header::USER_AGENT));
 
         let mut map = headers(&[(&X_FORWARDED_PROTO, "https")]);
-        direct().admit(loopback(), &mut map).expect("admitted");
+        let client = direct().admit(loopback(), &mut map).expect("admitted");
         assert!(map.is_empty(), "{map:?}");
+        assert!(!client.https(), "direct mode never trusts the scheme");
+    }
+
+    #[test]
+    fn forwarded_scheme_is_trusted_only_with_a_valid_proof() {
+        let client = private_v4(0, 1).to_string();
+        let (proof, forwarded_for, proto_header) =
+            (PROXY_KEY_HEADER, FORWARDED_FOR_HEADER, X_FORWARDED_PROTO);
+        let proven = |proto: &[&str]| {
+            let mut pairs = vec![(&proof, KEY), (&forwarded_for, client.as_str())];
+            pairs.extend(proto.iter().map(|value| (&proto_header, *value)));
+            admit(&proxied(), proxy_peer(), &pairs)
+        };
+        assert_eq!(proven(&[]).map(|c| c.https()), Ok(false));
+        assert_eq!(proven(&["http"]).map(|c| c.https()), Ok(false));
+        assert_eq!(proven(&["https"]).map(|c| c.https()), Ok(true));
+        for bad in [
+            &["HTTPS"][..],
+            &["ws"][..],
+            &["https, http"][..],
+            &["https", "https"][..],
+        ] {
+            assert_eq!(proven(bad), Err(Denial::ForwardedInvalid), "{bad:?}");
+        }
+        let spoofed = admit(&proxied(), loopback(), &[(&X_FORWARDED_PROTO, "https")]);
+        assert_eq!(spoofed.map(|c| c.https()), Ok(false));
     }
 }

@@ -12,6 +12,9 @@
 #     value. Caddy logs an "Unnecessary header_up X-Forwarded-For" warning at
 #     startup; the explicit header is intended, so it cannot be changed by
 #     adding trusted_proxies later. Do not configure trusted_proxies.
+#   - X-Forwarded-Proto: the scheme the client used to reach Caddy (`http`
+#     or `https`). The engine trusts it only next to a valid proxy key and
+#     uses it to check the Origin of browser requests.
 # Other forwarding headers are removed so nothing downstream can trust them.
 #
 # Do not enable the `debug` global option or `log_credentials`: debug logs
@@ -22,7 +25,7 @@ reverse_proxy engine:3000 {
 	header_up -Forwarded
 	header_up -X-Real-IP
 	header_up -X-Forwarded-Host
-	header_up -X-Forwarded-Proto
+	header_up X-Forwarded-Proto {scheme}
 	header_up -X-Forwarded-Port
 	header_up -X-Forwarded-Server
 }

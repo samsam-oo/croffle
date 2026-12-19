@@ -1,10 +1,88 @@
-//! croffle engine library: configuration, database, HTTP, and server
-//! plumbing used by the `croffle-engine` binary and its tests.
+//! croffle engine library: configuration, database, HTTP, pairing, the
+//! shared event log, chat, and the AI adapters used by the
+//! `croffle-engine` binary and its tests.
 
+pub mod ai;
+pub mod api;
+pub mod auth;
+pub mod chat;
 pub mod config;
 pub mod db;
+pub mod events;
 pub mod healthcheck;
 pub mod http;
 pub mod ingress;
 pub mod logging;
+pub mod risk;
 pub mod server;
+pub mod socket;
+
+/// Error crossing a module boundary. It carries a category only, never
+/// request data, credentials, or driver messages, so it is always safe to
+/// log and to show to a client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// Malformed or out-of-bounds input.
+    Invalid,
+    /// Missing, unknown, expired, used, or revoked credentials.
+    Unauthorized,
+    /// Authenticated, but not allowed to do this.
+    Forbidden,
+    /// A rate limit was hit.
+    Limited,
+    /// The request conflicts with the current state, for example an
+    /// approval that was already decided.
+    Conflict,
+    /// A dependency (database, AI adapter) failed or timed out.
+    Unavailable,
+}
+
+impl Fault {
+    /// Stable machine-readable code, used in HTTP bodies, protocol `Error`
+    /// messages, and logs.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Invalid => "invalid",
+            Self::Unauthorized => "unauthorized",
+            Self::Forbidden => "forbidden",
+            Self::Limited => "limited",
+            Self::Conflict => "conflict",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for Fault {}
+
+/// Every driver error becomes [`Fault::Unavailable`]; its text, which can
+/// quote parameters or row data, is dropped. Only the coarse category and
+/// SQLSTATE are logged.
+impl From<sqlx::Error> for Fault {
+    fn from(err: sqlx::Error) -> Self {
+        let failure = db::DbFailure::from_sqlx(&err);
+        tracing::warn!(
+            db.kind = failure.kind(),
+            db.sqlstate = failure.sqlstate(),
+            "database operation failed"
+        );
+        Self::Unavailable
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn database_errors_lose_their_text() {
+        let fault = Fault::from(sqlx::Error::Protocol("secret-detail".into()));
+        assert_eq!(fault, Fault::Unavailable);
+        assert!(!format!("{fault} {fault:?}").contains("secret-detail"));
+    }
+}

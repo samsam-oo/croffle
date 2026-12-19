@@ -1,12 +1,13 @@
 //! The `croffle-engine` executable: argument handling, fail-closed startup,
 //! log hygiene, the `healthcheck` subcommand, and graceful shutdown.
 
-use std::io::{BufRead, BufReader};
-use std::net::SocketAddr;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-use croffle_engine::db;
+use croffle_engine::auth::Auth;
+use croffle_engine::{ai, db};
 use tokio::sync::mpsc;
 
 use crate::support::{self, FAKE_PASSWORD, TestDb, TestServer};
@@ -25,6 +26,33 @@ async fn run(args: &[&str], env: &[(&str, &str)]) -> Output {
         .expect("run croffle-engine")
 }
 
+/// [`run`] with `input` on stdin.
+async fn run_with_input(args: &[&str], env: &[(&str, &str)], input: Vec<u8>) -> Output {
+    let mut command = Command::new(BIN);
+    command
+        .env_clear()
+        .args(args)
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    tokio::task::spawn_blocking(move || {
+        let mut child = command.spawn().expect("run croffle-engine");
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        // The engine may stop reading early; a broken pipe is expected then.
+        let _ = stdin.write_all(&input);
+        drop(stdin);
+        child.wait_with_output()
+    })
+    .await
+    .expect("spawn_blocking joined")
+    .expect("collect croffle-engine output")
+}
+
+fn stdout(output: &Output) -> &str {
+    std::str::from_utf8(&output.stdout).expect("stdout is UTF-8")
+}
+
 fn combined(output: &Output) -> String {
     format!(
         "{}{}",
@@ -40,6 +68,15 @@ async fn unknown_arguments_are_usage_errors() {
         &["--help"][..],
         &["healthcheck", "extra"][..],
         &["HEALTHCHECK"][..],
+        &["pair"][..],
+        &["pair", "device"][..],
+        &["pair", "admin", "http://localhost:8080"][..],
+        &["devices", "all"][..],
+        &["revoke"][..],
+        &["revoke", "abc"][..],
+        &["revoke", "0"][..],
+        &["import"][..],
+        &["import", "other"][..],
     ] {
         let output = run(args, &[]).await;
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
@@ -48,6 +85,130 @@ async fn unknown_arguments_are_usage_errors() {
             "{output:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn pairing_links_are_never_built_on_untrusted_urls() {
+    for base in [
+        "http://engine.example.com",
+        "http://203.0.113.7:8080",
+        "https://user:pl4ceholder-not-a-secret@engine.example.com",
+        "https://engine.example.com/path",
+        "https://engine.example.com/?pl4ceholder-not-a-secret",
+        "ftp://localhost",
+    ] {
+        let output = run(&["pair", "device", base], &[]).await;
+        assert_eq!(output.status.code(), Some(2), "{base}: {output:?}");
+        assert!(output.stdout.is_empty(), "{base}: {output:?}");
+        let text = combined(&output);
+        assert!(text.contains("base URL"), "{text}");
+        assert!(!text.contains("engine.example.com"), "value echoed: {text}");
+        assert!(!text.contains(FAKE_PASSWORD), "value echoed: {text}");
+    }
+}
+
+/// The operator commands migrate a fresh database themselves, print a
+/// pairing link only on stdout, and manage devices without key material.
+#[tokio::test(flavor = "multi_thread")]
+async fn operator_commands_pair_list_and_revoke() {
+    let test_db = TestDb::create().await;
+    let (url, password) = test_db.url_with_password();
+    let env = [("DATABASE_URL", url.as_str())];
+
+    let output = run(&["pair", "device", "http://localhost:8080/"], &env).await;
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let link = stdout(&output);
+    let token = link
+        .strip_prefix("http://localhost:8080/#pair=")
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .expect("one pairing link on stdout");
+    assert!(
+        token.len() == 64
+            && token
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "{link}"
+    );
+    assert!(!link.contains(&password), "{link}");
+
+    let pool = test_db.pool().await;
+    support::assert_migrated(&pool).await;
+    let paired = Auth::new(pool.clone())
+        .redeem(token, IpAddr::V4(Ipv4Addr::LOCALHOST))
+        .await
+        .expect("the printed token pairs a device");
+    let node = run(&["pair", "node", "https://engine.example.com"], &env).await;
+    assert!(node.status.success(), "{node:?}");
+    assert!(
+        stdout(&node).starts_with("https://engine.example.com/#pair="),
+        "{node:?}"
+    );
+
+    let listed = run(&["devices"], &env).await;
+    assert!(listed.status.success(), "{listed:?}");
+    assert_eq!(stdout(&listed), format!("{} device active\n", paired.id));
+    assert!(!combined(&listed).contains(&paired.key));
+
+    let id = paired.id.to_string();
+    let revoked = run(&["revoke", &id], &env).await;
+    assert!(revoked.status.success(), "{revoked:?}");
+    let listed = run(&["devices"], &env).await;
+    assert_eq!(stdout(&listed), format!("{id} device revoked\n"));
+    assert!(
+        Auth::new(pool.clone()).verify(&paired.key).await.is_err(),
+        "a revoked key no longer verifies"
+    );
+
+    pool.close().await;
+    test_db.drop_database().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn import_reads_a_bounded_credential_from_stdin_and_seals_it() {
+    const CREDENTIAL: &str = r#"{"placeholder":"pl4ceholder-not-a-secret"}"#;
+    let test_db = TestDb::create().await;
+    let (url, _) = test_db.url_with_password();
+    let account_key = "ab".repeat(32);
+    let env = [
+        ("DATABASE_URL", url.as_str()),
+        (ai::ACCOUNT_KEY, account_key.as_str()),
+    ];
+
+    let without_key = run_with_input(
+        &["import", "codex"],
+        &[("DATABASE_URL", url.as_str())],
+        CREDENTIAL.into(),
+    )
+    .await;
+    assert_eq!(without_key.status.code(), Some(1), "{without_key:?}");
+    for input in [Vec::new(), vec![b' '; ai::MAX_CREDENTIAL + 1]] {
+        let output = run_with_input(&["import", "codex"], &env, input).await;
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(combined(&output).contains("invalid"), "{output:?}");
+    }
+
+    let output = run_with_input(&["import", "codex"], &env, CREDENTIAL.into()).await;
+    assert!(output.status.success(), "{output:?}");
+    let text = combined(&output);
+    assert!(!text.contains(FAKE_PASSWORD), "credential echoed: {text}");
+    assert!(!text.contains(&account_key), "key echoed: {text}");
+
+    let pool = test_db.pool().await;
+    let sealed: Vec<Vec<u8>> = sqlx::query_scalar("SELECT sealed FROM croffle.accounts")
+        .fetch_all(&pool)
+        .await
+        .expect("read sealed accounts");
+    assert_eq!(sealed.len(), 1);
+    assert!(
+        !sealed[0]
+            .windows(FAKE_PASSWORD.len())
+            .any(|window| window == FAKE_PASSWORD.as_bytes()),
+        "stored in plain text"
+    );
+
+    pool.close().await;
+    test_db.drop_database().await;
 }
 
 #[tokio::test]

@@ -260,6 +260,27 @@ pub async fn request(
     send_raw(addr, request.as_bytes()).await
 }
 
+/// Like [`request`], plus `body` with its `Content-Length`.
+pub async fn request_with_body(
+    addr: SocketAddr,
+    method: &str,
+    target: &str,
+    extra_headers: &[&str],
+    body: &str,
+) -> RawResponse {
+    let mut request = format!(
+        "{method} {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    for header in extra_headers {
+        request.push_str(header);
+        request.push_str("\r\n");
+    }
+    request.push_str("\r\n");
+    request.push_str(body);
+    send_raw(addr, request.as_bytes()).await
+}
+
 pub async fn get(addr: SocketAddr, target: &str) -> RawResponse {
     request(addr, "GET", target, &[]).await
 }
@@ -294,6 +315,12 @@ fn parse_response(raw: &[u8]) -> RawResponse {
 /// `public._sqlx_migrations`, and the `croffle` schema owned by the
 /// engine's role with no privileges for `PUBLIC`.
 pub async fn assert_migrated(pool: &PgPool) {
+    assert_migrated_through(pool, i64::MAX).await;
+}
+
+/// [`assert_migrated`] for a database migrated only up to and including
+/// version `through`.
+pub async fn assert_migrated_through(pool: &PgPool, through: i64) {
     assert_eq!(db::MIGRATIONS_TABLE, "public._sqlx_migrations");
     let recorded: Vec<(i64, bool, i64)> = sqlx::query_as(
         "SELECT version, success, count(*) OVER (PARTITION BY version) \
@@ -304,6 +331,7 @@ pub async fn assert_migrated(pool: &PgPool) {
     .expect("read migration bookkeeping");
     let expected: Vec<(i64, bool, i64)> = db::migrator()
         .iter()
+        .filter(|migration| migration.version <= through)
         .map(|migration| (migration.version, true, 1))
         .collect();
     assert!(

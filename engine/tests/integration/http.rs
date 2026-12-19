@@ -225,6 +225,8 @@ async fn startup_connection_to_an_unreachable_database_fails() {
     assert!(!failure.to_string().contains(FAKE_PASSWORD), "{failure}");
 }
 
+/// Applies only migration 1 in isolation; later migrations are covered by
+/// the tests of the modules that own them.
 #[tokio::test]
 async fn first_migration_creates_only_the_engine_schema() {
     let test_db = TestDb::create().await;
@@ -238,7 +240,10 @@ async fn first_migration_creates_only_the_engine_schema() {
         .expect("grant PUBLIC default schema privileges");
 
     let before = support::catalog_objects(&pool).await;
-    db::migrate(&pool).await.expect("migrate fresh database");
+    db::migrator()
+        .run_to(1, &pool)
+        .await
+        .expect("apply the first migration to a fresh database");
     let after = support::catalog_objects(&pool).await;
 
     let removed: Vec<&String> = before.difference(&after).collect();
@@ -253,6 +258,12 @@ async fn first_migration_creates_only_the_engine_schema() {
         "type public.__sqlx_migrations",
     ]);
     assert_eq!(added, expected, "objects created by migrating");
+    support::assert_migrated_through(&pool, 1).await;
+
+    // The remaining migrations apply on top of it.
+    db::migrate(&pool)
+        .await
+        .expect("apply the later migrations");
     support::assert_migrated(&pool).await;
 
     pool.close().await;
