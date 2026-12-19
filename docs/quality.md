@@ -3,10 +3,11 @@
 - Status: proposed
 - Date: 2026-12-19
 
-The gates below are implemented for the milestone M1 skeleton by one root
-runner and a GitHub Actions workflow. The contract stays proposed and becomes
-binding once the project owner accepts it. The tooling choices behind it are
-proposed defaults in [ADR 0014](adr/0014-m1-workspace-and-tooling.md). A
+The gates below are implemented for the milestone M1 skeleton and the M2
+engine core by one root runner and a GitHub Actions workflow. The contract
+stays proposed and becomes binding once the project owner accepts it. The
+tooling choices behind it are proposed defaults in
+[ADR 0014](adr/0014-m1-workspace-and-tooling.md). A
 command listed here is not evidence that it passes; see
 [Reporting rule](#reporting-rule).
 
@@ -64,7 +65,7 @@ prints a summary of the gates that passed. Gates, in order:
 | 7 | Lint, web, including the design-system gate | `pnpm --dir web run lint` |
 | 8 | Type check, Rust | `cargo check --workspace --all-targets --locked` |
 | 9 | Type check, web | `pnpm --dir web run typecheck` |
-| 10 | Tests, Rust (unit, PostgreSQL integration, wire interop) | `cargo test --workspace --locked` |
+| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI adapter contract, wire interop) | `cargo test --workspace --locked` |
 | 11 | Tests, web (Vitest and design rule tests) | `pnpm --dir web run test` |
 | 12 | Build, Rust release | `cargo build --workspace --release --locked` |
 | 13 | Build, web | `pnpm --dir web run build` |
@@ -83,6 +84,12 @@ prints a summary of the gates that passed. Gates, in order:
   `postgres://croffle@localhost:5432/croffle_test?host=<tmp>/socket`. The
   cluster is stopped and deleted on exit; if it cannot be stopped, the
   directory is kept and the run fails.
+- **Engine integration tests.** Each area has its own file under
+  `engine/tests/integration/`. The test that covers the first migration
+  applies only `0001`; every other test applies all migrations. WebSocket
+  tests run a real server on loopback. AI adapter tests run fake
+  executables only; no test calls a real Codex or Claude Code CLI, logs
+  in, or uses real credentials.
 - **CI.** [`.github/workflows/quality.yml`](../.github/workflows/quality.yml)
   runs `pnpm quality` on `ubuntu-24.04` for pushes to `main`, pull requests,
   and manual runs, with read-only `contents` permission. It uses the
@@ -141,7 +148,11 @@ Enforcement details and what is still unverified are listed in
   instance, not a substitute ([ADR 0004](adr/0004-database.md)).
 - Security behavior is tested explicitly: missing, expired, or revoked
   credentials, insufficient scopes, tampered input, and secrets leaking into
-  logs or telemetry (see [security.md](security.md)).
+  logs or telemetry (see [security.md](security.md)). For M2 this means
+  one conversation visible to every paired device, a key that cannot
+  manage other or revoked devices, approval by a different active device,
+  first-decision-wins races, and the risk classifier's allow and gate
+  table, including bypass attempts.
 - Tests never use real accounts, real customer data, or production services.
 - No test without an assertion, and no test that merely mirrors the
   implementation.
@@ -155,6 +166,8 @@ Enforcement details and what is still unverified are listed in
   it exists.
 - For docs-only changes, verify links, status values, consistency, and the
   diff; no code gates are needed.
-- The runner and CI cover the M1 skeleton only. Starting the Compose stack is
-  not a gate; `docker compose ... config` validation and any local run are
-  reported separately (see [security.md](security.md#implementation-boundaries)).
+- The runner and CI cover the M1 skeleton and the M2 engine core. Real AI
+  CLIs, a node, and a connected web client are not covered. Starting the
+  Compose stack is not a gate; `docker compose ... config` validation and
+  any local run are reported separately (see
+  [security.md](security.md#implementation-boundaries)).

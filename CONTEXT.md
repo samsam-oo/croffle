@@ -25,8 +25,8 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
-- **Pre-alpha.** As of 2026-12-19 only the milestone M1 skeleton exists,
-  the foundation for the first demo:
+- **Pre-alpha.** As of 2026-12-19 the code consists of the milestone M1
+  skeleton and the M2 engine core. M1, the foundation for the first demo:
   - engine: an axum service with only `GET`/`HEAD /healthz` (including a
     database check), a local-network address policy with an optional
     trusted-proxy key, environment configuration, a PostgreSQL pool with SQLx
@@ -44,15 +44,31 @@ tied to a single bot: one node holds separate sessions for several bots.
     optional HTTPS profile with an internal CA);
   - one quality runner (`pnpm quality`) and a GitHub Actions workflow that
     runs it.
-- Not implemented: chat, bots, LLM CLIs, node control, screen viewing,
-  pairing, authentication, channels, push, telemetry, the Tauri shell, the
-  engine serving the web UI, the VM image, and any release.
+- M2, the engine core, with defaults in the proposed
+  [0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md):
+  - pairing links issued by the operator CLI, per-device keys, and
+    operator-only device listing and revocation;
+  - one shared bot and session roster and one append-only event log per
+    engine, readable by every active device over a WebSocket with
+    resumable cursors;
+  - chat through an AI adapter (`echo` by default; Codex or Claude Code
+    CLIs when configured, with credentials sealed in PostgreSQL);
+  - `/run`, `/write`, and `/read` actions classified by risk, with
+    approval of risky ones by any active device. No node exists yet, so
+    no action is executed; each ends with a "node unavailable" result.
+- Not implemented: node control and node scopes (M3), screen viewing, a
+  web client for pairing and chat, in-app device management, channels,
+  push, telemetry, the Tauri shell, the engine serving the web UI, the VM
+  image, and any release. The Codex and Claude Code adapters are tested
+  only against fake executables.
 - Every "decided" item below is an agreed **plan**, not existing behavior,
   unless the list above says it exists. The M1 implementation defaults are
   recorded in the proposed [0014](docs/adr/0014-m1-workspace-and-tooling.md);
   the local network transport is in the proposed
-  [0015](docs/adr/0015-local-network-transport-and-ingress.md); security
-  boundaries of the skeleton are in
+  [0015](docs/adr/0015-local-network-transport-and-ingress.md); the M2
+  defaults are in the proposed
+  [0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md); security
+  boundaries of the code are in
   [docs/security.md](docs/security.md#implementation-boundaries).
 
 ## Decided
@@ -93,6 +109,9 @@ These items are not decided. Do not treat any of them as a requirement.
 | Design system | proposed | shadcn/ui on Tailwind v4 with CSS-variable tokens, enforced by real ESLint rules so a violation fails lint, the quality gate, and CI (`lint:design`, implemented in M1; see [docs/quality.md](docs/quality.md)). Decided by the owner on 2026-12-19: a Grok Bot-like light theme (main) and a Linear-like dark theme as token sets over the same layout, tweakcn used once only to generate the initial tokens, and the layout structure (bot roster left, chat center, right panel for the bot's screen with status/preview/takeover, routines list whose position is not decided). The ESLint plugin (`eslint-plugin-better-tailwindcss`), the spacing scale (4px grid with a fixed step list), and the other token scales and lint rules are no longer open: owner-delegated decisions on 2026-12-19, made by the assistant on the owner's explicit delegation. Remaining: owner acceptance of the ADR as a whole ([0013](docs/adr/0013-design-system.md)). |
 | M1 workspace and tooling | proposed | Defaults used by the M1 code ([0014](docs/adr/0014-m1-workspace-and-tooling.md)): one Cargo workspace plus a pnpm `web/` package; SQLx migrations; offline codegen (Prost with vendored `protoc`, local Buf with Protobuf-ES); strict wire validation; ephemeral Unix-socket PostgreSQL for tests; loopback-only Caddy with an internal CA; web shell served by Vite, not the engine; no stylelint, an empty inline `style` allowlist, and a zero disable budget. The owner approved these as M1 defaults on 2026-12-19 and confirmed the licensing items (AGPL-3.0-or-later for the root, engine, `proto/`, and `web/`; no shared code linked into the Apache-2.0 node); the ADR itself is not accepted. |
 | Routines list placement | open | Not placed in the M1 web shell ([0013](docs/adr/0013-design-system.md)). |
+| M2 engine core | proposed | Defaults used by the M2 code ([0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md)). Directed by the owner on 2026-12-19: one shared conversation (bots, sessions, events) per engine for all active devices, with the acting device recorded on every event; any active device may decide a pending approval, first decision wins; only risk-classified actions need approval, not every shell command or write. Pairing details, the socket protocol, and the AI adapters are drafted defaults; the ADR is not accepted. |
+| Risky actions | proposed | Classification in [0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md) item 6: destructive deletion, credential and key access, system path writes, external transfers, privilege elevation, and opaque execution. It is a heuristic, not a sandbox ([docs/security.md](docs/security.md#m2-risky-actions)). Completeness is open. |
+| Device management in the app | open | [0007](docs/adr/0007-pairing-and-authentication.md) plans listing and revocation in the app; M2 offers them only through the operator CLI. |
 
 ## Out of scope
 
@@ -116,8 +135,15 @@ These items are not decided. Do not treat any of them as a requirement.
 - **pairing**: Joining a device or node to an engine with a pairing link
   (engine URL plus a random single-use token), after which a per-device key
   is issued.
-- **device**: A client (app or browser) paired with the engine. Devices can be
-  revoked from the app.
+- **device**: A client (app or browser) paired with the engine. Devices are
+  meant to be revocable from the app; in M2 only the operator CLI revokes.
+  All active devices share one conversation.
+- **actor**: The device that caused an event, recorded by the engine as the
+  event's `actor_id`.
+- **approval**: A pending decision on a risky action. Any active device can
+  approve or deny it; the first decision wins.
+- **action**: A `/run`, `/write`, or `/read` chat command meant for a node,
+  as opposed to chat for the AI.
 - **event log**: The append-only record of everything that happens in the
   engine. Clients read it as a stream from a cursor and can resume where they
   stopped.

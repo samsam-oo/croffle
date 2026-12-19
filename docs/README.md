@@ -1,9 +1,10 @@
 # Documentation index
 
-croffle is pre-alpha. Only the milestone M1 skeleton exists (engine health
-check with a local-network address policy, minimal node binary, protobuf
-pipeline, static web shell, local Compose stack, quality runner); everything
-else described here is planned, not implemented. Start with
+croffle is pre-alpha. The milestone M1 skeleton (engine health check with a
+local-network address policy, minimal node binary, protobuf pipeline, static
+web shell, local Compose stack, quality runner) and the M2 engine core
+(pairing, shared event log, chat, approvals; no node execution) are the only
+code; everything else described here is planned, not implemented. Start with
 [CONTEXT.md](../CONTEXT.md).
 
 ## Documents
@@ -13,7 +14,7 @@ else described here is planned, not implemented. Start with
 | [CONTEXT.md](../CONTEXT.md) | Product scope, current status, decided and open items, glossary. |
 | [AGENTS.md](../AGENTS.md) | Working rules for agents and contributors, including commit rules. |
 | [quality.md](quality.md) | Shared quality contract and gate commands (proposed). |
-| [security.md](security.md) | Threat-model notes, security rules, and M1 boundaries (living skeleton). |
+| [security.md](security.md) | Threat-model notes, security rules, and M1/M2 boundaries (living skeleton). |
 | [SECURITY.md](../SECURITY.md) | How to report a vulnerability. |
 | [adr/0000-template.md](adr/0000-template.md) | Template for new decision records. |
 
@@ -40,6 +41,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0013](adr/0013-design-system.md) | Design system | proposed |
 | [0014](adr/0014-m1-workspace-and-tooling.md) | M1 workspace layout and tooling | proposed |
 | [0015](adr/0015-local-network-transport-and-ingress.md) | Local network transport and ingress policy | proposed |
+| [0016](adr/0016-m2-core-pairing-events-chat-approvals.md) | M2 core: pairing, shared event log, chat, and approvals | proposed |
 
 ## Adding an ADR
 

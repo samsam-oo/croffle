@@ -103,8 +103,25 @@ services:
       CROFFLE_PROXY_KEY: ${CROFFLE_PROXY_KEY:?set CROFFLE_PROXY_KEY in the env file}
       # "1" disables the private-address check; anything else must stay "0".
       CROFFLE_ALLOW_PUBLIC: ${CROFFLE_ALLOW_PUBLIC:-0}
+      # Seals imported AI accounts; also read by `croffle-engine import`.
+      CROFFLE_ACCOUNT_KEY: ${CROFFLE_ACCOUNT_KEY:?set CROFFLE_ACCOUNT_KEY in the env file}
+      # echo (default) needs nothing else. codex and claude are opt-in: this
+      # image does not contain those CLIs and the engine has no route out of
+      # the internal backend network, so the engine refuses to start with
+      # them here. Using one needs an image you build with that CLI installed
+      # through its official install instructions, plus a Compose override
+      # that adds an egress network to this service.
+      CROFFLE_AI: ${CROFFLE_AI:-echo}
     # Health: the image runs `croffle-engine healthcheck` (GET /healthz over
     # loopback inside the container, so it needs no proxy key).
+    # Operator commands run in this container and talk only to the database:
+    #   docker compose --env-file .env -f deploy/compose.yaml exec engine \
+    #     croffle-engine pair device http://localhost:8080
+    #   docker compose ... exec engine croffle-engine devices
+    #   docker compose ... exec engine croffle-engine revoke <ID>
+    #   docker compose ... exec -T engine croffle-engine import codex < auth.json
+    # The pairing link carries a single-use token in its #fragment; give it
+    # only to the device being paired.
     networks:
       - backend
     read_only: true
