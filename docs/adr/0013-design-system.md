@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-19
 - Deciders: project owner
+- Note: the visual direction, the tweakcn usage and the layout reference were
+  decided by the project owner on 2026-12-19; the remaining parts are
+  proposed.
 
 ## Context
 
@@ -15,14 +18,41 @@ The project owner wants the design system to be **enforced by real ESLint
 rules**, not kept consistent by hand-tuning individual screens, by review, or
 by a written convention. Spacing, sizing, colors, radii, and typography must
 be forced onto the design tokens, so that a violation fails lint and therefore
-fails the quality gate and CI. The visual direction is not chosen yet, so the
-setup must let the look change without rewriting components.
+fails the quality gate and CI. The setup must let the look change without
+rewriting components.
 
-This whole ADR is a **proposal pending acceptance by the project owner**.
-Nothing described here is implemented: there is no app code, component
-library, ESLint configuration, quality runner, or CI.
+The visual direction, the tweakcn usage, and the layout reference were decided
+by the project owner on 2026-12-19. The rest of this ADR is a **proposal
+pending acceptance by the project owner**. Nothing described here is
+implemented: there is no app code, component library, theme, ESLint
+configuration, quality runner, or CI.
 
 ## Decision
+
+### Owner decisions (2026-12-19)
+
+Decided by the project owner on 2026-12-19:
+
+1. **Visual direction.** There are two themes, each only a **token set over
+   the same layout**; switching between them must not require changing
+   components or layout.
+   - **Light theme (main):** a Grok Bot-like color feel: off-white
+     background, black accents, thin lines.
+   - **Dark theme:** a Linear-like feel: dark background, low-contrast
+     panels, thin borders, small pill tabs, a dense layout.
+2. **tweakcn.** [tweakcn](https://github.com/jnsahaj/tweakcn), a shadcn theme
+   editor, is used **once**, only to generate the initial token set. It is
+   not a runtime or build dependency.
+3. **Layout reference.** The layout is taken as a reference for structure
+   only; no assets are copied, and no mockups or screenshots are kept in the
+   repository. The structure is:
+   - a bot roster on the left;
+   - the chat in the center;
+   - a panel on the right for the bot's screen, with three levels: status,
+     preview, and takeover;
+   - a routines list. Its position in the layout is not decided.
+
+### Proposed
 
 Proposed, not accepted:
 
@@ -30,13 +60,6 @@ Proposed, not accepted:
   React + Vite stack from [0005](0005-client-app-and-ui-stack.md).
 - Design tokens (colors, spacing, sizing, radii, typography) are defined as
   **CSS variables**. App code uses token classes only.
-- The visual direction is **open**. Candidates are:
-  - an off-white "paper" style similar to Grok Bot,
-  - a warm cream/caramel style,
-  - a dark style.
-
-  Each candidate is only a **token set over an identical layout**; choosing or
-  switching a direction must not require changing components or layout.
 - The design system is enforced by **ESLint rules that fail lint**, not by a
   convention. A violation fails the design-system gate, and therefore the
   quality gate and CI.
@@ -154,11 +177,14 @@ Not verified, or ambiguous:
   rejected by the project owner, who wants violations to fail lint.
 - Other component libraries or styling approaches: none recorded; not
   evaluated in depth.
+- Warm cream/caramel style: considered, not chosen.
 
 ## Consequences
 
-- If accepted, changing the look means editing tokens, not components or
-  layout.
+- The light and dark themes are token sets over the same layout; changing the
+  look means editing tokens, not components or layout.
+- tweakcn adds no runtime or build dependency; it is used once, for the
+  initial token set only.
 - App code loses the freedom to use one-off values; any needed value must
   first become a token or a shared `ui/` component.
 - A design-system violation fails lint, the quality gate, and CI
@@ -173,11 +199,8 @@ Not verified, or ambiguous:
 - **ESLint plugin:** `eslint-plugin-better-tailwindcss` or
   `eslint-plugin-tailwindcss`.
 - **Spacing scale:** a 4px grid or another scale, and which steps are allowed.
-- **Visual direction:** off-white paper, cream/caramel, or dark. Each is a
-  token set only; the layout stays identical.
-- **tweakcn:** whether to use tweakcn (a shadcn theme editor) once, only to
-  generate the tokens.
-- How the chosen direction relates to the Liquid Glass CSS approximation in
-  [0005](0005-client-app-and-ui-stack.md).
-- Acceptance of this ADR by the project owner. Tracked in
+- How the light and dark themes relate to the Liquid Glass CSS approximation
+  in [0005](0005-client-app-and-ui-stack.md).
+- Acceptance of the proposed parts of this ADR (the stack and the lint
+  enforcement) by the project owner. Tracked in
   [CONTEXT.md](../../CONTEXT.md).
