@@ -45,16 +45,23 @@ pub struct Slack {
 }
 
 /// Reads `CROFFLE_SLACK_TOKEN` (bot), `CROFFLE_SLACK_APP_TOKEN` (app-level,
-/// Socket Mode), and `CROFFLE_SLACK_ROOM` (channel ID). All three unset or
-/// empty disables Slack; a partial or malformed set is [`Fault::Invalid`].
-pub fn configured(client: reqwest::Client) -> Result<Option<Arc<dyn Adapter>>, Fault> {
-    Ok(from_lookup(client, |name| std::env::var_os(name))?
-        .map(|slack| Arc::new(slack) as Arc<dyn Adapter>))
+/// Socket Mode), and `CROFFLE_SLACK_ROOM` (channel ID) through `lookup`.
+/// An unset or empty room falls back to `stored`, the saved room. Both
+/// tokens unset or empty disables Slack whatever room is saved; a room
+/// variable without tokens, or a partial or malformed set, is
+/// [`Fault::Invalid`].
+pub(super) fn configured(
+    client: reqwest::Client,
+    lookup: impl Fn(&str) -> Option<OsString>,
+    stored: Option<&str>,
+) -> Result<Option<Arc<dyn Adapter>>, Fault> {
+    Ok(from_lookup(client, lookup, stored)?.map(|slack| Arc::new(slack) as Arc<dyn Adapter>))
 }
 
 fn from_lookup(
     client: reqwest::Client,
     lookup: impl Fn(&str) -> Option<OsString>,
+    stored: Option<&str>,
 ) -> Result<Option<Slack>, Fault> {
     let read = |name: &str| match lookup(name) {
         None => Ok(Zeroizing::new(String::new())),
@@ -68,17 +75,25 @@ fn from_lookup(
         read("CROFFLE_SLACK_APP_TOKEN")?,
         read("CROFFLE_SLACK_ROOM")?,
     );
-    if bot.is_empty() && app.is_empty() && room.is_empty() {
-        return Ok(None);
+    if bot.is_empty() && app.is_empty() {
+        return if room.is_empty() {
+            Ok(None)
+        } else {
+            Err(Fault::Invalid)
+        };
     }
-    if !token(&bot) || !token(&app) || !channel(&room) {
+    let room = match room.as_str() {
+        "" => stored.unwrap_or_default(),
+        room => room,
+    };
+    if !token(&bot) || !token(&app) || !channel(room) {
         return Err(Fault::Invalid);
     }
     Ok(Some(Slack {
         client,
         bot,
         app,
-        room: room.to_string(),
+        room: room.to_owned(),
         api: Url::parse(API).map_err(|_| Fault::Invalid)?,
         idle: IDLE,
     }))
@@ -571,27 +586,43 @@ mod tests {
     #[test]
     fn configuration_is_all_or_nothing() {
         let client = || outbound::client().expect("client");
-        assert!(from_lookup(client(), lookup(&[])).expect("unset").is_none());
+        assert!(
+            from_lookup(client(), lookup(&[]), None)
+                .expect("unset")
+                .is_none()
+        );
         let empty = [
             ("CROFFLE_SLACK_TOKEN", ""),
             ("CROFFLE_SLACK_APP_TOKEN", ""),
             ("CROFFLE_SLACK_ROOM", ""),
         ];
         assert!(
-            from_lookup(client(), lookup(&empty))
+            from_lookup(client(), lookup(&empty), Some(ROOM))
                 .expect("empty")
                 .is_none()
         );
+        assert!(matches!(
+            from_lookup(client(), lookup(&[("CROFFLE_SLACK_ROOM", ROOM)]), None),
+            Err(Fault::Invalid)
+        ));
         let full = [
             ("CROFFLE_SLACK_TOKEN", BOT),
             ("CROFFLE_SLACK_APP_TOKEN", APP),
             ("CROFFLE_SLACK_ROOM", ROOM),
         ];
-        let slack = from_lookup(client(), lookup(&full))
+        let slack = from_lookup(client(), lookup(&full), Some("C0STOREDROOM"))
             .expect("valid")
             .expect("enabled");
         assert_eq!((slack.platform(), slack.room()), ("slack", ROOM));
         assert_eq!(slack.api.as_str(), API);
+        let saved = from_lookup(client(), lookup(&full[..2]), Some("C0STOREDROOM"))
+            .expect("valid")
+            .expect("enabled");
+        assert_eq!(saved.room(), "C0STOREDROOM");
+        assert!(matches!(
+            from_lookup(client(), lookup(&full[..2]), Some("D0DIRECTMSG")),
+            Err(Fault::Invalid)
+        ));
         let rooms = [
             "",
             "C0TESTROOM\n",
@@ -608,7 +639,10 @@ mod tests {
             let mut vars = full;
             vars[index].1 = value;
             assert!(
-                matches!(from_lookup(client(), lookup(&vars)), Err(Fault::Invalid)),
+                matches!(
+                    from_lookup(client(), lookup(&vars), None),
+                    Err(Fault::Invalid)
+                ),
                 "{index} {value:?}"
             );
         }
@@ -621,7 +655,7 @@ mod tests {
             ("CROFFLE_SLACK_APP_TOKEN", APP),
             ("CROFFLE_SLACK_ROOM", ROOM),
         ];
-        let slack = from_lookup(outbound::client().expect("client"), lookup(&full))
+        let slack = from_lookup(outbound::client().expect("client"), lookup(&full), None)
             .expect("valid")
             .expect("enabled");
         for good in [

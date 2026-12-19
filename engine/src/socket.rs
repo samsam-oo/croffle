@@ -15,18 +15,23 @@
 //! events and before every action, so a revoked device is disconnected
 //! within one poll and a long replay stops at the next page.
 //!
-//! Clients may send `Ping` (echoed), `SendChat` (streamed `Delta` frames,
-//! then the stored events), and `Decide`. An action the chat layer releases
-//! (allowed by the classifier or approved) is sent as an MCP task to a node
-//! through [`Hub::execute`](crate::nodes::Hub::execute); the engine never
-//! executes commands itself. A `/say` or `/react` goes only to the room it
-//! was bound to through
-//! [`Channels::dispatch`](crate::channels::Channels::dispatch), which
-//! refuses it once that room is no longer linked. Its output is stored as a
-//! `result` event, a failure as an `error` event with the [`Fault`] code,
-//! both with the releasing device as actor. Approved actions run in the
-//! background, at most [`MAX_DISPATCHES`] per connection, so the connection
-//! keeps serving meanwhile. Failures are reported as `Error` frames with a
+//! Clients may send `Ping` (echoed), `SendChat`, and `Decide`. A message
+//! runs in the background, at most [`MAX_CHATS`] per connection and one per
+//! session, so replies of different bots stream side by side; its reply
+//! reaches every device only as stored events (`ai_delta` and the rest, see
+//! [`crate::chat`]), and it keeps running when the connection goes away.
+//! An AI turn is cancelled over HTTP, not here.
+//!
+//! A node action the chat layer releases (typed by a user and allowed by
+//! the classifier, or approved) is sent as an MCP task to a node through
+//! [`Hub::execute`](crate::nodes::Hub::execute); the engine never executes
+//! commands itself. Channel posts are the AI's tools and never released
+//! here. Its output, withheld when it looks like a credential, is stored
+//! as a `result` event, a failure as an `error` event with the [`Fault`]
+//! code, both with the releasing device as actor. Approved actions run in
+//! the background,
+//! at most [`MAX_DISPATCHES`] per connection, so the connection keeps
+//! serving meanwhile. Failures are reported as `Error` frames with a
 //! [`Fault`] code and nothing else; frame contents are never logged.
 
 use std::time::Duration;
@@ -39,12 +44,12 @@ use croffle_proto::v1::envelope::Payload;
 use croffle_proto::v1::{self, Envelope};
 use croffle_proto::{MAX_CHAT_TEXT_BYTES, MAX_ENVELOPE_BYTES, decode_envelope, encode_envelope};
 use tokio::sync::{broadcast, mpsc};
-use tokio::task::JoinHandle;
 use tokio::time::{self, MissedTickBehavior};
 
 use crate::Fault;
 use crate::auth::Kind;
 use crate::chat::Action;
+use crate::guard;
 use crate::http::{self, AppState};
 
 /// WebSocket subprotocol a client must offer: the wire package and version.
@@ -58,9 +63,10 @@ pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 /// Approved actions one connection may have running at once; further
 /// decisions get `limited` until one finishes.
 pub const MAX_DISPATCHES: usize = 4;
+/// Chat messages one connection may have running at once; further
+/// messages get `limited` until one finishes.
+pub const MAX_CHATS: usize = 8;
 
-/// Streamed pieces buffered between the adapter and the socket.
-const DELTA_QUEUE: usize = 32;
 /// Outgoing bytes buffered before sending waits for the client.
 const MAX_WRITE_BUFFER: usize = 4 * MAX_ENVELOPE_BYTES;
 
@@ -108,29 +114,6 @@ impl From<Fault> for Stop {
     }
 }
 
-/// A `SendChat` in progress: its streamed pieces and its outcome.
-struct Job {
-    session_id: i64,
-    deltas: mpsc::Receiver<String>,
-    task: JoinHandle<Result<(), Fault>>,
-}
-
-enum Step {
-    Delta(String),
-    Done(Result<(), Fault>),
-}
-
-impl Job {
-    /// Next piece, or the outcome once every piece was taken.
-    async fn step(&mut self) -> Step {
-        tokio::select! {
-            biased;
-            Some(text) = self.deltas.recv() => Step::Delta(text),
-            done = &mut self.task => Step::Done(done.unwrap_or(Err(Fault::Unavailable))),
-        }
-    }
-}
-
 struct Connection {
     socket: WebSocket,
     state: AppState,
@@ -161,7 +144,7 @@ impl Connection {
             return Err(Fault::Conflict.into());
         }
         self.cursor = auth.cursor;
-        self.deliver(None).await?;
+        self.deliver().await?;
         self.send(Payload::Ready(v1::Ready {
             device_id: self.device,
             cursor: self.cursor,
@@ -174,10 +157,12 @@ impl Connection {
         let mut poll = time::interval(POLL_INTERVAL);
         poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
         poll.reset();
-        let mut job: Option<Job> = None;
         let mut subscribed = true;
-        // Outcomes of approved actions running in the background. The
-        // capacity covers every running dispatch, so a send never waits.
+        // Outcomes of messages and approved actions running in the
+        // background. The capacities cover every running task, so a send
+        // never waits.
+        let (replied, mut replies) = mpsc::channel(MAX_CHATS);
+        let mut chatting = 0;
         let (finished, mut outcomes) = mpsc::channel(MAX_DISPATCHES);
         let mut dispatching = 0;
         loop {
@@ -185,12 +170,12 @@ impl Connection {
                 payload = self.receive() => match payload? {
                     Payload::Ping(ping) => self.send(Payload::Ping(ping)).await?,
                     Payload::SendChat(send) => {
-                        // One reply at a time: a new message waits for the
-                        // previous reply, which keeps reads bounded.
-                        if let Some(mut previous) = job.take() {
-                            self.wait(&mut previous).await?;
+                        if chatting < MAX_CHATS {
+                            self.start(send, &replied).await?;
+                            chatting += 1;
+                        } else {
+                            self.report(Err(Fault::Limited)).await?;
                         }
-                        job = Some(self.start(send).await?);
                     }
                     Payload::Decide(decide) => {
                         let outcome = if dispatching < MAX_DISPATCHES {
@@ -200,35 +185,27 @@ impl Connection {
                         } else {
                             Err(Fault::Limited)
                         };
-                        self.deliver(job.as_mut()).await?;
+                        self.deliver().await?;
                         self.report(outcome).await?;
                     }
                     _ => return Err(Fault::Invalid.into()),
                 },
-                Some(outcome) = outcomes.recv(), if dispatching > 0 => {
-                    dispatching -= 1;
-                    self.deliver(job.as_mut()).await?;
+                Some(outcome) = replies.recv(), if chatting > 0 => {
+                    chatting -= 1;
+                    self.deliver().await?;
                     self.report(outcome).await?;
                 }
-                Some(step) = async { Some(job.as_mut()?.step().await) }, if job.is_some() => match step {
-                    Step::Delta(text) => {
-                        let session_id = job.as_ref().map_or(0, |running| running.session_id);
-                        self.delta(session_id, &text).await?;
-                    }
-                    Step::Done(outcome) => {
-                        if let Some(mut finished) = job.take() {
-                            self.finish(&mut finished, outcome).await?;
-                        }
-                    }
-                },
+                Some(outcome) = outcomes.recv(), if dispatching > 0 => {
+                    dispatching -= 1;
+                    self.deliver().await?;
+                    self.report(outcome).await?;
+                }
                 wake = wakes.recv(), if subscribed => match wake {
-                    Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                        self.deliver(job.as_mut()).await?;
-                    }
+                    Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => self.deliver().await?,
                     // Without wake-ups the poll still delivers.
                     Err(broadcast::error::RecvError::Closed) => subscribed = false,
                 },
-                _ = poll.tick() => self.deliver(job.as_mut()).await?,
+                _ = poll.tick() => self.deliver().await?,
             }
         }
     }
@@ -256,19 +233,10 @@ impl Connection {
 
     /// Sends every event after the cursor, page by page, re-checking the
     /// device for each page.
-    ///
-    /// A reply's pieces are queued before its event is stored, so draining
-    /// `job` after reading a page and before sending it puts every `Delta`
-    /// ahead of the event that completes it.
-    async fn deliver(&mut self, mut job: Option<&mut Job>) -> Result<(), Stop> {
+    async fn deliver(&mut self) -> Result<(), Stop> {
         loop {
             let page = self.state.events.page(self.cursor).await?;
             self.state.auth.check(self.device, Kind::Device).await?;
-            if let Some(job) = job.as_deref_mut() {
-                while let Ok(text) = job.deltas.try_recv() {
-                    self.delta(job.session_id, &text).await?;
-                }
-            }
             if page.is_empty() {
                 return Ok(());
             }
@@ -279,45 +247,31 @@ impl Connection {
         }
     }
 
-    /// Starts a chat reply in the background so that the connection keeps
-    /// streaming and serving frames meanwhile.
-    async fn start(&mut self, send: v1::SendChat) -> Result<Job, Stop> {
+    /// Answers a chat message in the background so that the connection
+    /// keeps streaming and serving frames meanwhile; its outcome arrives on
+    /// `replied`. Detached: the reply still runs and is stored when this
+    /// connection goes away.
+    async fn start(
+        &mut self,
+        send: v1::SendChat,
+        replied: &mpsc::Sender<Result<(), Fault>>,
+    ) -> Result<(), Stop> {
         self.state.auth.check(self.device, Kind::Device).await?;
-        let (sender, deltas) = mpsc::channel(DELTA_QUEUE);
-        let state = self.state.clone();
-        let device = self.device;
-        let session_id = send.session_id;
-        let task = tokio::spawn(async move {
-            let action = state
-                .chat
-                .send(device, session_id, &send.text, &state.channels, sender)
-                .await?;
-            match action {
-                Some(action) => release(&state, device, action, 0).await,
-                None => Ok(()),
-            }
+        let (state, device, replied) = (self.state.clone(), self.device, replied.clone());
+        tokio::spawn(async move {
+            let outcome = async {
+                let action = state
+                    .chat
+                    .send(device, send.session_id, &send.text, &state.channels)
+                    .await?;
+                match action {
+                    Some(action) => release(&state, device, action, 0).await,
+                    None => Ok(()),
+                }
+            };
+            let _ = replied.send(outcome.await).await;
         });
-        Ok(Job {
-            session_id,
-            deltas,
-            task,
-        })
-    }
-
-    /// Streams the rest of `job` and reports its outcome.
-    async fn wait(&mut self, job: &mut Job) -> Result<(), Stop> {
-        loop {
-            match job.step().await {
-                Step::Delta(text) => self.delta(job.session_id, &text).await?,
-                Step::Done(outcome) => return self.finish(job, outcome).await,
-            }
-        }
-    }
-
-    /// Delivers the events a finished `job` stored, then its failure, if any.
-    async fn finish(&mut self, job: &mut Job, outcome: Result<(), Fault>) -> Result<(), Stop> {
-        self.deliver(Some(job)).await?;
-        self.report(outcome).await
+        Ok(())
     }
 
     async fn report(&mut self, outcome: Result<(), Fault>) -> Result<(), Stop> {
@@ -352,21 +306,6 @@ impl Connection {
             let _ = finished.send(outcome).await;
         });
         Ok(true)
-    }
-
-    /// Streams one adapter piece, split to the wire limit on character
-    /// boundaries; empty pieces are dropped.
-    async fn delta(&mut self, session_id: i64, mut text: &str) -> Result<(), Stop> {
-        while !text.is_empty() {
-            let (piece, rest) = text.split_at(text.floor_char_boundary(MAX_CHAT_TEXT_BYTES));
-            self.send(Payload::Delta(v1::Delta {
-                session_id,
-                text: piece.to_owned(),
-            }))
-            .await?;
-            text = rest;
-        }
-        Ok(())
     }
 
     async fn send(&mut self, payload: Payload) -> Result<(), Stop> {
@@ -404,11 +343,10 @@ impl Connection {
     }
 }
 
-/// Runs `action` on a node, or sends a channel command to its bound room,
-/// for `device` and records the outcome as a `result` event, or the failure
-/// as an `error` event with its code. The device is checked before dispatch
-/// and again before anything is stored, so a revoked device releases and
-/// records nothing.
+/// Runs `action` on a node for `device` and records the outcome as a
+/// `result` event, or the failure as an `error` event with its code. The
+/// device is checked before dispatch and again before anything is stored,
+/// so a revoked device releases and records nothing.
 async fn release(
     state: &AppState,
     device: i64,
@@ -416,17 +354,11 @@ async fn release(
     approval_id: i64,
 ) -> Result<(), Fault> {
     state.auth.check(device, Kind::Device).await?;
-    let outcome = match &action.room {
-        Some(room) => {
-            state
-                .channels
-                .dispatch(&state.pool, device, &action.text, room)
-                .await
-        }
-        None => state.nodes.execute(&state.pool, device, &action.text).await,
-    };
+    let outcome = state.nodes.execute(&state.pool, device, &action.text).await;
     let (kind, text) = match outcome {
-        Ok(mut output) => {
+        Ok(output) => {
+            // Withheld before the cut, which could hide a credential's shape.
+            let mut output = guard::withhold(output);
             output.truncate(output.floor_char_boundary(MAX_CHAT_TEXT_BYTES));
             ("result", output)
         }

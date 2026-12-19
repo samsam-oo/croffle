@@ -5,6 +5,11 @@
 //!   `{"id":n,"key":"<device key>","kind":"device"|"node"}`. A token of the
 //!   other kind is `unauthorized` like an unknown one, counts against the
 //!   limiter, and stays unused.
+//! - `POST /api/nodes/pair` `{}` mints a single-use node pairing token,
+//!   valid for five minutes, and answers `{"token":"<pairing token>"}`. It
+//!   never mints device tokens; while
+//!   [`MAX_NODE_INVITES`](crate::auth::MAX_NODE_INVITES) node tokens are
+//!   unexpired it is `limited`.
 //! - `GET /api/bots` lists the shared roster (bootstrapping the default bot
 //!   once) as `[{"id":n,"name":"…","session_id":n}]`.
 //! - `POST /api/bots` `{"name":"…"}` adds a bot with a session and answers
@@ -20,8 +25,9 @@
 //! The node routes in [`crate::nodes`] reuse `device`, `read_json`, and
 //! `respond` from here.
 //!
-//! The bot and device routes need `Authorization: Bearer <key>` of an
-//! active device; node keys are refused. Request bodies must be
+//! The bot, device, and node invite routes need
+//! `Authorization: Bearer <key>` of an active device; node keys are
+//! refused. Request bodies must be
 //! `application/json`, at most
 //! [`MAX_JSON_BYTES`](crate::http::MAX_JSON_BYTES), and contain exactly the
 //! documented fields. Errors are `{"error":"<code>"}` (see
@@ -66,10 +72,16 @@ struct Created {
     session_id: i64,
 }
 
-/// The only accepted body of `POST /api/devices/{id}/revoke`.
+/// The only accepted body of `POST /api/devices/{id}/revoke` and
+/// `POST /api/nodes/pair`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Revoke {}
+struct Empty {}
+
+#[derive(Serialize)]
+struct Invite {
+    token: String,
+}
 
 #[derive(Serialize)]
 struct Listed {
@@ -107,6 +119,21 @@ pub(crate) async fn pair(
                 kind: credentials.kind.as_str(),
             },
         ),
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// `POST /api/nodes/pair`.
+pub(crate) async fn pair_node(State(state): State<AppState>, request: Request) -> Response {
+    if let Err(fault) = device(&state, request.headers()).await {
+        return http::fault(fault);
+    }
+    let Empty {} = match read_json(request).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    match state.auth.invite_node().await {
+        Ok(token) => respond(StatusCode::OK, &Invite { token }),
         Err(fault) => http::fault(fault),
     }
 }
@@ -167,7 +194,7 @@ pub(crate) async fn revoke_device(
     let Ok(Path(target)) = target else {
         return http::fault(Fault::Invalid);
     };
-    let Revoke {} = match read_json(request).await {
+    let Empty {} = match read_json(request).await {
         Ok(body) => body,
         Err(response) => return response,
     };

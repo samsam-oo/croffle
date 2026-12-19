@@ -10,12 +10,18 @@
 //! engine instances, and a reader that pages from the last cursor it saw
 //! never skips an event that commits later with a smaller cursor. The lock is
 //! held until the writing transaction ends.
+//!
+//! No event text may carry a credential: [`append_in`] refuses
+//! credential-shaped text ([`crate::guard::check`]) for every kind, so this
+//! is the one sink every chat, AI, approval, node, and channel text passes.
+//! Callers that must still record untrusted text pass it through
+//! [`crate::guard::withhold`] first.
 
 use croffle_proto::v1::{self, Envelope, envelope::Payload};
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::broadcast;
 
-use crate::Fault;
+use crate::{Fault, guard};
 
 /// Advisory lock key shared by every writer of `croffle.events`.
 const WRITE_LOCK: i64 = i64::from_be_bytes(*b"croflevt");
@@ -105,12 +111,13 @@ impl Events {
 /// atomically with the caller's other writes. The caller's `cursor` and
 /// `actor_id` are replaced. Takes the log's write lock until `tx` ends: take
 /// other locks first, keep the rest of `tx` short, and call
-/// [`Events::notify`] after commit.
+/// [`Events::notify`] after commit. Credential-shaped text is `Invalid`.
 pub async fn append_in(
     tx: &mut Transaction<'_, Postgres>,
     actor_id: i64,
     mut event: v1::Event,
 ) -> Result<v1::Event, Fault> {
+    guard::check(&event.text)?;
     event.actor_id = actor_id;
     // The real cursor is not known before the insert. The largest one has the
     // longest encoding, so the check also bounds the stored event's size.

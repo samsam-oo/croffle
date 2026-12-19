@@ -21,9 +21,16 @@ pub const DATABASE_URL: &str = "DATABASE_URL";
 pub const BIND_ADDR: &str = "BIND_ADDR";
 /// Listen address used when `BIND_ADDR` is not set: loopback only.
 pub const DEFAULT_BIND_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3000);
+/// Name of the variable holding the AI provider a fresh database starts
+/// with (optional): `echo`, `codex`, or `claude`. Once stored, the default
+/// is changed in the app, not here.
+pub const AI: &str = "CROFFLE_AI";
+/// Provider used when `CROFFLE_AI` is not set.
+pub const DEFAULT_AI: &str = "echo";
 
 const DATABASE_URL_MAX_LEN: usize = 4096;
 const BIND_ADDR_MAX_LEN: usize = 64;
+const AI_MAX_LEN: usize = 16;
 const APPLICATION_NAME: &str = "croffle-engine";
 
 /// Validated engine configuration.
@@ -33,6 +40,7 @@ pub struct Config {
     bind_addr: SocketAddr,
     ingress: IngressPolicy,
     web_root: WebRoot,
+    ai: &'static str,
 }
 
 impl Config {
@@ -48,11 +56,13 @@ impl Config {
         let bind_addr = bind_addr_from_lookup(&lookup)?;
         let ingress = IngressPolicy::from_lookup(&lookup)?;
         let web_root = WebRoot::from_lookup(&lookup)?;
+        let ai = ai_from_lookup(&lookup)?;
         Ok(Self {
             database,
             bind_addr,
             ingress,
             web_root,
+            ai,
         })
     }
 
@@ -75,6 +85,12 @@ impl Config {
     pub fn web_root(&self) -> &WebRoot {
         &self.web_root
     }
+
+    /// The AI provider a fresh database starts with: `echo`, `codex`, or
+    /// `claude`.
+    pub fn ai(&self) -> &'static str {
+        self.ai
+    }
 }
 
 impl fmt::Debug for Config {
@@ -86,6 +102,7 @@ impl fmt::Debug for Config {
             .field("bind_addr", &self.bind_addr)
             .field("ingress", &self.ingress)
             .field("web_root", &self.web_root)
+            .field("ai", &self.ai)
             .finish()
     }
 }
@@ -101,6 +118,19 @@ pub fn bind_addr_from_lookup(
         name: BIND_ADDR,
         reason: "expected an IP address and port, for example 127.0.0.1:3000",
     })
+}
+
+fn ai_from_lookup(lookup: impl Fn(&str) -> Option<OsString>) -> Result<&'static str, ConfigError> {
+    match read_var(&lookup, AI, AI_MAX_LEN)?.as_deref() {
+        None => Ok(DEFAULT_AI),
+        Some("echo") => Ok("echo"),
+        Some("codex") => Ok("codex"),
+        Some("claude") => Ok("claude"),
+        Some(_) => Err(ConfigError::Invalid {
+            name: AI,
+            reason: "expected echo, codex, or claude",
+        }),
+    }
 }
 
 fn database_from_lookup(
@@ -405,6 +435,22 @@ mod tests {
             (crate::ingress::PROXY_KEY, "not-a-key"),
         ]);
         assert_eq!(err.variable(), crate::ingress::PROXY_KEY);
+    }
+
+    #[test]
+    fn ai_names_only_the_initial_provider() {
+        assert_eq!(load(&[(DATABASE_URL, &db_url())]).ai(), "echo");
+        for provider in ["echo", "codex", "claude"] {
+            assert_eq!(
+                load(&[(DATABASE_URL, &db_url()), (AI, provider)]).ai(),
+                provider
+            );
+        }
+        for bad in ["", "Codex", "codex ", "openai", SECRET] {
+            let err = load_err(&[(DATABASE_URL, &db_url()), (AI, bad)]);
+            assert_eq!(err.variable(), AI, "{bad}");
+            assert!(!format!("{err} {err:?}").contains(SECRET), "{err:?}");
+        }
     }
 
     #[test]

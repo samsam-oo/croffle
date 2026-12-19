@@ -45,33 +45,34 @@ const MAX_TOKEN_BYTES: usize = 256;
 /// conversation.
 const TEXT_TYPES: [u64; 2] = [0, 19];
 
-/// Reads `CROFFLE_DISCORD_TOKEN` and `CROFFLE_DISCORD_ROOM` (a channel id).
-/// Both unset or empty disables Discord; only one set, or an invalid value,
-/// is [`Fault::Invalid`].
-pub fn configured(client: reqwest::Client) -> Result<Option<Arc<dyn Adapter>>, Fault> {
-    configured_from(client, |name| std::env::var_os(name))
-}
-
-fn configured_from(
+/// Reads `CROFFLE_DISCORD_TOKEN` and `CROFFLE_DISCORD_ROOM` (a channel id)
+/// through `lookup`. An unset or empty room falls back to `stored`, the
+/// saved room. An unset or empty token disables Discord whatever room is
+/// saved; a room variable without a token, a token without any room, or an
+/// invalid value is [`Fault::Invalid`].
+pub(super) fn configured(
     client: reqwest::Client,
     lookup: impl Fn(&str) -> Option<OsString>,
+    stored: Option<&str>,
 ) -> Result<Option<Arc<dyn Adapter>>, Fault> {
     let read = |name| match lookup(name) {
         None => Ok(None),
         Some(value) if value.is_empty() => Ok(None),
         Some(value) => value.into_string().map(Some).map_err(|_| Fault::Invalid),
     };
-    match (
-        read("CROFFLE_DISCORD_TOKEN")?,
-        read("CROFFLE_DISCORD_ROOM")?,
-    ) {
-        (None, None) => Ok(None),
-        (Some(token), Some(room)) => {
-            let discord = Discord::new(client, token, room, API, GATEWAY, HANDSHAKE)?;
-            Ok(Some(Arc::new(discord)))
-        }
-        _ => Err(Fault::Invalid),
-    }
+    let room = read("CROFFLE_DISCORD_ROOM")?;
+    let Some(token) = read("CROFFLE_DISCORD_TOKEN")? else {
+        return if room.is_none() {
+            Ok(None)
+        } else {
+            Err(Fault::Invalid)
+        };
+    };
+    let room = room
+        .or_else(|| stored.map(str::to_owned))
+        .ok_or(Fault::Invalid)?;
+    let discord = Discord::new(client, token, room, API, GATEWAY, HANDSHAKE)?;
+    Ok(Some(Arc::new(discord)))
 }
 
 /// State kept between sessions so the next one can resume.
@@ -747,19 +748,27 @@ mod tests {
             }
         };
         assert!(
-            configured_from(client(), |_| None)
+            configured(client(), |_| None, None)
                 .expect("unset")
                 .is_none()
         );
         assert!(
-            configured_from(client(), lookup("", ""))
+            configured(client(), lookup("", ""), Some(ROOM))
                 .expect("empty")
                 .is_none()
         );
-        let adapter = configured_from(client(), lookup(TOKEN, ROOM))
+        let adapter = configured(client(), lookup(TOKEN, ROOM), Some("42"))
             .expect("valid")
             .expect("enabled");
         assert_eq!((adapter.platform(), adapter.room()), ("discord", ROOM));
+        let saved = configured(client(), lookup(TOKEN, ""), Some("42"))
+            .expect("valid")
+            .expect("enabled");
+        assert_eq!(saved.room(), "42");
+        assert_eq!(
+            configured(client(), lookup(TOKEN, ""), Some("general")).err(),
+            Some(Fault::Invalid)
+        );
         for (token, room) in [
             (TOKEN, ""),
             ("", ROOM),
@@ -767,7 +776,7 @@ mod tests {
             ("two words", ROOM),
         ] {
             assert_eq!(
-                configured_from(client(), lookup(token, room)).err(),
+                configured(client(), lookup(token, room), None).err(),
                 Some(Fault::Invalid)
             );
         }

@@ -1,9 +1,11 @@
 //! `croffle-engine` binary.
 //!
 //! - no arguments: run the engine (load the web UI from `CROFFLE_WEB_ROOT`
-//!   or `web/dist` when present, connect to PostgreSQL, apply migrations,
-//!   configure the opt-in channels, hosted push, and telemetry from the
-//!   environment (refusing to start when one is set but invalid), serve
+//!   or `web/dist` when present, locate the AI profile root, connect to
+//!   PostgreSQL, apply migrations, store the initial AI provider from
+//!   `CROFFLE_AI` on a fresh database, close AI turns a previous run left
+//!   open, configure the opt-in channels, hosted push, and telemetry from
+//!   the environment (refusing to start when one is set but invalid), serve
 //!   HTTP until SIGTERM or Ctrl-C);
 //! - `healthcheck`: probe `/healthz` on the local engine and exit 0 only if
 //!   it reports ready;
@@ -21,31 +23,51 @@
 //!     comma-separated set of `shell`, `files`, and `screen`, or `none` to
 //!     withdraw them all. A connected node is disconnected and picks up the
 //!     new grant when it reconnects. Paired devices can grant in the app too;
-//!     either way the node's own configured scopes still bound what it does;
-//!   - `import <codex|claude>`: store an AI account credential read from
-//!     stdin (never from arguments, which other local users can see).
+//!     either way the node's own configured scopes still bound what it does.
+//!
+//! AI accounts are signed in through the vendor CLI's own login flow in the
+//! app; the engine never reads, imports, or stores their credentials.
 //!
 //! Exit codes: 0 success, 1 failure, 2 usage error.
 
 use std::ffi::OsString;
 use std::net::IpAddr;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use croffle_engine::Fault;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::Channels;
-use croffle_engine::config::{self, Config};
+use croffle_engine::config::{self, Config, ConfigError};
 use croffle_engine::hosted::Hosted;
 use croffle_engine::telemetry::Telemetry;
-use croffle_engine::{ai, db, healthcheck, http, logging, node_wire, nodes, outbound, server, web};
+use croffle_engine::{
+    ai, chat, db, healthcheck, http, logging, node_wire, nodes, outbound, server, web,
+};
 use sqlx::PgPool;
-use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;
 use url::{Host, Url};
-use zeroize::Zeroizing;
 
-const USAGE: &str = "usage: croffle-engine [healthcheck | pair <device|node> <base-url> | devices | revoke <id> | grant <id> <shell,files,screen|none> | import <codex|claude>]";
+const USAGE: &str = "\
+usage: croffle-engine [COMMAND]
+  (no command)                          run the engine
+  healthcheck                           exit 0 only if the local engine is ready
+  pair <device|node> [ORIGIN]           print a one-time pairing link on the origin
+                                        the app opens at (default http://localhost:8080)
+  devices                               list paired devices and nodes
+  revoke <ID>                           revoke a device or node
+  grant <ID> <shell,files,screen|none>  set the scopes of a paired node
+Operator commands use the database in DATABASE_URL. With Docker Compose, run
+them in the engine container, where it is set:
+  docker compose exec engine croffle-engine pair device";
+
+/// Origin of pairing links when `pair` gets none: where the app opens with
+/// the default Docker Compose setup.
+const DEFAULT_ORIGIN: &str = "http://localhost:8080";
+/// Hint for a missing or invalid ID.
+const ID_HINT: &str = "IDs are positive whole numbers; list them with `croffle-engine devices`";
+/// Hint for a missing or invalid pairing kind.
+const KIND_HINT: &str = "pair needs a kind: `device` for a browser or the app, \
+                         `node` for a computer running croffle-node";
 
 /// An operator command run against the database.
 enum Operation {
@@ -53,7 +75,6 @@ enum Operation {
     Devices,
     Revoke(i64),
     Grant { node: i64, scopes: u32 },
-    Import(&'static str),
 }
 
 enum Command {
@@ -90,23 +111,35 @@ fn parse(args: &[OsString]) -> Result<Command, Option<&'static str>> {
     let operation = match args.as_slice() {
         [] => return Ok(Command::Run),
         ["healthcheck"] => return Ok(Command::Healthcheck),
+        ["pair", kind] => Operation::Pair {
+            kind: kind.parse().map_err(|_| Some(KIND_HINT))?,
+            origin: DEFAULT_ORIGIN.to_owned(),
+        },
         ["pair", kind, base] => Operation::Pair {
-            kind: kind.parse().map_err(|_| None)?,
+            kind: kind.parse().map_err(|_| Some(KIND_HINT))?,
             origin: pairing_origin(base).ok_or(Some(
-                "the base URL must be http(s)://host[:port] with nothing after the authority; \
-                 plain http only for localhost or a loopback, private, or link-local address",
+                "the origin must be the address the app opens at, http(s)://host[:port] with \
+                 nothing after it, for example http://localhost:8080 or \
+                 https://<ENGINE_HOST>; plain http only for localhost or a loopback, \
+                 private, or link-local address",
             ))?,
         },
+        ["pair"] => return Err(Some(KIND_HINT)),
         ["devices"] => Operation::Devices,
-        ["revoke", id] => Operation::Revoke(parse_id(id).ok_or(None)?),
+        ["revoke", id] => Operation::Revoke(parse_id(id).ok_or(Some(ID_HINT))?),
+        ["revoke"] => return Err(Some(ID_HINT)),
         ["grant", id, scopes] => Operation::Grant {
-            node: parse_id(id).ok_or(None)?,
+            node: parse_id(id).ok_or(Some(ID_HINT))?,
             scopes: parse_scopes(scopes).ok_or(Some(
                 "scopes must be `none` or a comma-separated set of shell, files, and screen",
             ))?,
         },
-        ["import", "codex"] => Operation::Import("codex"),
-        ["import", "claude"] => Operation::Import("claude"),
+        ["import", ..] => {
+            return Err(Some(
+                "`import` was removed: AI accounts sign in from the app (Settings, AI) \
+                 through the vendor CLI's own login",
+            ));
+        }
         _ => return Err(None),
     };
     Ok(Command::Operate(operation))
@@ -166,13 +199,28 @@ fn local(ip: IpAddr) -> bool {
     }
 }
 
+/// What to do about an invalid configuration; names no value.
+fn config_hint(err: &ConfigError) -> &'static str {
+    match err {
+        ConfigError::Missing {
+            name: config::DATABASE_URL,
+        } => {
+            "set DATABASE_URL to the postgres:// URL of the engine's database; with Docker \
+             Compose, run the command in the engine container, where it is set: docker compose \
+             exec engine croffle-engine <command>"
+        }
+        _ => "fix the variable named above, or unset it to use its default, then retry",
+    }
+}
+
 /// Runs an operator command on a migrated database. Errors are reported as
-/// codes only.
+/// codes with the next step to take, never with values.
 async fn operate(operation: Operation) -> ExitCode {
     let config = match Config::from_env() {
         Ok(config) => config,
         Err(err) => {
             eprintln!("croffle-engine: invalid configuration: {err}");
+            eprintln!("  next: {}", config_hint(&err));
             return ExitCode::FAILURE;
         }
     };
@@ -180,13 +228,21 @@ async fn operate(operation: Operation) -> ExitCode {
         Ok(pool) => pool,
         Err(failure) => {
             eprintln!("croffle-engine: database connection failed: {failure}");
+            eprintln!(
+                "  next: check that PostgreSQL is running and that DATABASE_URL names the \
+                 engine's database (with Docker Compose: docker compose ps), then retry"
+            );
             return ExitCode::FAILURE;
         }
     };
     let result = match db::migrate(&pool).await {
-        Ok(()) => execute(&pool, operation).await,
+        Ok(()) => execute(&pool, &operation).await,
         Err(failure) => {
             eprintln!("croffle-engine: database migration failed: {failure}");
+            eprintln!(
+                "  next: DATABASE_URL must use the engine's own database role, which owns the \
+                 croffle schema; retry with it"
+            );
             Err(None)
         }
     };
@@ -196,43 +252,71 @@ async fn operate(operation: Operation) -> ExitCode {
         Err(fault) => {
             if let Some(fault) = fault {
                 eprintln!("croffle-engine: failed: {}", fault.code());
+                if let Some(hint) = failure_hint(&operation, fault) {
+                    eprintln!("  next: {hint}");
+                }
             }
             ExitCode::FAILURE
         }
     }
 }
 
-async fn execute(pool: &PgPool, operation: Operation) -> Result<(), Option<Fault>> {
+/// What to do after `operation` failed with `fault`.
+fn failure_hint(operation: &Operation, fault: Fault) -> Option<&'static str> {
+    match (operation, fault) {
+        (_, Fault::Unavailable) => {
+            Some("the database did not answer in time; check that it is running, then retry")
+        }
+        (Operation::Pair { .. }, Fault::Limited) => Some(
+            "too many unused pairing links are waiting; use one, or wait up to 5 minutes for \
+             them to expire",
+        ),
+        (Operation::Revoke(_), Fault::Invalid) => {
+            Some("no device or node has that ID; list them with `croffle-engine devices`")
+        }
+        (Operation::Grant { .. }, Fault::Invalid) => Some(
+            "that ID is not an active paired node; list them with `croffle-engine devices`, \
+             or pair one with `croffle-engine pair node`",
+        ),
+        _ => None,
+    }
+}
+
+async fn execute(pool: &PgPool, operation: &Operation) -> Result<(), Option<Fault>> {
     let auth = Auth::new(pool.clone());
     match operation {
         Operation::Pair { kind, origin } => {
-            let token = auth.issue(kind).await?;
+            let token = auth.issue(*kind).await?;
+            // Only the link goes to stdout, so scripts can capture it.
             println!("{origin}/#pair={token}");
+            match kind {
+                Kind::Device => eprintln!(
+                    "Open this link once, within 5 minutes, in the browser or app to pair it. \
+                     It works only if the app opens at {origin}; otherwise run \
+                     `croffle-engine pair device <ORIGIN>` with that address."
+                ),
+                Kind::Node => eprintln!(
+                    "On the node computer, run `croffle-node pair` and paste this link when \
+                     asked, within 5 minutes; it works once."
+                ),
+            }
         }
         Operation::Devices => {
-            for device in auth.devices().await? {
+            let devices = auth.devices().await?;
+            if devices.is_empty() {
+                eprintln!(
+                    "No paired devices or nodes yet; pair one with `croffle-engine pair device`."
+                );
+            }
+            for device in devices {
                 let state = if device.revoked { "revoked" } else { "active" };
                 println!("{} {} {state}", device.id, device.kind.as_str());
             }
         }
         Operation::Revoke(id) => {
-            auth.revoke(id).await?;
+            auth.revoke(*id).await?;
         }
-        Operation::Grant { node, scopes } => nodes::grant(pool, node, scopes).await?,
-        Operation::Import(provider) => {
-            let limit = u64::try_from(ai::MAX_CREDENTIAL + 1).unwrap_or(u64::MAX);
-            let mut bytes = Zeroizing::new(Vec::new());
-            if tokio::io::stdin()
-                .take(limit)
-                .read_to_end(&mut bytes)
-                .await
-                .is_err()
-            {
-                eprintln!("croffle-engine: cannot read the credential from stdin");
-                return Err(None);
-            }
-            ai::import(pool, provider, &bytes).await?;
-        }
+        Operation::Grant { node, scopes } => nodes::grant(pool, *node, *scopes).await?,
     }
     Ok(())
 }
@@ -251,7 +335,12 @@ async fn run() -> ExitCode {
     let config = match Config::from_env() {
         Ok(config) => config,
         Err(err) => {
-            tracing::error!(config.variable = err.variable(), error = %err, "invalid configuration");
+            tracing::error!(
+                config.variable = err.variable(),
+                error = %err,
+                next = config_hint(&err),
+                "invalid configuration"
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -260,6 +349,15 @@ async fn run() -> ExitCode {
         Ok(web) => web,
         Err(err) => {
             tracing::error!(error = %err, "cannot load the web UI");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Only the profile root is located; nothing is created and no CLI is
+    // needed until an account is used.
+    let ai = match ai::Ai::from_env() {
+        Ok(ai) => ai,
+        Err(fault) => {
+            tracing::error!(ai.fault = fault.code(), "invalid AI configuration");
             return ExitCode::FAILURE;
         }
     };
@@ -284,20 +382,17 @@ async fn run() -> ExitCode {
         pool.close().await;
         return ExitCode::FAILURE;
     }
-    let adapter: Arc<dyn ai::Adapter> = match ai::configured(pool.clone()) {
-        Ok(adapter) => adapter,
-        Err(fault) => {
-            tracing::error!(ai.fault = fault.code(), "invalid AI configuration");
-            pool.close().await;
-            return ExitCode::FAILURE;
-        }
-    };
+    if let Err(fault) = prepare(&pool, config.ai()).await {
+        tracing::error!(ai.fault = fault.code(), "cannot prepare the AI state");
+        pool.close().await;
+        return ExitCode::FAILURE;
+    }
     let web_assets = web.as_ref().map(web::WebAssets::asset_count);
-    let mut state = http::AppState::with_adapter(pool.clone(), adapter);
+    let mut state = http::AppState::with_ai(pool.clone(), ai);
     if let Some(web) = web {
         state = state.with_web(web);
     }
-    if let Err((integration, fault)) = integrate(&mut state) {
+    if let Err((integration, fault)) = integrate(&mut state, &pool).await {
         tracing::error!(
             integration,
             integration.fault = fault.code(),
@@ -307,6 +402,16 @@ async fn run() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    // Registered before `listening` is logged, so a stop request sent as
+    // soon as the engine reports readiness is never lost.
+    let shutdown = match shutdown_signal() {
+        Ok(shutdown) => shutdown,
+        Err(err) => {
+            tracing::error!(error = %err, "cannot handle stop signals");
+            pool.close().await;
+            return ExitCode::FAILURE;
+        }
+    };
     let listener = match TcpListener::bind(config.bind_addr()).await {
         Ok(listener) => listener,
         Err(err) => {
@@ -330,7 +435,7 @@ async fn run() -> ExitCode {
     state.channels.start(state.clone());
     state.hosted.start(state.clone());
     let app = http::router(state);
-    let result = server::serve(listener, app, ingress.clone(), shutdown_signal()).await;
+    let result = server::serve(listener, app, ingress.clone(), shutdown).await;
     pool.close().await;
     match result {
         Ok(()) => {
@@ -344,12 +449,22 @@ async fn run() -> ExitCode {
     }
 }
 
-/// Configures the opt-in outbound integrations from the environment on one
-/// shared HTTP client. Each stays disabled unless its variables are set; an
-/// error names the integration, never a value.
-fn integrate(state: &mut http::AppState) -> Result<(), (&'static str, Fault)> {
+/// Stores `initial` as the default AI provider unless the database already
+/// has one, then closes the AI turns a previous run left open.
+async fn prepare(pool: &PgPool, initial: &str) -> Result<(), Fault> {
+    ai::data::seed(pool, initial).await?;
+    chat::recover(pool).await
+}
+
+/// Configures the opt-in outbound integrations from the environment (and,
+/// for channels, their stored room settings) on one shared HTTP client.
+/// Each stays disabled unless its variables are set; an error names the
+/// integration, never a value.
+async fn integrate(state: &mut http::AppState, pool: &PgPool) -> Result<(), (&'static str, Fault)> {
     let client = outbound::client().map_err(|fault| ("outbound", fault))?;
-    state.channels = Channels::configured(client.clone()).map_err(|fault| ("channels", fault))?;
+    state.channels = Channels::configured(pool, client.clone())
+        .await
+        .map_err(|fault| ("channels", fault))?;
     state.hosted = Hosted::configured(client.clone()).map_err(|fault| ("hosted", fault))?;
     state.telemetry = Telemetry::configured(client).map_err(|fault| ("telemetry", fault))?;
     Ok(())
@@ -372,29 +487,32 @@ async fn run_healthcheck() -> ExitCode {
     }
 }
 
-/// Resolves on Ctrl-C or, on Unix, SIGTERM (sent by `docker stop`).
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        if tokio::signal::ctrl_c().await.is_err() {
-            std::future::pending::<()>().await;
+/// Installs the stop handlers now and returns a future that resolves on
+/// SIGINT (Ctrl-C) or SIGTERM (sent by `docker stop`). Handlers installed
+/// here catch signals that arrive before the future is first polled.
+#[cfg(unix)]
+fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
         }
-    };
-    #[cfg(unix)]
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut signal) => {
-                signal.recv().await;
-            }
-            Err(_) => std::future::pending::<()>().await,
-        }
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-    tokio::select! {
-        () = ctrl_c => {}
-        () = terminate => {}
-    }
-    tracing::info!("shutdown requested");
+        tracing::info!("shutdown requested");
+    })
+}
+
+/// Installs the Ctrl-C handler now and returns a future that resolves on
+/// Ctrl-C.
+#[cfg(not(unix))]
+fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
+    let mut ctrl_c = tokio::signal::windows::ctrl_c()?;
+    Ok(async move {
+        ctrl_c.recv().await;
+        tracing::info!("shutdown requested");
+    })
 }
 
 #[cfg(test)]
@@ -461,13 +579,26 @@ mod tests {
             }))
         ));
         assert!(matches!(
+            parse(&["pair", "device"]),
+            Ok(Command::Operate(Operation::Pair { kind: Kind::Device, origin }))
+                if origin == DEFAULT_ORIGIN
+        ));
+        assert!(matches!(
             parse(&["revoke", "42"]),
             Ok(Command::Operate(Operation::Revoke(42)))
         ));
-        assert!(matches!(
-            parse(&["import", "claude"]),
-            Ok(Command::Operate(Operation::Import("claude")))
-        ));
+        for (args, hint) in [
+            (&["pair"][..], KIND_HINT),
+            (&["pair", "admin"][..], KIND_HINT),
+            (&["revoke"][..], ID_HINT),
+            (&["revoke", "x"][..], ID_HINT),
+            (&["grant", "0", "shell"][..], ID_HINT),
+        ] {
+            assert!(
+                matches!(parse(args), Err(Some(text)) if text == hint),
+                "{args:?}"
+            );
+        }
         for (scopes, expected) in [
             ("none", 0),
             ("shell", node_wire::SHELL),
@@ -488,14 +619,14 @@ mod tests {
         }
         for bad in [
             &["pair", "admin", "http://localhost:8080"][..],
-            &["pair", "device"][..],
             &["pair", "device", "http://engine.example.com"][..],
+            &["pair", "device", "http://localhost:8080", "extra"][..],
             &["revoke", "0"][..],
             &["revoke", "-1"][..],
             &["revoke", "+1"][..],
             &["revoke", "x"][..],
-            &["import", "other"][..],
-            &["import", "codex", "secret"][..],
+            &["import", "codex"][..],
+            &["import", "claude"][..],
             &["devices", "extra"][..],
             &["grant", "7"][..],
             &["grant", "0", "shell"][..],

@@ -3,7 +3,7 @@
 
 use croffle_proto::v1::envelope::Payload;
 use croffle_proto::v1::{
-    Authenticate, ChatMessage, Decide, Delta, Envelope, Error, Event, Hello, Ping, Ready, SendChat,
+    Authenticate, ChatMessage, Decide, Envelope, Error, Event, Hello, Ping, Ready, SendChat,
 };
 use croffle_proto::{WireError, decode_envelope, encode_envelope};
 
@@ -45,6 +45,19 @@ fn decode_hex(hex: &str) -> Vec<u8> {
                 .unwrap_or_else(|| panic!("invalid hex: {hex:?}"))
         })
         .collect()
+}
+
+/// An event of the streamed AI turn in bot 1, session 2, caused by device 9.
+fn turn_event(cursor: i64, kind: &str, text: &str) -> Payload {
+    Payload::Event(Event {
+        cursor,
+        kind: kind.to_owned(),
+        bot_id: 1,
+        session_id: 2,
+        text: text.to_owned(),
+        approval_id: 0,
+        actor_id: 9,
+    })
 }
 
 fn expected(name: &str) -> Envelope {
@@ -99,6 +112,21 @@ fn expected(name: &str) -> Envelope {
             approval_id: i64::MAX,
             actor_id: i64::MAX,
         }),
+        "event-ai-started" => turn_event(301, "ai_started", ""),
+        "event-ai-delta" => turn_event(302, "ai_delta", "hel"),
+        "event-assistant-part" => turn_event(303, "assistant_part", "hel"),
+        "event-ai-cancelled" => turn_event(304, "ai_cancelled", ""),
+        "event-ai-failed" => turn_event(305, "ai_failed", "unavailable"),
+        "event-ai-fallback" => turn_event(306, "ai_fallback", "codex:12"),
+        "event-settings-changed" => Payload::Event(Event {
+            cursor: 307,
+            kind: "settings_changed".to_owned(),
+            bot_id: 1,
+            session_id: 0,
+            text: "bot.1.ai".to_owned(),
+            approval_id: 0,
+            actor_id: 9,
+        }),
         "error" => Payload::Error(Error {
             code: "unauthorized".to_owned(),
         }),
@@ -109,10 +137,6 @@ fn expected(name: &str) -> Envelope {
         "ready-empty-log" => Payload::Ready(Ready {
             device_id: 5,
             cursor: 0,
-        }),
-        "delta" => Payload::Delta(Delta {
-            session_id: 2,
-            text: "hel".to_owned(),
         }),
         other => panic!("no expected message for vector {other:?}"),
     };
@@ -127,7 +151,7 @@ fn valid_vectors_round_trip_byte_for_byte() {
         .into_iter()
         .filter(|v| v.kind == "valid")
         .collect();
-    assert_eq!(valid.len(), 17, "every expected message has a vector");
+    assert_eq!(valid.len(), 23, "every expected message has a vector");
     for vector in valid {
         let message = expected(vector.name);
         assert_eq!(
@@ -179,10 +203,30 @@ fn noncanonical_vectors_are_rejected_despite_equal_length() {
 }
 
 #[test]
+fn retired_vectors_are_rejected() {
+    let retired: Vec<_> = vectors()
+        .into_iter()
+        .filter(|v| v.kind == "retired")
+        .collect();
+    assert_eq!(retired.len(), 1);
+    for vector in retired {
+        assert_eq!(
+            decode_envelope(&vector.bytes),
+            Err(WireError::NonCanonical),
+            "{} must be rejected as an unknown payload",
+            vector.name
+        );
+    }
+}
+
+#[test]
 fn vector_kinds_are_known() {
     for vector in vectors() {
         assert!(
-            matches!(vector.kind, "valid" | "malformed" | "noncanonical"),
+            matches!(
+                vector.kind,
+                "valid" | "malformed" | "noncanonical" | "retired"
+            ),
             "unknown kind {:?} for {}",
             vector.kind,
             vector.name

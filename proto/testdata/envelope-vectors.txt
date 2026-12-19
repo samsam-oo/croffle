@@ -6,8 +6,10 @@
 # Vectors marked "malformed" must be rejected by both decoders. Vectors marked
 # "noncanonical" parse, but re-encode to different bytes of the same length,
 # so croffle-proto rejects them; a length comparison alone would not.
+# Vectors marked "retired" carry a payload this version no longer knows;
+# croffle-proto rejects them and clients decode them without a payload.
 #
-# Format: <valid|malformed|noncanonical> <name> <lowercase hex>
+# Format: <valid|malformed|noncanonical|retired> <name> <lowercase hex>
 
 valid hello 0a020801
 valid ping-default 1200
@@ -22,11 +24,18 @@ valid decide-approve 320408031001
 valid decide-deny 32020803
 valid event 3a1b08ac021209617373697374616e74180120022a0568656c6c6f3809
 valid event-max-ids 3a4f08ffffffffffffffff7f1212617070726f76616c5f72657175657374656418ffffffffffffffff7f20ffffffffffffffff7f2a072f72756e206c7330ffffffffffffffff7f38ffffffffffffffff7f
+valid event-ai-started 3a1508ad02120a61695f73746172746564180120023809
+valid event-ai-delta 3a1808ae02120861695f64656c7461180120022a0368656c3809
+valid event-assistant-part 3a1e08af02120e617373697374616e745f70617274180120022a0368656c3809
+valid event-ai-cancelled 3a1708b002120c61695f63616e63656c6c6564180120023809
+valid event-ai-failed 3a2108b102120961695f6661696c6564180120022a0b756e617661696c61626c653809
+valid event-ai-fallback 3a2008b202120b61695f66616c6c6261636b180120022a08636f6465783a31323809
+valid event-settings-changed 3a2308b302121073657474696e67735f6368616e67656418012a08626f742e312e61693809
 valid error 420e0a0c756e617574686f72697a6564
 valid ready 4a05080510ac02
 valid ready-empty-log 4a020805
-valid delta 52070802120368656c
 malformed truncated 0a0208
 malformed invalid-utf8 1a030a01ff
 noncanonical send-chat-reordered 2a051201610801
 noncanonical decide-bool-two 320408011002
+retired delta 52070802120368656c

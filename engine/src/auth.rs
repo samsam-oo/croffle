@@ -11,7 +11,9 @@
 //!
 //! Redemption attempts are rate limited per source address in fixed
 //! windows stored in the database, so the limit holds across requests and
-//! engine instances. Nothing here logs.
+//! engine instances. Devices in the app may also mint node tokens, never
+//! device tokens; at most [`MAX_NODE_INVITES`] of those can be unexpired
+//! at once. Nothing here logs.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -31,6 +33,11 @@ const PAIR_PER_SOURCE: i64 = 10;
 const PAIR_GLOBAL: i64 = 100;
 /// Advisory lock that serializes the limiter across engine instances.
 const LIMITER_LOCK: i64 = 0x6372_6f66_7061_6972;
+/// Unexpired node pairing tokens allowed at once before a device in the
+/// app may mint another one.
+pub const MAX_NODE_INVITES: i64 = 5;
+/// Advisory lock that serializes node invites across engine instances.
+const INVITE_LOCK: i64 = 0x6372_6f66_696e_7674;
 
 /// What a credential may act as. Deserializes only from `"device"` or
 /// `"node"`.
@@ -122,6 +129,38 @@ impl Auth {
         .bind(kind.as_str())
         .execute(&self.pool)
         .await?;
+        Ok(hex::encode(token))
+    }
+
+    /// Creates a single-use node pairing token for a device in the app,
+    /// valid for five minutes, or refuses with `Limited` while
+    /// [`MAX_NODE_INVITES`] node tokens (from the app or the operator) are
+    /// still unexpired. Expired tokens are pruned first.
+    pub async fn invite_node(&self) -> Result<String, Fault> {
+        let token = secret()?;
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(INVITE_LOCK)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM croffle.pairing_tokens WHERE expires_at <= now()")
+            .execute(&mut *tx)
+            .await?;
+        let outstanding: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM croffle.pairing_tokens WHERE kind = 'node'")
+                .fetch_one(&mut *tx)
+                .await?;
+        if outstanding >= MAX_NODE_INVITES {
+            return Err(Fault::Limited);
+        }
+        sqlx::query(
+            "INSERT INTO croffle.pairing_tokens (hash, kind, expires_at) \
+             VALUES ($1, 'node', now() + interval '5 minutes')",
+        )
+        .bind(digest(&token).as_slice())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(hex::encode(token))
     }
 

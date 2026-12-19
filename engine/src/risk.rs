@@ -1,9 +1,10 @@
-//! Risk classification for node actions and channel commands requested
-//! from chat.
+//! Risk classification for node actions, requested from chat or by an AI
+//! turn's `croffle` tool, and for channel commands, requested only by an AI
+//! turn's tool ([`crate::ai::tools`]).
 //!
-//! A chat message is an action only when it starts with one of these forms;
-//! every other message, including text that merely mentions them, is plain
-//! chat for the AI:
+//! A chat message is a node action only when it starts with one of these
+//! forms ([`parse_node`]); every other message, including text that merely
+//! mentions them and every `/say` or `/react`, is plain chat for the AI:
 //!
 //! - `/run <shell command>`
 //! - `/write <path>` followed by a newline and the file contents
@@ -17,15 +18,15 @@
 //! positive integer makes the message plain chat. The node validates the
 //! action object itself.
 //!
-//! Two more forms address the one linked room of a channel platform
-//! ([`PLATFORMS`]), never a node:
+//! Two more forms, which [`parse`] reads for the AI tool, address the one
+//! linked room of a channel platform ([`PLATFORMS`]), never a node:
 //!
 //! - `/say <platform> <text>`: up to [`MAX_SAY_CHARS`] characters, multi-line
 //! - `/react <platform> <message-id> <emoji>`
 //!
 //! A malformed channel command (unknown platform, `@` suffix, missing or
-//! extra arguments, oversized text, id, or emoji) is `Invalid`: neither sent
-//! nor treated as chat. Ordinary messages and reactions need no approval;
+//! extra arguments, oversized text, id, or emoji) is `Invalid` and never
+//! sent. Ordinary messages and reactions need no approval;
 //! `/say` text or a `/react` argument that may carry a secret does: control
 //! characters, credential words (password, secret, token, API key, private
 //! key, credential, authorization, bearer), key block markers, URLs with
@@ -94,7 +95,7 @@ const MIN_OPAQUE_TOKEN: usize = 24;
 /// hex run this long is treated as one.
 const KEY_HEX_DIGITS: usize = 64;
 
-/// A node action or channel command parsed from a chat message.
+/// A node action or channel command parsed from chat or tool text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Request<'a> {
     /// Node named with `@<node-id>`, if any.
@@ -132,9 +133,9 @@ pub enum Op<'a> {
     },
 }
 
-/// Parses a chat message as an action; `Ok(None)` means plain chat.
-/// `Invalid` is a malformed channel command, which is neither sent nor
-/// treated as chat.
+/// Parses an AI tool call or an approved action as a node action or a
+/// channel command; `Ok(None)` is neither. `Invalid` is a malformed channel
+/// command, which is never sent. User chat goes through [`parse_node`].
 pub fn parse(text: &str) -> Result<Option<Request<'_>>, Fault> {
     let Some(rest) = text.trim_start().strip_prefix('/') else {
         return Ok(None);
@@ -151,6 +152,16 @@ pub fn parse(text: &str) -> Result<Option<Request<'_>>, Fault> {
         return Ok(Some(Request { node: None, op }));
     }
     Ok(node_request(verb, node, body))
+}
+
+/// Parses a chat message typed by a user as a node action; `None` means
+/// plain chat. Channel commands are for the AI turn's tool only, so every
+/// `/say` and `/react`, well-formed or not, is plain chat here.
+pub fn parse_node(text: &str) -> Option<Request<'_>> {
+    parse(text)
+        .ok()
+        .flatten()
+        .filter(|request| request.platform().is_none())
 }
 
 fn node_request<'a>(verb: &str, node: Option<&str>, body: &'a str) -> Option<Request<'a>> {
@@ -208,8 +219,8 @@ fn channel_op<'a>(verb: &str, body: &'a str) -> Option<Op<'a>> {
     })
 }
 
-/// Whether `text` is an action that needs approval before it runs. Plain
-/// chat and malformed channel commands never do.
+/// Whether `text`, read as [`parse`] does, is an action that needs approval
+/// before it runs. Plain text and malformed channel commands never do.
 pub fn requires_approval(text: &str) -> bool {
     parse(text).is_ok_and(|request| request.is_some_and(|request| request.requires_approval()))
 }
@@ -847,6 +858,25 @@ mod tests {
         assert_eq!(platform("/run ls"), None);
         let longest = format!("/say slack {}", "a".repeat(MAX_SAY_CHARS));
         assert!(matches!(parse(&longest), Ok(Some(_))));
+    }
+
+    #[test]
+    fn user_chat_parses_node_actions_only() {
+        for text in [
+            "/say slack hello",
+            "/react slack 1712345678.000100 thumbsup",
+            "/say slack the password is hunter",
+            "/say",
+            "/say irc hello",
+            "/say@1 slack hello",
+            "/react slack 1",
+            "/react slack 1 ok extra",
+            "hello",
+        ] {
+            assert_eq!(parse_node(text), None, "{text:?}");
+        }
+        assert!(parse_node("/run@2 ls").is_some_and(|r| r.node == Some(2)));
+        assert!(parse_node("/run rm -rf build").is_some_and(|r| r.requires_approval()));
     }
 
     #[test]
