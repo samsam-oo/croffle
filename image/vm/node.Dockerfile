@@ -13,9 +13,11 @@ FROM rust:${RUST_VERSION}-slim-trixie AS build
 WORKDIR /src
 
 # Every workspace member must be present for Cargo to load the workspace;
-# only the node package is built.
+# only the node package is built, so neither the AGPL engine nor the app
+# shell in native/ is compiled into or linked with the binary.
 COPY Cargo.toml Cargo.lock ./
 COPY engine engine
+COPY native native
 COPY node node
 COPY proto proto
 
