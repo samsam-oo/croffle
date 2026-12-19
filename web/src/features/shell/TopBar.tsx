@@ -6,8 +6,9 @@ import { CroffleMark } from "./CroffleMark";
 import { HelpDialog } from "./HelpDialog";
 
 /**
- * Sticky, slightly translucent app bar. `status` and `actions` are null until
- * the device is paired.
+ * Sticky app bar on the sidebar tone, no divider: the brand, the connection,
+ * and the device actions. `status` and `actions` are null until the device is
+ * paired.
  */
 export function TopBar({
   theme,
@@ -24,9 +25,9 @@ export function TopBar({
   return (
     <header
       className="
-        sticky top-0 z-sticky flex h-12 shrink-0 items-center gap-3 border-b
-        border-border bg-background/85 px-3
-        sm:px-4
+        sticky top-0 z-sticky flex h-12 shrink-0 items-center gap-2 bg-sidebar
+        px-3
+        sm:h-16 sm:gap-3 sm:px-5
       "
     >
       {/* Paired, the actions need the room of the mark on the narrowest touch screens. */}
@@ -44,7 +45,7 @@ export function TopBar({
       )}
       <span
         className="
-          hidden text-base font-semibold tracking-tight text-foreground
+          hidden text-lg font-semibold tracking-tight text-foreground
           sm:inline
         "
       >

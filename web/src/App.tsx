@@ -42,8 +42,8 @@ export default function App({
   return (
     <div
       className="
-        flex min-h-screen flex-col bg-background font-sans text-foreground
-        lg:h-screen
+        flex app-viewport flex-col overflow-y-auto bg-background font-sans
+        text-foreground
       "
     >
       <TopBar

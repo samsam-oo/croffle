@@ -40,7 +40,8 @@ function Command({ children }: { readonly children: ReactNode }) {
   return (
     <code
       className="
-        rounded-sm bg-muted px-1 font-mono text-sm break-all text-foreground
+        rounded-md bg-surface-sunken px-1 font-mono text-sm break-all
+        text-foreground
       "
     >
       {children}

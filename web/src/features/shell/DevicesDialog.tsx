@@ -105,19 +105,16 @@ export function DevicesDialog({
             The device list is loading.
           </p>
         ) : (
-          <ul
-            aria-label="Paired devices"
-            className="
-              flex flex-col divide-y divide-border rounded-md border
-              border-border
-            "
-          >
+          <ul aria-label="Paired devices" className="flex flex-col gap-2">
             {devices.map((device) => {
               const own = device.id === currentId;
               return (
                 <li
                   key={device.id}
-                  className="flex items-center justify-between gap-3 px-3 py-2"
+                  className="
+                    flex items-center justify-between gap-3 rounded-xl
+                    bg-surface px-4 py-3
+                  "
                 >
                   <span className="flex min-w-0 flex-wrap items-center gap-2">
                     <span className="text-sm font-medium text-foreground">
@@ -130,7 +127,7 @@ export function DevicesDialog({
                   </span>
                   {device.revoked ? null : (
                     <Button
-                      variant="outline"
+                      variant="secondary"
                       size="sm"
                       disabled={disabled}
                       aria-label={`Revoke device ${String(device.id)}`}
