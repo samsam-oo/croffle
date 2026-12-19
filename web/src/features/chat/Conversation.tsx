@@ -1,4 +1,11 @@
-import { useEffect, useId, useMemo, useRef } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import type { Bot, Engine } from "../connection";
 import { BotAvatar } from "../bots/BotAvatar";
@@ -10,6 +17,7 @@ import { CommandHelp } from "./CommandHelp";
 import { Composer } from "./Composer";
 import { Outcome } from "./Outcome";
 import { PlainText } from "./PlainText";
+import { ReceiptTime } from "./ReceiptTime";
 import { Reply } from "./Reply";
 import {
   activityOf,
@@ -33,60 +41,109 @@ const activityBadges: Readonly<
 /** Distance from the bottom, in pixels, that still counts as following the conversation. */
 const FOLLOW_SLACK = 48;
 
+/** Who an item speaks for; consecutive messages of one author form a group. */
+function authorOf(item: Item): string | null {
+  switch (item.type) {
+    case "user":
+      return `user:${item.actorId.toString()}`;
+    case "reply":
+    case "tool":
+      return "bot";
+    default:
+      return null;
+  }
+}
+
 function Entry({
   item,
   bot,
   engine,
+  start,
+  end,
+  cutoff,
 }: {
   readonly item: Item;
   readonly bot: Bot;
   readonly engine: Engine;
+  /** First of its author's consecutive messages, or a card of its own. */
+  readonly start: boolean;
+  /** Last of its author's consecutive messages, or a card of its own. */
+  readonly end: boolean;
+  /** Entries after this cursor arrived live; null while not online. */
+  readonly cutoff: bigint | null;
 }) {
+  // Events carry no time: an entry that arrived live keeps when it came in.
+  const [time] = useState(() =>
+    cutoff !== null && BigInt(item.key) > cutoff ? Date.now() : undefined,
+  );
   switch (item.type) {
     case "user": {
       const actor = actorName(item.actorId, engine);
       return (
-        <li className="flex flex-col items-end gap-1 pl-12">
-          <span className="text-xs text-muted-foreground">
-            {actor === "you" ? "You" : `From ${actor}`}
-          </span>
+        <li
+          className={cn(
+            `
+              flex flex-col items-end gap-1 pl-12
+              sm:pl-24
+            `,
+            start && "mt-5",
+          )}
+        >
+          {start ? (
+            <span className="px-2 text-xs text-muted-foreground">
+              {actor === "you" ? "You" : `From ${actor}`}
+            </span>
+          ) : null}
           <p
             className={cn(
               `
-                max-w-full rounded-lg bg-muted px-4 py-2 leading-normal
-                wrap-break-word whitespace-pre-wrap text-foreground
+                max-w-full rounded-2xl bg-bubble-self px-4 py-2 leading-normal
+                wrap-break-word whitespace-pre-wrap text-primary-foreground
               `,
-              parseAction(item.text) ? "font-mono text-sm" : "text-base",
+              start ? null : "rounded-tr-md",
+              parseAction(item.text) ? "font-mono text-sm" : "text-lg",
             )}
           >
             <PlainText text={item.text} />
           </p>
+          {end && time !== undefined ? <ReceiptTime time={time} /> : null}
         </li>
       );
     }
     case "reply":
-      return <Reply reply={item} bot={bot} engine={engine} />;
+      return (
+        <Reply
+          reply={item}
+          bot={bot}
+          engine={engine}
+          start={start}
+          time={end ? time : undefined}
+        />
+      );
     case "tool":
       return (
-        <li className="flex flex-col">
-          <ToolCall tool={item} bot={bot} engine={engine} />
+        <li className={cn("flex gap-3", start && "mt-5")}>
+          <span aria-hidden="true" className="w-8 shrink-0" />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <ToolCall tool={item} bot={bot} engine={engine} />
+          </div>
         </li>
       );
     case "approval":
       return (
-        <li className="flex flex-col">
+        <li className="mt-5 flex flex-col">
           <ApprovalCard approval={item} engine={engine} />
         </li>
       );
     case "channel":
       return (
-        <li className="flex flex-col pr-12">
+        <li className="mt-5 flex flex-col pr-12">
           <ChannelEntry message={item} />
         </li>
       );
     case "outcome":
       return (
-        <li className="flex flex-col">
+        <li className="mt-5 flex flex-col">
           <Outcome outcome={item} actor={actorName(item.actorId, engine)} />
         </li>
       );
@@ -94,7 +151,7 @@ function Entry({
       return (
         <li
           className="
-            self-center text-center text-xs wrap-break-word
+            mt-5 self-center text-center text-xs wrap-break-word
             text-muted-foreground
           "
         >
@@ -118,13 +175,35 @@ function Entry({
 export function Conversation({
   engine,
   bot,
+  navigation,
 }: {
   readonly engine: Engine;
   readonly bot: Bot;
+  /** Shown first in the header, such as a way back to the bot list. */
+  readonly navigation?: ReactNode;
 }) {
   const headingId = useId();
   const scroller = useRef<HTMLDivElement>(null);
+  const log = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+
+  // Where this session's current online stretch began. Updated during render,
+  // so entries already there (and the replay on connecting) never count as
+  // live: React renders again before any child mounts.
+  const online = engine.status === "online";
+  const [stretch, setStretch] = useState(() => ({
+    online,
+    sessionId: bot.sessionId,
+    cutoff: engine.events.at(-1)?.cursor ?? 0n,
+  }));
+  if (stretch.online !== online || stretch.sessionId !== bot.sessionId) {
+    setStretch({
+      online,
+      sessionId: bot.sessionId,
+      cutoff: engine.events.at(-1)?.cursor ?? 0n,
+    });
+  }
+  const cutoff = stretch.online ? stretch.cutoff : null;
 
   const items = useMemo(
     () => buildTimeline(engine.events, bot.sessionId),
@@ -145,28 +224,59 @@ export function Conversation({
     }
   }, [items, bot.sessionId]);
 
+  // Keeps the latest message in view when the pane appears or changes size,
+  // such as when the message field grows.
+  useEffect(() => {
+    const element = scroller.current;
+    const content = log.current;
+    if (
+      element === null ||
+      content === null ||
+      typeof ResizeObserver === "undefined"
+    ) {
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      if (following.current) {
+        element.scrollTop = element.scrollHeight;
+      }
+    });
+    observer.observe(element);
+    observer.observe(content);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
   return (
     <section
       aria-labelledby={headingId}
-      className="flex min-h-0 flex-1 flex-col"
+      className="flex min-h-0 flex-1 flex-col bg-background"
     >
-      <header
+      <div
         className="
-          flex items-center gap-3 border-b border-border px-4 py-3
+          shrink-0 px-4
           sm:px-6
         "
       >
-        <BotAvatar name={bot.name} size="lg" />
-        <h2
-          id={headingId}
-          className="min-w-0 truncate text-lg font-semibold text-foreground"
-        >
-          {bot.name}
-        </h2>
-        <Badge variant={badge.variant} dot className="ml-auto">
-          {badge.label}
-        </Badge>
-      </header>
+        <header className="mx-auto flex thread-width items-center gap-3 py-3">
+          {navigation}
+          <BotAvatar name={bot.name} size="lg" />
+          <div className="flex min-w-0 flex-col items-start gap-0.5">
+            <h2
+              id={headingId}
+              className="
+                max-w-full truncate text-lg font-semibold text-foreground
+              "
+            >
+              {bot.name}
+            </h2>
+            <Badge variant={badge.variant} dot>
+              {badge.label}
+            </Badge>
+          </div>
+        </header>
+      </div>
 
       <div
         ref={scroller}
@@ -177,47 +287,61 @@ export function Conversation({
             FOLLOW_SLACK;
         }}
         className="
-          flex flex-1 flex-col px-4 py-6
+          flex min-h-24 flex-1 flex-col overflow-y-auto px-4
           sm:px-6
-          lg:min-h-0 lg:overflow-y-auto
         "
       >
         <div
+          ref={log}
           role="log"
           aria-label={`Conversation with ${bot.name}`}
           aria-busy={reply !== null}
-          className="
-            mx-auto flex w-full flex-1 flex-col gap-6
-            xl:w-5/6
-          "
+          className="mx-auto flex w-full thread-width flex-1 flex-col py-6"
         >
           {items.length === 0 ? (
             <div
               className="
-                flex flex-1 flex-col items-center justify-center gap-4 py-12
+                flex flex-1 flex-col items-center justify-center gap-6 py-12
               "
             >
               <div className="flex flex-col items-center gap-1 text-center">
-                <p className="text-base font-medium text-foreground">
+                <p className="text-lg font-semibold text-foreground">
                   No messages with {bot.name} yet
                 </p>
                 <p className="text-sm text-muted-foreground">
                   Chat, or act on a node with a command.
                 </p>
               </div>
-              <div
-                className="
-                  w-full rounded-lg border border-border bg-card p-4 shadow-sm
-                "
-              >
+              <div className="w-full rounded-2xl bg-surface p-5">
                 <CommandHelp botName={bot.name} />
               </div>
             </div>
           ) : (
-            <ol className="flex flex-col gap-4">
-              {items.map((item) => (
-                <Entry key={item.key} item={item} bot={bot} engine={engine} />
-              ))}
+            <ol className="mt-auto flex flex-col gap-1">
+              {items.map((item, index) => {
+                const author = authorOf(item);
+                const before = items[index - 1];
+                const after = items[index + 1];
+                return (
+                  <Entry
+                    key={item.key}
+                    item={item}
+                    bot={bot}
+                    engine={engine}
+                    start={
+                      author === null ||
+                      before === undefined ||
+                      authorOf(before) !== author
+                    }
+                    end={
+                      author === null ||
+                      after === undefined ||
+                      authorOf(after) !== author
+                    }
+                    cutoff={cutoff}
+                  />
+                );
+              })}
             </ol>
           )}
         </div>
@@ -225,10 +349,8 @@ export function Conversation({
 
       <div
         className="
-          sticky bottom-0 z-sticky border-t border-border bg-background px-4
-          py-4
+          flex min-h-0 flex-col px-4 pt-2 safe-bottom
           sm:px-6
-          lg:static
         "
       >
         <Composer

@@ -46,7 +46,7 @@ function ActionDetails({ text }: { readonly text: string }) {
       ) : null}
       <pre
         className="
-          rounded-md border border-border bg-muted px-3 py-2 font-mono text-sm
+          rounded-lg bg-surface-sunken px-3 py-2 font-mono text-sm
           wrap-break-word whitespace-pre-wrap text-foreground
         "
       >
@@ -57,8 +57,8 @@ function ActionDetails({ text }: { readonly text: string }) {
           <p className="text-xs text-muted-foreground">Contents</p>
           <pre
             className="
-              rounded-md border border-border bg-muted px-3 py-2 font-mono
-              text-sm wrap-break-word whitespace-pre-wrap text-foreground
+              rounded-lg bg-surface-sunken px-3 py-2 font-mono text-sm
+              wrap-break-word whitespace-pre-wrap text-foreground
             "
           >
             {action.contents === "" ? (
@@ -124,11 +124,11 @@ export function ApprovalCard({
       aria-labelledby={titleId}
       className={cn(
         `
-          flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-4 shadow-sm
+          flex min-w-0 flex-col gap-3 rounded-xl p-4
           focus-visible:outline-2 focus-visible:outline-offset-2
           focus-visible:outline-ring
         `,
-        decision ? "border-border" : "border-warning/50",
+        decision ? "bg-surface" : "bg-surface-raised",
       )}
     >
       <header className="flex items-start gap-2">

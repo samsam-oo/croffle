@@ -18,9 +18,7 @@ export function ChannelEntry({
   return (
     <article
       aria-label={`${platform} message ${message.message}`}
-      className="
-        flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-muted p-3
-      "
+      className="flex min-w-0 flex-col gap-2 rounded-xl bg-surface p-3"
     >
       <header className="flex flex-wrap items-center gap-2 text-xs">
         <MessageSquareShare

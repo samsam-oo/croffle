@@ -579,8 +579,8 @@ describe("Conversation", () => {
 
     // Plain chat waiting for the bot's reply, not a command.
     expect(screen.getByText("Replying")).toBeInTheDocument();
-    expect(within(log()).getByText("/say slack ship it")).toHaveClass(
-      "text-base",
+    expect(within(log()).getByText("/say slack ship it")).not.toHaveClass(
+      "font-mono",
     );
 
     rerender(
