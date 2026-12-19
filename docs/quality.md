@@ -1,11 +1,11 @@
 # Quality contract
 
 - Status: proposed
-- Date: 2026-12-19
+- Date: 2026-12-20
 
 The gates below are implemented for the milestone M1 skeleton, the M2
-engine core, the M3 self-hosted node, and the M4 app by one root runner
-and a GitHub Actions workflow. The contract
+engine core, the M3 self-hosted node, the M4 app, and the M5 services by
+one root runner and a GitHub Actions workflow. The contract
 stays proposed and becomes binding once the project owner accepts it. The
 tooling choices behind it are proposed defaults in
 [ADR 0014](adr/0014-m1-workspace-and-tooling.md). A
@@ -78,8 +78,8 @@ prints a summary of the gates that passed. Gates, in order:
 | 7 | Lint, web, including the design-system gate | `pnpm --dir web run lint` |
 | 8 | Type check, Rust | `cargo check --workspace --all-targets --locked` |
 | 9 | Type check, web | `pnpm --dir web run typecheck` |
-| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI adapter contract, wire interop, node link and screen relay, node program, device routes and web UI serving, native shell origin and command checks) | `cargo test --workspace --locked` |
-| 11 | Tests, web (Vitest for the app, connection, storage, chat, and screen panel, plus design rule tests) | `pnpm --dir web run test` |
+| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI adapter contract, wire interop, node link and screen relay, node program, device routes and web UI serving, native shell origin and command checks, channel adapters and intake, channel commands and room binding, OLLO login and push, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
+| 11 | Tests, web (Vitest for the app, connection, storage, chat and channel messages, settings, telemetry, OLLO login, and screen panel, plus design rule tests) | `pnpm --dir web run test` |
 | 12 | Tests, image scripts (offline) | `bash image/tests/run.sh` |
 | 13 | Build, Rust release | `cargo build --workspace --release --locked` |
 | 14 | Build, web | `pnpm --dir web run build` |
@@ -106,6 +106,18 @@ prints a summary of the gates that passed. Gates, in order:
   executables only; no test calls a real Codex or Claude Code CLI, logs
   in, or uses real credentials. Node link and screen relay tests
   (`nodes.rs`, `viewer.rs`) use mock nodes on loopback.
+- **M5 service tests.** The Slack, Discord, and Telegram adapters are
+  tested in their modules against loopback HTTP and WebSocket servers
+  that imitate Socket Mode, the Gateway, and the Bot API, with test
+  sinks; `channels.rs` covers persistent intake, deduplication, replay,
+  sponsor checks, and dispatch, `socket.rs` and `chat.rs` the `/say` and
+  `/react` commands, risk approval, and the room bound to an approval
+  across a reconfiguration, `hosted.rs` the OLLO routes against a mock
+  service, and `telemetry.rs` the preference and reports against a mock
+  collector, including no report before the answer or after an opt-out.
+  Tests use fabricated tokens that do not match real token formats of
+  secret scanners, need no network or CA store, and never reach a real
+  provider, OLLO, or collector.
 - **Node tests.** Unit tests in `node/src/` and integration tests in
   `node/tests/` (`cli.rs`, `client.rs`) run in gate 10. They use mock
   engines, a mock VNC server, and throwaway directories on loopback; the
@@ -116,7 +128,9 @@ prints a summary of the gates that passed. Gates, in order:
 - **Native shell.** `native/` is a Cargo workspace member, so gates 2, 5,
   8, 10, and 13 format, lint, check, test (origin policy and command
   checks), and compile it for the host. No gate bundles it with the Tauri
-  CLI, signs it, builds a mobile target, or starts it.
+  CLI, signs it, builds a mobile target, or starts it; a manual run of the
+  release build on Linux under Xvfb with a throwaway Secret Service is
+  recorded in [security.md](security.md#implementation-boundaries).
 - **Image tests (gate 12 since M4).** `bash image/tests/run.sh` tests the
   node installer, the VM seed builder, and first-boot bundle verification
   offline with fake artifacts; `docker`, `curl`, `wget`, and `xorriso` are
@@ -135,18 +149,24 @@ prints a summary of the gates that passed. Gates, in order:
   with `croffle-engine pair node` and `croffle-node pair` on stdin,
   approves it in the app with every scope preselected, checks an Echo
   reply, the output and exit status of a `/run printf` command, a risky
-  `/run rm` denied (file kept) and then approved (file removed), the noVNC
-  preview (the mock frame on the canvas, no input) and pointer input after
-  "Take over", a second device paired from a `#pair=` link (fragment
-  removed, same conversation) and revoked from the first, a browser
-  restart with the same profile that stays paired (a non-extractable
+  `/run rm` denied (file kept) and then approved (file removed), `/say`
+  to an unlinked platform refused without being stored, the first-use
+  usage report question answered with an opt-out and Settings showing
+  that choice without an OLLO login (the engine has no report or OLLO
+  endpoint), the noVNC preview (the mock frame on the canvas, no input)
+  and pointer input after "Take over", a second device paired from a
+  `#pair=` link (fragment removed, same conversation, not asked again
+  about usage reports) and revoked from the first, a browser restart
+  with the same profile that stays paired (a non-extractable
   AES-GCM key in IndexedDB, nothing in `localStorage` or
   `sessionStorage`), "Disconnect" clearing the stored records, and axe
   (WCAG 2.0, 2.1, and 2.2 A and AA tags; any violation fails) on the
-  pairing page, in both themes, and at 390 × 844. It fails on any request
-  to another origin, a key or token in a URL or the page, a page error, or
-  a content security policy violation. The run is bounded to 6 minutes
-  (30 s per step), always stops its browsers and processes and deletes its
+  pairing page, in both themes, in Settings, and at 390 × 844. It fails
+  on any request to another origin, a key or token in a URL or the page,
+  a usage report
+  request, a page error, or a content security policy violation. The
+  run is bounded to 6 minutes (30 s per step), always stops its browsers
+  and processes and deletes its
   directory, and redacts 64-hex strings and `pair=` fragments from its
   output. `CROFFLE_E2E_SCREENSHOTS`, set to an existing absolute directory
   outside the repository, saves screenshots there; nothing is written into
@@ -212,7 +232,7 @@ Enforcement details and what is still unverified are listed in
 - Security behavior is tested explicitly: missing, expired, or revoked
   credentials, insufficient scopes, tampered input, and secrets leaking into
   logs or telemetry (see [security.md](security.md)). For M2 this means
-  one conversation visible to every paired device, a key that cannot
+  every bot's conversation visible to every paired device, a key that cannot
   manage other or revoked devices, approval by a different active device,
   first-decision-wins races, and the risk classifier's allow and gate
   table, including bypass attempts. For M3 it means pending nodes, scope
@@ -223,7 +243,15 @@ Enforcement details and what is still unverified are listed in
   web UI, keys kept out of URLs, logs, and the page, the stored key's
   storage choice and failure handling, the native shell's origin and
   command checks, and pairing, revocation, and persistence in the
-  end-to-end demo.
+  end-to-end demo. For M5 it means channel text that never becomes a
+  command, approval, or AI input, messages from other rooms and bots
+  dropped, deduplication and acknowledgement only after storage, a
+  revoked sponsor, unknown or unconfigured platforms rejected, risky
+  replies gated and bound to their room across restarts and room
+  changes, provider URLs validated before credentials are sent, no
+  telemetry before the first answer or after an opt-out, only allowlisted
+  report fields, OLLO and telemetry routes refusing node and missing
+  keys, and no credential in logs.
 - Tests never use real accounts, real customer data, or production services.
 - No test without an assertion, and no test that merely mirrors the
   implementation.
@@ -239,9 +267,11 @@ Enforcement details and what is still unverified are listed in
   diff; no code gates are needed.
 - The runner and CI cover the M1 skeleton, the M2 engine core, the M3
   node against mocks, and the M4 web client in headless Chromium against
-  a local engine, node, and mock VNC server. Real AI CLIs, a real desktop,
-  VNC server, or Cua Driver, Windows and macOS node runs, other browsers,
-  and running the native shell on any platform are not covered. Starting
+  a local engine, node, and mock VNC server, and the M5 services against
+  loopback mocks. Real AI CLIs, a real desktop, VNC server, or Cua
+  Driver, Windows and macOS node runs, other browsers, running the native
+  shell, and any real Slack, Discord, Telegram, OLLO, or telemetry
+  endpoint are not covered. Starting
   the Compose stack, building an opt-in AI CLI image, building or booting
   the VM image, and bundling the native shell are not gates;
   `docker compose ... config` validation and any local run are reported

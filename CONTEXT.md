@@ -25,8 +25,9 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
-- **Pre-alpha.** As of 2026-12-19 the code consists of the milestone M1
-  skeleton, the M2 engine core, the M3 self-hosted node, and the M4 app.
+- **Pre-alpha.** As of 2026-12-20 the code consists of the milestone M1
+  skeleton, the M2 engine core, the M3 self-hosted node, the M4 app, and
+  the M5 services.
   M1, the foundation for the first demo:
   - engine: an axum service with only `GET`/`HEAD /healthz` (including a
     database check), a local-network address policy with an optional
@@ -84,7 +85,8 @@ tied to a single bot: one node holds separate sessions for several bots.
     `/assets/`, from `CROFFLE_WEB_ROOT`), with a self-only content
     security policy;
   - a web client that pairs from the one-time link or a pasted token,
-    shows the shared conversation with streamed replies and inline
+    shows each bot's conversation, shared by every paired device, with
+    streamed replies and inline
     approvals, creates bots, approves and edits node scopes, lists and
     revokes devices, and shows a node's screen with a noVNC viewer
     (view-only preview or deliberate takeover);
@@ -99,17 +101,44 @@ tied to a single bot: one node holds separate sessions for several bots.
     keychain commands as its only native capability; Android is a target
     platform, but the key store fails closed there until an Android
     Keystore implementation exists (owner-approved, 2026-12-20);
+  - the app reads its key store before it redeems a pairing link, so a
+    refused store (Android included) leaves the link unused; if saving
+    the new key fails, it revokes the new device, and if that revoke
+    fails (for example without network) the device stays active until
+    it is revoked from another device or the CLI;
   - a browser end-to-end demo and the offline image tests in the quality
     runner.
-- Not implemented: per-bot node sessions, channels, push, telemetry,
-  external-event marking in chat, and any release or signed app. Not
-  verified: the Codex and Claude Code adapters and the opt-in CLI build
-  (tested only against fake executables or not run), a real desktop, VNC
-  server, or Cua Driver, Windows and macOS node runs, building or booting
-  the VM image, bundling or running the native shell on any platform
-  (including iOS and Android; the quality runner only compiles and
-  unit-tests it for its host), OS credential stores, and the web client
-  in browsers other than the Chromium used by the end-to-end demo.
+- M5, optional services, with defaults in the proposed
+  [0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md):
+  - Slack (Socket Mode), Discord (Gateway), and Telegram (long polling)
+    channels, each off unless its tokens and one linked room are set in
+    the environment; received messages appear in the default bot's
+    conversation, which every paired device sees, as untrusted `channel`
+    events attributed to a sponsoring device and never reach the AI or
+    trigger anything; `/say` and `/react` from the
+    app reply to the linked room, with approval only for risky text and
+    the room bound to the approval;
+  - a proposed OLLO login and push interface, off unless
+    `CROFFLE_OLLO_URL` is set: a one-time code, a memory-only session,
+    and a contentless push for each new approval request;
+  - telemetry and crash reporting: one engine-wide choice, preselected on
+    and asked on first paired use, changeable in settings; nothing is sent
+    before the answer, after an opt-out, or without `CROFFLE_REPORT_URL`
+    (unset by default, like every other M5 endpoint and token), and a
+    report holds only the engine version and `app_open` or `app_crash`.
+- Not implemented: per-bot node sessions, channel messages reaching a bot,
+  more than one room per platform, a real OLLO service or telemetry
+  collector, and any release or signed app. Not verified: the Codex and
+  Claude Code adapters and the opt-in CLI build (tested only against fake
+  executables or not run), a real desktop, VNC server, or Cua Driver,
+  Windows and macOS node runs, building or booting the VM image, any real
+  Slack, Discord, Telegram, OLLO, or collector call (M5 is tested only
+  against local mocks), bundling the native shell or running it on a real
+  device or on macOS, Windows, iOS, or Android (a release build ran only
+  on Linux under Xvfb, where it paired and stayed paired across a restart
+  with a throwaway Secret Service; the quality runner only compiles and
+  unit-tests it), real OS credential stores, and the web client in
+  browsers other than the Chromium used by the end-to-end demo.
 - Every "decided" item below is an agreed **plan**, not existing behavior,
   unless the list above says it exists. The M1 implementation defaults are
   recorded in the proposed [0014](docs/adr/0014-m1-workspace-and-tooling.md);
@@ -120,7 +149,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   defaults are in the proposed
   [0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md); the M4
   defaults are in the proposed
-  [0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md); security
+  [0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md); the M5
+  defaults are in the proposed
+  [0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md); security
   boundaries of the code are in
   [docs/security.md](docs/security.md#implementation-boundaries).
 
@@ -169,8 +200,13 @@ These items are not decided. Do not treat any of them as a requirement.
 | Risky actions | proposed | Classification in [0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md) item 6: destructive deletion, credential and key access, system path writes, external transfers, privilege elevation, and opaque execution. It is a heuristic, not a sandbox ([docs/security.md](docs/security.md#m2-risky-actions)). Completeness is open. |
 | M4 app | proposed | Defaults used by the M4 code ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): the engine serves the web UI on one origin; the web client pairs, chats, approves, grants node scopes, views screens, and manages devices; the Tauri shell opens one configured engine origin. Directed by the owner on 2026-12-19: persistent device key storage as recorded in [0007](docs/adr/0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys). The rest is drafted; the ADR is not accepted. |
 | Device management in the app | proposed | Implemented in M4 as a default ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): any active device lists devices and revokes any of them, itself included. Whether every device should hold that power is open. |
-| Android native shell | owner-approved (2026-12-20) | Android is a target platform of the native shell. In M4 its key commands fail closed on Android (no plaintext or web storage fallback), so it cannot stay paired there; an Android Keystore implementation is remaining roadmap work ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)). |
+| Android native shell | owner-approved (2026-12-20) | Android is a target platform of the native shell. In M4 its key commands fail closed on Android (no plaintext or web storage fallback), so the app refuses to pair there and leaves the pairing link unused; an Android Keystore implementation is remaining roadmap work ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)). |
 | Stored device key lifetime | open | Device keys persist until revoked; expiry, rotation, or a local unlock before use are not decided ([0007](docs/adr/0007-pairing-and-authentication.md)). |
+| M5 services | proposed | Defaults used by the M5 code ([0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md)). Directed by the owner on 2026-12-20: no inbound webhooks or history polling (Slack Socket Mode, Discord Gateway, Telegram long polling, bounded reconnects); replies and reactions to the linked room allowed by default, approval only for risky text; unknown targets fail closed; channel text never causes actions, messages, or AI instructions; one linked room per platform, with a risky approval bound to that room across restarts and room changes. Approved as defaults: the optional OLLO login and generic approval push, and telemetry preselected on with nothing sent before the first answer or without an operator-set endpoint. The ADR is not accepted. |
+| Channel bot tokens at rest | open | M5 reads channel tokens only from the environment and never stores them; whether they count as account tokens to be sealed is not decided ([0009](docs/adr/0009-channels-and-push.md), [0012](docs/adr/0012-security-principles.md)). |
+| OLLO service interface | proposed | The login, push, and logout requests of [0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md) item 6 are a proposal tested against a mock; no OLLO service, host, or phone delivery exists. |
+| Telemetry collection | open | Collector, retention, and separate switches for usage and crash reports are not decided ([0011](docs/adr/0011-telemetry-and-crash-reports.md)); M5 sends only to an operator-set `CROFFLE_REPORT_URL`. |
+| Channel messages to bots | open | M5 stores channel messages as untrusted events only; whether and how a bot may read them, with which prompt-injection defenses, is not decided. |
 
 ## Out of scope
 
@@ -204,7 +240,8 @@ These items are not decided. Do not treat any of them as a requirement.
 - **device**: A client (app or browser) paired with the engine. Any active
   device can list and revoke devices in the app (M4); the operator CLI can
   too. A device keeps its key across restarts until it is revoked or
-  disconnected. All active devices share one conversation.
+  disconnected. All active devices share the same bots and every bot's
+  conversation.
 - **actor**: The device that caused an event, recorded by the engine as the
   event's `actor_id`.
 - **approval**: A pending decision on a risky action. Any active device can
@@ -219,7 +256,16 @@ These items are not decided. Do not treat any of them as a requirement.
   to the engine as an MCP server; in M3 screen input goes through Cua
   Driver.
 - **channel**: An external chat service (Slack, Discord, Telegram) through
-  which bots receive events and reply.
+  which bots receive events and reply. In M5 each enabled platform has one
+  **linked room** (a Slack or Discord channel, or a Telegram chat), set
+  by the operator; it is the only place messages are read from and sent
+  to.
+- **channel event**: A message received from a linked room, stored in the
+  default bot's conversation as an event of kind `channel`. It is untrusted
+  external text: never a command, an approval, or input for the AI.
+- **sponsoring device**: The active paired device named by
+  `CROFFLE_CHANNEL_DEVICE` that channel events are attributed to; channels
+  stop accepting and sending while it is not active.
 - **routine**: A scheduled or triggered task that a bot runs without a direct
   user message.
 - **proxy key**: The random `CROFFLE_PROXY_KEY` shared by Caddy and the
@@ -233,3 +279,6 @@ These items are not decided. Do not treat any of them as a requirement.
 - **takeover**: The interactive mode of the screen panel, in which the
   user's mouse and keyboard reach the node's screen; the default preview
   is view-only.
+- **telemetry preference**: The engine-wide choice whether the app may
+  send usage and crash reports. It starts enabled and unanswered; nothing
+  is sent until a device answers.

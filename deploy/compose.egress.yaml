@@ -1,6 +1,10 @@
 # Opt-in outbound network for the engine, needed only with CROFFLE_AI=codex
-# or claude: the vendor CLI calls its vendor's API over HTTPS. Without this
-# file the engine stays on the internal backend network with no route out.
+# or claude (the vendor CLI calls its vendor's API over HTTPS), a linked chat
+# channel (Slack, Discord, or Telegram), CROFFLE_OLLO_URL, or
+# CROFFLE_REPORT_URL. All of these only connect out; none accepts inbound
+# connections. Without this file the engine stays on the internal backend
+# network with no route out, and a configured integration keeps retrying
+# with backoff (channels) or fails per request (hosted push, telemetry).
 # It publishes no ports and changes no other service. Pass it on every
 # command that creates containers, after deploy/compose.yaml:
 #   docker compose --env-file .env -f deploy/compose.yaml \

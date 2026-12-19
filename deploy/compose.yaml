@@ -7,6 +7,9 @@
 # (for example http://localhost:8080) and a pairing link from
 # `croffle-engine pair device http://localhost:8080` opens it directly.
 #
+# Optional linked chat channels, hosted push, and telemetry reporting (all off
+# by default; see .env.example) also need the egress override below.
+#
 # Optional vendor CLIs (operator-only; see deploy/engine.Dockerfile): set
 # INSTALL_CODEX_CLI=1 and/or INSTALL_CLAUDE_CLI=1 in the env file, rebuild,
 # and add the egress override so the engine can reach the vendor:
@@ -131,6 +134,20 @@ services:
       # deploy/compose.egress.yaml. Each run's credentials live only in a
       # tmpfs directory under /dev/shm (CROFFLE_AI_RUNTIME_DIR).
       CROFFLE_AI: ${CROFFLE_AI:-echo}
+      # Opt-in outbound integrations, all off while empty (see .env.example).
+      # Each reaches its provider only with deploy/compose.egress.yaml; none
+      # adds a listener, port, or webhook. Run a single engine container while
+      # any channel is linked.
+      CROFFLE_CHANNEL_DEVICE: ${CROFFLE_CHANNEL_DEVICE:-}
+      CROFFLE_SLACK_TOKEN: ${CROFFLE_SLACK_TOKEN:-}
+      CROFFLE_SLACK_APP_TOKEN: ${CROFFLE_SLACK_APP_TOKEN:-}
+      CROFFLE_SLACK_ROOM: ${CROFFLE_SLACK_ROOM:-}
+      CROFFLE_DISCORD_TOKEN: ${CROFFLE_DISCORD_TOKEN:-}
+      CROFFLE_DISCORD_ROOM: ${CROFFLE_DISCORD_ROOM:-}
+      CROFFLE_TELEGRAM_TOKEN: ${CROFFLE_TELEGRAM_TOKEN:-}
+      CROFFLE_TELEGRAM_ROOM: ${CROFFLE_TELEGRAM_ROOM:-}
+      CROFFLE_OLLO_URL: ${CROFFLE_OLLO_URL:-}
+      CROFFLE_REPORT_URL: ${CROFFLE_REPORT_URL:-}
     # Health: the image runs `croffle-engine healthcheck` (GET /healthz over
     # loopback inside the container, so it needs no proxy key).
     # Operator commands run in this container and talk only to the database:
