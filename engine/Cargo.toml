@@ -20,25 +20,31 @@ aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "al
 async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["matched-path", "ws"] }
 croffle-proto = { path = "../proto" }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.4"
 hex = "0.4.3"
 hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["http1", "server", "service", "tokio"] }
 prost = { version = "0.14.6", default-features = false, features = ["std"] }
+# `rustls` here is reqwest's rustls backend with the AWS-LC provider; no
+# system proxy, HTTP/2, or decompression.
+reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "query", "rustls", "stream"] }
+# Pins the only crypto provider (AWS-LC), as in the node, so no TLS client
+# depends on an ambiguous process default.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = { version = "0.11.3", default-features = false }
 sqlx = { version = "0.9.1", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio"] }
 subtle = { version = "2.6", default-features = false }
 tokio = { version = "1.54.2", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "json", "std"] }
 url = "2.5.9"
+# Mozilla's roots compiled in: outbound TLS never reads a system CA store.
+webpki-roots = "1.0.11"
 zeroize = "1.9.1"
-
-[dev-dependencies]
-futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
-tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect"] }
 
 [lints]
 workspace = true

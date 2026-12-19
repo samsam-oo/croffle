@@ -8,7 +8,10 @@
 //! leases, and approvals.
 //!
 //! Nothing here executes action text. An allowed or approved action is
-//! returned as an [`Action`] for the caller to route to a node.
+//! returned as an [`Action`] for the caller to route to a node, or to a
+//! channel's linked room. A channel command is bound to the room linked
+//! when it was requested; the binding is stored with its approval, so
+//! neither a room change nor a restart redirects it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,6 +24,7 @@ use tokio::sync::mpsc;
 use crate::Fault;
 use crate::ai::Adapter;
 use crate::auth::{Auth, Kind};
+use crate::channels::Channels;
 use crate::events::{self, Events};
 use crate::risk;
 
@@ -41,13 +45,16 @@ pub struct Bot {
     pub session_id: i64,
 }
 
-/// A node action that may be dispatched: allowed by the risk classifier or
+/// An action that may be dispatched: allowed by the risk classifier or
 /// approved by an active device. `text` is the original action text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Action {
     pub session_id: i64,
     pub bot_id: i64,
     pub text: String,
+    /// For a channel command, the room linked when it was requested; the
+    /// command may only be sent there. `None` for node actions.
+    pub room: Option<String>,
 }
 
 #[derive(Clone)]
@@ -141,47 +148,70 @@ impl Chat {
     /// per session at a time (`Conflict` while another turn runs).
     ///
     /// Plain chat goes to the AI adapter, which streams pieces into `delta`;
-    /// only the final, bounded reply is stored. A node action the risk
+    /// only the final, bounded reply is stored. An action the risk
     /// classifier allows is returned for dispatch; a risky one becomes a
     /// pending approval and returns `None`.
+    ///
+    /// A channel command is bound to the room `channels` links for its
+    /// platform now. A malformed one is `Invalid` and an unlinked platform
+    /// `Unavailable`; neither is stored nor sent to the AI.
     pub async fn send(
         &self,
         device: i64,
         session: i64,
         text: &str,
+        channels: &Channels,
         delta: mpsc::Sender<String>,
     ) -> Result<Option<Action>, Fault> {
         if text.trim().is_empty() || text.len() > MAX_CHAT_TEXT_BYTES || text.contains('\0') {
             return Err(Fault::Invalid);
         }
         self.active(device).await?;
+        let request = risk::parse(text)?;
+        let room = match request.as_ref().and_then(risk::Request::platform) {
+            Some(platform) => Some(channels.room(platform).ok_or(Fault::Unavailable)?),
+            None => None,
+        };
         let lease = Lease::acquire(&self.pool, session).await?;
-        let result = self.turn(device, session, lease.bot_id, text, delta).await;
+        let turn = Turn {
+            device,
+            session,
+            bot_id: lease.bot_id,
+            text,
+            request,
+            room,
+        };
+        let result = self.turn(turn, delta).await;
         lease.release().await;
         result
     }
 
     async fn turn(
         &self,
-        device: i64,
-        session: i64,
-        bot_id: i64,
-        text: &str,
+        turn: Turn<'_>,
         delta: mpsc::Sender<String>,
     ) -> Result<Option<Action>, Fault> {
-        let request = risk::parse(text);
+        let Turn {
+            device,
+            session,
+            bot_id,
+            text,
+            request,
+            room,
+        } = turn;
         let risky = request
             .as_ref()
             .is_some_and(risk::Request::requires_approval);
         let mut tx = self.pool.begin().await?;
         let approval_id = if risky {
             sqlx::query_scalar(
-                "INSERT INTO croffle.approvals (session_id, requested_by, action) \
-                 VALUES ($1, $2, $3) RETURNING id",
+                "INSERT INTO croffle.approvals (session_id, requested_by, action, room) \
+                 VALUES ($1, $2, $3, $4) RETURNING id",
             )
             .bind(session)
             .bind(device)
             .bind(text)
+            .bind(room)
             .fetch_one(&mut *tx)
             .await?
         } else {
@@ -204,6 +234,7 @@ impl Chat {
                 session_id: session,
                 bot_id,
                 text: text.to_owned(),
+                room: room.map(str::to_owned),
             }));
         }
         let outcome = tokio::time::timeout(REPLY_TIMEOUT, self.adapter.complete(text, delta)).await;
@@ -242,19 +273,19 @@ impl Chat {
             ("denied", "approval_denied")
         };
         let mut tx = self.pool.begin().await?;
-        let decided: Option<(i64, i64, String)> = sqlx::query_as(
+        let decided: Option<(i64, i64, String, Option<String>)> = sqlx::query_as(
             "UPDATE croffle.approvals a \
              SET state = $2, decided_by = $3, decided_at = now() \
              FROM croffle.sessions s \
              WHERE a.id = $1 AND a.state = 'pending' AND s.id = a.session_id \
-             RETURNING a.session_id, s.bot_id, a.action",
+             RETURNING a.session_id, s.bot_id, a.action, a.room",
         )
         .bind(approval_id)
         .bind(state)
         .bind(device)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((session_id, bot_id, text)) = decided else {
+        let Some((session_id, bot_id, text, room)) = decided else {
             let exists: bool =
                 sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.approvals WHERE id = $1)")
                     .bind(approval_id)
@@ -276,6 +307,7 @@ impl Chat {
             session_id,
             bot_id,
             text,
+            room,
         }))
     }
 
@@ -298,6 +330,17 @@ impl Chat {
         self.events.notify();
         Ok(())
     }
+}
+
+/// One chat message being answered, with its parsed action and, for a
+/// channel command, the room it is bound to.
+struct Turn<'a> {
+    device: i64,
+    session: i64,
+    bot_id: i64,
+    text: &'a str,
+    request: Option<risk::Request<'a>>,
+    room: Option<&'a str>,
 }
 
 /// Inserts a bot, its session, and their events; returns the session ID.

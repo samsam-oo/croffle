@@ -1,0 +1,552 @@
+//! Telemetry over real TCP with a loopback mock collector: nothing before
+//! the first answer, immediate opt-out for every client, the allowlisted
+//! report document, authentication, failures without retry, and the
+//! engine-wide rate limit.
+
+use std::ffi::OsString;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use croffle_engine::Fault;
+use croffle_engine::auth::{Auth, Kind};
+use croffle_engine::http::{AppState, router};
+use croffle_engine::ingress::IngressPolicy;
+use croffle_engine::telemetry::{MAX_REPORTS_PER_MINUTE, REPORT_URL, Telemetry};
+use croffle_engine::{db, outbound};
+use sqlx::PgPool;
+
+use crate::support::{RawResponse, TestDb, TestServer, request, request_with_body};
+
+const JSON: &str = "Content-Type: application/json";
+const OPEN: &str = r#"{"kind":"app_open"}"#;
+const CRASH: &str = r#"{"kind":"app_crash"}"#;
+const UNASKED: &str = r#"{"enabled":true,"asked":false,"configured":true}"#;
+const ON: &str = r#"{"enabled":true,"asked":true,"configured":true}"#;
+const OFF: &str = r#"{"enabled":false,"asked":true,"configured":true}"#;
+const SENT: &str = r#"{"sent":true}"#;
+const DROPPED: &str = r#"{"sent":false}"#;
+
+#[derive(Clone)]
+struct Received {
+    reports: Arc<Mutex<Vec<(HeaderMap, Bytes)>>>,
+    calls: Arc<AtomicU32>,
+    status: StatusCode,
+}
+
+async fn collect(State(received): State<Received>, headers: HeaderMap, body: Bytes) -> Response {
+    received.calls.fetch_add(1, Ordering::SeqCst);
+    received
+        .reports
+        .lock()
+        .expect("collector lock")
+        .push((headers, body));
+    if received.status.is_redirection() {
+        return (
+            received.status,
+            [(header::LOCATION, "http://127.0.0.1:9/elsewhere")],
+        )
+            .into_response();
+    }
+    received.status.into_response()
+}
+
+/// A loopback collector answering every report with `status`.
+struct Collector {
+    server: TestServer,
+    received: Received,
+}
+
+impl Collector {
+    async fn start(status: StatusCode) -> Self {
+        let received = Received {
+            reports: Arc::default(),
+            calls: Arc::default(),
+            status,
+        };
+        let app = Router::new()
+            .route("/report", post(collect))
+            .with_state(received.clone());
+        let server = TestServer::serve(app, IngressPolicy::default()).await;
+        Self { server, received }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}/report", self.server.addr())
+    }
+
+    fn calls(&self) -> u32 {
+        self.received.calls.load(Ordering::SeqCst)
+    }
+
+    fn bodies(&self) -> Vec<String> {
+        self.received
+            .reports
+            .lock()
+            .expect("collector lock")
+            .iter()
+            .map(|(_, body)| String::from_utf8(body.to_vec()).expect("UTF-8 report"))
+            .collect()
+    }
+
+    fn headers(&self) -> Vec<HeaderMap> {
+        self.received
+            .reports
+            .lock()
+            .expect("collector lock")
+            .iter()
+            .map(|(headers, _)| headers.clone())
+            .collect()
+    }
+
+    async fn stop(self) {
+        self.server.stop().await;
+    }
+}
+
+/// A migrated engine reporting to `url`, or to nothing.
+struct Engine {
+    db: TestDb,
+    pool: PgPool,
+    server: TestServer,
+}
+
+impl Engine {
+    async fn start(url: Option<&str>) -> Self {
+        let db = TestDb::create().await;
+        let pool = db.pool().await;
+        db::migrate(&pool).await.expect("migrate test database");
+        let server = serve(&pool, url).await;
+        Self { db, pool, server }
+    }
+
+    fn addr(&self) -> SocketAddr {
+        self.server.addr()
+    }
+
+    async fn pair(&self, kind: Kind) -> (i64, String) {
+        let auth = Auth::new(self.pool.clone());
+        let token = auth.issue(kind).await.expect("issue a pairing token");
+        let credentials = auth
+            .redeem(&token, IpAddr::from([127, 0, 0, 1]))
+            .await
+            .expect("redeem the pairing token");
+        (credentials.id, credentials.key)
+    }
+
+    async fn finish(self) {
+        self.server.stop().await;
+        self.pool.close().await;
+        self.db.drop_database().await;
+    }
+}
+
+async fn serve(pool: &PgPool, url: Option<&str>) -> TestServer {
+    let mut state = AppState::new(pool.clone());
+    if let Some(url) = url {
+        let client = outbound::client().expect("outbound client");
+        state.telemetry = Telemetry::new(client, url).expect("valid mock collector URL");
+    }
+    TestServer::serve(router(state), IngressPolicy::default()).await
+}
+
+#[test]
+fn the_production_setting_takes_https_collectors_only() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let configured = |value: Option<OsString>| {
+        let client = outbound::client().expect("outbound client");
+        Telemetry::from_lookup(client, |name| {
+            assert_eq!(name, REPORT_URL);
+            value.clone()
+        })
+        .err()
+    };
+    assert_eq!(configured(None), None, "unset sends nothing");
+    assert_eq!(
+        configured(Some(OsString::new())),
+        None,
+        "empty sends nothing"
+    );
+    assert_eq!(
+        configured(Some("https://reports.example.com/report".into())),
+        None
+    );
+    for rejected in [
+        "http://127.0.0.1:9000/report",
+        "http://[::1]:9000/report",
+        "http://reports.example.com/report",
+        "https://user:pass@reports.example.com/report",
+    ] {
+        assert_eq!(
+            configured(Some(rejected.into())),
+            Some(Fault::Invalid),
+            "{rejected}"
+        );
+    }
+    assert_eq!(
+        configured(Some(OsString::from_vec(
+            b"https://\xff.example.com/".to_vec()
+        ))),
+        Some(Fault::Invalid)
+    );
+}
+
+fn bearer(key: &str) -> String {
+    format!("Authorization: Bearer {key}")
+}
+
+async fn status(addr: SocketAddr, key: &str) -> RawResponse {
+    request(addr, "GET", "/api/telemetry", &[&bearer(key)]).await
+}
+
+async fn answer(addr: SocketAddr, key: &str, enabled: bool) -> RawResponse {
+    let body = format!(r#"{{"enabled":{enabled}}}"#);
+    request_with_body(addr, "POST", "/api/telemetry", &[JSON, &bearer(key)], &body).await
+}
+
+async fn report(addr: SocketAddr, key: &str, body: &str) -> RawResponse {
+    request_with_body(
+        addr,
+        "POST",
+        "/api/telemetry/report",
+        &[JSON, &bearer(key)],
+        body,
+    )
+    .await
+}
+
+fn expected(kind: &str) -> String {
+    format!(
+        r#"{{"kind":"{kind}","version":"{}"}}"#,
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+#[tokio::test]
+async fn reports_wait_for_the_answer_and_stop_at_once_on_opt_out() {
+    let collector = Collector::start(StatusCode::NO_CONTENT).await;
+    let url = collector.url();
+    let engine = Engine::start(Some(&url)).await;
+    let (_, first) = engine.pair(Kind::Device).await;
+    // A second app that never refreshes its view of the choice.
+    let (_, stale) = engine.pair(Kind::Device).await;
+
+    status(engine.addr(), &first)
+        .await
+        .assert_json(200, UNASKED);
+    for body in [OPEN, CRASH] {
+        report(engine.addr(), &stale, body)
+            .await
+            .assert_json(200, DROPPED);
+    }
+    assert_eq!(collector.calls(), 0, "nothing before the first answer");
+
+    answer(engine.addr(), &first, true)
+        .await
+        .assert_json(200, ON);
+    report(engine.addr(), &stale, OPEN)
+        .await
+        .assert_json(200, SENT);
+    report(engine.addr(), &stale, CRASH)
+        .await
+        .assert_json(200, SENT);
+    assert_eq!(
+        collector.bodies(),
+        [expected("app_open"), expected("app_crash")]
+    );
+
+    answer(engine.addr(), &first, false)
+        .await
+        .assert_json(200, OFF);
+    for body in [OPEN, CRASH] {
+        report(engine.addr(), &stale, body)
+            .await
+            .assert_json(200, DROPPED);
+    }
+    assert_eq!(collector.calls(), 2, "the opt-out binds every device");
+    status(engine.addr(), &stale).await.assert_json(200, OFF);
+
+    // The choice survives an engine restart.
+    engine.server.stop().await;
+    let restarted = serve(&engine.pool, Some(&url)).await;
+    status(restarted.addr(), &stale).await.assert_json(200, OFF);
+    report(restarted.addr(), &stale, OPEN)
+        .await
+        .assert_json(200, DROPPED);
+    assert_eq!(collector.calls(), 2);
+
+    // The choice can change later.
+    answer(restarted.addr(), &stale, true)
+        .await
+        .assert_json(200, ON);
+    report(restarted.addr(), &first, OPEN)
+        .await
+        .assert_json(200, SENT);
+    assert_eq!(collector.calls(), 3);
+
+    restarted.stop().await;
+    engine.pool.close().await;
+    engine.db.drop_database().await;
+    collector.stop().await;
+}
+
+#[tokio::test]
+async fn a_stale_first_answer_cannot_undo_another_devices_choice() {
+    let collector = Collector::start(StatusCode::OK).await;
+    let engine = Engine::start(Some(&collector.url())).await;
+    let (_, first) = engine.pair(Kind::Device).await;
+    let (_, late) = engine.pair(Kind::Device).await;
+    let initial = |enabled: bool| format!(r#"{{"enabled":{enabled},"first":true}}"#);
+    let addr = engine.addr();
+    let post = |key: &str, body: String| {
+        let auth = bearer(key);
+        async move { request_with_body(addr, "POST", "/api/telemetry", &[JSON, &auth], &body).await }
+    };
+
+    post(&first, initial(false)).await.assert_json(200, OFF);
+    // The other device still shows the question and answers it later.
+    post(&late, initial(true)).await.assert_json(200, OFF);
+    report(engine.addr(), &late, OPEN)
+        .await
+        .assert_json(200, DROPPED);
+    // A deliberate settings change still applies.
+    post(&late, r#"{"enabled":true,"first":false}"#.to_owned())
+        .await
+        .assert_json(200, ON);
+    post(&first, initial(false)).await.assert_json(200, ON);
+    post(&first, r#"{"enabled":true,"first":"yes"}"#.to_owned())
+        .await
+        .assert_json(400, r#"{"error":"invalid"}"#);
+    assert_eq!(collector.calls(), 0);
+
+    engine.finish().await;
+    collector.stop().await;
+}
+
+#[tokio::test]
+async fn only_the_allowlisted_document_leaves_the_engine() {
+    let collector = Collector::start(StatusCode::OK).await;
+    let engine = Engine::start(Some(&collector.url())).await;
+    let (_, key) = engine.pair(Kind::Device).await;
+    answer(engine.addr(), &key, true).await.assert_json(200, ON);
+
+    for body in [
+        r#"{"kind":"app_crash","message":"secret-detail"}"#,
+        r#"{"kind":"app_crash","stack":"at secret-detail"}"#,
+        r#"{"kind":"app_open","version":"9.9.9"}"#,
+        r#"{"kind":"other"}"#,
+        r#"{"kind":"APP_OPEN"}"#,
+        r#"{"kind":null}"#,
+        r#"{}"#,
+        r#"[{"kind":"app_open"}]"#,
+        r#"{"kind":"app_open","kind":"app_crash"}"#,
+        r#"{"kind":"app_open"} trailing"#,
+    ] {
+        report(engine.addr(), &key, body)
+            .await
+            .assert_json(400, r#"{"error":"invalid"}"#);
+    }
+    let plain = request_with_body(
+        engine.addr(),
+        "POST",
+        "/api/telemetry/report",
+        &["Content-Type: text/plain", &bearer(&key)],
+        OPEN,
+    )
+    .await;
+    assert_eq!(plain.status, 415, "{plain:?}");
+    for body in [
+        r#"{"enabled":true,"asked":false}"#,
+        r#"{"enabled":"yes"}"#,
+        r#"{}"#,
+    ] {
+        request_with_body(
+            engine.addr(),
+            "POST",
+            "/api/telemetry",
+            &[JSON, &bearer(&key)],
+            body,
+        )
+        .await
+        .assert_json(400, r#"{"error":"invalid"}"#);
+    }
+    assert_eq!(collector.calls(), 0);
+
+    let sent = request_with_body(
+        engine.addr(),
+        "POST",
+        "/api/telemetry/report",
+        &[
+            JSON,
+            &bearer(&key),
+            "User-Agent: secret-agent",
+            "Cookie: session=secret-detail",
+            "Accept-Language: secret-detail",
+        ],
+        CRASH,
+    )
+    .await;
+    sent.assert_json(200, SENT);
+    assert_eq!(collector.bodies(), [expected("app_crash")]);
+    let headers = &collector.headers()[0];
+    assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+    for name in [
+        header::AUTHORIZATION,
+        header::COOKIE,
+        header::USER_AGENT,
+        header::ACCEPT_LANGUAGE,
+        header::ORIGIN,
+        header::FORWARDED,
+    ] {
+        assert!(!headers.contains_key(&name), "{name} leaked: {headers:?}");
+    }
+    assert!(
+        headers
+            .values()
+            .all(|value| !value.as_bytes().windows(6).any(|w| w == b"secret")),
+        "{headers:?}"
+    );
+
+    engine.finish().await;
+    collector.stop().await;
+}
+
+#[tokio::test]
+async fn routes_need_an_active_device() {
+    let collector = Collector::start(StatusCode::OK).await;
+    let engine = Engine::start(Some(&collector.url())).await;
+    let (_, node) = engine.pair(Kind::Node).await;
+    let (revoked_id, revoked) = engine.pair(Kind::Device).await;
+    let (_, key) = engine.pair(Kind::Device).await;
+    Auth::new(engine.pool.clone())
+        .revoke(revoked_id)
+        .await
+        .expect("revoke a device");
+
+    let unknown = "0".repeat(64);
+    for (credential, code) in [
+        (None, 401),
+        (Some(unknown.as_str()), 401),
+        (Some(revoked.as_str()), 401),
+        (Some(node.as_str()), 403),
+    ] {
+        let headers: Vec<String> = credential.map(bearer).into_iter().collect();
+        let mut with_json: Vec<&str> = headers.iter().map(String::as_str).collect();
+        let only_auth = with_json.clone();
+        with_json.push(JSON);
+        let body = |code: u16| match code {
+            401 => r#"{"error":"unauthorized"}"#,
+            _ => r#"{"error":"forbidden"}"#,
+        };
+        request(engine.addr(), "GET", "/api/telemetry", &only_auth)
+            .await
+            .assert_json(code, body(code));
+        request_with_body(
+            engine.addr(),
+            "POST",
+            "/api/telemetry",
+            &with_json,
+            r#"{"enabled":true}"#,
+        )
+        .await
+        .assert_json(code, body(code));
+        request_with_body(
+            engine.addr(),
+            "POST",
+            "/api/telemetry/report",
+            &with_json,
+            OPEN,
+        )
+        .await
+        .assert_json(code, body(code));
+    }
+    let queried = request(
+        engine.addr(),
+        "GET",
+        "/api/telemetry?key=x",
+        &[&bearer(&key)],
+    )
+    .await;
+    assert_eq!(queried.status, 400, "{queried:?}");
+
+    status(engine.addr(), &key).await.assert_json(200, UNASKED);
+    assert_eq!(collector.calls(), 0);
+
+    engine.finish().await;
+    collector.stop().await;
+}
+
+#[tokio::test]
+async fn an_unconfigured_engine_never_transmits() {
+    let engine = Engine::start(None).await;
+    let (_, key) = engine.pair(Kind::Device).await;
+    status(engine.addr(), &key)
+        .await
+        .assert_json(200, r#"{"enabled":true,"asked":false,"configured":false}"#);
+    answer(engine.addr(), &key, true)
+        .await
+        .assert_json(200, r#"{"enabled":true,"asked":true,"configured":false}"#);
+    for body in [OPEN, CRASH] {
+        report(engine.addr(), &key, body)
+            .await
+            .assert_json(200, DROPPED);
+    }
+    engine.finish().await;
+}
+
+#[tokio::test]
+async fn collector_failures_are_unavailable_and_never_retried() {
+    for status in [StatusCode::INTERNAL_SERVER_ERROR, StatusCode::FOUND] {
+        let collector = Collector::start(status).await;
+        let engine = Engine::start(Some(&collector.url())).await;
+        let (_, key) = engine.pair(Kind::Device).await;
+        answer(engine.addr(), &key, true).await.assert_json(200, ON);
+        report(engine.addr(), &key, CRASH)
+            .await
+            .assert_json(503, r#"{"error":"unavailable"}"#);
+        assert_eq!(collector.calls(), 1, "{status}: one attempt, no retry");
+        engine.finish().await;
+        collector.stop().await;
+    }
+
+    let gone = Collector::start(StatusCode::OK).await;
+    let url = gone.url();
+    gone.stop().await;
+    let engine = Engine::start(Some(&url)).await;
+    let (_, key) = engine.pair(Kind::Device).await;
+    answer(engine.addr(), &key, true).await.assert_json(200, ON);
+    report(engine.addr(), &key, OPEN)
+        .await
+        .assert_json(503, r#"{"error":"unavailable"}"#);
+    engine.finish().await;
+}
+
+#[tokio::test]
+async fn reports_are_rate_limited_engine_wide() {
+    let collector = Collector::start(StatusCode::OK).await;
+    let engine = Engine::start(Some(&collector.url())).await;
+    let (_, first) = engine.pair(Kind::Device).await;
+    let (_, second) = engine.pair(Kind::Device).await;
+    answer(engine.addr(), &first, true)
+        .await
+        .assert_json(200, ON);
+    for index in 0..MAX_REPORTS_PER_MINUTE {
+        let key = if index % 2 == 0 { &first } else { &second };
+        report(engine.addr(), key, OPEN)
+            .await
+            .assert_json(200, SENT);
+    }
+    report(engine.addr(), &second, CRASH)
+        .await
+        .assert_json(429, r#"{"error":"limited"}"#);
+    assert_eq!(collector.calls(), MAX_REPORTS_PER_MINUTE);
+    engine.finish().await;
+    collector.stop().await;
+}

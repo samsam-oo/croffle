@@ -244,6 +244,41 @@ async fn import_reads_a_bounded_credential_from_stdin_and_seals_it() {
     test_db.drop_database().await;
 }
 
+/// A partial or malformed opt-in integration stops startup before the engine
+/// listens, naming the integration but never the value.
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_integrations_fail_startup_without_echoing_values() {
+    let test_db = TestDb::create().await;
+    let (url, _) = test_db.url_with_password();
+    let plain = |host: &str| format!("http://{host}.example.com/{FAKE_PASSWORD}");
+    let (ollo, report) = (plain("hosted"), plain("reports"));
+    for (variable, value, integration) in [
+        ("CROFFLE_TELEGRAM_TOKEN", FAKE_PASSWORD, "channels"),
+        ("CROFFLE_OLLO_URL", ollo.as_str(), "hosted"),
+        ("CROFFLE_REPORT_URL", report.as_str(), "telemetry"),
+    ] {
+        let env = [
+            ("DATABASE_URL", url.as_str()),
+            ("BIND_ADDR", "127.0.0.1:0"),
+            (variable, value),
+        ];
+        let output = tokio::time::timeout(STARTUP_TIMEOUT, run(&[], &env))
+            .await
+            .expect("startup fails promptly");
+        assert_eq!(output.status.code(), Some(1), "{variable}: {output:?}");
+        let text = combined(&output);
+        assert!(text.contains("invalid integration configuration"), "{text}");
+        assert!(
+            text.contains(&format!(r#""integration":"{integration}""#)),
+            "{text}"
+        );
+        assert!(!text.contains(FAKE_PASSWORD), "value leaked: {text}");
+        assert!(!text.contains("example.com"), "value leaked: {text}");
+        assert!(!text.contains("listening"), "{text}");
+    }
+    test_db.drop_database().await;
+}
+
 #[tokio::test]
 async fn missing_database_url_fails_closed() {
     let output = run(&[], &[]).await;

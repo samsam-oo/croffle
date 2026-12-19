@@ -316,14 +316,15 @@ impl Hub {
     /// with `error: ` when the tool failed. Without `@<node-id>` the only
     /// linked node with the needed scope runs it.
     ///
-    /// Faults: `Invalid` for a malformed action or oversized request,
-    /// `Unauthorized` for an inactive device, `Forbidden` when the named
-    /// node's grant or link lacks the scope, `Conflict` when several nodes
-    /// qualify, `Limited` at [`MAX_TASKS`], and `Unavailable` when no node
-    /// qualifies or the node is offline, disconnects, times out after
-    /// [`TASK_TIMEOUT`], or answers malformed or with a JSON-RPC error.
+    /// Faults: `Invalid` for a malformed action, a channel command, or an
+    /// oversized request, `Unauthorized` for an inactive device,
+    /// `Forbidden` when the named node's grant or link lacks the scope,
+    /// `Conflict` when several nodes qualify, `Limited` at [`MAX_TASKS`],
+    /// and `Unavailable` when no node qualifies or the node is offline,
+    /// disconnects, times out after [`TASK_TIMEOUT`], or answers malformed
+    /// or with a JSON-RPC error.
     pub async fn execute(&self, pool: &PgPool, device: i64, text: &str) -> Result<String, Fault> {
-        let request = risk::parse(text).ok_or(Fault::Invalid)?;
+        let request = risk::parse(text)?.ok_or(Fault::Invalid)?;
         let (scope, tool, arguments) = match request.op {
             Op::Run { command } => (SHELL, "shell", json!({ "command": command })),
             Op::Read { path } => (FILES, "read_file", json!({ "path": path })),
@@ -339,6 +340,8 @@ impl Hub {
                 }
                 (SCREEN, "computer", json!({ "action": action }))
             }
+            // Channel commands go to the linked room, never to a node.
+            Op::Say { .. } | Op::React { .. } => return Err(Fault::Invalid),
         };
         Auth::new(pool.clone()).check(device, Kind::Device).await?;
         let node = match request.node {

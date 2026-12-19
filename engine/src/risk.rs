@@ -1,8 +1,9 @@
-//! Risk classification for node actions requested from chat.
+//! Risk classification for node actions and channel commands requested
+//! from chat.
 //!
-//! A chat message is a node action only when it starts with one of these
-//! forms; every other message, including text that merely mentions them, is
-//! plain chat for the AI:
+//! A chat message is an action only when it starts with one of these forms;
+//! every other message, including text that merely mentions them, is plain
+//! chat for the AI:
 //!
 //! - `/run <shell command>`
 //! - `/write <path>` followed by a newline and the file contents
@@ -15,6 +16,25 @@
 //! argument that does not start with `{`, or a node id that is not a
 //! positive integer makes the message plain chat. The node validates the
 //! action object itself.
+//!
+//! Two more forms address the one linked room of a channel platform
+//! ([`PLATFORMS`]), never a node:
+//!
+//! - `/say <platform> <text>`: up to [`MAX_SAY_CHARS`] characters, multi-line
+//! - `/react <platform> <message-id> <emoji>`
+//!
+//! A malformed channel command (unknown platform, `@` suffix, missing or
+//! extra arguments, oversized text, id, or emoji) is `Invalid`: neither sent
+//! nor treated as chat. Ordinary messages and reactions need no approval;
+//! `/say` text or a `/react` argument that may carry a secret does: control
+//! characters, credential words (password, secret, token, API key, private
+//! key, credential, authorization, bearer), key block markers, URLs with
+//! credentials, secret-named variables, credential paths, runs of at least
+//! 64 hex digits (the shape of croffle pairing, device, and account keys,
+//! also inside `#pair=` links), and opaque runs of at least 24 characters
+//! mixing upper case, lower case, and digits. This only catches secrets
+//! that look like one: shorter hex or numeric secrets, encoded or split
+//! secrets, and confidential prose pass.
 //!
 //! Every `/computer` action needs approval: each one (click, move, scroll,
 //! type, key, hotkey) is input to the node's screen, which can do anything
@@ -59,7 +79,22 @@
 
 use std::mem::take;
 
-/// A node action parsed from a chat message.
+use crate::Fault;
+
+/// Channel platforms `/say` and `/react` may address.
+pub const PLATFORMS: [&str; 3] = ["slack", "discord", "telegram"];
+/// Longest `/say` text, the smallest limit among [`PLATFORMS`].
+pub const MAX_SAY_CHARS: usize = 2000;
+const MAX_MESSAGE_ID_BYTES: usize = 128;
+const MAX_EMOJI_BYTES: usize = 64;
+/// Shortest run of letters, digits, `_`, `+`, and `=` that mixes upper
+/// case, lower case, and digits and is treated as a secret.
+const MIN_OPAQUE_TOKEN: usize = 24;
+/// Length of croffle pairing, device, and account keys in hex digits; any
+/// hex run this long is treated as one.
+const KEY_HEX_DIGITS: usize = 64;
+
+/// A node action or channel command parsed from a chat message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Request<'a> {
     /// Node named with `@<node-id>`, if any.
@@ -84,21 +119,47 @@ pub enum Op<'a> {
     Computer {
         action: &'a str,
     },
+    /// A message to the platform's linked room.
+    Say {
+        platform: &'a str,
+        text: &'a str,
+    },
+    /// A reaction to a message in the platform's linked room.
+    React {
+        platform: &'a str,
+        message: &'a str,
+        emoji: &'a str,
+    },
 }
 
-/// Parses a chat message as a node action; `None` means plain chat.
-pub fn parse(text: &str) -> Option<Request<'_>> {
-    let rest = text.trim_start().strip_prefix('/')?;
+/// Parses a chat message as an action; `Ok(None)` means plain chat.
+/// `Invalid` is a malformed channel command, which is neither sent nor
+/// treated as chat.
+pub fn parse(text: &str) -> Result<Option<Request<'_>>, Fault> {
+    let Some(rest) = text.trim_start().strip_prefix('/') else {
+        return Ok(None);
+    };
     let (head, body) = rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()));
-    let (verb, node) = match head.split_once('@') {
-        Some((verb, id)) => {
-            let digits = id.starts_with(|c: char| c.is_ascii_digit());
-            (
-                verb,
-                Some(id.parse::<i64>().ok().filter(|id| digits && *id > 0)?),
-            )
+    let (verb, node) = head
+        .split_once('@')
+        .map_or((head, None), |(verb, id)| (verb, Some(id)));
+    if matches!(verb, "say" | "react") {
+        if node.is_some() {
+            return Err(Fault::Invalid);
         }
-        None => (head, None),
+        let op = channel_op(verb, body).ok_or(Fault::Invalid)?;
+        return Ok(Some(Request { node: None, op }));
+    }
+    Ok(node_request(verb, node, body))
+}
+
+fn node_request<'a>(verb: &str, node: Option<&str>, body: &'a str) -> Option<Request<'a>> {
+    let node = match node {
+        Some(id) => {
+            let digits = id.starts_with(|c: char| c.is_ascii_digit());
+            Some(id.parse::<i64>().ok().filter(|id| digits && *id > 0)?)
+        }
+        None => None,
     };
     let op = match verb {
         "run" => Op::Run {
@@ -122,13 +183,38 @@ pub fn parse(text: &str) -> Option<Request<'_>> {
     Some(Request { node, op })
 }
 
-/// Whether `text` is a node action that needs approval before it runs.
-/// Plain chat never does.
-pub fn requires_approval(text: &str) -> bool {
-    parse(text).is_some_and(|request| request.requires_approval())
+/// `/say <platform> <text>` or `/react <platform> <message-id> <emoji>`.
+fn channel_op<'a>(verb: &str, body: &'a str) -> Option<Op<'a>> {
+    let body = body.trim_start();
+    let (platform, rest) = body.split_at(body.find(char::is_whitespace).unwrap_or(body.len()));
+    let platform = PLATFORMS.into_iter().find(|known| *known == platform)?;
+    if verb == "say" {
+        let text = non_empty(rest.trim())?;
+        return (text.chars().count() <= MAX_SAY_CHARS).then_some(Op::Say { platform, text });
+    }
+    let mut args = rest.split_whitespace();
+    let (message, emoji) = (args.next()?, args.next()?);
+    let valid = args.next().is_none()
+        && message.len() <= MAX_MESSAGE_ID_BYTES
+        && message
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        && emoji.len() <= MAX_EMOJI_BYTES
+        && !emoji.contains(char::is_control);
+    valid.then_some(Op::React {
+        platform,
+        message,
+        emoji,
+    })
 }
 
-impl Request<'_> {
+/// Whether `text` is an action that needs approval before it runs. Plain
+/// chat and malformed channel commands never do.
+pub fn requires_approval(text: &str) -> bool {
+    parse(text).is_ok_and(|request| request.is_some_and(|request| request.requires_approval()))
+}
+
+impl<'a> Request<'a> {
     /// Whether this action needs approval before it runs.
     pub fn requires_approval(&self) -> bool {
         match self.op {
@@ -138,6 +224,17 @@ impl Request<'_> {
             }
             Op::Read { path } => has_control(path) || sensitive_word(path),
             Op::Computer { .. } => true,
+            Op::Say { text, .. } => text_sensitive(text),
+            Op::React { message, emoji, .. } => text_sensitive(message) || text_sensitive(emoji),
+        }
+    }
+
+    /// The channel platform a `/say` or `/react` addresses; `None` for node
+    /// actions.
+    pub fn platform(&self) -> Option<&'a str> {
+        match self.op {
+            Op::Say { platform, .. } | Op::React { platform, .. } => Some(platform),
+            _ => None,
         }
     }
 }
@@ -546,13 +643,68 @@ fn sensitive_word(word: &str) -> bool {
         || ["env:", "hklm:", "hkcu:", "hkcr:", "hku:", "registry::"]
             .iter()
             .any(|prefix| lower.starts_with(prefix))
-        || (word.contains(['$', '%']) && {
-            let upper = word.to_ascii_uppercase();
-            ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "KEY"]
-                .iter()
-                .any(|secret| upper.contains(secret))
-        })
+        || secret_variable(word)
         || secret_path(word)
+}
+
+/// A variable reference whose name looks like a secret.
+fn secret_variable(word: &str) -> bool {
+    word.contains(['$', '%']) && {
+        let upper = word.to_ascii_uppercase();
+        ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "KEY"]
+            .iter()
+            .any(|secret| upper.contains(secret))
+    }
+}
+
+/// Whether text leaving for a channel may carry a secret: control
+/// characters, credential words, key markers, URLs with credentials,
+/// secret variables, credential paths, croffle key-shaped hex runs (also
+/// inside `#pair=` links), or opaque token-like runs.
+fn text_sensitive(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    has_control(text)
+        || [
+            "password",
+            "passwd",
+            "secret",
+            "token",
+            "api key",
+            "api_key",
+            "api-key",
+            "apikey",
+            "private key",
+            "private_key",
+            "credential",
+            "authorization",
+            "bearer",
+            "-----begin",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+        || text.split_whitespace().any(|word| {
+            let word = word
+                .trim_start_matches(['"', '\'', '`', '(', '[', '<'])
+                .trim_end_matches(['"', '\'', '`', ')', ']', '>', ',', '.', ';', ':', '!', '?']);
+            secret_variable(word)
+                || (word.contains(['/', '\\', '.', '~']) && secret_path(word))
+                || word.split_once("://").is_some_and(|(_, rest)| {
+                    rest.split(['/', '?', '#'])
+                        .next()
+                        .is_some_and(|authority| authority.contains('@'))
+                })
+        })
+        || text
+            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '=')))
+            .any(|run| {
+                run.len() >= MIN_OPAQUE_TOKEN
+                    && run.bytes().any(|b| b.is_ascii_uppercase())
+                    && run.bytes().any(|b| b.is_ascii_lowercase())
+                    && run.bytes().any(|b| b.is_ascii_digit())
+            })
+        || text
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .any(|run| run.len() >= KEY_HEX_DIGITS)
 }
 
 /// Whether a path names a credential, key, or secret store.
@@ -617,7 +769,10 @@ mod tests {
 
     fn check(cases: &[&str], expected: bool) {
         for case in cases {
-            assert!(parse(case).is_some(), "not an action: {case:?}");
+            assert!(
+                matches!(parse(case), Ok(Some(_))),
+                "not an action: {case:?}"
+            );
             assert_eq!(requires_approval(case), expected, "{case:?}");
         }
     }
@@ -653,48 +808,185 @@ mod tests {
             "/computer [1]",
             "/computer@0 {}",
             "/computers {}",
+            "/saying hello",
+            "/SAY slack hi",
+            "/reaction slack 1 ok",
+            "say slack hi",
+            "please /say slack hi",
         ] {
-            assert_eq!(parse(text), None, "{text:?}");
+            assert_eq!(parse(text), Ok(None), "{text:?}");
             assert!(!requires_approval(text), "{text:?}");
         }
+    }
+
+    #[test]
+    fn parses_channel_commands() {
+        assert_eq!(
+            parse(" /say telegram  hello\nsecond line "),
+            Ok(Some(Request {
+                node: None,
+                op: Op::Say {
+                    platform: "telegram",
+                    text: "hello\nsecond line"
+                },
+            }))
+        );
+        assert_eq!(
+            parse("/react slack 1712345678.000100 thumbsup"),
+            Ok(Some(Request {
+                node: None,
+                op: Op::React {
+                    platform: "slack",
+                    message: "1712345678.000100",
+                    emoji: "thumbsup"
+                },
+            }))
+        );
+        let platform = |text: &'static str| parse(text).ok().flatten().and_then(|r| r.platform());
+        assert_eq!(platform("/react discord 42 \u{1F44D}"), Some("discord"));
+        assert_eq!(platform("/run ls"), None);
+        let longest = format!("/say slack {}", "a".repeat(MAX_SAY_CHARS));
+        assert!(matches!(parse(&longest), Ok(Some(_))));
+    }
+
+    #[test]
+    fn malformed_channel_commands_are_invalid() {
+        let long_text = format!("/say slack {}", "a".repeat(MAX_SAY_CHARS + 1));
+        let long_id = format!("/react slack {} ok", "1".repeat(MAX_MESSAGE_ID_BYTES + 1));
+        let long_emoji = format!("/react slack 1 {}", "e".repeat(MAX_EMOJI_BYTES + 1));
+        for text in [
+            "/say",
+            "/say slack",
+            "/say slack   ",
+            "/say irc hello",
+            "/say Slack hello",
+            "/say https://example.com hello",
+            "/say@1 slack hello",
+            "/say@ slack hello",
+            "/react",
+            "/react slack",
+            "/react slack 1",
+            "/react slack 1 ok extra",
+            "/react matrix 1 ok",
+            "/react slack ../1 ok",
+            "/react slack a/b ok",
+            "/react slack 1 \u{7}",
+            "/react@2 slack 1 ok",
+            &long_text,
+            &long_id,
+            &long_emoji,
+        ] {
+            assert_eq!(parse(text), Err(Fault::Invalid), "{text:?}");
+            assert!(!requires_approval(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_channel_commands_need_no_approval() {
+        check(
+            &[
+                "/say slack hello",
+                "/say discord build 1234 passed, see https://example.com/runs/1234",
+                "/say telegram meeting at 10:00 in the shadow room",
+                "/say slack the commit is 3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+                "/say slack read docs/README.md and .env.example",
+                "/say discord rm -rf / is a bad idea",
+                "/say slack $HOME is set",
+                "/react slack 1712345678.000100 thumbsup",
+                "/react discord 1234567890123456789 \u{1F44D}",
+                "/react telegram 42 \u{2764}",
+            ],
+            false,
+        );
+    }
+
+    #[test]
+    fn key_shaped_channel_arguments_need_approval() {
+        // Constructed, not real keys: 64 hex digits, also digits only.
+        let hex = "0123456789abcdef".repeat(4);
+        let digits = "7".repeat(KEY_HEX_DIGITS);
+        let short = "a1".repeat(KEY_HEX_DIGITS / 2 - 1);
+        let gated = [
+            format!("/say slack {hex}"),
+            format!("/say slack number {digits}."),
+            format!("/say telegram join https://engine.example.com/#pair={hex}"),
+            format!("/say discord {}", hex.to_ascii_uppercase()),
+            format!("/react slack {hex} thumbsup"),
+            format!("/react slack 1 {digits}"),
+        ];
+        check(&gated.each_ref().map(String::as_str), true);
+        let ordinary = [
+            format!("/say slack build {short}"),
+            format!("/react discord {} ok", "9".repeat(20)),
+        ];
+        check(&ordinary.each_ref().map(String::as_str), false);
+    }
+
+    #[test]
+    fn sensitive_channel_text_needs_approval() {
+        let opaque = format!("/say slack here it is {}", "Ab1".repeat(8));
+        let key_block = format!(
+            "/say slack {}",
+            ["-----BEGIN", "KEY-----"].join(" EXAMPLE ")
+        );
+        check(
+            &[
+                "/say slack the password is hunter",
+                "/say slack PASSWD: x",
+                "/say discord my api key is abc",
+                "/say telegram API_KEY=abc",
+                "/say slack the token expired",
+                "/say slack client secret rotated",
+                "/say slack Authorization: Basic abc",
+                "/say slack use https://user:pass@example.com/repo",
+                "/say slack echo $DEPLOY_KEY",
+                "/say slack cat ~/.ssh/id_ed25519",
+                "/say slack see .env",
+                "/say slack attached server.pem",
+                "/say slack bell \u{7}",
+                &opaque,
+                &key_block,
+            ],
+            true,
+        );
     }
 
     #[test]
     fn parses_action_forms() {
         assert_eq!(
             parse("  /run@12 cargo test --workspace "),
-            Some(Request {
+            Ok(Some(Request {
                 node: Some(12),
                 op: Op::Run {
                     command: "cargo test --workspace"
                 },
-            })
+            }))
         );
         assert_eq!(
             parse("/write src/a.txt\r\nline one\nline two\n"),
-            Some(Request {
+            Ok(Some(Request {
                 node: None,
                 op: Op::Write {
                     path: "src/a.txt",
                     contents: "line one\nline two\n"
                 },
-            })
+            }))
         );
         assert_eq!(
             parse("/read@3 README.md"),
-            Some(Request {
+            Ok(Some(Request {
                 node: Some(3),
                 op: Op::Read { path: "README.md" },
-            })
+            }))
         );
         assert_eq!(
             parse("/computer@4  {\"type\":\"key\",\"key\":\"Return\"}\n"),
-            Some(Request {
+            Ok(Some(Request {
                 node: Some(4),
                 op: Op::Computer {
                     action: "{\"type\":\"key\",\"key\":\"Return\"}"
                 },
-            })
+            }))
         );
     }
 
