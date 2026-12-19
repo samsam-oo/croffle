@@ -87,7 +87,7 @@ impl fmt::Debug for Credentials {
     }
 }
 
-/// A paired device as listed to the operator, without key material.
+/// A paired device or node as listed, without key material.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceInfo {
     pub id: i64,
@@ -186,24 +186,27 @@ impl Auth {
         }
     }
 
-    /// Revokes a device for good. Operator only; repeating it is a no-op,
+    /// Revokes a device or node for good, by the operator or from the app
+    /// by an authenticated device, and answers it. Repeating it is a no-op;
     /// an unknown ID is `Invalid`.
-    pub async fn revoke(&self, device_id: i64) -> Result<(), Fault> {
-        let updated = sqlx::query(
-            "UPDATE croffle.devices SET revoked_at = coalesce(revoked_at, now()) WHERE id = $1",
+    pub async fn revoke(&self, device_id: i64) -> Result<DeviceInfo, Fault> {
+        let (id, node): (i64, bool) = sqlx::query_as(
+            "UPDATE croffle.devices SET revoked_at = coalesce(revoked_at, now()) \
+             WHERE id = $1 RETURNING id, kind = 'node'",
         )
         .bind(device_id)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await?
-        .rows_affected();
-        if updated == 0 {
-            Err(Fault::Invalid)
-        } else {
-            Ok(())
-        }
+        .ok_or(Fault::Invalid)?;
+        Ok(DeviceInfo {
+            id,
+            kind: Kind::from_node(node),
+            revoked: true,
+        })
     }
 
-    /// Every paired device and node, oldest first. Operator only.
+    /// Every paired device and node, oldest first, for the operator and
+    /// for authenticated devices in the app.
     pub async fn devices(&self) -> Result<Vec<DeviceInfo>, Fault> {
         let rows: Vec<(i64, bool, bool)> = sqlx::query_as(
             "SELECT id, kind = 'node', revoked_at IS NOT NULL FROM croffle.devices ORDER BY id",

@@ -1,6 +1,7 @@
 //! croffle engine library: configuration, database, HTTP, pairing, the
-//! shared event log, chat, the AI adapters, and the node link and screen
-//! viewer used by the `croffle-engine` binary and its tests.
+//! shared event log, chat, the AI adapters, the node link and screen
+//! viewer, and the served web UI used by the `croffle-engine` binary and its
+//! tests.
 
 pub mod ai;
 pub mod api;
@@ -19,6 +20,7 @@ pub mod risk;
 pub mod server;
 pub mod socket;
 pub mod viewer;
+pub mod web;
 
 /// Error crossing a module boundary. It carries a category only, never
 /// request data, credentials, or driver messages, so it is always safe to

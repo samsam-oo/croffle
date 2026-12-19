@@ -409,3 +409,202 @@ async fn every_device_sees_the_same_roster() {
 
     harness.finish().await;
 }
+
+async fn devices(addr: SocketAddr, key: &str) -> RawResponse {
+    support::request(addr, "GET", "/api/devices", &[&bearer(key)]).await
+}
+
+async fn revoke(addr: SocketAddr, key: &str, id: i64) -> RawResponse {
+    post(
+        addr,
+        &format!("/api/devices/{id}/revoke"),
+        &[JSON, &bearer(key)],
+        "{}",
+    )
+    .await
+}
+
+fn listed(id: i64, kind: &str, revoked: bool) -> String {
+    format!(r#"{{"id":{id},"kind":"{kind}","revoked":{revoked}}}"#)
+}
+
+#[tokio::test]
+async fn devices_list_and_revoke_each_other_in_the_app() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let unauthorized = r#"{"error":"unauthorized"}"#;
+    let (first_id, first) = pair(&harness, Kind::Device).await;
+    let (second_id, second) = pair(&harness, Kind::Device).await;
+    let (node_id, node) = pair(&harness, Kind::Node).await;
+
+    let response = devices(addr, &first).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    parse(&response);
+    assert_eq!(
+        response.body,
+        format!(
+            "[{},{},{}]",
+            listed(first_id, "device", false),
+            listed(second_id, "device", false),
+            listed(node_id, "node", false)
+        )
+    );
+    for key in [&first, &second, &node] {
+        assert!(!response.body.contains(key.as_str()), "no key material");
+    }
+    // From the engine's own origin, as the app calls it.
+    let own = support::request(
+        addr,
+        "GET",
+        "/api/devices",
+        &[&bearer(&second), "Origin: http://localhost"],
+    )
+    .await;
+    assert_eq!(own.body, response.body, "{own:?}");
+
+    let revoked_node = revoke(addr, &first, node_id).await;
+    revoked_node.assert_json(200, &listed(node_id, "node", true));
+    revoke(addr, &second, node_id)
+        .await
+        .assert_json(200, &listed(node_id, "node", true));
+    bots(addr, &node).await.assert_json(401, unauthorized);
+
+    revoke(addr, &first, second_id)
+        .await
+        .assert_json(200, &listed(second_id, "device", true));
+    devices(addr, &second).await.assert_json(401, unauthorized);
+    revoke(addr, &second, first_id)
+        .await
+        .assert_json(401, unauthorized);
+    assert_eq!(
+        parse(&devices(addr, &first).await),
+        serde_json::from_str::<Value>(&format!(
+            "[{},{},{}]",
+            listed(first_id, "device", false),
+            listed(second_id, "device", true),
+            listed(node_id, "node", true)
+        ))
+        .expect("expected JSON")
+    );
+
+    // A device may remove itself; its key stops working at once.
+    revoke(addr, &first, first_id)
+        .await
+        .assert_json(200, &listed(first_id, "device", true));
+    devices(addr, &first).await.assert_json(401, unauthorized);
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn device_routes_are_strict_and_refuse_nodes() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let invalid = r#"{"error":"invalid"}"#;
+    let forbidden = r#"{"error":"forbidden"}"#;
+    let unauthorized = r#"{"error":"unauthorized"}"#;
+    let not_allowed = r#"{"error":"method_not_allowed"}"#;
+    let (device_id, device) = pair(&harness, Kind::Device).await;
+    let (node_id, node) = pair(&harness, Kind::Node).await;
+    let target = format!("/api/devices/{device_id}/revoke");
+
+    // Nodes may neither list nor revoke, not even themselves.
+    devices(addr, &node).await.assert_json(403, forbidden);
+    for id in [device_id, node_id] {
+        revoke(addr, &node, id).await.assert_json(403, forbidden);
+    }
+    support::get(addr, "/api/devices")
+        .await
+        .assert_json(401, unauthorized);
+    devices(addr, &"0".repeat(64))
+        .await
+        .assert_json(401, unauthorized);
+    post(addr, &target, &[JSON], "{}")
+        .await
+        .assert_json(401, unauthorized);
+
+    // Browsers from other origins and credentials in URLs are refused.
+    let cross = "Origin: https://attacker.example.com";
+    support::request(addr, "GET", "/api/devices", &[&bearer(&device), cross])
+        .await
+        .assert_json(403, forbidden);
+    post(addr, &target, &[JSON, &bearer(&device), cross], "{}")
+        .await
+        .assert_json(403, forbidden);
+    support::request(addr, "GET", &format!("/api/devices?key={device}"), &[])
+        .await
+        .assert_json(400, invalid);
+    post(
+        addr,
+        &format!("{target}?x=1"),
+        &[JSON, &bearer(&device)],
+        "{}",
+    )
+    .await
+    .assert_json(400, invalid);
+
+    // Only the empty JSON object is a revocation request.
+    let auth = bearer(&device);
+    for (headers, body, status, expected) in [
+        (
+            &[auth.as_str()][..],
+            "{}",
+            415,
+            r#"{"error":"unsupported_media_type"}"#,
+        ),
+        (&[JSON, auth.as_str()][..], "", 400, invalid),
+        (&[JSON, auth.as_str()][..], "[]", 400, invalid),
+        (&[JSON, auth.as_str()][..], "null", 400, invalid),
+        (&[JSON, auth.as_str()][..], r#"{"id":1}"#, 400, invalid),
+        (&[JSON, auth.as_str()][..], "{} {}", 400, invalid),
+    ] {
+        post(addr, &target, headers, body)
+            .await
+            .assert_json(status, expected);
+    }
+    let declared = format!(
+        "Content-Length: {}",
+        croffle_engine::http::MAX_JSON_BYTES + 1
+    );
+    support::request(addr, "POST", &target, &[JSON, &auth, &declared])
+        .await
+        .assert_json(413, r#"{"error":"payload_too_large"}"#);
+    for id in ["0", "999999999", "99999999999999999999"] {
+        post(
+            addr,
+            &format!("/api/devices/{id}/revoke"),
+            &[JSON, &auth],
+            "{}",
+        )
+        .await
+        .assert_json(400, invalid);
+    }
+    // Only decimal IDs take a body at all.
+    for id in ["x", "-1", "%31"] {
+        post(
+            addr,
+            &format!("/api/devices/{id}/revoke"),
+            &[JSON, &auth],
+            "{}",
+        )
+        .await
+        .assert_json(413, r#"{"error":"payload_too_large"}"#);
+    }
+
+    let response = support::get(addr, &target).await;
+    response.assert_json(405, not_allowed);
+    assert_eq!(response.header("allow"), Some("POST"));
+    let response = support::request(addr, "POST", "/api/devices", &[]).await;
+    response.assert_json(405, not_allowed);
+    assert_eq!(response.header("allow"), Some("GET,HEAD"));
+
+    // None of the refused requests revoked anything.
+    devices(addr, &device).await.assert_json(
+        200,
+        &format!(
+            "[{},{}]",
+            listed(device_id, "device", false),
+            listed(node_id, "node", false)
+        ),
+    );
+    harness.finish().await;
+}

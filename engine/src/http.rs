@@ -3,14 +3,18 @@
 //! Routes: `/healthz` (readiness), `POST /api/pair`, `GET`/`POST /api/bots`
 //! (see [`crate::api`]), `GET /api/nodes` and `POST /api/nodes/{id}/scopes`
 //! (see [`crate::nodes`]), `GET /ws` (see [`crate::socket`]),
-//! `GET /api/nodes/{id}/screen` (see [`crate::viewer`]), and the node link
-//! `GET /node` (see [`crate::nodes`]). Every HTTP response carries
-//! restrictive security headers and no CORS headers, so browsers keep the
-//! default same-origin policy. Only the JSON `POST` routes accept a request
-//! body, bounded by [`MAX_JSON_BYTES`]. The API and socket routes take no
-//! query string (credentials never travel in URLs) and refuse browser
-//! requests whose `Origin` is not the engine's own; the node link refuses
-//! every request that carries an `Origin`, since nodes are never browsers.
+//! `GET /api/nodes/{id}/screen` (see [`crate::viewer`]), `GET /api/devices`
+//! and `POST /api/devices/{id}/revoke` (see [`crate::api`]), the node link
+//! `GET /node` (see [`crate::nodes`]), and, when the web UI is loaded, `GET /`
+//! and `GET /assets/{name}` (see [`crate::web`]). Every HTTP response
+//! carries restrictive security headers and no CORS headers, so browsers
+//! keep the default same-origin policy; only the UI responses set their own
+//! `Cache-Control` and content security policy. Only the JSON `POST` routes
+//! accept a request body, bounded by [`MAX_JSON_BYTES`]. The API, socket,
+//! and UI routes take no query string (credentials never travel in URLs);
+//! the API and socket routes refuse browser requests whose `Origin` is not
+//! the engine's own; the node link refuses every request that carries an
+//! `Origin`, since nodes are never browsers.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,6 +34,7 @@ use crate::chat::Chat;
 use crate::events::Events;
 use crate::ingress::ClientAddr;
 use crate::nodes::Hub;
+use crate::web::WebAssets;
 use crate::{Fault, api, db, nodes, socket, viewer};
 
 /// Longest accepted request target (path plus query), in bytes.
@@ -52,7 +57,7 @@ const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
 ];
 
 /// Routes that accept a JSON body with `POST`, besides
-/// `/api/nodes/{id}/scopes`.
+/// `/api/nodes/{id}/scopes` and `/api/devices/{id}/revoke`.
 const JSON_ROUTES: [&str; 2] = ["/api/pair", "/api/bots"];
 
 /// Shared state of the HTTP layer.
@@ -63,6 +68,7 @@ pub struct AppState {
     pub(crate) events: Events,
     pub(crate) chat: Chat,
     pub(crate) nodes: Hub,
+    web: Option<WebAssets>,
 }
 
 impl AppState {
@@ -86,7 +92,17 @@ impl AppState {
             chat: Chat::new(pool.clone(), events.clone(), adapter),
             events,
             nodes: Hub::default(),
+            web: None,
             pool,
+        }
+    }
+
+    /// The same state, also serving the web UI `web`.
+    #[must_use]
+    pub fn with_web(self, web: WebAssets) -> Self {
+        Self {
+            web: Some(web),
+            ..self
         }
     }
 }
@@ -110,16 +126,38 @@ pub fn router(state: AppState) -> Router {
             "/api/nodes/{id}/screen",
             get(viewer::upgrade).fallback(method_not_allowed),
         )
+        .route(
+            "/api/devices",
+            get(api::devices).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/devices/{id}/revoke",
+            post(api::revoke_device).fallback(method_not_allowed),
+        )
         .route("/ws", get(socket::upgrade).fallback(method_not_allowed))
         .route_layer(middleware::from_fn(guard));
     let node = Router::new()
         .route("/node", get(nodes::upgrade).fallback(method_not_allowed))
         .route_layer(middleware::from_fn(node_guard));
-    Router::new()
+    let mut app = Router::new()
         .route("/healthz", get(healthz).fallback(method_not_allowed))
         .merge(guarded)
-        .merge(node)
-        .fallback(not_found)
+        .merge(node);
+    if let Some(web) = state.web.clone() {
+        let assets = web.clone();
+        app = app
+            .route(
+                "/",
+                get(move |uri: Uri| std::future::ready(web.index(&uri)))
+                    .fallback(method_not_allowed),
+            )
+            .route(
+                "/assets/{name}",
+                get(move |uri: Uri| std::future::ready(assets.asset(&uri)))
+                    .fallback(method_not_allowed),
+            );
+    }
+    app.fallback(not_found)
         .layer(middleware::from_fn(harden))
         .layer(middleware::from_fn(access_log))
         .with_state(state)
@@ -276,10 +314,14 @@ async fn harden(request: Request, next: Next) -> Response {
     response
 }
 
+/// Adds every security header the handler did not set itself; only the web
+/// UI sets its own `Cache-Control` and content security policy.
 fn add_security_headers(response: &mut Response) {
     let headers = response.headers_mut();
     for (name, value) in SECURITY_HEADERS {
-        headers.insert(name, HeaderValue::from_static(value));
+        if !headers.contains_key(&name) {
+            headers.insert(name, HeaderValue::from_static(value));
+        }
     }
 }
 
@@ -312,11 +354,14 @@ fn accepts_body(request: &Request) -> bool {
 
 /// Whether `path` is a route that takes a JSON body.
 fn json_route(path: &str) -> bool {
-    JSON_ROUTES.contains(&path)
-        || path
-            .strip_prefix("/api/nodes/")
-            .and_then(|rest| rest.strip_suffix("/scopes"))
+    let numbered = |prefix: &str, suffix: &str| {
+        path.strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(suffix))
             .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    };
+    JSON_ROUTES.contains(&path)
+        || numbered("/api/nodes/", "/scopes")
+        || numbered("/api/devices/", "/revoke")
 }
 
 fn declares_body(request: &Request) -> bool {
@@ -366,6 +411,21 @@ pub(crate) fn method_label(method: &Method) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handlers_may_set_their_own_cache_and_policy() {
+        let mut own = Response::new(axum::body::Body::empty());
+        own.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("max-age=1"));
+        add_security_headers(&mut own);
+        assert_eq!(own.headers()[header::CACHE_CONTROL], "max-age=1");
+        assert_eq!(own.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        let mut plain = Response::new(axum::body::Body::empty());
+        add_security_headers(&mut plain);
+        for (name, value) in SECURITY_HEADERS {
+            assert_eq!(plain.headers()[&name], value);
+        }
+    }
 
     #[test]
     fn extension_methods_are_not_logged_verbatim() {
@@ -505,6 +565,21 @@ mod tests {
             "/api/nodes/12/scopes",
             Some("1")
         )));
+        assert!(accepts_body(&req(
+            Method::POST,
+            "/api/devices/3/revoke",
+            Some("2")
+        )));
+        for path in [
+            "/api/devices",
+            "/api/devices//revoke",
+            "/api/devices/-1/revoke",
+            "/api/devices/3/revoke/",
+            "/",
+            "/assets/index.js",
+        ] {
+            assert!(!accepts_body(&req(Method::POST, path, Some("2"))), "{path}");
+        }
     }
 
     #[test]

@@ -6,26 +6,35 @@
 //!   once) as `[{"id":n,"name":"…","session_id":n}]`.
 //! - `POST /api/bots` `{"name":"…"}` adds a bot with a session and answers
 //!   `201 {"session_id":n}`.
+//! - `GET /api/devices` lists every paired device and node, revoked ones
+//!   included, oldest first, as `[{"id":n,"kind":"device"|"node",
+//!   "revoked":bool}]`, never with key material.
+//! - `POST /api/devices/{id}/revoke` `{}` revokes a device or node (the
+//!   caller itself included) and answers it in the same form. Repeating it
+//!   is a no-op; an unknown ID is `invalid`. Live connections of the revoked
+//!   key close at their next check.
 //!
 //! The node routes in [`crate::nodes`] reuse `device`, `read_json`, and
 //! `respond` from here.
 //!
-//! The bot routes need `Authorization: Bearer <key>` of an active device;
-//! node keys are refused. Request bodies must be `application/json`, at most
+//! The bot and device routes need `Authorization: Bearer <key>` of an
+//! active device; node keys are refused. Request bodies must be
+//! `application/json`, at most
 //! [`MAX_JSON_BYTES`](crate::http::MAX_JSON_BYTES), and contain exactly the
 //! documented fields. Errors are `{"error":"<code>"}` (see
 //! [`Fault::code`]); keys, tokens, and names are never logged.
 
 use axum::Extension;
 use axum::body::Bytes;
-use axum::extract::{Request, State};
+use axum::extract::rejection::PathRejection;
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::Fault;
-use crate::auth::Kind;
+use crate::auth::{DeviceInfo, Kind};
 use crate::http::{self, AppState, MAX_JSON_BYTES};
 use crate::ingress::ClientAddr;
 
@@ -51,6 +60,28 @@ struct CreateBot {
 #[derive(Serialize)]
 struct Created {
     session_id: i64,
+}
+
+/// The only accepted body of `POST /api/devices/{id}/revoke`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Revoke {}
+
+#[derive(Serialize)]
+struct Listed {
+    id: i64,
+    kind: &'static str,
+    revoked: bool,
+}
+
+impl From<DeviceInfo> for Listed {
+    fn from(device: DeviceInfo) -> Self {
+        Self {
+            id: device.id,
+            kind: device.kind.as_str(),
+            revoked: device.revoked,
+        }
+    }
 }
 
 /// `POST /api/pair`.
@@ -101,6 +132,43 @@ pub(crate) async fn create_bot(State(state): State<AppState>, request: Request) 
     };
     match state.chat.create(device, &body.name).await {
         Ok(session_id) => respond(StatusCode::CREATED, &Created { session_id }),
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// `GET /api/devices`.
+pub(crate) async fn devices(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let listed = async {
+        device(&state, &headers).await?;
+        state.auth.devices().await
+    };
+    match listed.await {
+        Ok(devices) => respond(
+            StatusCode::OK,
+            &devices.into_iter().map(Listed::from).collect::<Vec<_>>(),
+        ),
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// `POST /api/devices/{id}/revoke`.
+pub(crate) async fn revoke_device(
+    State(state): State<AppState>,
+    target: Result<Path<i64>, PathRejection>,
+    request: Request,
+) -> Response {
+    if let Err(fault) = device(&state, request.headers()).await {
+        return http::fault(fault);
+    }
+    let Ok(Path(target)) = target else {
+        return http::fault(Fault::Invalid);
+    };
+    let Revoke {} = match read_json(request).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    match state.auth.revoke(target).await {
+        Ok(revoked) => respond(StatusCode::OK, &Listed::from(revoked)),
         Err(fault) => http::fault(fault),
     }
 }
