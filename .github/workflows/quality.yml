@@ -17,7 +17,7 @@ jobs:
   quality:
     name: Quality gates
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,6 +36,21 @@ jobs:
 
       - name: Install pnpm (version from package.json packageManager)
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # The Tauri shell (native/) is a workspace member: building it needs
+      # WebKitGTK 4.1 and D-Bus (keyring's Secret Service backend) headers.
+      - name: Install Tauri system prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends pkg-config libwebkit2gtk-4.1-dev libdbus-1-dev
+
+      - name: Install web dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      # The pinned Playwright version installs its Chromium headless shell
+      # into the runner user's cache; the end-to-end gate uses it.
+      - name: Install Playwright Chromium headless shell
+        run: pnpm --dir web exec playwright install --only-shell chromium
 
       # PostgreSQL comes preinstalled on the runner image; the runner script
       # finds its initdb/pg_ctl and starts a private Unix-socket-only cluster.

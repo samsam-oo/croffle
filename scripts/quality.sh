@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
 # Root quality runner: runs every required gate from docs/quality.md for the
-# Rust workspace (engine, node, proto), the protobuf schema, and the web UI,
-# and stops with a non-zero exit status at the first failing gate.
+# Rust workspace (engine, node, native shell, proto), the protobuf schema, the
+# web UI, and the image scripts, then the end-to-end app demo, and stops with
+# a non-zero exit status at the first failing gate.
 #
 # Rust tests get a real, throwaway PostgreSQL cluster: it listens only on a
 # Unix socket inside a fresh private temporary directory (no TCP), and is
 # stopped and deleted when this script exits. PostgreSQL binaries are looked
 # up in this order: $PG_BINDIR, `pg_config --bindir`, `initdb` on PATH, the
 # newest /usr/lib/postgresql/*/bin. Nothing is installed by this script.
+#
+# The end-to-end demo (web/e2e/demo.mjs) runs last, against the release
+# binaries and web/dist, on a fresh database in the same throwaway cluster,
+# with an empty environment, an isolated HOME and TMPDIR, and random loopback
+# ports. It needs the Playwright Chromium headless shell installed for the
+# current user (`pnpm --dir web exec playwright install --only-shell
+# chromium`); a missing browser fails the gate.
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -25,11 +33,16 @@ done
 readonly pg_user=croffle
 readonly pg_database=croffle_test
 readonly pg_port=5432
+readonly e2e_database=croffle_e2e
 pg_bin=""
 pg_tmp=""
+e2e_tmp=""
 
 cleanup() {
   local status=$?
+  if [[ -n $e2e_tmp ]]; then
+    rm -rf -- "$e2e_tmp"
+  fi
   [[ -n $pg_tmp ]] || exit "$status"
   if ((status != 0)) && [[ -s $pg_tmp/postgres.log ]]; then
     printf '\n--- last PostgreSQL log lines ---\n' >&2
@@ -136,6 +149,43 @@ web() {
   pnpm --dir web "$@"
 }
 
+# Where Playwright keeps browsers for the current user, resolved before the
+# demo gets its own HOME.
+playwright_browsers() {
+  if [[ -n ${PLAYWRIGHT_BROWSERS_PATH:-} ]]; then
+    printf '%s\n' "$PLAYWRIGHT_BROWSERS_PATH"
+  elif [[ $(uname -s) == Darwin ]]; then
+    printf '%s\n' "$HOME/Library/Caches/ms-playwright"
+  else
+    printf '%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}/ms-playwright"
+  fi
+}
+
+e2e() {
+  [[ -n $pg_tmp ]] || start_postgres
+  local socket_dir=$pg_tmp/socket browsers
+  browsers=$(playwright_browsers)
+  [[ -d $browsers ]] ||
+    fail "Playwright browsers not found in $browsers; run: pnpm --dir web exec playwright install --only-shell chromium"
+  "$pg_bin/createdb" --host="$socket_dir" --port="$pg_port" --username="$pg_user" "$e2e_database"
+
+  e2e_tmp=$(mktemp -d "${TMPDIR:-/tmp}/croffle-e2e.XXXXXX")
+  chmod 700 -- "$e2e_tmp"
+  mkdir -m 700 -- "$e2e_tmp/home" "$e2e_tmp/tmp"
+  local env_vars=(
+    PATH="$PATH"
+    HOME="$e2e_tmp/home"
+    TMPDIR="$e2e_tmp/tmp"
+    LANG=C.UTF-8
+    DATABASE_URL="postgres://$pg_user@localhost:$pg_port/$e2e_database?host=$socket_dir"
+    PLAYWRIGHT_BROWSERS_PATH="$browsers"
+  )
+  if [[ -n ${CROFFLE_E2E_SCREENSHOTS:-} ]]; then
+    env_vars+=(CROFFLE_E2E_SCREENSHOTS="$CROFFLE_E2E_SCREENSHOTS")
+  fi
+  env -i "${env_vars[@]}" node web/e2e/demo.mjs
+}
+
 step "install web dependencies (frozen lockfile)" pnpm install --frozen-lockfile
 
 step "rust: format check" cargo fmt --all --check
@@ -151,9 +201,12 @@ step "web: type check" web run typecheck
 
 step "rust: tests (ephemeral PostgreSQL)" rust_tests
 step "web: tests (incl. design rule tests)" web run test
+step "image: offline tests" bash image/tests/run.sh
 
 step "rust: release build" cargo build --workspace --release --locked
 step "web: build" web run build
+
+step "e2e: app demo (release engine and node, Chromium, mock VNC)" e2e
 
 printf '\nAll quality gates passed:\n'
 printf '  - %s\n' "${passed[@]}"
