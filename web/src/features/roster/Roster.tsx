@@ -7,14 +7,21 @@ import { PlainText } from "../chat/PlainText";
 import { Button, cn } from "../../ui";
 import type { BotState, BotSummary } from "./summary";
 
-/** Every state is a colored dot; its label is the dot's title and the start of the row's description. */
+/**
+ * Every state is a colored dot; its label is the dot's title and the start of
+ * the row's description. Non-idle states also show the label (or its shorter
+ * `short` form) as quiet text beside the dot, so they never rely on color alone.
+ */
 const stateDots: Readonly<
-  Record<BotState, { readonly label: string; readonly dot: string }>
+  Record<
+    BotState,
+    { readonly label: string; readonly short?: string; readonly dot: string }
+  >
 > = {
   idle: { label: "Idle", dot: "bg-idle" },
   thinking: { label: "Replying", dot: "bg-thinking" },
   working: { label: "Running", dot: "bg-working" },
-  waiting: { label: "Needs approval", dot: "bg-waiting" },
+  waiting: { label: "Needs approval", short: "Approval", dot: "bg-waiting" },
   blocked: { label: "Failed", dot: "bg-blocked" },
   done: { label: "Done", dot: "bg-done" },
 };
@@ -70,6 +77,16 @@ function BotRow({
             >
               {bot.name}
             </span>
+            {summary !== undefined && summary.state !== "idle" && (
+              <span
+                aria-hidden="true"
+                className="
+                  shrink-0 text-xs whitespace-nowrap text-muted-foreground
+                "
+              >
+                {state.short ?? state.label}
+              </span>
+            )}
             <span
               aria-hidden="true"
               title={state.label}
