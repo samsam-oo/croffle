@@ -1,0 +1,46 @@
+# Documentation index
+
+croffle is in the design phase; nothing described here is implemented yet.
+Start with [CONTEXT.md](../CONTEXT.md).
+
+## Documents
+
+| Document | Purpose |
+|---|---|
+| [CONTEXT.md](../CONTEXT.md) | Product scope, current status, decided and open items, glossary. |
+| [AGENTS.md](../AGENTS.md) | Working rules for agents and contributors, including commit rules. |
+| [quality.md](quality.md) | Shared quality contract for all apps (proposed skeleton). |
+| [security.md](security.md) | Threat-model notes and security rules (living skeleton). |
+| [SECURITY.md](../SECURITY.md) | How to report a vulnerability. |
+| [adr/0000-template.md](adr/0000-template.md) | Template for new decision records. |
+
+## Decision records
+
+`accepted` means the project owner agreed on the direction. It does not mean
+the decision is implemented.
+
+| Number | Title | Status |
+|---|---|---|
+| [0001](adr/0001-product-scope-and-architecture.md) | Product scope and architecture | accepted |
+| [0002](adr/0002-engine-runtime.md) | Engine runtime | accepted |
+| [0003](adr/0003-transport-and-wire-format.md) | Transport and wire format | accepted |
+| [0004](adr/0004-database.md) | Database | accepted |
+| [0005](adr/0005-client-app-and-ui-stack.md) | Client app and UI stack | accepted |
+| [0006](adr/0006-reverse-proxy-and-tls.md) | Reverse proxy and TLS | accepted |
+| [0007](adr/0007-pairing-and-authentication.md) | Pairing and authentication | accepted |
+| [0008](adr/0008-screen-control-and-viewing.md) | Screen control and viewing | accepted |
+| [0009](adr/0009-channels-and-push.md) | Channels and push notifications | accepted |
+| [0010](adr/0010-licensing-and-contributions.md) | Licensing and contributions | accepted |
+| [0011](adr/0011-telemetry-and-crash-reports.md) | Telemetry and crash reports | accepted |
+| [0012](adr/0012-security-principles.md) | Security principles | accepted |
+
+## Adding an ADR
+
+1. Copy [adr/0000-template.md](adr/0000-template.md) to
+   `adr/NNNN-short-title.md`, using the next free number.
+2. Fill in every section. Set the status to `proposed`.
+3. Add a row to the table above and, if it affects scope or terms, update
+   [CONTEXT.md](../CONTEXT.md).
+4. The status changes to `accepted` only when the project owner accepts it.
+   A decision that replaces an earlier one is a new ADR that names the ADR it
+   supersedes; the old ADR is marked superseded, not deleted.
