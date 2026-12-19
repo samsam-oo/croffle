@@ -30,6 +30,16 @@
     original room;
   - every other command in the product is reviewed for who its caller
     is (user or agent).
+- Correction (2026-12-20): "built-in tools stay disabled" (item 2) does
+  not hold fully for the pinned Codex 0.179.0. Its shell tool and
+  unified exec stay off and no turn has an execution environment, but its
+  code-mode host must stay on, because Codex offers the `croffle`
+  dynamic tool only inside that isolated JavaScript dispatcher, and a
+  clock and a few message and wait tools remain (sub-agents are off by
+  thread config). Codex still has no shell to run the `croffle` helper.
+  See
+  [0021](0021-m6-cli-ai-engines-multi-login-and-streaming.md) item 10
+  and question 35.
 - Everything else below, in particular `/recent`, the helper's transport,
   and the handling of the vendors' disabled shells, is an implementation
   default drafted for M6 and recorded in `croffle-questions.md` item 33
