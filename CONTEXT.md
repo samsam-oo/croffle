@@ -1,0 +1,104 @@
+# croffle product context
+
+This file is the single source for croffle's product scope, decided and open
+items, and shared terms. Decisions themselves live in [docs/adr/](docs/adr/);
+see [docs/README.md](docs/README.md) for the index.
+
+## What croffle is
+
+croffle is an open-source bot platform. It consists of:
+
+- one **engine**, the only component the user talks to, and
+- any number of **nodes**: computers that the engine controls through
+  Computer Use.
+
+Watching each bot's browser or screen live inside the app is the core
+feature. The engine is designed for a single user; there are no usernames or
+passwords, and devices join through a pairing link.
+
+croffle is built from scratch. OpenMausBot serves only as a methodology
+reference.
+
+The commercial goal is to sell OLLO cloud VMs. The OLLO VM image, which comes
+with the engine and a node preinstalled, is open source as well. A VM is not
+tied to a single bot: one node holds separate sessions for several bots.
+
+## Current status
+
+- **Pre-alpha, design phase.** As of 2026-12-19 nothing is implemented: there
+  is no engine, node, app, VM image, CI, or release.
+- The repository contains documentation and decision records only.
+- Every "decided" item below is an agreed **plan**. None of it describes
+  existing behavior. When code lands, actual implementation status will be
+  recorded separately from these plans.
+
+## Decided
+
+All of the following ADRs have status `accepted` (agreed direction, not
+implemented).
+
+| ADR | Summary |
+|---|---|
+| [0001](docs/adr/0001-product-scope-and-architecture.md) | The engine is the brain (bots, chat, memory, routines, channels, serves the web UI); nodes are the hands (screen, browser, shell, files). Nodes connect outbound to the engine and expose Computer Use as an MCP server. Only the engine port is exposed; port forwarding is required and there is no relay tunnel. |
+| [0002](docs/adr/0002-engine-runtime.md) | The engine runs with Docker Compose, preferably in Rust (axum). Claude and Codex CLIs run inside the engine image with their auth on volumes; the Claude CLI is installed through its official install path, not bundled. Subscription login is the default, with multi-account fallback and per-bot accounts. |
+| [0003](docs/adr/0003-transport-and-wire-format.md) | WebSocket with binary frames carrying protobuf messages. State is an append-only event log streamed with resumable cursors; the app is a view of the log. A single writer appends events, and token deltas are coalesced before storage. |
+| [0004](docs/adr/0004-database.md) | PostgreSQL as a Compose container, no Redis. Live fan-out is an in-process broadcast; the database serves replay by cursor. SQLite was rejected because it cannot support rolling updates. |
+| [0005](docs/adr/0005-client-app-and-ui-stack.md) | One codebase: a Tauri v2 shell plus the engine-served web UI, built with React and Vite. Liquid Glass starts as a CSS approximation. Goal: very light and web-optimized. A validation spike is still open. |
+| [0006](docs/adr/0006-reverse-proxy-and-tls.md) | Caddy as reverse proxy with automatic certificates. How certificates are obtained with a single exposed port is still open. |
+| [0007](docs/adr/0007-pairing-and-authentication.md) | Pairing by URL plus a random single-use, short-lived token, followed by a per-device key. Nodes pair the same way and are approved in the app with per-node scopes. Optional OLLO account login for push and cloud only. Open permissions by default; only risky actions need approval. |
+| [0008](docs/adr/0008-screen-control-and-viewing.md) | Screen control through cua-driver; viewing in the OLLO Linux VM image through VNC with a noVNC client. macOS and Windows nodes without a screen capability start in command/file-only mode. |
+| [0009](docs/adr/0009-channels-and-push.md) | Slack, Discord, and Telegram channels with minimal libraries, focused on receiving events; extra features exposed as command-style adapters. Push notifications come from a closed OLLO-hosted server. |
+| [0010](docs/adr/0010-licensing-and-contributions.md) | Engine under AGPL-3.0; node and VM image under Apache-2.0; trademark handled separately. No CLA; no external contributions at first; DCO sign-off once contributions open. |
+| [0011](docs/adr/0011-telemetry-and-crash-reports.md) | Telemetry and crash reports enabled by default, with an explicit opt-out question at first start. No secrets or content in reports. |
+| [0012](docs/adr/0012-security-principles.md) | Public repository hygiene; authentication, input validation, and permission boundaries designed from the start; account tokens encrypted at rest with a key supplied from outside the disk. |
+
+## Undecided and proposed
+
+These items are not decided. Do not treat any of them as a requirement.
+
+| Item | State | Notes |
+|---|---|---|
+| First release scope | open | Ship macOS/Windows/Linux nodes first, or the OLLO Linux VM image first. |
+| Tauri spike | open | Validate chat, the noVNC viewer, and CSS glass on a real iOS device ([0005](docs/adr/0005-client-app-and-ui-stack.md)). Not started. |
+| Windows support in cua-driver | open | Windows support and its license are unverified ([0008](docs/adr/0008-screen-control-and-viewing.md)). |
+| Codex CLI license | open | Terms for running it inside the engine image need checking ([0002](docs/adr/0002-engine-runtime.md)). |
+| Subscription login terms | open (risk) | Using subscription logins carries a terms-of-service risk, accepted at the same level as OpenMausBot. |
+| Certificate provisioning | open | DNS-01 or provisioning by the OLLO platform, since HTTP-01 needs ports 80/443 ([0006](docs/adr/0006-reverse-proxy-and-tls.md)). |
+| First demo target | proposed | "Chat with a bot in the app and run a command on the VM", in about two weeks. |
+
+## Out of scope
+
+- **Backups.** Backing up engine data and VMs is the OLLO platform's concern,
+  not croffle's.
+- **Multi-user or multi-tenant engines.** One engine serves one user.
+- **Relay tunnels.** The engine is reached directly through its exposed port.
+
+## Glossary
+
+- **engine**: The single central service. It owns bots, chat, memory,
+  routines, and channels, stores the event log, and serves the web UI. The
+  user interacts only with the engine.
+- **node**: A computer (physical machine or VM) that the engine controls. It
+  provides screen, browser, shell, and file capabilities and connects
+  outbound to the engine.
+- **bot**: An agent configured in the engine, with its own chat, memory,
+  routines, and optionally its own LLM account.
+- **session**: A per-bot workspace on a node. One node can hold sessions for
+  several bots, each with its own browser or screen state.
+- **pairing**: Joining a device or node to an engine with a pairing link
+  (engine URL plus a random single-use token), after which a per-device key
+  is issued.
+- **device**: A client (app or browser) paired with the engine. Devices can be
+  revoked from the app.
+- **event log**: The append-only record of everything that happens in the
+  engine. Clients read it as a stream from a cursor and can resume where they
+  stopped.
+- **Computer Use**: The ability of an LLM agent to operate a computer through
+  screen, mouse, keyboard, browser, shell, and file actions. Nodes expose it
+  to the engine as an MCP server.
+- **channel**: An external chat service (Slack, Discord, Telegram) through
+  which bots receive events and reply.
+- **routine**: A scheduled or triggered task that a bot runs without a direct
+  user message.
+- **OLLO**: The commercial cloud brand that sells VMs running the OLLO VM
+  image (engine and node preinstalled).
