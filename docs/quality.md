@@ -45,7 +45,18 @@ until it is filled in together with the code that implements it.
 | Unit tests | TBD | TBD | TBD |
 | Integration tests | TBD | TBD | TBD |
 | Build | TBD | TBD | TBD |
+| Design-system lint (proposed, [ADR 0013](adr/0013-design-system.md)) | n/a | n/a | TBD |
 | Run all required gates | TBD | TBD | TBD |
+
+### Design-system lint (proposed)
+
+Proposed in [ADR 0013](adr/0013-design-system.md), which the project owner
+has not accepted yet. If accepted, the web UI gets a design-system lint gate
+that fails on hard-coded colors and Tailwind arbitrary values, on UI built
+outside the shared `ui/` components, and on Tailwind class-order or
+conflicting-class violations. The gate would run in the root quality runner
+and in CI, like the other gates. The tooling is to be decided; no command, rule set,
+runner, or CI job for it exists.
 
 ## Test principles
 

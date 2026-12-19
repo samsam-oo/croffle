@@ -17,7 +17,8 @@ Start with [CONTEXT.md](../CONTEXT.md).
 ## Decision records
 
 `accepted` means the project owner agreed on the direction. It does not mean
-the decision is implemented.
+the decision is implemented. `proposed` means the record is a proposal that
+the project owner has not accepted yet; it is not a requirement.
 
 | Number | Title | Status |
 |---|---|---|
@@ -33,6 +34,7 @@ the decision is implemented.
 | [0010](adr/0010-licensing-and-contributions.md) | Licensing and contributions | accepted |
 | [0011](adr/0011-telemetry-and-crash-reports.md) | Telemetry and crash reports | accepted |
 | [0012](adr/0012-security-principles.md) | Security principles | accepted |
+| [0013](adr/0013-design-system.md) | Design system | proposed |
 
 ## Adding an ADR
 
