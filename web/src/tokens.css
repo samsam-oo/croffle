@@ -194,19 +194,23 @@
     --ring: oklch(0.32 0.006 286);
     --overlay: oklch(0.18 0.004 286 / 0.32);
 
-    --destructive: oklch(0.55 0.2 27);
+    /*
+     * Status colors double as text on their own 10% tint (badges) over every
+     * surface up to accent; each keeps at least 4.7:1 there (WCAG AA 4.5:1).
+     */
+    --destructive: oklch(0.505 0.2 27);
     --destructive-foreground: oklch(0.985 0.0015 106);
-    --success: oklch(0.52 0.12 155);
+    --success: oklch(0.475 0.115 155);
     --success-foreground: oklch(0.985 0.0015 106);
-    --warning: oklch(0.55 0.13 62);
+    --warning: oklch(0.495 0.11 62);
     --warning-foreground: oklch(0.985 0.0015 106);
 
-    --state-idle: oklch(0.53 0.008 286);
-    --state-thinking: oklch(0.52 0.17 295);
-    --state-working: oklch(0.52 0.15 255);
-    --state-waiting: oklch(0.55 0.13 62);
-    --state-blocked: oklch(0.54 0.19 27);
-    --state-done: oklch(0.52 0.12 155);
+    --state-idle: oklch(0.49 0.008 286);
+    --state-thinking: oklch(0.505 0.17 295);
+    --state-working: oklch(0.49 0.15 255);
+    --state-waiting: oklch(0.495 0.11 62);
+    --state-blocked: oklch(0.505 0.19 27);
+    --state-done: oklch(0.475 0.115 155);
 
     --elevation-sm: 0 1px 2px 0 oklch(0.18 0.004 286 / 0.05);
     --elevation-md:
@@ -235,14 +239,14 @@
     --ring: oklch(0.8 0.012 286);
     --overlay: oklch(0.08 0.004 286 / 0.6);
 
-    --destructive: oklch(0.68 0.18 24);
+    --destructive: oklch(0.7 0.18 24);
     --destructive-foreground: oklch(0.16 0.004 286);
     --success: oklch(0.74 0.13 155);
     --success-foreground: oklch(0.16 0.004 286);
     --warning: oklch(0.8 0.13 75);
     --warning-foreground: oklch(0.16 0.004 286);
 
-    --state-idle: oklch(0.66 0.01 286);
+    --state-idle: oklch(0.68 0.01 286);
     --state-thinking: oklch(0.74 0.13 295);
     --state-working: oklch(0.73 0.12 250);
     --state-waiting: oklch(0.8 0.13 75);
@@ -256,8 +260,14 @@
 
   html {
     scrollbar-color: var(--border) transparent;
+    scrollbar-gutter: stable;
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
+  }
+
+  /* An open dialog locks page scrolling; the stable gutter avoids a shift. */
+  html:has([data-slot="dialog-overlay"]) {
+    overflow: hidden;
   }
 
   body {

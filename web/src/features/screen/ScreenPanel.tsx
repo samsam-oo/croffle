@@ -1,118 +1,373 @@
-import { Hand, MonitorOff } from "lucide-react";
-import type { ReactNode } from "react";
-import { stateLabels, type SampleBot } from "../bots/sample-bots";
+import { Check, Eye, MonitorOff, Pencil, Square, Undo2 } from "lucide-react";
+import { type ReactNode, useId, useState } from "react";
+
+import type { Engine, NodeInfo } from "../connection";
 import {
   Badge,
   Button,
   Card,
   CardContent,
   CardDescription,
-  CardFooter,
   CardHeader,
   CardTitle,
+  Checkbox,
 } from "../../ui";
+import { ALL_SCOPES, SCOPES, SCREEN, scopeNames } from "./scopes";
+import { ScreenViewer } from "./ScreenViewer";
 
-function StatusRow({
-  label,
-  children,
+function ScopeChoices({
+  value,
+  onChange,
+  disabled,
 }: {
-  readonly label: string;
-  readonly children: ReactNode;
+  readonly value: number;
+  readonly onChange: (value: number) => void;
+  readonly disabled: boolean;
 }) {
   return (
-    <div className="flex items-center justify-between gap-3 py-2">
-      <dt className="text-sm text-muted-foreground">{label}</dt>
-      <dd className="min-w-0 truncate text-sm text-foreground">{children}</dd>
+    <div className="flex flex-wrap gap-x-4">
+      {SCOPES.map(({ bit, label }) => (
+        <Checkbox
+          key={bit}
+          label={label}
+          checked={(value & bit) !== 0}
+          disabled={disabled}
+          onCheckedChange={(checked) => {
+            onChange(checked ? value | bit : value & ~bit);
+          }}
+        />
+      ))}
     </div>
   );
 }
 
-export function ScreenPanel({ bot }: { readonly bot: SampleBot }) {
+/**
+ * One node with its grant controls. The parent keys it by id and scopes, so
+ * a changed grant resets the choices; nothing changes before the engine
+ * reports it.
+ */
+function NodeRow({
+  node,
+  grant,
+  disabled,
+}: {
+  readonly node: NodeInfo;
+  readonly grant: Engine["grant"];
+  readonly disabled: boolean;
+}) {
+  const headingId = useId();
+  const pending = node.scopes === 0;
+  const [draft, setDraft] = useState(pending ? ALL_SCOPES : node.scopes);
+  const [mode, setMode] = useState<"view" | "edit" | "withdraw">("view");
+  const name = `Node ${String(node.id)}`;
+
+  let body: ReactNode;
+  if (pending) {
+    body = (
+      <>
+        <p className="text-xs text-muted-foreground">
+          It can connect but does nothing until you approve it. Clear what it
+          should not do.
+        </p>
+        <ScopeChoices value={draft} onChange={setDraft} disabled={disabled} />
+        <Button
+          disabled={disabled || draft === 0}
+          onClick={() => {
+            grant(node.id, draft);
+          }}
+        >
+          <Check aria-hidden="true" className="size-4" />
+          Approve node
+        </Button>
+      </>
+    );
+  } else if (mode === "edit") {
+    body = (
+      <>
+        <ScopeChoices value={draft} onChange={setDraft} disabled={disabled} />
+        <div className="flex flex-wrap gap-2">
+          <Button
+            disabled={disabled || draft === 0 || draft === node.scopes}
+            onClick={() => {
+              grant(node.id, draft);
+              setMode("view");
+            }}
+          >
+            Save scopes
+          </Button>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setDraft(node.scopes);
+              setMode("view");
+            }}
+          >
+            Cancel
+          </Button>
+        </div>
+      </>
+    );
+  } else if (mode === "withdraw") {
+    body = (
+      <>
+        <p className="text-sm text-foreground">
+          Withdraw every scope? {name} stays paired and waits for approval
+          again.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="destructive"
+            disabled={disabled}
+            onClick={() => {
+              grant(node.id, 0);
+              setMode("view");
+            }}
+          >
+            Withdraw scopes
+          </Button>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setMode("view");
+            }}
+          >
+            Cancel
+          </Button>
+        </div>
+      </>
+    );
+  } else {
+    body = (
+      <>
+        <p className="text-sm text-muted-foreground">
+          Allowed: {scopeNames(node.scopes)}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={disabled}
+            onClick={() => {
+              setMode("edit");
+            }}
+          >
+            <Pencil aria-hidden="true" className="size-4" />
+            Edit scopes
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={disabled}
+            onClick={() => {
+              setMode("withdraw");
+            }}
+          >
+            <Undo2 aria-hidden="true" className="size-4" />
+            Withdraw
+          </Button>
+        </div>
+      </>
+    );
+  }
+
   return (
-    <aside
-      aria-labelledby="screen-heading"
+    <div
+      role="group"
+      aria-labelledby={headingId}
+      className="flex flex-col items-start gap-2 py-3"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 id={headingId} className="text-sm font-medium text-foreground">
+          {name}
+        </h3>
+        <Badge variant={node.online ? "success" : "outline"} dot>
+          {node.online ? "Online" : "Offline"}
+        </Badge>
+        <Badge variant={pending ? "warning" : "secondary"}>
+          {pending ? "Pending approval" : "Approved"}
+        </Badge>
+      </div>
+      {body}
+    </div>
+  );
+}
+
+function NodesCard({ engine }: { readonly engine: Engine }) {
+  const disabled = engine.status !== "online";
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Status</CardTitle>
+        <CardDescription>
+          Nodes paired with this engine and what they may do.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {engine.nodes.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No nodes yet. Run{" "}
+            <code className="font-mono text-foreground">croffle-node pair</code>{" "}
+            on the computer to add.
+          </p>
+        ) : (
+          <ul className="flex flex-col divide-y divide-border">
+            {engine.nodes.map((node) => (
+              <li key={`${String(node.id)}:${String(node.scopes)}`}>
+                <NodeRow node={node} grant={engine.grant} disabled={disabled} />
+              </li>
+            ))}
+          </ul>
+        )}
+        {disabled ? (
+          <p className="pt-2 text-xs text-muted-foreground">
+            Changes are possible once the engine is connected.
+          </p>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+function Placeholder({ text }: { readonly text: string }) {
+  return (
+    <div
       className="
-        flex min-w-0 flex-col gap-3 border-t border-border p-3
-        lg:col-span-3 lg:min-h-0 lg:overflow-y-auto lg:border-t-0 lg:border-l
+        flex aspect-video flex-col items-center justify-center gap-2 rounded-md
+        border border-dashed border-border bg-muted p-4 text-center
       "
     >
-      <div className="flex items-center justify-between gap-2 px-2">
-        <h2
-          id="screen-heading"
-          className="text-sm font-semibold text-foreground"
+      <MonitorOff aria-hidden="true" className="size-5 text-muted-foreground" />
+      <p className="text-xs text-muted-foreground">{text}</p>
+    </div>
+  );
+}
+
+function PreviewCard({ engine }: { readonly engine: Engine }) {
+  const enabled = engine.status === "online" && engine.key !== "";
+  const viewable = engine.nodes.filter(
+    (node) => node.online && (node.scopes & SCREEN) !== 0,
+  );
+  const [chosen, setChosen] = useState<number | null>(null);
+  const [viewing, setViewing] = useState<{
+    nodeId: number;
+    attempt: number;
+  } | null>(null);
+  const selected = viewable.find((node) => node.id === chosen) ?? viewable[0];
+  const available =
+    viewing !== null &&
+    enabled &&
+    viewable.some((node) => node.id === viewing.nodeId);
+
+  let content: ReactNode;
+  if (viewing !== null && available) {
+    content = (
+      <ScreenViewer
+        key={`${String(viewing.nodeId)}:${String(viewing.attempt)}`}
+        nodeId={viewing.nodeId}
+        deviceKey={engine.key}
+        onStop={() => {
+          setViewing(null);
+        }}
+        onRetry={() => {
+          setViewing({ ...viewing, attempt: viewing.attempt + 1 });
+        }}
+      />
+    );
+  } else if (viewing !== null) {
+    content = (
+      <>
+        <Placeholder
+          text={`Waiting for node ${String(viewing.nodeId)} to share its screen again.`}
+        />
+        <Button
+          variant="ghost"
+          onClick={() => {
+            setViewing(null);
+          }}
         >
-          Screen
-        </h2>
-        <span className="truncate text-xs text-muted-foreground">
-          {bot.name}
-        </span>
-      </div>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Status</CardTitle>
-          <CardDescription>
-            What {bot.name} is doing, and where.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <dl className="flex flex-col divide-y divide-border">
-            <StatusRow label="Bot">
-              <Badge variant={bot.state} dot>
-                {stateLabels[bot.state]}
-              </Badge>
-            </StatusRow>
-            <StatusRow label="Session">{bot.session}</StatusRow>
-            <StatusRow label="Node">
-              <span className="text-muted-foreground">Not connected</span>
-            </StatusRow>
-          </dl>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Preview</CardTitle>
-          <CardDescription>
-            A live view of the bot’s browser or screen.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
+          <Square aria-hidden="true" className="size-4" />
+          Stop preview
+        </Button>
+      </>
+    );
+  } else if (selected === undefined || !enabled) {
+    content = (
+      <Placeholder
+        text={
+          enabled
+            ? "No screen to show. Allow Screen on an online node that offers it."
+            : "No screen while the engine is offline."
+        }
+      />
+    );
+  } else {
+    content = (
+      <>
+        {viewable.length > 1 ? (
           <div
-            className="
-              flex aspect-video flex-col items-center justify-center gap-2
-              rounded-md border border-dashed border-border bg-muted p-4
-              text-center
-            "
+            role="group"
+            aria-label="Node to view"
+            className="flex flex-wrap gap-2"
           >
-            <MonitorOff
-              aria-hidden="true"
-              className="size-5 text-muted-foreground"
-            />
-            <p className="text-xs text-muted-foreground">
-              No screen to show. Nothing is connected in this preview.
-            </p>
+            {viewable.map((node) => (
+              <Button
+                key={node.id}
+                variant={node.id === selected.id ? "secondary" : "ghost"}
+                size="sm"
+                aria-pressed={node.id === selected.id}
+                onClick={() => {
+                  setChosen(node.id);
+                }}
+              >
+                Node {node.id}
+              </Button>
+            ))}
           </div>
-        </CardContent>
-      </Card>
+        ) : null}
+        <Placeholder
+          text={`Node ${String(selected.id)} can share its screen.`}
+        />
+        <Button
+          onClick={() => {
+            setViewing({ nodeId: selected.id, attempt: 0 });
+          }}
+        >
+          <Eye aria-hidden="true" className="size-4" />
+          Preview
+        </Button>
+      </>
+    );
+  }
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Takeover</CardTitle>
-          <CardDescription>
-            Control the session yourself while the bot pauses.
-          </CardDescription>
-        </CardHeader>
-        <CardFooter className="flex-col items-stretch gap-2">
-          <Button variant="outline" disabled>
-            <Hand aria-hidden="true" className="size-4" />
-            Take over
-          </Button>
-          <p className="text-xs text-muted-foreground">
-            Not available in this preview.
-          </p>
-        </CardFooter>
-      </Card>
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Preview</CardTitle>
+        <CardDescription>
+          Watch a node’s screen. Take over to use it yourself.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">{content}</CardContent>
+    </Card>
+  );
+}
+
+/** Right panel: node status and grants, then the live screen. */
+export function ScreenPanel({ engine }: { readonly engine: Engine }) {
+  const headingId = useId();
+  return (
+    <aside
+      aria-labelledby={headingId}
+      className="
+        flex min-h-0 flex-1 flex-col gap-3 p-3
+        lg:overflow-y-auto
+      "
+    >
+      <h2 id={headingId} className="px-2 text-sm font-semibold text-foreground">
+        Screen
+      </h2>
+      <NodesCard engine={engine} />
+      <PreviewCard engine={engine} />
     </aside>
   );
 }

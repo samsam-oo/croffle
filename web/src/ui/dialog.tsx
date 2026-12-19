@@ -8,7 +8,9 @@ import { cn } from "./cn";
 /**
  * Dialog root. Uncontrolled (`defaultOpen`) or controlled (`open` +
  * `onOpenChange`). Radix provides the focus trap, Escape and outside-click
- * dismissal, scroll lock, and focus return to the trigger.
+ * dismissal, hiding the rest of the page from assistive technology, and focus
+ * return to the trigger; tokens.css locks page scrolling while a
+ * `DialogContent` is open.
  */
 export function Dialog(props: ComponentProps<typeof DialogPrimitive.Root>) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />;
@@ -37,8 +39,11 @@ export type DialogContentProps = ComponentProps<
 
 /**
  * The dialog panel, rendered in a portal over a scrim. The scrim is also the
- * scroll container, so tall content scrolls instead of being clipped. Always
- * include a `DialogTitle` and a `DialogDescription`.
+ * scroll container, so tall content scrolls instead of being clipped; a
+ * pointer press on it dismisses the dialog. Always include a `DialogTitle`
+ * and a `DialogDescription`. The scrim is a plain element rather than
+ * `DialogPrimitive.Overlay`, whose scroll lock injects `<style>` elements that
+ * the engine's Content Security Policy refuses.
  */
 export function DialogContent({
   className,
@@ -48,26 +53,24 @@ export function DialogContent({
 }: DialogContentProps) {
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay
+      <div
         data-slot="dialog-overlay"
         className="
-          fixed inset-0 z-overlay flex overflow-y-auto bg-overlay p-4
-          state-open:animate-fade-in
-          state-closed:animate-fade-out
+          pointer-events-auto fixed inset-0 z-overlay flex animate-fade-in
+          overflow-y-auto overscroll-contain bg-overlay p-4
         "
       >
         <DialogPrimitive.Content
           data-slot="dialog-content"
           className={cn(
             `
-              relative z-modal m-auto flex w-full flex-col gap-4 rounded-lg
-              border border-border bg-card p-5 text-card-foreground shadow-md
+              relative z-modal m-auto flex w-full animate-dialog-in flex-col
+              gap-4 rounded-lg border border-border bg-card p-5
+              text-card-foreground shadow-md
               sm:w-2/3
               md:w-3/5
               lg:w-2/5
               xl:w-1/3
-              state-open:animate-dialog-in
-              state-closed:animate-dialog-out
             `,
             className,
           )}
@@ -85,7 +88,7 @@ export function DialogContent({
             </Button>
           </DialogPrimitive.Close>
         </DialogPrimitive.Content>
-      </DialogPrimitive.Overlay>
+      </div>
     </DialogPrimitive.Portal>
   );
 }
