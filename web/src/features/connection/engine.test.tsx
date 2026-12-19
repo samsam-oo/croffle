@@ -246,7 +246,7 @@ describe("pairing and authentication", () => {
       method: "POST",
       url: "/api/pair",
       authorization: null,
-      body: JSON.stringify({ token: TOKEN }),
+      body: JSON.stringify({ token: TOKEN, kind: "device" }),
     });
     expect(saveKey).toHaveBeenCalledWith(KEY);
     expect(state()).toMatchObject({ status: "connecting", key: KEY });
@@ -328,7 +328,7 @@ describe("pairing and authentication", () => {
     expect(state().error).not.toBeNull();
   });
 
-  it("reports a used or expired token and stays unpaired", async () => {
+  it("reports a used, expired, or wrong-kind token and stays unpaired", async () => {
     route("POST", "/api/pair", 401, `{"error":"unauthorized"}`);
     const { engine, state } = client();
     engine.start();
@@ -343,7 +343,7 @@ describe("pairing and authentication", () => {
     expect(FakeSocket.sockets).toHaveLength(0);
   });
 
-  it("does not keep a node key", async () => {
+  it("does not keep a key the engine reports for another kind", async () => {
     route("POST", "/api/pair", 200, `{"id":4,"key":"${KEY}","kind":"node"}`);
     const { engine, state } = client();
     engine.start();
@@ -351,7 +351,7 @@ describe("pairing and authentication", () => {
     engine.pair(TOKEN);
     await settle();
     expect(state()).toMatchObject({ status: "unpaired", key: "" });
-    expect(state().error).toBe(MESSAGES.nodeToken);
+    expect(state().error).toBe(MESSAGES.invalid);
     expect(saveKey).not.toHaveBeenCalled();
   });
 

@@ -277,7 +277,11 @@ impl Fixture {
         self.paired += 1;
         let token = self.auth.issue(kind).await.expect("issue pairing token");
         self.auth
-            .redeem(&token, IpAddr::V4(Ipv4Addr::new(192, 0, 2, self.paired)))
+            .redeem(
+                &token,
+                kind,
+                IpAddr::V4(Ipv4Addr::new(192, 0, 2, self.paired)),
+            )
             .await
             .expect("redeem pairing token")
             .id

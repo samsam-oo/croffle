@@ -28,7 +28,7 @@ impl Setup {
     async fn pair(&self, kind: Kind) -> Credentials {
         let token = self.auth.issue(kind).await.expect("issue token");
         self.auth
-            .redeem(&token, v4(200))
+            .redeem(&token, kind, v4(200))
             .await
             .expect("redeem token")
     }
@@ -84,7 +84,11 @@ async fn pairing_issues_keys_of_the_token_kind() {
 
     let token = s.auth.issue(Kind::Device).await.expect("issue");
     assert_secret(&token);
-    let device = s.auth.redeem(&token, v4(1)).await.expect("redeem");
+    let device = s
+        .auth
+        .redeem(&token, Kind::Device, v4(1))
+        .await
+        .expect("redeem");
     assert!(device.id > 0);
     assert_eq!(device.kind, Kind::Device);
     assert_secret(&device.key);
@@ -94,7 +98,7 @@ async fn pairing_issues_keys_of_the_token_kind() {
         "Debug hides the key"
     );
     assert_eq!(
-        s.auth.redeem(&token, v4(1)).await.err(),
+        s.auth.redeem(&token, Kind::Device, v4(1)).await.err(),
         Some(Fault::Unauthorized),
         "a token is single-use"
     );
@@ -107,7 +111,11 @@ async fn pairing_issues_keys_of_the_token_kind() {
     );
 
     let token = s.auth.issue(Kind::Node).await.expect("issue");
-    let node = s.auth.redeem(&token, v4(1)).await.expect("redeem");
+    let node = s
+        .auth
+        .redeem(&token, Kind::Node, v4(1))
+        .await
+        .expect("redeem");
     assert_eq!(node.kind, Kind::Node);
     assert_ne!(node.id, device.id);
     assert_eq!(
@@ -149,6 +157,80 @@ async fn pairing_issues_keys_of_the_token_kind() {
 }
 
 #[tokio::test]
+async fn tokens_redeem_only_as_their_own_kind() {
+    let s = Setup::start().await;
+    fresh_window(&s.pool).await;
+
+    let mut paired = Vec::new();
+    for (kind, other) in [(Kind::Device, Kind::Node), (Kind::Node, Kind::Device)] {
+        let token = s.auth.issue(kind).await.expect("issue");
+        assert_eq!(
+            s.auth.redeem(&token, other, v4(1)).await.err(),
+            Some(Fault::Unauthorized),
+            "a {kind:?} token is refused as {other:?}"
+        );
+        assert_eq!(
+            s.auth.devices().await,
+            Ok(paired.clone()),
+            "a refused kind creates no device"
+        );
+        assert_eq!(
+            s.count("SELECT count(*) FROM croffle.pairing_tokens").await,
+            1,
+            "a refused kind leaves the token unused"
+        );
+
+        let credentials = s.auth.redeem(&token, kind, v4(1)).await.expect("redeem");
+        assert_eq!(credentials.kind, kind);
+        assert_eq!(
+            s.auth.verify(&credentials.key).await,
+            Ok(Principal {
+                id: credentials.id,
+                kind
+            })
+        );
+        for replay in [kind, other] {
+            assert_eq!(
+                s.auth.redeem(&token, replay, v4(1)).await.err(),
+                Some(Fault::Unauthorized),
+                "a redeemed token is spent for every kind"
+            );
+        }
+        paired.push(DeviceInfo {
+            id: credentials.id,
+            kind,
+            revoked: false,
+        });
+    }
+    assert_eq!(s.auth.devices().await, Ok(paired));
+
+    // Refused kinds count against the limiter like unknown tokens: two
+    // more exhaust the source, and then even the right kind is limited.
+    assert_eq!(
+        s.count("SELECT sum(attempts) FROM croffle.pair_attempts")
+            .await,
+        8
+    );
+    let token = s.auth.issue(Kind::Node).await.expect("issue");
+    for _ in 0..2 {
+        assert_eq!(
+            s.auth.redeem(&token, Kind::Device, v4(1)).await.err(),
+            Some(Fault::Unauthorized)
+        );
+    }
+    assert_eq!(
+        s.auth.redeem(&token, Kind::Node, v4(1)).await.err(),
+        Some(Fault::Limited)
+    );
+    assert_eq!(
+        s.count("SELECT count(*) FROM croffle.pairing_tokens").await,
+        1
+    );
+    assert_eq!(s.auth.devices().await.map(|all| all.len()), Ok(2));
+    s.finish().await;
+}
+
+#[tokio::test]
 async fn secrets_are_stored_only_as_digests() {
     let s = Setup::start().await;
 
@@ -166,7 +248,11 @@ async fn secrets_are_stored_only_as_digests() {
     assert!(digest, "the token is stored as its SHA-256 digest");
     assert!(ttl, "the token lives five minutes");
 
-    let device = s.auth.redeem(&token, v4(1)).await.expect("redeem");
+    let device = s
+        .auth
+        .redeem(&token, Kind::Device, v4(1))
+        .await
+        .expect("redeem");
     let digest: bool =
         sqlx::query_scalar("SELECT key_hash = sha256(decode($1, 'hex')) FROM croffle.devices")
             .bind(&device.key)
@@ -205,7 +291,7 @@ async fn expired_tokens_are_refused_and_pruned() {
         .await
         .expect("expire token");
     assert_eq!(
-        s.auth.redeem(&token, v4(1)).await.err(),
+        s.auth.redeem(&token, Kind::Device, v4(1)).await.err(),
         Some(Fault::Unauthorized)
     );
 
@@ -216,10 +302,13 @@ async fn expired_tokens_are_refused_and_pruned() {
         "issuing prunes expired tokens"
     );
     assert_eq!(
-        s.auth.redeem(&token, v4(1)).await.err(),
+        s.auth.redeem(&token, Kind::Device, v4(1)).await.err(),
         Some(Fault::Unauthorized)
     );
-    s.auth.redeem(&fresh, v4(1)).await.expect("redeem fresh");
+    s.auth
+        .redeem(&fresh, Kind::Device, v4(1))
+        .await
+        .expect("redeem fresh");
     assert_eq!(s.auth.devices().await.map(|all| all.len()), Ok(1));
     s.finish().await;
 }
@@ -233,7 +322,7 @@ async fn concurrent_redemptions_use_a_token_once() {
         .map(|i| {
             let auth = s.auth.clone();
             let token = token.clone();
-            tokio::spawn(async move { auth.redeem(&token, v4(i)).await })
+            tokio::spawn(async move { auth.redeem(&token, Kind::Node, v4(i)).await })
         })
         .collect();
     let mut paired = Vec::new();
@@ -279,7 +368,7 @@ async fn invalid_and_revoked_credentials_are_refused() {
         );
     }
     assert_eq!(
-        s.auth.redeem(&a.key, v4(1)).await.err(),
+        s.auth.redeem(&a.key, Kind::Device, v4(1)).await.err(),
         Some(Fault::Unauthorized),
         "a key is not a pairing token"
     );
@@ -343,7 +432,7 @@ async fn pairing_attempts_are_limited_per_source() {
 
     for _ in 0..10 {
         assert_eq!(
-            s.auth.redeem(&garbage(), v4(1)).await.err(),
+            s.auth.redeem(&garbage(), Kind::Device, v4(1)).await.err(),
             Some(Fault::Unauthorized)
         );
     }
@@ -351,7 +440,10 @@ async fn pairing_attempts_are_limited_per_source() {
     // IPv4-mapped form, and the token stays unused.
     let mapped = IpAddr::V6(Ipv4Addr::new(192, 0, 2, 1).to_ipv6_mapped());
     for ip in [v4(1), mapped] {
-        assert_eq!(s.auth.redeem(&token, ip).await.err(), Some(Fault::Limited));
+        assert_eq!(
+            s.auth.redeem(&token, Kind::Device, ip).await.err(),
+            Some(Fault::Limited)
+        );
     }
     assert_eq!(
         s.count("SELECT count(*) FROM croffle.pairing_tokens").await,
@@ -366,7 +458,7 @@ async fn pairing_attempts_are_limited_per_source() {
 
     // Other sources still have their own budget.
     assert_eq!(
-        s.auth.redeem(&garbage(), v4(2)).await.err(),
+        s.auth.redeem(&garbage(), Kind::Device, v4(2)).await.err(),
         Some(Fault::Unauthorized)
     );
 
@@ -377,7 +469,10 @@ async fn pairing_attempts_are_limited_per_source() {
     .execute(&s.pool)
     .await
     .expect("age window");
-    s.auth.redeem(&token, v4(1)).await.expect("redeem");
+    s.auth
+        .redeem(&token, Kind::Device, v4(1))
+        .await
+        .expect("redeem");
     assert_eq!(
         s.count("SELECT count(*) FROM croffle.pair_attempts").await,
         1
@@ -392,16 +487,25 @@ async fn ipv6_sources_share_their_64_prefix() {
 
     for host in 1..=10 {
         assert_eq!(
-            s.auth.redeem(&garbage(), v6(0, host)).await.err(),
+            s.auth
+                .redeem(&garbage(), Kind::Device, v6(0, host))
+                .await
+                .err(),
             Some(Fault::Unauthorized)
         );
     }
     assert_eq!(
-        s.auth.redeem(&garbage(), v6(0, 0xffff)).await.err(),
+        s.auth
+            .redeem(&garbage(), Kind::Device, v6(0, 0xffff))
+            .await
+            .err(),
         Some(Fault::Limited)
     );
     assert_eq!(
-        s.auth.redeem(&garbage(), v6(1, 1)).await.err(),
+        s.auth
+            .redeem(&garbage(), Kind::Device, v6(1, 1))
+            .await
+            .err(),
         Some(Fault::Unauthorized)
     );
     s.finish().await;
@@ -416,13 +520,16 @@ async fn pairing_attempts_are_limited_globally() {
     for source in 1..=10 {
         for _ in 0..10 {
             assert_eq!(
-                s.auth.redeem(&garbage(), v4(source)).await.err(),
+                s.auth
+                    .redeem(&garbage(), Kind::Device, v4(source))
+                    .await
+                    .err(),
                 Some(Fault::Unauthorized)
             );
         }
     }
     assert_eq!(
-        s.auth.redeem(&token, v4(11)).await.err(),
+        s.auth.redeem(&token, Kind::Device, v4(11)).await.err(),
         Some(Fault::Limited)
     );
     assert_eq!(
@@ -445,7 +552,7 @@ async fn concurrent_attempts_cannot_exceed_the_limit() {
     let tasks: Vec<_> = (0..20)
         .map(|_| {
             let auth = s.auth.clone();
-            tokio::spawn(async move { auth.redeem(&garbage(), v4(1)).await.err() })
+            tokio::spawn(async move { auth.redeem(&garbage(), Kind::Device, v4(1)).await.err() })
         })
         .collect();
     let (mut refused, mut limited) = (0, 0);

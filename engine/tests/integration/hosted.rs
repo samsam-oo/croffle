@@ -157,7 +157,7 @@ impl Fixture {
         let token = self.auth.issue(kind).await.expect("issue a pairing token");
         let paired = self
             .auth
-            .redeem(&token, IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .redeem(&token, kind, IpAddr::V4(Ipv4Addr::LOCALHOST))
             .await
             .expect("redeem the pairing token");
         (paired.id, paired.key.clone())

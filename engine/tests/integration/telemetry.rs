@@ -134,7 +134,7 @@ impl Engine {
         let auth = Auth::new(self.pool.clone());
         let token = auth.issue(kind).await.expect("issue a pairing token");
         let credentials = auth
-            .redeem(&token, IpAddr::from([127, 0, 0, 1]))
+            .redeem(&token, kind, IpAddr::from([127, 0, 0, 1]))
             .await
             .expect("redeem the pairing token");
         (credentials.id, credentials.key)

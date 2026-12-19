@@ -523,8 +523,9 @@ struct Paired {
     kind: String,
 }
 
-/// Redeems a pairing link for a node and returns the new identity. The token
-/// is single-use: once the engine answers, the link is spent.
+/// Redeems a pairing link for a node and returns the new identity. The request
+/// names the expected kind `node`, so the engine refuses a device link (like an
+/// invalid one) without spending it; only a successful redemption spends it.
 pub async fn pair(link: &str) -> Result<State, &'static str> {
     let (engine, token) = parse_link(link)?;
     timeout(PAIR_TIMEOUT, redeem(engine, &token))
@@ -541,7 +542,9 @@ async fn redeem(engine: Engine, token: &str) -> Result<State, &'static str> {
     let request = Request::post("/api/pair")
         .header(header::HOST, engine.authority())
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Full::new(Bytes::from(format!("{{\"token\":\"{token}\"}}"))))
+        .body(Full::new(Bytes::from(format!(
+            "{{\"token\":\"{token}\",\"kind\":\"node\"}}"
+        ))))
         .map_err(|_| PAIR_FAILED)?;
     let answer = async {
         sender.ready().await.map_err(|_| PAIR_FAILED)?;
@@ -552,7 +555,9 @@ async fn redeem(engine: Engine, token: &str) -> Result<State, &'static str> {
         match response.status() {
             StatusCode::OK => {}
             StatusCode::UNAUTHORIZED => {
-                return Err("the pairing link is invalid, already used, or expired");
+                return Err(
+                    "the pairing link is invalid, expired, already used, or not for a node",
+                );
             }
             StatusCode::TOO_MANY_REQUESTS => {
                 return Err("too many pairing attempts; wait a minute");
@@ -565,8 +570,9 @@ async fn redeem(engine: Engine, token: &str) -> Result<State, &'static str> {
             .map_err(|_| BAD_RESPONSE)?
             .to_bytes();
         let paired: Paired = serde_json::from_slice(&body).map_err(|_| BAD_RESPONSE)?;
+        // The engine was asked for a node; any other kind is a broken answer.
         if paired.kind != "node" {
-            return Err("this pairing link is for a device, not a node");
+            return Err(BAD_RESPONSE);
         }
         State::new(engine, paired.id, paired.key).map_err(|_| BAD_RESPONSE)
     }

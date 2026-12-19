@@ -48,7 +48,7 @@ async fn start() -> (Harness, Hub) {
 async fn pair(pool: &PgPool, kind: Kind, host: u8) -> Credentials {
     let auth = Auth::new(pool.clone());
     let token = auth.issue(kind).await.expect("issue pairing token");
-    auth.redeem(&token, IpAddr::from([127, 0, 0, host]))
+    auth.redeem(&token, kind, IpAddr::from([127, 0, 0, host]))
         .await
         .expect("redeem pairing token")
 }
