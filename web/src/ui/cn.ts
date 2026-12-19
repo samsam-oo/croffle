@@ -14,7 +14,7 @@ const twMerge = extendTailwindMerge({
       "font-weight": ["normal", "medium", "semibold"],
       leading: ["tight", "snug", "normal"],
       tracking: ["tight", "normal", "wide"],
-      radius: ["sm", "md", "lg"],
+      radius: ["sm", "md", "lg", "xl", "2xl"],
       shadow: ["sm", "md"],
       ease: ["standard", "enter", "exit"],
       animate: ["fade-in", "fade-out", "dialog-in", "dialog-out"],

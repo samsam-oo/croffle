@@ -17,15 +17,15 @@ export function Textarea({ className, ...props }: TextareaProps) {
       data-slot="textarea"
       className={cn(
         `
-          flex field-sizing-content max-h-24 min-h-8 w-full min-w-0 resize-none
-          overflow-y-auto rounded-md border border-input bg-card px-3 py-1
-          text-base wrap-break-word whitespace-pre-wrap text-foreground
-          shadow-sm transition-colors duration-150 ease-standard
+          flex field-sizing-content max-h-24 min-h-10 w-full min-w-0 resize-none
+          overflow-y-auto rounded-xl bg-input px-4 py-2 text-base
+          wrap-break-word whitespace-pre-wrap text-foreground transition-colors
+          duration-150 ease-standard
           placeholder:text-muted-foreground
-          focus-visible:border-ring focus-visible:outline-2
-          focus-visible:outline-offset-2 focus-visible:outline-ring
+          focus-visible:outline-2 focus-visible:outline-offset-2
+          focus-visible:outline-ring
           disabled:cursor-not-allowed disabled:opacity-50
-          aria-invalid:border-destructive
+          aria-invalid:inset-ring-2 aria-invalid:inset-ring-destructive
           pointer-coarse:min-h-11 pointer-coarse:text-lg
         `,
         className,

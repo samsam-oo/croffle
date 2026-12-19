@@ -6,43 +6,45 @@ import { cn } from "./cn";
 export const buttonVariants = cva(
   `
     inline-flex min-h-8 shrink-0 cursor-pointer items-center justify-center
-    rounded-md border border-transparent font-medium whitespace-nowrap
-    transition-colors duration-150 ease-standard select-none
+    rounded-full font-medium whitespace-nowrap transition-colors duration-150
+    ease-standard select-none
     focus-visible:outline-2 focus-visible:outline-offset-2
     focus-visible:outline-ring
     disabled:pointer-events-none disabled:opacity-50
+    aria-pressed:bg-primary aria-pressed:text-primary-foreground
+    aria-pressed:hover:bg-primary/88 aria-pressed:hover:text-primary-foreground
     pointer-coarse:min-h-11
   `,
   {
     variants: {
       variant: {
         default: `
-          bg-primary text-primary-foreground shadow-sm
+          bg-primary text-primary-foreground
           hover:bg-primary/88
         `,
         secondary: `
           bg-secondary text-secondary-foreground
-          hover:bg-accent
+          hover:bg-accent hover:text-accent-foreground
         `,
         outline: `
-          border-border bg-card text-foreground shadow-sm
+          bg-input text-foreground
           hover:bg-accent hover:text-accent-foreground
         `,
         ghost: `
           text-muted-foreground
-          hover:bg-accent hover:text-accent-foreground
+          hover:bg-muted hover:text-foreground
         `,
         destructive: `
-          bg-destructive text-destructive-foreground shadow-sm
+          bg-destructive text-destructive-foreground
           hover:bg-destructive/88
         `,
       },
       size: {
-        sm: "gap-1 px-2 text-xs",
-        md: "gap-2 px-3 text-sm",
+        sm: "gap-1 px-3 text-xs",
+        md: "min-h-10 gap-2 px-4 text-sm",
         icon: `
           h-8 w-8
-          pointer-coarse:h-11 pointer-coarse:w-12
+          pointer-coarse:h-12 pointer-coarse:w-12
         `,
       },
     },
