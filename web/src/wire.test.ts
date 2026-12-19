@@ -43,6 +43,24 @@ const vectors: Vector[] = readFileSync(
     return { kind, name, bytes: decodeHex(hex) };
   });
 
+// An event of the streamed AI turn in bot 1, session 2, caused by device 9.
+function turnEvent(cursor: bigint, kind: string, text: string): Envelope {
+  return create(EnvelopeSchema, {
+    payload: {
+      case: "event",
+      value: {
+        cursor,
+        kind,
+        botId: 1n,
+        sessionId: 2n,
+        text,
+        approvalId: 0n,
+        actorId: 9n,
+      },
+    },
+  });
+}
+
 const expected: Record<string, Envelope> = {
   hello: create(EnvelopeSchema, {
     payload: { case: "hello", value: { protocolVersion: 1 } },
@@ -105,6 +123,26 @@ const expected: Record<string, Envelope> = {
       },
     },
   }),
+  "event-ai-started": turnEvent(301n, "ai_started", ""),
+  "event-ai-delta": turnEvent(302n, "ai_delta", "hel"),
+  "event-assistant-part": turnEvent(303n, "assistant_part", "hel"),
+  "event-ai-cancelled": turnEvent(304n, "ai_cancelled", ""),
+  "event-ai-failed": turnEvent(305n, "ai_failed", "unavailable"),
+  "event-ai-fallback": turnEvent(306n, "ai_fallback", "codex:12"),
+  "event-settings-changed": create(EnvelopeSchema, {
+    payload: {
+      case: "event",
+      value: {
+        cursor: 307n,
+        kind: "settings_changed",
+        botId: 1n,
+        sessionId: 0n,
+        text: "bot.1.ai",
+        approvalId: 0n,
+        actorId: 9n,
+      },
+    },
+  }),
   error: create(EnvelopeSchema, {
     payload: { case: "error", value: { code: "unauthorized" } },
   }),
@@ -113,9 +151,6 @@ const expected: Record<string, Envelope> = {
   }),
   "ready-empty-log": create(EnvelopeSchema, {
     payload: { case: "ready", value: { deviceId: 5n, cursor: 0n } },
-  }),
-  delta: create(EnvelopeSchema, {
-    payload: { case: "delta", value: { sessionId: 2n, text: "hel" } },
   }),
 };
 
@@ -130,6 +165,7 @@ function expectedFor(name: string): Envelope {
 const valid = vectors.filter((vector) => vector.kind === "valid");
 const malformed = vectors.filter((vector) => vector.kind === "malformed");
 const noncanonical = vectors.filter((vector) => vector.kind === "noncanonical");
+const retired = vectors.filter((vector) => vector.kind === "retired");
 
 describe("croffle.v1.Envelope wire interop", () => {
   it("covers every expected message and only known vector kinds", () => {
@@ -138,9 +174,10 @@ describe("croffle.v1.Envelope wire interop", () => {
     );
     expect(malformed).toHaveLength(2);
     expect(noncanonical).toHaveLength(2);
-    expect(valid.length + malformed.length + noncanonical.length).toBe(
-      vectors.length,
-    );
+    expect(retired).toHaveLength(1);
+    expect(
+      valid.length + malformed.length + noncanonical.length + retired.length,
+    ).toBe(vectors.length);
   });
 
   it.each(valid)("encodes $name to the shared bytes", ({ name, bytes }) => {
@@ -169,4 +206,13 @@ describe("croffle.v1.Envelope wire interop", () => {
       expect(reencoded).not.toEqual(bytes);
     },
   );
+
+  // The engine rejects these as unknown payloads; a client sees no payload.
+  it.each(retired)("decodes retired $name without a payload", ({ bytes }) => {
+    const decoded = fromBinary(EnvelopeSchema, bytes);
+    expect(decoded.payload.case).toBeUndefined();
+    expect(
+      toBinary(EnvelopeSchema, decoded, { writeUnknownFields: false }),
+    ).toHaveLength(0);
+  });
 });

@@ -12,6 +12,7 @@ import {
   CardTitle,
   Checkbox,
 } from "../../ui";
+import { AddNode } from "./AddNode";
 import { ALL_SCOPES, SCOPES, SCREEN, scopeNames } from "./scopes";
 import { ScreenViewer } from "./ScreenViewer";
 
@@ -196,18 +197,19 @@ function NodesCard({ engine }: { readonly engine: Engine }) {
   const disabled = engine.status !== "online";
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>Status</CardTitle>
-        <CardDescription>
-          Nodes paired with this engine and what they may do.
-        </CardDescription>
+      <CardHeader className="flex-row items-start justify-between gap-2">
+        <div className="flex flex-col gap-1">
+          <CardTitle>Status</CardTitle>
+          <CardDescription>
+            Nodes paired with this engine and what they may do.
+          </CardDescription>
+        </div>
+        <AddNode engine={engine} />
       </CardHeader>
       <CardContent>
         {engine.nodes.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            No nodes yet. Run{" "}
-            <code className="font-mono text-foreground">croffle-node pair</code>{" "}
-            on the computer to add.
+            No nodes yet. Choose Add node to pair a computer.
           </p>
         ) : (
           <ul className="flex flex-col divide-y divide-border">

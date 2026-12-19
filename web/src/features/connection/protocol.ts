@@ -110,8 +110,6 @@ function valid(payload: Payload): boolean {
     }
     case "ready":
       return payload.value.deviceId > 0n && payload.value.cursor >= 0n;
-    case "delta":
-      return payload.value.sessionId > 0n && payload.value.text !== "";
     case "error":
       return CODE.test(payload.value.code);
     case "ping":

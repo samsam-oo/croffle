@@ -152,7 +152,10 @@ function isPlatform(value: string): value is Platform {
 /** A message ID as the engine stores it for an incoming channel message. */
 const MESSAGE_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 
-/** `/say` or `/react` to the linked room of one platform. */
+/**
+ * A channel action on the linked room of one platform. Only the AI calls
+ * these, through its croffle tool; a device's chat text is never one.
+ */
 export type ChannelCommand =
   | { readonly verb: "say"; readonly platform: Platform; readonly text: string }
   | {
@@ -160,15 +163,17 @@ export type ChannelCommand =
       readonly platform: Platform;
       readonly message: string;
       readonly emoji: string;
-    };
+    }
+  | { readonly verb: "recent"; readonly platform: Platform };
 
 /**
- * Parses `/say <platform> <text>` and `/react <platform> <message-id>
- * <emoji>` the way the engine does; null means not a channel command. The
- * engine decides and binds the room; this only labels what it shows.
+ * Parses the AI's `/say <platform> <text>`, `/react <platform> <message-id>
+ * <emoji>`, and `/recent <platform>` the way the engine does; null means not
+ * a channel action. The engine decides and binds the room; this only labels
+ * what it shows.
  */
 export function parseChannelCommand(text: string): ChannelCommand | null {
-  const match = /^\/(say|react)\s+(\S+)(?:\s+([\s\S]*))?$/u.exec(
+  const match = /^\/(say|react|recent)\s+(\S+)(?:\s+([\s\S]*))?$/u.exec(
     text.trimStart(),
   );
   if (match === null) {
@@ -181,6 +186,9 @@ export function parseChannelCommand(text: string): ChannelCommand | null {
   const body = rest.trim();
   if (verb === "say") {
     return body === "" ? null : { verb, platform, text: body };
+  }
+  if (verb === "recent") {
+    return body === "" ? { verb, platform } : null;
   }
   const args = body.split(/\s+/u);
   const [message = "", emoji = ""] = args;
@@ -218,6 +226,33 @@ export const actionLabels: Readonly<Record<ActionVerb, string>> = {
   write: "Write file",
   computer: "Computer input",
 };
+
+export const channelLabels: Readonly<Record<ChannelCommand["verb"], string>> = {
+  say: "Send message",
+  react: "Add reaction",
+  recent: "Read recent messages",
+};
+
+export const providerNames: Readonly<Record<"codex" | "claude", string>> = {
+  codex: "Codex",
+  claude: "Claude",
+};
+
+/** Why an AI reply failed, from the `ai_failed` fault code. */
+export function replyErrorMessage(code: string): string {
+  switch (code) {
+    case "":
+      return "The reply ended unexpectedly.";
+    case "limited":
+      return "Every account in this bot's order is rate limited or out of quota.";
+    case "unauthorized":
+      return "No account in this bot's order is signed in.";
+    case "unavailable":
+      return "The AI provider did not answer or timed out.";
+    default:
+      return `Failed (${code}).`;
+  }
+}
 
 /** Short, actionable copy for engine error codes; unknown codes stay visible. */
 export function errorMessage(code: string, channel = false): string {

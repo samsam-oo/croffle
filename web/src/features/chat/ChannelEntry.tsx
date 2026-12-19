@@ -7,7 +7,7 @@ import { platformNames, type ChannelMessage } from "./text";
 /**
  * A message from a linked room, shown apart from device chat: untrusted
  * external text, every hidden character revealed, nothing interpreted. The
- * message ID is offered for `/react`.
+ * message ID lets the user ask the bot to react to this message.
  */
 export function ChannelEntry({
   message,
@@ -42,8 +42,8 @@ export function ChannelEntry({
           <PlainText text={message.text} />
         )}
       </p>
-      <p className="font-mono text-xs break-all text-muted-foreground">
-        /react {message.platform} {message.message} {"<emoji>"}
+      <p className="text-xs break-all text-muted-foreground">
+        Message ID <span className="font-mono">{message.message}</span>
       </p>
     </article>
   );

@@ -1,19 +1,16 @@
-import { ArrowUp, CircleHelp } from "lucide-react";
+import { ArrowUp, CircleHelp, Square } from "lucide-react";
 import { useId, useState, type KeyboardEvent, type SubmitEvent } from "react";
 
 import type { Bot, Engine } from "../connection";
 import { Button, cn, Textarea } from "../../ui";
 import { CommandHelp } from "./CommandHelp";
 import { byteLength, MAX_MESSAGE_BYTES } from "./text";
-import type { Activity } from "./timeline";
 
 /** Why sending is not possible right now, or null when it is. */
-function blocker(status: Engine["status"], activity: Activity): string | null {
+function blocker(status: Engine["status"], replying: boolean): string | null {
   switch (status) {
     case "online":
-      return activity === "replying"
-        ? "Wait for the reply to finish before sending."
-        : null;
+      return replying ? "Wait for the reply to finish before sending." : null;
     case "connecting":
     case "pairing":
       return "Connecting to the engine…";
@@ -27,22 +24,28 @@ function blocker(status: Engine["status"], activity: Activity): string | null {
 /**
  * Message field and send button. Enter sends and Shift+Enter adds a line.
  * The draft is kept until the engine accepts the message, and belongs to
- * one session.
+ * one session. While an AI turn is open, a Stop button replaces Send.
  */
 export function Composer({
   engine,
   bot,
-  activity,
+  replying,
+  turn,
 }: {
   readonly engine: Engine;
   readonly bot: Bot;
-  readonly activity: Activity;
+  /** A reply is on its way; sending waits for it. */
+  readonly replying: boolean;
+  /** The open AI turn that Stop ends, or 0 when there is none to stop. */
+  readonly turn: bigint;
 }) {
   const hintId = useId();
   const helpId = useId();
   const [draft, setDraft] = useState({ sessionId: bot.sessionId, text: "" });
   const [failed, setFailed] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  // The turn a stop was requested for; Stop stays disabled until it ends.
+  const [stopping, setStopping] = useState(0n);
 
   const text = draft.sessionId === bot.sessionId ? draft.text : "";
   const bytes = byteLength(text);
@@ -50,7 +53,7 @@ export function Composer({
   // The engine rejects NUL characters; say so instead of a vague failure.
   const hasNul = text.includes("\0");
   const invalid = tooLong || hasNul;
-  const blocked = blocker(engine.status, activity);
+  const blocked = blocker(engine.status, replying);
   const canSend = blocked === null && !invalid && text.trim() !== "";
   const hint = tooLong
     ? `Too long: ${bytes.toString()} of ${MAX_MESSAGE_BYTES.toString()} bytes.`
@@ -69,6 +72,14 @@ export function Composer({
     if (accepted) {
       setDraft({ sessionId: bot.sessionId, text: "" });
     }
+  };
+  const stop = () => {
+    setStopping(turn);
+    void engine.cancel(bot.sessionId, turn).then((accepted) => {
+      if (!accepted) {
+        setStopping(0n);
+      }
+    });
   };
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -120,14 +131,26 @@ export function Composer({
           }}
           onKeyDown={onKeyDown}
         />
-        <Button
-          type="submit"
-          size="icon"
-          aria-label="Send message"
-          disabled={!canSend}
-        >
-          <ArrowUp aria-hidden="true" className="size-4" />
-        </Button>
+        {turn > 0n ? (
+          <Button
+            variant="outline"
+            aria-label="Stop the reply"
+            disabled={stopping === turn || engine.status !== "online"}
+            onClick={stop}
+          >
+            <Square aria-hidden="true" className="size-4" />
+            {stopping === turn ? "Stopping…" : "Stop"}
+          </Button>
+        ) : (
+          <Button
+            type="submit"
+            size="icon"
+            aria-label="Send message"
+            disabled={!canSend}
+          >
+            <ArrowUp aria-hidden="true" className="size-4" />
+          </Button>
+        )}
       </div>
       <div className="flex items-center gap-2">
         <p

@@ -30,9 +30,15 @@ interface Known {
  * it was answered: then one `app_open` per page load, and one `app_crash`
  * on the first uncaught error or rejection, without any detail of it, after
  * the engine confirms the choice is still on. Opting out stops both at
- * once, here and in other tabs.
+ * once, here and in other tabs. `revision` is the cursor of the newest
+ * telemetry change seen in the event log; when it moves, the choice is read
+ * again, so an opt-out on another device applies here too.
  */
-export function useTelemetry(key: string, online: boolean): Telemetry {
+export function useTelemetry(
+  key: string,
+  online: boolean,
+  revision = 0n,
+): Telemetry {
   const [known, setKnown] = useState<Known | null>(null);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -90,6 +96,12 @@ export function useTelemetry(key: string, online: boolean): Telemetry {
       document.removeEventListener("visibilitychange", visible);
     };
   }, [ready, refresh, stop]);
+
+  useEffect(() => {
+    if (ready && revision > 0n) {
+      refresh();
+    }
+  }, [ready, refresh, revision]);
 
   // Only after an explicit yes, and only to an engine with a report endpoint.
   const active =

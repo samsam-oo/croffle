@@ -5,8 +5,9 @@
  * except the device key, through the storage feature.
  */
 import type { Event } from "../../generated/croffle/v1/envelope_pb";
-import type { Bot, Device, EngineStatus, NodeInfo, Stream } from "./types";
+import type { Bot, Device, EngineStatus, NodeInfo } from "./types";
 
+import { cancelTurn } from "../ai/api";
 import { clearKey, loadKey, saveKey } from "../storage";
 import * as api from "./http";
 import {
@@ -37,8 +38,18 @@ export const PING_AFTER_MS = 25_000;
 export const DEAD_AFTER_MS = 60_000;
 /** Events kept in memory; older ones are dropped first. */
 export const MAX_EVENTS = 5000;
-/** Characters kept of a streamed reply. */
-export const MAX_STREAM_CHARS = 64 * 1024;
+/** Event kinds that end an AI turn. */
+const TERMINAL: Readonly<Record<string, true>> = {
+  assistant: true,
+  ai_cancelled: true,
+  ai_failed: true,
+};
+/** Event kinds that carry an open AI turn's reply. */
+const PIECES: Readonly<Record<string, true>> = {
+  ai_delta: true,
+  assistant_part: true,
+  ai_fallback: true,
+};
 /** Longest bot name accepted for creation. */
 const MAX_NAME_CHARS = 64;
 const ALL_SCOPES = 7;
@@ -78,7 +89,6 @@ export interface Snapshot {
   nodes: readonly NodeInfo[];
   devices: readonly Device[];
   events: readonly Event[];
-  stream: Stream | null;
 }
 
 type Resource = "bots" | "nodes" | "devices";
@@ -121,9 +131,10 @@ export class EngineClient {
   #nodes: readonly NodeInfo[] = [];
   #devices: readonly Device[] = [];
   #events: Event[] = [];
+  /** Cursor of each session's open AI turn, kept apart from eviction. */
+  readonly #open = new Map<bigint, bigint>();
   /** Published copy of `#events`, replaced whenever they change. */
   #published: readonly Event[] = [];
-  #stream: Stream | null = null;
 
   #socket: WebSocket | null = null;
   #ready = false;
@@ -231,6 +242,27 @@ export class EngineClient {
     }
   };
 
+  readonly cancel = (sessionId: bigint, turn: bigint): Promise<boolean> => {
+    if (sessionId <= 0n || turn <= 0n) {
+      return Promise.resolve(false);
+    }
+    return this.#act(
+      async (key) => {
+        try {
+          await cancelTurn(key, sessionId, turn);
+        } catch (error) {
+          // The turn already ended: nothing is left to stop.
+          if (!(
+            error instanceof api.RequestError && error.code === "conflict"
+          )) {
+            throw error;
+          }
+        }
+      },
+      () => undefined,
+    );
+  };
+
   readonly grant = (nodeId: number, scopes: number): void => {
     if (
       !Number.isSafeInteger(nodeId) ||
@@ -241,7 +273,7 @@ export class EngineClient {
     ) {
       return;
     }
-    this.#act(
+    void this.#act(
       (key) => api.grantNode(key, nodeId, scopes),
       (node) => {
         this.#requests.nodes += 1;
@@ -256,7 +288,7 @@ export class EngineClient {
     if (!Number.isSafeInteger(id) || id <= 0) {
       return;
     }
-    this.#act(
+    void this.#act(
       (key) => api.revokeDevice(key, id),
       () => {
         if (BigInt(id) === this.#deviceId) {
@@ -276,7 +308,7 @@ export class EngineClient {
       this.#emit();
       return;
     }
-    this.#act(
+    void this.#act(
       (key) => api.createBot(key, trimmed),
       () => {
         this.#fetch("bots");
@@ -300,7 +332,6 @@ export class EngineClient {
       nodes: this.#nodes,
       devices: this.#devices,
       events: this.#published,
-      stream: this.#stream,
     };
   }
 
@@ -474,8 +505,8 @@ export class EngineClient {
     this.#nodes = [];
     this.#devices = [];
     this.#events = [];
+    this.#open.clear();
     this.#published = [];
-    this.#stream = null;
     this.#cursor = 0n;
     this.#failures = 0;
     this.#reset = false;
@@ -550,7 +581,6 @@ export class EngineClient {
     const socket = this.#socket;
     this.#socket = null;
     this.#ready = false;
-    this.#stream = null;
     window.clearTimeout(this.#retry);
     window.clearInterval(this.#watchdog);
     window.clearInterval(this.#poll);
@@ -614,17 +644,6 @@ export class EngineClient {
       case "event":
         this.#append(payload.value);
         return;
-      case "delta": {
-        const { sessionId, text } = payload.value;
-        const previous =
-          this.#stream?.sessionId === sessionId ? this.#stream.text : "";
-        this.#stream = {
-          sessionId,
-          text: (previous + text).slice(0, MAX_STREAM_CHARS),
-        };
-        this.#emit();
-        return;
-      }
       case "ready":
         if (this.#ready) {
           this.#drop(socket);
@@ -659,15 +678,17 @@ export class EngineClient {
       return;
     }
     this.#cursor = event.cursor;
+    if (event.kind === "ai_started") {
+      this.#open.set(event.sessionId, event.cursor);
+    } else if (TERMINAL[event.kind] === true) {
+      this.#open.delete(event.sessionId);
+    }
+    if (event.kind === "assistant") {
+      this.#compact(event.sessionId);
+    }
     this.#events.push(event);
     if (this.#events.length > MAX_EVENTS) {
-      this.#events.splice(0, this.#events.length - MAX_EVENTS);
-    }
-    if (
-      this.#stream?.sessionId === event.sessionId &&
-      (event.kind === "assistant" || event.kind === "error")
-    ) {
-      this.#stream = null;
+      this.#trim();
     }
     // The replay before Ready is published at once with Ready.
     if (this.#ready) {
@@ -676,6 +697,88 @@ export class EngineClient {
       }
       this.#published = this.#events.slice();
       this.#emit();
+    }
+  }
+
+  /**
+   * Drops the `ai_delta` pieces of the session's turn that just completed:
+   * its `assistant_part` and `assistant` events hold the full text, so the
+   * pieces are never shown again. Stopped or failed turns keep theirs as the
+   * only record of the partial reply.
+   */
+  #compact(sessionId: bigint): void {
+    const start = this.#events.findLastIndex(
+      (event) =>
+        event.sessionId === sessionId &&
+        (event.kind === "ai_started" || TERMINAL[event.kind] === true),
+    );
+    const rest = this.#events
+      .splice(start + 1)
+      .filter(
+        (event) => event.sessionId !== sessionId || event.kind !== "ai_delta",
+      );
+    this.#events.push(...rest);
+  }
+
+  /**
+   * Drops the oldest events down to `MAX_EVENTS`. An open turn's
+   * `ai_started` and its pieces are kept, so its reply stays whole and can
+   * still be stopped; dropping an ended turn's `ai_started` drops the rest of
+   * that turn with it, so no reply is ever shown cut at the front. Only when
+   * open turns alone overflow the cap are their oldest pieces, then their
+   * starts, dropped as well. The scan stops as soon as nothing more must go,
+   * so a full log costs only the few events it looks at.
+   */
+  #trim(): void {
+    const events = this.#events;
+    let excess = events.length - MAX_EVENTS;
+    // Sessions whose ended turn is being dropped up to its terminal event.
+    const dropping = new Set<bigint>();
+    const kept: Event[] = [];
+    // Events looked at from the front; everything after stays as it is.
+    let index = 0;
+    for (const event of events) {
+      if (excess <= 0 && dropping.size === 0) {
+        break;
+      }
+      index += 1;
+      const session = event.sessionId;
+      const open = this.#open.get(session);
+      const turn = event.kind === "ai_started" || PIECES[event.kind] === true;
+      const terminal = TERMINAL[event.kind] === true;
+      // A turn cut off without its terminal event ends at the next start.
+      if (event.kind === "ai_started") {
+        dropping.delete(session);
+      }
+      if (dropping.has(session) && (turn || terminal)) {
+        if (terminal) {
+          dropping.delete(session);
+        }
+        excess -= 1;
+      } else if (
+        excess <= 0 ||
+        (turn && open !== undefined && event.cursor >= open)
+      ) {
+        kept.push(event);
+      } else {
+        if (event.kind === "ai_started") {
+          dropping.add(session);
+        }
+        excess -= 1;
+      }
+    }
+    events.splice(0, index, ...kept);
+    let over = events.length - MAX_EVENTS;
+    if (over > 0) {
+      this.#events = events
+        .filter((event) => {
+          if (over > 0 && PIECES[event.kind] === true) {
+            over -= 1;
+            return false;
+          }
+          return true;
+        })
+        .slice(Math.max(over, 0));
     }
   }
 
@@ -690,6 +793,7 @@ export class EngineClient {
         // Our cursor is ahead of the engine's log: drop it and replay.
         this.#reset = true;
         this.#events = [];
+        this.#open.clear();
         this.#published = [];
         this.#cursor = 0n;
       }
@@ -699,27 +803,34 @@ export class EngineClient {
     this.#emit();
   }
 
-  /** Runs an authenticated request and applies its result. */
-  #act<T>(run: (key: string) => Promise<T>, apply: (result: T) => void): void {
+  /**
+   * Runs an authenticated request and applies its result; resolves to
+   * whether the request succeeded.
+   */
+  async #act<T>(
+    run: (key: string) => Promise<T>,
+    apply: (result: T) => void,
+  ): Promise<boolean> {
     const key = this.#key;
     if (key === "") {
       this.#error = MESSAGES.notConnected;
       this.#emit();
-      return;
+      return false;
     }
-    run(key).then(
-      (result) => {
-        if (key !== this.#key) {
-          return;
-        }
-        this.#error = null;
-        apply(result);
-        this.#emit();
-      },
-      (error: unknown) => {
-        this.#failed(key, error);
-      },
-    );
+    let result: T;
+    try {
+      result = await run(key);
+    } catch (error) {
+      this.#failed(key, error);
+      return false;
+    }
+    if (key !== this.#key) {
+      return false;
+    }
+    this.#error = null;
+    apply(result);
+    this.#emit();
+    return true;
   }
 
   /** Reloads one resource; only the newest response is applied. */
