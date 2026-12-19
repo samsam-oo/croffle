@@ -1,0 +1,43 @@
+// croffle wire protocol, version 1 (M1 pipeline proof only).
+//
+// This schema is the first, minimal contract between the engine, nodes, and
+// clients (ADR 0003). Nothing sends or receives these messages yet; it exists
+// to prove the Rust (prost) and TypeScript (protobuf-es) code generation and
+// their byte-level interoperability. The schema compatibility policy is still
+// open (ADR 0003), so field numbers and semantics are not stable yet.
+
+syntax = "proto3";
+
+package croffle.v1;
+
+// A single protocol frame. Exactly one payload must be set; receivers reject
+// frames without a payload.
+message Envelope {
+  // The message carried by this frame.
+  oneof payload {
+    // Opens a conversation and announces the sender's protocol version.
+    Hello hello = 1;
+    // Liveness probe.
+    Ping ping = 2;
+    // A chat message.
+    ChatMessage chat_message = 3;
+  }
+}
+
+// Opens a conversation.
+message Hello {
+  // Protocol version spoken by the sender. Must not be zero.
+  uint32 protocol_version = 1;
+}
+
+// Liveness probe.
+message Ping {
+  // Opaque value chosen by the sender.
+  uint64 nonce = 1;
+}
+
+// A chat message.
+message ChatMessage {
+  // Message text. Must be non-empty and at most 16384 bytes of UTF-8.
+  string text = 1;
+}

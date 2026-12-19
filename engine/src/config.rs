@@ -1,0 +1,379 @@
+//! Engine configuration read from the process environment.
+//!
+//! Loading fails closed: a missing, empty, non-UTF-8, oversized, or malformed
+//! value is an error and the engine refuses to start. Error messages name the
+//! variable but never echo its value, because `DATABASE_URL` carries
+//! credentials.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::str::FromStr;
+
+use sqlx::postgres::PgConnectOptions;
+
+/// Name of the variable holding the PostgreSQL connection URL (required).
+pub const DATABASE_URL: &str = "DATABASE_URL";
+/// Name of the variable holding the HTTP listen address (optional).
+pub const BIND_ADDR: &str = "BIND_ADDR";
+/// Listen address used when `BIND_ADDR` is not set: loopback only.
+pub const DEFAULT_BIND_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3000);
+
+const DATABASE_URL_MAX_LEN: usize = 4096;
+const BIND_ADDR_MAX_LEN: usize = 64;
+const APPLICATION_NAME: &str = "croffle-engine";
+
+/// Validated engine configuration.
+#[derive(Clone)]
+pub struct Config {
+    database: PgConnectOptions,
+    bind_addr: SocketAddr,
+}
+
+impl Config {
+    /// Reads the configuration from the process environment.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_lookup(|name| std::env::var_os(name))
+    }
+
+    /// Reads the configuration through `lookup`, which returns the raw value
+    /// of an environment variable or `None` when it is not set.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<OsString>) -> Result<Self, ConfigError> {
+        let database = database_from_lookup(&lookup)?;
+        let bind_addr = bind_addr_from_lookup(&lookup)?;
+        Ok(Self {
+            database,
+            bind_addr,
+        })
+    }
+
+    /// Connection options for the engine's database.
+    pub fn database(&self) -> &PgConnectOptions {
+        &self.database
+    }
+
+    /// Address the HTTP server listens on.
+    pub fn bind_addr(&self) -> SocketAddr {
+        self.bind_addr
+    }
+}
+
+impl fmt::Debug for Config {
+    // `PgConnectOptions` derives `Debug` including the password, so it is
+    // never printed here.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("database", &"<redacted>")
+            .field("bind_addr", &self.bind_addr)
+            .finish()
+    }
+}
+
+/// Reads only `BIND_ADDR`, falling back to [`DEFAULT_BIND_ADDR`] when unset.
+pub fn bind_addr_from_lookup(
+    lookup: impl Fn(&str) -> Option<OsString>,
+) -> Result<SocketAddr, ConfigError> {
+    let Some(raw) = read_var(&lookup, BIND_ADDR, BIND_ADDR_MAX_LEN)? else {
+        return Ok(DEFAULT_BIND_ADDR);
+    };
+    SocketAddr::from_str(&raw).map_err(|_| ConfigError::Invalid {
+        name: BIND_ADDR,
+        reason: "expected an IP address and port, for example 127.0.0.1:3000",
+    })
+}
+
+fn database_from_lookup(
+    lookup: impl Fn(&str) -> Option<OsString>,
+) -> Result<PgConnectOptions, ConfigError> {
+    let Some(raw) = read_var(&lookup, DATABASE_URL, DATABASE_URL_MAX_LEN)? else {
+        return Err(ConfigError::Missing { name: DATABASE_URL });
+    };
+    if !(raw.starts_with("postgres://") || raw.starts_with("postgresql://")) {
+        return Err(ConfigError::Invalid {
+            name: DATABASE_URL,
+            reason: "expected a postgres:// or postgresql:// URL",
+        });
+    }
+    if raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(ConfigError::Invalid {
+            name: DATABASE_URL,
+            reason: "must not contain whitespace or control characters",
+        });
+    }
+    // The parser's error text may quote parts of the URL, so it is dropped.
+    let options = PgConnectOptions::from_str(&raw).map_err(|_| ConfigError::Invalid {
+        name: DATABASE_URL,
+        reason: "not a valid PostgreSQL connection URL",
+    })?;
+    if options.get_database().is_none_or(str::is_empty) {
+        return Err(ConfigError::Invalid {
+            name: DATABASE_URL,
+            reason: "must name a database",
+        });
+    }
+    if options.get_application_name().is_some() {
+        Ok(options)
+    } else {
+        Ok(options.application_name(APPLICATION_NAME))
+    }
+}
+
+/// Returns `Ok(None)` when the variable is unset; every other defect is an
+/// error, including an empty value.
+pub(crate) fn read_var(
+    lookup: impl Fn(&str) -> Option<OsString>,
+    name: &'static str,
+    max_len: usize,
+) -> Result<Option<String>, ConfigError> {
+    let Some(raw) = lookup(name) else {
+        return Ok(None);
+    };
+    if raw.is_empty() {
+        return Err(ConfigError::Empty { name });
+    }
+    if raw.len() > max_len {
+        return Err(ConfigError::TooLong { name, max_len });
+    }
+    raw.into_string()
+        .map(Some)
+        .map_err(|_| ConfigError::NotUnicode { name })
+}
+
+/// Configuration error. Never contains the offending value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    Missing {
+        name: &'static str,
+    },
+    Empty {
+        name: &'static str,
+    },
+    NotUnicode {
+        name: &'static str,
+    },
+    TooLong {
+        name: &'static str,
+        max_len: usize,
+    },
+    Invalid {
+        name: &'static str,
+        reason: &'static str,
+    },
+}
+
+impl ConfigError {
+    /// Environment variable the error refers to.
+    pub fn variable(&self) -> &'static str {
+        match self {
+            Self::Missing { name }
+            | Self::Empty { name }
+            | Self::NotUnicode { name }
+            | Self::TooLong { name, .. }
+            | Self::Invalid { name, .. } => name,
+        }
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing { name } => write!(f, "{name} is required but not set"),
+            Self::Empty { name } => write!(f, "{name} is set but empty"),
+            Self::NotUnicode { name } => write!(f, "{name} is not valid UTF-8"),
+            Self::TooLong { name, max_len } => {
+                write!(f, "{name} is longer than {max_len} bytes")
+            }
+            Self::Invalid { name, reason } => write!(f, "{name} is invalid: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    use super::*;
+
+    const SECRET: &str = "pl4ceholder-pass";
+
+    fn try_load(vars: &[(&str, &str)]) -> Result<Config, ConfigError> {
+        let vars: HashMap<&str, OsString> =
+            vars.iter().map(|(k, v)| (*k, OsString::from(*v))).collect();
+        Config::from_lookup(|name| vars.get(name).cloned())
+    }
+
+    fn load(vars: &[(&str, &str)]) -> Config {
+        try_load(vars).expect("test configuration is valid")
+    }
+
+    fn load_err(vars: &[(&str, &str)]) -> ConfigError {
+        try_load(vars).expect_err("test configuration is invalid")
+    }
+
+    fn addr(literal: &str) -> SocketAddr {
+        literal.parse().expect("test address literal is valid")
+    }
+
+    fn db_url() -> String {
+        format!("postgres://croffle_engine:{SECRET}@db.example.com:5432/croffle")
+    }
+
+    #[test]
+    fn minimal_config_uses_loopback_default() {
+        let config = load(&[(DATABASE_URL, &db_url())]);
+        assert_eq!(config.bind_addr(), addr("127.0.0.1:3000"));
+        let db = config.database();
+        assert_eq!(db.get_host(), "db.example.com");
+        assert_eq!(db.get_username(), "croffle_engine");
+        assert_eq!(db.get_database(), Some("croffle"));
+        assert_eq!(db.get_application_name(), Some("croffle-engine"));
+    }
+
+    #[test]
+    fn explicit_application_name_is_kept() {
+        let url = format!("{}?application_name=custom", db_url());
+        let config = load(&[(DATABASE_URL, &url)]);
+        assert_eq!(config.database().get_application_name(), Some("custom"));
+    }
+
+    #[test]
+    fn postgresql_scheme_is_accepted() {
+        let url = db_url().replacen("postgres://", "postgresql://", 1);
+        assert!(try_load(&[(DATABASE_URL, &url)]).is_ok());
+    }
+
+    #[test]
+    fn unix_socket_via_host_parameter() {
+        let url = "postgres://croffle@localhost/croffle_test?host=/tmp/croffle-pg.abc/socket";
+        let config = load(&[(DATABASE_URL, url)]);
+        let db = config.database();
+        assert_eq!(
+            db.get_socket().map(|p| p.as_path()),
+            Some(Path::new("/tmp/croffle-pg.abc/socket"))
+        );
+        assert_eq!(db.get_database(), Some("croffle_test"));
+    }
+
+    #[test]
+    fn unix_socket_via_encoded_host() {
+        let url = "postgresql://croffle@%2Fvar%2Frun%2Fpostgresql/croffle";
+        let config = load(&[(DATABASE_URL, url)]);
+        assert_eq!(
+            config.database().get_socket().map(|p| p.as_path()),
+            Some(Path::new("/var/run/postgresql"))
+        );
+    }
+
+    #[test]
+    fn explicit_bind_addr_ipv4_and_ipv6() {
+        let config = load(&[(DATABASE_URL, &db_url()), (BIND_ADDR, "0.0.0.0:8080")]);
+        assert_eq!(config.bind_addr(), addr("0.0.0.0:8080"));
+        let config = load(&[(DATABASE_URL, &db_url()), (BIND_ADDR, "[::1]:3001")]);
+        assert_eq!(config.bind_addr(), addr("[::1]:3001"));
+    }
+
+    #[test]
+    fn missing_database_url_fails() {
+        assert_eq!(load_err(&[]), ConfigError::Missing { name: DATABASE_URL });
+    }
+
+    #[test]
+    fn empty_values_fail_instead_of_defaulting() {
+        assert_eq!(
+            load_err(&[(DATABASE_URL, "")]),
+            ConfigError::Empty { name: DATABASE_URL }
+        );
+        assert_eq!(
+            load_err(&[(DATABASE_URL, &db_url()), (BIND_ADDR, "")]),
+            ConfigError::Empty { name: BIND_ADDR }
+        );
+    }
+
+    #[test]
+    fn rejected_database_urls_never_echo_the_value() {
+        let long = format!("{}?application_name={}", db_url(), "a".repeat(5000));
+        let cases = [
+            format!("mysql://u:{SECRET}@db.example.com/croffle"),
+            format!("POSTGRES://u:{SECRET}@db.example.com/croffle"),
+            format!("u:{SECRET}@db.example.com/croffle"),
+            format!(" postgres://u:{SECRET}@db.example.com/croffle"),
+            format!("postgres://u:{SECRET}@db.example.com/croffle\n"),
+            format!("postgres://u:{SECRET}@db.example.com:notaport/croffle"),
+            format!("postgres://u:{SECRET}@db.example.com/croffle?sslmode=bogus"),
+            format!("postgres://u:{SECRET}@db.example.com"),
+            format!("postgres://u:{SECRET}@db.example.com/"),
+            long,
+        ];
+        for url in cases {
+            let err = load_err(&[(DATABASE_URL, &url)]);
+            assert_eq!(err.variable(), DATABASE_URL, "{url}");
+            let shown = format!("{err} {err:?}");
+            assert!(!shown.contains(SECRET), "error leaks the value: {shown}");
+            assert!(
+                !shown.contains("db.example.com"),
+                "error leaks the value: {shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_bind_addrs_fail() {
+        for bad in [
+            "localhost:3000",
+            "127.0.0.1",
+            ":3000",
+            "127.0.0.1:65536",
+            "127.0.0.1:3000 ",
+            "http://127.0.0.1:3000",
+        ] {
+            let err = load_err(&[(DATABASE_URL, &db_url()), (BIND_ADDR, bad)]);
+            assert!(
+                matches!(
+                    err,
+                    ConfigError::Invalid {
+                        name: BIND_ADDR,
+                        ..
+                    }
+                ),
+                "{bad}: {err:?}"
+            );
+        }
+        let long = "1".repeat(BIND_ADDR_MAX_LEN + 1);
+        assert_eq!(
+            load_err(&[(DATABASE_URL, &db_url()), (BIND_ADDR, &long)]),
+            ConfigError::TooLong {
+                name: BIND_ADDR,
+                max_len: BIND_ADDR_MAX_LEN
+            }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_values_fail() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = OsString::from_vec(vec![b'p', 0xff, b'q']);
+        let err = Config::from_lookup(|name| (name == DATABASE_URL).then(|| bad.clone()))
+            .expect_err("non-UTF-8 DATABASE_URL must be rejected");
+        assert_eq!(err, ConfigError::NotUnicode { name: DATABASE_URL });
+    }
+
+    #[test]
+    fn debug_output_redacts_credentials() {
+        let shown = format!("{:?}", load(&[(DATABASE_URL, &db_url())]));
+        assert!(!shown.contains(SECRET), "{shown}");
+        assert!(shown.contains("127.0.0.1:3000"), "{shown}");
+    }
+
+    #[test]
+    fn bind_addr_alone_does_not_need_database_url() {
+        assert_eq!(bind_addr_from_lookup(|_| None), Ok(DEFAULT_BIND_ADDR));
+        let parsed = bind_addr_from_lookup(|name| {
+            (name == BIND_ADDR).then(|| OsString::from("0.0.0.0:4000"))
+        });
+        assert_eq!(parsed, Ok(addr("0.0.0.0:4000")));
+    }
+}

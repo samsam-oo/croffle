@@ -1,0 +1,371 @@
+//! Shared helpers: per-test databases, an in-process server, and a raw
+//! HTTP/1.1 client that can send malformed requests.
+
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::str::FromStr;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use croffle_engine::{db, http, server};
+use sqlx::postgres::{PgConnectOptions, PgPool};
+use sqlx::{AssertSqlSafe, Connection, PgConnection};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Placeholder credential used where a test needs a password that must
+/// never show up in output.
+pub const FAKE_PASSWORD: &str = "pl4ceholder-not-a-secret";
+
+fn admin_url() -> String {
+    std::env::var("DATABASE_URL").expect(
+        "DATABASE_URL must point at an isolated, disposable PostgreSQL cluster \
+         whose role can create databases",
+    )
+}
+
+fn unique_name() -> String {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos() % 1_000_000_000_000);
+    format!(
+        "croffle_test_{}_{}_{nanos}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// A freshly created database, dropped by [`TestDb::drop_database`].
+pub struct TestDb {
+    name: String,
+    url: url::Url,
+}
+
+impl TestDb {
+    pub async fn create() -> Self {
+        let admin_url = admin_url();
+        let name = unique_name();
+        let mut admin = admin_connection(&admin_url).await;
+        sqlx::raw_sql(AssertSqlSafe(format!(r#"CREATE DATABASE "{name}""#)))
+            .execute(&mut admin)
+            .await
+            .expect("create test database");
+        admin.close().await.expect("close admin connection");
+
+        let mut url = url::Url::parse(&admin_url).expect("DATABASE_URL is a URL");
+        let pairs: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(key, _)| key != "dbname")
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        url.query_pairs_mut()
+            .clear()
+            .extend_pairs(pairs)
+            .append_pair("dbname", &name);
+        Self { name, url }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn options(&self) -> PgConnectOptions {
+        PgConnectOptions::from_str(self.url.as_str()).expect("test database URL parses")
+    }
+
+    /// Connection URL that carries a password, plus that password. A URL
+    /// without one gets [`FAKE_PASSWORD`], which trust or peer
+    /// authentication ignores.
+    pub fn url_with_password(&self) -> (String, String) {
+        let mut url = self.url.clone();
+        if let Some(password) = url.password() {
+            let password = password.to_owned();
+            return (url.into(), password);
+        }
+        if url.host_str().is_none_or(str::is_empty) {
+            url.set_host(Some("localhost")).expect("URL accepts a host");
+        }
+        url.set_password(Some(FAKE_PASSWORD))
+            .expect("URL accepts a password");
+        (url.into(), FAKE_PASSWORD.to_owned())
+    }
+
+    pub async fn pool(&self) -> PgPool {
+        db::connect(self.options())
+            .await
+            .expect("connect to test database")
+    }
+
+    pub async fn drop_database(&self) {
+        let mut admin = admin_connection(&admin_url()).await;
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            r#"DROP DATABASE IF EXISTS "{}" WITH (FORCE)"#,
+            self.name
+        )))
+        .execute(&mut admin)
+        .await
+        .expect("drop test database");
+        admin.close().await.expect("close admin connection");
+    }
+}
+
+async fn admin_connection(url: &str) -> PgConnection {
+    let options = PgConnectOptions::from_str(url).expect("DATABASE_URL parses");
+    PgConnection::connect_with(&options)
+        .await
+        .expect("connect to the test cluster through DATABASE_URL")
+}
+
+/// Options that can never connect: a Unix socket in a directory that does
+/// not exist, with a placeholder password.
+pub fn unreachable_options() -> PgConnectOptions {
+    PgConnectOptions::new_without_pgpass()
+        .socket("/nonexistent/croffle-test-socket-dir")
+        .username("croffle_engine")
+        .password(FAKE_PASSWORD)
+        .database("croffle")
+}
+
+/// The engine's router served in-process on an ephemeral loopback port.
+pub struct TestServer {
+    addr: SocketAddr,
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<std::io::Result<()>>,
+}
+
+impl TestServer {
+    pub async fn start(pool: PgPool) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("listener address");
+        let (stop, stopped) = oneshot::channel::<()>();
+        let app = http::router(http::AppState::new(pool));
+        let task = tokio::spawn(server::serve(listener, app, async {
+            // A dropped sender also stops the server.
+            let _ = stopped.await;
+        }));
+        Self { addr, stop, task }
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    pub async fn stop(self) {
+        // The receiver lives until the server stops, so this cannot fail
+        // unless the server already exited; the join below reports that.
+        let _ = self.stop.send(());
+        self.task
+            .await
+            .expect("server task did not panic")
+            .expect("server stopped cleanly");
+    }
+}
+
+/// A parsed HTTP/1.1 response.
+#[derive(Debug)]
+pub struct RawResponse {
+    pub status: u16,
+    headers: Vec<(String, String)>,
+    pub body: String,
+}
+
+impl RawResponse {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    pub fn has_header_prefix(&self, prefix: &str) -> bool {
+        self.headers.iter().any(|(key, _)| key.starts_with(prefix))
+    }
+
+    pub fn assert_security_headers(&self) {
+        assert_eq!(self.header("cache-control"), Some("no-store"), "{self:?}");
+        assert_eq!(
+            self.header("x-content-type-options"),
+            Some("nosniff"),
+            "{self:?}"
+        );
+        assert_eq!(
+            self.header("content-security-policy"),
+            Some("default-src 'none'; frame-ancestors 'none'"),
+            "{self:?}"
+        );
+        assert_eq!(
+            self.header("referrer-policy"),
+            Some("no-referrer"),
+            "{self:?}"
+        );
+        assert!(!self.has_header_prefix("access-control-"), "{self:?}");
+    }
+
+    pub fn assert_json(&self, status: u16, body: &str) {
+        assert_eq!(self.status, status, "{self:?}");
+        assert_eq!(self.body, body, "{self:?}");
+        assert_eq!(
+            self.header("content-type"),
+            Some("application/json"),
+            "{self:?}"
+        );
+        self.assert_security_headers();
+    }
+}
+
+/// Sends `request` verbatim and reads the response until the server closes
+/// the connection.
+pub async fn send_raw(addr: SocketAddr, request: &[u8]) -> RawResponse {
+    let mut stream = TcpStream::connect(addr).await.expect("connect to server");
+    stream.write_all(request).await.expect("send request");
+    let mut raw = Vec::new();
+    tokio::time::timeout(RESPONSE_TIMEOUT, stream.read_to_end(&mut raw))
+        .await
+        .expect("server answered in time")
+        .expect("read response");
+    parse_response(&raw)
+}
+
+/// Sends `method target` with `extra_headers` and `Connection: close`.
+pub async fn request(
+    addr: SocketAddr,
+    method: &str,
+    target: &str,
+    extra_headers: &[&str],
+) -> RawResponse {
+    let mut request =
+        format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    for header in extra_headers {
+        request.push_str(header);
+        request.push_str("\r\n");
+    }
+    request.push_str("\r\n");
+    send_raw(addr, request.as_bytes()).await
+}
+
+pub async fn get(addr: SocketAddr, target: &str) -> RawResponse {
+    request(addr, "GET", target, &[]).await
+}
+
+fn parse_response(raw: &[u8]) -> RawResponse {
+    let text = std::str::from_utf8(raw).expect("response is UTF-8");
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .expect("response has a complete head");
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().expect("response has a status line");
+    let status = status_line
+        .strip_prefix("HTTP/1.1 ")
+        .and_then(|rest| rest.get(..3))
+        .and_then(|code| code.parse().ok())
+        .expect("status line is HTTP/1.1 with a numeric code");
+    let headers = lines
+        .map(|line| {
+            let (name, value) = line.split_once(':').expect("header line has a colon");
+            (name.trim().to_ascii_lowercase(), value.trim().to_owned())
+        })
+        .collect();
+    RawResponse {
+        status,
+        headers,
+        body: body.to_owned(),
+    }
+}
+
+/// Asserts the state every engine startup must leave behind: each embedded
+/// migration recorded exactly once and successfully in
+/// `public._sqlx_migrations`, and the `croffle` schema owned by the
+/// engine's role with no privileges for `PUBLIC`.
+pub async fn assert_migrated(pool: &PgPool) {
+    assert_eq!(db::MIGRATIONS_TABLE, "public._sqlx_migrations");
+    let recorded: Vec<(i64, bool, i64)> = sqlx::query_as(
+        "SELECT version, success, count(*) OVER (PARTITION BY version) \
+         FROM public._sqlx_migrations ORDER BY version",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("read migration bookkeeping");
+    let expected: Vec<(i64, bool, i64)> = db::migrator()
+        .iter()
+        .map(|migration| (migration.version, true, 1))
+        .collect();
+    assert!(
+        expected.iter().any(|(version, ..)| *version == 1),
+        "the first migration is embedded"
+    );
+    assert_eq!(recorded, expected, "each migration recorded once");
+
+    let (owner, current_user, public_grants): (String, String, i64) = sqlx::query_as(
+        "SELECT pg_get_userbyid(n.nspowner)::text, current_user::text, \
+                (SELECT count(*) FROM aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) a \
+                 WHERE a.grantee = 0) \
+         FROM pg_namespace n WHERE n.nspname = 'croffle'",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("the croffle schema exists");
+    assert_eq!(owner, current_user, "the engine's role owns the schema");
+    assert_eq!(public_grants, 0, "PUBLIC has no privileges on the schema");
+}
+
+/// Every user-visible catalog object outside the system schemas: schemas,
+/// relations (tables, indexes, sequences, views, ...), functions, types,
+/// extensions, and default privileges, one descriptive line each.
+pub async fn catalog_objects(pool: &PgPool) -> BTreeSet<String> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "WITH ns AS ( \
+             SELECT oid, nspname FROM pg_namespace \
+             WHERE nspname NOT IN ('pg_catalog', 'information_schema') \
+               AND nspname NOT LIKE 'pg\\_%' \
+         ) \
+         SELECT 'schema ' || nspname FROM ns \
+         UNION ALL SELECT 'relation ' || ns.nspname || '.' || c.relname || ' ' || c.relkind::text \
+             FROM pg_class c JOIN ns ON ns.oid = c.relnamespace \
+         UNION ALL SELECT 'function ' || ns.nspname || '.' || p.proname \
+             FROM pg_proc p JOIN ns ON ns.oid = p.pronamespace \
+         UNION ALL SELECT 'type ' || ns.nspname || '.' || t.typname \
+             FROM pg_type t JOIN ns ON ns.oid = t.typnamespace \
+         UNION ALL SELECT 'extension ' || extname FROM pg_extension \
+         UNION ALL SELECT 'default_acl ' || d.defaclobjtype::text || ' ' || coalesce(n.nspname, '-') \
+             FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("read catalog");
+    rows.into_iter().collect()
+}
+
+/// A migrated test database served in-process.
+pub struct Harness {
+    pub db: TestDb,
+    pub pool: PgPool,
+    pub server: TestServer,
+}
+
+impl Harness {
+    pub async fn start() -> Self {
+        let db = TestDb::create().await;
+        let pool = db.pool().await;
+        db::migrate(&pool).await.expect("migrate test database");
+        assert_migrated(&pool).await;
+        let server = TestServer::start(pool.clone()).await;
+        Self { db, pool, server }
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.server.addr()
+    }
+
+    pub async fn finish(self) {
+        self.server.stop().await;
+        self.pool.close().await;
+        self.db.drop_database().await;
+    }
+}

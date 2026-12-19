@@ -1,0 +1,17 @@
+# Shared croffle.v1.Envelope byte vectors.
+#
+# Read by the Rust interop test (proto/tests/interop.rs) and the TypeScript
+# interop test (web/src/wire.test.ts). Both sides must encode the named
+# message to exactly these bytes and decode these bytes back to it.
+# Vectors marked "malformed" must be rejected by both decoders.
+#
+# Format: <valid|malformed> <name> <lowercase hex>
+
+valid hello 0a020801
+valid ping-default 1200
+valid ping 120308ac02
+valid ping-max-nonce 120b08ffffffffffffffffff01
+valid chat-message 1a100a0e68656c6c6f2c2063726f66666c65
+valid chat-message-utf8 1a0d0a0b63726f66666c6520e29895
+malformed truncated 0a0208
+malformed invalid-utf8 1a030a01ff

@@ -1,0 +1,323 @@
+//! The `croffle-engine` executable: argument handling, fail-closed startup,
+//! log hygiene, the `healthcheck` subcommand, and graceful shutdown.
+
+use std::io::{BufRead, BufReader};
+use std::net::SocketAddr;
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+use croffle_engine::db;
+use tokio::sync::mpsc;
+
+use crate::support::{self, FAKE_PASSWORD, TestDb, TestServer};
+
+const BIN: &str = env!("CARGO_BIN_EXE_croffle-engine");
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Runs the binary with exactly `env` (the inherited environment is cleared
+/// so stray `PG*` or `RUST_LOG` variables cannot change the outcome).
+async fn run(args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(BIN);
+    command.env_clear().args(args).envs(env.iter().copied());
+    tokio::task::spawn_blocking(move || command.output())
+        .await
+        .expect("spawn_blocking joined")
+        .expect("run croffle-engine")
+}
+
+fn combined(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+#[tokio::test]
+async fn unknown_arguments_are_usage_errors() {
+    for args in [
+        &["serve"][..],
+        &["--help"][..],
+        &["healthcheck", "extra"][..],
+        &["HEALTHCHECK"][..],
+    ] {
+        let output = run(args, &[]).await;
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("usage: croffle-engine"),
+            "{output:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn missing_database_url_fails_closed() {
+    let output = run(&[], &[]).await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let line = stdout
+        .lines()
+        .find(|line| line.contains("invalid configuration"))
+        .expect("a log line explains the failure");
+    assert!(
+        line.starts_with('{') && line.ends_with('}'),
+        "JSON log: {line}"
+    );
+    assert!(line.contains(r#""level":"ERROR""#), "{line}");
+    assert!(line.contains("DATABASE_URL"), "{line}");
+}
+
+#[tokio::test]
+async fn invalid_settings_fail_without_echoing_values() {
+    let good_url = format!("postgres://croffle_engine:{FAKE_PASSWORD}@db.example.com/croffle");
+    let bad_url = format!("mysql://croffle_engine:{FAKE_PASSWORD}@db.example.com/croffle");
+    let bad_bind = format!("{FAKE_PASSWORD}:3000");
+    let cases: [(&[(&str, &str)], &str); 4] = [
+        (&[("DATABASE_URL", &bad_url)], "DATABASE_URL"),
+        (
+            &[("DATABASE_URL", &good_url), ("BIND_ADDR", &bad_bind)],
+            "BIND_ADDR",
+        ),
+        (
+            &[("DATABASE_URL", &good_url), ("BIND_ADDR", "")],
+            "BIND_ADDR",
+        ),
+        (
+            &[("DATABASE_URL", &good_url), ("RUST_LOG", "sqlx=trace")],
+            "RUST_LOG",
+        ),
+    ];
+    for (env, variable) in cases {
+        let output = run(&[], env).await;
+        assert_eq!(output.status.code(), Some(1), "{env:?}: {output:?}");
+        let text = combined(&output);
+        assert!(text.contains(variable), "{text}");
+        assert!(!text.contains(FAKE_PASSWORD), "value leaked: {text}");
+        assert!(!text.contains("db.example.com"), "value leaked: {text}");
+    }
+}
+
+#[tokio::test]
+async fn unreachable_database_fails_startup_without_leaking() {
+    let url = format!(
+        "postgres://croffle_engine:{FAKE_PASSWORD}@localhost/croffle?host=/nonexistent/croffle-test-socket-dir"
+    );
+    let output = tokio::time::timeout(STARTUP_TIMEOUT, run(&[], &[("DATABASE_URL", &url)]))
+        .await
+        .expect("startup gives up within its time bound");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let text = combined(&output);
+    assert!(text.contains("database connection failed"), "{text}");
+    assert!(!text.contains(FAKE_PASSWORD), "password leaked: {text}");
+    assert!(!text.contains("nonexistent"), "URL leaked: {text}");
+}
+
+#[tokio::test]
+async fn healthcheck_fails_when_nothing_listens() {
+    let addr = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        listener.local_addr().expect("listener address")
+    };
+    let output = run(&["healthcheck"], &[("BIND_ADDR", &addr.to_string())]).await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+}
+
+#[tokio::test]
+async fn healthcheck_rejects_invalid_bind_addr() {
+    let output = run(&["healthcheck"], &[("BIND_ADDR", "not-an-address")]).await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(combined(&output).contains("BIND_ADDR"), "{output:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn healthcheck_fails_when_database_is_unavailable() {
+    let pool = db::connect_lazy(support::unreachable_options());
+    let server = TestServer::start(pool.clone()).await;
+    let output = run(
+        &["healthcheck"],
+        &[("BIND_ADDR", &server.addr().to_string())],
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(combined(&output).contains("503"), "{output:?}");
+    server.stop().await;
+    pool.close().await;
+}
+
+/// A running `croffle-engine` process whose stdout is collected line by
+/// line.
+#[cfg(unix)]
+struct EngineProcess {
+    child: std::process::Child,
+    lines: mpsc::UnboundedReceiver<String>,
+    reader: std::thread::JoinHandle<()>,
+    log: Vec<String>,
+    addr: SocketAddr,
+}
+
+#[cfg(unix)]
+impl EngineProcess {
+    /// Starts the engine on an ephemeral port and waits for its
+    /// `listening` log line.
+    async fn start(database_url: &str) -> Self {
+        let mut child = Command::new(BIN)
+            .env_clear()
+            .env("DATABASE_URL", database_url)
+            .env("BIND_ADDR", "127.0.0.1:0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start croffle-engine");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let (lines_tx, mut lines) = mpsc::unbounded_channel::<String>();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if lines_tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut log = Vec::new();
+        let addr = tokio::time::timeout(STARTUP_TIMEOUT, async {
+            while let Some(line) = lines.recv().await {
+                let addr = listening_addr(&line);
+                log.push(line);
+                if addr.is_some() {
+                    return addr;
+                }
+            }
+            None
+        })
+        .await;
+        let Ok(Some(addr)) = addr else {
+            child.kill().expect("kill engine that failed to start");
+            let output = child.wait_with_output().expect("collect engine output");
+            panic!("engine did not report its address: {log:?} {output:?}");
+        };
+        Self {
+            child,
+            lines,
+            reader,
+            log,
+            addr,
+        }
+    }
+
+    /// Sends SIGTERM, waits for exit, and returns the exit output (stderr
+    /// only; stdout is in the log) and every stdout line.
+    async fn stop(self) -> (Output, Vec<String>) {
+        let Self {
+            child,
+            mut lines,
+            reader,
+            mut log,
+            ..
+        } = self;
+        let signalled = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .expect("run kill");
+        assert!(signalled.success(), "SIGTERM delivered");
+        let output = tokio::task::spawn_blocking(move || child.wait_with_output())
+            .await
+            .expect("spawn_blocking joined")
+            .expect("collect engine output");
+        reader.join().expect("stdout reader finished");
+        while let Ok(line) = lines.try_recv() {
+            log.push(line);
+        }
+        (output, log)
+    }
+}
+
+/// Checks a stopped engine: clean exit, nothing on stderr, and only JSON
+/// log lines free of the password, database name, and request paths.
+#[cfg(unix)]
+fn assert_clean_run(output: &Output, log: &[String], password: &str, database: &str) {
+    assert!(output.status.success(), "graceful exit: {output:?} {log:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.is_empty(), "nothing on stderr: {stderr}");
+    for line in log {
+        assert!(
+            line.starts_with('{') && line.ends_with('}'),
+            "JSON log: {line}"
+        );
+        assert!(!line.contains(password), "password leaked: {line}");
+        assert!(!line.contains(database), "database URL leaked: {line}");
+        assert!(!line.contains("tok3n"), "request path leaked: {line}");
+    }
+    assert!(
+        log.iter()
+            .any(|line| line.contains(r#""message":"stopped""#)),
+        "{log:?}"
+    );
+}
+
+/// Starts two engines at once against a fresh database (as in a rolling
+/// update), exercises them, stops them with SIGTERM, then starts a third to
+/// confirm that a repeated startup changes nothing.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_and_repeated_startup_migrate_once_and_serve() {
+    let test_db = TestDb::create().await;
+    let (url, password) = test_db.url_with_password();
+
+    let (first, second) = tokio::join!(EngineProcess::start(&url), EngineProcess::start(&url));
+    let check_pool = test_db.pool().await;
+    support::assert_migrated(&check_pool).await;
+    let settled = support::catalog_objects(&check_pool).await;
+
+    for engine in [&first, &second] {
+        support::get(engine.addr, "/healthz")
+            .await
+            .assert_json(200, r#"{"status":"ok"}"#);
+    }
+    support::get(
+        first.addr,
+        "/pairing/tok3n-placeholder?token=tok3n-placeholder",
+    )
+    .await
+    .assert_json(404, r#"{"error":"not_found"}"#);
+    let healthcheck = run(&["healthcheck"], &[("BIND_ADDR", &first.addr.to_string())]).await;
+    assert!(healthcheck.status.success(), "{healthcheck:?}");
+
+    let (first_output, first_log) = first.stop().await;
+    let (second_output, second_log) = second.stop().await;
+    assert_clean_run(&first_output, &first_log, &password, test_db.name());
+    assert_clean_run(&second_output, &second_log, &password, test_db.name());
+    let first_text = first_log.join("\n");
+    assert!(
+        first_text.contains(r#""http.route":"/healthz""#),
+        "{first_text}"
+    );
+    assert!(
+        first_text.contains(r#""http.route":"<unmatched>""#),
+        "{first_text}"
+    );
+
+    let third = EngineProcess::start(&url).await;
+    support::get(third.addr, "/healthz")
+        .await
+        .assert_json(200, r#"{"status":"ok"}"#);
+    let (third_output, third_log) = third.stop().await;
+    assert_clean_run(&third_output, &third_log, &password, test_db.name());
+    support::assert_migrated(&check_pool).await;
+    assert_eq!(support::catalog_objects(&check_pool).await, settled);
+
+    check_pool.close().await;
+    test_db.drop_database().await;
+}
+
+/// Extracts the address from the engine's `listening` log line.
+#[cfg(unix)]
+fn listening_addr(line: &str) -> Option<SocketAddr> {
+    if !line.contains(r#""message":"listening""#) {
+        return None;
+    }
+    let start = line.find(r#""addr":""#)? + r#""addr":""#.len();
+    let end = start + line[start..].find('"')?;
+    line[start..end].parse().ok()
+}

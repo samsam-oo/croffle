@@ -1,0 +1,11 @@
+[package]
+name = "croffle-node"
+version = "0.0.0"
+description = "croffle node (placeholder binary; no capabilities yet)"
+license = "Apache-2.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
