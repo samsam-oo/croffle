@@ -191,7 +191,10 @@ Defaults for M3 until the owner accepts or replaces them.
   approved in the app, the CLI is an extra path.
 - Shipping the Codex or Claude Code CLIs in the VM image: rejected by the
   owner; they are only an opt-in for a private operator build
-  ([0016](0016-m2-core-pairing-events-chat-approvals.md) item 8).
+  ([0016](0016-m2-core-pairing-events-chat-approvals.md) item 8). Since
+  M6 ([0021](0021-m6-cli-ai-engines-multi-login-and-streaming.md),
+  proposed) the operator's own image installs them by default, and the
+  VM image build still disables both explicitly.
 - A `curl … | sh` installer with a built-in download location: not chosen;
   there is no release to download, and a piped script runs whatever the
   server sends.

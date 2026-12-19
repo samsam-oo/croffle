@@ -23,6 +23,16 @@
   ([0017](0017-m3-self-hosted-nodes-and-computer-use-licensing.md)),
   authorized actions go to a paired node instead of ending as "no node
   available".
+- Note (2026-12-20): superseded by the proposed
+  [0021](0021-m6-cli-ai-engines-multi-login-and-streaming.md), after the
+  owner rejected the M2 AI design on 2026-12-20: item 8 entirely
+  (sealed credentials, `CROFFLE_ACCOUNT_KEY`, the RAM-backed run
+  directory, the opt-in CLI build, the egress override, and one
+  engine-wide `CROFFLE_AI` adapter), `croffle-engine import` in item 3,
+  "token deltas are not stored" in item 4, and the `Delta` frames in
+  item 5. The owner's 2026-12-19 approval of sealed storage and the
+  opt-in build is withdrawn by that direction. The text below is
+  unchanged.
 - Note: item 3 describes M2. Since M4
   ([0018](0018-m4-app-client-shell-and-device-credentials.md)), any active
   device can also list and revoke devices in the app; the operator CLI

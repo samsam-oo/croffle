@@ -4,8 +4,8 @@
 - Date: 2026-12-20
 
 The gates below are implemented for the milestone M1 skeleton, the M2
-engine core, the M3 self-hosted node, the M4 app, and the M5 services by
-one root runner and a GitHub Actions workflow. The contract
+engine core, the M3 self-hosted node, the M4 app, the M5 services, and
+the M6 AI rework by one root runner and a GitHub Actions workflow. The contract
 stays proposed and becomes binding once the project owner accepts it. The
 tooling choices behind it are proposed defaults in
 [ADR 0014](adr/0014-m1-workspace-and-tooling.md). A
@@ -78,8 +78,8 @@ prints a summary of the gates that passed. Gates, in order:
 | 7 | Lint, web, including the design-system gate | `pnpm --dir web run lint` |
 | 8 | Type check, Rust | `cargo check --workspace --all-targets --locked` |
 | 9 | Type check, web | `pnpm --dir web run typecheck` |
-| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI adapter contract, wire interop, node link and screen relay, node program, device routes and web UI serving, native shell origin and command checks, channel adapters and intake, channel commands and room binding, OLLO login and push, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
-| 11 | Tests, web (Vitest for the app, connection, storage, chat and channel messages, settings, telemetry, OLLO login, and screen panel, plus design rule tests) | `pnpm --dir web run test` |
+| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI runs against fake Codex and Claude Code CLIs, AI accounts, login, settings, tool calls, and the channel helper, the secret guard, wire interop, node link and screen relay, node program, device routes and web UI serving, native shell origin and command checks, channel adapters, intake, settings, agent channel tools, and room binding, OLLO login and push, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
+| 11 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages, AI settings, settings, telemetry, OLLO login, adding a node, and screen panel, plus design rule tests) | `pnpm --dir web run test` |
 | 12 | Tests, image scripts (offline) | `bash image/tests/run.sh` |
 | 13 | Build, Rust release | `cargo build --workspace --release --locked` |
 | 14 | Build, web | `pnpm --dir web run build` |
@@ -102,17 +102,31 @@ prints a summary of the gates that passed. Gates, in order:
 - **Engine integration tests.** Each area has its own file under
   `engine/tests/integration/`. The test that covers the first migration
   applies only `0001`; every other test applies all migrations. WebSocket
-  tests run a real server on loopback. AI adapter tests run fake
-  executables only; no test calls a real Codex or Claude Code CLI, logs
-  in, or uses real credentials. Node link and screen relay tests
+  tests run a real server on loopback. Node link and screen relay tests
   (`nodes.rs`, `viewer.rs`) use mock nodes on loopback.
+- **M6 AI tests.** `ai.rs` runs the engine against fake `codex` and
+  `claude` executables (`fakes.rs`) in temporary directories that speak
+  the app-server and stream-json formats of the pinned versions:
+  streaming, resume, fallback across two accounts with different fake
+  tokens (including a simulated rate limit), idle timeout, cancellation,
+  and tool calls. `ai_login.rs` covers the login phases and status
+  probes, `ai_data.rs` the account, settings, and removal routes
+  (including that removal deletes the profile directory), `ai_tools.rs`
+  the tool gate and approvals, `settings.rs` and `channel_settings.rs`
+  the settings registry and its migration, and the channel helper and
+  agent channel tools run through a real turn. A leak check fails if a
+  fake token, sign-in URL, device code, or helper credential appears in
+  any table, event, or captured log line. No test calls a real Codex or
+  Claude Code CLI, logs in, uses real credentials, or needs network.
 - **M5 service tests.** The Slack, Discord, and Telegram adapters are
   tested in their modules against loopback HTTP and WebSocket servers
   that imitate Socket Mode, the Gateway, and the Bot API, with test
   sinks; `channels.rs` covers persistent intake, deduplication, replay,
-  sponsor checks, and dispatch, `socket.rs` and `chat.rs` the `/say` and
-  `/react` commands, risk approval, and the room bound to an approval
-  across a reconfiguration, `hosted.rs` the OLLO routes against a mock
+  sponsor checks, and dispatch (since M6 only from the agent's tool
+  path; `/say` and `/react` typed by a user are plain chat),
+  `agent_channel.rs` the agent's channel tools and the `croffle channel`
+  helper through a real AI turn, risk approval, and the room bound to an
+  approval across a reconfiguration, `hosted.rs` the OLLO routes against a mock
   service, and `telemetry.rs` the preference and reports against a mock
   collector, including no report before the answer or after an opt-out.
   Tests use fabricated tokens that do not match real token formats of
@@ -138,24 +152,35 @@ prints a summary of the gates that passed. Gates, in order:
   image scripts have no format or lint gate.
 - **End-to-end demo (gate 15).** `web/e2e/demo.mjs` drives the built app
   in the Playwright Chromium headless shell against the release
-  `croffle-engine` and `croffle-node` and `web/dist`. The runner creates a
+  `croffle-engine` (with the `croffle` helper beside it) and `croffle-node`
+  and `web/dist`. The runner creates a
   fresh database `croffle_e2e` in the throwaway cluster and runs the
   script with an empty environment (`env -i`) except `PATH`, `LANG`, a
   private `HOME` and `TMPDIR` under a fresh 0700 directory, `DATABASE_URL`,
   `PLAYWRIGHT_BROWSERS_PATH`, and, if set, `CROFFLE_E2E_SCREENSHOTS`. The
-  engine listens on a random loopback port with `CROFFLE_AI=echo`, and a
-  mock VNC server (RFB 3.8, no authentication, one small raw frame) on
-  another. The demo pairs a device through the pairing form, pastes a
-  node link from `croffle-engine pair node` into that form and checks
-  that it is refused, then pairs a
-  node with that same link through `croffle-node pair` on stdin,
-  approves it in the app with every scope preselected, checks an Echo
-  reply, the output and exit status of a `/run printf` command, a risky
-  `/run rm` denied (file kept) and then approved (file removed), `/say`
-  to an unlinked platform refused without being stored, the first-use
-  usage report question answered with an opt-out and Settings showing
-  that choice without an OLLO login (the engine has no report or OLLO
-  endpoint), the noVNC preview (the mock frame on the canvas, no input)
+  engine listens on a random loopback port with `CROFFLE_AI=echo` and no
+  AI CLI on its `PATH`, and a mock VNC server (RFB 3.8, no
+  authentication, one small raw frame) on another; every child process
+  gets an empty `HOME` inside the run directory and no XDG or state
+  variables. The demo pastes a node link from `croffle-engine pair node`
+  into the device pairing form and checks that it is refused, pairs a
+  device through that form, opens "Add node", checks its install and
+  pair lines for every OS (no link, token, or origin in them), copies the
+  one-time node link with the dialog's button, checks that an unpaired
+  browser refuses it as a device link without spending it, pairs the
+  node with it through `croffle-node pair` on stdin without
+  `CROFFLE_NODE_STATE` (the state file lands on the default path, mode
+  0600 in a 0700 directory), approves the node in the app with every
+  scope preselected, checks an Echo reply, the output and exit status
+  of a `/run printf` command, a risky `/run rm` denied (file kept) and
+  then approved (file removed), `/say` and `/react` typed by the user
+  shown as plain chat that Echo repeats, the first-use usage report
+  question answered with an opt-out and Settings showing that choice
+  without an OLLO login (the engine has no report or OLLO endpoint), the
+  AI settings (a bot's provider and model saved, reloaded, and set back
+  to Echo; an added account whose sign-in reports the missing CLI, then
+  removed with no profile directory left), Settings fitting a 320-pixel
+  width, the noVNC preview (the mock frame on the canvas, no input)
   and pointer input after "Take over", a second device paired from a
   `#pair=` link (fragment removed, same conversation, not asked again
   about usage reports) and revoked from the first, a browser restart
@@ -254,7 +279,19 @@ Enforcement details and what is still unverified are listed in
   changes, provider URLs validated before credentials are sent, no
   telemetry before the first answer or after an opt-out, only allowlisted
   report fields, OLLO and telemetry routes refusing node and missing
-  keys, and no credential in logs.
+  keys, and no credential in logs. For M6 it means no fake token,
+  sign-in URL, device code, or helper credential in any table, event,
+  or log line during login, chat, fallback, and channel tool flows; two
+  accounts whose fake logins never mix; removal that leaves no profile
+  directory; sign-in prompts only for the starting device; AI tool
+  calls and channel posts gated by the classifier and approvals, bound
+  to the turn and its room, and refused for stale turns; the channel
+  helper refusing a missing, expired, or other bot's credential; cancel
+  requests for stale turns refused; settings validation and unknown
+  keys rejected; and the telemetry answer preserved by the settings
+  migration. For the node onboarding of M6 it means the default state
+  path with its permission checks and pairing without the state variable
+  in the end-to-end demo.
 - Tests never use real accounts, real customer data, or production services.
 - No test without an assertion, and no test that merely mirrors the
   implementation.
@@ -270,12 +307,14 @@ Enforcement details and what is still unverified are listed in
   diff; no code gates are needed.
 - The runner and CI cover the M1 skeleton, the M2 engine core, the M3
   node against mocks, and the M4 web client in headless Chromium against
-  a local engine, node, and mock VNC server, and the M5 services against
-  loopback mocks. Real AI CLIs, a real desktop, VNC server, or Cua
+  a local engine, node, and mock VNC server, the M5 services against
+  loopback mocks, and the M6 AI engine against fake CLIs. Real Codex and
+  Claude Code CLIs and vendor logins, a real desktop, VNC server, or Cua
   Driver, Windows and macOS node runs, other browsers, running the native
   shell, and any real Slack, Discord, Telegram, OLLO, or telemetry
   endpoint are not covered. Starting
-  the Compose stack, building an opt-in AI CLI image, building or booting
+  the Compose stack (with or without egress), building the engine image
+  with the AI CLIs, building or booting
   the VM image, and bundling the native shell are not gates;
   `docker compose ... config` validation and any local run are reported
   separately (see [security.md](security.md#implementation-boundaries)).

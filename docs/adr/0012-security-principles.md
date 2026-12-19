@@ -3,6 +3,13 @@
 - Status: accepted
 - Date: 2026-12-19
 - Deciders: project owner
+- Note (2026-12-20): the owner directed that AI account credentials are
+  never stored in PostgreSQL and live only in each CLI's own profile
+  directory on a volume ([0021](0021-m6-cli-ai-engines-multi-login-and-streaming.md),
+  proposed). Those files are not encrypted with an external key, so
+  M6 does not meet "account tokens are encrypted at rest" for AI
+  accounts. Whether this principle is amended for CLI-owned credentials
+  or met by encrypting the volume is open; this ADR's text is unchanged.
 
 ## Context
 
