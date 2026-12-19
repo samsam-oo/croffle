@@ -1,15 +1,19 @@
 //! The `/ws` event stream over real TCP: handshake rules, authentication,
-//! malformed frames, revocation, streamed chat replayed across devices,
-//! shared approvals, and channel commands bound to their room across
-//! engine restarts.
+//! malformed frames, revocation, AI turns stored as events and replayed
+//! across devices, replies of several bots on one connection, shared
+//! approvals, and typed channel commands treated as chat.
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
+use croffle_engine::ai::Ai;
 use croffle_engine::auth::{Auth, Credentials, Kind};
 use croffle_engine::channels::Channels;
+use croffle_engine::chat::Chat;
+use croffle_engine::events::Events;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
+use croffle_engine::nodes::Hub;
 use croffle_engine::socket::PROTOCOL;
 use croffle_engine::{Fault, db};
 use croffle_proto::v1::envelope::Payload;
@@ -210,6 +214,39 @@ fn last_event(frames: &[Payload]) -> &v1::Event {
     events(frames).pop().expect("an event arrived")
 }
 
+/// Checks one echo turn of `text` in `session_id` by `actor`: `user`,
+/// `ai_started`, streamed `ai_delta`s that start the reply, and the
+/// `assistant` reply; returns them.
+fn echo_turn(frames: &[Payload], session_id: i64, actor: i64, text: &str) -> Vec<v1::Event> {
+    let turn: Vec<v1::Event> = events(frames)
+        .into_iter()
+        .filter(|event| event.session_id == session_id)
+        .cloned()
+        .collect();
+    let kinds: Vec<&str> = turn.iter().map(|event| event.kind.as_str()).collect();
+    assert_eq!(kinds[..2], ["user", "ai_started"], "{kinds:?}");
+    assert_eq!(kinds.last(), Some(&"assistant"), "{kinds:?}");
+    assert!(
+        kinds[2..kinds.len() - 1]
+            .iter()
+            .all(|kind| *kind == "ai_delta"),
+        "{kinds:?}"
+    );
+    assert_eq!((turn[0].text.as_str(), turn[1].text.as_str()), (text, ""));
+    let streamed: String = turn[2..turn.len() - 1]
+        .iter()
+        .map(|event| event.text.as_str())
+        .collect();
+    let reply = &turn[turn.len() - 1].text;
+    assert_eq!(reply, text, "echo answers with the prompt");
+    assert!(reply.starts_with(&streamed), "deltas start the reply");
+    for event in &turn {
+        assert_eq!(event.actor_id, actor);
+        assert_eq!(event.approval_id, 0);
+    }
+    turn
+}
+
 #[tokio::test]
 async fn handshake_requires_the_subprotocol_and_same_origin() {
     let harness = Harness::start().await;
@@ -372,31 +409,25 @@ async fn chat_streams_and_replays_across_devices() {
     assert_eq!(replay, bootstrap);
     assert_eq!(ready_b.device_id, second.id);
 
-    a.send(send_chat(session_id, "hello")).await;
+    a.send(send_chat(session_id, "hello there world")).await;
     let frames = a.until(is_kind("assistant")).await;
-    let streamed: String = frames
-        .iter()
-        .filter_map(|payload| match payload {
-            Payload::Delta(delta) => {
-                assert_eq!(delta.session_id, session_id);
-                Some(delta.text.as_str())
-            }
-            _ => None,
-        })
-        .collect();
-    let chat: Vec<v1::Event> = events(&frames).into_iter().cloned().collect();
-    let kinds: Vec<&str> = chat.iter().map(|event| event.kind.as_str()).collect();
-    assert_eq!(kinds, ["user", "assistant"]);
-    assert_eq!(chat[0].text, "hello");
-    assert_eq!(streamed, chat[1].text);
-    assert!(!streamed.is_empty());
-    for event in &chat {
-        assert_eq!(event.actor_id, first.id);
-        assert_eq!(event.session_id, session_id);
-        assert!(event.cursor > ready.cursor);
-    }
+    assert!(
+        frames
+            .iter()
+            .all(|payload| matches!(payload, Payload::Event(_))),
+        "only stored events reach the sender: {frames:?}"
+    );
+    let chat = echo_turn(&frames, session_id, first.id, "hello there world");
+    assert!(chat.iter().all(|event| event.cursor > ready.cursor));
+    let turn: Option<i64> =
+        sqlx::query_scalar("SELECT ai_turn FROM croffle.sessions WHERE id = $1")
+            .bind(session_id)
+            .fetch_one(&harness.pool)
+            .await
+            .expect("read turn");
+    assert_eq!(turn, None, "the ended turn is cleared");
 
-    // Live on the other device: the stored events only, no deltas.
+    // Live on the other device: the very same events.
     let live = b.until(is_kind("assistant")).await;
     assert_eq!(
         live,
@@ -418,7 +449,7 @@ async fn chat_streams_and_replays_across_devices() {
     let mut expected = bootstrap.clone();
     expected.extend(chat.iter().cloned());
     assert_eq!(all, expected);
-    assert_eq!(ready_c.cursor, chat[1].cursor);
+    assert_eq!(ready_c.cursor, chat[chat.len() - 1].cursor);
     let (d, resumed, _) = Client::connect(addr, &first.key, ready.cursor).await;
     assert_eq!(resumed, chat);
 
@@ -513,6 +544,46 @@ async fn approvals_are_shared_and_first_decision_wins() {
     harness.finish().await;
 }
 
+#[tokio::test]
+async fn replies_of_several_bots_share_one_connection() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let auth = Auth::new(harness.pool.clone());
+    let device = pair(&auth, Kind::Device, 1).await;
+    let (mut a, bootstrap, _) = Client::connect(addr, &device.key, 0).await;
+    let first = bootstrap[1].session_id;
+    let roster = Chat::new(
+        harness.pool.clone(),
+        Events::new(harness.pool.clone()),
+        Ai::new(unused_ai_root()),
+        Hub::default(),
+    );
+    let second = roster.create(device.id, "second").await.expect("create");
+    // The new bot and its session arrive first, by the database poll.
+    let created = a.until(is_kind("session")).await;
+    assert_eq!(last_event(&created).session_id, second);
+
+    // Both messages leave before either reply is read; each session gets
+    // its own complete turn.
+    a.send(send_chat(first, "one for the first")).await;
+    a.send(send_chat(second, "one for the second")).await;
+    let mut frames = Vec::new();
+    while events(&frames)
+        .iter()
+        .filter(|event| event.kind == "assistant")
+        .count()
+        < 2
+    {
+        frames.push(a.next().await);
+    }
+    echo_turn(&frames, first, device.id, "one for the first");
+    echo_turn(&frames, second, device.id, "one for the second");
+    assert_eq!(a.settle(5).await.len(), 0, "no error frames");
+
+    a.close().await;
+    harness.finish().await;
+}
+
 /// Serves `pool` with `channels` linked, as one engine run.
 async fn serve_linked(pool: &PgPool, channels: Channels) -> TestServer {
     let mut state = AppState::new(pool.clone());
@@ -520,104 +591,45 @@ async fn serve_linked(pool: &PgPool, channels: Channels) -> TestServer {
     TestServer::serve(http::router(state), IngressPolicy::default()).await
 }
 
+/// An AI root the echo provider never touches.
+fn unused_ai_root() -> std::path::PathBuf {
+    std::path::PathBuf::from("/nonexistent/croffle-ai")
+}
+
 #[tokio::test]
-async fn channel_commands_reach_only_the_bound_room_across_restarts() {
+async fn typed_channel_commands_are_chat_for_the_ai() {
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrate(&pool).await.expect("migrate test database");
     let auth = Auth::new(pool.clone());
-    let first = pair(&auth, Kind::Device, 1).await;
-    let second = pair(&auth, Kind::Device, 2).await;
-
-    // First run: Slack is linked to one room.
-    let original = Linked::new("slack", "C-FIRST");
-    let server = serve_linked(&pool, linked(first.id, &[&original])).await;
-    let (mut a, bootstrap, _) = Client::connect(server.addr(), &first.key, 0).await;
+    let device = pair(&auth, Kind::Device, 1).await;
+    let room = Linked::new("slack", "C-FIRST");
+    let server = serve_linked(&pool, linked(device.id, &[&room])).await;
+    let (mut a, bootstrap, _) = Client::connect(server.addr(), &device.key, 0).await;
     let session_id = bootstrap[1].session_id;
 
-    // An ordinary reply goes out at once, without approval or AI reply.
-    a.send(send_chat(session_id, "/say slack hello")).await;
-    let frames = a.until(is_kind("result")).await;
-    let sent = last_event(&frames);
-    assert_eq!((sent.text.as_str(), sent.approval_id), ("sent", 0));
-    assert!(
-        events(&frames)
-            .iter()
-            .all(|event| !matches!(event.kind.as_str(), "assistant" | "approval_requested")),
-        "{frames:?}"
-    );
-    assert_eq!(original.sent(), ["hello"]);
-
-    // Malformed and unlinked commands are refused and never sent.
-    for (text, code) in [
-        ("/say irc hello", "invalid"),
-        ("/react slack", "invalid"),
-        ("/say telegram hello", "unavailable"),
+    // Well-formed, sensitive, malformed, or unlinked: each is a message to
+    // the bot, never sent, approved, or refused.
+    for text in [
+        "/say slack hello",
+        "/say slack the token rotated",
+        "/react slack",
+        "/say irc hello",
+        "/say telegram hello",
     ] {
         a.send(send_chat(session_id, text)).await;
-        let refused = a
-            .until(|payload| matches!(payload, Payload::Error(_)))
-            .await;
-        assert_eq!(
-            refused.last(),
-            Some(&Payload::Error(v1::Error { code: code.into() })),
-            "{text}"
-        );
+        let frames = a.until(is_kind("assistant")).await;
+        echo_turn(&frames, session_id, device.id, text);
     }
+    assert_eq!(a.settle(8).await.len(), 0, "no error frames");
+    assert_eq!(room.sent(), Vec::<String>::new());
+    let approvals: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.approvals")
+        .fetch_one(&pool)
+        .await
+        .expect("count approvals");
+    assert_eq!(approvals, 0);
 
-    // Sensitive text waits for approval.
-    let kept = "/say slack the token rotated";
-    a.send(send_chat(session_id, kept)).await;
-    let kept_id = last_event(&a.until(is_kind("approval_requested")).await).approval_id;
     a.close().await;
-    server.stop().await;
-
-    // Second run, same link: the approval is released to its room.
-    let restarted = Linked::new("slack", "C-FIRST");
-    let server = serve_linked(&pool, linked(first.id, &[&restarted])).await;
-    let (mut b, _, _) = Client::connect(server.addr(), &second.key, 0).await;
-    b.send(Payload::Decide(v1::Decide {
-        approval_id: kept_id,
-        approve: true,
-    }))
-    .await;
-    let released = last_event(&b.until(is_kind("result")).await).clone();
-    assert_eq!(
-        (
-            released.text.as_str(),
-            released.approval_id,
-            released.actor_id
-        ),
-        ("sent", kept_id, second.id)
-    );
-    assert_eq!(restarted.sent(), ["the token rotated"]);
-
-    let moved = "/say slack secret plans";
-    b.send(send_chat(session_id, moved)).await;
-    let moved_id = last_event(&b.until(is_kind("approval_requested")).await).approval_id;
-    b.close().await;
-    server.stop().await;
-
-    // Third run: Slack now links another room. The approval stays bound to
-    // the room it was requested for and nothing is sent anywhere.
-    let relinked = Linked::new("slack", "C-SECOND");
-    let server = serve_linked(&pool, linked(first.id, &[&relinked])).await;
-    let (mut b, _, _) = Client::connect(server.addr(), &second.key, 0).await;
-    b.send(Payload::Decide(v1::Decide {
-        approval_id: moved_id,
-        approve: true,
-    }))
-    .await;
-    let refused = last_event(&b.until(is_kind("error")).await).clone();
-    assert_eq!(
-        (refused.text.as_str(), refused.approval_id),
-        (Fault::Conflict.code(), moved_id)
-    );
-    assert_eq!(relinked.sent(), Vec::<String>::new());
-    assert_eq!(restarted.sent(), ["the token rotated"]);
-    assert_eq!(original.sent(), ["hello"]);
-
-    b.close().await;
     server.stop().await;
     pool.close().await;
     db.drop_database().await;

@@ -14,13 +14,14 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use croffle_engine::ai::Echo;
+use croffle_engine::ai::Ai;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::Channels;
 use croffle_engine::chat::Chat;
 use croffle_engine::events::Events;
 use croffle_engine::hosted::Hosted;
 use croffle_engine::ingress::IngressPolicy;
+use croffle_engine::nodes::Hub;
 use croffle_engine::{db, http, outbound};
 use sqlx::PgPool;
 use tokio::sync::mpsc;
@@ -141,7 +142,12 @@ impl Fixture {
         let events = Events::new(pool.clone());
         Self {
             auth: Auth::new(pool.clone()),
-            chat: Chat::new(pool.clone(), events, Arc::new(Echo)),
+            chat: Chat::new(
+                pool.clone(),
+                events,
+                Ai::new(std::env::temp_dir().join("croffle-ai-unused")),
+                Hub::default(),
+            ),
             db,
             pool,
             engine,
@@ -167,10 +173,9 @@ impl Fixture {
     async fn request_approval(&self, device: i64) {
         self.chat.bootstrap(device).await.expect("bootstrap");
         let bot = self.chat.list(device).await.expect("list bots").remove(0);
-        let (delta, _deltas) = mpsc::channel(8);
         let sent = self
             .chat
-            .send(device, bot.session_id, RISKY, &Channels::default(), delta)
+            .send(device, bot.session_id, RISKY, &Channels::default())
             .await;
         assert_eq!(sent, Ok(None), "the action waits for approval");
     }

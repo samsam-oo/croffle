@@ -1,18 +1,18 @@
 //! The `croffle-engine` executable: argument handling, fail-closed startup,
 //! log hygiene, the `healthcheck` subcommand, and graceful shutdown.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use croffle_engine::auth::{Auth, Kind};
-use croffle_engine::{ai, db};
+use croffle_engine::{ai, config, db};
 use tokio::sync::mpsc;
 
 use crate::support::{self, FAKE_PASSWORD, TestDb, TestServer};
 
-const BIN: &str = env!("CARGO_BIN_EXE_croffle-engine");
+pub(crate) const BIN: &str = env!("CARGO_BIN_EXE_croffle-engine");
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Runs the binary with exactly `env` (the inherited environment is cleared
@@ -24,29 +24,6 @@ async fn run(args: &[&str], env: &[(&str, &str)]) -> Output {
         .await
         .expect("spawn_blocking joined")
         .expect("run croffle-engine")
-}
-
-/// [`run`] with `input` on stdin.
-async fn run_with_input(args: &[&str], env: &[(&str, &str)], input: Vec<u8>) -> Output {
-    let mut command = Command::new(BIN);
-    command
-        .env_clear()
-        .args(args)
-        .envs(env.iter().copied())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    tokio::task::spawn_blocking(move || {
-        let mut child = command.spawn().expect("run croffle-engine");
-        let mut stdin = child.stdin.take().expect("piped stdin");
-        // The engine may stop reading early; a broken pipe is expected then.
-        let _ = stdin.write_all(&input);
-        drop(stdin);
-        child.wait_with_output()
-    })
-    .await
-    .expect("spawn_blocking joined")
-    .expect("collect croffle-engine output")
 }
 
 fn stdout(output: &Output) -> &str {
@@ -69,7 +46,7 @@ async fn unknown_arguments_are_usage_errors() {
         &["healthcheck", "extra"][..],
         &["HEALTHCHECK"][..],
         &["pair"][..],
-        &["pair", "device"][..],
+        &["pair", "admin"][..],
         &["pair", "admin", "http://localhost:8080"][..],
         &["devices", "all"][..],
         &["revoke"][..],
@@ -81,13 +58,37 @@ async fn unknown_arguments_are_usage_errors() {
         &["grant", "1", "root"][..],
         &["grant", "1", "shell,shell"][..],
         &["import"][..],
-        &["import", "other"][..],
+        &["import", "codex"][..],
+        &["import", "claude"][..],
     ] {
         let output = run(args, &[]).await;
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("usage: croffle-engine"), "{output:?}");
+        assert!(stderr.contains("docker compose exec engine"), "{stderr}");
+        if args[0] == "import" {
+            assert!(stderr.contains("`import` was removed"), "{stderr}");
+        }
+    }
+}
+
+/// Without `DATABASE_URL`, an operator command says what to set and how to
+/// run it where it is set, and never falls back to another database.
+#[tokio::test]
+async fn operator_commands_explain_a_missing_database_url() {
+    for args in [&["pair", "device"][..], &["devices"][..]] {
+        let output = run(args, &[]).await;
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("usage: croffle-engine"),
-            "{output:?}"
+            stderr.contains("DATABASE_URL is required but not set"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("next: set DATABASE_URL")
+                && stderr.contains("docker compose exec engine croffle-engine"),
+            "{stderr}"
         );
     }
 }
@@ -106,23 +107,38 @@ async fn pairing_links_are_never_built_on_untrusted_urls() {
         assert_eq!(output.status.code(), Some(2), "{base}: {output:?}");
         assert!(output.stdout.is_empty(), "{base}: {output:?}");
         let text = combined(&output);
-        assert!(text.contains("base URL"), "{text}");
+        assert!(text.contains("the origin must be"), "{text}");
         assert!(!text.contains("engine.example.com"), "value echoed: {text}");
         assert!(!text.contains(FAKE_PASSWORD), "value echoed: {text}");
     }
 }
 
 /// The operator commands migrate a fresh database themselves, print a
-/// pairing link only on stdout, and manage devices without key material.
+/// pairing link only on stdout (on `http://localhost:8080` unless another
+/// origin is given) with the next step on stderr, and manage devices
+/// without key material.
 #[tokio::test(flavor = "multi_thread")]
 async fn operator_commands_pair_list_and_revoke() {
     let test_db = TestDb::create().await;
     let (url, password) = test_db.url_with_password();
     let env = [("DATABASE_URL", url.as_str())];
 
-    let output = run(&["pair", "device", "http://localhost:8080/"], &env).await;
+    let empty = run(&["devices"], &env).await;
+    assert!(empty.status.success(), "{empty:?}");
+    assert!(empty.stdout.is_empty(), "{empty:?}");
+    assert!(
+        String::from_utf8_lossy(&empty.stderr).contains("croffle-engine pair device"),
+        "{empty:?}"
+    );
+
+    let output = run(&["pair", "device"], &env).await;
     assert!(output.status.success(), "{output:?}");
-    assert!(output.stderr.is_empty(), "{output:?}");
+    let hint = String::from_utf8_lossy(&output.stderr);
+    assert!(hint.contains("within 5 minutes"), "{hint}");
+    assert!(
+        !hint.contains("#pair="),
+        "the link is only on stdout: {hint}"
+    );
     let link = stdout(&output);
     let token = link
         .strip_prefix("http://localhost:8080/#pair=")
@@ -179,6 +195,10 @@ async fn operator_commands_pair_list_and_revoke() {
         combined(&refused).contains("failed: invalid"),
         "{refused:?}"
     );
+    assert!(
+        combined(&refused).contains("next: that ID is not an active paired node"),
+        "{refused:?}"
+    );
 
     let id = paired.id.to_string();
     let revoked = run(&["revoke", &id], &env).await;
@@ -191,53 +211,6 @@ async fn operator_commands_pair_list_and_revoke() {
     assert!(
         Auth::new(pool.clone()).verify(&paired.key).await.is_err(),
         "a revoked key no longer verifies"
-    );
-
-    pool.close().await;
-    test_db.drop_database().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn import_reads_a_bounded_credential_from_stdin_and_seals_it() {
-    const CREDENTIAL: &str = r#"{"placeholder":"pl4ceholder-not-a-secret"}"#;
-    let test_db = TestDb::create().await;
-    let (url, _) = test_db.url_with_password();
-    let account_key = "ab".repeat(32);
-    let env = [
-        ("DATABASE_URL", url.as_str()),
-        (ai::ACCOUNT_KEY, account_key.as_str()),
-    ];
-
-    let without_key = run_with_input(
-        &["import", "codex"],
-        &[("DATABASE_URL", url.as_str())],
-        CREDENTIAL.into(),
-    )
-    .await;
-    assert_eq!(without_key.status.code(), Some(1), "{without_key:?}");
-    for input in [Vec::new(), vec![b' '; ai::MAX_CREDENTIAL + 1]] {
-        let output = run_with_input(&["import", "codex"], &env, input).await;
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        assert!(combined(&output).contains("invalid"), "{output:?}");
-    }
-
-    let output = run_with_input(&["import", "codex"], &env, CREDENTIAL.into()).await;
-    assert!(output.status.success(), "{output:?}");
-    let text = combined(&output);
-    assert!(!text.contains(FAKE_PASSWORD), "credential echoed: {text}");
-    assert!(!text.contains(&account_key), "key echoed: {text}");
-
-    let pool = test_db.pool().await;
-    let sealed: Vec<Vec<u8>> = sqlx::query_scalar("SELECT sealed FROM croffle.accounts")
-        .fetch_all(&pool)
-        .await
-        .expect("read sealed accounts");
-    assert_eq!(sealed.len(), 1);
-    assert!(
-        !sealed[0]
-            .windows(FAKE_PASSWORD.len())
-            .any(|window| window == FAKE_PASSWORD.as_bytes()),
-        "stored in plain text"
     );
 
     pool.close().await;
@@ -301,7 +274,7 @@ async fn invalid_settings_fail_without_echoing_values() {
     let good_url = format!("postgres://croffle_engine:{FAKE_PASSWORD}@db.example.com/croffle");
     let bad_url = format!("mysql://croffle_engine:{FAKE_PASSWORD}@db.example.com/croffle");
     let bad_bind = format!("{FAKE_PASSWORD}:3000");
-    let cases: [(&[(&str, &str)], &str); 8] = [
+    let cases: [(&[(&str, &str)], &str); 10] = [
         (&[("DATABASE_URL", &bad_url)], "DATABASE_URL"),
         (
             &[("DATABASE_URL", &good_url), ("BIND_ADDR", &bad_bind)],
@@ -337,6 +310,11 @@ async fn invalid_settings_fail_without_echoing_values() {
             &[("DATABASE_URL", &good_url), ("CROFFLE_WEB_ROOT", "")],
             "CROFFLE_WEB_ROOT",
         ),
+        (
+            &[("DATABASE_URL", &good_url), (config::AI, FAKE_PASSWORD)],
+            config::AI,
+        ),
+        (&[("DATABASE_URL", &good_url), (config::AI, "")], config::AI),
     ];
     for (env, variable) in cases {
         let output = run(&[], env).await;
@@ -346,6 +324,20 @@ async fn invalid_settings_fail_without_echoing_values() {
         assert!(!text.contains(FAKE_PASSWORD), "value leaked: {text}");
         assert!(!text.contains("db.example.com"), "value leaked: {text}");
     }
+}
+
+/// A relative AI profile root stops startup before the database is touched,
+/// without echoing the path.
+#[tokio::test]
+async fn relative_ai_home_fails_startup_without_echoing_it() {
+    let good_url = format!("postgres://croffle_engine:{FAKE_PASSWORD}@db.example.com/croffle");
+    let root = format!("profiles-{FAKE_PASSWORD}");
+    let output = run(&[], &[("DATABASE_URL", &good_url), (ai::HOME, &root)]).await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let text = combined(&output);
+    assert!(text.contains("invalid AI configuration"), "{text}");
+    assert!(!text.contains(FAKE_PASSWORD), "value leaked: {text}");
+    assert!(!text.contains("database connection failed"), "{text}");
 }
 
 /// A configured web root must load; the error names neither the path nor
@@ -417,19 +409,19 @@ async fn healthcheck_fails_when_database_is_unavailable() {
 /// A running `croffle-engine` process whose stdout is collected line by
 /// line.
 #[cfg(unix)]
-struct EngineProcess {
+pub(crate) struct EngineProcess {
     child: std::process::Child,
     lines: mpsc::UnboundedReceiver<String>,
     reader: std::thread::JoinHandle<()>,
     log: Vec<String>,
-    addr: SocketAddr,
+    pub(crate) addr: SocketAddr,
 }
 
 #[cfg(unix)]
 impl EngineProcess {
-    /// Starts the engine on an ephemeral port with `env` added and waits for
-    /// its `listening` log line.
-    async fn start(database_url: &str, env: &[(&str, &str)]) -> Self {
+    /// Starts the engine on an ephemeral port with only `DATABASE_URL`,
+    /// `BIND_ADDR`, and `env` set, and waits for its `listening` log line.
+    pub(crate) async fn start(database_url: &str, env: &[(&str, &str)]) -> Self {
         let mut child = Command::new(BIN)
             .env_clear()
             .env("DATABASE_URL", database_url)
@@ -479,7 +471,7 @@ impl EngineProcess {
 
     /// Sends SIGTERM, waits for exit, and returns the exit output (stderr
     /// only; stdout is in the log) and every stdout line.
-    async fn stop(self) -> (Output, Vec<String>) {
+    pub(crate) async fn stop(self) -> (Output, Vec<String>) {
         let Self {
             child,
             mut lines,
@@ -587,19 +579,21 @@ async fn concurrent_and_repeated_startup_migrate_once_and_serve() {
 
 /// The engine environment of `deploy/compose.yaml` with every optional
 /// value at its default: the opt-in channels, hosted push, and telemetry
-/// are present but empty, which means off, so the engine starts and serves.
+/// are present but empty, which means off, so the engine starts and serves
+/// without creating anything in the AI profile volume.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn compose_defaults_leave_optional_integrations_off() {
     let test_db = TestDb::create().await;
     let (url, password) = test_db.url_with_password();
     let proxy_key = "cd".repeat(32);
-    let account_key = "ab".repeat(32);
+    let profiles = tempfile::tempdir().expect("AI profile root");
+    let root = profiles.path().to_str().expect("UTF-8 temporary path");
     let mut env = vec![
         ("CROFFLE_PROXY_KEY", proxy_key.as_str()),
         ("CROFFLE_ALLOW_PUBLIC", "0"),
-        (ai::ACCOUNT_KEY, account_key.as_str()),
-        (ai::AI, "echo"),
+        (config::AI, "echo"),
+        (ai::HOME, root),
     ];
     env.extend(
         [
@@ -626,8 +620,37 @@ async fn compose_defaults_leave_optional_integrations_off() {
     for line in &log {
         assert!(!line.contains("channel enabled"), "{line}");
         assert!(!line.contains(&proxy_key), "proxy key leaked: {line}");
-        assert!(!line.contains(&account_key), "account key leaked: {line}");
+        assert!(!line.contains(root), "profile path logged: {line}");
     }
+    let created = std::fs::read_dir(profiles.path())
+        .expect("read the AI profile root")
+        .count();
+    assert_eq!(created, 0, "startup creates no profile");
+    test_db.drop_database().await;
+}
+
+/// `CROFFLE_AI` only seeds the stored default provider of a fresh database;
+/// a later start with another value keeps what is stored.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn initial_ai_provider_is_stored_once() {
+    let test_db = TestDb::create().await;
+    let (url, password) = test_db.url_with_password();
+    let profiles = tempfile::tempdir().expect("AI profile root");
+    let root = profiles.path().to_str().expect("UTF-8 temporary path");
+    let pool = test_db.pool().await;
+    for provider in ["claude", "codex"] {
+        let engine = EngineProcess::start(&url, &[(config::AI, provider), (ai::HOME, root)]).await;
+        let (output, log) = engine.stop().await;
+        assert_clean_run(&output, &log, &password, test_db.name());
+        let stored: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT value FROM croffle.settings WHERE key = 'ai.default'")
+                .fetch_optional(&pool)
+                .await
+                .expect("read the stored default");
+        assert_eq!(stored, Some(serde_json::json!("claude")), "{provider}");
+    }
+    pool.close().await;
     test_db.drop_database().await;
 }
 

@@ -1,8 +1,10 @@
 //! HTTP behavior of the engine against a real database.
 
 use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
+use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::{db, healthcheck};
 
 use crate::support::{self, FAKE_PASSWORD, Harness, TestDb, TestServer};
@@ -171,6 +173,102 @@ async fn malformed_requests_are_rejected() {
     let too_many = support::request(harness.addr(), "GET", "/healthz", &many).await;
     assert_eq!(too_many.status, 431, "{too_many:?}");
 
+    harness.finish().await;
+}
+
+/// The AI routes admit only an active paired device, on the engine's own
+/// origin, without a query, with the right method and a bounded JSON body;
+/// everything else is refused before any handler work.
+#[tokio::test]
+async fn ai_routes_admit_only_active_devices() {
+    let harness = Harness::start().await;
+    let auth = Auth::new(harness.pool.clone());
+    let pair = |kind| {
+        let auth = auth.clone();
+        async move {
+            let token = auth.issue(kind).await.expect("issue a pairing token");
+            auth.redeem(&token, kind, IpAddr::V4(Ipv4Addr::LOCALHOST))
+                .await
+                .expect("redeem the pairing token")
+        }
+    };
+    let node = pair(Kind::Node).await;
+    let revoked = pair(Kind::Device).await;
+    auth.revoke(revoked.id).await.expect("revoke the device");
+    let device = pair(Kind::Device).await;
+    let bearer = |key: &str| format!("Authorization: Bearer {key}");
+    let (node, revoked, device) = (bearer(&node.key), bearer(&revoked.key), bearer(&device.key));
+    const JSON: &str = "Content-Type: application/json";
+    let posts = [
+        "/api/ai/accounts",
+        "/api/ai/settings",
+        "/api/ai/remove",
+        "/api/ai/login",
+        "/api/ai/cancel",
+    ];
+    let addr = harness.addr();
+
+    support::request(addr, "GET", "/api/ai", &[])
+        .await
+        .assert_json(401, r#"{"error":"unauthorized"}"#);
+    support::request(addr, "GET", "/api/ai", &[&revoked])
+        .await
+        .assert_json(401, r#"{"error":"unauthorized"}"#);
+    support::request(addr, "GET", "/api/ai", &[&node])
+        .await
+        .assert_json(403, r#"{"error":"forbidden"}"#);
+    support::request(addr, "GET", "/api/ai?x=1", &[&device])
+        .await
+        .assert_json(400, r#"{"error":"invalid"}"#);
+    support::request(
+        addr,
+        "GET",
+        "/api/ai",
+        &[&device, "Origin: https://attacker.example.com"],
+    )
+    .await
+    .assert_json(403, r#"{"error":"forbidden"}"#);
+    support::request_with_body(addr, "POST", "/api/ai", &[JSON, &device], "{}")
+        .await
+        .assert_json(413, r#"{"error":"payload_too_large"}"#);
+    support::request(addr, "POST", "/api/ai", &[&device])
+        .await
+        .assert_json(405, r#"{"error":"method_not_allowed"}"#);
+
+    let oversized = format!(r#"{{"label":"{}"}}"#, "a".repeat(1100));
+    for path in posts {
+        for key in [None, Some(&revoked)] {
+            let mut headers = vec![JSON];
+            headers.extend(key.map(String::as_str));
+            support::request_with_body(addr, "POST", path, &headers, "{}")
+                .await
+                .assert_json(401, r#"{"error":"unauthorized"}"#);
+        }
+        support::request_with_body(addr, "POST", path, &[JSON, &node], "{}")
+            .await
+            .assert_json(403, r#"{"error":"forbidden"}"#);
+        support::request_with_body(addr, "POST", &format!("{path}?x=1"), &[JSON, &device], "{}")
+            .await
+            .assert_json(400, r#"{"error":"invalid"}"#);
+        support::request_with_body(
+            addr,
+            "POST",
+            path,
+            &[JSON, &device, "Origin: https://attacker.example.com"],
+            "{}",
+        )
+        .await
+        .assert_json(403, r#"{"error":"forbidden"}"#);
+        support::request_with_body(addr, "POST", path, &[JSON, &device], &oversized)
+            .await
+            .assert_json(413, r#"{"error":"payload_too_large"}"#);
+        support::request(addr, "GET", path, &[&device])
+            .await
+            .assert_json(405, r#"{"error":"method_not_allowed"}"#);
+        support::request_with_body(addr, "POST", path, &[&device], "{}")
+            .await
+            .assert_json(415, r#"{"error":"unsupported_media_type"}"#);
+    }
     harness.finish().await;
 }
 

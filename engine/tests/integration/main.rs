@@ -6,17 +6,24 @@
 //! are never skipped. The ingress tests serve a probe router and the web UI
 //! tests a router whose database is never reached; neither needs one.
 
+mod agent_channel;
 mod ai;
+mod ai_data;
+mod ai_login;
+mod ai_tools;
 mod api;
 mod auth;
 mod binary;
+mod channel_settings;
 mod channels;
 mod chat;
 mod events;
+mod fakes;
 mod hosted;
 mod http;
 mod ingress;
 mod nodes;
+mod settings;
 mod socket;
 mod support;
 mod telemetry;
