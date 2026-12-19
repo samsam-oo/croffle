@@ -1,12 +1,17 @@
-import { useState } from "react";
+import { ChevronLeft, ChevronRight, MonitorSmartphone } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Engine } from "../connection";
 import { Conversation } from "../chat/Conversation";
 import { CreateBotDialog } from "../bots/CreateBotDialog";
 import type { PairingOffer } from "../pairing/usePairingOffer";
 import { Roster } from "../roster/Roster";
+import { summarize } from "../roster/summary";
 import { ScreenPanel } from "../screen/ScreenPanel";
-import { Button } from "../../ui";
+import { Button, cn } from "../../ui";
 import { Notice } from "./Notice";
+
+/** Which pane a narrow screen shows; wide screens show all three. */
+type View = "list" | "chat" | "screen";
 
 function EmptyConversation({ engine }: { readonly engine: Engine }) {
   const online = engine.status === "online";
@@ -34,7 +39,12 @@ function EmptyConversation({ engine }: { readonly engine: Engine }) {
   );
 }
 
-/** The paired three-column app: roster, conversation, screen panel; stacked on narrow screens. */
+/**
+ * The paired app: roster, conversation, and screen panel side by side on
+ * wide screens, told apart by tone. A narrow screen shows one at a time like
+ * a messenger; the others stay mounted in the same grid cell, hidden, so the
+ * conversation keeps its draft and scroll position.
+ */
 export function Workspace({
   engine,
   offer,
@@ -43,11 +53,51 @@ export function Workspace({
   readonly offer: PairingOffer;
 }) {
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [view, setView] = useState<View>("list");
+  const panelId = useId();
+  const nodesId = useId();
+  const selectedRow = useRef<HTMLButtonElement>(null);
+  const screenToggle = useRef<HTMLButtonElement>(null);
+  const chatBack = useRef<HTMLButtonElement>(null);
+  const screenBack = useRef<HTMLButtonElement>(null);
+  // Focus follows a view change the user made, never the first render.
+  const navigated = useRef(false);
+  // The list control to return focus to.
+  const returnTo = useRef<"row" | "toggle">("row");
   const bot =
     engine.bots.find((candidate) => candidate.id === selectedId) ??
     engine.bots[0] ??
     null;
   const online = engine.status === "online";
+  // Without a bot the chat pane has no way back, so the list shows instead.
+  const shown = view === "chat" && bot === null ? "list" : view;
+  const { events, bots, deviceId, devices } = engine;
+  const summaries = useMemo(
+    () => summarize(events, bots, { deviceId, devices }),
+    [events, bots, deviceId, devices],
+  );
+  const onlineNodes = engine.nodes.filter((node) => node.online).length;
+
+  useEffect(() => {
+    if (!navigated.current) {
+      return;
+    }
+    // Wide screens hide the back buttons and the toggle; focus stays put.
+    const target =
+      shown === "chat"
+        ? chatBack.current
+        : shown === "screen"
+          ? screenBack.current
+          : returnTo.current === "toggle"
+            ? screenToggle.current
+            : selectedRow.current;
+    target?.focus();
+  }, [shown]);
+
+  const open = (next: View) => {
+    navigated.current = true;
+    setView(next);
+  };
 
   return (
     <>
@@ -83,36 +133,149 @@ export function Workspace({
       )}
       <main
         className="
-          flex flex-1 flex-col
-          lg:grid lg:min-h-0 lg:grid-cols-12
+          grid min-h-0 flex-1 grid-cols-1 grid-rows-1
+          lg:grid-cols-12
         "
       >
-        <Roster
-          bots={engine.bots}
-          selectedId={bot?.id ?? null}
-          onSelect={setSelectedId}
-          onCreate={engine.createBot}
-          canCreate={online}
-        />
         <div
-          className="
-            flex min-h-0 min-w-0 flex-col
-            lg:col-span-6
-            xl:col-span-7
-          "
+          className={cn(
+            `
+              col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col bg-sidebar
+              lg:visible lg:col-span-3 lg:col-start-auto
+              xl:col-span-2
+            `,
+            shown !== "list" && "invisible",
+          )}
+        >
+          <Roster
+            bots={engine.bots}
+            summaries={summaries}
+            selectedId={bot?.id ?? null}
+            selectedRef={selectedRow}
+            onSelect={(id) => {
+              setSelectedId(id);
+              returnTo.current = "row";
+              open("chat");
+            }}
+            onCreate={engine.createBot}
+            canCreate={online}
+          />
+          <div
+            className="
+              px-2 pt-2 safe-bottom
+              lg:hidden
+            "
+          >
+            <Button
+              ref={screenToggle}
+              variant="ghost"
+              aria-controls={panelId}
+              aria-expanded={shown === "screen"}
+              aria-describedby={nodesId}
+              onClick={() => {
+                returnTo.current = "toggle";
+                open("screen");
+              }}
+              className="
+                w-full justify-start gap-3 rounded-xl px-3 py-2 text-left
+                hover:bg-surface-raised/60
+              "
+            >
+              <span
+                aria-hidden="true"
+                className="
+                  flex h-10 w-10 shrink-0 items-center justify-center
+                  rounded-full bg-foreground/10 text-foreground
+                "
+              >
+                <MonitorSmartphone className="size-4" />
+              </span>
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="text-base font-medium text-foreground">
+                  Screen
+                </span>
+                <span
+                  id={nodesId}
+                  aria-hidden="true"
+                  className="truncate text-sm font-normal text-muted-foreground"
+                >
+                  {engine.nodes.length === 0
+                    ? "No nodes yet"
+                    : `Nodes: ${String(onlineNodes)} of ${String(engine.nodes.length)} online`}
+                </span>
+              </span>
+              <ChevronRight aria-hidden="true" className="size-4 shrink-0" />
+            </Button>
+          </div>
+        </div>
+        <div
+          className={cn(
+            `
+              col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col
+              bg-background
+              lg:visible lg:col-span-6 lg:col-start-auto
+              xl:col-span-7
+            `,
+            shown !== "chat" && "invisible",
+          )}
         >
           {bot === null ? (
             <EmptyConversation engine={engine} />
           ) : (
-            <Conversation key={bot.id} engine={engine} bot={bot} />
+            <Conversation
+              key={bot.id}
+              engine={engine}
+              bot={bot}
+              navigation={
+                <Button
+                  ref={chatBack}
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Back to bots"
+                  onClick={() => {
+                    open("list");
+                  }}
+                  className="
+                    -ml-2 shrink-0 rounded-full
+                    lg:hidden
+                  "
+                >
+                  <ChevronLeft aria-hidden="true" className="size-5" />
+                </Button>
+              }
+            />
           )}
         </div>
         <div
-          className="
-            flex min-h-0 min-w-0 flex-col border-t border-border
-            lg:col-span-3 lg:border-t-0 lg:border-l
-          "
+          id={panelId}
+          className={cn(
+            `
+              col-start-1 row-start-1 min-h-0 min-w-0 overflow-y-auto bg-surface
+              safe-bottom
+              lg:visible lg:col-span-3 lg:col-start-auto
+            `,
+            shown !== "screen" && "invisible",
+          )}
         >
+          <div
+            className="
+              flex items-center px-2 pt-2
+              lg:hidden
+            "
+          >
+            <Button
+              ref={screenBack}
+              variant="ghost"
+              size="icon"
+              aria-label="Back to bots"
+              onClick={() => {
+                open("list");
+              }}
+              className="rounded-full"
+            >
+              <ChevronLeft aria-hidden="true" className="size-5" />
+            </Button>
+          </div>
           <ScreenPanel engine={engine} />
         </div>
       </main>

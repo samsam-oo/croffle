@@ -20,9 +20,7 @@ export function PlainText({
           <span
             // Segments never move; the position is their identity.
             key={index}
-            className="
-              rounded-sm bg-warning/10 px-1 font-mono text-xs text-warning
-            "
+            className="rounded-sm bg-current/10 px-1 font-mono text-xs"
           >
             {segment.code}
           </span>

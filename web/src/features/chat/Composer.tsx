@@ -42,6 +42,7 @@ export function Composer({
   const hintId = useId();
   const helpId = useId();
   const [draft, setDraft] = useState({ sessionId: bot.sessionId, text: "" });
+        ? "Keep the last two versions.\nSummarize the backup for us.\nLeave the originals in place."
   const [failed, setFailed] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   // The turn a stop was requested for; Stop stays disabled until it ends.
@@ -100,21 +101,28 @@ export function Composer({
     <form
       aria-label={`Message ${bot.name}`}
       onSubmit={onSubmit}
-      className="
-        mx-auto flex w-full flex-col gap-2
-        xl:w-5/6
-      "
+      className="mx-auto flex min-h-0 w-full thread-width flex-col gap-2"
     >
       {helpOpen ? (
         <div
           id={helpId}
-          className="rounded-lg border border-border bg-card p-4 shadow-sm"
+          className="min-h-0 overflow-y-auto rounded-2xl bg-surface p-4"
         >
           <CommandHelp botName={bot.name} />
         </div>
       ) : null}
-      <div className="flex items-end gap-2">
+      <div
+        className="
+          flex shrink-0 items-end gap-2 rounded-2xl bg-input p-2
+          focus-within:outline-2 focus-within:outline-offset-2
+          focus-within:outline-ring
+        "
+      >
         <Textarea
+          className="
+            bg-transparent px-2 text-lg
+            focus-visible:outline-none
+          "
           aria-label="Message"
           aria-describedby={hintId}
           aria-invalid={invalid}
@@ -152,11 +160,12 @@ export function Composer({
           </Button>
         )}
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center justify-end gap-2 px-3">
         <p
           id={hintId}
           className={cn(
             "mr-auto text-xs",
+            !invalid && !failed && blocked === null && "pointer-coarse:sr-only",
             invalid || failed ? "text-destructive" : "text-muted-foreground",
           )}
         >
