@@ -8,6 +8,7 @@ export {
   CardHeader,
   CardTitle,
 } from "./card";
+export { Checkbox, type CheckboxProps } from "./checkbox";
 export { cn } from "./cn";
 export {
   Dialog,
@@ -21,3 +22,4 @@ export {
   type DialogContentProps,
 } from "./dialog";
 export { Input, type InputProps } from "./input";
+export { Textarea, type TextareaProps } from "./textarea";

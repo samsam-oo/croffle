@@ -1,11 +1,14 @@
 import { render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, {
+  PointerEventsCheckLevel,
+} from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import {
   Badge,
   Button,
+  Checkbox,
   cn,
   Dialog,
   DialogClose,
@@ -15,6 +18,7 @@ import {
   DialogHeader,
   DialogTitle,
   DialogTrigger,
+  Textarea,
 } from "./index";
 
 describe("cn", () => {
@@ -88,6 +92,107 @@ describe("Badge", () => {
   });
 });
 
+function ScopeCheckbox({
+  label = "View screen",
+  disabled = false,
+}: {
+  label?: string;
+  disabled?: boolean;
+}) {
+  const [checked, setChecked] = useState(false);
+  return (
+    <Checkbox
+      checked={checked}
+      onCheckedChange={setChecked}
+      label={label}
+      disabled={disabled}
+    />
+  );
+}
+
+describe("Checkbox", () => {
+  it("is a labelled checkbox that toggles by click and Space", async () => {
+    const user = userEvent.setup();
+    render(<ScopeCheckbox />);
+    const checkbox = screen.getByRole("checkbox", { name: "View screen" });
+    expect(checkbox).not.toBeChecked();
+
+    await user.click(checkbox);
+    expect(checkbox).toBeChecked();
+
+    await user.keyboard(" ");
+    expect(checkbox).toHaveFocus();
+    expect(checkbox).not.toBeChecked();
+  });
+
+  it("stays controlled by its owner", async () => {
+    const user = userEvent.setup();
+    const onCheckedChange = vi.fn();
+    render(
+      <Checkbox
+        checked
+        onCheckedChange={onCheckedChange}
+        label="Run commands"
+      />,
+    );
+    const checkbox = screen.getByRole("checkbox", { name: "Run commands" });
+
+    await user.click(checkbox);
+
+    expect(onCheckedChange).toHaveBeenCalledExactlyOnceWith(false);
+    expect(checkbox).toBeChecked();
+  });
+
+  it("ignores input while disabled and does not submit forms", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    render(
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSubmit();
+        }}
+      >
+        <ScopeCheckbox label="Control screen" disabled />
+        <ScopeCheckbox />
+      </form>,
+    );
+    const disabled = screen.getByRole("checkbox", { name: "Control screen" });
+    const enabled = screen.getByRole("checkbox", { name: "View screen" });
+
+    await user.click(disabled);
+    expect(disabled).toBeDisabled();
+    expect(disabled).not.toBeChecked();
+
+    await user.click(enabled);
+    expect(enabled).toBeChecked();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+});
+
+describe("Textarea", () => {
+  it("keeps newlines and respects the length bound", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    render(
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSubmit();
+        }}
+      >
+        <Textarea aria-label="Message" maxLength={12} />
+      </form>,
+    );
+    const field = screen.getByRole("textbox", { name: "Message" });
+
+    await user.type(field, "first{Enter}second line");
+
+    expect(field).toHaveValue("first\nsecond");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+});
+
 function AboutDialog() {
   return (
     <Dialog>
@@ -138,6 +243,28 @@ describe("Dialog", () => {
       await user.tab();
       expect(dialog).toContainElement(document.activeElement as HTMLElement);
     }
+  });
+
+  it("closes on a press on the scrim but not inside the panel", async () => {
+    // Radix makes everything outside the dialog pointer-events: none; the
+    // scrim opts back in with a class that jsdom does not apply.
+    const user = userEvent.setup({
+      pointerEventsCheck: PointerEventsCheckLevel.Never,
+    });
+    render(<AboutDialog />);
+    await user.click(screen.getByRole("button", { name: "About" }));
+    const dialog = screen.getByRole("dialog");
+
+    await user.click(screen.getByText("Placeholder build."));
+    expect(dialog).toBeInTheDocument();
+
+    const scrim = dialog.parentElement;
+    if (scrim?.dataset["slot"] !== "dialog-overlay") {
+      throw new Error("the dialog panel is not inside its scrim");
+    }
+    await user.click(scrim);
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("closes from the labelled close button", async () => {

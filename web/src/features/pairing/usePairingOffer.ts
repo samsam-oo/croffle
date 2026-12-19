@@ -1,0 +1,60 @@
+import { useEffect, useRef, useState } from "react";
+import type { Engine } from "../connection";
+
+interface Offer {
+  readonly link: string;
+  /**
+   * waiting: the stored key is still loading or connecting.
+   * auto: no key is stored, so the link is redeemed without asking.
+   * confirm: a key is stored; replacing it needs the user's consent.
+   */
+  readonly stage: "waiting" | "auto" | "confirm";
+}
+
+export interface PairingOffer {
+  /** True while a pairing link waits for consent to replace the stored key. */
+  readonly needsConsent: boolean;
+  readonly accept: () => void;
+  readonly dismiss: () => void;
+}
+
+/**
+ * Handles a pairing link the page was opened with (already stripped from the
+ * URL). Without a stored key it pairs once; with a stored key it asks first.
+ */
+export function usePairingOffer(
+  engine: Pick<Engine, "status" | "pair">,
+  link: string | null,
+): PairingOffer {
+  const { status, pair } = engine;
+  const [offer, setOffer] = useState<Offer | null>(() =>
+    link === null ? null : { link, stage: "waiting" },
+  );
+  const redeemed = useRef<Offer | null>(null);
+
+  if (offer?.stage === "waiting") {
+    if (status === "unpaired") setOffer({ link: offer.link, stage: "auto" });
+    else if (status === "online" || status === "offline")
+      setOffer({ link: offer.link, stage: "confirm" });
+  } else if (offer?.stage === "auto" && status !== "unpaired") {
+    setOffer(null);
+  }
+
+  useEffect(() => {
+    if (offer?.stage !== "auto" || redeemed.current === offer) return;
+    redeemed.current = offer;
+    pair(offer.link);
+  }, [offer, pair]);
+
+  return {
+    needsConsent: offer?.stage === "confirm",
+    accept: () => {
+      if (offer?.stage !== "confirm") return;
+      setOffer(null);
+      pair(offer.link);
+    },
+    dismiss: () => {
+      setOffer(null);
+    },
+  };
+}

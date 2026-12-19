@@ -1,17 +1,28 @@
-import { useState } from "react";
-import { sampleBots } from "./features/bots/sample-bots";
-import { Conversation } from "./features/chat/Conversation";
-import { Roster } from "./features/roster/Roster";
-import { ScreenPanel } from "./features/screen/ScreenPanel";
+import { useEngine } from "./features/connection";
+import { PairingPage } from "./features/pairing/PairingPage";
+import { usePairingOffer } from "./features/pairing/usePairingOffer";
+import { ConnectionStatus } from "./features/shell/ConnectionStatus";
+import { DevicesDialog } from "./features/shell/DevicesDialog";
+import { DisconnectDialog } from "./features/shell/DisconnectDialog";
 import { TopBar } from "./features/shell/TopBar";
+import { Workspace } from "./features/shell/Workspace";
 import { useTheme } from "./features/theme/useTheme";
 
-export default function App() {
+/**
+ * `pairingLink` is the `#pair=` value the page was opened with, already
+ * removed from the address bar, or null.
+ */
+export default function App({
+  pairingLink = null,
+}: {
+  readonly pairingLink?: string | null;
+}) {
+  const engine = useEngine();
   const { theme, toggleTheme } = useTheme();
-  const [selectedId, setSelectedId] = useState(sampleBots[0].id);
-  const bot =
-    sampleBots.find((candidate) => candidate.id === selectedId) ??
-    sampleBots[0];
+  const offer = usePairingOffer(engine, pairingLink);
+  const { status } = engine;
+  const unpaired = status === "unpaired" || status === "pairing";
+  const currentId = engine.deviceId > 0n ? Number(engine.deviceId) : null;
 
   return (
     <div
@@ -20,21 +31,33 @@ export default function App() {
         lg:h-screen
       "
     >
-      <TopBar theme={theme} onToggleTheme={toggleTheme} />
-      <main
-        className="
-          flex flex-1 flex-col
-          lg:grid lg:min-h-0 lg:grid-cols-12
-        "
-      >
-        <Roster
-          bots={sampleBots}
-          selectedId={bot.id}
-          onSelect={setSelectedId}
+      <TopBar
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        status={unpaired ? null : <ConnectionStatus status={status} />}
+        actions={
+          unpaired ? null : (
+            <>
+              <DevicesDialog
+                devices={engine.devices}
+                currentId={currentId}
+                onRevoke={engine.revoke}
+                disabled={status !== "online"}
+              />
+              <DisconnectDialog onDisconnect={engine.disconnect} />
+            </>
+          )
+        }
+      />
+      {unpaired ? (
+        <PairingPage
+          pairing={status === "pairing"}
+          error={engine.error}
+          onPair={engine.pair}
         />
-        <Conversation bot={bot} />
-        <ScreenPanel bot={bot} />
-      </main>
+      ) : (
+        <Workspace engine={engine} offer={offer} />
+      )}
     </div>
   );
 }
