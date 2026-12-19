@@ -26,13 +26,15 @@ tied to a single bot: one node holds separate sessions for several bots.
 ## Current status
 
 - **Pre-alpha.** As of 2026-12-19 the code consists of the milestone M1
-  skeleton and the M2 engine core. M1, the foundation for the first demo:
+  skeleton, the M2 engine core, and the M3 self-hosted node. M1, the
+  foundation for the first demo:
   - engine: an axum service with only `GET`/`HEAD /healthz` (including a
     database check), a local-network address policy with an optional
     trusted-proxy key, environment configuration, a PostgreSQL pool with SQLx
     migrations at startup (the first one creates an empty private `croffle`
     schema; no product tables), and JSON logs;
-  - node: a minimal offline Apache-2.0 binary with no capabilities;
+  - node: a minimal offline Apache-2.0 binary with no capabilities
+    (replaced in M3);
   - proto: a small protobuf schema (`Envelope` with `Hello`, `Ping`,
     `ChatMessage`) with Rust and TypeScript codegen and shared byte fixtures;
     nothing sends these messages yet;
@@ -54,20 +56,44 @@ tied to a single bot: one node holds separate sessions for several bots.
   - chat through an AI adapter (`echo` by default; Codex or Claude Code
     CLIs when configured, with credentials sealed in PostgreSQL);
   - `/run`, `/write`, and `/read` actions classified by risk, with
-    approval of risky ones by any active device. No node exists yet, so
-    no action is executed; each ends with a "node unavailable" result.
-- Not implemented: node control and node scopes (M3), screen viewing, a
-  web client for pairing and chat, in-app device management, channels,
-  push, telemetry, the Tauri shell, the engine serving the web UI, the VM
-  image, and any release. The Codex and Claude Code adapters are tested
-  only against fake executables.
+    approval of risky ones by any active device. In M2 no node existed,
+    so each action ended with a "node unavailable" result.
+- M3, self-hosted nodes, with defaults in the proposed
+  [0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md):
+  - `croffle-node pair` (pairing link on stdin) and `croffle-node run`, a
+    foreground program the operator starts; it connects outbound to
+    `/node` with an independent Apache-2.0 implementation of the node
+    wire format and opens no listening port;
+  - pending nodes approved per node with scopes `shell`, `files`, and
+    `screen`, through `POST /api/nodes/{id}/scopes` from any active device
+    or `croffle-engine grant`; the node limits itself further with
+    `CROFFLE_NODE_SCOPES` (default `shell,files`);
+  - `/run`, `/read`, `/write`, and `/computer` actions (optionally
+    `@<node-id>`) sent as MCP `tools/call` tasks; shell commands in the
+    node's root directory (not a sandbox), file access confined to that
+    root, and six blind input actions through an operator-installed Cua
+    Driver (off by default; every one needs approval);
+  - a live screen relay `GET /api/nodes/{id}/screen` from a VNC server on
+    the node's loopback, without an exposed VNC port;
+  - `image/`: a SHA-256-checked node installer for Linux and macOS and an
+    OLLO Linux VM image definition (cloud-init seed with the engine and
+    node), tested offline only.
+- Not implemented: a web client for pairing, chat, node approval, and
+  viewing (the screen relay has no viewer yet), in-app device management,
+  per-bot node sessions, channels, push, telemetry, the Tauri shell, the
+  engine serving the web UI, and any release. Not verified: the Codex and
+  Claude Code adapters and the opt-in CLI build (tested only against fake
+  executables or not run), a real desktop, VNC server, or Cua Driver,
+  Windows and macOS node runs, and building or booting the VM image.
 - Every "decided" item below is an agreed **plan**, not existing behavior,
   unless the list above says it exists. The M1 implementation defaults are
   recorded in the proposed [0014](docs/adr/0014-m1-workspace-and-tooling.md);
   the local network transport is in the proposed
   [0015](docs/adr/0015-local-network-transport-and-ingress.md); the M2
   defaults are in the proposed
-  [0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md); security
+  [0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md); the M3
+  defaults are in the proposed
+  [0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md); security
   boundaries of the code are in
   [docs/security.md](docs/security.md#implementation-boundaries).
 
@@ -80,7 +106,7 @@ implemented). Proposed ADRs are listed under
 | ADR | Summary |
 |---|---|
 | [0001](docs/adr/0001-product-scope-and-architecture.md) | The engine is the brain (bots, chat, memory, routines, channels, serves the web UI); nodes are the hands (screen, browser, shell, files). Nodes connect outbound to the engine and expose Computer Use as an MCP server. Only the engine port is exposed; port forwarding is required and there is no relay tunnel. |
-| [0002](docs/adr/0002-engine-runtime.md) | The engine runs with Docker Compose, preferably in Rust (axum). Claude and Codex CLIs run inside the engine image with their auth on volumes; the Claude CLI is installed through its official install path, not bundled. Subscription login is the default, with multi-account fallback and per-bot accounts. |
+| [0002](docs/adr/0002-engine-runtime.md) | The engine runs with Docker Compose, preferably in Rust (axum). Claude and Codex CLIs run inside the engine image with their auth on volumes; the Claude CLI is installed through its official install path, not bundled. Subscription login is the default, with multi-account fallback and per-bot accounts. Refined by the owner on 2026-12-19: credentials sealed in PostgreSQL instead of volumes, and the CLIs only in private builds through opt-in build arguments ([0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md) item 8). |
 | [0003](docs/adr/0003-transport-and-wire-format.md) | WebSocket with binary frames carrying protobuf messages. State is an append-only event log streamed with resumable cursors; the app is a view of the log. A single writer appends events, and token deltas are coalesced before storage. |
 | [0004](docs/adr/0004-database.md) | PostgreSQL as a Compose container, no Redis. Live fan-out is an in-process broadcast; the database serves replay by cursor. SQLite was rejected because it cannot support rolling updates. |
 | [0005](docs/adr/0005-client-app-and-ui-stack.md) | One codebase: a Tauri v2 shell plus the engine-served web UI, built with React and Vite. Liquid Glass starts as a CSS approximation. Goal: very light and web-optimized. A validation spike is still open. |
@@ -100,8 +126,8 @@ These items are not decided. Do not treat any of them as a requirement.
 |---|---|---|
 | First release scope | open | Ship macOS/Windows/Linux nodes first, or the OLLO Linux VM image first. |
 | Tauri spike | open | Validate chat, the noVNC viewer, and CSS glass on a real iOS device ([0005](docs/adr/0005-client-app-and-ui-stack.md)). Not started. |
-| Windows support in cua-driver | open | Windows support and its license are unverified ([0008](docs/adr/0008-screen-control-and-viewing.md)). |
-| Codex CLI license | open | Terms for running it inside the engine image need checking ([0002](docs/adr/0002-engine-runtime.md)). |
+| Windows support in cua-driver | open | Cua Driver itself is MIT-licensed (its optional `cua-perception` extension is not and is not used), and its documentation describes Windows 10/11, macOS 14+, and 64-bit Linux (with limits); croffle has not verified any of them on a real desktop ([0008](docs/adr/0008-screen-control-and-viewing.md), [0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). |
+| Codex CLI license | owner-directed (2026-12-19) | The Codex CLI is Apache-2.0 with bundled third-party components (for example LGPL libraries); Claude Code is proprietary. Neither is in the default engine image or the VM image: an operator installs them only into a private build with `INSTALL_CODEX_CLI=1` or `INSTALL_CLAUDE_CLI=1`, and such an image is not redistributed ([0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md) item 8). Whether a redistributed image could carry Codex was not evaluated. |
 | Subscription login terms | open (risk) | Using subscription logins carries a terms-of-service risk, accepted at the same level as OpenMausBot. |
 | Certificate provisioning | open | For public exposure: DNS-01 or provisioning by the OLLO platform, since HTTP-01 needs ports 80/443 ([0006](docs/adr/0006-reverse-proxy-and-tls.md)). |
 | Local network transport | proposed | Directed by the owner on 2026-12-19 ([0015](docs/adr/0015-local-network-transport-and-ingress.md)): Compose serves plain HTTP (`ws://` for clients) on `127.0.0.1:8080` or a LAN address from `CROFFLE_BIND_ADDR`, HTTPS only as the `https` profile; the engine admits only loopback, private, ULA, and link-local addresses unless `CROFFLE_ALLOW_PUBLIC=1`, and trusts `X-Forwarded-For` only with the Caddy proxy key. Not safe on a hostile LAN. Open: DNS-rebinding checks, iOS connection by IP or `.local` name. |
@@ -109,7 +135,10 @@ These items are not decided. Do not treat any of them as a requirement.
 | Design system | proposed | shadcn/ui on Tailwind v4 with CSS-variable tokens, enforced by real ESLint rules so a violation fails lint, the quality gate, and CI (`lint:design`, implemented in M1; see [docs/quality.md](docs/quality.md)). Decided by the owner on 2026-12-19: a Grok Bot-like light theme (main) and a Linear-like dark theme as token sets over the same layout, tweakcn used once only to generate the initial tokens, and the layout structure (bot roster left, chat center, right panel for the bot's screen with status/preview/takeover, routines list whose position is not decided). The ESLint plugin (`eslint-plugin-better-tailwindcss`), the spacing scale (4px grid with a fixed step list), and the other token scales and lint rules are no longer open: owner-delegated decisions on 2026-12-19, made by the assistant on the owner's explicit delegation. Remaining: owner acceptance of the ADR as a whole ([0013](docs/adr/0013-design-system.md)). |
 | M1 workspace and tooling | proposed | Defaults used by the M1 code ([0014](docs/adr/0014-m1-workspace-and-tooling.md)): one Cargo workspace plus a pnpm `web/` package; SQLx migrations; offline codegen (Prost with vendored `protoc`, local Buf with Protobuf-ES); strict wire validation; ephemeral Unix-socket PostgreSQL for tests; loopback-only Caddy with an internal CA; web shell served by Vite, not the engine; no stylelint, an empty inline `style` allowlist, and a zero disable budget. The owner approved these as M1 defaults on 2026-12-19 and confirmed the licensing items (AGPL-3.0-or-later for the root, engine, `proto/`, and `web/`; no shared code linked into the Apache-2.0 node); the ADR itself is not accepted. |
 | Routines list placement | open | Not placed in the M1 web shell ([0013](docs/adr/0013-design-system.md)). |
-| M2 engine core | proposed | Defaults used by the M2 code ([0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md)). Directed by the owner on 2026-12-19: one shared conversation (bots, sessions, events) per engine for all active devices, with the acting device recorded on every event; any active device may decide a pending approval, first decision wins; only risk-classified actions need approval, not every shell command or write. Pairing details, the socket protocol, and the AI adapters are drafted defaults; the ADR is not accepted. |
+| M2 engine core | proposed | Defaults used by the M2 code ([0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md)). Directed by the owner on 2026-12-19: one shared conversation (bots, sessions, events) per engine for all active devices, with the acting device recorded on every event; any active device may decide a pending approval, first decision wins; only risk-classified actions need approval, not every shell command or write. Also approved by the owner: AI credentials sealed in PostgreSQL under an external key with files only in RAM during a run, and AI CLIs only through the opt-in build arguments `INSTALL_CODEX_CLI` and `INSTALL_CLAUDE_CLI` for private builds. Pairing details, the socket protocol, and the rest of the AI adapters are drafted defaults; the ADR is not accepted. |
+| M3 self-hosted nodes | proposed | Defaults used by the M3 code ([0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). Approved by the owner on 2026-12-19 as defaults: nodes pair pending and are approved in the app (all scopes preselected) or by the CLI; the node offers shell and files by default and screen only when configured; scope checks and the rooted file API are independent of action approval, which never overrides them; shell access is the OS user's authority, not a sandbox; one outbound link with an independent Apache-2.0 codec carries MCP and RFB, with no inbound node ports; one authenticated viewer per node is relayed to a configured local VNC port; VNC credentials and screen-driver setup stay with the operator. Drafted, not approved: Cua Driver as the only Computer Use backend (no AGPL `cua-perception` or SoM package, no Cua Spaces or `cuabot`), the action set and limits, and the installer and VM image definition. The ADR is not accepted. |
+| Viewing on macOS and Windows nodes | open | The relay needs a VNC server on the node's loopback; how macOS and Windows nodes provide one is not decided ([0008](docs/adr/0008-screen-control-and-viewing.md)). |
+| Node key rotation | open | A node key lives in a 0600 state file until the node is revoked; there is no rotation ([0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). |
 | Risky actions | proposed | Classification in [0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md) item 6: destructive deletion, credential and key access, system path writes, external transfers, privilege elevation, and opaque execution. It is a heuristic, not a sandbox ([docs/security.md](docs/security.md#m2-risky-actions)). Completeness is open. |
 | Device management in the app | open | [0007](docs/adr/0007-pairing-and-authentication.md) plans listing and revocation in the app; M2 offers them only through the operator CLI. |
 
@@ -127,7 +156,14 @@ These items are not decided. Do not treat any of them as a requirement.
   user interacts only with the engine.
 - **node**: A computer (physical machine or VM) that the engine controls. It
   provides screen, browser, shell, and file capabilities and connects
-  outbound to the engine.
+  outbound to the engine. In M3 it is the `croffle-node` program, started
+  by the operator, acting as the OS user that runs it.
+- **scope**: A capability granted to one node: `shell`, `files`, or
+  `screen`. A node can use only scopes that are both granted in the engine
+  and offered in its own configuration. A **pending** node has no granted
+  scopes yet.
+- **node root**: The directory (`CROFFLE_NODE_ROOT`) where a node runs shell
+  commands and below which its file access is confined.
 - **bot**: An agent configured in the engine, with its own chat, memory,
   routines, and optionally its own LLM account.
 - **session**: A per-bot workspace on a node. One node can hold sessions for
@@ -142,14 +178,15 @@ These items are not decided. Do not treat any of them as a requirement.
   event's `actor_id`.
 - **approval**: A pending decision on a risky action. Any active device can
   approve or deny it; the first decision wins.
-- **action**: A `/run`, `/write`, or `/read` chat command meant for a node,
-  as opposed to chat for the AI.
+- **action**: A `/run`, `/write`, `/read`, or `/computer` chat command meant
+  for a node, as opposed to chat for the AI.
 - **event log**: The append-only record of everything that happens in the
   engine. Clients read it as a stream from a cursor and can resume where they
   stopped.
 - **Computer Use**: The ability of an LLM agent to operate a computer through
   screen, mouse, keyboard, browser, shell, and file actions. Nodes expose it
-  to the engine as an MCP server.
+  to the engine as an MCP server; in M3 screen input goes through Cua
+  Driver.
 - **channel**: An external chat service (Slack, Discord, Telegram) through
   which bots receive events and reply.
 - **routine**: A scheduled or triggered task that a bot runs without a direct

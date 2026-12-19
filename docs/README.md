@@ -1,11 +1,12 @@
 # Documentation index
 
 croffle is pre-alpha. The milestone M1 skeleton (engine health check with a
-local-network address policy, minimal node binary, protobuf pipeline, static
-web shell, local Compose stack, quality runner) and the M2 engine core
-(pairing, shared event log, chat, approvals; no node execution) are the only
-code; everything else described here is planned, not implemented. Start with
-[CONTEXT.md](../CONTEXT.md).
+local-network address policy, protobuf pipeline, static web shell, local
+Compose stack, quality runner), the M2 engine core (pairing, shared event
+log, chat, approvals), and the M3 self-hosted node (outbound node link,
+scoped shell, file, and Computer Use actions, screen relay) are the only
+code; everything else described here is planned, not implemented. Start
+with [CONTEXT.md](../CONTEXT.md).
 
 ## Documents
 
@@ -14,7 +15,7 @@ code; everything else described here is planned, not implemented. Start with
 | [CONTEXT.md](../CONTEXT.md) | Product scope, current status, decided and open items, glossary. |
 | [AGENTS.md](../AGENTS.md) | Working rules for agents and contributors, including commit rules. |
 | [quality.md](quality.md) | Shared quality contract and gate commands (proposed). |
-| [security.md](security.md) | Threat-model notes, security rules, and M1/M2 boundaries (living skeleton). |
+| [security.md](security.md) | Threat-model notes, security rules, and M1 to M3 boundaries (living skeleton). |
 | [SECURITY.md](../SECURITY.md) | How to report a vulnerability. |
 | [adr/0000-template.md](adr/0000-template.md) | Template for new decision records. |
 
@@ -27,7 +28,7 @@ the project owner has not accepted yet; it is not a requirement.
 | Number | Title | Status |
 |---|---|---|
 | [0001](adr/0001-product-scope-and-architecture.md) | Product scope and architecture | accepted |
-| [0002](adr/0002-engine-runtime.md) | Engine runtime | accepted |
+| [0002](adr/0002-engine-runtime.md) | Engine runtime | accepted; CLI credential storage and installation refined by 0016 (owner-approved) |
 | [0003](adr/0003-transport-and-wire-format.md) | Transport and wire format | accepted |
 | [0004](adr/0004-database.md) | Database | accepted |
 | [0005](adr/0005-client-app-and-ui-stack.md) | Client app and UI stack | accepted |
@@ -41,7 +42,8 @@ the project owner has not accepted yet; it is not a requirement.
 | [0013](adr/0013-design-system.md) | Design system | proposed |
 | [0014](adr/0014-m1-workspace-and-tooling.md) | M1 workspace layout and tooling | proposed |
 | [0015](adr/0015-local-network-transport-and-ingress.md) | Local network transport and ingress policy | proposed |
-| [0016](adr/0016-m2-core-pairing-events-chat-approvals.md) | M2 core: pairing, shared event log, chat, and approvals | proposed |
+| [0016](adr/0016-m2-core-pairing-events-chat-approvals.md) | M2 core: pairing, shared event log, chat, and approvals | proposed; sealed AI credentials and opt-in CLI build approved by the owner |
+| [0017](adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md) | M3 self-hosted nodes, Computer Use, and the licensing boundary | proposed; node trust and transport defaults approved by the owner |
 
 ## Adding an ADR
 

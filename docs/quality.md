@@ -3,8 +3,9 @@
 - Status: proposed
 - Date: 2026-12-19
 
-The gates below are implemented for the milestone M1 skeleton and the M2
-engine core by one root runner and a GitHub Actions workflow. The contract
+The gates below are implemented for the milestone M1 skeleton, the M2
+engine core, and the M3 self-hosted node by one root runner and a GitHub
+Actions workflow. The contract
 stays proposed and becomes binding once the project owner accepts it. The
 tooling choices behind it are proposed defaults in
 [ADR 0014](adr/0014-m1-workspace-and-tooling.md). A
@@ -19,7 +20,8 @@ the others.
 | App | Language / stack | Planned in |
 |---|---|---|
 | engine | Rust (axum) | [ADR 0002](adr/0002-engine-runtime.md) |
-| node | Rust in M1 (language not decided by an ADR) | [ADR 0001](adr/0001-product-scope-and-architecture.md), [ADR 0014](adr/0014-m1-workspace-and-tooling.md) |
+| node | Rust since M1 (language not decided by an ADR) | [ADR 0001](adr/0001-product-scope-and-architecture.md), [ADR 0014](adr/0014-m1-workspace-and-tooling.md), [ADR 0017](adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md) |
+| image (installer, VM seed) | POSIX `sh` and Bash scripts | [ADR 0017](adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md) |
 | proto (shared schema) | protobuf, Prost (Rust) and Protobuf-ES (TypeScript) | [ADR 0003](adr/0003-transport-and-wire-format.md), [ADR 0014](adr/0014-m1-workspace-and-tooling.md) |
 | web UI and Tauri shell | React + Vite + TypeScript; Tauri v2 not set up yet | [ADR 0005](adr/0005-client-app-and-ui-stack.md) |
 
@@ -65,7 +67,7 @@ prints a summary of the gates that passed. Gates, in order:
 | 7 | Lint, web, including the design-system gate | `pnpm --dir web run lint` |
 | 8 | Type check, Rust | `cargo check --workspace --all-targets --locked` |
 | 9 | Type check, web | `pnpm --dir web run typecheck` |
-| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI adapter contract, wire interop) | `cargo test --workspace --locked` |
+| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI adapter contract, wire interop, node link and screen relay, node program) | `cargo test --workspace --locked` |
 | 11 | Tests, web (Vitest and design rule tests) | `pnpm --dir web run test` |
 | 12 | Build, Rust release | `cargo build --workspace --release --locked` |
 | 13 | Build, web | `pnpm --dir web run build` |
@@ -89,7 +91,21 @@ prints a summary of the gates that passed. Gates, in order:
   applies only `0001`; every other test applies all migrations. WebSocket
   tests run a real server on loopback. AI adapter tests run fake
   executables only; no test calls a real Codex or Claude Code CLI, logs
-  in, or uses real credentials.
+  in, or uses real credentials. Node link and screen relay tests
+  (`nodes.rs`, `viewer.rs`) use mock nodes on loopback.
+- **Node tests.** Unit tests in `node/src/` and integration tests in
+  `node/tests/` (`cli.rs`, `client.rs`) run in gate 10. They use mock
+  engines, a mock VNC server, and throwaway directories on loopback; the
+  Computer Use tests run a fake `cua-driver` executable on Unix only. No
+  test touches a real screen, VNC server, Cua Driver, or remote host. Both
+  the engine and the node check the node wire format against the same
+  byte fixtures, written separately into each side's tests.
+- **Image tests (separate, not a gate).** `bash image/tests/run.sh` tests
+  the node installer, the VM seed builder, and first-boot bundle
+  verification offline with fake artifacts; `docker`, `curl`, `wget`, and
+  `xorriso` are replaced by stubs that fail the run if called. It is not
+  part of `pnpm quality` or CI in M3, and it needs no network. The image
+  scripts have no format or lint gate.
 - **CI.** [`.github/workflows/quality.yml`](../.github/workflows/quality.yml)
   runs `pnpm quality` on `ubuntu-24.04` for pushes to `main`, pull requests,
   and manual runs, with read-only `contents` permission. It uses the
@@ -152,7 +168,10 @@ Enforcement details and what is still unverified are listed in
   one conversation visible to every paired device, a key that cannot
   manage other or revoked devices, approval by a different active device,
   first-decision-wins races, and the risk classifier's allow and gate
-  table, including bypass attempts.
+  table, including bypass attempts. For M3 it means pending nodes, scope
+  grants and withdrawals, revoked nodes and devices, scope intersection on
+  both sides, root escapes in file paths, shell timeouts and output
+  bounds, and malformed or oversized node frames.
 - Tests never use real accounts, real customer data, or production services.
 - No test without an assertion, and no test that merely mirrors the
   implementation.
@@ -166,8 +185,11 @@ Enforcement details and what is still unverified are listed in
   it exists.
 - For docs-only changes, verify links, status values, consistency, and the
   diff; no code gates are needed.
-- The runner and CI cover the M1 skeleton and the M2 engine core. Real AI
-  CLIs, a node, and a connected web client are not covered. Starting the
-  Compose stack is not a gate; `docker compose ... config` validation and
-  any local run are reported separately (see
+- The runner and CI cover the M1 skeleton, the M2 engine core, and the M3
+  node against mocks. Real AI CLIs, a real desktop, VNC server, or Cua
+  Driver, Windows and macOS node runs, and a connected web client are not
+  covered. Starting the Compose stack, building an opt-in AI CLI image,
+  building or booting the VM image, and `bash image/tests/run.sh` are not
+  gates; `docker compose ... config` validation, the image tests, and any
+  local run are reported separately (see
   [security.md](security.md#implementation-boundaries)).
