@@ -26,6 +26,7 @@ vi.mock("../storage", () => ({
 const TOKEN = "cd".repeat(32);
 const KEY = "ef".repeat(32);
 const OTHER_KEY = "12".repeat(32);
+const REVOKED = `{"id":2,"kind":"device","revoked":true}`;
 const ORIGIN = window.location.origin;
 
 type Payload = Envelope["payload"];
@@ -354,8 +355,9 @@ describe("pairing and authentication", () => {
     expect(saveKey).not.toHaveBeenCalled();
   });
 
-  it("fails closed when the key cannot be stored", async () => {
+  it("fails closed and undoes the pairing when the key cannot be stored", async () => {
     vi.mocked(saveKey).mockRejectedValue(new Error("keychain"));
+    route("POST", "/api/devices/2/revoke", 200, REVOKED);
     const { engine, state } = client();
     engine.start();
     await settle();
@@ -366,17 +368,128 @@ describe("pairing and authentication", () => {
       key: "",
       error: MESSAGES.saveFailed,
     });
+    expect(calls.at(-1)).toEqual({
+      method: "POST",
+      url: "/api/devices/2/revoke",
+      authorization: `Bearer ${KEY}`,
+      body: "{}",
+    });
     expect(FakeSocket.sockets).toHaveLength(0);
   });
 
-  it("reports an unreadable stored key instead of pairing silently", async () => {
+  it("names the device to revoke when undoing a pairing fails", async () => {
+    vi.mocked(saveKey).mockRejectedValue(new Error("keychain"));
+    route("POST", "/api/devices/2/revoke", 503, `{"error":"unavailable"}`);
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    engine.pair(TOKEN);
+    await settle();
+    expect(state()).toMatchObject({
+      status: "unpaired",
+      key: "",
+      error: MESSAGES.stranded(2),
+    });
+    expect(state().error).toContain("croffle-engine revoke 2");
+    expect(state().error).not.toContain(KEY);
+  });
+
+  it("keeps the existing pairing when a new key cannot be stored", async () => {
+    route(
+      "POST",
+      "/api/pair",
+      200,
+      `{"id":5,"key":"${OTHER_KEY}","kind":"device"}`,
+    );
+    route("POST", "/api/devices/5/revoke", 200, REVOKED);
+    const { engine, state, socket } = await online([event(1n, "user")]);
+    vi.mocked(saveKey).mockRejectedValue(new Error("keychain"));
+    engine.pair(TOKEN);
+    await settle();
+    expect(calls.at(-1)).toMatchObject({
+      url: "/api/devices/5/revoke",
+      authorization: `Bearer ${OTHER_KEY}`,
+    });
+    expect(clearKey).not.toHaveBeenCalled();
+    expect(socket.closed).toBe(false);
+    expect(state()).toMatchObject({
+      status: "online",
+      key: KEY,
+      error: MESSAGES.saveFailed,
+    });
+    expect(state().events).toHaveLength(1);
+  });
+
+  it("undoes a pairing that completes after disconnect", async () => {
+    route("POST", "/api/devices/2/revoke", 200, REVOKED);
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    engine.pair(TOKEN);
+    engine.disconnect();
+    await settle();
+    expect(saveKey).not.toHaveBeenCalled();
+    expect(calls.map((call) => call.url)).toEqual([
+      "/api/pair",
+      "/api/devices/2/revoke",
+    ]);
+    expect(state()).toMatchObject({ status: "unpaired", key: "", error: null });
+    expect(FakeSocket.sockets).toHaveLength(0);
+  });
+
+  it("refuses to pair without a supported key store and keeps the token unused", async () => {
+    vi.mocked(loadKey).mockRejectedValue(
+      new Error("The system keychain is unavailable.", {
+        cause: "unsupported",
+      }),
+    );
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    expect(state()).toMatchObject({
+      status: "unpaired",
+      error: MESSAGES.storeUnsupported,
+    });
+    engine.pair(`${ORIGIN}/#pair=${TOKEN}`);
+    await settle();
+    expect(calls).toEqual([]);
+    expect(saveKey).not.toHaveBeenCalled();
+    expect(state()).toMatchObject({
+      status: "unpaired",
+      error: MESSAGES.storeUnsupported,
+    });
+  });
+
+  it("refuses to pair while the key store cannot be read", async () => {
     vi.mocked(loadKey).mockRejectedValue(new Error("corrupt"));
     const { engine, state } = client();
     engine.start();
     await settle();
     expect(state()).toMatchObject({
       status: "unpaired",
-      error: MESSAGES.loadFailed,
+      error: MESSAGES.storeFailed,
+    });
+    engine.pair(TOKEN);
+    await settle();
+    expect(loadKey).toHaveBeenCalledTimes(2);
+    expect(calls).toEqual([]);
+    expect(state().error).toBe(MESSAGES.storeFailed);
+  });
+
+  it("keeps a pairing found when the key store recovers", async () => {
+    vi.mocked(loadKey)
+      .mockRejectedValueOnce(new Error("locked"))
+      .mockResolvedValueOnce(OTHER_KEY);
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    engine.pair(TOKEN);
+    await settle();
+    expect(calls.some((call) => call.url === "/api/pair")).toBe(false);
+    expect(state()).toMatchObject({
+      status: "connecting",
+      key: OTHER_KEY,
+      error: null,
     });
   });
 

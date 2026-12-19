@@ -50,9 +50,11 @@ export const MESSAGES = {
     "This link pairs a node, not an app. Use it with croffle-node pair and ask for a new device link.",
   pairLimited: "Too many pairing attempts. Wait a minute and try again.",
   saveFailed:
-    "Could not store the device key on this device. Pair again with a new link.",
-  loadFailed:
-    "The stored device key could not be read. Pair this device again.",
+    "Could not store the device key on this device, so the new pairing was undone. Fix the key store, then pair again with a new link.",
+  storeFailed:
+    "The device key store could not be read, so pairing is blocked and the link was not used. Unlock the system keychain or clear this site's stored data, then try again.",
+  storeUnsupported:
+    "This device has no supported secure key store, so it cannot be paired here. The link was not used; open it in a browser or the desktop app.",
   clearFailed:
     "Could not remove the stored device key. Close the app and try again.",
   unauthorized:
@@ -65,6 +67,8 @@ export const MESSAGES = {
   limited: "Too many requests. Wait a moment and try again.",
   invalid: "The engine refused this request. Check it and try again.",
   unavailable: "The engine could not finish this request. Try again.",
+  stranded: (id: number) =>
+    `Could not undo the new pairing: device ${String(id)} is still active. Revoke device ${String(id)} from another paired device or with croffle-engine revoke ${String(id)}.`,
 } as const;
 
 export interface Snapshot {
@@ -80,6 +84,7 @@ export interface Snapshot {
 }
 
 type Resource = "bots" | "nodes" | "devices";
+type Blocked = "unsupported" | "failed" | null;
 
 function codeMessage(code: string): string {
   switch (code) {
@@ -103,8 +108,10 @@ export class EngineClient {
   readonly #listeners = new Set<() => void>();
 
   #running = false;
-  #loading: Promise<void> | null = null;
+  #loading: Promise<Blocked> | null = null;
   #loaded = false;
+  /** Why the key store cannot be used; pairing is refused while set. */
+  #blocked: Blocked = null;
   #pairing = false;
   /** Bumped on disconnect, so a pairing still in flight is discarded. */
   #epoch = 0;
@@ -322,17 +329,27 @@ export class EngineClient {
     }
   }
 
-  #load(): Promise<void> {
+  /** Loads the stored key once; resolves to why the store is unusable. */
+  #load(): Promise<Blocked> {
     this.#loading ??= (async () => {
-      let key: string | null = null;
+      let key: string | null;
       try {
         key = await loadKey();
         if (key !== null && !isKey(key)) {
-          key = null;
-          this.#error = MESSAGES.loadFailed;
+          throw new Error("unreadable device key");
         }
-      } catch {
-        this.#error = MESSAGES.loadFailed;
+        if (this.#blocked !== null) {
+          this.#error = null;
+        }
+        this.#blocked = null;
+      } catch (error) {
+        key = null;
+        // The native shell rejects with the keychain's code as the cause.
+        this.#blocked =
+          error instanceof Error && error.cause === "unsupported"
+            ? "unsupported"
+            : "failed";
+        this.#error = this.#blockedMessage();
       }
       this.#loaded = true;
       if (key !== null && this.#key === "") {
@@ -340,20 +357,25 @@ export class EngineClient {
         this.#connect();
       }
       this.#emit();
+      return this.#blocked;
     })();
     return this.#loading;
   }
 
   async #redeem(token: string): Promise<void> {
     const epoch = this.#epoch;
-    let key: string;
+    if (!(await this.#storeReady())) {
+      this.#pairing = false;
+      this.#error = this.#blockedMessage();
+      this.#emit();
+      return;
+    }
+    let paired: api.Paired;
     try {
-      await this.#load();
-      const paired = await api.redeem(token);
+      paired = await api.redeem(token);
       if (paired.kind !== "device") {
         throw new api.RequestError(0, "node");
       }
-      key = paired.key;
     } catch (error) {
       this.#pairing = false;
       this.#error = this.#pairingMessage(error);
@@ -361,29 +383,68 @@ export class EngineClient {
       return;
     }
     if (epoch !== this.#epoch) {
-      this.#pairing = false;
-      this.#emit();
+      // Disconnected meanwhile: the new device must not stay paired.
+      await this.#undo(paired, null);
       return;
     }
     try {
-      await saveKey(key);
+      await saveKey(paired.key);
     } catch {
-      this.#pairing = false;
-      this.#error = MESSAGES.saveFailed;
-      this.#emit();
+      // The previous key, if any, stays in use.
+      await this.#undo(paired, MESSAGES.saveFailed);
+      return;
+    }
+    if (epoch !== this.#epoch) {
+      this.#forget(null);
+      await this.#undo(paired, null);
       return;
     }
     this.#pairing = false;
-    if (epoch !== this.#epoch) {
-      // Disconnected meanwhile: the new key must not stay stored either.
-      this.#forget(this.#error);
-      return;
-    }
     this.#close();
     this.#clearData();
-    this.#key = key;
+    this.#key = paired.key;
     this.#error = null;
     this.#connect();
+    this.#emit();
+  }
+
+  /**
+   * Whether the key store can hold a new key, checked before a token is
+   * redeemed so that a refused store never consumes it. A store that failed
+   * to load is retried once; if the retry finds an existing pairing, that
+   * pairing is kept and nothing is redeemed.
+   */
+  async #storeReady(): Promise<boolean> {
+    const blocked = await this.#load();
+    if (blocked !== "failed") {
+      return blocked === null;
+    }
+    this.#loading = null;
+    const retried = await this.#load();
+    return retried === null && this.#key === "";
+  }
+
+  #blockedMessage(): string | null {
+    switch (this.#blocked) {
+      case "unsupported":
+        return MESSAGES.storeUnsupported;
+      case "failed":
+        return MESSAGES.storeFailed;
+      case null:
+        return null;
+    }
+  }
+
+  /** Revokes a device this client paired but cannot keep, with its own key. */
+  async #undo(paired: api.Paired, error: string | null): Promise<void> {
+    let undone = true;
+    try {
+      await api.revokeDevice(paired.key, paired.id);
+    } catch {
+      undone = false;
+    }
+    this.#pairing = false;
+    this.#error = undone ? error : MESSAGES.stranded(paired.id);
     this.#emit();
   }
 

@@ -28,6 +28,7 @@ export class RequestError extends Error {
 }
 
 export interface Paired {
+  id: number;
   key: string;
   kind: string;
 }
@@ -186,11 +187,10 @@ function errorCode(raw: string): string {
 export async function redeem(token: string): Promise<Paired> {
   const fields = record(await request("POST", "/api/pair", null, { token }));
   const key = text(fields["key"]);
-  id(fields["id"]);
   if (!isKey(key)) {
     throw invalid();
   }
-  return { key, kind: text(fields["kind"]) };
+  return { id: id(fields["id"]), key, kind: text(fields["kind"]) };
 }
 
 export async function listBots(key: string): Promise<Bot[]> {
