@@ -51,7 +51,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0010](adr/0010-licensing-and-contributions.md) | Licensing and contributions | accepted; AI CLIs in the operator's private image by default noted from 0021 (proposed, owner-directed) |
 | [0011](adr/0011-telemetry-and-crash-reports.md) | Telemetry and crash reports | accepted; M5 implementation defaults in 0019 (proposed) |
 | [0012](adr/0012-security-principles.md) | Security principles | accepted; AI credentials in CLI profile directories (0021, owner-directed) are not encrypted at rest, open |
-| [0013](adr/0013-design-system.md) | Design system | proposed |
+| [0013](adr/0013-design-system.md) | Design system | proposed; visual direction (thin lines) superseded by 0024 (proposed, owner-directed) |
 | [0014](adr/0014-m1-workspace-and-tooling.md) | M1 workspace layout and tooling | proposed |
 | [0015](adr/0015-local-network-transport-and-ingress.md) | Local network transport and ingress policy | proposed |
 | [0016](adr/0016-m2-core-pairing-events-chat-approvals.md) | M2 core: pairing, shared event log, chat, and approvals | proposed; pairing request shape superseded by 0020 (proposed); AI adapters, credential import, and unstored deltas superseded by 0021 (proposed, owner-directed) |
@@ -62,6 +62,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0021](adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md) | M6 AI engines: CLI login, multiple accounts, streaming, and default egress | proposed; CLIs by default without redistribution, default egress, CLI login without import, no tokens in the database, multiple accounts with fallback, streaming, and one settings table directed by the owner; unreachable channel commands in item 11 superseded by 0023 (proposed) |
 | [0022](adr/0022-node-onboarding.md) | Node onboarding: default state path, in-app node links, and clipboard pairing | proposed; default state path, token off the command line, and in-app one-liners directed by the owner |
 | [0023](adr/0023-agent-channel-tools.md) | Agent channel tools: say, react, and recent for the AI agent, not the user | proposed; owner-directed 2026-12-20 that channel actions are agent commands (removes the user `/say`/`/react` path); helper CLI, `/recent`, and gating details are drafted defaults |
+| [0024](adr/0024-tonal-chat-app-design.md) | Tonal chat-app visual direction | proposed; tonal, borderless chat-app direction owner-directed 2026-12-20; roles, radii, and live-only times drafted |
 
 ## Adding an ADR
 

@@ -11,6 +11,15 @@
   implemented the decided rules (see
   [M1 implementation status](#m1-implementation-status)); implementation is
   not acceptance.
+- Note (2026-12-20): the project owner replaced the visual direction. The
+  proposed [0024](0024-tonal-chat-app-design.md) supersedes owner decision
+  1 (Grok Bot-like light theme with thin lines, Linear-like dark theme
+  with thin borders and a dense layout), owner-delegated item 7, and the
+  sentence "A thin-border look is preferred." in the token table: regions
+  are now separated by background tone, without decorative borders, in a
+  chat-app layout. 0024 also adds tonal color roles and the radius steps
+  `xl` 16px and `2xl` 24px. The rest of this ADR stands; the text below
+  is unchanged and keeps the 2026-12-19 direction as history.
 
 ## Context
 
