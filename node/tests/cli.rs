@@ -276,16 +276,23 @@ async fn run_closes_the_link_and_exits_cleanly_on_sigterm() {
         .status()
         .expect("kill");
     assert!(killed.success());
+    // Like a real engine, keep reading after the close frame: that sends the
+    // close reply, and the stream must then end without a reset.
+    let mut closed = false;
     loop {
         match tokio::time::timeout(WAIT, socket.next())
             .await
             .expect("node closes")
         {
-            Some(Ok(Message::Close(_))) | None => break,
+            Some(Ok(Message::Close(_))) => closed = true,
+            None => break,
             Some(Ok(_)) => {}
             Some(Err(error)) => panic!("{error}"),
         }
     }
+    assert!(closed, "the node sends a close frame");
+    // A real engine drops the connection once the handshake is done.
+    drop(socket);
     let status = tokio::time::timeout(WAIT, child.wait())
         .await
         .expect("exits")

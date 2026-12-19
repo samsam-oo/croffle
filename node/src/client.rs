@@ -678,7 +678,12 @@ async fn session(config: &Arc<Config>, shutdown: &mut watch::Receiver<bool>) -> 
         },
         () = stopped(shutdown) => {
             // Best effort: the process is stopping either way.
-            let _ = timeout(CLOSE_TIMEOUT, socket.close(None)).await;
+            let _ = timeout(CLOSE_TIMEOUT, async {
+                if socket.close(None).await.is_ok() {
+                    while let Some(Ok(_)) = socket.next().await {}
+                }
+            })
+            .await;
             return Outcome::Shutdown;
         }
     };
@@ -693,13 +698,13 @@ async fn session(config: &Arc<Config>, shutdown: &mut watch::Receiver<bool>) -> 
             format!("serving {}", scope_names(effective))
         }
     ));
-    let (sink, stream) = socket.split();
+    let (sink, mut stream) = socket.split();
     let (tx, rx) = mpsc::channel(OUTBOUND_QUEUE);
     let (stop, stopped) = oneshot::channel();
     let mut writer = tokio::spawn(write(sink, rx, stopped));
     let outcome = serve(
         config,
-        stream,
+        &mut stream,
         tx,
         granted,
         effective,
@@ -707,12 +712,18 @@ async fn session(config: &Arc<Config>, shutdown: &mut watch::Receiver<bool>) -> 
         &mut writer,
     )
     .await;
-    if stop.send(()).is_ok() {
-        // The writer sends a close frame; give it a moment, then drop it.
-        if timeout(CLOSE_TIMEOUT, &mut writer).await.is_err() {
-            writer.abort();
-        }
+    // The writer may already be gone; then there is nobody to stop.
+    let _ = stop.send(());
+    // A handle that `serve` already saw finish must not be polled again.
+    if !writer.is_finished() && timeout(CLOSE_TIMEOUT, &mut writer).await.is_err() {
+        writer.abort();
     }
+    // Finish the closing handshake: read until the engine's close reply (or
+    // its end of stream), so neither side sees a reset without a close.
+    let _ = timeout(CLOSE_TIMEOUT, async {
+        while let Some(Ok(_)) = stream.next().await {}
+    })
+    .await;
     outcome
 }
 
@@ -747,7 +758,7 @@ fn closed(frame: Option<&CloseFrame>, ready: bool) -> Outcome {
 /// Serves one ready link until it ends.
 async fn serve(
     config: &Arc<Config>,
-    mut stream: SplitStream<Socket>,
+    stream: &mut SplitStream<Socket>,
     tx: mpsc::Sender<Frame>,
     granted: u32,
     effective: u32,
@@ -835,7 +846,8 @@ fn error_response(id: u64, message: &str) -> String {
     .to_string()
 }
 
-/// Sends queued frames and keepalive pings until stopped, then closes.
+/// Sends queued frames and keepalive pings until stopped or until every
+/// sender is gone, then starts the closing handshake.
 async fn write(
     mut sink: SplitSink<Socket, Message>,
     mut rx: mpsc::Receiver<Frame>,
@@ -845,15 +857,12 @@ async fn write(
     loop {
         let message = tokio::select! {
             biased;
-            _ = &mut stop => {
-                // Best effort: the link is ending either way.
-                let _ = sink.send(Message::Close(None)).await;
-                return;
-            }
+            _ = &mut stop => break,
             frame = rx.recv() => match frame.map(|frame| wire::encode(&frame)) {
                 Some(Ok(raw)) => Message::Binary(raw.into()),
                 Some(Err(_)) => continue,
-                None => return,
+                // The session dropped its senders: it is over as well.
+                None => break,
             },
             _ = ping.tick() => Message::Ping(Bytes::new()),
         };
@@ -861,6 +870,8 @@ async fn write(
             return;
         }
     }
+    // Best effort: the link is ending either way.
+    let _ = sink.send(Message::Close(None)).await;
 }
 
 #[cfg(test)]

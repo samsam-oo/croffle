@@ -265,6 +265,12 @@ async fn next_frame(socket: &mut Socket) -> Frame {
     }
 }
 
+/// Reads until the node ends the link, answering its close frame as a real
+/// engine does, then drops the connection.
+async fn finish(mut socket: Socket) {
+    while let Some(Ok(_)) = timeout(WAIT, socket.next()).await.expect("link ends") {}
+}
+
 async fn send(socket: &mut Socket, frame: Frame) {
     let raw = wire::encode(&frame).expect("encode");
     socket
@@ -340,13 +346,20 @@ async fn serves_tasks_within_granted_and_local_scopes_and_stops_gracefully() {
     assert!(!marker.exists(), "the command must not run");
 
     stop.send(true).expect("stop");
+    // Reading on after the close frame sends the close reply; the stream
+    // must then end without a reset.
+    let mut closed = false;
     loop {
         match timeout(WAIT, socket.next()).await.expect("node closes") {
-            Some(Ok(Message::Close(_))) | None => break,
+            Some(Ok(Message::Close(_))) => closed = true,
+            None => break,
             Some(Ok(_)) => {}
             Some(Err(error)) => panic!("{error}"),
         }
     }
+    assert!(closed, "the node sends a close frame");
+    // A real engine drops the connection once the handshake is done.
+    drop(socket);
     assert_eq!(
         timeout(WAIT, node).await.expect("stops").expect("join"),
         Ok(())
@@ -367,16 +380,19 @@ async fn pending_node_reconnects_when_the_grant_changes() {
         reason: "".into(),
     };
     socket.close(Some(grant_changed)).await.expect("close");
+    finish(socket).await;
 
     let mut socket = accept(&listener).await;
     expect_auth(&mut socket, wire::SHELL | wire::FILES).await;
     send(&mut socket, frame("ready", 0, "", wire::SHELL)).await;
     // A different grant without a close also forces a fresh link.
     send(&mut socket, frame("ready", 0, "", wire::FILES)).await;
+    finish(socket).await;
     let mut socket = accept(&listener).await;
     expect_auth(&mut socket, wire::SHELL | wire::FILES).await;
 
     stop.send(true).expect("stop");
+    finish(socket).await;
     assert_eq!(
         timeout(WAIT, node).await.expect("stops").expect("join"),
         Ok(())
@@ -395,6 +411,7 @@ async fn rejected_key_stops_the_node() {
         reason: "".into(),
     };
     socket.close(Some(rejected)).await.expect("close");
+    finish(socket).await;
     let result = timeout(WAIT, node).await.expect("ends").expect("join");
     assert!(result.is_err());
 }
@@ -410,10 +427,12 @@ async fn protocol_violations_end_the_link_and_retry() {
         .send(Message::Text("ready".into()))
         .await
         .expect("send");
+    finish(socket).await;
     // The node drops the link and retries after the first backoff step.
     let mut socket = accept(&listener).await;
     expect_auth(&mut socket, wire::FILES).await;
     stop.send(true).expect("stop");
+    finish(socket).await;
     assert_eq!(
         timeout(WAIT, node).await.expect("stops").expect("join"),
         Ok(())
