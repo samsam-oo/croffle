@@ -17,9 +17,14 @@
 //!
 //! Clients may send `Ping` (echoed), `SendChat` (streamed `Delta` frames,
 //! then the stored events), and `Decide`. An action the chat layer releases
-//! is answered with a `result` event saying no node is available: the engine
-//! never executes commands itself. Failures are reported as `Error` frames
-//! with a [`Fault`] code and nothing else; frame contents are never logged.
+//! (allowed by the classifier or approved) is sent as an MCP task to a node
+//! through [`Hub::execute`](crate::nodes::Hub::execute); the engine never
+//! executes commands itself. Its output is stored as a `result` event, a
+//! failure as an `error` event with the [`Fault`] code, both with the
+//! releasing device as actor. Approved actions run in the background, at
+//! most [`MAX_DISPATCHES`] per connection, so the connection keeps serving
+//! meanwhile. Failures are reported as `Error` frames with a [`Fault`] code
+//! and nothing else; frame contents are never logged.
 
 use std::time::Duration;
 
@@ -47,8 +52,9 @@ pub const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Time one outgoing frame may take before a stalled client is dropped.
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
-/// Text of the `result` event for an action no node can run yet.
-pub const NODE_UNAVAILABLE: &str = "node unavailable";
+/// Approved actions one connection may have running at once; further
+/// decisions get `limited` until one finishes.
+pub const MAX_DISPATCHES: usize = 4;
 
 /// Streamed pieces buffered between the adapter and the socket.
 const DELTA_QUEUE: usize = 32;
@@ -167,6 +173,10 @@ impl Connection {
         poll.reset();
         let mut job: Option<Job> = None;
         let mut subscribed = true;
+        // Outcomes of approved actions running in the background. The
+        // capacity covers every running dispatch, so a send never waits.
+        let (finished, mut outcomes) = mpsc::channel(MAX_DISPATCHES);
+        let mut dispatching = 0;
         loop {
             tokio::select! {
                 payload = self.receive() => match payload? {
@@ -179,9 +189,24 @@ impl Connection {
                         }
                         job = Some(self.start(send).await?);
                     }
-                    Payload::Decide(decide) => self.decide(decide, job.as_mut()).await?,
+                    Payload::Decide(decide) => {
+                        let outcome = if dispatching < MAX_DISPATCHES {
+                            let dispatched = self.decide(decide, &finished).await;
+                            dispatching += usize::from(matches!(dispatched, Ok(true)));
+                            dispatched.map(drop)
+                        } else {
+                            Err(Fault::Limited)
+                        };
+                        self.deliver(job.as_mut()).await?;
+                        self.report(outcome).await?;
+                    }
                     _ => return Err(Fault::Invalid.into()),
                 },
+                Some(outcome) = outcomes.recv(), if dispatching > 0 => {
+                    dispatching -= 1;
+                    self.deliver(job.as_mut()).await?;
+                    self.report(outcome).await?;
+                }
                 Some(step) = async { Some(job.as_mut()?.step().await) }, if job.is_some() => match step {
                     Step::Delta(text) => {
                         let session_id = job.as_ref().map_or(0, |running| running.session_id);
@@ -299,20 +324,31 @@ impl Connection {
         }
     }
 
-    async fn decide(&mut self, decide: v1::Decide, job: Option<&mut Job>) -> Result<(), Stop> {
+    /// Records a decision and, when approved, dispatches the action in the
+    /// background; its outcome arrives on `finished`. Returns whether an
+    /// action was dispatched.
+    async fn decide(
+        &mut self,
+        decide: v1::Decide,
+        finished: &mpsc::Sender<Result<(), Fault>>,
+    ) -> Result<bool, Fault> {
         self.state.auth.check(self.device, Kind::Device).await?;
-        let outcome = match self
+        let Some(action) = self
             .state
             .chat
             .decide(self.device, decide.approval_id, decide.approve)
-            .await
-        {
-            Ok(Some(action)) => release(&self.state, self.device, action, decide.approval_id).await,
-            Ok(None) => Ok(()),
-            Err(fault) => Err(fault),
+            .await?
+        else {
+            return Ok(false);
         };
-        self.deliver(job).await?;
-        self.report(outcome).await
+        let (state, device, finished) = (self.state.clone(), self.device, finished.clone());
+        // Detached: an approved action still runs and records its outcome
+        // when this connection goes away.
+        tokio::spawn(async move {
+            let outcome = release(&state, device, action, decide.approval_id).await;
+            let _ = finished.send(outcome).await;
+        });
+        Ok(true)
     }
 
     /// Streams one adapter piece, split to the wire limit on character
@@ -365,8 +401,10 @@ impl Connection {
     }
 }
 
-/// Records that `action` cannot run: no node is connected in M2. Checks the
-/// device first so that a revoked device releases nothing.
+/// Runs `action` on a node for `device` and records the node's output as a
+/// `result` event, or the failure as an `error` event with its code. The
+/// device is checked before dispatch and again before anything is stored,
+/// so a revoked device releases and records nothing.
 async fn release(
     state: &AppState,
     device: i64,
@@ -374,16 +412,24 @@ async fn release(
     approval_id: i64,
 ) -> Result<(), Fault> {
     state.auth.check(device, Kind::Device).await?;
+    let (kind, text) = match state.nodes.execute(&state.pool, device, &action.text).await {
+        Ok(mut output) => {
+            output.truncate(output.floor_char_boundary(MAX_CHAT_TEXT_BYTES));
+            ("result", output)
+        }
+        Err(fault) => ("error", fault.code().to_owned()),
+    };
+    state.auth.check(device, Kind::Device).await?;
     state
         .events
         .append(
             device,
             v1::Event {
-                kind: "result".to_owned(),
+                kind: kind.to_owned(),
                 bot_id: action.bot_id,
                 session_id: action.session_id,
                 approval_id,
-                text: NODE_UNAVAILABLE.to_owned(),
+                text,
                 ..v1::Event::default()
             },
         )

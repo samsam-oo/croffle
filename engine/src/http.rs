@@ -1,12 +1,16 @@
 //! HTTP routes and request hardening.
 //!
 //! Routes: `/healthz` (readiness), `POST /api/pair`, `GET`/`POST /api/bots`
-//! (see [`crate::api`]), and `GET /ws` (see [`crate::socket`]). Every HTTP
-//! response carries restrictive security headers and no CORS headers, so
-//! browsers keep the default same-origin policy. Only the two JSON `POST`
-//! routes accept a request body, bounded by [`MAX_JSON_BYTES`]. The API and
-//! socket routes take no query string (credentials never travel in URLs) and
-//! refuse browser requests whose `Origin` is not the engine's own.
+//! (see [`crate::api`]), `GET /api/nodes` and `POST /api/nodes/{id}/scopes`
+//! (see [`crate::nodes`]), `GET /ws` (see [`crate::socket`]),
+//! `GET /api/nodes/{id}/screen` (see [`crate::viewer`]), and the node link
+//! `GET /node` (see [`crate::nodes`]). Every HTTP response carries
+//! restrictive security headers and no CORS headers, so browsers keep the
+//! default same-origin policy. Only the JSON `POST` routes accept a request
+//! body, bounded by [`MAX_JSON_BYTES`]. The API and socket routes take no
+//! query string (credentials never travel in URLs) and refuse browser
+//! requests whose `Origin` is not the engine's own; the node link refuses
+//! every request that carries an `Origin`, since nodes are never browsers.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,7 +29,8 @@ use crate::auth::Auth;
 use crate::chat::Chat;
 use crate::events::Events;
 use crate::ingress::ClientAddr;
-use crate::{Fault, api, db, socket};
+use crate::nodes::Hub;
+use crate::{Fault, api, db, nodes, socket, viewer};
 
 /// Longest accepted request target (path plus query), in bytes.
 pub const MAX_URI_LEN: usize = 2048;
@@ -46,7 +51,8 @@ const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
     (header::REFERRER_POLICY, "no-referrer"),
 ];
 
-/// Routes that accept a JSON body with `POST`.
+/// Routes that accept a JSON body with `POST`, besides
+/// `/api/nodes/{id}/scopes`.
 const JSON_ROUTES: [&str; 2] = ["/api/pair", "/api/bots"];
 
 /// Shared state of the HTTP layer.
@@ -56,12 +62,19 @@ pub struct AppState {
     pub(crate) auth: Auth,
     pub(crate) events: Events,
     pub(crate) chat: Chat,
+    pub(crate) nodes: Hub,
 }
 
 impl AppState {
     /// State whose bots answer with the [`ai::Echo`] adapter.
     pub fn new(pool: PgPool) -> Self {
         Self::with_adapter(pool, Arc::new(ai::Echo))
+    }
+
+    /// The node hub that routes actions and screen streams to connected
+    /// nodes.
+    pub fn nodes(&self) -> &Hub {
+        &self.nodes
     }
 
     /// State whose bots answer with `adapter`, for example the one
@@ -72,6 +85,7 @@ impl AppState {
             auth: Auth::new(pool.clone()),
             chat: Chat::new(pool.clone(), events.clone(), adapter),
             events,
+            nodes: Hub::default(),
             pool,
         }
     }
@@ -87,11 +101,24 @@ pub fn router(state: AppState) -> Router {
                 .post(api::create_bot)
                 .fallback(method_not_allowed),
         )
+        .route("/api/nodes", get(nodes::list).fallback(method_not_allowed))
+        .route(
+            "/api/nodes/{id}/scopes",
+            post(nodes::set_scopes).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/nodes/{id}/screen",
+            get(viewer::upgrade).fallback(method_not_allowed),
+        )
         .route("/ws", get(socket::upgrade).fallback(method_not_allowed))
         .route_layer(middleware::from_fn(guard));
+    let node = Router::new()
+        .route("/node", get(nodes::upgrade).fallback(method_not_allowed))
+        .route_layer(middleware::from_fn(node_guard));
     Router::new()
         .route("/healthz", get(healthz).fallback(method_not_allowed))
         .merge(guarded)
+        .merge(node)
         .fallback(not_found)
         .layer(middleware::from_fn(harden))
         .layer(middleware::from_fn(access_log))
@@ -109,6 +136,18 @@ async fn guard(request: Request, next: Next) -> Response {
         .get::<ClientAddr>()
         .is_some_and(|client| same_origin(request.headers(), client));
     if !same {
+        return fault(Fault::Forbidden);
+    }
+    next.run(request).await
+}
+
+/// Checks of the node link: no query string and no `Origin` at all, so no
+/// web page can open a node connection.
+async fn node_guard(request: Request, next: Next) -> Response {
+    if request.uri().query().is_some() {
+        return fault(Fault::Invalid);
+    }
+    if request.headers().contains_key(header::ORIGIN) {
         return fault(Fault::Forbidden);
     }
     next.run(request).await
@@ -256,7 +295,7 @@ pub(crate) fn forbidden() -> Response {
 /// any, fits [`MAX_JSON_BYTES`]. Chunked bodies are bounded while reading.
 fn accepts_body(request: &Request) -> bool {
     request.method() == Method::POST
-        && JSON_ROUTES.contains(&request.uri().path())
+        && json_route(request.uri().path())
         && request
             .headers()
             .get_all(header::CONTENT_LENGTH)
@@ -269,6 +308,15 @@ fn accepts_body(request: &Request) -> bool {
                     .and_then(|length| length.parse::<usize>().ok())
                     .is_some_and(|length| length <= MAX_JSON_BYTES)
             })
+}
+
+/// Whether `path` is a route that takes a JSON body.
+fn json_route(path: &str) -> bool {
+    JSON_ROUTES.contains(&path)
+        || path
+            .strip_prefix("/api/nodes/")
+            .and_then(|rest| rest.strip_suffix("/scopes"))
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn declares_body(request: &Request) -> bool {
@@ -432,6 +480,31 @@ mod tests {
         assert!(!accepts_body(&req(Method::GET, "/api/bots", Some("1"))));
         assert!(!accepts_body(&req(Method::POST, "/healthz", Some("1"))));
         assert!(!accepts_body(&req(Method::POST, "/api/pair/", Some("1"))));
+        assert!(accepts_body(&req(
+            Method::POST,
+            "/api/nodes/12/scopes",
+            Some("1024")
+        )));
+        assert!(!accepts_body(&req(
+            Method::POST,
+            "/api/nodes/12/scopes",
+            Some("1025")
+        )));
+        for path in [
+            "/api/nodes//scopes",
+            "/api/nodes/x/scopes",
+            "/api/nodes/1/2/scopes",
+            "/api/nodes/1/screen",
+            "/api/nodes",
+            "/node",
+        ] {
+            assert!(!accepts_body(&req(Method::POST, path, Some("1"))), "{path}");
+        }
+        assert!(!accepts_body(&req(
+            Method::GET,
+            "/api/nodes/12/scopes",
+            Some("1")
+        )));
     }
 
     #[test]

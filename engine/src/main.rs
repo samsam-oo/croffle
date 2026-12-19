@@ -14,6 +14,11 @@
 //!   - `devices`: list paired devices and nodes as `<id> <kind>
 //!     <active|revoked>`, without key material;
 //!   - `revoke <id>`: revoke a device or node;
+//!   - `grant <id> <scopes>`: set the scopes of a paired, active node to a
+//!     comma-separated set of `shell`, `files`, and `screen`, or `none` to
+//!     withdraw them all. A connected node is disconnected and picks up the
+//!     new grant when it reconnects. Paired devices can grant in the app too;
+//!     either way the node's own configured scopes still bound what it does;
 //!   - `import <codex|claude>`: store an AI account credential read from
 //!     stdin (never from arguments, which other local users can see).
 //!
@@ -27,20 +32,21 @@ use std::sync::Arc;
 use croffle_engine::Fault;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::config::{self, Config};
-use croffle_engine::{ai, db, healthcheck, http, logging, server};
+use croffle_engine::{ai, db, healthcheck, http, logging, node_wire, nodes, server};
 use sqlx::PgPool;
 use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
-const USAGE: &str = "usage: croffle-engine [healthcheck | pair <device|node> <base-url> | devices | revoke <id> | import <codex|claude>]";
+const USAGE: &str = "usage: croffle-engine [healthcheck | pair <device|node> <base-url> | devices | revoke <id> | grant <id> <shell,files,screen|none> | import <codex|claude>]";
 
 /// An operator command run against the database.
 enum Operation {
     Pair { kind: Kind, origin: String },
     Devices,
     Revoke(i64),
+    Grant { node: i64, scopes: u32 },
     Import(&'static str),
 }
 
@@ -86,18 +92,42 @@ fn parse(args: &[OsString]) -> Result<Command, Option<&'static str>> {
             ))?,
         },
         ["devices"] => Operation::Devices,
-        ["revoke", id] => Operation::Revoke(
-            Some(*id)
-                .filter(|id| id.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|id| id.parse().ok())
-                .filter(|id| *id > 0)
-                .ok_or(None)?,
-        ),
+        ["revoke", id] => Operation::Revoke(parse_id(id).ok_or(None)?),
+        ["grant", id, scopes] => Operation::Grant {
+            node: parse_id(id).ok_or(None)?,
+            scopes: parse_scopes(scopes).ok_or(Some(
+                "scopes must be `none` or a comma-separated set of shell, files, and screen",
+            ))?,
+        },
         ["import", "codex"] => Operation::Import("codex"),
         ["import", "claude"] => Operation::Import("claude"),
         _ => return Err(None),
     };
     Ok(Command::Operate(operation))
+}
+
+/// A positive decimal ID without sign or other characters.
+fn parse_id(id: &str) -> Option<i64> {
+    Some(id)
+        .filter(|id| id.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|id| id.parse().ok())
+        .filter(|id| *id > 0)
+}
+
+/// `none`, or a comma-separated set of distinct scope names.
+fn parse_scopes(text: &str) -> Option<u32> {
+    if text == "none" {
+        return Some(0);
+    }
+    text.split(',').try_fold(0, |scopes, name| {
+        let scope = match name {
+            "shell" => node_wire::SHELL,
+            "files" => node_wire::FILES,
+            "screen" => node_wire::SCREEN,
+            _ => return None,
+        };
+        ((scopes & scope) == 0).then_some(scopes | scope)
+    })
 }
 
 /// The origin pairing links are built on, or `None` when `base` is not a
@@ -180,6 +210,7 @@ async fn execute(pool: &PgPool, operation: Operation) -> Result<(), Option<Fault
             }
         }
         Operation::Revoke(id) => auth.revoke(id).await?,
+        Operation::Grant { node, scopes } => nodes::grant(pool, node, scopes).await?,
         Operation::Import(provider) => {
             let limit = u64::try_from(ai::MAX_CREDENTIAL + 1).unwrap_or(u64::MAX);
             let mut bytes = Zeroizing::new(Vec::new());
@@ -393,6 +424,24 @@ mod tests {
             parse(&["import", "claude"]),
             Ok(Command::Operate(Operation::Import("claude")))
         ));
+        for (scopes, expected) in [
+            ("none", 0),
+            ("shell", node_wire::SHELL),
+            ("files,shell", node_wire::SHELL | node_wire::FILES),
+            (
+                "shell,files,screen",
+                node_wire::SHELL | node_wire::FILES | node_wire::SCREEN,
+            ),
+        ] {
+            assert!(
+                matches!(
+                    parse(&["grant", "7", scopes]),
+                    Ok(Command::Operate(Operation::Grant { node: 7, scopes: granted }))
+                        if granted == expected
+                ),
+                "{scopes}"
+            );
+        }
         for bad in [
             &["pair", "admin", "http://localhost:8080"][..],
             &["pair", "device"][..],
@@ -404,6 +453,18 @@ mod tests {
             &["import", "other"][..],
             &["import", "codex", "secret"][..],
             &["devices", "extra"][..],
+            &["grant", "7"][..],
+            &["grant", "0", "shell"][..],
+            &["grant", "x", "shell"][..],
+            &["grant", "7", ""][..],
+            &["grant", "7", "all"][..],
+            &["grant", "7", "Shell"][..],
+            &["grant", "7", "shell,"][..],
+            &["grant", "7", "shell,,files"][..],
+            &["grant", "7", "shell,shell"][..],
+            &["grant", "7", "shell, files"][..],
+            &["grant", "7", "none,shell"][..],
+            &["grant", "7", "shell", "files"][..],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }

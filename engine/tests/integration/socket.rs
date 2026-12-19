@@ -5,8 +5,9 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
+use croffle_engine::Fault;
 use croffle_engine::auth::{Auth, Credentials, Kind};
-use croffle_engine::socket::{NODE_UNAVAILABLE, PROTOCOL};
+use croffle_engine::socket::PROTOCOL;
 use croffle_proto::v1::envelope::Payload;
 use croffle_proto::v1::{self, Envelope};
 use croffle_proto::{MAX_ENVELOPE_BYTES, decode_envelope, encode_envelope};
@@ -432,10 +433,11 @@ async fn approvals_are_shared_and_first_decision_wins() {
     let (mut b, _, _) = Client::connect(addr, &second.key, 0).await;
     let session_id = bootstrap[1].session_id;
 
-    // An ordinary action is released at once and reported as unrunnable.
+    // An ordinary action is released at once; without a connected node it
+    // ends with an `unavailable` error event.
     a.send(send_chat(session_id, "/run pwd")).await;
-    let result = last_event(&a.until(is_kind("result")).await).clone();
-    assert_eq!(result.text, NODE_UNAVAILABLE);
+    let result = last_event(&a.until(is_kind("error")).await).clone();
+    assert_eq!(result.text, Fault::Unavailable.code());
     assert_eq!(result.approval_id, 0);
     assert_eq!(result.actor_id, first.id);
 
@@ -453,12 +455,12 @@ async fn approvals_are_shared_and_first_decision_wins() {
         approve: true,
     }))
     .await;
-    let decided = b.until(is_kind("result")).await;
+    let decided = b.until(is_kind("error")).await;
     let decided: Vec<&v1::Event> = events(&decided);
     let tail = &decided[decided.len() - 2..];
     assert_eq!(tail[0].kind, "approval_approved");
     assert_eq!(tail[0].actor_id, second.id);
-    assert_eq!(tail[1].text, NODE_UNAVAILABLE);
+    assert_eq!(tail[1].text, Fault::Unavailable.code());
     assert_eq!(tail[1].approval_id, requested.approval_id);
     assert_eq!(tail[1].actor_id, second.id);
 
@@ -494,7 +496,9 @@ async fn approvals_are_shared_and_first_decision_wins() {
     assert_eq!(last_event(&after).actor_id, second.id);
     let rest = b.settle(3).await;
     assert!(
-        events(&rest).iter().all(|event| event.kind != "result"),
+        events(&rest)
+            .iter()
+            .all(|event| !matches!(event.kind.as_str(), "result" | "error")),
         "{rest:?}"
     );
 

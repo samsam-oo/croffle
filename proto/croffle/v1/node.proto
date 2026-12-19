@@ -1,0 +1,49 @@
+// croffle node link, version 1.
+//
+// A paired node (ADR 0007) opens an outbound WebSocket to the engine at
+// `/node` and exchanges one binary NodeFrame per WebSocket message. Keepalive
+// uses WebSocket ping and pong, not frames. The node (Apache-2.0) implements
+// this contract independently; it neither includes nor builds this file.
+//
+// Every frame is at most 131072 bytes, canonically encoded (fields in tag
+// order, defaults omitted, no unknown or repeated fields). Fields a kind does
+// not use must be zero or empty. Receivers reject any other frame.
+//
+// Scope bits: 1 shell, 2 files, 4 screen. No other bit may be set.
+//
+// Kinds:
+//   auth    node to engine, first frame. text: the node key, 64 lowercase
+//           hexadecimal characters. scopes: scopes the node offers.
+//   ready   engine to node. scopes: effective scopes, zero while the node
+//           waits for approval.
+//   task    engine to node. id: positive, equal to the numeric JSON-RPC id.
+//           text: one MCP JSON-RPC 2.0 request, 1 to 32768 bytes of UTF-8.
+//   result  node to engine. id: the task id. text: the JSON-RPC response,
+//           1 to 32768 bytes of UTF-8.
+//   open    engine to node. id: positive screen stream id.
+//   opened  node to engine. id: the stream id, sent once the local stream is
+//           connected.
+//   close   either direction. id: the stream id.
+//   rfb     either direction. id: the stream id. data: 1 to 65536 bytes of
+//           the stream.
+//
+// The schema compatibility policy is still open (ADR 0003), so field numbers
+// and semantics are not stable yet.
+
+syntax = "proto3";
+
+package croffle.v1;
+
+// One frame of the node link.
+message NodeFrame {
+  // Frame kind: auth, ready, task, result, open, opened, close, or rfb.
+  string kind = 1;
+  // Task or stream id; positive where the kind uses it.
+  uint64 id = 2;
+  // Node key (auth) or JSON-RPC message (task, result).
+  string text = 3;
+  // Stream bytes (rfb).
+  bytes data = 4;
+  // Scope bitmask (auth, ready).
+  uint32 scopes = 5;
+}

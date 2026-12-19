@@ -7,6 +7,9 @@
 //! - `POST /api/bots` `{"name":"…"}` adds a bot with a session and answers
 //!   `201 {"session_id":n}`.
 //!
+//! The node routes in [`crate::nodes`] reuse `device`, `read_json`, and
+//! `respond` from here.
+//!
 //! The bot routes need `Authorization: Bearer <key>` of an active device;
 //! node keys are refused. Request bodies must be `application/json`, at most
 //! [`MAX_JSON_BYTES`](crate::http::MAX_JSON_BYTES), and contain exactly the
@@ -103,7 +106,7 @@ pub(crate) async fn create_bot(State(state): State<AppState>, request: Request) 
 }
 
 /// The active device named by exactly one `Authorization: Bearer <key>`.
-async fn device(state: &AppState, headers: &HeaderMap) -> Result<i64, Fault> {
+pub(crate) async fn device(state: &AppState, headers: &HeaderMap) -> Result<i64, Fault> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let (Some(value), None) = (values.next(), values.next()) else {
         return Err(Fault::Unauthorized);
@@ -123,7 +126,7 @@ async fn device(state: &AppState, headers: &HeaderMap) -> Result<i64, Fault> {
 /// Reads a JSON object of at most [`MAX_JSON_BYTES`] into `T`, rejecting
 /// other media types, other JSON values, unknown or duplicate fields, and
 /// trailing data.
-async fn read_json<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
+pub(crate) async fn read_json<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
     let is_json = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -160,7 +163,7 @@ async fn read_json<T: DeserializeOwned>(request: Request) -> Result<T, Response>
     serde_json::from_slice(&bytes).map_err(|_| http::fault(Fault::Invalid))
 }
 
-fn respond(status: StatusCode, body: &impl Serialize) -> Response {
+pub(crate) fn respond(status: StatusCode, body: &impl Serialize) -> Response {
     match serde_json::to_vec(body) {
         Ok(bytes) => http::json(status, bytes),
         Err(_) => http::fault(Fault::Unavailable),

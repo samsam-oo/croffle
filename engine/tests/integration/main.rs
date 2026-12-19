@@ -14,5 +14,7 @@ mod chat;
 mod events;
 mod http;
 mod ingress;
+mod nodes;
 mod socket;
 mod support;
+mod viewer;

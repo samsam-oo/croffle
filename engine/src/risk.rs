@@ -7,12 +7,19 @@
 //! - `/run <shell command>`
 //! - `/write <path>` followed by a newline and the file contents
 //! - `/read <path>`
+//! - `/computer <JSON object>`: one Computer Use input action for the node's
+//!   `computer` tool, for example `/computer {"type":"click","x":10,"y":20}`
 //!
 //! Each form also accepts a target node as `/run@<node-id>`. An empty
-//! command, a missing path, a `/write` without a newline, or a node id that is
-//! not a positive integer makes the message plain chat.
+//! command, a missing path, a `/write` without a newline, a `/computer`
+//! argument that does not start with `{`, or a node id that is not a
+//! positive integer makes the message plain chat. The node validates the
+//! action object itself.
 //!
-//! Actions run without approval unless they fall into a gated category:
+//! Every `/computer` action needs approval: each one (click, move, scroll,
+//! type, key, hotkey) is input to the node's screen, which can do anything
+//! the logged-in user can. Other actions run without approval unless they
+//! fall into a gated category:
 //!
 //! - **Deletion**: `rm`, `del`, `Remove-Item`, `find -delete`, `git clean`,
 //!   `git reset --hard`, disk and filesystem tools.
@@ -63,9 +70,20 @@ pub struct Request<'a> {
 /// The operation a node action asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op<'a> {
-    Run { command: &'a str },
-    Write { path: &'a str, contents: &'a str },
-    Read { path: &'a str },
+    Run {
+        command: &'a str,
+    },
+    Write {
+        path: &'a str,
+        contents: &'a str,
+    },
+    Read {
+        path: &'a str,
+    },
+    /// Computer Use input; `action` is the JSON object text, unvalidated.
+    Computer {
+        action: &'a str,
+    },
 }
 
 /// Parses a chat message as a node action; `None` means plain chat.
@@ -96,6 +114,9 @@ pub fn parse(text: &str) -> Option<Request<'_>> {
                 contents,
             }
         }
+        "computer" => Op::Computer {
+            action: Some(body.trim()).filter(|action| action.starts_with('{'))?,
+        },
         _ => return None,
     };
     Some(Request { node, op })
@@ -116,6 +137,7 @@ impl Request<'_> {
                 has_control(path) || sensitive_word(path) || write_risky(path, false)
             }
             Op::Read { path } => has_control(path) || sensitive_word(path),
+            Op::Computer { .. } => true,
         }
     }
 }
@@ -625,6 +647,12 @@ mod tests {
             "/run@+1 ls",
             "/delete x",
             "/RUN rm x",
+            "/computer",
+            "/computer   ",
+            "/computer click",
+            "/computer [1]",
+            "/computer@0 {}",
+            "/computers {}",
         ] {
             assert_eq!(parse(text), None, "{text:?}");
             assert!(!requires_approval(text), "{text:?}");
@@ -658,6 +686,32 @@ mod tests {
                 node: Some(3),
                 op: Op::Read { path: "README.md" },
             })
+        );
+        assert_eq!(
+            parse("/computer@4  {\"type\":\"key\",\"key\":\"Return\"}\n"),
+            Some(Request {
+                node: Some(4),
+                op: Op::Computer {
+                    action: "{\"type\":\"key\",\"key\":\"Return\"}"
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn computer_input_needs_approval() {
+        check(
+            &[
+                "/computer {\"type\":\"click\",\"x\":10,\"y\":20}",
+                "/computer {\"type\":\"move\",\"x\":0,\"y\":0}",
+                "/computer {\"type\":\"scroll\",\"x\":1,\"y\":1,\"direction\":\"down\"}",
+                "/computer {\"type\":\"type\",\"text\":\"hello\"}",
+                "/computer {\"type\":\"key\",\"key\":\"Return\"}",
+                "/computer {\"type\":\"hotkey\",\"keys\":[\"ctrl\",\"c\"]}",
+                "/computer@2 {\"type\":\"unknown\"}",
+                "/computer {not json",
+            ],
+            true,
         );
     }
 

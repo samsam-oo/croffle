@@ -14,6 +14,20 @@ use prost::Message;
 /// Generated types for the `croffle.v1` protobuf package.
 pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/croffle.v1.rs"));
+
+    /// Shows only the lengths of `text` and `data`, which carry node keys,
+    /// JSON-RPC payloads, and screen bytes that must not reach logs.
+    impl std::fmt::Debug for NodeFrame {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("NodeFrame")
+                .field("kind", &self.kind)
+                .field("id", &self.id)
+                .field("text_len", &self.text.len())
+                .field("data_len", &self.data.len())
+                .field("scopes", &self.scopes)
+                .finish()
+        }
+    }
 }
 
 use v1::Envelope;

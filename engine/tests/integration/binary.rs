@@ -75,6 +75,11 @@ async fn unknown_arguments_are_usage_errors() {
         &["revoke"][..],
         &["revoke", "abc"][..],
         &["revoke", "0"][..],
+        &["grant"][..],
+        &["grant", "1"][..],
+        &["grant", "0", "shell"][..],
+        &["grant", "1", "root"][..],
+        &["grant", "1", "shell,shell"][..],
         &["import"][..],
         &["import", "other"][..],
     ] {
@@ -140,21 +145,49 @@ async fn operator_commands_pair_list_and_revoke() {
         .expect("the printed token pairs a device");
     let node = run(&["pair", "node", "https://engine.example.com"], &env).await;
     assert!(node.status.success(), "{node:?}");
-    assert!(
-        stdout(&node).starts_with("https://engine.example.com/#pair="),
-        "{node:?}"
-    );
+    let node_token = stdout(&node)
+        .strip_prefix("https://engine.example.com/#pair=")
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .map(str::to_owned)
+        .expect("one node pairing link on stdout");
+    let paired_node = Auth::new(pool.clone())
+        .redeem(&node_token, IpAddr::V4(Ipv4Addr::LOCALHOST))
+        .await
+        .expect("the printed token pairs a node");
 
     let listed = run(&["devices"], &env).await;
     assert!(listed.status.success(), "{listed:?}");
-    assert_eq!(stdout(&listed), format!("{} device active\n", paired.id));
+    assert_eq!(
+        stdout(&listed),
+        format!(
+            "{} device active\n{} node active\n",
+            paired.id, paired_node.id
+        )
+    );
     assert!(!combined(&listed).contains(&paired.key));
+
+    // Scopes are granted to nodes only, and withdrawn with `none`.
+    let node_id = paired_node.id.to_string();
+    for scopes in ["shell,files,screen", "files", "none"] {
+        let granted = run(&["grant", &node_id, scopes], &env).await;
+        assert!(granted.status.success(), "{scopes}: {granted:?}");
+        assert!(granted.stdout.is_empty(), "{granted:?}");
+    }
+    let refused = run(&["grant", &paired.id.to_string(), "shell"], &env).await;
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(
+        combined(&refused).contains("failed: invalid"),
+        "{refused:?}"
+    );
 
     let id = paired.id.to_string();
     let revoked = run(&["revoke", &id], &env).await;
     assert!(revoked.status.success(), "{revoked:?}");
     let listed = run(&["devices"], &env).await;
-    assert_eq!(stdout(&listed), format!("{id} device revoked\n"));
+    assert_eq!(
+        stdout(&listed),
+        format!("{id} device revoked\n{} node active\n", paired_node.id)
+    );
     assert!(
         Auth::new(pool.clone()).verify(&paired.key).await.is_err(),
         "a revoked key no longer verifies"

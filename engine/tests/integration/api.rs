@@ -224,6 +224,72 @@ async fn browsers_may_only_call_from_the_engines_own_origin() {
     harness.finish().await;
 }
 
+/// The node routes keep the API's request policy; the node link refuses
+/// every browser, even one from the engine's own origin.
+#[tokio::test]
+async fn node_routes_are_guarded() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let invalid = r#"{"error":"invalid"}"#;
+    let forbidden = r#"{"error":"forbidden"}"#;
+    let not_allowed = r#"{"error":"method_not_allowed"}"#;
+    let own = "Origin: http://localhost";
+    let cross = "Origin: https://attacker.example.com";
+
+    for origin in [own, cross, "Origin: null"] {
+        support::request(addr, "GET", "/node", &[origin])
+            .await
+            .assert_json(403, forbidden);
+    }
+    support::request(addr, "GET", "/node?key=x", &[])
+        .await
+        .assert_json(400, invalid);
+    post(addr, "/node", &[JSON], "{}")
+        .await
+        .assert_json(413, r#"{"error":"payload_too_large"}"#);
+    support::request(addr, "POST", "/node", &[])
+        .await
+        .assert_json(405, not_allowed);
+
+    for target in ["/api/nodes", "/api/nodes/1/screen"] {
+        support::request(addr, "GET", &format!("{target}?x=1"), &[])
+            .await
+            .assert_json(400, invalid);
+        support::request(addr, "GET", target, &[cross])
+            .await
+            .assert_json(403, forbidden);
+        support::request(addr, "POST", target, &[])
+            .await
+            .assert_json(405, not_allowed);
+    }
+    support::get(addr, "/api/nodes")
+        .await
+        .assert_json(401, r#"{"error":"unauthorized"}"#);
+
+    let scopes = "/api/nodes/1/scopes";
+    post(addr, scopes, &[JSON, cross], r#"{"scopes":1}"#)
+        .await
+        .assert_json(403, forbidden);
+    post(addr, &format!("{scopes}?x=1"), &[JSON], r#"{"scopes":1}"#)
+        .await
+        .assert_json(400, invalid);
+    let declared = format!(
+        "Content-Length: {}",
+        croffle_engine::http::MAX_JSON_BYTES + 1
+    );
+    support::request(addr, "POST", scopes, &[JSON, &declared])
+        .await
+        .assert_json(413, r#"{"error":"payload_too_large"}"#);
+    post(addr, "/api/nodes/1/screen", &[JSON], "{}")
+        .await
+        .assert_json(413, r#"{"error":"payload_too_large"}"#);
+    let response = support::get(addr, scopes).await;
+    response.assert_json(405, not_allowed);
+    assert_eq!(response.header("allow"), Some("POST"));
+
+    harness.finish().await;
+}
+
 #[tokio::test]
 async fn bots_need_an_active_device_key() {
     let harness = Harness::start().await;
