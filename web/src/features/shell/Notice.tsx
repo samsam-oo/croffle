@@ -1,7 +1,10 @@
 import type { ReactNode } from "react";
 import { cn } from "../../ui";
 
-/** A full-width strip under the top bar for connection problems and pending decisions. */
+/**
+ * A tinted, borderless card under the top bar for connection problems and
+ * pending decisions.
+ */
 export function Notice({
   tone,
   role,
@@ -22,18 +25,20 @@ export function Notice({
       aria-label={label ?? undefined}
       className={cn(
         `
-          flex flex-col gap-2 border-b px-4 py-2 text-sm
-          sm:flex-row sm:items-center sm:justify-between
+          mx-3 mt-3 flex shrink-0 flex-col gap-3 rounded-xl px-4 py-3 text-sm
+          text-foreground
+          sm:mx-5 sm:flex-row sm:items-center sm:justify-between
         `,
-        tone === "warning" && "border-warning/25 bg-warning/10 text-foreground",
-        tone === "destructive" &&
-          "border-destructive/20 bg-destructive/10 text-foreground",
-        tone === "neutral" && "border-border bg-muted text-foreground",
+        tone === "warning" && "bg-warning/10",
+        tone === "destructive" && "bg-destructive/10",
+        tone === "neutral" && "bg-surface",
       )}
     >
       <p className="min-w-0">{children}</p>
       {actions === null ? null : (
-        <div className="flex shrink-0 gap-2">{actions}</div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {actions}
+        </div>
       )}
     </div>
   );

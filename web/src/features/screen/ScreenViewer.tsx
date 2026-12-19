@@ -142,8 +142,8 @@ export function ScreenViewer({
         aria-label={`Screen of ${name}`}
         aria-busy={!live && !over}
         className="
-          relative aspect-video w-full overflow-hidden rounded-md border
-          border-border bg-muted
+          relative aspect-video w-full overflow-hidden rounded-xl
+          bg-surface-sunken
         "
         onKeyDownCapture={(event) => {
           if (interactive && event.key === "Escape" && event.shiftKey) {

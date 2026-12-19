@@ -377,9 +377,7 @@ export function Accounts({
             <div
               role="group"
               aria-label={`Account ${account.label}`}
-              className="
-                flex flex-col gap-2 rounded-md border border-border p-3
-              "
+              className="flex flex-col gap-2 rounded-xl bg-surface-sunken p-3"
             >
               <div className="flex flex-wrap items-center gap-2">
                 <div className="mr-auto flex min-w-0 flex-col wrap-break-word">

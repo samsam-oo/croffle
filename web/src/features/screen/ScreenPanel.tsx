@@ -175,7 +175,9 @@ function NodeRow({
     <div
       role="group"
       aria-labelledby={headingId}
-      className="flex flex-col items-start gap-2 py-3"
+      className="
+        flex flex-col items-start gap-2 rounded-xl bg-surface-raised p-3
+      "
     >
       <div className="flex flex-wrap items-center gap-2">
         <h3 id={headingId} className="text-sm font-medium text-foreground">
@@ -196,8 +198,8 @@ function NodeRow({
 function NodesCard({ engine }: { readonly engine: Engine }) {
   const disabled = engine.status !== "online";
   return (
-    <Card>
-      <CardHeader className="flex-row items-start justify-between gap-2">
+    <Card className="bg-transparent">
+      <CardHeader className="flex-row items-start gap-2 px-3 pt-0">
         <div className="flex flex-col gap-1">
           <CardTitle>Status</CardTitle>
           <CardDescription>
@@ -206,13 +208,13 @@ function NodesCard({ engine }: { readonly engine: Engine }) {
         </div>
         <AddNode engine={engine} />
       </CardHeader>
-      <CardContent>
+      <CardContent className="px-0 pb-0">
         {engine.nodes.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
+          <p className="px-3 text-sm text-muted-foreground">
             No nodes yet. Choose Add node to pair a computer.
           </p>
         ) : (
-          <ul className="flex flex-col divide-y divide-border">
+          <ul className="flex flex-col gap-2">
             {engine.nodes.map((node) => (
               <li key={`${String(node.id)}:${String(node.scopes)}`}>
                 <NodeRow node={node} grant={engine.grant} disabled={disabled} />
@@ -221,7 +223,7 @@ function NodesCard({ engine }: { readonly engine: Engine }) {
           </ul>
         )}
         {disabled ? (
-          <p className="pt-2 text-xs text-muted-foreground">
+          <p className="px-3 pt-2 text-xs text-muted-foreground">
             Changes are possible once the engine is connected.
           </p>
         ) : null}
@@ -234,8 +236,8 @@ function Placeholder({ text }: { readonly text: string }) {
   return (
     <div
       className="
-        flex aspect-video flex-col items-center justify-center gap-2 rounded-md
-        border border-dashed border-border bg-muted p-4 text-center
+        flex aspect-video flex-col items-center justify-center gap-2 rounded-xl
+        bg-surface-sunken p-4 text-center
       "
     >
       <MonitorOff aria-hidden="true" className="size-5 text-muted-foreground" />
@@ -342,14 +344,16 @@ function PreviewCard({ engine }: { readonly engine: Engine }) {
   }
 
   return (
-    <Card>
-      <CardHeader>
+    <Card className="bg-transparent">
+      <CardHeader className="px-3 pt-0">
         <CardTitle>Preview</CardTitle>
         <CardDescription>
           Watch a node’s screen. Take over to use it yourself.
         </CardDescription>
       </CardHeader>
-      <CardContent className="flex flex-col gap-3">{content}</CardContent>
+      <CardContent className="flex flex-col gap-3 px-0 pb-0">
+        {content}
+      </CardContent>
     </Card>
   );
 }
@@ -361,11 +365,11 @@ export function ScreenPanel({ engine }: { readonly engine: Engine }) {
     <aside
       aria-labelledby={headingId}
       className="
-        flex min-h-0 flex-1 flex-col gap-3 p-3
+        flex min-h-0 min-w-0 flex-1 flex-col gap-6 p-3
         lg:overflow-y-auto
       "
     >
-      <h2 id={headingId} className="px-2 text-sm font-semibold text-foreground">
+      <h2 id={headingId} className="px-3 text-sm font-semibold text-foreground">
         Screen
       </h2>
       <NodesCard engine={engine} />

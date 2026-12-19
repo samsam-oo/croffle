@@ -120,7 +120,7 @@ function Command({
       </div>
       <pre
         className="
-          rounded-md border border-border bg-muted px-3 py-2 font-mono text-sm
+          rounded-lg bg-surface-sunken px-3 py-2 font-mono text-sm
           wrap-break-word whitespace-pre-wrap text-foreground
         "
       >

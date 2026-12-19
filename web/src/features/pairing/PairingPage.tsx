@@ -45,7 +45,7 @@ export function PairingPage({
   };
 
   return (
-    <main className="flex flex-1 items-center justify-center p-4">
+    <main className="flex min-w-0 flex-1 items-center justify-center p-4">
       <Card
         className="
           w-full
@@ -58,21 +58,21 @@ export function PairingPage({
           <span
             aria-hidden="true"
             className="
-              mb-2 flex h-10 w-10 items-center justify-center rounded-md border
-              border-border bg-background text-foreground
+              mb-3 flex h-12 w-12 items-center justify-center rounded-full
+              bg-surface-raised text-foreground
             "
           >
             <Link2 className="size-5" />
           </span>
           <CardTitle>
-            <h1 className="text-lg">Pair this device</h1>
+            <h1 className="text-xl">Pair this device</h1>
           </CardTitle>
-          <CardDescription className="flex flex-col gap-2">
+          <CardDescription className="flex flex-col gap-3 pt-1">
             <span>On the engine host, run:</span>
             <code
               className="
-                rounded-md border border-border bg-background px-2 py-1
-                font-mono break-all text-foreground
+                rounded-xl bg-surface-sunken px-4 py-3 font-mono break-all
+                text-foreground
               "
             >
               {"croffle-engine pair device <engine-origin>"}
@@ -121,8 +121,8 @@ export function PairingPage({
                 id={errorId}
                 role="alert"
                 className="
-                  rounded-md border border-destructive/20 bg-destructive/10 px-3
-                  py-2 text-sm text-destructive
+                  rounded-xl bg-destructive/10 px-4 py-3 text-sm
+                  text-destructive
                 "
               >
                 {problem}
