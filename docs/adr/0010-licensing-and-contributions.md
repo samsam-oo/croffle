@@ -9,6 +9,17 @@
   and the web app (`web/`). This does not change the license family or the
   original decision. The node stays under Apache-2.0 and does not link
   root-licensed code ([0014](0014-m1-workspace-and-tooling.md)).
+- Note (2026-12-20): the owner overrode the earlier opt-in answer for the
+  third-party AI CLIs (question 19): the engine image an operator builds
+  on their own machine now installs the pinned, checksum- or
+  signature-verified Codex CLI (Apache-2.0 with bundled third-party
+  components) and Claude Code CLI (proprietary) by default. Such an image
+  is private to that operator and is never pushed, published, or shared;
+  licensing stays clean because croffle does not redistribute either
+  CLI. The VM image export, which is redistributed, builds with both
+  CLIs off. See the proposed
+  [0021](0021-m6-cli-ai-engines-multi-login-and-streaming.md) item 1.
+  The decision below is unchanged.
 
 ## Context
 

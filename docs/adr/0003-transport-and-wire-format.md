@@ -3,6 +3,12 @@
 - Status: accepted
 - Date: 2026-12-19
 - Deciders: project owner
+- Note (2026-12-20): the proposed
+  [0021](0021-m6-cli-ai-engines-multi-login-and-streaming.md) item 8
+  drafts answers to two open questions below: deltas are coalesced into
+  stored `ai_delta` events of at most 16 KiB each, and live subscribers
+  receive those stored events, not uncoalesced deltas. The final reply
+  is preserved exactly across `assistant_part` and `assistant` events.
 
 ## Context
 

@@ -25,6 +25,23 @@
   (item 4).
 - These directions do not accept this ADR as a whole; the remaining
   details are implementation defaults drafted for M5.
+- Note (2026-12-20): since M6
+  ([0021](0021-m6-cli-ai-engines-multi-login-and-streaming.md),
+  proposed) the engine has outbound network access in the default
+  Compose stack (owner-directed) and `deploy/compose.egress.yaml` no
+  longer exists (item 1); the telemetry preference (item 7) and plain
+  channel options such as the sponsor device and linked rooms (item 5)
+  are keys in one `croffle.settings` table (owner-directed), with
+  tokens still only in the environment. The text below is unchanged.
+- Note (2026-12-20): the owner directed that `/say` and `/react` are
+  commands for the AI agent, not typed by the user. The proposed
+  [0023](0023-agent-channel-tools.md) supersedes item 4's device-sent
+  commands and item 8's "channel commands use the existing WebSocket",
+  and, for the agent's pull-only `/recent`, item 3's "never sent to the
+  AI"; channel text still never acts, is never forwarded on its own,
+  and never authorizes anything. Room binding and risk approval stay.
+  This realizes [0009](0009-channels-and-push.md)'s "exposed to bots as
+  command-style adapters". The text below is unchanged.
 
 ## Context
 

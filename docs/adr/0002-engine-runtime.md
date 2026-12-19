@@ -11,6 +11,13 @@
   private operator build that croffle does not redistribute. Details are in
   [0016](0016-m2-core-pairing-events-chat-approvals.md) item 8. The other
   points of this decision are unchanged.
+- Note (2026-12-20): the refinement above is superseded by the proposed
+  [0021](0021-m6-cli-ai-engines-multi-login-and-streaming.md), following
+  the owner's direction of 2026-12-20: no credentials in PostgreSQL, login
+  through each CLI with its auth state in one volume directory per
+  account, the CLIs installed into the operator's local image by default
+  and not redistributed, multiple accounts with ordered fallback, and
+  per-bot accounts. This returns to the original points of this decision.
 
 ## Context
 

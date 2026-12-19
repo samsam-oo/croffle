@@ -33,14 +33,28 @@ tests the M5 services only against local
 mocks: no real Slack, Discord, Telegram, OLLO, or report endpoint has
 been called. Nothing has been tested on a real desktop, VM, or phone;
 the native shell has not been bundled, and its release build has run
-only on Linux under Xvfb with a throwaway Secret Service.
+only on Linux under Xvfb with a throwaway Secret Service. Milestone M6
+replaces the AI adapter: the locally built engine image contains the
+Codex CLI and Claude Code, accounts sign in through the CLI itself from
+the app's Settings (any number per provider), each bot picks its
+provider, model, and account fallback order there, and replies stream
+live to every device and can be stopped. The database keeps only
+account metadata, never a token. Channel posts, reactions, and reading
+a linked room become tools of the AI agent instead of commands you
+type, and a node pairs from an "Add node" command in the app without
+any environment variable. All of it is tested against fake CLI programs
+only; no real Codex or Claude Code login or chat has been run (see
+[docs/ai-engines.md](docs/ai-engines.md)).
 Most documents in this repository describe agreed directions, not
 existing features; see [CONTEXT.md](CONTEXT.md#current-status),
 [ADR 0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md),
 [ADR 0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md),
 [ADR 0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md),
 [ADR 0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md),
-and [ADR 0020](docs/adr/0020-pairing-request-expected-kind.md).
+[ADR 0020](docs/adr/0020-pairing-request-expected-kind.md),
+[ADR 0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md),
+[ADR 0022](docs/adr/0022-node-onboarding.md), and
+[ADR 0023](docs/adr/0023-agent-channel-tools.md).
 
 ## Quick start
 
@@ -68,19 +82,28 @@ from the Vite dev server.
 
 Local Docker Compose stack (engine, PostgreSQL, Caddy). Fill a local `.env`,
 which is never committed, with a fresh `openssl rand -hex 32` value for
-each of `POSTGRES_PASSWORD`, `CROFFLE_DB_PASSWORD`, `CROFFLE_PROXY_KEY`, and
-`CROFFLE_ACCOUNT_KEY`:
+each of `POSTGRES_PASSWORD`, `CROFFLE_DB_PASSWORD`, and `CROFFLE_PROXY_KEY`:
 
 ```sh
 cp .env.example .env              # then replace every placeholder value
 docker compose --env-file .env -f deploy/compose.yaml up --build
 curl http://localhost:8080/healthz
-docker compose --env-file .env -f deploy/compose.yaml down   # -v deletes data
+docker compose --env-file .env -f deploy/compose.yaml down   # -v deletes data and AI logins
 ```
+
+**Upgrading a stack from before M6 deletes its imported AI accounts and
+needs other commands;** follow
+[docs/ai-engines.md](docs/ai-engines.md#upgrading-an-existing-stack)
+instead.
 
 The engine image builds the web UI from the pnpm lockfile and serves it,
 so the app opens at `http://localhost:8080` through the same Caddy
-address as the API. By default only Caddy is published, as plain HTTP on
+address as the API. The build also downloads the pinned Codex CLI and
+Claude Code releases and verifies them, so it needs network access; such
+an image is for your own use only: **never push, publish, or share it**
+(see [AI engines](#ai-engines-codex-and-claude-code)). The engine has
+outbound network access by default, which also reaches your LAN. By
+default only Caddy is published, as plain HTTP on
 `127.0.0.1:8080`. To use it from other devices on a trusted LAN, set
 `CROFFLE_BIND_ADDR` in `.env` to the host's LAN interface address
 (`<LAN_IP>`); never `0.0.0.0`.
@@ -109,15 +132,23 @@ curl --cacert /tmp/croffle-local-root.crt https://localhost:8443/healthz
 
 Operator commands talk to the database directly, need `DATABASE_URL`, and
 apply pending migrations first. Secrets are never passed as arguments. With
-the Compose stack, run them in the engine container:
+the Compose stack, run them in the engine container, where `DATABASE_URL`
+is already set; outside it, a missing `DATABASE_URL` stops the command
+with a line that says what to set. On a fresh stack, pair your first
+device:
 
 ```sh
 dc() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
-dc exec engine croffle-engine pair device http://localhost:8080  # one-time link
+dc exec engine croffle-engine pair device      # one-time link for http://localhost:8080
 dc exec engine croffle-engine devices          # id, kind, active|revoked
 dc exec engine croffle-engine revoke <ID>
-dc exec -T engine croffle-engine import codex < auth.json   # or: import claude
 ```
+
+`pair` prints only the link on standard output and a hint on standard
+error; without an origin it uses `http://localhost:8080`. Common errors
+add a `next:` line that says what to do. `croffle-engine
+import` no longer exists: AI accounts sign in from the app (see
+[AI engines](#ai-engines-codex-and-claude-code)).
 
 The link `http://localhost:8080/#pair=<PAIRING_TOKEN>` is valid once for 5
 minutes and works only on the machine running the stack. To pair a
@@ -149,9 +180,9 @@ non-extractable key in IndexedDB; on a LAN
 `http://` address browsers offer no Web Crypto, so the key is kept in
 clear in `localStorage`. Either way, script running on that address can
 read it; see
-[docs/security.md](docs/security.md#m4-app-and-device-keys). The engine
-uses the `echo` adapter unless `CROFFLE_AI` is `codex` or `claude`; those
-need a private build with the CLI and network egress (below).
+[docs/security.md](docs/security.md#m4-app-and-device-keys). Bots answer
+with `echo`, which repeats the message, until you sign in an AI account
+and choose it for the bot (below).
 
 Validate the Compose file without starting it:
 `docker compose --env-file .env.example -f deploy/compose.yaml config --quiet`.
@@ -203,31 +234,46 @@ anyone on that LAN can read and change plain HTTP traffic. The generated
 `native/gen/` stays untracked. See
 [docs/security.md](docs/security.md#m4-app-and-device-keys).
 
-### Opt-in AI CLIs (private builds only)
+### AI engines: Codex and Claude Code
 
-The default engine image contains no AI CLI. To use Codex or Claude Code,
-build a private image with the CLI installed from the vendor's pinned,
-integrity-checked release, and give the engine network egress. Set
-`INSTALL_CODEX_CLI=1` and/or `INSTALL_CLAUDE_CLI=1` (each `0` or `1`) and
-`CROFFLE_AI=codex` or `claude` in `.env`, then:
+The engine image you build contains the Codex CLI and Claude Code,
+downloaded at build time from their pinned official releases and
+verified (`INSTALL_CODEX_CLI` and `INSTALL_CLAUDE_CLI` in `.env`, each
+`1` by default; `0` leaves that CLI out). croffle does not redistribute
+either: Claude Code is proprietary and Codex bundles third-party
+components, so **never push, publish, or share an image built with
+them**. The build performs no login and the image holds no credentials.
 
-```sh
-dc build engine
-dc -f deploy/compose.egress.yaml up -d      # pass the egress file on every up
-dc exec -T engine croffle-engine import codex < auth.json   # or: import claude
-```
+Sign accounts in from the app, under Settings → "AI engines": "Add and
+sign in" runs the CLI's own login (a link and code shown only on that
+device), and any number of Codex and Claude Code accounts can exist.
+Each account's login stays in its own `0700` directory on the
+`ai-profiles` volume, which is therefore as sensitive as the accounts'
+passwords; PostgreSQL holds only metadata (provider, name, status, last
+check, directory name), never a token. Per bot you pick the provider,
+an optional model, and an ordered account list; on a signed-out, rate
+limited, or exhausted account the engine moves to the next one before
+the reply starts. Replies stream to every device, and "Stop" cancels
+them. `CROFFLE_AI` (`echo`, `codex`, or `claude`) only sets the default
+provider once, for a fresh database.
 
-`dc` is the function defined above. Versions and digests are pinned in
-`deploy/engine.Dockerfile`; to change Codex, pass all three together, for
-example `dc build --build-arg CODEX_CLI_VERSION=<VERSION> --build-arg
-CODEX_CLI_SHA256_AMD64=<SHA256> --build-arg CODEX_CLI_SHA256_ARM64=<SHA256>
-engine` with digests from the official release; Claude Code takes
-`CLAUDE_CLI_VERSION` and is checked against Anthropic's signed release
-manifest. Such an image is for your own use only: do not
-push, publish, or share it (Claude Code is proprietary; Codex bundles
-third-party components). The build performs no login; credentials come
-only from `croffle-engine import` and stay sealed in PostgreSQL. See
-[docs/security.md](docs/security.md#opt-in-ai-clis).
+Versions and digests are pinned in `deploy/engine.Dockerfile`; to change
+Codex, pass all three together, for example `dc build --build-arg
+CODEX_CLI_VERSION=<VERSION> --build-arg CODEX_CLI_SHA256_AMD64=<SHA256>
+--build-arg CODEX_CLI_SHA256_ARM64=<SHA256> engine` with digests from the
+official release; Claude Code takes `CLAUDE_CLI_VERSION` and is checked
+against Anthropic's signed release manifest. `dc` is the function defined
+above.
+
+The engine and the CLIs have outbound network access by default and can
+then reach your LAN and the Docker host; `deploy/compose.isolated.yaml`
+removes all egress (then only `echo` works), and
+[docs/ai-engines.md](docs/ai-engines.md#restricting-egress) has a host
+firewall recipe. That document also covers upgrading, multiple accounts,
+the events a reply writes, and the manual check with real accounts; see
+also [docs/security.md](docs/security.md#m6-ai-clis-and-accounts) and
+[ADR 0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md).
+Real CLI behavior is unverified until that manual check has been run.
 
 ### Channels, OLLO login, and telemetry (optional, mock-tested only)
 
@@ -237,10 +283,9 @@ you set their variables in `.env`; the commented block in
 telemetry choice itself starts on but sends nothing before it is
 answered or without an endpoint. Empty means unset, and a partial or
 malformed set stops the engine at startup without printing the value.
-Any of them needs network egress, so add `deploy/compose.egress.yaml` to
-every `up`
-(`dc -f deploy/compose.egress.yaml up -d`, with `dc` defined above), and
-run only one engine while channels are linked. Tokens are read only from
+They use the engine's default outbound network (none of them works with
+`deploy/compose.isolated.yaml`); run only one engine while channels are
+linked. Tokens are read only from
 the environment, never stored in the database or logged; anyone who can
 read `.env` or the container environment has them. None of this has
 been run against the real services.
@@ -248,10 +293,23 @@ been run against the real services.
 **Channels.** Each platform receives messages from exactly one linked
 room over an outbound connection (no webhook, no public port) and puts
 them into the default bot's conversation, which every paired device
-sees, as external messages. They are never sent to the AI and never run
-anything. Pair a device for the channels to act as, and give its ID
+sees, as external messages. They never run anything and never authorize
+an action; the AI sees them only when it asks for them (below). Pair a
+device for the channels to act as, and give its ID
 (from `croffle-engine devices`) in
 `CROFFLE_CHANNEL_DEVICE`; while that device is revoked, channels stop.
+
+The sponsor and room IDs (never the tokens) are saved in the engine's
+settings at the first start that enables a channel, as a
+`settings_changed` event every device sees. Afterwards
+`CROFFLE_CHANNEL_DEVICE` and the room variables may be left empty, and the
+saved values are used; a set variable replaces the saved value at the
+next start. Saved rooms are reused only for the sponsor that saved them,
+so a new sponsor needs a room variable for every enabled platform. Tokens
+are always required: removing a platform's tokens unlinks it at the next
+start (its saved room ID stays and is reused if the tokens come back
+without a room variable). Tokens without any room, a room variable
+without its tokens, or an inactive sponsor stop the engine at startup.
 
 - Slack (Socket Mode): create an app, enable Socket Mode, and create an
   app-level token with `connections:write` (`CROFFLE_SLACK_APP_TOKEN`).
@@ -276,27 +334,33 @@ anything. Pair a device for the channels to act as, and give its ID
 
 Only text from people is taken: bot messages (the bot's own included),
 edits, and attachments are skipped, and very long messages are cut or
-skipped. Reply from the app's chat:
+skipped. Received messages are marked "External, untrusted" with their
+message ID.
 
-```text
-/say slack Deploy finished.
-/react slack <MESSAGE_ID> thumbsup
-/react discord <MESSAGE_ID> <EMOJI>
-```
-
-Received messages are marked "External, untrusted" and show the
-`/react` line with their message ID; a reaction works only on a message
-received from that room. Slack takes emoji names, Discord a Unicode or
-custom `name:id` emoji, and Telegram only its own reaction set. Replies
-go only to the platform's linked room, as plain text without mentions,
-and are at most 2000 characters. Replies and reactions are sent without
-approval unless they look sensitive (for example contain `password`,
-`token`, a private key marker, a croffle key or pairing link, or a long
-random-looking string); then they wait for approval like a risky action,
-and if the linked room changed in the meantime, nothing is sent ("Not
-sent. The linked room changed since the approval."). The
-check is a heuristic and misses some secrets; see
-[docs/security.md](docs/security.md#m5-services).
+You do not post or react yourself: you ask the bot in chat (for example
+"tell the Slack room the deploy finished"), and the AI agent decides.
+`/say` and `/react` typed in the app are ordinary chat text sent to the
+bot; only the node commands `/run`, `/read`, `/write`, and `/computer`
+remain commands you type. During a reply the agent can call croffle's
+tool with `/say <platform> <text>`, `/react <platform> <message-id>
+<emoji>`, or `/recent <platform>` (up to the last 10 messages the
+linked room sent to the default bot's conversation, marked as untrusted
+data),
+or run the same through the `croffle channel` helper on its `PATH` (see
+[docs/ai-engines.md](docs/ai-engines.md#channel-tools)). The helper works
+only inside that one reply, with a credential that exists only for it.
+A reaction works only on a message received from that room. Slack takes
+emoji names, Discord a Unicode or custom `name:id` emoji, and Telegram
+only its own reaction set. Posts go only to the platform's linked room,
+as plain text without mentions, and are at most 2000 characters. They
+are sent without approval unless they look sensitive (for example
+contain `password`, `token`, a private key marker, a croffle key or
+pairing link, or a long random-looking string); then the app shows an
+approval request, and if the linked room changed in the meantime,
+nothing is sent ("Not sent. The linked room changed since the
+approval."). The check is a heuristic and misses some secrets; see
+[docs/security.md](docs/security.md#m5-services) and
+[ADR 0023](docs/adr/0023-agent-channel-tools.md).
 
 **OLLO login (proposed interface).** `CROFFLE_OLLO_URL` names an OLLO
 service origin; there is no default, and no real service exists yet.
@@ -327,29 +391,69 @@ device; it is not a sandbox. Read
 [docs/security.md](docs/security.md#m3-nodes) first, and run the node as a
 dedicated, unprivileged user.
 
-Build and install the binary (there is no published release; the SHA-256
-must come from a source you trust, here your own build):
+There is no published release. Install the binary from the root of a
+croffle checkout you trust (needs Rust; `~/.cargo/bin` must be on
+`PATH`):
 
 ```sh
-cargo build --release -p croffle-node
-sha256sum target/release/croffle-node     # macOS: shasum -a 256 ...
-sh image/install.sh --source target/release/croffle-node --sha256 <SHA256>
+cargo install --locked --path node
 ```
 
-`image/install.sh` also takes an `https` URL. Do not pipe a downloaded
-script into `sh`: the hash protects the binary, not the script, so
-download `install.sh`, read it, then run it.
+Alternatively, `image/install.sh --source <FILE> --sha256 <SHA256>`
+installs a binary you built (`cargo build --release -p croffle-node`)
+after checking its hash; it also takes an `https` URL. Do not pipe a
+downloaded script into `sh`: the hash protects the binary, not the
+script, so download `install.sh`, read it, then run it.
 
-Pair, approve, and run (the state file must be outside the root, in a
-directory only you can write; on Windows use a per-user directory such as
-one under `%LOCALAPPDATA%`):
+**Pair from the app.** In the screen panel, "Add node" creates a
+one-time node link (valid once for 5 minutes) and shows a command for
+Linux, macOS, or Windows that installs and pairs in one go. With
+"Clipboard" (the default) the link is never part of the command: paste
+the command into a terminal without pressing Enter, press "Copy link",
+then press Enter; the command pipes the clipboard into `croffle-node
+pair`. With "Terminal prompt" (SSH or no clipboard tool) the command runs
+`croffle-node pair`, which asks for the link; paste it there. If the app
+is open at `localhost` or `127.0.0.1`, the link points there too and
+works only for a node on the same computer: open the app at an address
+the node can reach first.
+
+**Pair from the command line.** The token never goes on a command line:
 
 ```sh
-mkdir -p -m 700 "$HOME/.config/croffle" "$HOME/croffle-work"
-dc exec engine croffle-engine pair node http://localhost:8080  # one-time link
-export CROFFLE_NODE_STATE="$HOME/.config/croffle/node.state"
-croffle-node pair          # paste the node link on stdin; prints the node <ID>
-dc exec engine croffle-engine grant <ID> shell,files   # or: none
+dc exec engine croffle-engine pair node        # one-time link for http://localhost:8080
+croffle-node pair          # paste the link at the prompt; prints the node <ID>
+```
+
+On a terminal, `croffle-node pair` asks `Paste the node pairing link from
+the app and press Enter:` (the link is shown as you paste it); from a
+pipe it reads one link. On success it prints `paired node <ID> with
+<ORIGIN>; approve it in the app before it can act` and where it saved
+its state. An invalid, expired, used, or device link is refused with a
+hint to create a new node link in the app.
+
+The node keeps its key in a state file it creates on first pairing
+(`0600` in a `0700` directory on Linux and macOS):
+`$XDG_CONFIG_HOME/croffle/node.state` (when
+that is an absolute path) or `~/.config/croffle/node.state` on Linux,
+`~/Library/Application Support/croffle/node.state` on macOS, and
+`%LOCALAPPDATA%\croffle\node.state` on Windows, where the directory gets
+an access list that only your user can use (SYSTEM and Administrators
+may stay), set and checked through the system Windows PowerShell, which
+must be available in full language mode; this has not been run on
+Windows. `CROFFLE_NODE_STATE`
+overrides that path (absolute, in an existing directory). It refuses
+symlinks (and junctions on Windows), loose permissions, and overwriting
+an existing pairing; to
+pair again, remove the node in the app (or `croffle-engine revoke
+<ID>`), delete the state file, and run `croffle-node pair` with a new
+link.
+
+Approve and run (`CROFFLE_NODE_ROOT` is required: an existing absolute
+directory outside the state directory that only you can write):
+
+```sh
+dc exec engine croffle-engine grant <ID> shell,files   # or approve in the app; or: none
+mkdir -p -m 700 "$HOME/croffle-work"
 CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle-node run   # foreground; Ctrl-C stops
 ```
 
@@ -393,7 +497,9 @@ croffle-engine pair node http://localhost:8080`, then
 `sudo croffle-node-session pair` (link on stdin), approve, and
 `sudo croffle-node-session run`. The engine listens on loopback only;
 reach it through an SSH tunnel or a trusted LAN address. The bundle ships
-the corresponding source of the AGPL engine. Building and booting the
+the corresponding source of the AGPL engine. Its engine image is built
+with `INSTALL_CODEX_CLI=0` and `INSTALL_CLAUDE_CLI=0`, so it contains
+neither CLI and its bots can use only `echo`. Building and booting the
 image have not been tested.
 
 See [docs/quality.md](docs/quality.md) for every gate and

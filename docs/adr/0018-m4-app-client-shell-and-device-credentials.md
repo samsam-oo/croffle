@@ -14,6 +14,12 @@
   but the key commands fail there until an Android Keystore store exists,
   which is remaining roadmap work. There is no plaintext or web storage
   fallback. That approval does not accept this ADR as a whole.
+- Note (2026-12-20): since M6
+  ([0021](0021-m6-cli-ai-engines-multi-login-and-streaming.md),
+  proposed) the client builds a reply from stored `ai_delta`,
+  `assistant_part`, and `assistant` events per session, on every device
+  and on replay, instead of accumulating `Delta` frames sent only to
+  the requesting connection (item 3). The text below is unchanged.
 
 ## Context
 
