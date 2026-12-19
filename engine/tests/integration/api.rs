@@ -33,7 +33,7 @@ async fn pair(harness: &Harness, kind: Kind) -> (i64, String) {
         harness.addr(),
         "/api/pair",
         &[JSON],
-        &format!(r#"{{"token":"{token}"}}"#),
+        &pair_body(&token, kind),
     )
     .await;
     assert_eq!(response.status, 200, "{response:?}");
@@ -48,6 +48,10 @@ async fn pair(harness: &Harness, kind: Kind) -> (i64, String) {
         "{body}"
     );
     (id, key)
+}
+
+fn pair_body(token: &str, kind: Kind) -> String {
+    format!(r#"{{"token":"{token}","kind":"{}"}}"#, kind.as_str())
 }
 
 fn bearer(key: &str) -> String {
@@ -65,7 +69,7 @@ async fn pairing_redeems_a_token_exactly_once() {
         .issue(Kind::Device)
         .await
         .expect("issue a pairing token");
-    let body = format!(r#"{{"token":"{token}"}}"#);
+    let body = pair_body(&token, Kind::Device);
 
     let first = post(harness.addr(), "/api/pair", &[JSON], &body).await;
     assert_eq!(first.status, 200, "{first:?}");
@@ -87,12 +91,52 @@ async fn pairing_redeems_a_token_exactly_once() {
 }
 
 #[tokio::test]
+async fn pairing_refuses_a_token_of_the_other_kind() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let auth = Auth::new(harness.pool.clone());
+    let unauthorized = r#"{"error":"unauthorized"}"#;
+
+    for (kind, other) in [(Kind::Node, Kind::Device), (Kind::Device, Kind::Node)] {
+        let token = auth.issue(kind).await.expect("issue a pairing token");
+        post(addr, "/api/pair", &[JSON], &pair_body(&token, other))
+            .await
+            .assert_json(401, unauthorized);
+        let devices: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.devices")
+            .fetch_one(&harness.pool)
+            .await
+            .expect("count devices");
+        assert_eq!(
+            devices,
+            i64::from(kind == Kind::Device),
+            "no key for {other:?}"
+        );
+
+        let response = post(addr, "/api/pair", &[JSON], &pair_body(&token, kind)).await;
+        assert_eq!(response.status, 200, "{response:?}");
+        assert_eq!(parse(&response)["kind"], kind.as_str());
+        for replay in [kind, other] {
+            post(addr, "/api/pair", &[JSON], &pair_body(&token, replay))
+                .await
+                .assert_json(401, unauthorized);
+        }
+    }
+    harness.finish().await;
+}
+
+#[tokio::test]
 async fn pairing_requests_are_strict() {
     let harness = Harness::start().await;
     let addr = harness.addr();
     let invalid = r#"{"error":"invalid"}"#;
-    let unknown_token = format!(r#"{{"token":"{}"}}"#, "0".repeat(64));
+    let zeros = "0".repeat(64);
+    let unknown_token = pair_body(&zeros, Kind::Device);
     let unknown_token = unknown_token.as_str();
+    let missing_kind = format!(r#"{{"token":"{zeros}"}}"#);
+    let wrong_case = format!(r#"{{"token":"{zeros}","kind":"Device"}}"#);
+    let unknown_kind = format!(r#"{{"token":"{zeros}","kind":"admin"}}"#);
+    let null_kind = format!(r#"{{"token":"{zeros}","kind":null}}"#);
+    let twice = format!(r#"{{"token":"{zeros}","kind":"node","kind":"device"}}"#);
     let unsupported = r#"{"error":"unsupported_media_type"}"#;
 
     for (headers, body, status, expected) in [
@@ -112,10 +156,32 @@ async fn pairing_requests_are_strict() {
         (&[JSON, JSON][..], unknown_token, 415, unsupported),
         (&[JSON][..], "", 400, invalid),
         (&[JSON][..], "{}", 400, invalid),
-        (&[JSON][..], r#"{"token":"a","extra":1}"#, 400, invalid),
-        (&[JSON][..], r#"{"token":"a","token":"b"}"#, 400, invalid),
-        (&[JSON][..], r#"{"token":1}"#, 400, invalid),
-        (&[JSON][..], r#"{"token":"a"} {}"#, 400, invalid),
+        (
+            &[JSON][..],
+            r#"{"token":"a","kind":"device","extra":1}"#,
+            400,
+            invalid,
+        ),
+        (
+            &[JSON][..],
+            r#"{"token":"a","token":"b","kind":"device"}"#,
+            400,
+            invalid,
+        ),
+        (&[JSON][..], r#"{"token":1,"kind":"device"}"#, 400, invalid),
+        (
+            &[JSON][..],
+            r#"{"token":"a","kind":"device"} {}"#,
+            400,
+            invalid,
+        ),
+        (&[JSON][..], r#"{"kind":"device"}"#, 400, invalid),
+        (&[JSON][..], missing_kind.as_str(), 400, invalid),
+        (&[JSON][..], wrong_case.as_str(), 400, invalid),
+        (&[JSON][..], unknown_kind.as_str(), 400, invalid),
+        (&[JSON][..], null_kind.as_str(), 400, invalid),
+        (&[JSON][..], twice.as_str(), 400, invalid),
+        (&[JSON][..], r#"{"token":"a","kind":1}"#, 400, invalid),
         (&[JSON][..], r#"["a"]"#, 400, invalid),
     ] {
         post(addr, "/api/pair", headers, body)
@@ -171,7 +237,7 @@ async fn browsers_may_only_call_from_the_engines_own_origin() {
         .issue(Kind::Device)
         .await
         .expect("issue a pairing token");
-    let body = format!(r#"{{"token":"{token}"}}"#);
+    let body = pair_body(&token, Kind::Device);
 
     for origin in [
         "Origin: https://attacker.example.com",

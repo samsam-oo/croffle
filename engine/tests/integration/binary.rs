@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-use croffle_engine::auth::Auth;
+use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::{ai, db};
 use tokio::sync::mpsc;
 
@@ -140,7 +140,7 @@ async fn operator_commands_pair_list_and_revoke() {
     let pool = test_db.pool().await;
     support::assert_migrated(&pool).await;
     let paired = Auth::new(pool.clone())
-        .redeem(token, IpAddr::V4(Ipv4Addr::LOCALHOST))
+        .redeem(token, Kind::Device, IpAddr::V4(Ipv4Addr::LOCALHOST))
         .await
         .expect("the printed token pairs a device");
     let node = run(&["pair", "node", "https://engine.example.com"], &env).await;
@@ -151,7 +151,7 @@ async fn operator_commands_pair_list_and_revoke() {
         .map(str::to_owned)
         .expect("one node pairing link on stdout");
     let paired_node = Auth::new(pool.clone())
-        .redeem(&node_token, IpAddr::V4(Ipv4Addr::LOCALHOST))
+        .redeem(&node_token, Kind::Node, IpAddr::V4(Ipv4Addr::LOCALHOST))
         .await
         .expect("the printed token pairs a node");
 
@@ -427,13 +427,14 @@ struct EngineProcess {
 
 #[cfg(unix)]
 impl EngineProcess {
-    /// Starts the engine on an ephemeral port and waits for its
-    /// `listening` log line.
-    async fn start(database_url: &str) -> Self {
+    /// Starts the engine on an ephemeral port with `env` added and waits for
+    /// its `listening` log line.
+    async fn start(database_url: &str, env: &[(&str, &str)]) -> Self {
         let mut child = Command::new(BIN)
             .env_clear()
             .env("DATABASE_URL", database_url)
             .env("BIND_ADDR", "127.0.0.1:0")
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -535,7 +536,10 @@ async fn concurrent_and_repeated_startup_migrate_once_and_serve() {
     let test_db = TestDb::create().await;
     let (url, password) = test_db.url_with_password();
 
-    let (first, second) = tokio::join!(EngineProcess::start(&url), EngineProcess::start(&url));
+    let (first, second) = tokio::join!(
+        EngineProcess::start(&url, &[]),
+        EngineProcess::start(&url, &[])
+    );
     let check_pool = test_db.pool().await;
     support::assert_migrated(&check_pool).await;
     let settled = support::catalog_objects(&check_pool).await;
@@ -568,7 +572,7 @@ async fn concurrent_and_repeated_startup_migrate_once_and_serve() {
         "{first_text}"
     );
 
-    let third = EngineProcess::start(&url).await;
+    let third = EngineProcess::start(&url, &[]).await;
     support::get(third.addr, "/healthz")
         .await
         .assert_json(200, r#"{"status":"ok"}"#);
@@ -578,6 +582,52 @@ async fn concurrent_and_repeated_startup_migrate_once_and_serve() {
     assert_eq!(support::catalog_objects(&check_pool).await, settled);
 
     check_pool.close().await;
+    test_db.drop_database().await;
+}
+
+/// The engine environment of `deploy/compose.yaml` with every optional
+/// value at its default: the opt-in channels, hosted push, and telemetry
+/// are present but empty, which means off, so the engine starts and serves.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn compose_defaults_leave_optional_integrations_off() {
+    let test_db = TestDb::create().await;
+    let (url, password) = test_db.url_with_password();
+    let proxy_key = "cd".repeat(32);
+    let account_key = "ab".repeat(32);
+    let mut env = vec![
+        ("CROFFLE_PROXY_KEY", proxy_key.as_str()),
+        ("CROFFLE_ALLOW_PUBLIC", "0"),
+        (ai::ACCOUNT_KEY, account_key.as_str()),
+        (ai::AI, "echo"),
+    ];
+    env.extend(
+        [
+            "CROFFLE_CHANNEL_DEVICE",
+            "CROFFLE_SLACK_TOKEN",
+            "CROFFLE_SLACK_APP_TOKEN",
+            "CROFFLE_SLACK_ROOM",
+            "CROFFLE_DISCORD_TOKEN",
+            "CROFFLE_DISCORD_ROOM",
+            "CROFFLE_TELEGRAM_TOKEN",
+            "CROFFLE_TELEGRAM_ROOM",
+            "CROFFLE_OLLO_URL",
+            "CROFFLE_REPORT_URL",
+        ]
+        .map(|variable| (variable, "")),
+    );
+
+    let engine = EngineProcess::start(&url, &env).await;
+    support::get(engine.addr, "/healthz")
+        .await
+        .assert_json(200, r#"{"status":"ok"}"#);
+    let (output, log) = engine.stop().await;
+    assert_clean_run(&output, &log, &password, test_db.name());
+    for line in &log {
+        assert!(!line.contains("channel enabled"), "{line}");
+        assert!(!line.contains(&proxy_key), "proxy key leaked: {line}");
+        assert!(!line.contains(&account_key), "account key leaked: {line}");
+    }
     test_db.drop_database().await;
 }
 

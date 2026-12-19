@@ -14,6 +14,11 @@
   the opt-in Dockerfile build arguments `INSTALL_CODEX_CLI` and
   `INSTALL_CLAUDE_CLI`, for a private operator build; croffle does not
   redistribute images that contain them. Item 8 describes both.
+- Note (2026-12-20): the request shape `{"token": "..."}` in item 1 is
+  replaced by the proposed
+  [0020](0020-pairing-request-expected-kind.md): the client names the
+  expected kind, and a token of the other kind is refused without being
+  spent. The rest of item 1 stands; the text below is unchanged.
 - Note: item 7 describes M2. Since M3
   ([0017](0017-m3-self-hosted-nodes-and-computer-use-licensing.md)),
   authorized actions go to a paired node instead of ending as "no node

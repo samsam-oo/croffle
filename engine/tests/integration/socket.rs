@@ -58,7 +58,7 @@ async fn handshake(
 
 async fn pair(auth: &Auth, kind: Kind, host: u8) -> Credentials {
     let token = auth.issue(kind).await.expect("issue pairing token");
-    auth.redeem(&token, IpAddr::from([127, 0, 0, host]))
+    auth.redeem(&token, kind, IpAddr::from([127, 0, 0, host]))
         .await
         .expect("redeem pairing token")
 }

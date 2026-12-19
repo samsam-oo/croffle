@@ -1,7 +1,10 @@
 //! JSON API: pairing and the shared bot roster.
 //!
-//! - `POST /api/pair` `{"token":"<pairing token>"}` redeems a pairing token
-//!   and answers `{"id":n,"key":"<device key>","kind":"device"|"node"}`.
+//! - `POST /api/pair` `{"token":"<pairing token>","kind":"device"|"node"}`
+//!   redeems a pairing token issued for exactly that kind and answers
+//!   `{"id":n,"key":"<device key>","kind":"device"|"node"}`. A token of the
+//!   other kind is `unauthorized` like an unknown one, counts against the
+//!   limiter, and stays unused.
 //! - `GET /api/bots` lists the shared roster (bootstrapping the default bot
 //!   once) as `[{"id":n,"name":"…","session_id":n}]`.
 //! - `POST /api/bots` `{"name":"…"}` adds a bot with a session and answers
@@ -42,6 +45,7 @@ use crate::ingress::ClientAddr;
 #[serde(deny_unknown_fields)]
 struct PairRequest {
     token: String,
+    kind: Kind,
 }
 
 #[derive(Serialize)]
@@ -94,7 +98,7 @@ pub(crate) async fn pair(
         Ok(body) => body,
         Err(response) => return response,
     };
-    match state.auth.redeem(&body.token, client.ip()).await {
+    match state.auth.redeem(&body.token, body.kind, client.ip()).await {
         Ok(credentials) => respond(
             StatusCode::OK,
             &Paired {

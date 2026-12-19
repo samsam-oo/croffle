@@ -145,8 +145,10 @@ prints a summary of the gates that passed. Gates, in order:
   `PLAYWRIGHT_BROWSERS_PATH`, and, if set, `CROFFLE_E2E_SCREENSHOTS`. The
   engine listens on a random loopback port with `CROFFLE_AI=echo`, and a
   mock VNC server (RFB 3.8, no authentication, one small raw frame) on
-  another. The demo pairs a device through the pairing form, pairs a node
-  with `croffle-engine pair node` and `croffle-node pair` on stdin,
+  another. The demo pairs a device through the pairing form, pastes a
+  node link from `croffle-engine pair node` into that form and checks
+  that it is refused, then pairs a
+  node with that same link through `croffle-node pair` on stdin,
   approves it in the app with every scope preselected, checks an Echo
   reply, the output and exit status of a `/run printf` command, a risky
   `/run rm` denied (file kept) and then approved (file removed), `/say`
@@ -161,7 +163,8 @@ prints a summary of the gates that passed. Gates, in order:
   AES-GCM key in IndexedDB, nothing in `localStorage` or
   `sessionStorage`), "Disconnect" clearing the stored records, and axe
   (WCAG 2.0, 2.1, and 2.2 A and AA tags; any violation fails) on the
-  pairing page, in both themes, in Settings, and at 390 × 844. It fails
+  pairing page, in both themes, in Settings after its entry animation
+  has settled, and at a 390 × 844 page width, Settings included. It fails
   on any request to another origin, a key or token in a URL or the page,
   a usage report
   request, a page error, or a content security policy violation. The

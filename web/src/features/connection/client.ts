@@ -45,9 +45,7 @@ const ALL_SCOPES = 7;
 
 export const MESSAGES = {
   badToken:
-    "This pairing link is invalid, expired, or already used. Ask for a new link.",
-  nodeToken:
-    "This link pairs a node, not an app. Use it with croffle-node pair and ask for a new device link.",
+    "This pairing link is invalid, expired, already used, or not a device link. Make sure it came from croffle-engine pair device, or ask for a new one.",
   pairLimited: "Too many pairing attempts. Wait a minute and try again.",
   saveFailed:
     "Could not store the device key on this device, so the new pairing was undone. Fix the key store, then pair again with a new link.",
@@ -373,9 +371,6 @@ export class EngineClient {
     let paired: api.Paired;
     try {
       paired = await api.redeem(token);
-      if (paired.kind !== "device") {
-        throw new api.RequestError(0, "node");
-      }
     } catch (error) {
       this.#pairing = false;
       this.#error = this.#pairingMessage(error);
@@ -451,9 +446,6 @@ export class EngineClient {
   #pairingMessage(error: unknown): string {
     if (!(error instanceof api.RequestError)) {
       return MESSAGES.requestFailed;
-    }
-    if (error.code === "node") {
-      return MESSAGES.nodeToken;
     }
     if (error.status === 429) {
       return MESSAGES.pairLimited;

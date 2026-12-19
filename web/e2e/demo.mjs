@@ -11,8 +11,10 @@
  * a throwaway database and an isolated HOME.
  *
  * The run starts the engine on a random loopback port with the Echo AI
- * adapter, serving web/dist; pairs a device through the pairing form, a
- * node through `croffle-node pair` on stdin, and grants the node in the app.
+ * adapter, serving web/dist; checks that a node link pasted into the device
+ * pairing form is refused without creating anything; pairs a device through
+ * the pairing form, the node with that same link through `croffle-node pair`
+ * on stdin, and grants the node in the app.
  * It then checks Echo chat, `/run` output, a denied and an approved risky
  * action, that `/say` to an unlinked platform is refused without being
  * stored, the first-use usage report question (opted out) and Settings with
@@ -21,8 +23,10 @@
  * from a `#pair=` link seeing the same conversation and the engine-wide
  * answer, revoked from the first, the stored key
  * surviving a browser restart without pairing again, accessibility with axe
- * in both themes and on a narrow screen, and that no request leaves the
- * engine origin, carries a key in its URL, or sends a usage report.
+ * in both themes and on a narrow screen (Settings once its entry animations
+ * ended), no horizontal page scrolling on a narrow screen or in Settings,
+ * and that no request leaves the engine origin, carries a key in its URL,
+ * or sends a usage report.
  *
  * Everything runs in a private temporary directory that is deleted at the
  * end, also after a failure. Pairing links, tokens, and keys are never
@@ -541,6 +545,44 @@ function usageQuestion(page) {
   return page.getByRole("region", { name: "Share usage and crash reports?" });
 }
 
+/** The page itself does not scroll sideways. */
+async function assertNoHorizontalOverflow(page, stage) {
+  const overflow = await page.evaluate(() => {
+    const { document } = globalThis;
+    const root = document.documentElement;
+    return (
+      Math.max(root.scrollWidth, document.body.scrollWidth) - root.clientWidth
+    );
+  });
+  check(
+    overflow <= 0,
+    `${stage}: the page scrolls sideways by ${String(overflow)}px`,
+  );
+}
+
+/**
+ * Waits until the finite animations of `dialog` and its overlay, such as
+ * the entry fade and slide, have ended; endless ones are not awaited.
+ */
+async function settled(dialog, stage) {
+  const overlay = await dialog.evaluate(async (element) => {
+    const scrim = element.closest('[data-slot="dialog-overlay"]');
+    if (scrim === null) {
+      return false;
+    }
+    await Promise.all(
+      scrim
+        .getAnimations({ subtree: true })
+        .filter((animation) =>
+          Number.isFinite(animation.effect?.getComputedTiming().endTime),
+        )
+        .map((animation) => animation.finished),
+    );
+    return true;
+  });
+  check(overlay, `${stage}: the dialog has no overlay`);
+}
+
 /** Opens Settings and checks the stored choice and the absent OLLO login. */
 async function checkSettings(page, label) {
   await page
@@ -562,6 +604,8 @@ async function checkSettings(page, label) {
     (await dialog.getByLabel("One-time code").count()) === 0,
     "OLLO login offered without an OLLO endpoint",
   );
+  await settled(dialog, label);
+  await assertNoHorizontalOverflow(page, label);
   await axe(page, label);
   await page.keyboard.press("Escape");
   await gone(dialog);
@@ -654,9 +698,41 @@ async function demo(work) {
   await axe(page, "the pairing page");
   await screenshot(page, shots, "unpaired");
 
+  // A node link pasted into the device form is refused like an invalid
+  // token and stays unspent: nothing is created, and the node pairs with
+  // the same link below. No screenshot is taken while a link is entered.
+  const nodeLink = await pairingLink(engineEnv, origin, "node");
+  const pairButton = page.getByRole("button", {
+    name: "Pair device",
+    exact: true,
+  });
+  await pairingField(page).fill(nodeLink);
+  await pairButton.click();
+  await visible(page.getByRole("main").getByRole("alert"));
+  await until(
+    "the pairing form to accept input again",
+    async () =>
+      (await pairingField(page).isEnabled()) && (await pairButton.isEnabled()),
+  );
+  check(
+    (await pairingField(page).getAttribute("aria-invalid")) === "true",
+    "the refused node link is not reported on the pairing field",
+  );
+  check(
+    (await devices(engineEnv)).length === 0,
+    "a node link in the device form created a device or node",
+  );
+  const refused = await storageSnapshot(page);
+  check(
+    refused.keys.length === 0 && refused.records === 0,
+    "a refused node link left stored credentials",
+  );
+  await assertNoKeyInDom(page, "after a refused node link");
+  log("a node link was refused by the device pairing form");
+
   const deviceLink = await pairingLink(engineEnv, origin, "device");
   await pairingField(page).fill(deviceLink);
-  await page.getByRole("button", { name: "Pair device", exact: true }).click();
+  await pairButton.click();
   await online(page);
   await gone(pairingField(page));
   await assertNoKeyInDom(page, "after pairing");
@@ -670,7 +746,7 @@ async function demo(work) {
   );
   const firstDevices = await devices(engineEnv);
   check(
-    firstDevices.filter((entry) => entry.kind === "device").length === 1,
+    firstDevices.length === 1 && firstDevices[0].kind === "device",
     "pairing did not create exactly one device",
   );
   log("device 1 paired through the form");
@@ -705,13 +781,20 @@ async function demo(work) {
     CROFFLE_NODE_SCOPES: "shell,files,screen",
     CROFFLE_VNC_PORT: String(rfb.port),
   });
-  const nodeLink = await pairingLink(engineEnv, origin, "node");
   const paired = await run("croffle-node pair", NODE_BIN, ["pair"], {
     env: nodeEnv,
     input: `${nodeLink}\n`,
   });
   const nodeId = Number(/paired node (\d+) /.exec(paired)?.[1]);
   check(Number.isSafeInteger(nodeId) && nodeId > 0, "node id not reported");
+  const nodes = (await devices(engineEnv)).filter(
+    (entry) => entry.kind === "node",
+  );
+  check(
+    nodes.length === 1 && nodes[0].id === nodeId,
+    "the node link refused by the device form did not pair exactly one node",
+  );
+  log("the node paired with the link the device form refused");
   const node = service("croffle-node", NODE_BIN, ["run"], nodeEnv);
   cleanups.push(() => stopService(node));
 
@@ -932,6 +1015,7 @@ async function demo(work) {
 
   await page.setViewportSize(NARROW);
   await visible(connection(page));
+  await assertNoHorizontalOverflow(page, "the paired app (narrow)");
   await axe(page, "the paired app (narrow)");
   await screenshot(page, shots, "narrow");
   await checkSettings(page, "settings (narrow)");

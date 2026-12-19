@@ -1,12 +1,13 @@
 //! Pairing and device authentication.
 //!
 //! The operator issues a one-time pairing token for a device or a node.
-//! Redeeming it, once and before it expires, creates a device row of the
-//! token's kind and returns that device's key. Later requests present the
-//! key. Tokens and keys are 32 CSPRNG bytes written as 64 lowercase hex
-//! characters; the database holds only their SHA-256 digests, so a
-//! database leak does not reveal usable credentials. Every check reads the
-//! database, so a revocation takes effect on the next check.
+//! Redeeming it, once, before it expires, and only as the kind it was
+//! issued for, creates a device row of that kind and returns that device's
+//! key. Later requests present the key. Tokens and keys are 32 CSPRNG
+//! bytes written as 64 lowercase hex characters; the database holds only
+//! their SHA-256 digests, so a database leak does not reveal usable
+//! credentials. Every check reads the database, so a revocation takes
+//! effect on the next check.
 //!
 //! Redemption attempts are rate limited per source address in fixed
 //! windows stored in the database, so the limit holds across requests and
@@ -16,6 +17,7 @@ use std::fmt;
 use std::net::IpAddr;
 use std::str::FromStr;
 
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
@@ -30,8 +32,10 @@ const PAIR_GLOBAL: i64 = 100;
 /// Advisory lock that serializes the limiter across engine instances.
 const LIMITER_LOCK: i64 = 0x6372_6f66_7061_6972;
 
-/// What a credential may act as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a credential may act as. Deserializes only from `"device"` or
+/// `"node"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Device,
     Node,
@@ -121,25 +125,28 @@ impl Auth {
         Ok(hex::encode(token))
     }
 
-    /// Consumes a pairing token from `ip` and creates a device of the
-    /// token's kind. Every attempt counts against the limiter before the
-    /// token is looked at; a limited attempt leaves the token unused.
-    pub async fn redeem(&self, token: &str, ip: IpAddr) -> Result<Credentials, Fault> {
+    /// Consumes a pairing token for `kind` from `ip` and creates a device
+    /// of that kind. A token of another kind is `Unauthorized`, like an
+    /// unknown one, and stays unused. Every attempt counts against the
+    /// limiter before the token is looked at; a limited attempt leaves the
+    /// token unused.
+    pub async fn redeem(&self, token: &str, kind: Kind, ip: IpAddr) -> Result<Credentials, Fault> {
         self.admit(ip).await?;
         let hash = decode(token).ok_or(Fault::Unauthorized)?;
         let key = secret()?;
         // Deleting the token and inserting the device in one statement
         // makes the redemption atomic: of concurrent attempts, only the
         // one whose DELETE removes the row inserts a device.
-        let (id, node): (i64, bool) = sqlx::query_as(
+        let id: i64 = sqlx::query_scalar(
             "WITH token AS ( \
                  DELETE FROM croffle.pairing_tokens \
-                 WHERE hash = $1 AND expires_at > now() RETURNING kind) \
+                 WHERE hash = $1 AND kind = $2 AND expires_at > now() RETURNING kind) \
              INSERT INTO croffle.devices (kind, key_hash) \
-             SELECT kind, $2 FROM token \
-             RETURNING id, kind = 'node'",
+             SELECT kind, $3 FROM token \
+             RETURNING id",
         )
         .bind(hash.as_slice())
+        .bind(kind.as_str())
         .bind(digest(&key).as_slice())
         .fetch_optional(&self.pool)
         .await?
@@ -147,7 +154,7 @@ impl Auth {
         Ok(Credentials {
             id,
             key: hex::encode(key),
-            kind: Kind::from_node(node),
+            kind,
         })
     }
 

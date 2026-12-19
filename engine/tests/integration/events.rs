@@ -35,10 +35,14 @@ async fn teardown(test_db: TestDb, pools: &[&PgPool]) {
 async fn device(pool: &PgPool, n: u8) -> i64 {
     let auth = Auth::new(pool.clone());
     let token = auth.issue(Kind::Device).await.expect("issue pairing token");
-    auth.redeem(&token, IpAddr::V4(Ipv4Addr::new(192, 0, 2, n)))
-        .await
-        .expect("redeem pairing token")
-        .id
+    auth.redeem(
+        &token,
+        Kind::Device,
+        IpAddr::V4(Ipv4Addr::new(192, 0, 2, n)),
+    )
+    .await
+    .expect("redeem pairing token")
+    .id
 }
 
 fn user(text: impl Into<String>) -> v1::Event {

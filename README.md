@@ -39,7 +39,8 @@ existing features; see [CONTEXT.md](CONTEXT.md#current-status),
 [ADR 0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md),
 [ADR 0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md),
 [ADR 0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md),
-and [ADR 0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md).
+[ADR 0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md),
+and [ADR 0020](docs/adr/0020-pairing-request-expected-kind.md).
 
 ## Quick start
 
@@ -84,7 +85,12 @@ address as the API. By default only Caddy is published, as plain HTTP on
 `CROFFLE_BIND_ADDR` in `.env` to the host's LAN interface address
 (`<LAN_IP>`); never `0.0.0.0`.
 The engine admits only loopback, private, ULA, and link-local client
-addresses; `CROFFLE_ALLOW_PUBLIC=1` turns that off and is risky. Traffic is
+addresses; `CROFFLE_ALLOW_PUBLIC=1` turns that off and is risky. Rootless
+Docker and Docker's userland proxy (for example for an IPv6 client) can
+replace the client address with a private gateway address, which then
+passes that check, so the bind address is the real control: keep it
+narrow and restrict the port with a host firewall where other networks
+can reach that interface. Traffic is
 plaintext and not safe on a shared or hostile network; see
 [docs/security.md](docs/security.md#local-network-transport) and
 [ADR 0015](docs/adr/0015-local-network-transport-and-ingress.md).
@@ -122,7 +128,10 @@ http://<LAN_IP>:8080`, and open the app at exactly that origin
 afterwards. Open the link in a browser: the app removes the token from
 the address bar, redeems it, and stores the device key it receives. You
 can also paste the link or the 64-character token into the app's
-"Pairing link or token" field. If the browser already holds a key for
+"Pairing link or token" field. A node link pasted there is refused like
+an invalid or expired one and stays unused, so you can still give it to
+`croffle-node pair` before it expires; likewise `croffle-node pair`
+refuses a device link without using it. If the browser already holds a key for
 that address, the app asks
 before replacing it. Before it uses the link, the app checks that it can
 read its key store; if it cannot (a locked keychain, unreadable stored
@@ -169,7 +178,8 @@ CROFFLE_ENGINE_ORIGIN=http://127.0.0.1:8080 cargo run -p croffle-native
 private, link-local, or unique-local addresses. Its value at build time is
 the default on every platform; on desktop it can be overridden at run
 time. The shell is a device of its own: pair it by pasting a device link
-or token into its pairing field, and pair again after switching origins.
+or token into its pairing field (a node link is refused and stays
+unused), and pair again after switching origins.
 On Linux it needs a running, unlocked Secret Service keyring (for example
 GNOME Keyring or KWallet).
 Android is a target platform, but this milestone has no Android key store:
@@ -338,7 +348,7 @@ one under `%LOCALAPPDATA%`):
 mkdir -p -m 700 "$HOME/.config/croffle" "$HOME/croffle-work"
 dc exec engine croffle-engine pair node http://localhost:8080  # one-time link
 export CROFFLE_NODE_STATE="$HOME/.config/croffle/node.state"
-croffle-node pair          # paste the link on stdin; prints the node <ID>
+croffle-node pair          # paste the node link on stdin; prints the node <ID>
 dc exec engine croffle-engine grant <ID> shell,files   # or: none
 CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle-node run   # foreground; Ctrl-C stops
 ```

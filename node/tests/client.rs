@@ -68,7 +68,7 @@ fn pair_engine(listener: TcpListener, status: &'static str, body: String) -> Joi
 }
 
 #[tokio::test]
-async fn pairing_posts_the_token_and_accepts_only_node_keys() {
+async fn pairing_asks_for_a_node_and_accepts_only_node_keys() {
     let (listener, origin) = bind().await;
     let engine = pair_engine(
         listener,
@@ -92,7 +92,12 @@ async fn pairing_posts_the_token_and_accepts_only_node_keys() {
     assert!(lower.contains("content-type: application/json\r\n"));
     assert!(!lower.contains("origin:"), "a node is not a browser");
     assert!(!lower.contains("authorization:"));
-    assert!(request.ends_with(&format!(r#"{{"token":"{TOKEN}"}}"#)));
+    assert!(
+        request.ends_with(&format!(
+            "\r\n\r\n{{\"token\":\"{TOKEN}\",\"kind\":\"node\"}}"
+        )),
+        "{request}"
+    );
 
     let (listener, origin) = bind().await;
     let engine = pair_engine(
@@ -101,14 +106,12 @@ async fn pairing_posts_the_token_and_accepts_only_node_keys() {
         format!(r#"{{"id":6,"key":"{KEY}","kind":"device"}}"#),
     );
     let refused = client::pair(&format!("{origin}/#pair={TOKEN}")).await;
-    assert_eq!(
-        refused,
-        Err("this pairing link is for a device, not a node")
-    );
-    timeout(WAIT, engine)
+    assert_eq!(refused, Err("the engine sent an invalid pairing response"));
+    let request = timeout(WAIT, engine)
         .await
         .expect("engine answers")
         .expect("engine");
+    assert!(request.ends_with(r#","kind":"node"}"#), "{request}");
 }
 
 #[tokio::test]
@@ -117,7 +120,7 @@ async fn pairing_fails_on_refusals_redirects_and_bad_answers() {
         (
             "401 Unauthorized",
             r#"{"error":"unauthorized"}"#.to_owned(),
-            "the pairing link is invalid, already used, or expired",
+            "the pairing link is invalid, expired, already used, or not for a node",
         ),
         ("302 Found", String::new(), "the engine refused pairing"),
         (

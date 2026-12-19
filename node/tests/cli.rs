@@ -132,7 +132,8 @@ fn pair_reads_the_link_from_stdin_and_writes_a_private_state_file() {
             .expect("timeout");
         let mut request = Vec::new();
         let mut chunk = [0u8; 1024];
-        while !String::from_utf8_lossy(&request).ends_with(&format!(r#"{{"token":"{TOKEN}"}}"#)) {
+        let pair = format!(r#"{{"token":"{TOKEN}","kind":"node"}}"#);
+        while !String::from_utf8_lossy(&request).ends_with(&pair) {
             let read = stream.read(&mut chunk).expect("read");
             assert!(read > 0, "request ended early");
             request.extend_from_slice(&chunk[..read]);

@@ -30,7 +30,6 @@ export class RequestError extends Error {
 export interface Paired {
   id: number;
   key: string;
-  kind: string;
 }
 
 type Json = bigint | string | boolean | null | Json[] | { [key: string]: Json };
@@ -183,14 +182,20 @@ function errorCode(raw: string): string {
   }
 }
 
-/** `POST /api/pair`: redeems a pairing token. */
+/**
+ * `POST /api/pair`: redeems a device pairing token. The engine refuses a
+ * token of another kind like an invalid one, without spending it; a reply
+ * for any other kind breaks the contract and is refused.
+ */
 export async function redeem(token: string): Promise<Paired> {
-  const fields = record(await request("POST", "/api/pair", null, { token }));
+  const fields = record(
+    await request("POST", "/api/pair", null, { token, kind: "device" }),
+  );
   const key = text(fields["key"]);
-  if (!isKey(key)) {
+  if (!isKey(key) || text(fields["kind"]) !== "device") {
     throw invalid();
   }
-  return { id: id(fields["id"]), key, kind: text(fields["kind"]) };
+  return { id: id(fields["id"]), key };
 }
 
 export async function listBots(key: string): Promise<Bot[]> {
