@@ -2,6 +2,14 @@
 # Run from the repository root with an env file (see .env.example):
 #   docker compose --env-file .env -f deploy/compose.yaml up --build
 #
+# Optional vendor CLIs (operator-only; see deploy/engine.Dockerfile): set
+# INSTALL_CODEX_CLI=1 and/or INSTALL_CLAUDE_CLI=1 in the env file, rebuild,
+# and add the egress override so the engine can reach the vendor:
+#   docker compose --env-file .env -f deploy/compose.yaml build engine
+#   docker compose --env-file .env -f deploy/compose.yaml \
+#     -f deploy/compose.egress.yaml up -d
+# Such an image contains third-party software: keep it local, never push it.
+#
 # Only Caddy is published. The default service `caddy` serves plain HTTP on
 # ${CROFFLE_BIND_ADDR}:8080 (default 127.0.0.1, loopback only). To reach it
 # from an internal network, set CROFFLE_BIND_ADDR to the address of the host's
@@ -90,6 +98,11 @@ services:
     build:
       context: ..
       dockerfile: deploy/engine.Dockerfile
+      # Each 0 (default) or 1. Pinned versions and digests live in the
+      # Dockerfile; override them with `build --build-arg NAME=value`.
+      args:
+        INSTALL_CODEX_CLI: ${INSTALL_CODEX_CLI:-0}
+        INSTALL_CLAUDE_CLI: ${INSTALL_CLAUDE_CLI:-0}
     image: croffle-engine:local
     restart: unless-stopped
     depends_on:
@@ -105,12 +118,13 @@ services:
       CROFFLE_ALLOW_PUBLIC: ${CROFFLE_ALLOW_PUBLIC:-0}
       # Seals imported AI accounts; also read by `croffle-engine import`.
       CROFFLE_ACCOUNT_KEY: ${CROFFLE_ACCOUNT_KEY:?set CROFFLE_ACCOUNT_KEY in the env file}
-      # echo (default) needs nothing else. codex and claude are opt-in: this
-      # image does not contain those CLIs and the engine has no route out of
-      # the internal backend network, so the engine refuses to start with
-      # them here. Using one needs an image you build with that CLI installed
-      # through its official install instructions, plus a Compose override
-      # that adds an egress network to this service.
+      # echo (default) needs nothing else. codex and claude are opt-in: the
+      # default image does not contain those CLIs (the engine then refuses to
+      # start) and the internal backend network has no route out. Using one
+      # needs an image built with INSTALL_CODEX_CLI=1 or INSTALL_CLAUDE_CLI=1,
+      # an account imported with `croffle-engine import`, and the override
+      # deploy/compose.egress.yaml. Each run's credentials live only in a
+      # tmpfs directory under /dev/shm (CROFFLE_AI_RUNTIME_DIR).
       CROFFLE_AI: ${CROFFLE_AI:-echo}
     # Health: the image runs `croffle-engine healthcheck` (GET /healthz over
     # loopback inside the container, so it needs no proxy key).
@@ -173,7 +187,8 @@ services:
 networks:
   # Only Caddy joins this network, to publish its port on the host.
   edge: {}
-  # Engine and database: no route outside the Compose stack.
+  # Engine and database: no route outside the Compose stack. Only the opt-in
+  # deploy/compose.egress.yaml gives the engine a second, outbound network.
   backend:
     internal: true
 

@@ -10,10 +10,11 @@
 //! - no shell and no inherited environment: the child sees only `PATH`,
 //!   `HOME`, `TMPDIR`, and the provider variables set here;
 //! - each run gets a fresh `0700` directory on a RAM-backed file system
-//!   (`tmpfs` or `ramfs`, checked before every run) holding two `0700`
-//!   subdirectories: `home` (`HOME`, `TMPDIR`, and the CLI's own state) and
-//!   an empty `work`, the working directory; the whole directory is removed
-//!   after the run;
+//!   (`tmpfs` or `ramfs`, checked before every run) holding three `0700`
+//!   subdirectories: `home` (`HOME` and the CLI's own state), `tmp`
+//!   (`TMPDIR`, kept apart because Codex refuses a `CODEX_HOME` inside it),
+//!   and an empty `work`, the working directory; the whole directory is
+//!   removed after the run;
 //! - the account credential is decrypted only for the run: Codex gets
 //!   `auth.json` (mode `0600`) in `home` and a refreshed file is sealed
 //!   again; Claude Code gets its OAuth token through the environment;
@@ -370,7 +371,7 @@ impl Cli {
             .env_clear()
             .env("PATH", path)
             .env("HOME", home)
-            .env("TMPDIR", home)
+            .env("TMPDIR", &scratch.tmp)
             .current_dir(&scratch.work)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -499,11 +500,12 @@ async fn read_reply(
     }
 }
 
-/// Per-run directory with `home` and the empty working directory `work`,
-/// removed on drop.
+/// Per-run directory with `home`, `tmp`, and the empty working directory
+/// `work`, removed on drop.
 struct Scratch {
     root: PathBuf,
     home: PathBuf,
+    tmp: PathBuf,
     work: PathBuf,
 }
 
@@ -522,11 +524,13 @@ impl Scratch {
         // From here on, drop removes whatever was created.
         let scratch = Self {
             home: root.join("home"),
+            tmp: root.join("tmp"),
             work: root.join("work"),
             root,
         };
         builder
             .create(&scratch.home)
+            .and_then(|()| builder.create(&scratch.tmp))
             .and_then(|()| builder.create(&scratch.work))
             .map_err(|_| Fault::Unavailable)?;
         Ok(scratch)

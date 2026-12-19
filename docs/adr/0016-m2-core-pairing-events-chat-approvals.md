@@ -7,6 +7,17 @@
   model (item 2), approval by any active device (item 6), and the
   risk-classified approval policy (item 6). The remaining items are
   implementation defaults drafted for M2; the ADR is not accepted.
+- Note: on 2026-12-19 the project owner approved item 8's credential
+  storage (sealed PostgreSQL rows, a key supplied from outside the disk,
+  and credential files only in a RAM-backed directory during a run) and
+  directed that the Codex and Claude Code CLIs are installed only through
+  the opt-in Dockerfile build arguments `INSTALL_CODEX_CLI` and
+  `INSTALL_CLAUDE_CLI`, for a private operator build; croffle does not
+  redistribute images that contain them. Item 8 describes both.
+- Note: item 7 describes M2. Since M3
+  ([0017](0017-m3-self-hosted-nodes-and-computer-use-licensing.md)),
+  authorized actions go to a paired node instead of ending as "no node
+  available".
 
 ## Context
 
@@ -112,9 +123,17 @@ Defaults for M2 until the owner accepts or replaces them.
    disabled, a read-only sandbox, and the prompt on stdin; Claude Code runs
    with `--print` and tools disabled. One run at a time, without a shell
    or the operator environment, with at most 64 KiB in, 16 KiB out, and
-   180 seconds. The CLIs are not in the engine image; using them is an
-   opt-in, operator-built image following the official install
-   instructions, plus network egress.
+   180 seconds. The CLIs are not in the default engine image. An operator
+   adds them to a private local build with the build arguments
+   `INSTALL_CODEX_CLI=1` and `INSTALL_CLAUDE_CLI=1` (each `0` or `1`,
+   default `0`; owner-approved). The build downloads version-pinned
+   releases from the vendors' official release locations and checks them:
+   Codex by a SHA-256 digest pinned per architecture, Claude Code by its
+   signed release manifest and the SHA-256 listed there. Such an image is
+   for the operator's own use and is never pushed, published, or shared;
+   the default build downloads no CLI. Reaching the AI providers at run
+   time needs the separate Compose file `deploy/compose.egress.yaml`,
+   which gives the engine outbound network access.
    `croffle-engine import <codex|claude>` reads up to 64 KiB from stdin and
    stores it in `croffle.accounts`, sealed with AES-256-GCM under
    `CROFFLE_ACCOUNT_KEY` (64 hex characters, from the environment) with a
@@ -152,10 +171,13 @@ Defaults for M2 until the owner accepts or replaces them.
   An allowed command can still run arbitrary code, for example a project
   script someone changed; granting a node shell scope is a deliberate trust
   grant. See [security.md](../security.md#m2-risky-actions).
-- Unlike [0002](0002-engine-runtime.md), the CLIs are not part of the
-  engine image and their credentials live sealed in PostgreSQL, not on
-  volumes. The default Compose stack cannot reach AI providers; `echo` is
-  the only adapter that works without operator changes.
+- Unlike the original [0002](0002-engine-runtime.md) (since refined by the
+  owner), the CLIs are not part of the default engine image and their
+  credentials live sealed in PostgreSQL, not on volumes. The default
+  Compose stack cannot reach AI providers; `echo` is the only adapter that
+  works without an opt-in build and the egress Compose file. Claude Code
+  is proprietary and Codex is Apache-2.0 with bundled third-party
+  components; an image with either stays private to the operator.
 - Subscription CLI logins keep their terms-of-service risk (open in
   [CONTEXT](../../CONTEXT.md#undecided-and-proposed)).
 - Not part of M2: nodes, node scopes and routing, screen viewing, the web

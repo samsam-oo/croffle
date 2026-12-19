@@ -3,6 +3,14 @@
 - Status: accepted
 - Date: 2026-12-19
 - Deciders: project owner
+- Refinement (2026-12-19): the project owner approved storing CLI
+  credentials sealed in PostgreSQL under a key supplied from outside the
+  disk, with credential files only in a RAM-backed directory during a run,
+  instead of auth state on volumes, and installing the CLIs only through
+  opt-in build arguments (`INSTALL_CODEX_CLI`, `INSTALL_CLAUDE_CLI`) for a
+  private operator build that croffle does not redistribute. Details are in
+  [0016](0016-m2-core-pairing-events-chat-approvals.md) item 8. The other
+  points of this decision are unchanged.
 
 ## Context
 

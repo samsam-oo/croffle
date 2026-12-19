@@ -337,7 +337,10 @@ async fn codex_runs_isolated_with_ephemeral_credentials() {
     assert!(work.ends_with("work"));
     let home = scratch.join("home").display().to_string();
     assert_eq!(env.get("HOME"), Some(&home));
-    assert_eq!(env.get("TMPDIR"), Some(&home));
+    assert_eq!(
+        env.get("TMPDIR"),
+        Some(&scratch.join("tmp").display().to_string())
+    );
     assert_eq!(env.get("CODEX_HOME"), Some(&home));
     let path = format!(
         "{}:/usr/local/bin:/usr/bin:/bin",
