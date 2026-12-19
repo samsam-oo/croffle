@@ -516,6 +516,10 @@ async fn codex_streams_resumes_and_keeps_accounts_apart() {
     for feature in ["shell_tool", "unified_exec"] {
         assert!(argv.iter().any(|arg| arg == feature), "{feature} disabled");
     }
+    assert!(
+        !argv.iter().any(|arg| arg == "code_mode_host"),
+        "code mode carries the croffle tool"
+    );
 
     // Each account ran in its own profile and saw only its own login.
     assert_isolated(&env, "codex", "alpha", &alpha_dir, &bravo_dir);

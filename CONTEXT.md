@@ -169,8 +169,12 @@ tied to a single bot: one node holds separate sessions for several bots.
     concurrently across bots;
   - CLI tool calls through one `croffle` tool, classified by the M2 risk
     module and routed to nodes like chat actions, with approval only for
-    risky ones; a secret guard keeps credential-shaped text out of the
-    database, events, and logs;
+    risky ones (Codex reaches it through its code-mode dispatcher, which
+    must stay on, and keeps a clock and a few message tools with
+    sub-agents off, so this is not a hard sandbox; Codex threads started
+    before that fix cannot call `croffle`, so use a new bot for them); a
+    secret guard keeps credential-shaped text out of the database,
+    events, and logs;
   - account removal deletes the profile directory before its row;
   - channel actions are agent commands, not user commands (owner
     direction, 2026-12-20; proposed

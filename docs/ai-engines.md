@@ -80,8 +80,18 @@ output of every command is unverified.
   otherwise retry the network indefinitely), starts or resumes a thread,
   starts a turn, and streams `item/agentMessage/delta` notifications.
   croffle's tool is a dynamic tool (`item/tool/call`); threads use the
-  read-only sandbox and the `never` approval policy, and approval and
-  elicitation requests are refused.
+  read-only sandbox and the `never` approval policy, no turn has an
+  execution environment, and approval and elicitation requests are
+  refused. The shell tool, unified exec, and other optional features
+  are disabled by flag, but the code-mode host stays on: the pinned
+  Codex offers dynamic tools only inside its code-mode `exec` tool, an
+  isolated JavaScript dispatcher that calls `tools.croffle({action})`.
+  The thread config turns web search, sub-agents, and model listing
+  off; code mode, a clock, and a few message and wait tools remain, so
+  this is a restricted configuration, not a hard sandbox. A thread keeps the
+  code-mode setting it was created with, so a Codex bot used with an
+  engine built before this fix cannot call `croffle` even after the
+  upgrade; use a new bot for it.
 - **Claude Code chat**: one `claude -p --verbose --input-format
   stream-json --output-format stream-json --include-partial-messages`
   process per turn, with `--setting-sources=`, `--disable-slash-commands`,

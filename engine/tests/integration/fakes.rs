@@ -123,8 +123,21 @@ case "${1:-} ${2:-}" in
 *) exit 64 ;;
 esac
 remember "$@"
+# The model gets no shell of Codex's own, while code mode, which carries the
+# croffle dynamic tool, stays on (disabling it makes croffle unreachable).
+args=" $* "
+case "$args" in *' --disable code_mode_host '*) exit 3 ;; esac
+for feature in shell_tool unified_exec; do
+  case "$args" in *" --disable $feature "*) ;; *) exit 3 ;; esac
+done
 rid() { printf '%s\n' "$1" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p'; }
 expect() { take; case "$line" in *"\"method\":\"$1\""*) ;; *) exit 3 ;; esac; }
+# Fails the run unless the current line carries every one of the arguments.
+need() {
+  for want in "$@"; do
+    case "$line" in *"$want"*) ;; *) exit 3 ;; esac
+  done
+}
 expect initialize
 say "{\"id\":$(rid "$line"),\"result\":{\"userAgent\":\"fake/0.0.0\",\"codexHome\":\"$CODEX_HOME\"}}"
 expect initialized
@@ -147,6 +160,9 @@ take
 model=$(printf '%s\n' "$line" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')
 case "$line" in
 *'"method":"thread/resume"'*)
+  need '"sandbox":"read-only"' '"approvalPolicy":"never"' '"web_search":"disabled"' '"agents":{"enabled":false}' '"excludeTurns":true'
+  # A resumed thread keeps the empty execution environments it started with.
+  case "$line" in *'"environments":['[!]]*) exit 3 ;; esac
   asked=$(printf '%s\n' "$line" | sed -n 's/.*"threadId":"\([^"]*\)".*/\1/p')
   if [ "$plan" = lost ]; then
     printf '%s lost %s\n' "$tag" "$asked" >> "$REC/threads-codex"
@@ -157,7 +173,7 @@ case "$line" in
   thread="$asked"
   printf '%s resume %s %s\n' "$tag" "$thread" "${model:--}" >> "$REC/threads-codex" ;;
 *'"method":"thread/start"'*)
-  case "$line" in *'"sandbox":"read-only"'*'"name":"croffle"'*|*'"name":"croffle"'*'"sandbox":"read-only"'*) ;; *) exit 3 ;; esac
+  need '"sandbox":"read-only"' '"approvalPolicy":"never"' '"web_search":"disabled"' '"agents":{"enabled":false}' '"environments":[]' '"name":"croffle"'
   printf '%s start %s %s\n' "$tag" "$thread" "${model:--}" >> "$REC/threads-codex" ;;
 *) exit 3 ;;
 esac
@@ -166,7 +182,7 @@ esac
 say "{\"id\":$(rid "$line"),\"result\":{\"thread\":{\"id\":\"$thread\",\"preview\":\"\",\"cwd\":\"/\"},\"model\":\"fake\"}}"
 say "{\"method\":\"thread/started\",\"params\":{\"thread\":{\"id\":\"$thread\"}}}"
 expect turn/start
-case "$line" in *"\"threadId\":\"$thread\""*) ;; *) exit 3 ;; esac
+need "\"threadId\":\"$thread\"" '"environments":[]' '"approvalPolicy":"never"'
 printf '%s\n' "$line" > "$REC/turn-codex-$tag"
 say "{\"id\":$(rid "$line"),\"result\":{\"turn\":{\"id\":\"u1\",\"items\":[],\"status\":\"inProgress\",\"error\":null}}}"
 say "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"$thread\",\"turn\":{\"id\":\"u1\",\"items\":[],\"status\":\"inProgress\",\"error\":null}}}"

@@ -12,17 +12,24 @@
 //! until `turn/completed`; the thread id is returned for the next resume.
 //!
 //! The process runs without Codex's own execution tools: the flags in
-//! [`ARGS`] switch off the shell, exec, file viewing, apps, plugins,
-//! browsers, computer use, sub-agents, and hooks; threads use the read-only
-//! sandbox, the `never` approval policy, no execution environments, and no
-//! web search, so it cannot run the `croffle` helper command either. The
-//! model reaches the node and the chat's linked rooms only through the
-//! `croffle` dynamic tool, whose `item/tool/call` requests go to
+//! [`ARGS`] switch off the shell, unified exec, file viewing, apps, plugins,
+//! browsers, computer use, and hooks; threads use the read-only
+//! sandbox, the `never` approval policy, no execution environments (so
+//! nested tools such as `apply_patch` have nowhere to run), and no web
+//! search, so it cannot run the `croffle` helper command either; their
+//! configuration also turns off sub-agents. The model
+//! reaches the node and the chat's linked rooms only through the `croffle`
+//! dynamic tool, whose `item/tool/call` requests go to
 //! [`Turn::tool`](super::Turn::tool) and so through the risk gate and
 //! approvals. Approval requests are declined, MCP elicitations are declined,
 //! and every other server request gets a JSON-RPC error. Error prose, tool
 //! payloads, and raw frames are never logged or returned; failures become a
 //! coarse [`Fault`].
+//!
+//! The code-mode host stays on: in the pinned version the model sees
+//! dynamic tools only inside its code-mode `exec` tool (as
+//! `tools.croffle({action})`), and a thread created without it can never
+//! reach `croffle`, even when resumed with it on.
 
 use std::time::Duration;
 
@@ -44,8 +51,9 @@ const UNSUPPORTED: i64 = -32601;
 /// Arguments of every turn. Each `--disable` names a feature of the pinned
 /// Codex version that gives the model a tool of its own; an unknown feature
 /// name makes the app server exit, so a version change needs this list
-/// checked against `codex features list`.
-const ARGS: [&str; 37] = [
+/// checked against `codex features list`. `code_mode_host` must stay
+/// enabled; see the module documentation.
+const ARGS: [&str; 35] = [
     "app-server",
     "--listen",
     "stdio://",
@@ -73,8 +81,6 @@ const ARGS: [&str; 37] = [
     "view_image",
     "--disable",
     "multi_agent",
-    "--disable",
-    "code_mode_host",
     "--disable",
     "tool_suggest",
     "--disable",
@@ -185,7 +191,12 @@ impl Rpc<'_, '_> {
         let mut params = Map::new();
         params.insert("sandbox".into(), "read-only".into());
         params.insert("approvalPolicy".into(), "never".into());
-        params.insert("config".into(), json!({"web_search": "disabled"}));
+        // `agents.enabled` removes the sub-agent (collaboration) tools,
+        // which `--disable multi_agent` leaves in place.
+        params.insert(
+            "config".into(),
+            json!({"web_search": "disabled", "agents": {"enabled": false}}),
+        );
         if !self.turn.model.is_empty() {
             params.insert("model".into(), self.turn.model.into());
         }
@@ -457,6 +468,7 @@ mod tests {
 [ "$0" = app-server ] && [ "$1 $2" = "--listen stdio://" ] || exit 1
 case " $* " in *" --disable shell_tool "*) ;; *) exit 1 ;; esac
 case " $* " in *" --disable unified_exec "*) ;; *) exit 1 ;; esac
+case " $* " in *" --disable code_mode_host "*) exit 1 ;; esac
 read -r l; case $l in *'"method":"initialize"'*'"experimentalApi":true'*) ;; *) exit 1 ;; esac
 printf '%s\n' '{"id":1,"result":{"userAgent":"x"}}'
 read -r l; case $l in *'"method":"initialized"'*) ;; *) exit 1 ;; esac
@@ -470,6 +482,8 @@ printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt","email":"someone@ex
         let script = format!(
             r#"{HANDSHAKE}
 read -r l; case $l in *'"id":3'*'"method":"thread/start"'*) ;; *) exit 1 ;; esac
+case $l in *'"agents":{{"enabled":false}}'*) ;; *) exit 1 ;; esac
+case $l in *'"web_search":"disabled"'*) ;; *) exit 1 ;; esac
 case $l in *'"approvalPolicy":"never"'*) ;; *) exit 1 ;; esac
 case $l in *'"sandbox":"read-only"'*) ;; *) exit 1 ;; esac
 case $l in *'"environments":[]'*) ;; *) exit 1 ;; esac
@@ -517,6 +531,8 @@ read -r l
         let script = format!(
             r#"{HANDSHAKE}
 read -r l; case $l in *'"method":"thread/resume"'*'"threadId":"{THREAD}"'*) ;; *) exit 1 ;; esac
+case $l in *'"agents":{{"enabled":false}}'*) ;; *) exit 1 ;; esac
+case $l in *'"approvalPolicy":"never"'*'"sandbox":"read-only"'*) ;; *) exit 1 ;; esac
 case $l in *'"model":"gpt-x"'*) ;; *) exit 1 ;; esac
 case $l in *'"excludeTurns":true'*) ;; *) exit 1 ;; esac
 printf '%s\n' '{{"id":3,"result":{{"thread":{{"id":"{THREAD}"}}}}}}'

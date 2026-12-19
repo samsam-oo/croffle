@@ -36,6 +36,15 @@
   reachable through the same `croffle` tool and a `croffle channel`
   helper command, under the same turn checks and approvals; node
   actions, the classifier, and approvals are unchanged.
+- Correction (2026-12-20): items 10 and 11 first said that Codex runs
+  with its optional features, including code mode and sub-agents,
+  disabled by flag. That was wrong for the pinned Codex 0.179.0: it
+  offers dynamic tools only inside its code-mode `exec` tool, so the
+  `--disable code_mode_host` flag the first M6 code passed made
+  `croffle` unreachable, and `--disable multi_agent` does not remove
+  its sub-agent tools (the thread config `agents.enabled=false` does).
+  Items 10 and 11 and the Consequences are corrected below; this is a
+  fix of implementation details, not a new decision (question 35).
 - These directions do not accept this ADR as a whole. Everything not
   marked owner-directed above is an implementation default drafted for
   M6, and every statement about a real Codex or Claude Code CLI is
@@ -245,10 +254,22 @@ marked owner-directed.
     tools): `account/read` (no account means unauthorized),
     `thread/resume` with the stored thread ID or else `thread/start`,
     `turn/start`, and `item/agentMessage/delta` text, with a read-only
-    sandbox, approval policy `never`, no execution environment, web
-    search off, its shell and other optional features disabled by flag,
+    sandbox, approval policy `never`, no execution environment on any
+    turn (new or resumed), web search off, its shell tool, unified exec,
+    and other optional features disabled by flag but its code-mode host
+    left on,
     and every server request for command or file approval, user input,
-    elicitation, or anything else refused. Claude Code runs
+    elicitation, or anything else refused. Code mode is Codex's isolated
+    JavaScript dispatcher: in the pinned version the model reaches
+    dynamic tools only through it (`tools.croffle({action})`), and the
+    setting is fixed when a thread is created, so a thread started with
+    code mode off can never call `croffle`. Sub-agents and model listing
+    are turned off by the thread config `agents.enabled=false` on start
+    and resume (the `multi_agent` flag alone does not do it). The model
+    keeps code mode itself (a V8 isolate without process, network, or
+    file system access), a clock, and a few message and wait tools.
+    This narrows Codex to `croffle`'s effects on nodes and channels; it
+    is not a hard sandbox. Claude Code runs
     as one `claude -p` process per turn with stream-json input and
     output, `--include-partial-messages`, `--verbose`, `--resume` with
     the stored session ID, built-in tools off, `--strict-mcp-config`, and
@@ -262,7 +283,8 @@ marked owner-directed.
     default, only risky actions need approval).** Each CLI gets exactly
     one engine-provided tool, `croffle`, taking `{action}`: one `/run`,
     `/read`, `/write`, or `/computer` command. Codex receives it as an
-    app-server dynamic tool; Claude Code as an SDK-type MCP server
+    app-server dynamic tool, called from its code-mode dispatcher
+    (item 10); Claude Code as an SDK-type MCP server
     answered by the engine over the stream-json control channel. The
     engine classifies the action with the M2 risk module, routes it
     through the node hub with the M3 scope checks, and holds a risky one
@@ -337,6 +359,11 @@ marked owner-directed.
 - AI tool calls let model output, and therefore prompt injection from
   any text the CLI reads, request node actions. Only classified risks
   wait for approval; the classifier is a heuristic, not a sandbox.
+- Codex threads created by the first M6 code, with its code-mode host
+  disabled, keep that setting when resumed and cannot call `croffle`;
+  a bot or session that used Codex before the fix should start anew
+  (a new bot is the simplest way). Codex's code mode, a clock, and a
+  few message and wait tools stay available to the model.
 - The event log grows with every coalesced delta; there is still no
   retention. A turn can store up to 4 MiB plus its deltas.
 - A failure after partial output is not retried on another account; the
@@ -352,7 +379,10 @@ marked owner-directed.
   flags, login output, status output, error texts used for fallback,
   tool exposure), a build with the CLIs, the Compose stack with
   egress, and real accounts. The tests prove the engine against fakes
-  built from the pinned versions' documentation and help text only.
+  built from the pinned versions' documentation and help text only. A
+  reported smoke test ran the pinned Codex against a local fake model
+  server (no account, no other network): text streaming, resume, and
+  `croffle` calls worked once the code-mode host was left on.
 
 ## Open questions
 
