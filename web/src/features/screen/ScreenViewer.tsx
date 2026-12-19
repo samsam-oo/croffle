@@ -1,5 +1,13 @@
 import { Hand, LogOut, RotateCw, Square } from "lucide-react";
-import { type SubmitEvent, useEffect, useId, useRef, useState } from "react";
+import {
+  lazy,
+  type SubmitEvent,
+  Suspense,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 
 import { Badge, type BadgeProps, Button, Input } from "../../ui";
 import {
@@ -21,6 +29,20 @@ const STATUS: Record<
   ended: { label: "Stream ended", variant: "outline" },
   failed: { label: "Stream failed", variant: "destructive" },
 };
+
+/**
+ * Design preview only (`#design-preview-app`): a static sample screen stands
+ * in for the VNC session, which is never opened. `import.meta.env.DEV` is
+ * `false` in builds, so this is `null` there and the sample is not bundled.
+ */
+const SampleScreen =
+  import.meta.env.DEV && window.location.hash === "#design-preview-app"
+    ? lazy(() =>
+        import("../../preview/ScreenSample").then((module) => ({
+          default: module.ScreenSample,
+        })),
+      )
+    : null;
 
 const CREDENTIAL_LABELS: Record<Credential, string> = {
   username: "VNC username",
@@ -91,7 +113,9 @@ export function ScreenViewer({
   const target = useRef<HTMLDivElement>(null);
   const session = useRef<ScreenSession | null>(null);
   const toggle = useRef<HTMLButtonElement>(null);
-  const [phase, setPhase] = useState<ScreenPhase>({ kind: "loading" });
+  const [phase, setPhase] = useState<ScreenPhase>(
+    SampleScreen === null ? { kind: "loading" } : { kind: "live" },
+  );
   const [takeover, setTakeover] = useState(false);
   const live = phase.kind === "live";
   const interactive = takeover && live;
@@ -102,7 +126,7 @@ export function ScreenViewer({
   useEffect(() => {
     const element = target.current;
     const opened =
-      element === null
+      element === null || SampleScreen !== null
         ? null
         : openScreen({ nodeId, deviceKey, target: element, onPhase: setPhase });
     session.current = opened;
@@ -153,7 +177,13 @@ export function ScreenViewer({
           }
         }}
       >
-        <div ref={target} className="h-full w-full" />
+        {SampleScreen === null ? (
+          <div ref={target} className="h-full w-full" />
+        ) : (
+          <Suspense fallback={null}>
+            <SampleScreen />
+          </Suspense>
+        )}
       </div>
 
       {phase.kind === "failed" ? (

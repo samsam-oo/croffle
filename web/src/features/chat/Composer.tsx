@@ -41,8 +41,16 @@ export function Composer({
 }) {
   const hintId = useId();
   const helpId = useId();
-  const [draft, setDraft] = useState({ sessionId: bot.sessionId, text: "" });
+  const [draft, setDraft] = useState(() => ({
+    sessionId: bot.sessionId,
+    // Design preview only: the first bot starts with a multi-line draft.
+    text:
+      import.meta.env.DEV &&
+      window.location.hash === "#design-preview-app" &&
+      bot.sessionId === 1n
         ? "Keep the last two versions.\nSummarize the backup for us.\nLeave the originals in place."
+        : "",
+  }));
   const [failed, setFailed] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   // The turn a stop was requested for; Stop stays disabled until it ends.
