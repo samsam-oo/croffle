@@ -29,8 +29,78 @@ const WRITE_LOCK: i64 = i64::from_be_bytes(*b"croflevt");
 /// Most events returned by one [`Events::page`] call.
 const PAGE_LIMIT: i64 = 100;
 
+/// Newest events [`Events::recent`] returns.
+const RECENT_LIMIT: i64 = 100;
+
+/// Most pending approval requests [`Events::recent`] adds before its window.
+const PENDING_LIMIT: i64 = 40;
+
+/// Most events returned by one [`Events::history`] call.
+const HISTORY_LIMIT: i64 = 40;
+
 /// Pending wake-ups per subscriber; a lagging subscriber still wakes once.
 const WAKE_CAPACITY: usize = 16;
+
+/// A stored event: `cursor, actor_id, kind, bot_id, session_id,
+/// approval_id, text`.
+type Row = (i64, i64, String, i64, i64, i64, String);
+
+/// [`Events::recent`] in one statement, so one snapshot: the newest
+/// [`RECENT_LIMIT`] events (`$1`) by the primary key, plus, older than all
+/// of them, the `ai_started` event of each session's running turn (the
+/// roster is small) and the `approval_requested` event of the newest
+/// `$2` pending approvals (`approvals_pending`, then
+/// `events_approval_requests`). An ending commits together with clearing
+/// `ai_turn`, and a decision with leaving `pending`, so no extra event
+/// belongs to a turn or approval that the window shows closed.
+const RECENT: &str = "\
+    WITH tail AS ( \
+        SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text \
+        FROM croffle.events ORDER BY cursor DESC LIMIT $1 \
+    ), edge AS ( \
+        SELECT min(cursor) AS cursor FROM tail \
+    ) \
+    SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text FROM tail \
+    UNION ALL \
+    SELECT e.cursor, e.actor_id, e.kind, e.bot_id, e.session_id, e.approval_id, e.text \
+    FROM croffle.sessions s \
+    JOIN croffle.events e ON e.cursor = s.ai_turn \
+    CROSS JOIN edge \
+    WHERE e.kind = 'ai_started' AND e.session_id = s.id \
+        AND e.cursor < edge.cursor \
+    UNION ALL \
+    SELECT * FROM ( \
+        SELECT e.cursor, e.actor_id, e.kind, e.bot_id, e.session_id, e.approval_id, e.text \
+        FROM croffle.approvals a \
+        JOIN croffle.events e \
+            ON e.approval_id = a.id AND e.kind = 'approval_requested' \
+        CROSS JOIN edge \
+        WHERE a.state = 'pending' AND e.session_id = a.session_id \
+            AND e.cursor < edge.cursor \
+        ORDER BY a.id DESC LIMIT $2 \
+    ) pending \
+    ORDER BY cursor";
+
+/// One session's events before `$2`, newest first, by `events_session_cursor`.
+const OLDER: &str = "\
+    SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text \
+    FROM croffle.events WHERE session_id = $1 AND cursor < $2 \
+    ORDER BY cursor DESC LIMIT $3";
+
+/// One session's events after `$2`, oldest first, by `events_session_cursor`.
+const NEWER: &str = "\
+    SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text \
+    FROM croffle.events WHERE session_id = $1 AND cursor > $2 \
+    ORDER BY cursor LIMIT $3";
+
+/// Direction and exclusive cursor of an [`Events::history`] page.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Bound {
+    /// Events with a smaller cursor; positive.
+    Before(i64),
+    /// Events with a greater cursor; not negative.
+    After(i64),
+}
 
 /// Handle to the event log plus the in-process wake signal.
 #[derive(Clone)]
@@ -60,7 +130,7 @@ impl Events {
         if after < 0 {
             return Err(Fault::Invalid);
         }
-        let rows: Vec<(i64, i64, String, i64, i64, i64, String)> = sqlx::query_as(
+        let rows: Vec<Row> = sqlx::query_as(
             "SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text \
              FROM croffle.events WHERE cursor > $1 ORDER BY cursor LIMIT $2",
         )
@@ -68,20 +138,67 @@ impl Events {
         .bind(PAGE_LIMIT)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(cursor, actor_id, kind, bot_id, session_id, approval_id, text)| v1::Event {
-                    cursor,
-                    kind,
-                    bot_id,
-                    session_id,
-                    text,
-                    approval_id,
-                    actor_id,
-                },
-            )
-            .collect())
+        Ok(rows.into_iter().map(event).collect())
+    }
+
+    /// The start of a fresh replay, in cursor order: the newest 100 events
+    /// (the window), preceded, when older than all of them, by the
+    /// `ai_started` event of every running AI turn and the
+    /// `approval_requested` event of each of the newest 40 pending
+    /// approvals, so a client can still stop the turn or decide the
+    /// approval. Read from one snapshot. When the log holds more than 100
+    /// events, the last 100 returned are the window and anything before
+    /// them is such an extra event; older history comes from
+    /// [`Events::history`]. Continue with [`Events::page`] from the last
+    /// cursor returned.
+    pub(crate) async fn recent(&self) -> Result<Vec<v1::Event>, Fault> {
+        let rows: Vec<Row> = sqlx::query_as(RECENT)
+            .bind(RECENT_LIMIT)
+            .bind(PENDING_LIMIT)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(event).collect())
+    }
+
+    /// Up to 40 events of session `session_id` beyond the exclusive
+    /// `bound`, the ones closest to it, oldest first, and whether the
+    /// session has more events in that direction. `Invalid` for a session
+    /// ID or bound out of range or a session that does not exist.
+    pub(crate) async fn history(
+        &self,
+        session_id: i64,
+        bound: Bound,
+    ) -> Result<(Vec<v1::Event>, bool), Fault> {
+        let (query, cursor) = match bound {
+            Bound::Before(cursor) if cursor > 0 => (OLDER, cursor),
+            Bound::After(cursor) if cursor >= 0 => (NEWER, cursor),
+            _ => return Err(Fault::Invalid),
+        };
+        if session_id <= 0 {
+            return Err(Fault::Invalid);
+        }
+        let mut rows: Vec<Row> = sqlx::query_as(query)
+            .bind(session_id)
+            .bind(cursor)
+            .bind(HISTORY_LIMIT + 1)
+            .fetch_all(&self.pool)
+            .await?;
+        if rows.is_empty() {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.sessions WHERE id = $1)")
+                    .bind(session_id)
+                    .fetch_one(&self.pool)
+                    .await?;
+            if !exists {
+                return Err(Fault::Invalid);
+            }
+        }
+        let more = rows.len() > HISTORY_LIMIT as usize;
+        rows.truncate(HISTORY_LIMIT as usize);
+        if let Bound::Before(_) = bound {
+            rows.reverse();
+        }
+        Ok((rows.into_iter().map(event).collect(), more))
     }
 
     /// Cursor of the newest committed event, or 0 when the log is empty.
@@ -140,6 +257,19 @@ pub async fn append_in(
     .fetch_one(&mut **tx)
     .await?;
     Ok(event)
+}
+
+/// The wire form of a stored event.
+fn event((cursor, actor_id, kind, bot_id, session_id, approval_id, text): Row) -> v1::Event {
+    v1::Event {
+        cursor,
+        kind,
+        bot_id,
+        session_id,
+        text,
+        approval_id,
+        actor_id,
+    }
 }
 
 /// Applies the wire rules a client would, so no stored event can poison a

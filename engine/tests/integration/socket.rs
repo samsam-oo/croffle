@@ -444,7 +444,8 @@ async fn chat_streams_and_replays_across_devices() {
     );
     assert_eq!(a.settle(9).await, Vec::new());
 
-    // Fresh connections replay everything, or resume after a cursor.
+    // Fresh connections load the recent tail, here the whole short log, or
+    // resume after a cursor.
     let (c, all, ready_c) = Client::connect(addr, &second.key, 0).await;
     let mut expected = bootstrap.clone();
     expected.extend(chat.iter().cloned());
@@ -680,4 +681,86 @@ async fn typed_channel_commands_are_chat_for_the_ai() {
     server.stop().await;
     pool.close().await;
     db.drop_database().await;
+}
+
+/// A fresh connection loads only the newest events of a long log, plus the
+/// older `ai_started` of a turn still running so it can be stopped; a
+/// resume still replays everything after its cursor; new events stream
+/// live after either.
+#[tokio::test]
+async fn fresh_connections_load_only_the_recent_tail() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let auth = Auth::new(harness.pool.clone());
+    let device = pair(&auth, Kind::Device, 1).await;
+    let (first, bootstrap, ready) = Client::connect(addr, &device.key, 0).await;
+    first.close().await;
+    let (bot_id, session_id) = (bootstrap[1].bot_id, bootstrap[1].session_id);
+    let log = Events::new(harness.pool.clone());
+    let append = |kind: &'static str, text: String| {
+        let log = log.clone();
+        async move {
+            log.append(
+                device.id,
+                v1::Event {
+                    cursor: 0,
+                    kind: kind.to_owned(),
+                    bot_id,
+                    session_id,
+                    text,
+                    approval_id: 0,
+                    actor_id: 0,
+                },
+            )
+            .await
+            .expect("append event")
+        }
+    };
+
+    // An ended turn, then one still running, then more than a page of
+    // newer events.
+    let mut stored = vec![
+        append("ai_started", String::new()).await,
+        append("ai_failed", "unavailable".to_owned()).await,
+    ];
+    let running = append("ai_started", String::new()).await;
+    sqlx::query("UPDATE croffle.sessions SET ai_turn = $2 WHERE id = $1")
+        .bind(session_id)
+        .bind(running.cursor)
+        .execute(&harness.pool)
+        .await
+        .expect("open the turn");
+    stored.push(running.clone());
+    let mut newer = Vec::new();
+    for n in 0..120 {
+        newer.push(append("user", format!("message {n}")).await);
+    }
+    stored.extend(newer.iter().cloned());
+
+    // The newest 100 events in cursor order, after the running turn's
+    // marker; nothing older.
+    let (mut fresh, tail, ready_fresh) = Client::connect(addr, &device.key, 0).await;
+    let mut expected = vec![running];
+    expected.extend(newer[newer.len() - 100..].iter().cloned());
+    assert_eq!(tail, expected);
+    assert_eq!(ready_fresh.cursor, newer[newer.len() - 1].cursor);
+
+    // A resume replays every event after its cursor, across pages.
+    let (mut resumed, replay, ready_resumed) =
+        Client::connect(addr, &device.key, ready.cursor).await;
+    assert_eq!(replay, stored);
+    assert_eq!(ready_resumed.cursor, ready_fresh.cursor);
+
+    // Both stream what follows, once.
+    let live = append("user", "after the tail".to_owned()).await;
+    for client in [&mut fresh, &mut resumed] {
+        assert_eq!(
+            client.until(is_kind("user")).await,
+            [Payload::Event(live.clone())]
+        );
+    }
+
+    fresh.close().await;
+    resumed.close().await;
+    harness.finish().await;
 }
