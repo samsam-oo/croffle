@@ -19,6 +19,13 @@
   `ai_started` link, the behavior across an engine restart, the
   initial replay, the history route, its page size, and the client's
   window are drafted for this change and not approved by the owner.
+- Amended in part by:
+  [0054](0054-one-visible-question-between-group-members.md)
+  (proposed), only in group chats: when the bot answering a user's
+  message asks another member, that member's turn appends `ai_started`
+  naming the user's `user` event like a queued message (item 4), but
+  with its own `bot_id`, also when the first turn answered at once. The
+  rest of this ADR stands.
 
 ## Context
 
