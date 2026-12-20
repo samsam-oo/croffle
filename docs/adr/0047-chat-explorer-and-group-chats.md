@@ -47,7 +47,10 @@
     excluded, and real engine and storage changes rather than a visual
     rearrangement of the existing conversations.
   The owner also agreed to archiving instead of deleting a chat, since
-  the event log is append-only.
+  the event log is append-only. Later the same day the owner asked for
+  a much simpler folder design: no Move button, menu item, or dialog
+  anywhere, with chats and folders dragged directly, naturally on both
+  desktop and mobile.
 - These directions do not accept this ADR as a whole. Everything else
   below (storage, migration, the API, names and limits, the default
   titles, mention syntax, what a group turn receives and may do, the
@@ -112,9 +115,9 @@ not widen that scope.
    ancestors; there are no unread counts, and a last-message preview is
    only an accessible description. "Actions for <title>", a right
    click, Shift+F10, or the context-menu key opens a row's menu: for a
-   chat Open chat, Rename, Move, Pin or Unpin, and Archive or Restore;
-   for a folder New chat, New folder, Rename, Move, and Archive or
-   Restore; for a bot Open chat, New chat, New folder, and Copy bot
+   chat Open chat, Rename, Pin or Unpin, and Archive or Restore; for a
+   folder New chat, New folder, Rename, and Archive or Restore; for a
+   bot Open chat, New chat, New folder, and Copy bot
    name. F2 renames; arrow keys, Home, and End move through the tree,
    Right and Left open, close, or go to a child or the parent. Search
    lists matching chats flat, archived ones included, by title, bot or
@@ -135,10 +138,14 @@ not widen that scope.
    only that bot's direct chats and folders, and group chat folders only
    group chats and group chat folders. A chat or folder moves only
    within its scope, to the root of that scope or into a folder of it,
-   never into itself or below itself. Rows can be dragged onto a folder,
+   never into itself or below itself. A chat or folder row is dragged
+   with a mouse, or after a long press on a touch screen, onto a folder,
    a bot (its root), or the "Group chats" header (the group root) of the
-   same scope. The engine enforces scope and depth; the database also
-   enforces scope with composite foreign keys.
+   same scope; only such valid targets accept it. From the keyboard,
+   Ctrl+X or ⌘X on the focused chat or folder picks it up, Ctrl+V or ⌘V
+   on a valid target moves it there, and Escape cancels; Enter and tree
+   navigation work as before. The engine enforces scope and depth; the
+   database also enforces scope with composite foreign keys.
 5. **Titles (drafted).** Titles are 1 to 80 characters after trimming,
    without control characters or credential-shaped text (the secret
    guard). A new direct chat defaults to "New chat"; while its title is
@@ -151,8 +158,9 @@ not widen that scope.
    Archived items leave the tree for the "Archive" section; while a
    folder is archived, everything below it moves out of sight with it
    without being archived itself, and creating or moving into an
-   archived folder is allowed. Moving works by drag and drop and by an
-   accessible move dialog. Any chat, the primary one included, can
+   archived folder is allowed. Moving works only by dragging or the
+   keyboard cut and paste of item 4; there is no Move button, menu
+   item, or dialog. Any chat, the primary one included, can
    be renamed, moved, pinned, or archived and stays the bot's primary.
    Limits: 4096 chats and 1024 folders per engine (else `limited`).
 7. **Tree API (drafted).** `GET /api/chat/tree` returns
