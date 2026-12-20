@@ -15,7 +15,11 @@ several accounts per provider, per-bot provider and account fallback
 stored in the database, streamed replies in the event log, one
 settings table, channel tools for the AI agent instead of user commands,
 and node onboarding without required variables; tested only against
-fake CLIs) are the only code;
+fake CLIs), and the M7 sign-in from chat (a "Connect AI" card, one
+sign-in dialog, an always-visible AI status, a one-time switch of the
+default provider on the first sign-in, and login fixes for the pinned
+CLIs; the real logins were started and cancelled by a check script, but
+completing a real sign-in is unverified) are the only code;
 everything else described here is planned, not implemented. Start with
 [CONTEXT.md](../CONTEXT.md).
 
@@ -26,8 +30,8 @@ everything else described here is planned, not implemented. Start with
 | [CONTEXT.md](../CONTEXT.md) | Product scope, current status, decided and open items, glossary. |
 | [AGENTS.md](../AGENTS.md) | Working rules for agents and contributors, including commit rules. |
 | [quality.md](quality.md) | Shared quality contract and gate commands (proposed). |
-| [security.md](security.md) | Threat-model notes, security rules, and M1 to M6 boundaries (living skeleton). |
-| [ai-engines.md](ai-engines.md) | Operating the Codex and Claude Code CLIs: accounts, login, upgrade, and the manual real-CLI check. |
+| [security.md](security.md) | Threat-model notes, security rules, and M1 to M7 boundaries (living skeleton). |
+| [ai-engines.md](ai-engines.md) | Operating the Codex and Claude Code CLIs: signing in from chat, accounts, upgrade, the sign-in start check, and the manual real-CLI check. |
 | [SECURITY.md](../SECURITY.md) | How to report a vulnerability. |
 | [adr/0000-template.md](adr/0000-template.md) | Template for new decision records. |
 
@@ -59,10 +63,11 @@ the project owner has not accepted yet; it is not a requirement.
 | [0018](adr/0018-m4-app-client-shell-and-device-credentials.md) | M4 app: engine-served web client, native shell, and device credentials | proposed; persistent device key storage directed by the owner; Android fail-closed key store approved by the owner; reply streaming replaced by 0021 (proposed) |
 | [0019](adr/0019-m5-channels-hosted-push-and-telemetry.md) | M5 services: channel ingress, optional OLLO push, and telemetry | proposed; channel transport, command policy, room binding, OLLO login, and telemetry defaults directed by the owner; egress override and settings storage superseded by 0021 (proposed); user-sent channel commands superseded by 0023 (proposed) |
 | [0020](adr/0020-pairing-request-expected-kind.md) | Pairing requests name the expected kind | proposed |
-| [0021](adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md) | M6 AI engines: CLI login, multiple accounts, streaming, and default egress | proposed; CLIs by default without redistribution, default egress, CLI login without import, no tokens in the database, multiple accounts with fallback, streaming, and one settings table directed by the owner; unreachable channel commands in item 11 superseded by 0023 (proposed) |
+| [0021](adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md) | M6 AI engines: CLI login, multiple accounts, streaming, and default egress | proposed; CLIs by default without redistribution, default egress, CLI login without import, no tokens in the database, multiple accounts with fallback, streaming, and one settings table directed by the owner; unreachable channel commands in item 11 superseded by 0023 (proposed); writers of `ai.default`, the login flow, and cancelled sign-ins amended by 0025 (proposed) |
 | [0022](adr/0022-node-onboarding.md) | Node onboarding: default state path, in-app node links, and clipboard pairing | proposed; default state path, token off the command line, and in-app one-liners directed by the owner |
 | [0023](adr/0023-agent-channel-tools.md) | Agent channel tools: say, react, and recent for the AI agent, not the user | proposed; owner-directed 2026-12-20 that channel actions are agent commands (removes the user `/say`/`/react` path); helper CLI, `/recent`, and gating details are drafted defaults |
 | [0024](adr/0024-tonal-chat-app-design.md) | Tonal chat-app visual direction | proposed; tonal, borderless chat-app direction owner-directed 2026-12-20; roles, radii, and live-only times drafted |
+| [0025](adr/0025-m7-ai-sign-in-from-chat.md) | M7: AI sign-in from chat and the first-login default | proposed; Connect AI in chat, one-tap sign-in, inline mobile-friendly dialog, first-login switch from Echo without overriding explicit choices, always-visible status, first-run hint, and a real login start check owner-directed 2026-12-20; switch conditions, cancel cleanup, rename route, and allowlist details drafted |
 
 ## Adding an ADR
 

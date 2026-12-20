@@ -78,8 +78,8 @@ prints a summary of the gates that passed. Gates, in order:
 | 7 | Lint, web, including the design-system gate | `pnpm --dir web run lint` |
 | 8 | Type check, Rust | `cargo check --workspace --all-targets --locked` |
 | 9 | Type check, web | `pnpm --dir web run typecheck` |
-| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI runs against fake Codex and Claude Code CLIs, AI accounts, login, settings, tool calls, and the channel helper, the secret guard, wire interop, node link and screen relay, node program, device routes and web UI serving, native shell origin and command checks, channel adapters, intake, settings, agent channel tools, and room binding, OLLO login and push, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
-| 11 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages, AI settings, settings, telemetry, OLLO login, adding a node, and screen panel, plus design rule tests) | `pnpm --dir web run test` |
+| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI runs against fake Codex and Claude Code CLIs, AI accounts, login, the first-sign-in switch, renaming, settings, tool calls, and the channel helper, the secret guard, wire interop, node link and screen relay, node program, device routes and web UI serving, native shell origin and command checks, channel adapters, intake, settings, agent channel tools, and room binding, OLLO login and push, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
+| 11 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages, AI settings, Connect AI, the sign-in dialog, and the chat's AI status, settings, telemetry, OLLO login, adding a node, and screen panel, plus design rule tests) | `pnpm --dir web run test` |
 | 12 | Tests, image scripts (offline) | `bash image/tests/run.sh` |
 | 13 | Build, Rust release | `cargo build --workspace --release --locked` |
 | 14 | Build, web | `pnpm --dir web run build` |
@@ -110,7 +110,14 @@ prints a summary of the gates that passed. Gates, in order:
   streaming, resume, fallback across two accounts with different fake
   tokens (including a simulated rate limit), idle timeout, cancellation,
   and tool calls. `ai_login.rs` covers the login phases and status
-  probes, `ai_data.rs` the account, settings, and removal routes
+  probes (since M7 also the pinned Claude Code prompt form, cancel
+  erasing a fresh profile and a retry, an existing login never erased,
+  a finished login winning over cancel, and a wrong code),
+  `ai_connect.rs` the M7 first-sign-in switch of `ai.default` (explicit
+  choices kept, choices saved during a sign-in winning, failed and
+  cancelled sign-ins keeping the chance, a status check using it up, an
+  upgraded engine) and renaming, `ai_data.rs` the account, settings, and
+  removal routes
   (including that removal deletes the profile directory), `ai_tools.rs`
   the tool gate and approvals, `settings.rs` and `channel_settings.rs`
   the settings registry and its migration, and the channel helper and
@@ -158,8 +165,9 @@ prints a summary of the gates that passed. Gates, in order:
   script with an empty environment (`env -i`) except `PATH`, `LANG`, a
   private `HOME` and `TMPDIR` under a fresh 0700 directory, `DATABASE_URL`,
   `PLAYWRIGHT_BROWSERS_PATH`, and, if set, `CROFFLE_E2E_SCREENSHOTS`. The
-  engine listens on a random loopback port with `CROFFLE_AI=echo` and no
-  AI CLI on its `PATH`, and a mock VNC server (RFB 3.8, no
+  engine listens on a random loopback port with `CROFFLE_AI=echo` and,
+  as its whole `PATH`, an empty private directory in the run directory,
+  and a mock VNC server (RFB 3.8, no
   authentication, one small raw frame) on another; every child process
   gets an empty `HOME` inside the run directory and no XDG or state
   variables. The demo pastes a node link from `croffle-engine pair node`
@@ -176,10 +184,27 @@ prints a summary of the gates that passed. Gates, in order:
   then approved (file removed), `/say` and `/react` typed by the user
   shown as plain chat that Echo repeats, the first-use usage report
   question answered with an opt-out and Settings showing that choice
-  without an OLLO login (the engine has no report or OLLO endpoint), the
-  AI settings (a bot's provider and model saved, reloaded, and set back
-  to Echo; an added account whose sign-in reports the missing CLI, then
-  removed with no profile directory left), Settings fitting a 320-pixel
+  without an OLLO login (the engine has no report or OLLO endpoint),
+  AI sign-in (M7): "Add and sign in" in Settings reporting the missing
+  CLI and the dialog's "Close" removing that new account with no profile
+  directory left; then the demo writes fake `codex` and `claude`
+  programs (`web/e2e/fakes.mjs`, POSIX `sh`) into the engine's `PATH`
+  directory, which answer only the login and status commands with a
+  fabricated link, code, and credential file and exit 64 on anything
+  else, so no model request is possible; the "Getting started" hint and
+  the "Connect AI" card; a Codex sign-in showing its device code and
+  "Copy code", "Cancel sign-in" leaving no profile directory, and
+  "Close" dropping the account; at a 390-pixel width "Show Connect AI",
+  a wrong Claude code ending in "Sign-in failed. Try again.", "Try
+  again" with the right code, "Claude is connected" and "Done", the chat
+  confirmation that the bot now answers with "Claude 1", the header "AI
+  for croffle: Claude Code · Claude 1", and the quick switch back to
+  Echo; in Settings, renaming the account, a bot's provider and model
+  saved, reloaded, and set back to Echo, and removing the account with
+  no profile directory left; the engine's output and the page and its
+  storage checked free of the fake link, code, and credential; the
+  sign-in dialog checked with axe and for no sideways scrolling at 390
+  pixels; Settings fitting a 320-pixel
   width, the noVNC preview (the mock frame on the canvas, no input)
   and pointer input after "Take over", a second device paired from a
   `#pair=` link (fragment removed, same conversation, not asked again
@@ -193,12 +218,19 @@ prints a summary of the gates that passed. Gates, in order:
   on any request to another origin, a key or token in a URL or the page,
   a usage report
   request, a page error, or a content security policy violation. The
-  run is bounded to 6 minutes (30 s per step), always stops its browsers
+  run is bounded to 8 minutes (30 s per step), always stops its browsers
   and processes and deletes its
   directory, and redacts 64-hex strings and `pair=` fragments from its
   output. `CROFFLE_E2E_SCREENSHOTS`, set to an existing absolute directory
-  outside the repository, saves screenshots there; nothing is written into
-  the repository.
+  outside the repository, saves screenshots there, with the sign-in link
+  and code masked; nothing is written into the repository.
+- **Real sign-in start check (manual, not a gate).**
+  `node scripts/check-ai-login.mjs` builds the engine image with the
+  pinned CLIs and starts and cancels their real logins in a throwaway
+  container, database, and AI home, without signing in (see
+  [ai-engines.md](ai-engines.md#real-sign-in-start-check-script)). It
+  needs Docker and network, so `pnpm quality` does not run it; a passing
+  `pnpm quality` says nothing about the real CLIs.
 - **CI.** [`.github/workflows/quality.yml`](../.github/workflows/quality.yml)
   runs `pnpm quality` on `ubuntu-24.04` for pushes to `main`, pull requests,
   and manual runs, with read-only `contents` permission and a 60-minute

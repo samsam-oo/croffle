@@ -45,6 +45,15 @@
   its sub-agent tools (the thread config `agents.enabled=false` does).
   Items 10 and 11 and the Consequences are corrected below; this is a
   fix of implementation details, not a new decision (question 35).
+- Note (2026-12-20, M7): the proposed
+  [0025](0025-m7-ai-sign-in-from-chat.md) amends items 4, 5, and 7. The
+  owner directed that the first successful sign-in switches `ai.default`
+  from Echo when nothing was chosen, so the engine itself may write
+  `ai.default` once; `start` takes an optional `bot_id`; an unsuccessful
+  new sign-in erases its profile directory; and the Claude Code link
+  allowlist adds the `claude.ai/oauth/authorize` form the pinned version
+  prints, which this ADR's list missed, so the M6 Claude login could not
+  show a link with the real CLI.
 - These directions do not accept this ADR as a whole. Everything not
   marked owner-directed above is an implementation default drafted for
   M6, and every statement about a real Codex or Claude Code CLI is

@@ -27,7 +27,7 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 - **Pre-alpha.** As of 2026-12-20 the code consists of the milestone M1
   skeleton, the M2 engine core, the M3 self-hosted node, the M4 app, the
-  M5 services, and the M6 AI rework.
+  M5 services, the M6 AI rework, and the M7 sign-in from chat.
   M1, the foundation for the first demo:
   - engine: an axum service with only `GET`/`HEAD /healthz` (including a
     database check), a local-network address policy with an optional
@@ -193,13 +193,45 @@ tied to a single bot: one node holds separate sessions for several bots.
     prompt), and the app's "Add node" dialog requests a one-time node
     link (`POST /api/nodes/pair`) and shows install-and-pair lines per
     OS that read it from the clipboard.
+- M7, AI sign-in from chat, after the owner found no way to connect an
+  AI in M6 (owner direction, 2026-12-20; defaults in the proposed
+  [0025](docs/adr/0025-m7-ai-sign-in-from-chat.md)):
+  - a "Connect AI" card in a chat whose bot uses Echo or has no
+    signed-in account of its own provider, with
+    one-tap "Sign in with Claude" and "Sign in with ChatGPT (Codex)"
+    that create an automatically named account ("Claude 1", "ChatGPT
+    1"), renamed later with `POST /api/ai/rename`;
+  - one sign-in dialog shared by chat and Settings (link button and
+    selectable link, large selectable Codex code, Claude code field,
+    polled status, cancel, retry, success), usable over plain HTTP
+    without the clipboard API;
+  - `start` takes the active bot (`bot_id`, optional for API clients);
+    an unsuccessful end of a never-signed-in sign-in erases its profile
+    directory before it is reported and keeps the account for a retry,
+    and the dialog deletes an account it created when it is left
+    before a successful sign-in; an existing account's files are never
+    deleted on a cancel;
+  - the first sign-in the engine ever records switches `ai.default`
+    from the untouched Echo seed to that provider, only for a bot
+    without its own choice and never after an explicit choice
+    (`settings_changed`); it is a one-time chance;
+  - an always-visible "AI for <Bot>" status in the chat header with a
+    per-bot quick switch and "Add another account", a first-run
+    "Getting started" hint, and a chat confirmation ("Claude is
+    connected."), the last two local to the device;
+  - login fixes for the pinned CLIs (Claude Code's
+    `claude.ai/oauth/authorize` link; Codex's profile directory created
+    before its login), and a manual script that starts and cancels the
+    real logins in a locally built image.
 - Not implemented: per-bot node sessions, channel messages forwarded to a
   bot on their own, more than one room per platform, a real OLLO service
   or telemetry collector, egress filtering inside the stack, and any
   release or signed app. Not verified: any real Codex or Claude Code CLI
-  (login, status, protocols, tool exposure, error texts used for
-  fallback; M6 is tested only against fake executables), building the
-  engine image with the CLIs, the Compose stack with egress, the
+  (completing a login, signed-in status, protocols, tool exposure, error
+  texts used for fallback; the automated tests use fake executables
+  only; M7's script built the engine image with both CLIs and passed
+  once on 2026-12-20, but it only starts and cancels the pinned logins
+  without signing in), the Compose stack with egress, the
   documented egress firewall rules, a real desktop, VNC server, or Cua
   Driver, Windows and macOS node runs (including the owner-only access
   list the node sets and checks on Windows), building or booting the VM image, any real
@@ -224,7 +256,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   defaults are in the proposed
   [0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md); the M6
   defaults are in the proposed
-  [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md); security
+  [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md); the
+  M7 defaults are in the proposed
+  [0025](docs/adr/0025-m7-ai-sign-in-from-chat.md); security
   boundaries of the code are in
   [docs/security.md](docs/security.md#implementation-boundaries).
 
@@ -287,6 +321,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | CLI install timing | open | Build-time install into the operator's image is the M6 default; first-run download into the AI volume is the alternative the owner allowed ([0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md)). |
 | AI credentials at rest | open | CLI login files live in clear in per-account `0700` directories on the `ai-profiles` volume, not encrypted with an external key as [0012](docs/adr/0012-security-principles.md) states for account tokens. Whether 0012 is amended for CLI-owned credentials or the volume must be encrypted is not decided. |
 | Engine egress filtering | open | The engine and the CLIs have unfiltered outbound access by default, including the host's LAN; a host firewall rule is documented, not applied ([docs/security.md](docs/security.md#m6-engine-egress)). |
+| M7 AI sign-in from chat | proposed | Directed by the owner on 2026-12-20 ([0025](docs/adr/0025-m7-ai-sign-in-from-chat.md)): a "Connect AI" card in chat with one-tap Claude and ChatGPT (Codex) sign-in, an inline mobile-friendly login dialog, a switch of `ai.default` from Echo after the first successful login without ever overriding an explicit choice, an always-visible AI status with quick switch, a first-run hint, and a check that the real logins start. Drafted defaults: the exact switch conditions (first sign-in ever, bot without its own choice, untouched seed, a one-time chance), erasing a new account's directory on an unsuccessful end, the dialog deleting an account it created, automatic labels with `POST /api/ai/rename`, and the Claude link allowlist. Open: whether the switch should set the bot's own choice instead, and completing a real sign-in, which nothing has verified. |
 | AI delta retention | open | Every coalesced `ai_delta` event stays in the append-only log; retention or compaction is not decided ([0003](docs/adr/0003-transport-and-wire-format.md), [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md)). |
 
 ## Out of scope
@@ -320,6 +355,12 @@ These items are not decided. Do not treat any of them as a requirement.
   stores only its metadata; the login itself lives in the account's
   **profile directory**, a randomly named `0700` directory on the AI
   volume that the CLI uses as `CODEX_HOME` or `CLAUDE_CONFIG_DIR`.
+- **Connect AI**: The chat card, shown while a bot has no signed-in
+  account of its provider, that creates and signs in a new AI account
+  with one tap (M7).
+- **first sign-in**: The first time the engine records any AI account
+  signed in; the only moment `ai.default` may switch from Echo on its
+  own (M7).
 - **account order**: A bot's ordered fallback list of AI accounts. A run
   skips signed-out accounts and moves to the next account when one fails
   before any output or tool call, recording an `ai_fallback` event.
