@@ -1,4 +1,6 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+
+import { useAiState } from "./features/ai/ChatAi";
 
 import { useEngine } from "./features/connection";
 import { PairingPage } from "./features/pairing/PairingPage";
@@ -11,7 +13,7 @@ import { ConnectionStatus } from "./features/shell/ConnectionStatus";
 import { DevicesDialog } from "./features/shell/DevicesDialog";
 import { DisconnectDialog } from "./features/shell/DisconnectDialog";
 import { TopBar } from "./features/shell/TopBar";
-import { Workspace } from "./features/shell/Workspace";
+import { Workspace, activeBot } from "./features/shell/Workspace";
 import { useTheme } from "./features/theme/useTheme";
 
 /**
@@ -38,6 +40,15 @@ export default function App({
     revisions.telemetry,
   );
   const currentId = engine.deviceId > 0n ? Number(engine.deviceId) : null;
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const ai = useAiState(
+    engine.key,
+    status === "online",
+    revisions.ai,
+    revisions.aiRuns,
+    engine.bots,
+  );
+  const active = activeBot(engine.bots, selectedId);
 
   return (
     <div
@@ -64,6 +75,10 @@ export default function App({
                 engineKey={engine.key}
                 bots={engine.bots}
                 aiRevision={revisions.ai}
+                botId={active?.id}
+                onAccountsChanged={() => {
+                  void ai.reload();
+                }}
               />
               <DisconnectDialog onDisconnect={engine.disconnect} />
             </>
@@ -79,7 +94,13 @@ export default function App({
       ) : (
         <>
           <TelemetryNotice telemetry={telemetry} />
-          <Workspace engine={engine} offer={offer} />
+          <Workspace
+            engine={engine}
+            offer={offer}
+            ai={ai}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+          />
         </>
       )}
     </div>

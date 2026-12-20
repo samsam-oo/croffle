@@ -42,15 +42,18 @@ export function BotChoice({
   bots,
   state,
   reload,
+  initialBotId,
 }: {
   readonly engineKey: string;
   readonly bots: readonly Bot[];
   readonly state: api.AiState;
   readonly reload: () => Promise<void>;
+  /** The bot shown first, such as the one the chat shows. */
+  readonly initialBotId?: number | undefined;
 }) {
   const modelId = useId();
   const orderId = useId();
-  const [chosen, setChosen] = useState<number | null>(null);
+  const [chosen, setChosen] = useState<number | null>(initialBotId ?? null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);

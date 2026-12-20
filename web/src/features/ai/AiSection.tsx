@@ -14,11 +14,17 @@ export function AiSection({
   engineKey,
   bots,
   revision,
+  botId,
+  onAccountsChanged,
 }: {
   readonly engineKey: string;
   readonly bots: readonly Bot[];
   /** Cursor of the newest settings change seen; a change reloads. */
   readonly revision: bigint;
+  /** The bot the chat shows: chosen first, and the bot a sign-in is for. */
+  readonly botId?: number | undefined;
+  /** Called after the accounts changed here, so other views reload. */
+  readonly onAccountsChanged?: (() => void) | undefined;
 }) {
   const [state, setState] = useState<api.AiState | null>(null);
   const [failed, setFailed] = useState(false);
@@ -85,6 +91,7 @@ export function AiSection({
           bots={bots}
           state={state}
           reload={reload}
+          initialBotId={botId}
         />
       </section>
       <section
@@ -101,6 +108,8 @@ export function AiSection({
           engineKey={engineKey}
           accounts={state.accounts}
           reload={reload}
+          botId={botId}
+          onAccountsChanged={onAccountsChanged}
         />
       </section>
     </div>
