@@ -50,6 +50,12 @@
   `croffle.actors` table, which outlives the device, and
   `croffle-engine devices` lists active devices and nodes only. The
   text below is unchanged.
+- Amended in part by: [0047](0047-chat-explorer-and-group-chats.md)
+  (proposed), only where item 2 has one session per bot: a bot has any
+  number of chats, one of them its primary chat listed by
+  `GET /api/bots`, and a group chat is one session shared by several
+  bots. The roster and the event log stay one per engine, shared by
+  every active device. The text below is unchanged.
 
 ## Context
 
