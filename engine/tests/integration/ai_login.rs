@@ -1,18 +1,23 @@
 //! AI account login through fake vendor CLIs over the real HTTP API: the
-//! allowlisted prompt shown only to the starting device, the Claude Code
-//! code on stdin, independent profile directories per account, the status
-//! check, cancellation, revocation, and removal against a running login.
-//! No real CLI, login, or credential is ever used.
+//! allowlisted prompt in the pinned CLIs' layouts shown only to the
+//! starting device, the Claude Code code on stdin, independent private
+//! profile directories per account, the status check, cancellation that
+//! erases a fresh profile at once but never an existing login, failures,
+//! revocation, and removal against a running login. No real CLI, login,
+//! or credential is ever used.
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use croffle_engine::ai::{Ai, data};
 use croffle_engine::auth::{Auth, Kind};
+use croffle_engine::events::Events;
 use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::{db, http};
+use croffle_proto::v1;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -26,16 +31,26 @@ const CLAUDE_URL: &str = "https://claude.com/cai/oauth/authorize?code=true&clien
                           &response_type=code\
                           &redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback\
                           &state=fake-state-manual";
-const PASTED: &str = "c0deFake5e8a1b9#st4teFake9d2b7c";
+/// The sign-in link of the pinned Claude Code release, as printed alone on
+/// the line after "visit:": one opaque base64url token of 45 to 65
+/// characters as the whole query, without `redirect_uri`.
+const PINNED_CLAUDE_URL: &str =
+    "https://claude.ai/oauth/authorize?Qm9ndXNQaW5uZWRGYWtlVG9rZW5Gb3JUZXN0c18tX2EtYmV0YQ";
+pub(crate) const PASTED: &str = "c0deFake5e8a1b9#st4teFake9d2b7c";
 const EMAIL: &str = "owner@example.com";
 const WAIT: Duration = Duration::from_secs(15);
 
-/// `codex login --device-auth` prints decoys, then the prompt in the
-/// pinned CLI's layout (with terminal colors), and waits for the test to
-/// drop a token into `approve` in its own `CODEX_HOME`; it then echoes the
+/// `codex login --device-auth` refuses a missing `CODEX_HOME` as the
+/// pinned CLI does, prints decoys, then the prompt in the pinned CLI's
+/// layout (with terminal colors), and waits for the test to drop a token
+/// (or `deny`) into `approve` in its own `CODEX_HOME`; it then echoes the
 /// token, which the engine must never pass on.
 const CODEX: &str = r#"case "$1 $2" in
 "login --device-auth")
+  if [ ! -d "$CODEX_HOME" ]; then
+    echo "Error: $CODEX_HOME: path does not exist" >&2
+    exit 1
+  fi
   printf 'Decoys: https://evil.example/codex/device http://auth.openai.com/codex/device\n'
   printf 'ZZZZ-00000\n' >&2
   printf '\nFollow these steps to sign in with ChatGPT using device code authorization:\n\n'
@@ -45,8 +60,9 @@ const CODEX: &str = r#"case "$1 $2" in
   printf '   \033[94mQZ7K-W3P9X\033[0m\n\n'
   while [ ! -f "$CODEX_HOME/approve" ]; do sleep 0.05; done
   token=$(cat "$CODEX_HOME/approve")
-  printf '{"token":"%s"}' "$token" > "$CODEX_HOME/auth.json"
   rm "$CODEX_HOME/approve"
+  if [ "$token" = deny ]; then echo 'Error logging in: access denied' >&2; exit 1; fi
+  printf '{"token":"%s"}' "$token" > "$CODEX_HOME/auth.json"
   echo "Successfully logged in with $token" >&2
   exit 0;;
 "login status")
@@ -78,20 +94,53 @@ const CLAUDE: &str = r#"case "$1 $2 $3" in
 esac
 exit 2"#;
 
-struct Harness {
+/// `claude auth login --claudeai` of the pinned release with `BROWSER`
+/// set to `true`: decoys, "visit:", the link alone on the next line, then
+/// the paste prompt without a line break; the pasted code is taken as in
+/// [`CLAUDE`].
+const PINNED_CLAUDE: &str = r#"case "$1 $2 $3" in
+"auth login --claudeai")
+  printf 'Opening browser to sign in\342\200\246\n'
+  printf 'Decoys: https://claude.ai/oauth/authorize?short https://claude.ai.evil.example/oauth/authorize?Qm9ndXNQaW5uZWRGYWtlVG9rZW5Gb3JUZXN0c18tX2EtYmV0YQ\n'
+  printf 'https://claude.ai/oauth/authorize?client_id=Qm9ndXNQaW5uZWRGYWtl&state=x\n'
+  printf 'https://claude.ai/oauth/authorize?Qm9ndXNQaW5uZWRGYWtlVG9rZW5Gb3JUZXN0c18tX2EtYmV0YQ#frag\n'
+  printf "If the browser didn't open, visit:\n"
+  printf '\033[2m%s\033[0m\n\n' '@URL@'
+  printf 'Paste code here if prompted > '
+  read -r code
+  if [ "$code" != 'c0deFake5e8a1b9#st4teFake9d2b7c' ]; then echo 'Invalid code' >&2; exit 1; fi
+  printf '%s' 'fake-alpha-cred-7c1e0d' > "$CLAUDE_CONFIG_DIR/.credentials.json"
+  echo 'Login successful.'
+  exit 0;;
+"auth status --json")
+  if [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ]; then
+    printf '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"owner@example.com","subscriptionType":"pro"}\n'
+    exit 0
+  fi
+  printf '{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty"}\n'
+  exit 1;;
+esac
+exit 2"#;
+
+pub(crate) struct Harness {
     db: TestDb,
-    pool: PgPool,
-    auth: Auth,
+    pub(crate) pool: PgPool,
+    pub(crate) auth: Auth,
     /// Shares the account locks of the served engine.
     ai: Ai,
     engine: TestServer,
-    fakes: Fakes,
+    pub(crate) fakes: Fakes,
 }
 
 impl Harness {
-    async fn start() -> Self {
+    pub(crate) async fn start() -> Self {
         let db = TestDb::create().await;
         let pool = db.pool().await;
+        Self::serve(db, pool).await
+    }
+
+    /// Migrates `pool` of `db` the rest of the way and serves it.
+    pub(crate) async fn serve(db: TestDb, pool: PgPool) -> Self {
         db::migrate(&pool).await.expect("migrate test database");
         let fakes = Fakes::new();
         fakes.write("codex", CODEX);
@@ -109,17 +158,17 @@ impl Harness {
         }
     }
 
-    async fn stop(self) {
+    pub(crate) async fn stop(self) {
         self.engine.stop().await;
         self.pool.close().await;
         self.db.drop_database().await;
     }
 
-    fn addr(&self) -> SocketAddr {
+    pub(crate) fn addr(&self) -> SocketAddr {
         self.engine.addr()
     }
 
-    async fn pair(&self, kind: Kind) -> String {
+    pub(crate) async fn pair(&self, kind: Kind) -> String {
         let token = self.auth.issue(kind).await.expect("issue a pairing token");
         self.auth
             .redeem(&token, kind, IpAddr::V4(Ipv4Addr::LOCALHOST))
@@ -129,12 +178,39 @@ impl Harness {
             .clone()
     }
 
-    async fn post(&self, key: &str, target: &str, body: &str) -> RawResponse {
+    /// The ID of the device holding `key`.
+    pub(crate) async fn device_id(&self, key: &str) -> i64 {
+        self.auth.verify(key).await.expect("an active device").id
+    }
+
+    pub(crate) async fn post(&self, key: &str, target: &str, body: &str) -> RawResponse {
         let bearer = format!("Authorization: Bearer {key}");
         support::request_with_body(self.addr(), "POST", target, &[JSON, &bearer], body).await
     }
 
-    async fn account(&self, key: &str, provider: &str, label: &str) -> i64 {
+    /// The first bot, bootstrapped by `GET /api/bots`.
+    pub(crate) async fn bot(&self, key: &str) -> i64 {
+        let bearer = format!("Authorization: Bearer {key}");
+        let response = support::request(self.addr(), "GET", "/api/bots", &[&bearer]).await;
+        assert_eq!(response.status, 200, "{}", response.body);
+        parse(&response)[0]["id"].as_i64().expect("bot id")
+    }
+
+    /// Adds a bot named `name` and returns its ID.
+    pub(crate) async fn add_bot(&self, key: &str, name: &str) -> i64 {
+        let response = self
+            .post(key, "/api/bots", &json!({ "name": name }).to_string())
+            .await;
+        assert_eq!(response.status, 201, "{}", response.body);
+        let session = parse(&response)["session_id"].as_i64().expect("session id");
+        sqlx::query_scalar("SELECT bot_id FROM croffle.sessions WHERE id = $1")
+            .bind(session)
+            .fetch_one(&self.pool)
+            .await
+            .expect("bot of the new session")
+    }
+
+    pub(crate) async fn account(&self, key: &str, provider: &str, label: &str) -> i64 {
         let response = self
             .post(
                 key,
@@ -146,7 +222,7 @@ impl Harness {
         parse(&response)["id"].as_i64().expect("numeric account id")
     }
 
-    async fn login(&self, key: &str, account: i64, action: &str) -> RawResponse {
+    pub(crate) async fn login(&self, key: &str, account: i64, action: &str) -> RawResponse {
         self.post(
             key,
             "/api/ai/login",
@@ -156,13 +232,55 @@ impl Harness {
     }
 
     /// The prompt of a successful login request.
-    async fn prompt(&self, key: &str, account: i64, action: &str) -> Value {
+    pub(crate) async fn prompt(&self, key: &str, account: i64, action: &str) -> Value {
         let response = self.login(key, account, action).await;
         assert_eq!(response.status, 200, "{action}: {}", response.body);
         parse(&response)
     }
 
-    async fn submit(&self, key: &str, account: i64, code: &str) -> RawResponse {
+    /// The prompt of a successful `start` on behalf of bot `bot`.
+    pub(crate) async fn start_for(&self, key: &str, account: i64, bot: i64) -> Value {
+        let response = self
+            .post(
+                key,
+                "/api/ai/login",
+                &json!({ "account_id": account, "action": "start", "bot_id": bot }).to_string(),
+            )
+            .await;
+        assert_eq!(response.status, 200, "start: {}", response.body);
+        parse(&response)
+    }
+
+    /// Lets the waiting Codex login of `account` finish with `token`, or
+    /// fail with `deny`.
+    pub(crate) async fn approve(&self, account: i64, token: &str) {
+        fs::write(self.profile_dir(account).await.join("approve"), token)
+            .expect("approve the fake login");
+    }
+
+    /// Every event so far.
+    pub(crate) async fn events(&self) -> Vec<v1::Event> {
+        Events::new(self.pool.clone())
+            .page(0)
+            .await
+            .expect("read events")
+    }
+
+    /// The stored `ai.default` and the device that wrote it, if any.
+    pub(crate) async fn default_ai(&self) -> Option<(Value, Option<i64>)> {
+        sqlx::query_as("SELECT value, updated_by FROM croffle.settings WHERE key = 'ai.default'")
+            .fetch_optional(&self.pool)
+            .await
+            .expect("read ai.default")
+    }
+
+    /// Replaces the fake `claude` with the pinned release's prompt layout.
+    fn pin_claude(&self) {
+        self.fakes
+            .write("claude", &PINNED_CLAUDE.replace("@URL@", PINNED_CLAUDE_URL));
+    }
+
+    pub(crate) async fn submit(&self, key: &str, account: i64, code: &str) -> RawResponse {
         self.post(
             key,
             "/api/ai/login",
@@ -172,7 +290,7 @@ impl Harness {
     }
 
     /// Polls until the flow leaves `waiting`.
-    async fn finished(&self, key: &str, account: i64) -> Value {
+    pub(crate) async fn finished(&self, key: &str, account: i64) -> Value {
         let deadline = Instant::now() + WAIT;
         loop {
             let prompt = self.prompt(key, account, "poll").await;
@@ -184,7 +302,7 @@ impl Harness {
         }
     }
 
-    async fn remove(&self, key: &str, account: i64) -> RawResponse {
+    pub(crate) async fn remove(&self, key: &str, account: i64) -> RawResponse {
         self.post(
             key,
             "/api/ai/remove",
@@ -194,7 +312,7 @@ impl Harness {
     }
 
     /// The listed account `id`.
-    async fn listed(&self, key: &str, id: i64) -> Value {
+    pub(crate) async fn listed(&self, key: &str, id: i64) -> Value {
         let bearer = format!("Authorization: Bearer {key}");
         let response = support::request(self.addr(), "GET", "/api/ai", &[&bearer]).await;
         assert_eq!(response.status, 200, "{}", response.body);
@@ -207,15 +325,16 @@ impl Harness {
             .expect("the account is listed")
     }
 
-    async fn profile_dir(&self, account: i64) -> PathBuf {
+    pub(crate) async fn profile_dir(&self, account: i64) -> PathBuf {
         let profile = data::profile(&self.pool, account)
             .await
             .expect("the account exists");
         self.fakes.home().join(profile.dir)
     }
 
-    /// Fails if any login secret or prompt reached a table.
-    async fn assert_nothing_stored(&self) {
+    /// Fails if any login secret or prompt reached a table, the event log
+    /// included.
+    pub(crate) async fn assert_nothing_stored(&self) {
         fakes::assert_no_secret(
             &self.pool,
             &[],
@@ -227,17 +346,18 @@ impl Harness {
                 "codex/device",
                 "oauth/authorize",
                 "fake-state",
+                "Qm9ndXNQaW5uZWRGYWtl",
             ],
         )
         .await;
     }
 }
 
-fn parse(response: &RawResponse) -> Value {
+pub(crate) fn parse(response: &RawResponse) -> Value {
     serde_json::from_str(&response.body).expect("JSON body")
 }
 
-fn ended(phase: &str) -> Value {
+pub(crate) fn ended(phase: &str) -> Value {
     json!({ "phase": phase, "url": null, "code": null })
 }
 
@@ -248,24 +368,33 @@ async fn codex_device_login_shows_the_vendor_prompt_to_its_device_only() {
     let other = harness.pair(Kind::Device).await;
     let account = harness.account(&owner, "codex", "Work").await;
 
+    let dir = harness.profile_dir(account).await;
+    assert!(!dir.exists(), "a new account has no profile directory yet");
+
     let started = harness.prompt(&owner, account, "start").await;
     assert_eq!(
         started,
         json!({ "phase": "waiting", "url": CODEX_URL, "code": DEVICE_CODE }),
         "only the allowlisted page and the device code leave the CLI"
     );
+    let mode = fs::metadata(&dir)
+        .expect("the CLI runs in an existing profile directory")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700, "the profile directory is private");
     assert_eq!(harness.prompt(&owner, account, "poll").await, started);
     assert_eq!(harness.prompt(&owner, account, "start").await, started);
 
     assert_eq!(harness.login(&other, account, "poll").await.status, 403);
     assert_eq!(harness.login(&other, account, "cancel").await.status, 403);
     assert_eq!(harness.login(&other, account, "start").await.status, 409);
+    assert!(dir.exists(), "another device cannot erase the profile");
+    assert_eq!(harness.prompt(&owner, account, "poll").await, started);
     let removal = harness.remove(&other, account).await;
     assert_eq!(removal.status, 409, "a running login keeps the account");
     let submitted = harness.submit(&owner, account, PASTED).await;
     assert_eq!(submitted.status, 400, "Codex takes no pasted code");
 
-    let dir = harness.profile_dir(account).await;
     fs::write(dir.join("approve"), TOKEN_A).expect("approve the fake login");
     assert_eq!(harness.finished(&owner, account).await, ended("done"));
 
@@ -295,9 +424,9 @@ async fn claude_login_takes_the_pasted_code_on_stdin() {
         "the manual sign-in, never the local callback"
     );
     assert_eq!(
-        harness.prompt(&owner, account, "check").await,
-        ended("failed"),
-        "not signed in yet"
+        harness.login(&owner, account, "check").await.status,
+        409,
+        "only the running login records the status"
     );
     assert_eq!(
         harness.listed(&owner, account).await["status"],
@@ -325,6 +454,161 @@ async fn claude_login_takes_the_pasted_code_on_stdin() {
 }
 
 #[tokio::test]
+async fn the_pinned_claude_prompt_is_passed_on() {
+    let harness = Harness::start().await;
+    harness.pin_claude();
+    let owner = harness.pair(Kind::Device).await;
+    let account = harness.account(&owner, "claude", "Personal").await;
+
+    assert_eq!(
+        harness.prompt(&owner, account, "start").await,
+        json!({ "phase": "waiting", "url": PINNED_CLAUDE_URL, "code": null }),
+        "the vendor link after \"visit:\", before the paste prompt ends a line"
+    );
+    let submitted = harness.submit(&owner, account, PASTED).await;
+    assert_eq!(submitted.status, 200, "{}", submitted.body);
+    assert_eq!(harness.finished(&owner, account).await, ended("done"));
+    let listed = harness.listed(&owner, account).await;
+    assert_eq!(
+        (&listed["status"], &listed["account_label"]),
+        (&json!("signed_in"), &json!(EMAIL))
+    );
+    harness.assert_nothing_stored().await;
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn cancel_erases_a_fresh_profile_and_a_retry_signs_in() {
+    let harness = Harness::start().await;
+    let owner = harness.pair(Kind::Device).await;
+    let account = harness.account(&owner, "codex", "Work").await;
+    let dir = harness.profile_dir(account).await;
+
+    harness.prompt(&owner, account, "start").await;
+    fs::write(dir.join("partial.json"), "{}").expect("leave CLI state behind");
+    assert_eq!(
+        harness.prompt(&owner, account, "cancel").await,
+        ended("failed")
+    );
+    // Checked right after the answer: the erasure is not left to the
+    // background task.
+    assert!(
+        !dir.exists(),
+        "the fresh profile is gone when cancel answers"
+    );
+    assert_eq!(harness.login(&owner, account, "poll").await.status, 409);
+    let listed = harness.listed(&owner, account).await;
+    assert_ne!(
+        listed["status"], "signed_in",
+        "the account stays, signed out"
+    );
+    assert_eq!(listed["label"], "Work");
+
+    let restarted = harness.prompt(&owner, account, "start").await;
+    assert_eq!(
+        restarted,
+        json!({ "phase": "waiting", "url": CODEX_URL, "code": DEVICE_CODE })
+    );
+    assert!(!dir.join("partial.json").exists());
+    harness.approve(account, TOKEN_A).await;
+    assert_eq!(harness.finished(&owner, account).await, ended("done"));
+    assert_eq!(harness.listed(&owner, account).await["status"], "signed_in");
+    harness.assert_nothing_stored().await;
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn a_new_login_never_erases_an_existing_one() {
+    let harness = Harness::start().await;
+    let owner = harness.pair(Kind::Device).await;
+    let account = harness.account(&owner, "codex", "Work").await;
+    let dir = harness.profile_dir(account).await;
+    harness.prompt(&owner, account, "start").await;
+    harness.approve(account, TOKEN_A).await;
+    assert_eq!(harness.finished(&owner, account).await, ended("done"));
+    let stored = || fs::read_to_string(dir.join("auth.json")).expect("the old login stays");
+
+    // Signing in again, then cancelling.
+    assert_eq!(
+        harness.prompt(&owner, account, "start").await["phase"],
+        "waiting"
+    );
+    assert_eq!(
+        harness.prompt(&owner, account, "cancel").await,
+        ended("failed")
+    );
+    assert!(stored().contains(TOKEN_A));
+    assert_eq!(
+        harness.prompt(&owner, account, "check").await,
+        ended("done")
+    );
+    assert_eq!(harness.listed(&owner, account).await["status"], "signed_in");
+
+    // Signing in again, then failing at the vendor.
+    harness.prompt(&owner, account, "start").await;
+    harness.approve(account, "deny").await;
+    assert_eq!(harness.finished(&owner, account).await, ended("failed"));
+    assert!(stored().contains(TOKEN_A));
+    assert_eq!(
+        harness.prompt(&owner, account, "check").await,
+        ended("done")
+    );
+
+    // Cancelling after the CLI is gone keeps the login too.
+    assert_eq!(
+        harness.prompt(&owner, account, "cancel").await,
+        ended("failed")
+    );
+    assert!(stored().contains(TOKEN_A));
+    harness.assert_nothing_stored().await;
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn a_finished_login_wins_over_cancel() {
+    let harness = Harness::start().await;
+    let owner = harness.pair(Kind::Device).await;
+    let account = harness.account(&owner, "codex", "Work").await;
+    let dir = harness.profile_dir(account).await;
+    harness.prompt(&owner, account, "start").await;
+    harness.approve(account, TOKEN_A).await;
+    assert_eq!(harness.finished(&owner, account).await, ended("done"));
+
+    assert_eq!(
+        harness.prompt(&owner, account, "cancel").await,
+        ended("done"),
+        "a late cancel reports the finished sign-in"
+    );
+    assert!(dir.join("auth.json").exists(), "the new login is kept");
+    assert_eq!(harness.listed(&owner, account).await["status"], "signed_in");
+    assert_eq!(harness.login(&owner, account, "poll").await.status, 409);
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn a_failed_status_check_reports_signed_out() {
+    let harness = Harness::start().await;
+    let owner = harness.pair(Kind::Device).await;
+    let account = harness.account(&owner, "codex", "Work").await;
+    let dir = harness.profile_dir(account).await;
+    harness.prompt(&owner, account, "start").await;
+    harness.approve(account, TOKEN_A).await;
+    assert_eq!(harness.finished(&owner, account).await, ended("done"));
+
+    // The vendor login is gone, as after a sign-out elsewhere.
+    fs::remove_file(dir.join("auth.json")).expect("drop the fake login");
+    assert_eq!(
+        harness.prompt(&owner, account, "check").await,
+        ended("failed")
+    );
+    let listed = harness.listed(&owner, account).await;
+    assert_eq!(listed["status"], "signed_out");
+    assert!(listed["last_check"].is_i64());
+    assert!(dir.exists(), "a check never erases the profile");
+    harness.stop().await;
+}
+
+#[tokio::test]
 async fn a_wrong_code_fails_the_login() {
     let harness = Harness::start().await;
     let owner = harness.pair(Kind::Device).await;
@@ -333,6 +617,10 @@ async fn a_wrong_code_fails_the_login() {
     let submitted = harness.submit(&owner, account, "wrong-code").await;
     assert_eq!(submitted.status, 200, "{}", submitted.body);
     assert_eq!(harness.finished(&owner, account).await, ended("failed"));
+    assert!(
+        !harness.profile_dir(account).await.exists(),
+        "a failed first login leaves no profile behind"
+    );
     assert_eq!(harness.submit(&owner, account, PASTED).await.status, 409);
     assert_ne!(harness.listed(&owner, account).await["status"], "signed_in");
     harness.stop().await;
@@ -434,6 +722,10 @@ async fn cancel_and_revocation_stop_the_login() {
         harness.prompt(&owner, account, "cancel").await,
         ended("failed")
     );
+    assert!(
+        !harness.profile_dir(account).await.exists(),
+        "cancel erases a profile that never signed in before answering"
+    );
     assert_eq!(harness.login(&owner, account, "poll").await.status, 409);
     assert_eq!(harness.login(&owner, account, "cancel").await.status, 409);
     let restarted = harness.prompt(&owner, account, "start").await;
@@ -451,9 +743,13 @@ async fn cancel_and_revocation_stop_the_login() {
         .await
         .expect("revoke the owner");
     // The flow notices the revocation within about a second, stops the CLI,
-    // and releases the account.
+    // erases the profile that never signed in, and releases the account.
     let deadline = Instant::now() + WAIT;
     let dir = harness.profile_dir(account).await;
+    while dir.exists() {
+        assert!(Instant::now() < deadline, "the revoked login cleans up");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     loop {
         let removal = harness.remove(&other, account).await;
         if removal.status == 200 {
@@ -473,6 +769,7 @@ async fn login_requests_are_strict() {
     let device = harness.pair(Kind::Device).await;
     let node = harness.pair(Kind::Node).await;
     let account = harness.account(&device, "codex", "Work").await;
+    let bot = harness.bot(&device).await;
 
     for body in [
         json!({ "account_id": 0, "action": "check" }),
@@ -485,6 +782,14 @@ async fn login_requests_are_strict() {
         json!({ "account_id": account, "action": "poll", "extra": true }),
         json!({ "account_id": "1", "action": "poll" }),
         json!({ "action": "poll" }),
+        json!({ "account_id": account, "action": "start", "bot_id": 0 }),
+        json!({ "account_id": account, "action": "start", "bot_id": -1 }),
+        json!({ "account_id": account, "action": "start", "bot_id": "1" }),
+        json!({ "account_id": account, "action": "start", "bot_id": bot + 1000 }),
+        json!({ "account_id": account, "action": "poll", "bot_id": bot }),
+        json!({ "account_id": account, "action": "cancel", "bot_id": bot }),
+        json!({ "account_id": account, "action": "check", "bot_id": bot }),
+        json!({ "account_id": account, "action": "submit", "code": PASTED, "bot_id": bot }),
     ] {
         let response = harness
             .post(&device, "/api/ai/login", &body.to_string())
