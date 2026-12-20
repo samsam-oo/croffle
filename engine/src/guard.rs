@@ -20,8 +20,10 @@
 //!   `secret`, `token`, `api_key`, `access_key`, `private_key`, ...) a
 //!   literal value, the shape of CLI `auth.json` and credential files and of
 //!   `.env` lines;
+//! - links to OAuth sign-in and code pages (`/oauth/authorize`,
+//!   `/oauth/code/callback`) whose query carries any value, keyed or bare;
 //! - sign-in codes after "device code", "user code", "one-time code", and
-//!   similar labels.
+//!   similar labels, also past a short parenthesized note and a line break.
 //!
 //! A value counts only when it looks real: at least eight characters, not a
 //! placeholder (`<...>`, `$VAR`, `example`, `xxxx`, `redacted`, ...), and
@@ -138,6 +140,15 @@ const CODE_LABELS: [&str; 8] = [
     "authorization code",
     "pairing code",
 ];
+
+/// Path endings of OAuth sign-in and code pages; any value in their query
+/// belongs to one sign-in (Claude Code's short link carries a bare opaque
+/// handle, not a `key=value` pair).
+const SIGN_IN_PATHS: [&str; 2] = ["/oauth/authorize", "/oauth/code/callback"];
+
+/// Longest note, such as "(expires in 15 minutes)", skipped between a code
+/// label and its code.
+const MAX_NOTE: usize = 64;
 
 /// Authorization schemes followed by the credential itself.
 const SCHEMES: [&str; 5] = ["bearer", "basic", "token", "digest", "negotiate"];
@@ -335,6 +346,7 @@ fn links(text: &str) -> bool {
                 .is_some_and(|(_, password)| literal(password))
         });
         password
+            || sign_in(word)
             || word.find(['?', '#']).is_some_and(|at| {
                 word[at + 1..].split(['&', ';', '?', '#']).any(|pair| {
                     pair.split_once('=').is_some_and(|(key, value)| {
@@ -345,6 +357,21 @@ fn links(text: &str) -> bool {
                 })
             })
     })
+}
+
+/// A link to a sign-in page whose query carries any literal value, with or
+/// without a key.
+fn sign_in(word: &str) -> bool {
+    let Some((page, query)) = word.split_once('?') else {
+        return false;
+    };
+    let page = page.to_ascii_lowercase();
+    page.contains("://")
+        && SIGN_IN_PATHS.iter().any(|path| page.ends_with(path))
+        && query
+            .split(['&', ';', '#'])
+            .map(|pair| pair.split_once('=').map_or(pair, |(_, value)| value))
+            .any(literal)
 }
 
 /// `name = value`, `name: value`, and `"name": "value"` with a secret name
@@ -454,6 +481,14 @@ fn codes(text: &str, lower: &str) -> bool {
     CODE_LABELS.iter().any(|label| {
         lower.match_indices(label).any(|(at, _)| {
             let rest = window(&text[at + label.len()..]).trim_start_matches([' ', '\t', ':', '=']);
+            // A short note such as "(expires in 15 minutes)", then the code,
+            // possibly on the next line.
+            let rest = rest
+                .strip_prefix('(')
+                .and_then(|note| note.split_once(')'))
+                .filter(|(note, _)| note.len() <= MAX_NOTE)
+                .map_or(rest, |(_, after)| after)
+                .trim_start_matches([' ', '\t', '\r', '\n', ':', '=']);
             let rest = rest
                 .strip_prefix("is ")
                 .unwrap_or(rest)
@@ -557,6 +592,18 @@ mod tests {
             format!("client_secret := \"{}\"", "a1b2c3d4"),
             format!("Enter the device code: {}", "WDJB-MJHT"),
             format!("your one-time code is {}", "8F3K2Q"),
+            format!(
+                "visit:\nhttps://claude.ai/oauth/authorize?{}",
+                "Ab9_-".repeat(9)
+            ),
+            format!(
+                "https://claude.com/cai/oauth/authorize?client_id={}&state=s",
+                "Ab9_-".repeat(4)
+            ),
+            format!(
+                "2. Enter this one-time code (expires in 15 minutes)\n   {}",
+                "WXYZ-98765"
+            ),
         ]
     }
 
@@ -595,6 +642,9 @@ mod tests {
             "API_KEY=<your-key-here>".to_owned(),
             "OPENAI_API_KEY=sk-example-key-1234567890".to_owned(),
             "the device code flow and the user code-path".to_owned(),
+            "sign in at https://claude.ai/oauth/authorize when asked".to_owned(),
+            "https://auth.openai.com/codex/device".to_owned(),
+            "the one-time code (shown once)\nis not stored".to_owned(),
             "https://github.com/org/repo/issues?state=open&q=is%3Aopen".to_owned(),
             "https://engine.example.com/#pair=<PAIRING_TOKEN>".to_owned(),
             "risk-assessment-2024-report-v12345 sklearn".to_owned(),
