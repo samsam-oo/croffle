@@ -9,8 +9,8 @@
 //! /api/telemetry` and `POST /api/telemetry/report` (see
 //! [`crate::telemetry`]), `GET /api/hosted`, `POST /api/hosted/login`, and
 //! `POST /api/hosted/logout` (see [`crate::hosted`]), `GET /api/ai`,
-//! `POST /api/ai/accounts`, `POST /api/ai/settings`, and
-//! `POST /api/ai/remove` (see [`crate::ai::data`]), `POST /api/ai/login`
+//! `POST /api/ai/accounts`, `POST /api/ai/rename`, `POST /api/ai/settings`,
+//! and `POST /api/ai/remove` (see [`crate::ai::data`]), `POST /api/ai/login`
 //! (see [`crate::ai::login`]), `POST /api/ai/cancel` (see
 //! [`crate::chat`]), the node link
 //! `GET /node` (see [`crate::nodes`]), and, when the web UI is loaded, `GET /`
@@ -68,7 +68,7 @@ const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
 
 /// Routes that accept a JSON body with `POST`, besides
 /// `/api/nodes/{id}/scopes` and `/api/devices/{id}/revoke`.
-const JSON_ROUTES: [&str; 12] = [
+const JSON_ROUTES: [&str; 13] = [
     "/api/pair",
     "/api/bots",
     "/api/nodes/pair",
@@ -77,6 +77,7 @@ const JSON_ROUTES: [&str; 12] = [
     "/api/hosted/login",
     "/api/hosted/logout",
     "/api/ai/accounts",
+    "/api/ai/rename",
     "/api/ai/settings",
     "/api/ai/remove",
     "/api/ai/login",
@@ -209,6 +210,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/ai/accounts",
             post(ai::data::create).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/ai/rename",
+            post(ai::data::rename).fallback(method_not_allowed),
         )
         .route(
             "/api/ai/settings",
@@ -653,6 +658,7 @@ mod tests {
             "/api/hosted/login",
             "/api/hosted/logout",
             "/api/ai/accounts",
+            "/api/ai/rename",
             "/api/ai/settings",
             "/api/ai/remove",
             "/api/ai/login",
