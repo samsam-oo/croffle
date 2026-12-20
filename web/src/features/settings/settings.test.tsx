@@ -380,7 +380,7 @@ describe("settings", () => {
     ).toEqual([{ code: "fake-rejected-code" }, { code: GOOD_CODE }, {}]);
   });
 
-  it("tracks the newest telemetry and AI setting changes", () => {
+  it("tracks the newest telemetry, AI setting, and AI run changes", () => {
     const event = (cursor: bigint, kind: string, text: string) =>
       create(EventSchema, { cursor, kind, text, actorId: 1n });
 
@@ -392,9 +392,16 @@ describe("settings", () => {
         event(4n, "user", "telemetry"),
         event(5n, "settings_changed", "ai.default"),
         event(6n, "settings_changed", "bot.x.ai"),
+        event(7n, "ai_failed", "unauthorized"),
+        event(8n, "ai_fallback", "claude:4"),
+        event(9n, "assistant", "ai_failed"),
       ]),
-    ).toEqual({ telemetry: 1n, ai: 5n });
-    expect(settingsRevisions([])).toEqual({ telemetry: 0n, ai: 0n });
+    ).toEqual({ telemetry: 1n, ai: 5n, aiRuns: 8n });
+    expect(settingsRevisions([])).toEqual({
+      telemetry: 0n,
+      ai: 0n,
+      aiRuns: 0n,
+    });
   });
 
   it("explains an engine without OLLO", async () => {

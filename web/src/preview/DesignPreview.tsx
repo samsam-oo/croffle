@@ -1,6 +1,7 @@
 import { Monitor, Smartphone } from "lucide-react";
 import { useState } from "react";
 
+import { useAiState } from "../features/ai/ChatAi";
 import { usePairingOffer } from "../features/pairing/usePairingOffer";
 import type { TelemetryState } from "../features/settings/api";
 import { SettingsDialog } from "../features/settings/SettingsDialog";
@@ -9,7 +10,7 @@ import { ConnectionStatus } from "../features/shell/ConnectionStatus";
 import { DevicesDialog } from "../features/shell/DevicesDialog";
 import { DisconnectDialog } from "../features/shell/DisconnectDialog";
 import { TopBar } from "../features/shell/TopBar";
-import { Workspace } from "../features/shell/Workspace";
+import { Workspace, activeBot } from "../features/shell/Workspace";
 import { useTheme } from "../features/theme/useTheme";
 import { Button, cn } from "../ui";
 import { useFixtureEngine } from "./fixtures";
@@ -47,6 +48,10 @@ export function DesignPreviewApp() {
   const offer = usePairingOffer(engine, null);
   const { status } = engine;
   const currentId = engine.deviceId > 0n ? Number(engine.deviceId) : null;
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  // Fixture answers never change, so no cursor ever moves.
+  const ai = useAiState(engine.key, status === "online", 0n, 0n, engine.bots);
+  const active = activeBot(engine.bots, selectedId);
 
   return (
     <div
@@ -76,12 +81,22 @@ export function DesignPreviewApp() {
               engineKey={engine.key}
               bots={engine.bots}
               aiRevision={0n}
+              botId={active?.id}
+              onAccountsChanged={() => {
+                void ai.reload();
+              }}
             />
             <DisconnectDialog onDisconnect={engine.disconnect} />
           </>
         }
       />
-      <Workspace engine={engine} offer={offer} />
+      <Workspace
+        engine={engine}
+        offer={offer}
+        ai={ai}
+        selectedId={selectedId}
+        onSelect={setSelectedId}
+      />
     </div>
   );
 }

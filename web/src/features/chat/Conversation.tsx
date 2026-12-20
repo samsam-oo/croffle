@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { useChatAi, type AiView } from "../ai/ChatAi";
 import type { Bot, Engine } from "../connection";
 import { BotAvatar } from "../bots/BotAvatar";
 import { Badge, cn, type BadgeProps } from "../../ui";
@@ -176,11 +177,14 @@ export function Conversation({
   engine,
   bot,
   navigation,
+  ai,
 }: {
   readonly engine: Engine;
   readonly bot: Bot;
   /** Shown first in the header, such as a way back to the bot list. */
   readonly navigation?: ReactNode;
+  /** The engine's AI state; without it the chat shows no AI controls. */
+  readonly ai?: AiView;
 }) {
   const headingId = useId();
   const scroller = useRef<HTMLDivElement>(null);
@@ -204,6 +208,7 @@ export function Conversation({
     });
   }
   const cutoff = stretch.online ? stretch.cutoff : null;
+  const chatAi = useChatAi({ engineKey: engine.key, bot, online, ai });
 
   const items = useMemo(
     () => buildTimeline(engine.events, bot.sessionId),
@@ -212,6 +217,20 @@ export function Conversation({
   const activity = activityOf(items);
   const reply = openReply(items);
   const badge = activityBadges[activity];
+  // An empty chat reads from the top; it follows the end only once there is
+  // a message or a sign-in success to show there.
+  const noticeShown = chatAi.notice !== null;
+  const pinBottom = items.length > 0 || noticeShown;
+  const pinned = useRef(pinBottom);
+
+  useEffect(() => {
+    pinned.current = pinBottom;
+  }, [pinBottom]);
+
+  // A new sign-in success is always brought into view.
+  useEffect(() => {
+    if (noticeShown) following.current = true;
+  }, [bot.sessionId, noticeShown]);
 
   useEffect(() => {
     following.current = true;
@@ -219,10 +238,10 @@ export function Conversation({
 
   useEffect(() => {
     const element = scroller.current;
-    if (element && following.current) {
+    if (element && following.current && pinBottom) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [items, bot.sessionId]);
+  }, [items, bot.sessionId, pinBottom, noticeShown]);
 
   // Keeps the latest message in view when the pane appears or changes size,
   // such as when the message field grows.
@@ -237,7 +256,7 @@ export function Conversation({
       return;
     }
     const observer = new ResizeObserver(() => {
-      if (following.current) {
+      if (following.current && pinned.current) {
         element.scrollTop = element.scrollHeight;
       }
     });
@@ -275,11 +294,20 @@ export function Conversation({
               {badge.label}
             </Badge>
           </div>
+          {chatAi.status}
         </header>
+        {chatAi.card === null ? null : (
+          <div className="mx-auto thread-width pb-3">{chatAi.card}</div>
+        )}
       </div>
 
+      {/* The scrolling log takes focus, so the keyboard can scroll it too. */}
       <div
         ref={scroller}
+        role="log"
+        tabIndex={0}
+        aria-label={`Conversation with ${bot.name}`}
+        aria-busy={reply !== null}
         onScroll={(event) => {
           const element = event.currentTarget;
           following.current =
@@ -288,14 +316,13 @@ export function Conversation({
         }}
         className="
           flex min-h-24 flex-1 flex-col overflow-y-auto px-4
+          focus-visible:inset-ring-2 focus-visible:inset-ring-ring
+          focus-visible:outline-none
           sm:px-6
         "
       >
         <div
           ref={log}
-          role="log"
-          aria-label={`Conversation with ${bot.name}`}
-          aria-busy={reply !== null}
           className="mx-auto flex w-full thread-width flex-1 flex-col py-6"
         >
           {items.length === 0 ? (
@@ -312,9 +339,12 @@ export function Conversation({
                   Chat, or act on a node with a command.
                 </p>
               </div>
-              <div className="w-full rounded-2xl bg-surface p-5">
-                <CommandHelp botName={bot.name} />
-              </div>
+              {/* The Connect AI card comes first; "Command help" stays below. */}
+              {chatAi.card === null ? (
+                <div className="w-full rounded-2xl bg-surface p-5">
+                  <CommandHelp botName={bot.name} />
+                </div>
+              ) : null}
             </div>
           ) : (
             <ol className="mt-auto flex flex-col gap-1">
@@ -344,6 +374,7 @@ export function Conversation({
               })}
             </ol>
           )}
+          {chatAi.notice}
         </div>
       </div>
 

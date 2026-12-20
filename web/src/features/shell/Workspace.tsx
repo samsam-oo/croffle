@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight, MonitorSmartphone } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { Engine } from "../connection";
+import { hasSignedIn, type AiView } from "../ai/ChatAi";
+import type { Bot, Engine } from "../connection";
 import { Conversation } from "../chat/Conversation";
 import { CreateBotDialog } from "../bots/CreateBotDialog";
 import type { PairingOffer } from "../pairing/usePairingOffer";
@@ -39,21 +40,38 @@ function EmptyConversation({ engine }: { readonly engine: Engine }) {
   );
 }
 
+/** The bot the chat shows: the selected one, else the first. */
+export function activeBot(
+  bots: readonly Bot[],
+  selectedId: number | null,
+): Bot | null {
+  return bots.find((bot) => bot.id === selectedId) ?? bots[0] ?? null;
+}
+
 /**
  * The paired app: roster, conversation, and screen panel side by side on
  * wide screens, told apart by tone. A narrow screen shows one at a time like
  * a messenger; the others stay mounted in the same grid cell, hidden, so the
- * conversation keeps its draft and scroll position.
+ * conversation keeps its draft and scroll position. Until any AI account is
+ * signed in, a hint points to the chat's Connect AI card.
  */
 export function Workspace({
   engine,
   offer,
+  ai,
+  selectedId,
+  onSelect,
 }: {
   readonly engine: Engine;
   readonly offer: PairingOffer;
+  readonly ai: AiView;
+  /** The bot the user picked; see `activeBot`. */
+  readonly selectedId: number | null;
+  readonly onSelect: (id: number) => void;
 }) {
-  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [view, setView] = useState<View>("list");
+  // Hidden for this page only; it returns until an AI is connected.
+  const [hintDismissed, setHintDismissed] = useState(false);
   const panelId = useId();
   const nodesId = useId();
   const selectedRow = useRef<HTMLButtonElement>(null);
@@ -64,11 +82,9 @@ export function Workspace({
   const navigated = useRef(false);
   // The list control to return focus to.
   const returnTo = useRef<"row" | "toggle">("row");
-  const bot =
-    engine.bots.find((candidate) => candidate.id === selectedId) ??
-    engine.bots[0] ??
-    null;
+  const bot = activeBot(engine.bots, selectedId);
   const online = engine.status === "online";
+  const hint = !hintDismissed && ai.state !== null && !hasSignedIn(ai.state);
   // Without a bot the chat pane has no way back, so the list shows instead.
   const shown = view === "chat" && bot === null ? "list" : view;
   const { events, bots, deviceId, devices } = engine;
@@ -121,6 +137,40 @@ export function Workspace({
           paired. Pairing again replaces its device key.
         </Notice>
       ) : null}
+      {hint ? (
+        <Notice
+          tone="neutral"
+          role="region"
+          label="Getting started"
+          actions={
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setHintDismissed(true);
+                }}
+              >
+                Not now
+              </Button>
+              {bot === null || shown === "chat" ? null : (
+                <Button
+                  size="sm"
+                  className="lg:hidden"
+                  onClick={() => {
+                    open("chat");
+                  }}
+                >
+                  Show Connect AI
+                </Button>
+              )}
+            </>
+          }
+        >
+          Bots only echo your messages until you connect an AI. Use Connect AI
+          in a chat to sign in with Claude or ChatGPT.
+        </Notice>
+      ) : null}
       {engine.status === "offline" ? (
         <Notice tone="warning" role="status" label={null} actions={null}>
           {engine.error ??
@@ -153,7 +203,7 @@ export function Workspace({
             selectedId={bot?.id ?? null}
             selectedRef={selectedRow}
             onSelect={(id) => {
-              setSelectedId(id);
+              onSelect(id);
               returnTo.current = "row";
               open("chat");
             }}
@@ -226,6 +276,7 @@ export function Workspace({
               key={bot.id}
               engine={engine}
               bot={bot}
+              ai={ai}
               navigation={
                 <Button
                   ref={chatBack}

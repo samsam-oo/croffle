@@ -224,12 +224,18 @@ export function SettingsDialog({
   engineKey,
   bots,
   aiRevision,
+  botId,
+  onAccountsChanged,
 }: {
   readonly telemetry: Telemetry;
   readonly engineKey: string;
   readonly bots: readonly Bot[];
   /** Cursor of the newest AI setting change seen; a change reloads them. */
   readonly aiRevision: bigint;
+  /** The bot the chat shows: chosen first, and the bot a sign-in is for. */
+  readonly botId?: number | undefined;
+  /** Called after the accounts changed here, so other views reload. */
+  readonly onAccountsChanged?: (() => void) | undefined;
 }) {
   return (
     <Dialog
@@ -258,6 +264,8 @@ export function SettingsDialog({
               engineKey={engineKey}
               bots={bots}
               revision={aiRevision}
+              botId={botId}
+              onAccountsChanged={onAccountsChanged}
             />
           </Section>
           <HostedSection engineKey={engineKey} />
