@@ -272,7 +272,7 @@ describe("Conversation", () => {
     expect(log().querySelector("a")).toBeNull();
     expect(items[4]).toHaveTextContent("Half");
     expect(items[4]).toHaveTextContent(
-      "Reply failed · The AI provider did not answer or timed out.",
+      "Reply failed · The reply was interrupted before it finished.",
     );
     expect(screen.getByText("Idle")).toBeInTheDocument();
   });
