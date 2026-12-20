@@ -20,6 +20,16 @@
   `assistant_part`, and `assistant` events per session, on every device
   and on replay, instead of accumulating `Delta` frames sent only to
   the requesting connection (item 3). The text below is unchanged.
+- Note (2026-12-20): the proposed
+  [0042](0042-device-list-details.md) amends item 2, following the
+  owner's direction that revoked devices are not listed and are
+  deleted from the database: a revoke deletes the device's or node's
+  row, the list returns active entries only, without `revoked`, as
+  `[{"id","kind","paired_at","last_ip","client","last_connected_at"}]`,
+  the revoke answers `{"id"}`, and the app shows those details with no
+  revoked section. Who may list and revoke, the confirmation, and the
+  end of a revoked key's connections are unchanged. The text below is
+  unchanged.
 
 ## Context
 
