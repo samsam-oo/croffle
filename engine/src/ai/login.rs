@@ -1,44 +1,69 @@
 //! Sign-in through the vendor CLIs, and the account status probe.
 //!
-//! `POST /api/ai/login` `{"account_id":n,"action":"…","code":"…"?}` answers
-//! `{"phase":"waiting"|"done"|"failed","url":…,"code":…}`:
+//! `POST /api/ai/login` `{"account_id":n,"action":"…","code":"…"?,
+//! "bot_id":n?}` answers `{"phase":"waiting"|"done"|"failed","url":…,
+//! "code":…}`:
 //!
 //! - `start` runs the CLI's own login in the account's profile directory
 //!   (`codex login --device-auth`, `claude auth login --claudeai`) as a
 //!   background flow owned by the calling device and waits briefly for the
 //!   sign-in prompt. A waiting flow of the same device is answered again,
-//!   one of another device is `conflict`.
+//!   one of another device is `conflict`. The optional `bot_id` (only here)
+//!   names an existing bot whose chat the login was started from; it only
+//!   lets the engine's first sign-in pick the default provider
+//!   ([`data::login_succeeded`]).
 //! - `poll` answers the flow of the calling device.
 //! - `submit` (Claude Code only, with `code`) writes the code shown after
 //!   the browser sign-in to the CLI's stdin.
-//! - `cancel` stops the flow and forgets it.
+//! - `cancel` stops the flow of the calling device in any phase, waits
+//!   until its CLI is gone and its cleanup is done, and forgets it. It
+//!   answers `done` when the login was already recorded as signed in (the
+//!   login won), otherwise `failed`.
 //! - `check` probes the account status again: `done` when signed in,
-//!   `failed` when signed out.
+//!   `failed` when signed out, `conflict` while a login of the account
+//!   runs. It never changes a setting.
 //!
 //! Only two values ever leave the CLI output: a sign-in URL on an
 //! allowlisted vendor host and path (https, no user info, port, or
-//! fragment; for Claude Code with an https vendor callback, never a local
-//! one) and, for Codex, the device code (letters, digits, and `-`) printed
-//! alone on the line after the "one-time code" line. Both live
-//! in memory only, are shown to the device that started the flow and to no
-//! other, and are dropped when the flow ends, expires after [`LIFETIME`],
-//! or its device is revoked (checked every second). Nothing of the CLI
-//! output, the URL, or a code is logged, stored, or put in an error.
+//! fragment; for Claude Code either the short link whose whole query is one
+//! opaque request handle, or a query with a single vendor callback that
+//! shows the code, never a local one) and, for Codex, the device code
+//! (letters, digits, and `-`) printed alone on the line after the
+//! "one-time code" line. Both live in memory only (buffers holding CLI
+//! output are wiped when dropped), are shown to the device that started
+//! the flow and to no other, and are dropped when the flow ends, expires
+//! after [`LIFETIME`], or its device is revoked (checked every second).
+//! Nothing of the CLI output, the URL, or a code is logged, stored, or put
+//! in an error.
 //!
 //! The flow ends `done` only when the CLI exits successfully and the status
-//! probe then reports the account signed in. The probe runs
-//! `codex login status` or `claude auth status --json` in the profile
-//! directory with the scrubbed environment of [`super::Ai::command`], so it
-//! never sees the engine's own environment; it records the result through
-//! [`data::checked`], including the account e-mail that Claude Code
-//! reports (which `checked` validates and drops when unsafe).
+//! probe then reports the account signed in; the flow alone records that
+//! result, through [`data::login_succeeded`], before it reports `done`. The
+//! probe runs `codex login status` or `claude auth status --json` in the
+//! profile directory with the scrubbed environment of
+//! [`super::Ai::command`], so it never sees the engine's own environment.
+//! However a flow ends, its CLI's whole process group is killed and reaped
+//! before the end is reported.
 //!
-//! Every flow and probe holds the account's profile lock, so an account
-//! cannot be removed while one runs. `start` takes it exclusively
-//! (`conflict` while a run, check, or other login uses the account),
-//! records the account as signed out without a label once the CLI has
-//! started, so an old e-mail never stands for the new sign-in, and shares
-//! the lock once the prompt is shown (or after five seconds).
+//! Every flow holds the account's profile lock, so an account cannot be
+//! removed while one runs. `start` takes it exclusively (`conflict` while a
+//! run, check, or other login uses the account), creates the private
+//! profile directory before the CLI starts, records the account as signed
+//! out without a label once the CLI has started, so an old e-mail never
+//! stands for the new sign-in, and shares the lock once the prompt is shown
+//! (or after five seconds). While the flow runs, the account is marked as
+//! signing in ([`Ai::signing`]): runs skip it and `check` is refused, so no
+//! other probe records a status (or uses up the first sign-in) mid-login.
+//!
+//! A login into a new profile (no directory before `start`, and the
+//! account never signed in nor kept from before sign-in tracking, see
+//! [`data::keeps_profile`]) that ends any other way than `done` (cancel,
+//! failure, signed-out probe, expiry, revocation) erases the profile
+//! directory before the end is reported, keeping the account so a retry
+//! works. It waits at most [`CLEAN_WAIT`] for a run or check still using
+//! the account and checks again under the exclusive lock that the account
+//! never signed in; otherwise the directory stays. A login into an
+//! existing profile never deletes anything.
 
 use std::collections::HashMap;
 use std::process::{ExitStatus, Stdio};
@@ -52,14 +77,15 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::ChildStdin;
-use tokio::sync::{mpsc, watch};
-use tokio::task::AbortHandle;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::data::{self, Profile, Provider};
-use super::{Ai, Exclusive, Hold, Process};
+use super::{Ai, Exclusive, Hold, Process, Signer};
 use crate::auth::{Auth, Kind};
+use crate::events::Events;
 use crate::http::{self, AppState};
 use crate::{Fault, api};
 
@@ -67,12 +93,19 @@ use crate::{Fault, api};
 pub const LIFETIME: Duration = Duration::from_secs(10 * 60);
 /// Time limit of one status probe.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest wait of an ended login of a new profile for the account's
+/// other users before it erases the directory.
+pub const CLEAN_WAIT: Duration = Duration::from_secs(30);
 /// How long `start` waits for the sign-in prompt before answering.
 const START_WAIT: Duration = Duration::from_secs(5);
+/// Longest wait for a killed CLI's process group to be reaped.
+const REAP_WAIT: Duration = Duration::from_secs(5);
 /// How often a flow checks that its device is still active.
 const RECHECK: Duration = Duration::from_secs(1);
 /// Longest output line considered; longer lines are skipped.
 const MAX_LINE: usize = 4096;
+/// Bytes read from a CLI stream at once.
+const CHUNK: usize = 4096;
 /// Most output read from one login stream; more fails the flow.
 const MAX_STREAM: usize = 256 * 1024;
 /// Most output read from one status stream; more fails the probe.
@@ -85,9 +118,16 @@ const MAX_CODE: usize = 512;
 /// Sign-in pages, as (host, path); queries are checked separately.
 const CODEX_PAGES: &[(&str, &str)] = &[("auth.openai.com", "/codex/device")];
 const CLAUDE_PAGES: &[(&str, &str)] = &[
+    ("claude.ai", "/oauth/authorize"),
     ("claude.com", "/cai/oauth/authorize"),
     ("platform.claude.com", "/oauth/authorize"),
 ];
+/// The page Claude Code 2.1.352 prints: its whole query is one opaque
+/// request handle, so the vendor holds the callback.
+const CLAUDE_SHORT: &[(&str, &str)] = &[("claude.ai", "/oauth/authorize")];
+/// Length bounds of that handle.
+const MIN_HANDLE: usize = 16;
+const MAX_HANDLE: usize = 256;
 /// Where Claude Code's manual sign-in shows the code to paste.
 const CLAUDE_CALLBACKS: &[(&str, &str)] = &[("platform.claude.com", "/oauth/code/callback")];
 /// Codex prints its device code alone on the first non-blank line after
@@ -102,23 +142,20 @@ pub struct Logins {
     flows: Arc<Mutex<HashMap<i64, Flow>>>,
 }
 
+/// A login flow. Dropping it (with `stop`) ends its task, which still
+/// kills the CLI and cleans up.
 struct Flow {
     device: i64,
     started: Instant,
     prompt: watch::Receiver<Prompt>,
     /// Codes for the CLI's stdin; `None` for Codex.
     submit: Option<mpsc::Sender<Zeroizing<String>>>,
-    task: AbortHandle,
+    /// Closed when the flow is dropped, which stops it.
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<()>,
 }
 
-impl Drop for Flow {
-    fn drop(&mut self) {
-        // Stops the CLI (killed on drop) and releases the profile lock.
-        self.task.abort();
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Phase {
     Waiting,
@@ -132,6 +169,13 @@ struct Prompt {
     phase: Phase,
     url: Option<String>,
     code: Option<String>,
+}
+
+impl Drop for Prompt {
+    fn drop(&mut self) {
+        self.url.zeroize();
+        self.code.zeroize();
+    }
 }
 
 impl Prompt {
@@ -155,6 +199,7 @@ struct LoginRequest {
     account_id: i64,
     action: Action,
     code: Option<String>,
+    bot_id: Option<i64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -180,7 +225,14 @@ pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> R
     let code = body.code.map(Zeroizing::new);
     match state
         .logins
-        .act(&state, device, body.account_id, body.action, code)
+        .act(
+            &state,
+            device,
+            body.account_id,
+            body.action,
+            code,
+            body.bot_id,
+        )
         .await
     {
         Ok(prompt) => api::respond(StatusCode::OK, &prompt),
@@ -196,20 +248,19 @@ impl Logins {
         account: i64,
         action: Action,
         code: Option<Zeroizing<String>>,
+        bot: Option<i64>,
     ) -> Result<Prompt, Fault> {
-        if account <= 0 || code.is_some() != (action == Action::Submit) {
+        if account <= 0
+            || code.is_some() != (action == Action::Submit)
+            || bot.is_some_and(|bot| action != Action::Start || bot <= 0)
+        {
             return Err(Fault::Invalid);
         }
         self.expire();
         match action {
-            Action::Start => self.start(state, device, account).await,
+            Action::Start => self.start(state, device, account, bot).await,
             Action::Poll => self.owned(device, account, |flow| Ok(flow.prompt.borrow().clone())),
-            Action::Cancel => {
-                self.owned(device, account, |_| Ok(()))?;
-                // Dropping the flow aborts it.
-                self.lock().remove(&account);
-                Ok(Prompt::ended(Phase::Failed))
-            }
+            Action::Cancel => self.cancel(device, account).await,
             Action::Submit => {
                 let code = code.ok_or(Fault::Invalid)?;
                 if code.is_empty()
@@ -229,6 +280,10 @@ impl Logins {
             }
             Action::Check => {
                 let _hold = state.ai.hold(account).await;
+                // Only the login itself records its outcome.
+                if state.ai.signing_in(account) {
+                    return Err(Fault::Conflict);
+                }
                 let profile = data::profile(&state.pool, account).await?;
                 let phase = if signed_in(&state.ai, &state.pool, &profile).await? {
                     Phase::Done
@@ -240,7 +295,18 @@ impl Logins {
         }
     }
 
-    async fn start(&self, state: &AppState, device: i64, account: i64) -> Result<Prompt, Fault> {
+    async fn start(
+        &self,
+        state: &AppState,
+        device: i64,
+        account: i64,
+        bot: Option<i64>,
+    ) -> Result<Prompt, Fault> {
+        if let Some(bot) = bot
+            && !bot_exists(&state.pool, bot).await?
+        {
+            return Err(Fault::Invalid);
+        }
         if let Some(prompt) = self.waiting(device, account)? {
             return Ok(prompt);
         }
@@ -250,49 +316,49 @@ impl Logins {
         let exclusive = state.ai.exclusive(account)?;
         // The account may have been removed before the lock was taken.
         let profile = data::profile(&state.pool, account).await?;
-        let mut command = state.ai.command(&profile)?;
-        let stdin = match profile.provider {
-            Provider::Codex => {
-                command.args(["login", "--device-auth"]);
-                Stdio::null()
+        // Decided before anything is created: only a directory this login
+        // creates, of an account that never held a login, may be erased.
+        let fresh = !state.ai.profile_exists(&profile)?
+            && !data::keeps_profile(&state.pool, account).await?;
+        let signer = state.ai.signing(&exclusive);
+        let child = match launch(state, &profile).await {
+            Ok(child) => child,
+            Err(fault) => {
+                if fresh {
+                    // Best effort; the account stays either way.
+                    let _ = state.ai.erase(&exclusive, &profile).await;
+                }
+                return Err(fault);
             }
-            Provider::Claude => {
-                command.args(["auth", "login", "--claudeai"]);
-                Stdio::piped()
-            }
-            Provider::Echo => return Err(Fault::Invalid),
         };
-        command
-            .stdin(stdin)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let child = super::spawn(command)?;
-        // The old account label must not outlive a new sign-in, which may
-        // be another vendor account; until it ends the account counts as
-        // signed out. A refused start changes nothing.
-        data::checked(&state.pool, account, false, None).await?;
         let (prompt, mut answer) = watch::channel(Prompt::ended(Phase::Waiting));
         let (submit, codes) = mpsc::channel(1);
+        let (stop, stopped) = oneshot::channel();
         let started = Instant::now();
         let provider = profile.provider;
         let run = Run {
             ai: state.ai.clone(),
             pool: state.pool.clone(),
             auth: state.auth.clone(),
+            events: state.events.clone(),
             device,
+            bot,
+            scanner: Scanner::new(profile.provider),
             profile,
+            fresh,
             prompt,
             codes,
-            cued: false,
             exclusive: Some(exclusive),
             _hold: None,
+            _signer: Some(signer),
         };
-        let task = tokio::spawn(run.drive(child, started + LIFETIME)).abort_handle();
+        let task = tokio::spawn(run.drive(child, started + LIFETIME, stopped));
         let flow = Flow {
             device,
             started,
             prompt: answer.clone(),
             submit: (provider == Provider::Claude).then_some(submit),
+            stop,
             task,
         };
         // The account lock keeps any other flow of this account from
@@ -303,6 +369,30 @@ impl Logins {
         let _ = tokio::time::timeout(START_WAIT, answer.wait_for(ready)).await;
         let prompt = answer.borrow().clone();
         Ok(prompt)
+    }
+
+    /// Stops and forgets the flow of `device`, once its task has ended.
+    async fn cancel(&self, device: i64, account: i64) -> Result<Prompt, Fault> {
+        let flow = {
+            let mut flows = self.lock();
+            let owner = flows.get(&account).ok_or(Fault::Conflict)?.device;
+            if owner != device {
+                return Err(Fault::Forbidden);
+            }
+            flows.remove(&account).ok_or(Fault::Conflict)?
+        };
+        let Flow {
+            prompt, stop, task, ..
+        } = flow;
+        drop(stop);
+        // The task kills the CLI, records nothing new, and erases a new
+        // profile before it ends; a panic leaves the phase unsettled.
+        let _ = task.await;
+        let phase = match prompt.borrow().phase {
+            Phase::Done => Phase::Done,
+            _ => Phase::Failed,
+        };
+        Ok(Prompt::ended(phase))
     }
 
     /// The prompt of a waiting flow of `device`; another device's waiting
@@ -336,7 +426,7 @@ impl Logins {
         act(flow)
     }
 
-    /// Forgets flows older than [`LIFETIME`], aborting any still running.
+    /// Forgets flows older than [`LIFETIME`], stopping any still running.
     fn expire(&self) {
         self.lock()
             .retain(|_, flow| flow.started.elapsed() < LIFETIME);
@@ -348,47 +438,182 @@ impl Logins {
     }
 }
 
+async fn bot_exists(pool: &PgPool, bot: i64) -> Result<bool, Fault> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.bots WHERE id = $1)")
+            .bind(bot)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+/// Starts the login CLI of `profile` in its private profile directory
+/// (created first: Codex refuses a missing `CODEX_HOME`) and records the
+/// account as signed out without a label.
+async fn launch(state: &AppState, profile: &Profile) -> Result<Process, Fault> {
+    let mut command = state.ai.command(profile)?;
+    let stdin = match profile.provider {
+        Provider::Codex => {
+            command.args(["login", "--device-auth"]);
+            Stdio::null()
+        }
+        Provider::Claude => {
+            command.args(["auth", "login", "--claudeai"]);
+            Stdio::piped()
+        }
+        Provider::Echo => return Err(Fault::Invalid),
+    };
+    command
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = super::spawn(command)?;
+    // The old account label must not outlive a new sign-in, which may be
+    // another vendor account; until it ends the account counts as signed
+    // out. A refused start changes nothing.
+    data::checked(&state.pool, profile.id, false, None).await?;
+    Ok(child)
+}
+
 /// One running login, owned by its background task.
 struct Run {
     ai: Ai,
     pool: PgPool,
     auth: Auth,
+    events: Events,
     device: i64,
+    /// The bot whose chat started the login, if any.
+    bot: Option<i64>,
     profile: Profile,
+    /// Whether this login created the profile directory of an account
+    /// that never held a login; see the module documentation.
+    fresh: bool,
     prompt: watch::Sender<Prompt>,
     codes: mpsc::Receiver<Zeroizing<String>>,
-    /// Whether the next non-blank line holds the Codex device code.
-    cued: bool,
+    scanner: Scanner,
     /// The account lock: exclusive until the prompt is shown or
     /// [`START_WAIT`] passed, then shared.
     exclusive: Option<Exclusive>,
     _hold: Option<Hold>,
+    /// Marks the account as signing in until the flow has ended.
+    _signer: Option<Signer>,
 }
 
 impl Run {
-    async fn drive(mut self, child: Process, deadline: Instant) {
+    async fn drive(
+        mut self,
+        mut child: Process,
+        deadline: Instant,
+        mut stopped: oneshot::Receiver<()>,
+    ) {
         let share_at = Instant::now() + START_WAIT;
-        let outcome = tokio::time::timeout_at(deadline, self.follow(child, share_at))
-            .await
-            .unwrap_or(Err(Fault::Unavailable));
+        let outcome = {
+            let attempt = async {
+                if !self.follow(&mut child, share_at).await? {
+                    return Ok(None);
+                }
+                let probed = tokio::time::timeout(PROBE_TIMEOUT, probe(&self.ai, &self.profile))
+                    .await
+                    .map_err(|_| Fault::Unavailable)??;
+                Ok::<_, Fault>(Some(probed))
+            };
+            tokio::select! {
+                outcome = tokio::time::timeout_at(deadline, attempt) => {
+                    outcome.unwrap_or(Err(Fault::Unavailable))
+                }
+                // Cancelled, expired, or forgotten.
+                _ = &mut stopped => Err(Fault::Conflict),
+            }
+        };
+        // Whatever the CLI started goes with it, before anything is erased
+        // or reported.
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(REAP_WAIT, child.wait()).await;
+        drop(child);
         let phase = match outcome {
-            Ok(true) => Phase::Done,
-            Ok(false) => Phase::Failed,
+            Ok(Some((true, label))) => self.record(label.as_deref()).await,
+            Ok(Some((false, _))) => {
+                if let Err(fault) = data::checked(&self.pool, self.profile.id, false, None).await {
+                    self.log(fault);
+                }
+                Phase::Failed
+            }
+            Ok(None) => Phase::Failed,
             Err(fault) => {
-                tracing::info!(
-                    ai.account = self.profile.id,
-                    fault = fault.code(),
-                    "ai login ended"
-                );
+                self.log(fault);
                 Phase::Failed
             }
         };
+        // Released before the end is reported, so a retry can start at once.
+        let exclusive = self.exclusive.take();
+        self._hold = None;
+        if phase != Phase::Done && self.fresh {
+            self.clean(exclusive).await;
+        } else {
+            drop(exclusive);
+        }
+        self._signer = None;
         self.prompt.send_replace(Prompt::ended(phase));
     }
 
-    /// Follows the CLI until it exits, then probes the status; the process
-    /// group is killed when this returns or is dropped.
-    async fn follow(&mut self, mut child: Process, share_at: Instant) -> Result<bool, Fault> {
+    /// Records a signed-in result as the login's success, announcing a
+    /// changed default provider.
+    async fn record(&self, label: Option<&str>) -> Phase {
+        match data::login_succeeded(&self.pool, self.device, self.bot, &self.profile, label).await {
+            Ok(switched) => {
+                if switched {
+                    self.events.notify();
+                }
+                Phase::Done
+            }
+            Err(fault) => {
+                self.log(fault);
+                // The commit may have landed before its answer was lost.
+                if self.fresh && data::keeps_profile(&self.pool, self.profile.id).await == Ok(true)
+                {
+                    self.events.notify();
+                    Phase::Done
+                } else {
+                    Phase::Failed
+                }
+            }
+        }
+    }
+
+    /// Erases the profile directory this login created, unless the account
+    /// has held a login meanwhile or is still in use after [`CLEAN_WAIT`].
+    async fn clean(&self, exclusive: Option<Exclusive>) {
+        let cleaned = async {
+            let lock = match exclusive {
+                Some(lock) => lock,
+                None => self.ai.claim(self.profile.id, CLEAN_WAIT).await?,
+            };
+            match data::keeps_profile(&self.pool, self.profile.id).await {
+                Ok(false) => self.ai.erase(&lock, &self.profile).await,
+                // Removed meanwhile, which erased the directory.
+                Ok(true) | Err(Fault::Invalid) => Ok(()),
+                Err(fault) => Err(fault),
+            }
+        };
+        if let Err(fault) = cleaned.await {
+            tracing::warn!(
+                ai.account = self.profile.id,
+                fault = fault.code(),
+                "ai login kept a new profile"
+            );
+        }
+    }
+
+    fn log(&self, fault: Fault) {
+        tracing::info!(
+            ai.account = self.profile.id,
+            fault = fault.code(),
+            "ai login ended"
+        );
+    }
+
+    /// Follows the CLI until it exits; whether it exited successfully.
+    async fn follow(&mut self, child: &mut Process, share_at: Instant) -> Result<bool, Fault> {
         let mut stdin = child.stdin().take();
         let mut out = Lines::new(child.stdout().take().ok_or(Fault::Unavailable)?);
         let mut err = Lines::new(child.stderr().take().ok_or(Fault::Unavailable)?);
@@ -418,17 +643,61 @@ impl Run {
             }
         };
         drop(stdin);
-        if !status.success() {
-            return Ok(false);
-        }
-        signed_in(&self.ai, &self.pool, &self.profile).await
+        Ok(status.success())
     }
 
-    /// Takes the first allowlisted URL and, for Codex, the device code from
-    /// standard output.
+    /// Adds what `line` reveals of the sign-in prompt.
     fn scan(&mut self, line: &str, stdout: bool) {
-        let line = plain(line);
-        let codex = self.profile.provider == Provider::Codex && stdout;
+        let (url, code) = self.scanner.scan(line, stdout);
+        self.prompt.send_if_modified(|prompt| {
+            let mut changed = false;
+            if prompt.code.is_none()
+                && let Some(code) = code
+            {
+                prompt.code = Some(code);
+                changed = true;
+            }
+            if prompt.url.is_none()
+                && let Some(url) = url
+            {
+                prompt.url = Some(url);
+                changed = true;
+            }
+            changed
+        });
+        if self.prompt.borrow().shown(self.profile.provider) {
+            self.share();
+        }
+    }
+
+    /// Lets runs and checks of the account proceed alongside the login.
+    fn share(&mut self) {
+        if let Some(exclusive) = self.exclusive.take() {
+            self._hold = Some(exclusive.downgrade());
+        }
+    }
+}
+
+/// Finds the sign-in URL and, for Codex, the device code in CLI output.
+struct Scanner {
+    provider: Provider,
+    /// Whether the next non-blank line holds the Codex device code.
+    cued: bool,
+}
+
+impl Scanner {
+    fn new(provider: Provider) -> Self {
+        Self {
+            provider,
+            cued: false,
+        }
+    }
+
+    /// The first allowlisted URL of `line` and, for Codex on standard
+    /// output, the device code.
+    fn scan(&mut self, line: &str, stdout: bool) -> (Option<String>, Option<String>) {
+        let line = Zeroizing::new(plain(line));
+        let codex = self.provider == Provider::Codex && stdout;
         let code = if codex && std::mem::take(&mut self.cued) {
             let mut tokens = line.split_whitespace();
             match (tokens.next(), tokens.next()) {
@@ -446,36 +715,11 @@ impl Run {
         if codex && line.contains(CODE_CUE) {
             self.cued = true;
         }
-        let provider = self.profile.provider;
-        self.prompt.send_if_modified(|prompt| {
-            let mut changed = false;
-            if prompt.code.is_none()
-                && let Some(code) = code
-            {
-                prompt.code = Some(code);
-                changed = true;
-            }
-            for token in line.split_whitespace() {
-                let token = token.trim_matches(|c: char| "<>()[]{}\"'`,;.!".contains(c));
-                if prompt.url.is_none()
-                    && let Some(url) = sign_in_url(provider, token)
-                {
-                    prompt.url = Some(url);
-                    changed = true;
-                }
-            }
-            changed
+        let url = line.split_whitespace().find_map(|token| {
+            let token = token.trim_matches(|c: char| "<>()[]{}\"'`,;.!".contains(c));
+            sign_in_url(self.provider, token)
         });
-        if self.prompt.borrow().shown(provider) {
-            self.share();
-        }
-    }
-
-    /// Lets runs and checks of the account proceed alongside the login.
-    fn share(&mut self) {
-        if let Some(exclusive) = self.exclusive.take() {
-            self._hold = Some(exclusive.downgrade());
-        }
+        (url, code)
     }
 }
 
@@ -491,7 +735,8 @@ async fn feed(stdin: &mut ChildStdin, code: &str) -> Result<(), Fault> {
 }
 
 /// Whether `profile` is signed in, by the CLI's own status command, and
-/// records the answer. The caller holds the profile lock.
+/// records the answer. The caller holds the profile lock, and no login of
+/// the account runs ([`Ai::signing_in`]).
 pub(super) async fn signed_in(ai: &Ai, pool: &PgPool, profile: &Profile) -> Result<bool, Fault> {
     let (signed_in, label) = tokio::time::timeout(PROBE_TIMEOUT, probe(ai, profile))
         .await
@@ -526,17 +771,19 @@ async fn probe(ai: &Ai, profile: &Profile) -> Result<(bool, Option<String>), Fau
 /// `codex login status`: exit 0 with "Logged in …" or "API key configured
 /// …", or exit 1 with exactly "Not logged in", on either stream.
 fn codex_status(status: ExitStatus, out: &[u8], err: &[u8]) -> Result<bool, Fault> {
-    let text = [out, err]
-        .iter()
-        .map(|bytes| std::str::from_utf8(bytes).map(str::trim))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| Fault::Unavailable)?
-        .concat();
+    let text = Zeroizing::new(
+        [out, err]
+            .iter()
+            .map(|bytes| std::str::from_utf8(bytes).map(str::trim))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| Fault::Unavailable)?
+            .concat(),
+    );
     match status.code() {
         Some(0) if text.starts_with("Logged in") || text.starts_with("API key configured") => {
             Ok(true)
         }
-        Some(1) if text == "Not logged in" => Ok(false),
+        Some(1) if *text == "Not logged in" => Ok(false),
         _ => Err(Fault::Unavailable),
     }
 }
@@ -558,8 +805,10 @@ fn claude_status(status: ExitStatus, out: &[u8]) -> Result<(bool, Option<String>
     }
 }
 
-async fn read_bounded(reader: impl AsyncRead + Unpin) -> Result<Vec<u8>, Fault> {
-    let mut bytes = Vec::new();
+/// All of a status stream, at most [`MAX_STATUS`] bytes, in a buffer sized
+/// up front so no copy is left behind unwiped.
+async fn read_bounded(reader: impl AsyncRead + Unpin) -> Result<Zeroizing<Vec<u8>>, Fault> {
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_STATUS + 64));
     reader
         .take(MAX_STATUS as u64 + 1)
         .read_to_end(&mut bytes)
@@ -573,9 +822,12 @@ async fn read_bounded(reader: impl AsyncRead + Unpin) -> Result<Vec<u8>, Fault> 
 
 /// Lines of a CLI stream, split at `\n` or `\r`, at most [`MAX_LINE`]
 /// bytes each (longer ones are skipped) and [`MAX_STREAM`] bytes in total.
+/// A partial last line (such as a prompt waiting for input) is returned only
+/// when the stream ends. Its buffers are wiped when dropped.
 struct Lines<R> {
     reader: R,
-    buf: Vec<u8>,
+    /// Sized up front for the longest line plus one read, so it never moves.
+    buf: Zeroizing<Vec<u8>>,
     total: usize,
     skipping: bool,
     done: bool,
@@ -585,7 +837,7 @@ impl<R: AsyncRead + Unpin> Lines<R> {
     fn new(reader: R) -> Self {
         Self {
             reader,
-            buf: Vec::new(),
+            buf: Zeroizing::new(Vec::with_capacity(MAX_LINE + CHUNK + 1)),
             total: 0,
             skipping: false,
             done: false,
@@ -594,32 +846,30 @@ impl<R: AsyncRead + Unpin> Lines<R> {
 
     /// The next complete line, or `None` once the stream ended. Cancel
     /// safe: the only await point is a read whose data is kept.
-    async fn next(&mut self) -> Result<Option<String>, Fault> {
+    async fn next(&mut self) -> Result<Option<Zeroizing<String>>, Fault> {
         loop {
             if let Some(end) = self.buf.iter().position(|&b| b == b'\n' || b == b'\r') {
-                let line: Vec<u8> = self.buf.drain(..=end).collect();
+                let line = Zeroizing::new(self.buf.drain(..=end).collect::<Vec<u8>>());
                 if std::mem::take(&mut self.skipping) {
                     continue;
                 }
-                return Ok(Some(String::from_utf8_lossy(&line[..end]).into_owned()));
+                return Ok(Some(text(&line[..end])));
             }
             if self.buf.len() > MAX_LINE {
                 self.buf.clear();
                 self.skipping = true;
             }
-            let mut chunk = [0_u8; 4096];
+            let mut chunk = Zeroizing::new([0_u8; CHUNK]);
             let read = self
                 .reader
-                .read(&mut chunk)
+                .read(&mut chunk[..])
                 .await
                 .map_err(|_| Fault::Unavailable)?;
             if read == 0 {
                 self.done = true;
-                let rest = std::mem::take(&mut self.buf);
-                if rest.is_empty() || self.skipping {
-                    return Ok(None);
-                }
-                return Ok(Some(String::from_utf8_lossy(&rest).into_owned()));
+                let rest = (!self.buf.is_empty() && !self.skipping).then(|| text(&self.buf));
+                self.buf.clear();
+                return Ok(rest);
             }
             self.total += read;
             if self.total > MAX_STREAM {
@@ -628,6 +878,10 @@ impl<R: AsyncRead + Unpin> Lines<R> {
             self.buf.extend_from_slice(&chunk[..read]);
         }
     }
+}
+
+fn text(bytes: &[u8]) -> Zeroizing<String> {
+    Zeroizing::new(String::from_utf8_lossy(bytes).into_owned())
 }
 
 /// `line` without terminal escape sequences; other control characters
@@ -689,11 +943,23 @@ fn sign_in_url(provider: Provider, token: &str) -> Option<String> {
     let query = match provider {
         // The device page takes no parameters.
         Provider::Codex => url.query().is_none(),
+        // The short link: the vendor holds the whole request, callback
+        // included, behind one opaque handle.
+        _ if vendor(&url, CLAUDE_SHORT) && url.query().is_some_and(request_handle) => true,
         // Exactly one redirect, to a vendor page showing the code; the
         // automatic flow's local callback cannot work from another device.
         _ => redirects.next() == Some(true) && redirects.next().is_none(),
     };
     query.then(|| url.into())
+}
+
+/// A whole query that is one opaque request handle: URL-safe base64
+/// characters only, so no parameter, callback, or second value.
+fn request_handle(query: &str) -> bool {
+    (MIN_HANDLE..=MAX_HANDLE).contains(&query.len())
+        && query
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 /// An https URL on one of `pages`, without user info, port, or fragment.
@@ -748,6 +1014,16 @@ mod tests {
         let manual = "https://claude.com/cai/oauth/authorize?code=true&client_id=c\
                       &redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=s";
         assert!(sign_in_url(Provider::Claude, manual).is_some());
+        let callback = "redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback";
+        let long = format!("https://claude.ai/oauth/authorize?code=true&{callback}");
+        assert!(sign_in_url(Provider::Claude, &long).is_some());
+        // The pinned CLI's short link: one opaque handle as the whole query.
+        let handle = "Ab9_-".repeat(9);
+        let short = format!("https://claude.ai/oauth/authorize?{handle}");
+        assert_eq!(
+            sign_in_url(Provider::Claude, &short).as_deref(),
+            Some(short.as_str())
+        );
         for bad in [
             "http://auth.openai.com/codex/device",
             "https://auth.openai.com:8443/codex/device",
@@ -763,12 +1039,106 @@ mod tests {
             "https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A5555%2Fcallback",
             "https://claude.com/cai/oauth/authorize?client_id=c",
             "https://claude.com/cai/oauth/authorize?redirect_uri=https%3A%2F%2Fevil.example%2Foauth%2Fcode%2Fcallback",
-            "https://claude.ai/oauth/authorize?redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback",
+            "https://claude.ai/oauth/authorize?redirect_uri=https%3A%2F%2Fconsole.example%2Foauth%2Fcode%2Fcallback",
             "https://evil.example/oauth/authorize?redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback",
             "https://auth.openai.com/codex/device",
+            "https://claude.ai/oauth/authorize",
         ] {
             assert_eq!(sign_in_url(Provider::Claude, bad), None, "{bad}");
         }
+        let short_bad = [
+            // Too short, too long, or not one bare handle.
+            format!("https://claude.ai/oauth/authorize?{}", &handle[..15]),
+            format!("https://claude.ai/oauth/authorize?{}", "a".repeat(257)),
+            format!("https://claude.ai/oauth/authorize?{handle}="),
+            format!("https://claude.ai/oauth/authorize?{handle}&x"),
+            format!("https://claude.ai/oauth/authorize?{handle}.x"),
+            format!("https://claude.ai/oauth/authorize?{handle}%2F"),
+            format!("https://claude.ai/oauth/authorize?{handle}#x"),
+            format!("https://claude.ai:444/oauth/authorize?{handle}"),
+            format!("https://claude.ai/oauth/authorize/?{handle}"),
+            // Only the claude.ai page uses the short form.
+            format!("https://claude.com/cai/oauth/authorize?{handle}"),
+            format!("https://platform.claude.com/oauth/authorize?{handle}"),
+            format!("https://claude.ai.evil.example/oauth/authorize?{handle}"),
+        ];
+        for bad in &short_bad {
+            assert_eq!(sign_in_url(Provider::Claude, bad), None, "{bad}");
+        }
+        assert_eq!(sign_in_url(Provider::Codex, &short), None);
+    }
+
+    /// The output shapes of the pinned CLIs, with placeholder values.
+    #[test]
+    fn scans_the_pinned_prompts() {
+        let handle = "Ab9_-".repeat(9);
+        let link = format!("https://claude.ai/oauth/authorize?{handle}");
+        let mut claude = Scanner::new(Provider::Claude);
+        let mut found = Vec::new();
+        for line in [
+            "Opening browser to sign in…",
+            "If the browser didn't open, visit:",
+            link.as_str(),
+            "Paste code here if prompted > ",
+        ] {
+            found.push(claude.scan(line, true));
+        }
+        assert_eq!(
+            found,
+            [
+                (None, None),
+                (None, None),
+                (Some(link.clone()), None),
+                (None, None)
+            ]
+        );
+
+        let code = "WXYZ-98765";
+        let mut codex = Scanner::new(Provider::Codex);
+        let mut urls = Vec::new();
+        let mut codes = Vec::new();
+        for line in [
+            "Welcome to Codex [v0.179.0]".to_owned(),
+            "Follow these steps to sign in with ChatGPT using device code authorization:"
+                .to_owned(),
+            "1. Open this link in your browser and sign in to your account".to_owned(),
+            "   \u{1b}[94mhttps://auth.openai.com/codex/device\u{1b}[0m".to_owned(),
+            String::new(),
+            "2. Enter this one-time code \u{1b}[90m(expires in 15 minutes)\u{1b}[0m".to_owned(),
+            format!("   \u{1b}[94m{code}\u{1b}[0m"),
+            String::new(),
+            "Continue only if you started this login in Codex. If a website or another \
+             person gave you this code, cancel."
+                .to_owned(),
+        ] {
+            let (url, found) = codex.scan(&line, true);
+            urls.extend(url);
+            codes.extend(found);
+        }
+        assert_eq!(urls, ["https://auth.openai.com/codex/device"]);
+        assert_eq!(codes, [code]);
+        // The code counts only on standard output.
+        let mut codex = Scanner::new(Provider::Codex);
+        assert_eq!(codex.scan("Enter this one-time code", false), (None, None));
+        assert_eq!(codex.scan(code, false), (None, None));
+    }
+
+    #[tokio::test]
+    async fn lines_hold_back_an_unfinished_prompt() {
+        let mut input: &[u8] = b"visit:\r\nnext\nPaste code here > ";
+        let mut lines = Lines::new(&mut input);
+        let mut seen = Vec::new();
+        while let Some(line) = lines.next().await.expect("readable") {
+            seen.push(line.to_string());
+        }
+        // The partial prompt comes only at the end of the stream.
+        assert_eq!(seen, ["visit:", "", "next", "Paste code here > "]);
+        // A line still unfinished past the limit is skipped whole.
+        let long = [vec![b'x'; 3 * MAX_LINE], b"\nok\n".to_vec()].concat();
+        let mut input = long.as_slice();
+        let mut lines = Lines::new(&mut input);
+        let next = lines.next().await.expect("readable");
+        assert_eq!(next.as_deref().map(String::as_str), Some("ok"));
     }
 
     #[test]

@@ -26,8 +26,9 @@
 //! gate as the CLI's own `croffle` tool and end with the attempt.
 //!
 //! A turn ([`Ai::run`]) tries the bot's accounts in order. An account that
-//! is signed out (probed through its CLI), rejects the login, hits a usage
-//! limit, or fails before producing any text or tool call is skipped and
+//! is signing in ([`Ai::signing`]), is signed out (probed through its CLI),
+//! rejects the login, hits a usage limit, or fails before producing any
+//! text or tool call is skipped and
 //! the next one is announced with [`Piece::Fallback`]. Once an account has
 //! produced text or requested a tool, or has timed out, its result is
 //! final: a turn is never retried after possible side effects. Each read
@@ -40,7 +41,7 @@
 //!
 //! Errors carry only a [`Fault`], never CLI output, prompts, or paths.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io::ErrorKind;
@@ -115,6 +116,9 @@ pub enum Piece {
 pub struct Ai {
     settings: Arc<Settings>,
     locks: Locks,
+    /// Accounts with a login in progress; only that login records their
+    /// status.
+    signing: Signing,
 }
 
 #[derive(Clone)]
@@ -129,6 +133,7 @@ struct Settings {
 }
 
 type Locks = Arc<Mutex<HashMap<i64, Arc<RwLock<()>>>>>;
+type Signing = Arc<Mutex<HashSet<i64>>>;
 
 impl Ai {
     /// Keeps profiles under `root`, found again by name; nothing is read or
@@ -144,6 +149,7 @@ impl Ai {
                 max: MAX,
             }),
             locks: Locks::default(),
+            signing: Signing::default(),
         }
     }
 
@@ -197,6 +203,12 @@ impl Ai {
             let Ok(profile) = data::profile(pool, account.id).await else {
                 continue;
             };
+            // A login in progress may replace the identity at any moment
+            // and alone records the outcome.
+            if self.signing_in(profile.id) {
+                last = Fault::Unauthorized;
+                continue;
+            }
             match login::signed_in(self, pool, &profile).await {
                 Ok(true) => {}
                 Ok(false) => {
@@ -443,6 +455,63 @@ impl Ai {
         }
     }
 
+    /// [`Ai::exclusive`], waiting at most `wait` for current users to
+    /// finish ([`Fault::Conflict`] after that). New users queue behind the
+    /// waiting claim.
+    pub async fn claim(&self, account: i64, wait: Duration) -> Result<Exclusive, Fault> {
+        let lock = self
+            .locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(account)
+            .or_default()
+            .clone();
+        let guard = tokio::time::timeout(wait, lock.write_owned())
+            .await
+            .map_err(|_| Fault::Conflict)?;
+        Ok(Exclusive(Slot {
+            guard: Some(guard),
+            locks: self.locks.clone(),
+            account,
+        }))
+    }
+
+    /// Marks the account of `lock` as signing in until the mark is
+    /// dropped: runs skip it and status checks are refused, so no other
+    /// probe records a status the login has not settled.
+    pub fn signing(&self, lock: &Exclusive) -> Signer {
+        let account = lock.0.account;
+        self.signing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(account);
+        Signer {
+            signing: self.signing.clone(),
+            account,
+        }
+    }
+
+    /// Whether a login of `account` is in progress.
+    pub fn signing_in(&self, account: i64) -> bool {
+        self.signing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&account)
+    }
+
+    /// Whether the profile directory of `profile` exists (as anything,
+    /// even a link), without creating it.
+    pub fn profile_exists(&self, profile: &Profile) -> Result<bool, Fault> {
+        if !valid_dir_name(&profile.dir) {
+            return Err(Fault::Invalid);
+        }
+        match fs::symlink_metadata(self.settings.root.join(&profile.dir)) {
+            Ok(_) => Ok(true),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+            Err(_) => Err(Fault::Unavailable),
+        }
+    }
+
     /// Exclusive use of the profile of `account`, for removal.
     /// [`Fault::Conflict`] while a run, check, or login holds it.
     pub fn exclusive(&self, account: i64) -> Result<Exclusive, Fault> {
@@ -485,6 +554,21 @@ pub struct Hold {
 
 /// Exclusive use of a profile; see [`Ai::exclusive`].
 pub struct Exclusive(Slot<OwnedRwLockWriteGuard<()>>);
+
+/// A login in progress; see [`Ai::signing`].
+pub struct Signer {
+    signing: Signing,
+    account: i64,
+}
+
+impl Drop for Signer {
+    fn drop(&mut self) {
+        self.signing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.account);
+    }
+}
 
 impl Exclusive {
     /// Turns exclusive use into shared use, with no moment in which another
@@ -926,5 +1010,23 @@ mod tests {
         assert!(matches!(ai.exclusive(7), Err(Fault::Conflict)));
         drop(lock);
         assert!(ai.locks.lock().expect("unpoisoned").is_empty());
+    }
+
+    #[tokio::test]
+    async fn claims_wait_for_users_within_a_bound() {
+        let ai = Ai::new(PathBuf::from("/nonexistent"));
+        let hold = ai.hold(7).await;
+        let wait = Duration::from_millis(20);
+        assert!(matches!(ai.claim(7, wait).await, Err(Fault::Conflict)));
+        let release = async {
+            tokio::time::sleep(wait).await;
+            drop(hold);
+        };
+        let (claimed, ()) = tokio::join!(ai.claim(7, Duration::from_secs(5)), release);
+        let lock = claimed.expect("claimed once released");
+        let signer = ai.signing(&lock);
+        assert!(ai.signing_in(7) && !ai.signing_in(8));
+        drop(signer);
+        assert!(!ai.signing_in(7));
     }
 }
