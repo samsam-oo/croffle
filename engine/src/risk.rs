@@ -2,11 +2,14 @@
 //! turn's `croffle` tool, and for channel commands, requested only by an AI
 //! turn's tool ([`crate::ai::tools`]).
 //!
-//! "Needs approval" below describes `CROFFLE_APPROVAL_MODE=manual`, where a
-//! risky action waits for an active device. In the default `auto` mode
+//! "Needs approval" below describes a bot whose approval policy
+//! ([`crate::settings::approvals`]) sets the action's category to manual:
+//! commands and files for `/run`, `/read`, and `/write`, computer use for
+//! `/computer`, channel messages for `/say` and `/react`. There a risky
+//! action waits for an active device. Under `auto`
 //! ([`crate::config::ApprovalMode`]) actions are still parsed and validated
 //! here, but a risky one runs like an allowed one, without a pending
-//! approval.
+//! approval. [`Request::gated`] decides both at once.
 //!
 //! A chat message is a node action only when it starts with one of these
 //! forms ([`parse_node`]); every other message, including text that merely
@@ -86,7 +89,11 @@
 
 use std::mem::take;
 
+use sqlx::PgPool;
+
 use crate::Fault;
+use crate::config::ApprovalMode;
+use crate::settings::{self, Approvals};
 
 /// Channel platforms `/say` and `/react` may address.
 pub const PLATFORMS: [&str; 3] = ["slack", "discord", "telegram"];
@@ -244,6 +251,32 @@ impl<'a> Request<'a> {
             Op::Say { text, .. } => text_sensitive(text),
             Op::React { message, emoji, .. } => text_sensitive(message) || text_sensitive(emoji),
         }
+    }
+
+    /// The mode `approvals` sets for this action's category.
+    pub fn approval_mode(&self, approvals: &Approvals) -> ApprovalMode {
+        match self.op {
+            Op::Run { .. } | Op::Write { .. } | Op::Read { .. } => approvals.commands,
+            Op::Computer { .. } => approvals.computer,
+            Op::Say { .. } | Op::React { .. } => approvals.channels,
+        }
+    }
+
+    /// Whether this action waits for a device's decision now: it needs
+    /// approval and `bot`'s policy, or `fallback` for a bot without one,
+    /// sets its category to manual. Reads the policy only for an action that
+    /// needs approval.
+    pub async fn gated(
+        &self,
+        pool: &PgPool,
+        bot: i64,
+        fallback: ApprovalMode,
+    ) -> Result<bool, Fault> {
+        if !self.requires_approval() {
+            return Ok(false);
+        }
+        let approvals = settings::approvals(pool, bot, fallback).await?;
+        Ok(self.approval_mode(&approvals) == ApprovalMode::Manual)
     }
 
     /// The channel platform a `/say` or `/react` addresses; `None` for node
@@ -1298,5 +1331,83 @@ mod tests {
             ],
             true,
         );
+    }
+
+    #[test]
+    fn each_action_follows_its_own_category() {
+        let auto = Approvals::uniform(ApprovalMode::Auto);
+        let manual = ApprovalMode::Manual;
+        let policies = [
+            (
+                "commands",
+                Approvals {
+                    commands: manual,
+                    ..auto
+                },
+            ),
+            (
+                "computer",
+                Approvals {
+                    computer: manual,
+                    ..auto
+                },
+            ),
+            (
+                "channels",
+                Approvals {
+                    channels: manual,
+                    ..auto
+                },
+            ),
+            (
+                "soul",
+                Approvals {
+                    soul: manual,
+                    ..auto
+                },
+            ),
+            (
+                "skills",
+                Approvals {
+                    skills: manual,
+                    ..auto
+                },
+            ),
+            (
+                "schedules",
+                Approvals {
+                    schedules: manual,
+                    ..auto
+                },
+            ),
+            (
+                "bots",
+                Approvals {
+                    bots: manual,
+                    ..auto
+                },
+            ),
+        ];
+        let actions = [
+            ("/run rm -rf x", "commands"),
+            ("/read ~/.ssh/id_ed25519", "commands"),
+            ("/write /etc/hosts\nx", "commands"),
+            ("/computer {\"type\":\"click\"}", "computer"),
+            ("/say slack password is here", "channels"),
+            ("/react slack 1.2 password", "channels"),
+        ];
+        for (action, category) in actions {
+            let Ok(Some(request)) = parse(action) else {
+                panic!("not an action: {action:?}");
+            };
+            for (name, policy) in &policies {
+                let expected = if *name == category {
+                    ApprovalMode::Manual
+                } else {
+                    ApprovalMode::Auto
+                };
+                assert_eq!(request.approval_mode(policy), expected, "{action} {name}");
+            }
+        }
     }
 }
