@@ -6,6 +6,7 @@
 //! | `telemetry`    | `bool`; absent means the question was never answered         | any active device      |
 //! | `ai.default`   | provider name (`"echo"`, `"codex"`, `"claude"`)               | any active device¹     |
 //! | `bot.<id>.ai`  | [`BotAi`]; absent means the bot follows `ai.default`         | any active device      |
+//! | `bot.<id>.approvals` | [`Approvals`]: all seven modes; absent means the bot follows `CROFFLE_APPROVAL_MODE` | any active device |
 //! | `ai.first_sign_in` | `true` once an AI account was first signed in; else absent | the engine only²   |
 //! | `channels`     | [`Rooms`]: the sponsoring device and the linked room IDs      | the sponsor itself     |
 //!
@@ -32,6 +33,12 @@
 //! setting is written by the module that owns it, which adds its own
 //! cross-row checks (for example that AI accounts exist).
 //!
+//! A bot's approvals are independent of its AI choice: their writes take
+//! no lock beyond their own row, and [`approvals`] reads them fresh for
+//! every gated action, so a change applies from the next action on, also
+//! within a running turn. A stored value that no longer parses fails
+//! closed (`Unavailable`), never falling back to a laxer mode.
+//!
 //! Writers of the AI choices (`ai.default` and `bot.<id>.ai`) serialize on
 //! a transaction-scoped lock, taken by [`put`] before it stores one. A
 //! decision that depends on several of them takes it first with
@@ -51,6 +58,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::Fault;
 use crate::ai::data::Provider;
+use crate::config::ApprovalMode;
 use crate::events;
 use crate::guard;
 
@@ -61,6 +69,9 @@ const MAX_SMALL_BYTES: usize = 64;
 const MAX_BOT_AI_BYTES: usize = 16 * 1024;
 const MAX_ROOMS_BYTES: usize = 2 * 1024;
 const MAX_MODEL_BYTES: usize = 96;
+/// Largest stored `bot.<id>.approvals`, in bytes: seven fields of the
+/// longest mode fit with room to spare.
+const MAX_APPROVALS_BYTES: usize = 256;
 const MAX_ROOM_BYTES: usize = 256;
 /// Digits of the largest `i64`.
 const MAX_ID_DIGITS: usize = 19;
@@ -95,6 +106,44 @@ pub struct Rooms {
     pub telegram: Option<String>,
 }
 
+/// How the gated actions of one bot are decided, stored under
+/// [`approvals_key`]. Every field is required, each `"auto"` or
+/// `"manual"`; nothing else is accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Approvals {
+    /// Risky `/run`, `/read`, and `/write` node commands.
+    pub commands: ApprovalMode,
+    /// Every `/computer` action.
+    pub computer: ApprovalMode,
+    /// Risky `/say` and `/react` channel text.
+    pub channels: ApprovalMode,
+    /// Agent edits and relinks of the bot's SOUL.
+    pub soul: ApprovalMode,
+    /// Skill activation.
+    pub skills: ApprovalMode,
+    /// Creating and upgrading schedules.
+    pub schedules: ApprovalMode,
+    /// Sending to and delegating to other bots.
+    pub bots: ApprovalMode,
+}
+
+impl Approvals {
+    /// Every kind of action decided by `mode`: the effective approvals of
+    /// a bot without stored ones, under the engine's fallback mode.
+    pub fn uniform(mode: ApprovalMode) -> Self {
+        Self {
+            commands: mode,
+            computer: mode,
+            channels: mode,
+            soul: mode,
+            skills: mode,
+            schedules: mode,
+            bots: mode,
+        }
+    }
+}
+
 /// Makes an `Option` field mandatory: `null` is accepted, absence is not.
 fn required<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
     Option::deserialize(de)
@@ -105,6 +154,11 @@ pub fn bot_key(bot: i64) -> String {
     format!("bot.{bot}.ai")
 }
 
+/// Key of bot `bot`'s approvals.
+pub fn approvals_key(bot: i64) -> String {
+    format!("bot.{bot}.approvals")
+}
+
 /// A registered key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Key {
@@ -112,6 +166,7 @@ enum Key {
     AiDefault,
     FirstSignIn,
     BotAi(i64),
+    BotApprovals(i64),
     Channels,
 }
 
@@ -123,19 +178,24 @@ impl Key {
             "ai.default" => Ok(Self::AiDefault),
             FIRST_SIGN_IN => Ok(Self::FirstSignIn),
             "channels" => Ok(Self::Channels),
-            _ => name
-                .strip_prefix("bot.")
-                .and_then(|rest| rest.strip_suffix(".ai"))
-                .and_then(positive_id)
-                .map(Self::BotAi)
-                .ok_or(Fault::Invalid),
+            _ => {
+                let rest = name.strip_prefix("bot.").ok_or(Fault::Invalid)?;
+                let key = if let Some(id) = rest.strip_suffix(".ai") {
+                    positive_id(id).map(Self::BotAi)
+                } else if let Some(id) = rest.strip_suffix(".approvals") {
+                    positive_id(id).map(Self::BotApprovals)
+                } else {
+                    None
+                };
+                key.ok_or(Fault::Invalid)
+            }
         }
     }
 
     /// Bot the key belongs to, 0 for engine-wide keys.
     fn bot(self) -> i64 {
         match self {
-            Self::BotAi(bot) => bot,
+            Self::BotAi(bot) | Self::BotApprovals(bot) => bot,
             _ => 0,
         }
     }
@@ -144,6 +204,7 @@ impl Key {
         match self {
             Self::Telemetry | Self::AiDefault | Self::FirstSignIn => MAX_SMALL_BYTES,
             Self::BotAi(_) => MAX_BOT_AI_BYTES,
+            Self::BotApprovals(_) => MAX_APPROVALS_BYTES,
             Self::Channels => MAX_ROOMS_BYTES,
         }
     }
@@ -172,6 +233,7 @@ impl Key {
                 }
                 canonical(&ai)?
             }
+            Self::BotApprovals(_) => canonical(&typed::<Approvals>(value)?)?,
             Self::Channels => {
                 let rooms: Rooms = typed(value)?;
                 let rooms_ok = [&rooms.slack, &rooms.discord, &rooms.telegram]
@@ -234,9 +296,9 @@ fn valid_room(room: &str) -> bool {
 /// `Invalid` for an unknown key, a value that does not fit it, or a
 /// credential-shaped value; `Unauthorized` unless `device` is an active
 /// paired device (`Forbidden` for a node). `channels` may be written only
-/// by the sponsor it names (`Forbidden` otherwise), and `bot.<id>.ai` only
-/// for an existing bot. `ai.first_sign_in` is the engine's own and
-/// `Invalid` here.
+/// by the sponsor it names (`Forbidden` otherwise), and `bot.<id>.ai` and
+/// `bot.<id>.approvals` only for an existing bot. `ai.first_sign_in` is
+/// the engine's own and `Invalid` here.
 pub async fn put(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
@@ -268,7 +330,7 @@ pub async fn put(
         Key::Channels if value["sponsor"].as_i64() != Some(device) => {
             return Err(Fault::Forbidden);
         }
-        Key::BotAi(bot) => {
+        Key::BotAi(bot) | Key::BotApprovals(bot) => {
             let exists: bool =
                 sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.bots WHERE id = $1)")
                     .bind(bot)
@@ -384,6 +446,47 @@ pub async fn get(pool: &PgPool, key: &str) -> Result<Option<Value>, Fault> {
     )
 }
 
+/// The effective approvals of `bot`: its stored ones, else every kind of
+/// action under `fallback` (the engine's `CROFFLE_APPROVAL_MODE`). Read
+/// fresh on each call, so a change applies to the next gated action.
+/// `Unavailable` for a stored value that does not parse, so a damaged row
+/// never decides an action.
+pub async fn approvals(
+    pool: &PgPool,
+    bot: i64,
+    fallback: ApprovalMode,
+) -> Result<Approvals, Fault> {
+    let stored = get(pool, &approvals_key(bot)).await?;
+    effective(stored, fallback)
+}
+
+/// The effective approvals of every bot in ID order, as [`approvals`]
+/// answers them for each, in one query.
+pub async fn every_approvals(
+    pool: &PgPool,
+    fallback: ApprovalMode,
+) -> Result<Vec<(i64, Approvals)>, Fault> {
+    let rows: Vec<(i64, Option<Value>)> = sqlx::query_as(
+        "SELECT b.id, s.value FROM croffle.bots b \
+         LEFT JOIN croffle.settings s ON s.key = 'bot.' || b.id || '.approvals' \
+         ORDER BY b.id",
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|(bot, stored)| Ok((bot, effective(stored, fallback)?)))
+        .collect()
+}
+
+/// `stored` approvals, else `fallback` for every kind of action;
+/// `Unavailable` for a stored value that does not parse.
+fn effective(stored: Option<Value>, fallback: ApprovalMode) -> Result<Approvals, Fault> {
+    match stored {
+        Some(value) => Approvals::deserialize(value).map_err(|_| Fault::Unavailable),
+        None => Ok(Approvals::uniform(fallback)),
+    }
+}
+
 /// The value stored under `key` inside `tx`, locking the row until `tx`
 /// ends so a read-modify-write cannot lose a concurrent change. `Invalid`
 /// for an unknown key.
@@ -414,6 +517,11 @@ mod tests {
         assert_eq!(Key::parse("channels"), Ok(Key::Channels));
         assert_eq!(Key::parse("bot.1.ai"), Ok(Key::BotAi(1)));
         assert_eq!(Key::parse(&bot_key(i64::MAX)), Ok(Key::BotAi(i64::MAX)));
+        assert_eq!(Key::parse("bot.1.approvals"), Ok(Key::BotApprovals(1)));
+        assert_eq!(
+            Key::parse(&approvals_key(i64::MAX)),
+            Ok(Key::BotApprovals(i64::MAX))
+        );
         for bad in [
             "",
             "Telemetry",
@@ -429,6 +537,15 @@ mod tests {
             "bot.1",
             "bot.9223372036854775808.ai",
             "bot.x.ai",
+            "bot.0.approvals",
+            "bot.01.approvals",
+            "bot.-1.approvals",
+            "bot..approvals",
+            "bot.1.approvals.x",
+            "bot.1.Approvals",
+            "bot.1.approval",
+            "bot.1.approvals.ai",
+            "bot.approvals",
             "unknown",
         ] {
             assert_eq!(Key::parse(bad), Err(Fault::Invalid), "{bad:?}");
@@ -494,6 +611,66 @@ mod tests {
             json!("codex"),
         ] {
             bad(bot, value);
+        }
+
+        let approvals = Key::BotApprovals(1);
+        let all = |mode: &str| {
+            json!({
+                "commands": mode, "computer": mode, "channels": mode, "soul": mode,
+                "skills": mode, "schedules": mode, "bots": mode,
+            })
+        };
+        ok(approvals, all("auto"));
+        ok(approvals, all("manual"));
+        assert_eq!(
+            canonical(&Approvals::uniform(ApprovalMode::Manual)).expect("serializes"),
+            all("manual")
+        );
+        let mut mixed = all("auto");
+        mixed["computer"] = json!("manual");
+        mixed["bots"] = json!("manual");
+        ok(approvals, mixed);
+        let largest = serde_json::to_string(&all("manual")).expect("serializes");
+        // `jsonb` adds a space after each `:` and `,`.
+        assert!(largest.len() + 13 <= MAX_APPROVALS_BYTES, "{largest}");
+        for field in [
+            "commands",
+            "computer",
+            "channels",
+            "soul",
+            "skills",
+            "schedules",
+            "bots",
+        ] {
+            let mut missing = all("auto");
+            missing.as_object_mut().expect("object").remove(field);
+            bad(approvals, missing);
+            for value in [
+                json!(null),
+                json!("Auto"),
+                json!("MANUAL"),
+                json!(""),
+                json!("ask"),
+                json!(true),
+                json!(1),
+                json!({}),
+            ] {
+                let mut wrong = all("auto");
+                wrong[field] = value;
+                bad(approvals, wrong);
+            }
+        }
+        let mut extra = all("auto");
+        extra["documents"] = json!("auto");
+        for value in [
+            extra,
+            json!({}),
+            json!(null),
+            json!("auto"),
+            json!([]),
+            json!({"approvals": all("auto")}),
+        ] {
+            bad(approvals, value);
         }
 
         ok(

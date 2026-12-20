@@ -28,7 +28,9 @@ pub const AI: &str = "CROFFLE_AI";
 /// Provider used when `CROFFLE_AI` is not set.
 pub const DEFAULT_AI: &str = "echo";
 /// Name of the variable choosing how actions the risk classifier gates are
-/// decided (optional): `auto` (the default) or `manual`. See
+/// decided for a bot without stored approvals (optional): `auto` (the
+/// default) or `manual`. A bot's own approvals
+/// ([`Approvals`](crate::settings::Approvals)) always win. See
 /// [`ApprovalMode`].
 pub const APPROVAL_MODE: &str = "CROFFLE_APPROVAL_MODE";
 
@@ -42,8 +44,11 @@ const APPLICATION_NAME: &str = "croffle-engine";
 /// a skill activation, or a SOUL change. Either way every action is still
 /// authenticated, parsed, validated, and bounded by node grants, the secret
 /// guard, and revocation; only the extra decision differs. Pending approvals
-/// stored earlier stay pending and are decided as before.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// stored earlier stay pending and are decided as before. Stored per bot
+/// and kind of action in [`Approvals`](crate::settings::Approvals), as
+/// `"auto"` or `"manual"`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ApprovalMode {
     /// Allowed like any other action, without a pending approval.
     #[default]
@@ -114,7 +119,7 @@ impl Config {
         self.ai
     }
 
-    /// How gated actions are decided.
+    /// How gated actions of a bot without stored approvals are decided.
     pub fn approval_mode(&self) -> ApprovalMode {
         self.approval_mode
     }
