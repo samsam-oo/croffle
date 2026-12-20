@@ -27,11 +27,30 @@ pub const DEFAULT_BIND_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::L
 pub const AI: &str = "CROFFLE_AI";
 /// Provider used when `CROFFLE_AI` is not set.
 pub const DEFAULT_AI: &str = "echo";
+/// Name of the variable choosing how actions the risk classifier gates are
+/// decided (optional): `auto` (the default) or `manual`. See
+/// [`ApprovalMode`].
+pub const APPROVAL_MODE: &str = "CROFFLE_APPROVAL_MODE";
 
 const DATABASE_URL_MAX_LEN: usize = 4096;
 const BIND_ADDR_MAX_LEN: usize = 64;
 const AI_MAX_LEN: usize = 16;
+const APPROVAL_MODE_MAX_LEN: usize = 16;
 const APPLICATION_NAME: &str = "croffle-engine";
+
+/// How the engine decides a new action the risk classifier gates, a schedule,
+/// a skill activation, or a SOUL change. Either way every action is still
+/// authenticated, parsed, validated, and bounded by node grants, the secret
+/// guard, and revocation; only the extra decision differs. Pending approvals
+/// stored earlier stay pending and are decided as before.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ApprovalMode {
+    /// Allowed like any other action, without a pending approval.
+    #[default]
+    Auto,
+    /// Pending until an active device approves or denies it.
+    Manual,
+}
 
 /// Validated engine configuration.
 #[derive(Clone)]
@@ -41,6 +60,7 @@ pub struct Config {
     ingress: IngressPolicy,
     web_root: WebRoot,
     ai: &'static str,
+    approval_mode: ApprovalMode,
 }
 
 impl Config {
@@ -57,12 +77,14 @@ impl Config {
         let ingress = IngressPolicy::from_lookup(&lookup)?;
         let web_root = WebRoot::from_lookup(&lookup)?;
         let ai = ai_from_lookup(&lookup)?;
+        let approval_mode = approval_mode_from_lookup(&lookup)?;
         Ok(Self {
             database,
             bind_addr,
             ingress,
             web_root,
             ai,
+            approval_mode,
         })
     }
 
@@ -91,6 +113,11 @@ impl Config {
     pub fn ai(&self) -> &'static str {
         self.ai
     }
+
+    /// How gated actions are decided.
+    pub fn approval_mode(&self) -> ApprovalMode {
+        self.approval_mode
+    }
 }
 
 impl fmt::Debug for Config {
@@ -103,6 +130,7 @@ impl fmt::Debug for Config {
             .field("ingress", &self.ingress)
             .field("web_root", &self.web_root)
             .field("ai", &self.ai)
+            .field("approval_mode", &self.approval_mode)
             .finish()
     }
 }
@@ -129,6 +157,21 @@ fn ai_from_lookup(lookup: impl Fn(&str) -> Option<OsString>) -> Result<&'static 
         Some(_) => Err(ConfigError::Invalid {
             name: AI,
             reason: "expected echo, codex, or claude",
+        }),
+    }
+}
+
+/// Reads `CROFFLE_APPROVAL_MODE`: unset is [`ApprovalMode::Auto`]; empty is
+/// an error like any other set but unusable value.
+fn approval_mode_from_lookup(
+    lookup: impl Fn(&str) -> Option<OsString>,
+) -> Result<ApprovalMode, ConfigError> {
+    match read_var(&lookup, APPROVAL_MODE, APPROVAL_MODE_MAX_LEN)?.as_deref() {
+        None | Some("auto") => Ok(ApprovalMode::Auto),
+        Some("manual") => Ok(ApprovalMode::Manual),
+        Some(_) => Err(ConfigError::Invalid {
+            name: APPROVAL_MODE,
+            reason: "expected auto or manual",
         }),
     }
 }
@@ -451,6 +494,46 @@ mod tests {
             assert_eq!(err.variable(), AI, "{bad}");
             assert!(!format!("{err} {err:?}").contains(SECRET), "{err:?}");
         }
+    }
+
+    #[test]
+    fn approval_mode_defaults_to_auto() {
+        assert_eq!(
+            load(&[(DATABASE_URL, &db_url())]).approval_mode(),
+            ApprovalMode::Auto
+        );
+        for (raw, mode) in [
+            ("auto", ApprovalMode::Auto),
+            ("manual", ApprovalMode::Manual),
+        ] {
+            assert_eq!(
+                load(&[(DATABASE_URL, &db_url()), (APPROVAL_MODE, raw)]).approval_mode(),
+                mode
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_approval_modes_fail() {
+        assert_eq!(
+            load_err(&[(DATABASE_URL, &db_url()), (APPROVAL_MODE, "")]),
+            ConfigError::Empty {
+                name: APPROVAL_MODE
+            }
+        );
+        for bad in ["Auto", "MANUAL", "auto ", " ", "off", "allow", SECRET] {
+            let err = load_err(&[(DATABASE_URL, &db_url()), (APPROVAL_MODE, bad)]);
+            assert_eq!(err.variable(), APPROVAL_MODE, "{bad}");
+            assert!(!format!("{err} {err:?}").contains(SECRET), "{err:?}");
+        }
+        let long = "a".repeat(APPROVAL_MODE_MAX_LEN + 1);
+        assert_eq!(
+            load_err(&[(DATABASE_URL, &db_url()), (APPROVAL_MODE, &long)]),
+            ConfigError::TooLong {
+                name: APPROVAL_MODE,
+                max_len: APPROVAL_MODE_MAX_LEN
+            }
+        );
     }
 
     #[test]
