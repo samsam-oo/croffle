@@ -14,6 +14,7 @@ use croffle_engine::ai::Ai;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::Channels;
 use croffle_engine::chat::Chat;
+use croffle_engine::config::ApprovalMode;
 use croffle_engine::events::Events;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
@@ -73,7 +74,16 @@ impl Env {
         Self::with_limits(IDLE, MAX).await
     }
 
+    /// An env whose risky actions wait for a device's decision.
+    async fn manual() -> Self {
+        Self::with(IDLE, MAX, ApprovalMode::Manual).await
+    }
+
     async fn with_limits(idle: Duration, max: Duration) -> Self {
+        Self::with(idle, max, ApprovalMode::default()).await
+    }
+
+    async fn with(idle: Duration, max: Duration, mode: ApprovalMode) -> Self {
         let db = TestDb::create().await;
         let pool = db.pool().await;
         db::migrate(&pool).await.expect("migrate test database");
@@ -83,12 +93,10 @@ impl Env {
             .with_bins(fakes.codex(), fakes.claude())
             .with_limits(idle, max);
         let events = Events::new(pool.clone());
-        let chat = Chat::new(pool.clone(), events.clone(), ai.clone(), Hub::default());
-        let server = TestServer::serve(
-            http::router(AppState::with_ai(pool.clone(), ai.clone())),
-            IngressPolicy::default(),
-        )
-        .await;
+        let chat = Chat::new(pool.clone(), events.clone(), ai.clone(), Hub::default())
+            .with_approval_mode(mode);
+        let state = AppState::with_ai(pool.clone(), ai.clone()).with_approval_mode(mode);
+        let server = TestServer::serve(http::router(state), IngressPolicy::default()).await;
         let auth = Auth::new(pool.clone());
         let token = auth.issue(Kind::Device).await.expect("issue pairing token");
         let credentials = auth
@@ -1016,7 +1024,7 @@ fn tool_reply(env: &Env, provider: &str) -> String {
 /// turn, and anything else is refused with a fault code only.
 #[tokio::test(flavor = "multi_thread")]
 async fn tool_calls_go_through_the_gate() {
-    let env = Env::start().await;
+    let env = Env::manual().await;
     for provider in ["codex", "claude"] {
         let (alpha, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
         env.choose(env.bot, provider, "", &[alpha]).await;

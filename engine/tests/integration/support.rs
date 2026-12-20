@@ -389,11 +389,26 @@ pub struct Harness {
 
 impl Harness {
     pub async fn start() -> Self {
+        Self::serving(http::AppState::new).await
+    }
+
+    /// Like [`Harness::start`], with risky actions waiting for a device's
+    /// decision.
+    pub async fn manual() -> Self {
+        Self::serving(|pool| {
+            http::AppState::new(pool)
+                .with_approval_mode(croffle_engine::config::ApprovalMode::Manual)
+        })
+        .await
+    }
+
+    async fn serving(state: impl FnOnce(PgPool) -> http::AppState) -> Self {
         let db = TestDb::create().await;
         let pool = db.pool().await;
         db::migrate(&pool).await.expect("migrate test database");
         assert_migrated(&pool).await;
-        let server = TestServer::start(pool.clone()).await;
+        let app = http::router(state(pool.clone()));
+        let server = TestServer::serve(app, IngressPolicy::default()).await;
         Self { db, pool, server }
     }
 

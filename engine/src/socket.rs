@@ -23,7 +23,8 @@
 //! An AI turn is cancelled over HTTP, not here.
 //!
 //! A node action the chat layer releases (typed by a user and allowed by
-//! the classifier, or approved) is sent as an MCP task to a node through
+//! the classifier or the approval mode, or approved) is sent as an MCP task
+//! to a node through
 //! [`Hub::execute`](crate::nodes::Hub::execute); the engine never executes
 //! commands itself. Channel posts are the AI's tools and never released
 //! here. Its output, withheld when it looks like a credential, is stored

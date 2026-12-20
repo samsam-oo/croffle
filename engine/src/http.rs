@@ -39,6 +39,7 @@ use crate::ai::{self, Ai};
 use crate::auth::Auth;
 use crate::channels::Channels;
 use crate::chat::Chat;
+use crate::config::ApprovalMode;
 use crate::events::Events;
 use crate::hosted::Hosted;
 use crate::ingress::ClientAddr;
@@ -123,8 +124,8 @@ impl AppState {
     }
 
     /// State whose AI accounts run under `ai`, for example
-    /// [`Ai::from_env`]. Channels, hosted push, and telemetry start
-    /// unconfigured.
+    /// [`Ai::from_env`], in [`ApprovalMode::Auto`]. Channels, hosted push,
+    /// and telemetry start unconfigured.
     pub fn with_ai(pool: PgPool, ai: Ai) -> Self {
         let events = Events::new(pool.clone());
         let nodes = Hub::default();
@@ -140,6 +141,16 @@ impl AppState {
             telemetry: Telemetry::default(),
             web: None,
             pool,
+        }
+    }
+
+    /// The same state, deciding new gated actions by `mode` instead of the
+    /// default [`ApprovalMode::Auto`].
+    #[must_use]
+    pub fn with_approval_mode(self, mode: ApprovalMode) -> Self {
+        Self {
+            chat: self.chat.with_approval_mode(mode),
+            ..self
         }
     }
 

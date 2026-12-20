@@ -1,6 +1,7 @@
 //! Optional hosted login and push against a loopback mock service: the
 //! device boundary, the one-use code exchange, alerts only for approvals
-//! requested while logged in, and logout, revocation, or a rejected session
+//! requested while logged in (none for risky actions the default automatic
+//! approval mode releases), and logout, revocation, or a rejected session
 //! stopping them.
 
 use std::collections::HashSet;
@@ -18,6 +19,7 @@ use croffle_engine::ai::Ai;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::Channels;
 use croffle_engine::chat::Chat;
+use croffle_engine::config::ApprovalMode;
 use croffle_engine::events::Events;
 use croffle_engine::hosted::Hosted;
 use croffle_engine::ingress::IngressPolicy;
@@ -118,12 +120,13 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// An engine, with a mock service when `configured`.
+    /// An engine whose risky actions wait for a device's decision, with a
+    /// mock service when `configured`.
     async fn start(configured: bool) -> Self {
         let db = TestDb::create().await;
         let pool = db.pool().await;
         db::migrate(&pool).await.expect("migrate test database");
-        let mut state = http::AppState::new(pool.clone());
+        let mut state = http::AppState::new(pool.clone()).with_approval_mode(ApprovalMode::Manual);
         let service = if configured {
             let mock = Arc::new(Mock::default());
             let (tx, rx) = mpsc::unbounded_channel();
@@ -142,12 +145,8 @@ impl Fixture {
         let events = Events::new(pool.clone());
         Self {
             auth: Auth::new(pool.clone()),
-            chat: Chat::new(
-                pool.clone(),
-                events,
-                Ai::new(std::env::temp_dir().join("croffle-ai-unused")),
-                Hub::default(),
-            ),
+            chat: Chat::new(pool.clone(), events, unused_ai(), Hub::default())
+                .with_approval_mode(ApprovalMode::Manual),
             db,
             pool,
             engine,
@@ -218,6 +217,11 @@ impl Fixture {
         self.pool.close().await;
         self.db.drop_database().await;
     }
+}
+
+/// An AI runtime whose profile root is never written.
+fn unused_ai() -> Ai {
+    Ai::new(std::env::temp_dir().join("croffle-ai-unused"))
 }
 
 fn bearer(key: &str) -> String {

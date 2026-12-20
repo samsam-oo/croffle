@@ -3,7 +3,9 @@
 //! and are logged, risky ones wait for a device's decision, `/recent`
 //! answers the room's messages without logging them again, refused calls
 //! store and dispatch nothing, and ended turns close their pending
-//! approvals.
+//! approvals. In the default automatic approval mode risky actions run
+//! like allowed ones, without approval rows or events, and keep every
+//! other boundary.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -15,6 +17,7 @@ use croffle_engine::ai::tools::{self, Context, EXPIRED};
 use croffle_engine::auth::{Auth, Credentials, Kind};
 use croffle_engine::channels::{Adapter, Channels, Command, Sink};
 use croffle_engine::chat::Chat;
+use croffle_engine::config::ApprovalMode;
 use croffle_engine::events::Events;
 use croffle_engine::http::{AppState, router};
 use croffle_engine::ingress::IngressPolicy;
@@ -51,6 +54,8 @@ struct Setup {
     slack: Arc<Room>,
     events: Events,
     chat: Chat,
+    /// How risky actions of the turn are decided.
+    mode: ApprovalMode,
     device: Credentials,
     other: Credentials,
     node: Credentials,
@@ -63,13 +68,18 @@ struct Setup {
 }
 
 impl Setup {
+    /// A setup whose risky actions wait for a device's decision.
     async fn start() -> Self {
+        Self::start_in(ApprovalMode::Manual).await
+    }
+
+    async fn start_in(mode: ApprovalMode) -> Self {
         let db = TestDb::create().await;
         let pool = db.pool().await;
         croffle_engine::db::migrate(&pool)
             .await
             .expect("migrate test database");
-        let state = AppState::new(pool.clone());
+        let state = AppState::new(pool.clone()).with_approval_mode(mode);
         let hub = state.nodes().clone();
         let server = TestServer::serve(router(state), IngressPolicy::default()).await;
         let harness = Harness { db, pool, server };
@@ -77,7 +87,8 @@ impl Setup {
 
         let events = Events::new(pool.clone());
         let ai = Ai::new(std::env::temp_dir().join("croffle-ai-unused"));
-        let chat = Chat::new(pool.clone(), events.clone(), ai, hub.clone());
+        let chat =
+            Chat::new(pool.clone(), events.clone(), ai, hub.clone()).with_approval_mode(mode);
         let device = pair(&pool, Kind::Device, 1).await;
         let other = pair(&pool, Kind::Device, 2).await;
         let node = pair(&pool, Kind::Node, 3).await;
@@ -131,6 +142,7 @@ impl Setup {
             slack,
             events,
             chat,
+            mode,
             device,
             other,
             node,
@@ -156,6 +168,7 @@ impl Setup {
             session: self.session,
             bot: self.bot,
             turn: self.turn,
+            approval_mode: self.mode,
         }
     }
 
@@ -168,6 +181,7 @@ impl Setup {
         let (pool, events, hub) = (self.pool().clone(), self.events.clone(), self.hub.clone());
         let channels = self.channels.clone();
         let (device, session, bot) = (self.device.id, self.session, self.bot);
+        let approval_mode = self.mode;
         let action = action.to_owned();
         tokio::spawn(async move {
             let context = Context {
@@ -179,6 +193,7 @@ impl Setup {
                 session,
                 bot,
                 turn,
+                approval_mode,
             };
             tools::execute(&context, &action).await
         })
@@ -617,6 +632,83 @@ async fn risky_actions_wait_for_a_decision() {
         setup.approval(approved).await,
         ("approved".to_owned(), Some(other))
     );
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn automatic_mode_runs_risky_actions_like_allowed_ones() {
+    assert!(matches!(ApprovalMode::default(), ApprovalMode::Auto));
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let device = setup.device.id;
+
+    let task = setup.spawn(setup.turn, RISKY);
+    let (id, name, arguments) = setup.link.task().await;
+    assert_eq!(
+        (name.as_str(), arguments),
+        ("shell", json!({ "command": "rm -rf build" }))
+    );
+    setup.link.answer(id, "removed", false).await;
+    assert_eq!(finished(task).await, Ok("removed".to_owned()));
+
+    let click = r#"/computer {"type":"click","x":1,"y":2}"#;
+    let task = setup.spawn(setup.turn, click);
+    let (id, name, arguments) = setup.link.task().await;
+    assert_eq!(
+        (name.as_str(), arguments),
+        (
+            "computer",
+            json!({ "action": { "type": "click", "x": 1, "y": 2 } })
+        )
+    );
+    setup.link.answer(id, "clicked", false).await;
+    assert_eq!(finished(task).await, Ok("clicked".to_owned()));
+
+    // A sensitive post goes only to the room linked when it arrives.
+    let sensitive = "/say slack the password list moved";
+    assert_eq!(setup.execute(sensitive).await, Ok("sent".to_owned()));
+    assert_eq!(setup.slack.sent(), ["say the password list moved"]);
+
+    // Refusals, cancellation, and revocation still hold.
+    let credential = format!("/run rm -rf {}", fake_credential());
+    assert_eq!(setup.execute(&credential).await, Err(Fault::Invalid));
+    assert_eq!(
+        setup.execute("/say discord the password list moved").await,
+        Err(Fault::Unavailable)
+    );
+    setup.update(setup.turn, true, HOUR).await;
+    assert_eq!(setup.execute(RISKY).await, Err(Fault::Conflict));
+    setup.update(setup.turn, false, HOUR).await;
+
+    assert_eq!(
+        setup.log().await,
+        [
+            entry("ai_tool", 0, device, RISKY),
+            entry("result", 0, device, "removed"),
+            entry("ai_tool", 0, device, click),
+            entry("result", 0, device, "clicked"),
+            entry("ai_tool", 0, device, sensitive),
+            entry("result", 0, device, "sent"),
+        ]
+    );
+    let approvals: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.approvals")
+        .fetch_one(setup.pool())
+        .await
+        .expect("count approvals");
+    assert_eq!(approvals, 0, "no approval is requested");
+
+    Auth::new(setup.pool().clone())
+        .revoke(device)
+        .await
+        .expect("revoke");
+    for action in [RISKY, "/say slack the secret is out"] {
+        assert_eq!(
+            setup.execute(action).await,
+            Err(Fault::Unauthorized),
+            "{action}"
+        );
+    }
+    assert_eq!(setup.log().await.len(), 6);
+    assert_eq!(setup.slack.sent().len(), 1);
     setup.harness.finish().await;
 }
 

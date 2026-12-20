@@ -14,6 +14,7 @@ use croffle_engine::ai::Ai;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::{self, Channels, Command, Sink};
 use croffle_engine::chat::{self, Action, Bot, Chat};
+use croffle_engine::config::ApprovalMode;
 use croffle_engine::events::Events;
 use croffle_engine::nodes::Hub;
 use croffle_engine::{Fault, db, risk};
@@ -184,10 +185,13 @@ impl Fixture {
         bots.into_iter().next().expect("default bot exists")
     }
 
-    /// Sends `RISKY` from `device` and returns the pending approval's ID.
+    /// Sends `RISKY` from `device` in manual approval mode and returns the
+    /// pending approval's ID; any chat decides it.
     async fn request_approval(&self, device: i64, bot: &Bot) -> i64 {
         let sent = self
             .chat
+            .clone()
+            .with_approval_mode(ApprovalMode::Manual)
             .send(device, bot.session_id, RISKY, &Channels::default())
             .await;
         assert_eq!(sent, Ok(None));

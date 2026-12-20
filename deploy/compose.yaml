@@ -160,6 +160,10 @@ services:
       CROFFLE_EMBEDDING_URL: ${CROFFLE_EMBEDDING_URL:-}
       # Idle MEMORY review: empty or 1 (default) on, 0 off.
       CROFFLE_IDLE_REVIEW: ${CROFFLE_IDLE_REVIEW:-}
+      # Risky actions: auto (default while unset) allows them without
+      # asking, manual asks for approval in the app. Set but empty stays
+      # empty, which the engine refuses at startup.
+      CROFFLE_APPROVAL_MODE: ${CROFFLE_APPROVAL_MODE-auto}
       # The image sets CROFFLE_AI_HOME=/var/lib/croffle/ai, where the
       # `ai-profiles` volume below is mounted.
       # Opt-in outbound integrations; each contacts nothing while its variables
