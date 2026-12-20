@@ -44,6 +44,10 @@
   and the handling of the vendors' disabled shells, is an implementation
   default drafted for M6 and recorded in `croffle-questions.md` item 33
   outside the repository; it is not accepted.
+- Amended in part by: [0047](0047-chat-explorer-and-group-chats.md)
+  (proposed), only in that a group chat's turns get no channel tools
+  and no helper; channel messages still arrive in the default bot's
+  primary chat. The rest of this ADR stands.
 
 ## Context
 

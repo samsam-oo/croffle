@@ -15,6 +15,9 @@
   delivery destination, op names, fields, limits, approval, delivery,
   and missed-occurrence rules) is drafted for this change and not
   approved by the owner.
+- Amended in part by: [0047](0047-chat-explorer-and-group-chats.md)
+  (proposed): `/schedule` is refused in group chats, so schedules belong
+  to direct chats only. The rest of this ADR stands.
 
 ## Context
 

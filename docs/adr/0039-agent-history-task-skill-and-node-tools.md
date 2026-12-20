@@ -17,6 +17,12 @@
   storage) directed its implementation. Everything below (op names,
   fields, limits, storage shapes, skill approval, and the guidance text)
   is drafted for this change and not approved by the owner.
+- Amended in part by: [0047](0047-chat-explorer-and-group-chats.md)
+  (proposed), only for group chats: a group turn may use `/history`
+  alone (items 1 and 2), over that group chat, with each message naming
+  its speaker; every other tool is refused, and no skill index is
+  given. In a direct chat `/history` still reads only that chat. The
+  rest of this ADR stands.
 
 ## Context
 
