@@ -56,6 +56,15 @@
   titles, mention syntax, what a group turn receives and may do, the
   layout details, keyboard and drag behavior) is drafted for this
   change and not approved by the owner.
+- Amended in part by:
+  [0054](0054-one-visible-question-between-group-members.md)
+  (proposed; the user asked on 2026-12-20 that a bot in a group can ask
+  another member there): the bot answering a user's message may ask one
+  other member once, visibly in the room, by starting its finished
+  reply with that member's mention and a question, and that member
+  then answers as a group turn with nothing more than item 12 gives,
+  at most once per user message (items 9 and 12). The rest of this ADR
+  stands.
 
 ## Context
 
