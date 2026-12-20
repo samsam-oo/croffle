@@ -26,6 +26,14 @@
   naming the user's `user` event like a queued message (item 4), but
   with its own `bot_id`, also when the first turn answered at once. The
   rest of this ADR stands.
+- Amended in part by:
+  [0065](0065-steering-a-running-reply.md) (proposed; the user asked on
+  2026-12-20 that a message sent during a reply steer it), only items 2
+  to 5: a plain WebSocket chat message right behind the running turn of
+  the one bot it addresses, from the same device with the same model
+  choice, may join that turn instead of waiting behind it, with
+  `ai_steered` and no `ai_started` of its own, and Stop stops what it
+  joined. Every other message still queues as below.
 
 ## Context
 

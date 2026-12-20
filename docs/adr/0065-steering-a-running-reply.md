@@ -41,9 +41,13 @@ steering must not start a second one for the same bot.
 1. **Which messages steer (user-directed steering; conditions
    drafted).** A plain chat message sent over the WebSocket is offered
    to the running turn only when all of these hold:
-   - the running turn is the first turn of the message just before it
-     in the session's queue, a message sent over the WebSocket, so
-     nothing waits between them and nothing is overtaken (automatic
+   - the running turn is a turn of the message that was first in the
+     session's queue, a message sent over the WebSocket, when this one
+     arrived, and this one is right behind it, so nothing waits between
+     them and nothing is overtaken. Only that message's turns are ever
+     offered the message: it is never retargeted later, so once they
+     end first it is a follow-up, even if another turn of its bot runs
+     by then (automatic
      turns of [0044](0044-scheduled-reminders-and-prompts.md) and
      [0045](0045-check-back-reminders-and-work-between-bots.md), the
      asked member's turn of
@@ -61,7 +65,8 @@ steering must not start a second one for the same bot.
      and Stop has not been pressed for the running turn.
 
    Only one offer is open at a time: a message behind it waits until
-   the offer is answered. Any other message is a follow-up of 0037,
+   the offer is answered, and is then offered only on the same terms.
+   Any other message is a follow-up of 0037,
    first in, first out, and every waiting or offered message counts
    toward the session's limit of 8 until it is accepted.
 2. **Stored once, at once (drafted).** The message is stored as its
@@ -75,16 +80,21 @@ steering must not start a second one for the same bot.
    text the secret guard still holds, as for `ai_boundary`. The turn
    goes on: no second `user` or `ai_started`, nothing is cancelled,
    and it still ends with exactly one `assistant`, `ai_cancelled`, or
-   `ai_failed`. Stop stops it with what it took in.
+   `ai_failed`. Stop stops it with what it took in. The offer counts as
+   accepted only once `ai_steered` is committed: when the CLI took the
+   message but the marker cannot be committed, the outcome is unclear
+   (item 5) and the message is not offered or answered again.
 4. **Refused or not delivered (drafted).** When the CLI says no, or the
    message never reached it (for example the turn was already ending),
    it stays in the queue in its place and is answered as a follow-up,
    with `ai_started` naming its `user` cursor as in 0037 item 4.
 5. **Unclear (drafted).** When the message was written to the CLI but
    no clear answer came back (the CLI failed or the turn ended
-   meanwhile), it is never offered or answered again automatically, so
-   it cannot be answered twice. Nothing more is stored for it, the
-   running turn goes on, and the sending socket gets an `error` with
+   meanwhile), or the CLI took it but its `ai_steered` could not be
+   committed (item 3), it is never offered or answered again
+   automatically, so it cannot be answered twice. Nothing more is
+   stored for it, the offer does not stop the running turn, and the
+   sending socket gets an `error` with
    `unavailable` instead of a silent success; its `user` event may stay
    unanswered.
 6. **Shown where it was read (drafted).** The user's message shows at
@@ -124,8 +134,17 @@ steering must not start a second one for the same bot.
   user.
 - Cancel the running reply and start a new one with both messages: not
   chosen; it loses the reply's progress and tool work.
-- Steer from any device, model choice, or into a batch: not chosen; it
-  would mix who asked, with which model, and to which bot.
+- Steer from another device or with another model choice: not chosen;
+  it would mix who asked and with which model.
+- Steer several group members with one message (`@all` or several
+  members named), including several replies of a batch of 0064 at
+  once: not chosen; it would mix which bot was asked. A message naming
+  one member of a running batch still steers that member's turn
+  (item 1).
+- Retarget a message to a later turn when the turns of the message
+  first in line at its arrival ended first: not chosen; it would read
+  the message into a reply it was not sent during, instead of
+  answering it in its own place as a follow-up.
 - Retry an unclear offer as a follow-up: not chosen; the CLI may have
   read it already, and answering twice is worse than reporting it.
 
