@@ -66,7 +66,8 @@ case "$cli" in
             "-r, --resume [value]" "--model <model>" "--mcp-config <configs...>" \
             "--strict-mcp-config" "--tools <tools...>" \
             "--allowedTools, --allowed-tools <tools...>" "--permission-mode <mode>" \
-            '"dontAsk"' "--setting-sources <sources>" "--disable-slash-commands"
+            '"dontAsk"' "--setting-sources <sources>" "--disable-slash-commands" \
+            "--append-system-prompt <prompt>" "--system-prompt-snapshot <on|off>"
         offers "auth" "login [options]" "status [options]"
         offers "auth login" "--claudeai"
         offers "auth status" "--json"
@@ -96,10 +97,12 @@ case "$cli" in
         jq -e '.definitions
             | (.ThreadStartParams.properties | has("dynamicTools") and has("environments")
                 and has("ephemeral") and has("sandbox") and has("approvalPolicy"))
-            and (.TurnStartParams.properties | has("environments"))
+            and (.TurnStartParams.properties | has("environments") and has("additionalContext"))
+            and (.AdditionalContextEntry.properties | has("kind") and has("value"))
+            and (.AdditionalContextKind.enum | index("application") != null)
             and (.InitializeCapabilities.properties | has("experimentalApi"))' \
             "$schema/codex_app_server_protocol.v2.schemas.json" >/dev/null ||
-            fail "app-server schema lacks the thread, turn, or dynamic tool fields"
+            fail "app-server schema lacks the thread, turn, additional context, or dynamic tool fields"
         ;;
     *)
         fail "unknown CLI (expected codex or claude)"
