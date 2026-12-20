@@ -164,12 +164,12 @@ impl Chat {
         Ok(session)
     }
 
-    /// Every bot with its session, oldest first.
+    /// Every bot with its primary direct chat, oldest first.
     pub async fn list(&self, device: i64) -> Result<Vec<Bot>, Fault> {
         self.active(device).await?;
         let rows: Vec<(i64, String, i64)> = sqlx::query_as(
             "SELECT b.id, b.name, s.id FROM croffle.bots b \
-             JOIN croffle.sessions s ON s.bot_id = b.id ORDER BY b.id",
+             JOIN croffle.sessions s ON s.bot_id = b.id AND s.is_primary ORDER BY b.id",
         )
         .fetch_all(&self.pool)
         .await?;
