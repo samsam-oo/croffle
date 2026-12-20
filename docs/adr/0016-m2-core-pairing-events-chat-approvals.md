@@ -37,6 +37,12 @@
   ([0018](0018-m4-app-client-shell-and-device-credentials.md)), any active
   device can also list and revoke devices in the app; the operator CLI
   keeps both commands.
+- Note (2026-12-20): the proposed
+  [0037](0037-send-during-a-reply-and-paged-history.md) item 7 amends
+  item 5 for a socket that authenticates with cursor 0: it receives the
+  newest 100 events (plus running turns' starts and pending approvals
+  older than those) instead of the whole log; older events come from
+  `POST /api/chat/history`. The text below is unchanged.
 
 ## Context
 

@@ -54,6 +54,13 @@
   allowlist adds the `claude.ai/oauth/authorize` form the pinned version
   prints, which this ADR's list missed, so the M6 Claude login could not
   show a link with the real CLI.
+- Note (2026-12-20): the proposed
+  [0037](0037-send-during-a-reply-and-paged-history.md) amends item 9's
+  one turn per session for messages sent over the WebSocket: a send
+  while a reply runs is queued in memory and answered later, in order,
+  instead of refused with `conflict`; and item 8's empty `ai_started`
+  text, which for such a queued message is the cursor of its earlier
+  `user` event. The text below is unchanged.
 - These directions do not accept this ADR as a whole. Everything not
   marked owner-directed above is an implementation default drafted for
   M6, and every statement about a real Codex or Claude Code CLI is
