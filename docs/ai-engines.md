@@ -4,14 +4,22 @@ How the engine talks to the Codex CLI and Claude Code, how an operator
 signs accounts in and upgrades an existing stack, and how to check a real
 CLI by hand. The decisions behind this are in
 [ADR 0021](adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md)
-(proposed); the security boundaries and risks are in
+and, for signing in from chat,
+[ADR 0025](adr/0025-m7-ai-sign-in-from-chat.md) (both proposed); the
+security boundaries and risks are in
 [docs/security.md](security.md#m6-ai-clis-and-accounts).
 
 **Status.** Every automated test runs against fake CLI programs that
-speak the same protocols. No real Codex or Claude Code login, chat, rate
-limit, or quota error has been run as part of this work, so real-CLI
-behavior is unverified until the [manual check](#manual-real-cli-check)
-below has been done.
+speak the same protocols. Since M7, the
+[sign-in start check](#real-sign-in-start-check-script) can start and
+cancel the real pinned logins in a locally built image, without signing
+in. It is manual; on 2026-12-20 it passed once against the M7 engine
+image built from this source (both CLIs' prompts, retries, cleanup, and
+leak scans; see the script section). No real Codex
+or Claude Code sign-in has been completed, and no real chat, rate limit,
+or quota error has been run as part of this work, so everything after
+the sign-in prompt is unverified until the
+[manual check](#manual-real-cli-check) below has been done.
 
 ## How it works
 
@@ -63,18 +71,35 @@ Pinned versions: Codex CLI 0.179.0 and Claude Code 2.1.352
 (`deploy/engine.Dockerfile`; the build also fails if a pinned CLI lacks a
 flag or method listed here). The flags and the signed-out behavior below
 were checked against those releases without an account; the signed-in
-output of every command is unverified.
+output of every command is unverified. That M6 check missed the sign-in
+link the pinned Claude Code prints and Codex's need for an existing
+config directory, so M6's in-app Claude login could never show its
+link and a Codex login could fail before its prompt; both were found
+by running the pinned login commands in a
+development container without credentials and are fixed in M7
+([ADR 0025](adr/0025-m7-ai-sign-in-from-chat.md) item 7).
 
 - **Codex login**: `codex login --device-auth` prints a link
   (`https://auth.openai.com/codex/device`) and a one-time code, and
-  replaces any existing login in that account's directory; status is
+  replaces any existing login in that account's directory. It fails
+  with "path does not exist" unless `CODEX_HOME` already exists, so the
+  engine creates the `0700` profile directory before it starts the
+  login. Status is
   `codex login status` ("Logged in using ChatGPT" or "Not logged in"),
   which reports no account label; a Codex account's email appears only
   after its first chat run, from `account/read`.
 - **Claude Code login**: `claude auth login --claudeai` (subscription
-  login) prints a sign-in link on `claude.com` or
-  `platform.claude.com` and may ask for a code from that page; status is
-  `claude auth status --json` (`"loggedIn": false` when signed out).
+  login) prints a sign-in link on `https://claude.ai/oauth/authorize`
+  whose query is one opaque base64url-like value (45 to 65 characters
+  in the runs so far, with no `=`, `&`, or `redirect_uri`), and then a
+  prompt to paste the code from that page, which it reads on stdin.
+  The engine still accepts the M6 pages
+  `claude.com/cai/oauth/authorize` and
+  `platform.claude.com/oauth/authorize`, but only with the official
+  manual callback (the exact rules are in
+  [security.md](security.md#m6-ai-clis-and-accounts)).
+  Status is `claude auth status --json` (`"loggedIn": false` when
+  signed out).
 - **Codex chat**: `codex app-server`, JSON-RPC over stdio. The engine
   reads the account with `account/read` first (a signed-out turn would
   otherwise retry the network indefinitely), starts or resumes a thread,
@@ -308,23 +333,114 @@ from then on the provider is chosen per bot in the app, and changing
 
 ## Accounts and bots in the app
 
-All of this is under **Settings → AI engines** and needs an active paired
-device. A sign-in prompt (link and code) is shown only on the device that
-started it, is never stored, and expires after 10 minutes.
+Everything here needs an active paired device. A sign-in prompt (link
+and code) is shown only on the device that started it, is never stored,
+and expires after 10 minutes. The decisions behind the chat flow are in
+[ADR 0025](adr/0025-m7-ai-sign-in-from-chat.md) (proposed).
+
+### Connect AI from chat
+
+1. **First run.** After pairing, a "Getting started" hint says that bots
+   only echo your messages until you connect an AI. "Show Connect AI"
+   opens the chat (on a phone), "Not now" hides the hint on this page.
+   It stays away once any account on the engine is signed in.
+2. **Connect AI.** While the active bot uses Echo, or no signed-in
+   account of its own provider would answer it, the chat shows a
+   "Connect AI" card with "Sign in with Claude" and "Sign in with
+   ChatGPT (Codex)" (when a fallback account of the other provider
+   answers meanwhile, the card says so: "For now <name> answers as a
+   fallback."). One tap creates a new account named "Claude 1" or
+   "ChatGPT 1" (the next free number; rename it later in Settings) and
+   opens the sign-in dialog; there is no form to fill. The card may
+   also offer "Sign in <name> again" for a signed-out account of the
+   bot, and up to two "Use <name>" buttons for signed-in accounts, which
+   switch this bot to one; "More accounts" opens the header menu below.
+3. **Sign in.** Press "Open sign-in page" (a new tab) and sign in there;
+   the same link is shown as selectable text under "Sign-in link". For
+   ChatGPT (Codex), enter the "Code to enter" from the dialog on that
+   page. For Claude, the page shows a code after you sign in: paste it
+   into "Code from the sign-in page" and press "Submit code". "Copy link"
+   and "Copy code" appear only where the browser offers the clipboard
+   (HTTPS or `localhost`); on a plain-HTTP LAN address (iOS Safari, for
+   example) tap the link or the code to select it and copy it with your
+   device's menu. The dialog asks the
+   engine for progress on its own and ends with "Claude is connected" or
+   "ChatGPT is connected"; press "Done".
+4. **Cancel, retry, errors.** "Cancel sign-in" stops the CLI. For an
+   account that has never been signed in, the engine deletes its profile
+   directory before it answers (also when a sign-in fails, expires, or
+   its device is revoked; if a reply or check is still using the account
+   after 30 s, the directory stays), and "Try again" starts over with the
+   same account; closing the dialog before a successful sign-in then
+   deletes the account the dialog created, so an abandoned one-tap
+   sign-in leaves nothing behind. It deletes the account only when the
+   engine confirmed that it never signed in (the sign-in ended as
+   failed, for example on a cancel or a refused code, a later check
+   found it signed out, or the start was refused). If that cannot be
+   confirmed (the engine is unreachable or a check fails), the dialog
+   keeps the account, says so ("… The new account was kept in Settings,
+   where you can check or remove it. Close again to leave it as it
+   is."), and closes on the next "Close" (for an existing account it
+   shows only the reason and "Close again to leave it as it is."); if
+   deleting fails, it says "Could not delete the new account. It stays
+   in Settings, where you can remove it." A "Cancel sign-in" the engine
+   cannot confirm shows "The engine is unavailable right now. The
+   sign-in ends by itself." (after at most 10 minutes). If the sign-in
+   had finished unseen, for example while the page slept, closing shows
+   the success state and "Done" instead. An
+   existing account signed in again ("Sign in" on its row) is never
+   deleted and keeps its files if it was ever signed in (see the re-login note
+   under [Settings](#settings--ai-engines)). If
+   the sign-in finished just before the cancel reached the engine, it
+   stays connected. "Sign-in failed. Try again." means the CLI's sign-in
+   ended without success, a wrong Claude code included; "The sign-in tool
+   is not available on this engine right now." means the engine cannot
+   start that CLI, for example because the image was built without it.
+5. **Which AI answers afterwards.** On a fresh engine, the first
+   successful sign-in also switches the default provider (`ai.default`)
+   from Echo to the new account's provider, but only if nobody has chosen
+   anything yet: no account on the engine was ever signed in before, the
+   default is still the Echo the engine started with (not saved by a
+   device), and the bot you signed in from has no own AI choice. The chat
+   then says "<Bot> now answers with <name>.", and every device receives
+   a `settings_changed` event. In every other case nothing changes on its
+   own: the chat says "<Bot> keeps its saved AI: …" and offers "Use <name>
+   for <Bot>". That first sign-in is the only chance: if it does not
+   switch (because a choice existed, or the sign-in came from an API
+   client that sent no bot), later sign-ins never do. "Check" and
+   replies never switch anything (if they are the first to find an
+   account signed in, they use up the chance), and an engine upgraded
+   from M6 with an account already signed in never switches
+   automatically. The success message appears only on the device that
+   signed in; neither it nor the hint is stored.
+6. **Header and quick switch.** The chat header always shows "AI for
+   <Bot>: …", for example "Echo (test)", "Claude Code · Claude 1", or
+   "Codex · not signed in" (the first signed-in account in the bot's
+   order is the one that answers). Pressing it opens "AI for <Bot>":
+   choose "Echo (test)" or any signed-in account to save that choice for
+   this bot only (an account of the same provider keeps the model and the
+   fallback order with the pick moved first; another provider starts
+   with its default model and only that account), sign a signed-out
+   account of the bot's provider in again under "Signed out", or start
+   "Add Claude account" or "Add ChatGPT (Codex) account" under "Add
+   another account".
+
+### Settings → AI engines
+
+Settings stays the full manager; changes made there also update the
+chat's card and header.
 
 1. **Add an account.** Under "Accounts", choose the "Provider of the new
    account" (Codex or Claude Code), enter an "Account name" (1 to 48
    letters, digits, spaces, `-`, `_`, `.`), and press "Add and sign in".
-   The sign-in starts at once; "Sign in" on an account row starts it
-   again later.
-2. **Sign in.** Press "Open sign-in page" (a new tab) and finish the
-   login there. For Codex, enter the shown "Code: …" on that page. For
-   Claude Code, if the page shows a code, paste it into "Code from the
-   sign-in page" and press "Submit code". The app shows "<name> is signed
-   in." when the CLI reports the account signed in; "Cancel sign-in"
-   stops it. "The sign-in tool is not available on this engine right
-   now." means the engine cannot start that CLI, for example because
-   the image was built without it.
+   That opens the same sign-in dialog as the chat, which creates the
+   account; closing it before a successful sign-in deletes that new
+   account again, as in the chat (step 4 above). "Sign in" on an
+   account row starts a sign-in for an existing account and never
+   deletes it.
+2. **Rename.** "Rename" on a row asks for a "New name" (same rules) and
+   "Save name" confirms with "Renamed to <name>.". Renaming works while
+   the account is in use and changes nothing else.
 3. **Check.** "Check" asks the CLI again; the row shows "Signed in",
    "Signed out", or "Not checked", plus the account email when the CLI
    reports one (Claude Code on sign-in or check, Codex only after its
@@ -344,6 +460,14 @@ started it, is never stored, and expires after 10 minutes.
    other account. Removal is refused while the account is in use (a
    reply, check, or sign-in); try again once it is idle. If the directory
    cannot be deleted, the row stays so the files are not orphaned.
+
+**Re-login note.** Starting a sign-in marks the account signed out
+until the next check or reply, and while it runs "Check" answers that
+the account is busy and replies skip it. croffle deletes nothing from an
+account that was ever signed in, but the pinned Codex is believed to
+clear an existing login as soon as a new device sign-in starts (not
+observed in a run), so a cancelled or failed Codex re-login may leave
+the account signed out; sign it in again.
 
 ## Expected events
 
@@ -386,6 +510,71 @@ The CLI gets the node's output, or only the fault code: `forbidden`
 command or output), `conflict` (the turn was cancelled or replaced), or
 `unauthorized` (device revoked).
 
+## Real sign-in start check (script)
+
+`scripts/check-ai-login.mjs` checks that the real sign-in *starts* with
+the pinned CLIs, without signing anything in. It is not part of
+`pnpm quality`: it needs Linux, rootful Docker with BuildKit, Node 24,
+the PostgreSQL server binaries (found like the quality runner's, or
+set `PG_BINDIR`), and network access (the image build downloads and
+verifies the pinned CLIs, and the Codex sign-in asks OpenAI for a
+device code). Run it from the repository root as your normal user; it
+takes a few minutes with a warm build cache and longer from a cold one:
+
+```sh
+node scripts/check-ai-login.mjs                 # build the image from this checkout
+node scripts/check-ai-login.mjs --image <REF>   # or use an existing local engine image
+```
+
+With `--image` it checks that image, not necessarily the current source.
+
+Without `--image` it builds `deploy/engine.Dockerfile` into a unique
+local tag and removes it at the end (`--keep-image` keeps it). Everything
+else is throwaway: a PostgreSQL cluster on a Unix socket only, an AI
+home, and one read-only engine container without capabilities,
+published on `127.0.0.1` only, all under a fresh `0700` directory that is
+deleted at the end, also after a failure or Ctrl-C. It does not read
+`.env`, and it touches no existing container, volume, or network.
+
+It pairs two devices, creates the accounts "Claude 1" (Claude Code) and
+"ChatGPT 1" (Codex), and for each starts the sign-in through
+`POST /api/ai/login` (with the default bot), waits up to 60 s for the
+prompt, and checks the link (an `https` page on one of the allowlisted
+hosts and paths, without user information, port, or fragment) and, for
+Codex, the device code's shape (Claude shows none); that the AI home and
+the new profile directory are `0700` directories owned by the engine
+user, the profile with a 32-character hexadecimal name; that the second
+device can neither read nor take over the prompt; that `cancel` answers
+without link or code and the directory is already gone (or empty) when
+it answers, while the account stays listed and not signed in; and that
+a second start and cancel work the same way. Then it
+checks that the default bot still uses Echo with no `settings_changed`
+event, and scans the database dump, the engine's output, the PostgreSQL
+log, and the AI home's file names for every link, link query, and code
+that was shown, the pairing token, the device keys, and
+credential-shaped text (vendor key and token formats, JWTs, OAuth
+parameter names, `Bearer` values, sign-in links). The engine container
+runs as your user rather than the image's UID 65532, so the bind-mounted
+directories need no ownership change. Links,
+codes, tokens, and CLI output stay in memory and are never printed;
+findings are reported as counts and labels. Exit status `0` means every
+check passed, `1` a failed check, `2` a usage error.
+
+**Result (2026-12-20, reported by the maintainer's run on the M7 image
+built from this source):** passed for both CLIs, first start and retry:
+Claude Code showed its `claude.ai` link with one opaque value and Codex
+its device page and code; the profile directories were `0700`; the
+second device was refused; `cancel` had removed the directory when it
+answered; the database (events included), engine output, PostgreSQL
+log, and profile file names held none of the shown values or
+credential-shaped text; and the default bot stayed on Echo. No sign-in
+was completed and no model was asked. Run it again after any change to
+the pinned versions or the login code.
+
+What it does not show: that a sign-in completes, that Claude's pasted
+code is accepted, what the signed-in status reports, or anything about
+replies. Those need the manual check below.
+
 ## Manual real-CLI check
 
 Run this once per provider with a real account to replace "unverified"
@@ -402,12 +591,20 @@ sign-in link.
    ```
 
    Open the printed link in a browser on the same machine.
-2. In **Settings → AI engines**, add a Codex account named `codex-1` and
-   sign it in (the link should be `https://auth.openai.com/codex/device`
-   with a one-time code), then add a Claude Code account named `claude-1`
-   and sign it in (a `claude.com` link, possibly followed by a code to
-   paste back). Expect both rows to show "Signed in", and check that the
-   link and code appear only on this device.
+2. On a fresh database, open the chat: expect the "Getting started"
+   hint and the "Connect AI" card. Press "Sign in with ChatGPT (Codex)"
+   and sign in (the link should be `https://auth.openai.com/codex/device`
+   with a one-time code). Expect "ChatGPT is connected", the chat line
+   "croffle now answers with ChatGPT 1.", and the header "AI for
+   croffle: Codex · ChatGPT 1". Then use "Add Claude account" in that
+   header menu and sign in (a `claude.ai` link, then paste the code the
+   page shows into "Code from the sign-in page"). Expect "Claude is
+   connected" and "croffle keeps its saved AI: …", because the first
+   sign-in already happened. In **Settings → AI engines** rename the
+   accounts to `codex-1` and `claude-1`, expect both rows to show "Signed
+   in", and check that the link and code appear only on this device.
+   Also start a third sign-in, press "Cancel sign-in", then close the
+   dialog, and expect that account to disappear.
 3. Under "Bot AI", choose the bot, provider "Codex", tick `codex-1`, and
    save. Send `Reply with the word ready.` in chat. Expect "Replying" and
    live text, then one final message.

@@ -44,7 +44,15 @@ a linked room become tools of the AI agent instead of commands you
 type, and a node pairs from an "Add node" command in the app without
 any environment variable. All of it is tested against fake CLI programs
 only; no real Codex or Claude Code login or chat has been run (see
-[docs/ai-engines.md](docs/ai-engines.md)).
+[docs/ai-engines.md](docs/ai-engines.md)). Milestone M7 makes signing
+in part of the chat: a "Connect AI" card with one-tap "Sign in with
+Claude" and "Sign in with ChatGPT (Codex)", one sign-in dialog shared
+with Settings, an always-visible AI status with a quick switch, a
+first-run hint, and a one-time switch of the default provider from Echo
+to the first signed-in provider when nothing was chosen before. It also
+fixes the login for the pinned CLIs and adds a script that starts and
+cancels the real logins in a locally built image, which passed once
+against the M7 image; completing a real sign-in is still unverified.
 Most documents in this repository describe agreed directions, not
 existing features; see [CONTEXT.md](CONTEXT.md#current-status),
 [ADR 0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md),
@@ -53,8 +61,9 @@ existing features; see [CONTEXT.md](CONTEXT.md#current-status),
 [ADR 0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md),
 [ADR 0020](docs/adr/0020-pairing-request-expected-kind.md),
 [ADR 0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md),
-[ADR 0022](docs/adr/0022-node-onboarding.md), and
-[ADR 0023](docs/adr/0023-agent-channel-tools.md).
+[ADR 0022](docs/adr/0022-node-onboarding.md),
+[ADR 0023](docs/adr/0023-agent-channel-tools.md), and
+[ADR 0025](docs/adr/0025-m7-ai-sign-in-from-chat.md).
 
 ## Quick start
 
@@ -181,8 +190,8 @@ non-extractable key in IndexedDB; on a LAN
 clear in `localStorage`. Either way, script running on that address can
 read it; see
 [docs/security.md](docs/security.md#m4-app-and-device-keys). Bots answer
-with `echo`, which repeats the message, until you sign in an AI account
-and choose it for the bot (below).
+with `echo`, which repeats the message, until you connect an AI: after
+pairing, open a chat and use the "Connect AI" card (below).
 
 Validate the Compose file without starting it:
 `docker compose --env-file .env.example -f deploy/compose.yaml config --quiet`.
@@ -244,9 +253,21 @@ either: Claude Code is proprietary and Codex bundles third-party
 components, so **never push, publish, or share an image built with
 them**. The build performs no login and the image holds no credentials.
 
-Sign accounts in from the app, under Settings → "AI engines": "Add and
-sign in" runs the CLI's own login (a link and code shown only on that
-device), and any number of Codex and Claude Code accounts can exist.
+Sign accounts in from the chat: while a bot uses Echo or has no
+signed-in account of its provider, its chat shows a "Connect AI" card;
+"Sign in with Claude" or "Sign in with ChatGPT (Codex)" creates an
+account named "Claude 1" or "ChatGPT 1"
+(rename it later) and runs the CLI's own login in a dialog: press "Open
+sign-in page", sign in there, then enter the shown code on that page
+(ChatGPT) or paste the page's code back into the dialog (Claude), until
+it says "Claude is connected" or "ChatGPT is connected". The link and
+code are shown only on that device. On a fresh engine where nothing was
+chosen yet, this first sign-in also makes that provider the default
+instead of Echo; otherwise the chat offers to use the new account and
+changes nothing on its own. The chat header shows which AI answers and
+switches it per bot; Settings → "AI engines" stays the full manager
+(add, sign in, check, rename, remove, fallback order). Any number of
+Codex and Claude Code accounts can exist.
 Each account's login stays in its own `0700` directory on the
 `ai-profiles` volume, which is therefore as sensitive as the accounts'
 passwords; PostgreSQL holds only metadata (provider, name, status, last
