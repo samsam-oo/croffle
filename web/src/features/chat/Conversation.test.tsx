@@ -65,6 +65,46 @@ function log() {
 }
 
 describe("Conversation", () => {
+  it("keeps the reminder behind the reply but reveals it if the bot fails", async () => {
+    const user = userEvent.setup();
+    const first = event("check_back", { text: "Check the build again" });
+    const events = [
+      first,
+      event("ai_started", { text: String(first.cursor) }),
+      event("assistant", { text: "The build passed." }),
+    ];
+    const { rerender } = render(
+      <Conversation engine={engineWith({ events })} bot={bot} />,
+    );
+    const chat = within(log());
+    expect(chat.getByText("The build passed.")).toBeVisible();
+    expect(chat.getByText("Check the build again")).not.toBeVisible();
+    await user.click(chat.getByText("Reminder"));
+    expect(chat.getByText("Check the build again")).toBeVisible();
+
+    const second = event("check_back", { text: "Review the release" });
+    const failed = engineWith({
+      events: [
+        ...events,
+        second,
+        event("ai_started", { text: String(second.cursor) }),
+        event("ai_tool", { text: "/task list" }),
+        event("error", { text: "unavailable" }),
+        event("ai_failed", { text: "unavailable" }),
+      ],
+    });
+    rerender(<Conversation engine={failed} bot={bot} />);
+    expect(chat.getByText("Review the release")).toBeVisible();
+  });
+
+  it("shows an old notification without a click or an assistant reply", () => {
+    const engine = engineWith({
+      events: [event("reminder", { text: "Stretch before lunch" })],
+    });
+    render(<Conversation engine={engine} bot={bot} />);
+    expect(within(log()).getByText("Stretch before lunch")).toBeVisible();
+  });
+
   it("shows the session's messages from every device as plain text", () => {
     const engine = engineWith({
       events: [

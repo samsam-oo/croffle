@@ -13,6 +13,7 @@ import { BotAvatar } from "../bots/BotAvatar";
 import { Badge, cn, type BadgeProps } from "../../ui";
 import { actorName } from "./actors";
 import { ApprovalCard } from "./ApprovalCard";
+import { AutomationNote } from "./AutomationNote";
 import { ChannelEntry } from "./ChannelEntry";
 import { CommandHelp } from "./CommandHelp";
 import { Composer } from "./Composer";
@@ -147,6 +148,15 @@ function Entry({
         <li className="mt-5 flex flex-col">
           <Outcome outcome={item} actor={actorName(item.actorId, engine)} />
         </li>
+      );
+    case "automation":
+      return (
+        <AutomationNote
+          kind={item.kind}
+          text={item.text}
+          time={time}
+          failed={item.replyFailed}
+        />
       );
     case "note":
       return (

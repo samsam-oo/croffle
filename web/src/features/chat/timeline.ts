@@ -62,6 +62,20 @@ export type Item =
   | Reply
   | ({ readonly type: "outcome"; readonly key: string } & Outcome)
   | {
+      readonly type: "automation";
+      readonly key: string;
+      readonly kind:
+        | "reminder"
+        | "check_back"
+        | "scheduled"
+        | "assignment"
+        | "bot_message"
+        | "report";
+      readonly text: string;
+      /** Reveal the trigger when its automatic reply failed. */
+      readonly replyFailed: boolean;
+    }
+  | {
       /** A node action the AI ran without needing approval. */
       readonly type: "tool";
       readonly key: string;
@@ -97,6 +111,7 @@ export function buildTimeline(
 ): readonly Item[] {
   const items: Item[] = [];
   const approvals = new Map<bigint, number>();
+  let trigger = -1;
   // An outcome without an approval or tool call answers the session's latest
   // command. Before M6 a device could type `/say` and `/react` itself; such
   // logged commands still word their outcomes for the room. Today they are
@@ -160,7 +175,19 @@ export function buildTimeline(
         channelCommand = parseChannelCommand(text) !== null;
         items.push({ type: kind, key, kind, text, actorId });
         break;
+      case "reminder":
+      case "check_back":
+      case "scheduled":
+      case "assignment":
+      case "bot_message":
+      case "report":
+        items.push({ type: "automation", key, kind, text, replyFailed: false });
+        break;
       case "ai_started":
+        // A wake and its start are committed together. A turn can split
+        // into several replies around tool calls before it fails.
+        trigger =
+          text !== "" && items.at(-1)?.key === text ? items.length - 1 : -1;
         // The engine ends every turn; one left open was cut off.
         if (reply !== -1) {
           end(key, { state: "failed", code: "" });
@@ -199,6 +226,12 @@ export function buildTimeline(
         end(key, { state: "stopped", actorId });
         break;
       case "ai_failed":
+        if (trigger !== -1) {
+          const note = items[trigger];
+          if (note?.type === "automation") {
+            items[trigger] = { ...note, replyFailed: true };
+          }
+        }
         end(key, { state: "failed", code: text });
         break;
       case "ai_tool":
