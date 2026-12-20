@@ -322,10 +322,11 @@ impl Fixture {
             .expect("count rows")
     }
 
+    /// The default bot's primary chat.
     async fn default_session(&self) -> i64 {
         sqlx::query_scalar(
             "SELECT s.id FROM croffle.sessions s \
-             JOIN croffle.bots b ON b.id = s.bot_id WHERE b.is_default",
+             JOIN croffle.bots b ON b.id = s.bot_id WHERE b.is_default AND s.is_primary",
         )
         .fetch_one(&self.pool)
         .await
@@ -362,6 +363,26 @@ impl Fixture {
 async fn messages_are_stored_once_and_acknowledged_after_commit() {
     let fixture = Fixture::start().await;
     let (provider, server) = Provider::start(fixture.pool.clone()).await;
+    // The default bot has a second chat; intake still goes to its primary
+    // one. Bootstrapping uses no AI; the profile root is never read.
+    let pool = fixture.pool.clone();
+    let nodes = AppState::new(pool.clone()).nodes().clone();
+    Chat::new(
+        pool.clone(),
+        Events::new(pool.clone()),
+        Ai::new(std::env::temp_dir()),
+        nodes,
+    )
+    .bootstrap(fixture.sponsor)
+    .await
+    .expect("bootstrap");
+    let side: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, title) \
+         SELECT id, false, 'Side' FROM croffle.bots WHERE is_default RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("add a second chat");
     provider.script(vec![
         json!({ "seq": 1, "id": "1712345678.000100", "text": "first" }),
         json!({ "seq": 2, "id": "1712345678.000200", "text": "/run rm -rf /\nsecond" }),
@@ -380,6 +401,7 @@ async fn messages_are_stored_once_and_acknowledged_after_commit() {
     assert_eq!(acks, expected, "each ack follows the commit");
     assert_eq!(provider.read(|log| log.afters.len()), 2);
     let session = fixture.default_session().await;
+    assert_ne!(session, side);
     assert_eq!(
         fixture.channel_events().await,
         vec![

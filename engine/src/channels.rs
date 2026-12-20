@@ -3,7 +3,7 @@
 //!
 //! Every enabled channel has a sponsor, the positive ID of an active paired
 //! device: messages from the linked room are stored as `channel` events in
-//! the default bot's session with that device as actor, and the device is
+//! the default bot's primary chat with that device as actor, and the device is
 //! checked again for every message and before every send. A revoked sponsor
 //! stops intake and sending.
 //!
@@ -367,7 +367,7 @@ async fn session(state: &AppState, sponsor: i64, adapter: &dyn Adapter) -> Resul
     state.chat.bootstrap(sponsor).await?;
     let (bot_id, session_id): (i64, i64) = sqlx::query_as(
         "SELECT b.id, s.id FROM croffle.bots b \
-         JOIN croffle.sessions s ON s.bot_id = b.id WHERE b.is_default",
+         JOIN croffle.sessions s ON s.bot_id = b.id AND s.is_primary WHERE b.is_default",
     )
     .fetch_one(&state.pool)
     .await?;
