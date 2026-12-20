@@ -88,6 +88,20 @@
   the model picker is replaced while a draft addresses several
   members. Without a mention the lead still answers. The rest of this
   ADR stands.
+- Amended in part by:
+  [0066](0066-one-chats-list-with-group-chats-as-roots.md) (proposed;
+  the owner asked on 2026-12-20 for one "Chats" list of bots and group
+  chats in an order set by dragging, and suggested that a group, like a
+  bot, hold several chats with depth below it): in items 1 to 4 a group
+  becomes a root with a name, fixed members and lead, its own folders,
+  and several chats ("General" first), each its own session; one
+  "Chats" section replaces the bot rows and the "Group chats" section;
+  bots and groups are interleaved in one order kept in the engine; and
+  a chat or folder moves only within its own bot or group. Item 7 gains
+  `group_id`, `group_title`, `order`, and the `group_chat`, group
+  `folder`, `rename` `group`, and `reorder` changes, and migration
+  `0032` splits existing group chats and folders into groups. The rest
+  of this ADR stands.
 
 ## Context
 
