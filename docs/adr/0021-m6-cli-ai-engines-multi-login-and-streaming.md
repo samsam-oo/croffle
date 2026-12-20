@@ -65,6 +65,12 @@
   marked owner-directed above is an implementation default drafted for
   M6, and every statement about a real Codex or Claude Code CLI is
   unverified (see Consequences).
+- Amended in part by:
+  [0065](0065-steering-a-running-reply.md) (proposed; the user asked on
+  2026-12-20 that a message sent during a reply steer it), only item 8:
+  a turn's events may also hold `ai_steered`, marking where the CLI took
+  a further user message into the running turn. The turn still ends
+  with exactly one ending, and the rest of item 8 stands.
 
 ## Context
 
