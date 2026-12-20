@@ -7,6 +7,9 @@
 # so every AI account fails its sign-in, status check, and replies (bots set to
 # echo keep working), and linked chat channels, hosted push, and telemetry
 # fail too (channels retry with backoff). The CLIs are still in the image.
+# Semantic document search (deploy/compose.semantic.yaml) keeps working: the
+# embedding sidecar has its model in its image and talks only to the engine
+# on the internal network.
 # Pass it on every command that creates containers, after deploy/compose.yaml:
 #   docker compose --env-file .env -f deploy/compose.yaml \
 #     -f deploy/compose.isolated.yaml up -d
