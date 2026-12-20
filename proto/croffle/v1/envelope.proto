@@ -107,6 +107,10 @@ message Event {
   // held back, written only when the reply grew since the last one. A
   // client splits the reply there only when a tool event follows before
   // the next "ai_boundary" or the ending.
+  // "ai_steered" marks where a running turn took in a later "user" message
+  // of its session: its text is "<user cursor>:<offset>", both decimal, the
+  // offset counted like "ai_boundary"'s. The turn goes on without a second
+  // "ai_started", and a client shows that message at the offset.
   // "ai_fallback" names the next account as "<provider>:<account id>".
   // "settings_changed" carries the changed setting key as its text.
   string kind = 2;
