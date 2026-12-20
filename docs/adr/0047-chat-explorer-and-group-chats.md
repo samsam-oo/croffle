@@ -65,6 +65,29 @@
   then answers as a group turn with nothing more than item 12 gives,
   at most once per user message (items 9 and 12). The rest of this ADR
   stands.
+- Amended in part by:
+  [0063](0063-group-chat-bots-with-direct-chat-tools.md) (proposed;
+  the owner directed on 2026-12-20 that a bot in a group chat has the
+  same permissions as in a direct chat, with no separate handling):
+  items 10, 12, and 13 no longer limit a group turn. It gets the same
+  tools, built-in guidance, active skill index, approvals by the acting
+  bot's policy, typed commands (after a leading mention, for that
+  member), and account and model choice as a direct turn. What stays
+  is item 12's fresh session, SOUL, members, and room transcript, with
+  no MEMORY, USER, other documents, or direct chat history given
+  automatically, and the idle review still skips groups. The rest of
+  this ADR stands.
+- Amended in part by:
+  [0064](0064-several-group-members-answering-at-once.md) (proposed;
+  the owner asked on 2026-12-20 for `@all` and several leading
+  mentions, answered concurrently): in item 9 a message may start with
+  several mentions, `@all` among them, and every addressed member
+  answers it at once, while an unknown or ambiguous mention anywhere in
+  the prefix is still refused with `invalid`; in items 10 and 11 such
+  a batch is the chat's one current reply, Stop stops all of it, and
+  the model picker is replaced while a draft addresses several
+  members. Without a mention the lead still answers. The rest of this
+  ADR stands.
 
 ## Context
 

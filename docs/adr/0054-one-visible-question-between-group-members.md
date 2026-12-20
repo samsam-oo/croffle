@@ -23,6 +23,28 @@
   question is marked, its limits, what is stored, and what the asked
   member receives) is drafted for this change and not approved by the
   owner.
+- Amended in part by:
+  [0063](0063-group-chat-bots-with-direct-chat-tools.md) (proposed;
+  the owner directed on 2026-12-20 that a bot in a group chat has the
+  same permissions as in a direct chat): in item 5 the asked member's
+  turn has the same tools and approvals as any turn, under its own
+  policy; the question stays untrusted transcript that grants nothing,
+  and the asked member's reply still never asks further. `/bots`
+  handoffs from a group are now possible and stay separate from this
+  visible question.
+- Amended in part by:
+  [0064](0064-several-group-members-answering-at-once.md) (proposed;
+  the owner asked on 2026-12-20 for `@all` and several mentions with
+  concurrent replies): in items 1 to 3 a reply to a message that
+  addressed one member may ask several members, or `@all`, with the
+  replying bot skipped, and they answer concurrently as one batch; the
+  lead may also invite them when the user's request naturally calls
+  for it. Replies of a batch, whether the user or a reply addressed
+  several members, never ask further, so there is still one wave. In
+  item 4, an `ai_started` naming a `user` event under another bot's
+  `bot_id` no longer marks an asked member's turn, since the members
+  of a batch share one `user` event; the engine decides a question
+  while running the first turn, not from stored events.
 
 ## Context
 
