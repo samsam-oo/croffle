@@ -1,0 +1,137 @@
+import type { Bot, ChatTree, TreeChange } from "./types";
+
+/** Title of each bot's primary direct chat. */
+export const PRIMARY_TITLE = "General";
+/**
+ * Title of a new direct chat; the engine shows its first message instead
+ * until it is renamed.
+ */
+export const NEW_CHAT_TITLE = "New chat";
+/** Longest chat or folder title, in characters after trimming. */
+export const MAX_TITLE_CHARS = 80;
+/** Fewest and most participants of a group chat, lead included. */
+export const MIN_MEMBERS = 2;
+export const MAX_MEMBERS = 64;
+
+/**
+ * The tree of each bot's primary direct chat alone, as `GET /api/bots`
+ * lists them: what stands in until the engine's tree loads.
+ */
+export function primaryTree(bots: readonly Bot[]): ChatTree {
+  return {
+    chats: bots.map((bot) => ({
+      id: Number(bot.sessionId),
+      botId: bot.id,
+      members: [],
+      title: PRIMARY_TITLE,
+      folderId: null,
+      pinned: false,
+      archived: false,
+      activity: 0,
+    })),
+    folders: [],
+  };
+}
+
+function isId(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) > 0;
+}
+
+function isPlace(value: unknown): value is number | null {
+  return value === null || isId(value);
+}
+
+function isKind(value: unknown): value is "chat" | "folder" {
+  return value === "chat" || value === "folder";
+}
+
+/** The trimmed title, or null when empty, too long, or holding controls. */
+function title(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  const chars = Array.from(trimmed).length;
+  return chars === 0 || chars > MAX_TITLE_CHARS || /\p{Cc}/u.test(trimmed)
+    ? null
+    : trimmed;
+}
+
+/**
+ * The change as sent: only its own fields, the title trimmed. Null when it
+ * is malformed; the engine checks the rest, such as which IDs exist.
+ */
+export function checkChange(change: TreeChange): TreeChange | null {
+  switch (change.op) {
+    case "chat": {
+      const name = title(change.title);
+      const { bot_id: lead, members } = change;
+      const group =
+        members.length === 0 ||
+        (members.length >= MIN_MEMBERS &&
+          members.length <= MAX_MEMBERS &&
+          members.every(isId) &&
+          new Set(members).size === members.length &&
+          members.includes(lead));
+      return name === null ||
+        !isId(lead) ||
+        !group ||
+        !isPlace(change.folder_id)
+        ? null
+        : {
+            op: "chat",
+            bot_id: lead,
+            members: [...members],
+            title: name,
+            folder_id: change.folder_id,
+          };
+    }
+    case "folder": {
+      const name = title(change.title);
+      return name === null ||
+        !isPlace(change.bot_id) ||
+        !isPlace(change.parent_id)
+        ? null
+        : {
+            op: "folder",
+            bot_id: change.bot_id,
+            title: name,
+            parent_id: change.parent_id,
+          };
+    }
+    case "rename": {
+      const name = title(change.title);
+      return name === null || !isKind(change.kind) || !isId(change.id)
+        ? null
+        : { op: "rename", kind: change.kind, id: change.id, title: name };
+    }
+    case "move":
+      return !isKind(change.kind) ||
+        !isId(change.id) ||
+        !isPlace(change.folder_id)
+        ? null
+        : {
+            op: "move",
+            kind: change.kind,
+            id: change.id,
+            folder_id: change.folder_id,
+          };
+    case "pin":
+      return !isId(change.id) || typeof change.pinned !== "boolean"
+        ? null
+        : { op: "pin", id: change.id, pinned: change.pinned };
+    case "archive":
+      return !isKind(change.kind) ||
+        !isId(change.id) ||
+        typeof change.archived !== "boolean"
+        ? null
+        : {
+            op: "archive",
+            kind: change.kind,
+            id: change.id,
+            archived: change.archived,
+          };
+    default:
+      return null;
+  }
+}
