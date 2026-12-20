@@ -200,6 +200,15 @@
   max-width: 46rem;
 }
 
+/* A <summary> that draws its own chevron: no browser disclosure marker. */
+@utility disclosure {
+  list-style: none;
+
+  &::-webkit-details-marker {
+    display: none;
+  }
+}
+
 @layer base {
   /*
    * Surfaces are tonal layers, each a visible step from what it sits on.
