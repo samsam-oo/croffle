@@ -207,6 +207,20 @@ export async function createAccount(
   );
 }
 
+/** Gives an account a new name; same rules as when it was added. */
+export async function renameAccount(
+  key: string,
+  accountId: number,
+  label: string,
+): Promise<void> {
+  ok(
+    await request("POST", "/api/ai/rename", key, {
+      account_id: accountId,
+      label,
+    }),
+  );
+}
+
 /** Deletes the account's sign-in files on the engine, then the account. */
 export async function removeAccount(
   key: string,
@@ -229,18 +243,36 @@ export async function saveBotAi(key: string, choice: BotAi): Promise<void> {
 /**
  * One step of the CLI sign-in: start, poll, cancel, or check the stored
  * status. `submit` sends the code a Claude sign-in page shows, once.
+ * `botId` names the bot the user signs in for (start only): a first
+ * sign-in may make its provider that bot's default.
  */
 export async function signIn(
   key: string,
   accountId: number,
   action: Exclude<LoginAction, "submit">,
+  botId?: number,
 ): Promise<Login> {
   return login(
-    await request("POST", "/api/ai/login", key, {
-      account_id: accountId,
-      action,
-    }),
+    await request(
+      "POST",
+      "/api/ai/login",
+      key,
+      action === "start" && botId !== undefined
+        ? { account_id: accountId, action, bot_id: botId }
+        : { account_id: accountId, action },
+    ),
   );
+}
+
+/** Hosts of the providers' own sign-in pages; the engine checks the paths. */
+const OFFICIAL_HOSTS: Readonly<Record<AccountProvider, readonly string[]>> = {
+  codex: ["auth.openai.com"],
+  claude: ["claude.ai", "claude.com", "platform.claude.com"],
+};
+
+/** Whether `url` (already a checked https link) is `provider`'s own page. */
+export function official(provider: AccountProvider, url: string): boolean {
+  return OFFICIAL_HOSTS[provider].includes(new URL(url).hostname);
 }
 
 export async function submitCode(

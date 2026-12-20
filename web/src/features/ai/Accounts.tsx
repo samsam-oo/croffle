@@ -1,6 +1,4 @@
-import { ExternalLink } from "lucide-react";
 import {
-  useCallback,
   useEffect,
   useId,
   useRef,
@@ -9,58 +7,17 @@ import {
   type SubmitEvent,
 } from "react";
 
-import { Button, Input, buttonVariants, cn } from "../../ui";
+import { Button, Input } from "../../ui";
 import * as api from "./api";
-import { PROVIDER_NAMES, STATUS_NAMES, errorCode } from "./names";
+import { message, type Step } from "./login";
+import { LoginDialog } from "./LoginDialog";
+import { PROVIDER_NAMES, STATUS_NAMES } from "./names";
 
-/** How often a waiting sign-in asks the engine whether it finished. */
-export const POLL_MS = 2000;
-/** A code from a sign-in page: no spaces, bounded. */
-const PAGE_CODE = /^\S{1,512}$/u;
-
-type Step =
-  "create" | "start" | "poll" | "submit" | "cancel" | "check" | "remove";
-
-const UNAVAILABLE: Readonly<Record<Step, string>> = {
-  create: "The engine is unavailable right now. Try again.",
-  start: "The sign-in tool is not available on this engine right now.",
-  poll: "The engine is unavailable right now. Start the sign-in again.",
-  submit: "The engine is unavailable right now. Start the sign-in again.",
-  cancel: "The engine is unavailable right now. The sign-in ends by itself.",
-  check: "Could not check the account right now. Try again.",
-  remove:
-    "Could not delete the sign-in files, so the account was kept. Try again.",
-};
-
-function message(step: Step, error: unknown): string {
-  switch (errorCode(error)) {
-    case "invalid":
-      if (step === "create") {
-        return "Use 1 to 48 letters, digits, spaces, dots, - and _.";
-      }
-      return step === "submit"
-        ? "The code was refused. Copy it again from the sign-in page."
-        : "The engine refused this. Reopen Settings and try again.";
-    case "conflict":
-      if (step === "remove") {
-        return "This account is in use. Try again once its replies and sign-in have ended.";
-      }
-      return step === "start"
-        ? "This account is busy with a reply, a check, or another sign-in. Try again shortly."
-        : "This sign-in has ended. Start it again.";
-    case "forbidden":
-      return "Only the device that started this sign-in can continue it.";
-    case "limited":
-      return "Too many attempts. Wait a moment and try again.";
-    default:
-      return UNAVAILABLE[step];
-  }
-}
-
-/** A sign-in this device started; the link and code live only here. */
-interface Active {
-  account: api.Account;
-  login: api.Login;
+/** The sign-in the dialog runs: an existing account, or a new one. */
+interface Signing {
+  provider: api.AccountProvider;
+  label: string;
+  accountId?: number;
 }
 
 function Problem({ children }: { readonly children: string | null }) {
@@ -106,95 +63,6 @@ function ProviderPicker({
 
 export { Problem, ProviderPicker };
 
-/**
- * The running sign-in of one account: the official link and, for Codex, the
- * device code to enter there; for Claude Code, a masked field for the code
- * the sign-in page shows. Nothing here is stored or sent anywhere else.
- */
-function LoginPanel({
-  active,
-  busy,
-  onSubmit,
-  onCancel,
-}: {
-  readonly active: Active;
-  readonly busy: boolean;
-  readonly onSubmit: (code: string) => void;
-  readonly onCancel: () => void;
-}) {
-  const fieldId = useId();
-  const [code, setCode] = useState("");
-  const { url, code: deviceCode } = active.login;
-  const submit = (event: SubmitEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const entered = code.trim();
-    setCode("");
-    onSubmit(entered);
-  };
-  return (
-    <div className="flex flex-col gap-2 rounded-md bg-muted p-3">
-      <p role="status" className="text-sm text-foreground">
-        {url === null
-          ? "Starting sign-in…"
-          : "Waiting for sign-in. Open the page, sign in there, then come back."}
-      </p>
-      {url === null ? null : (
-        <a
-          href={url}
-          target="_blank"
-          rel="noreferrer noopener"
-          referrerPolicy="no-referrer"
-          className={cn(buttonVariants({ variant: "outline" }), "self-start")}
-        >
-          <ExternalLink aria-hidden="true" className="size-4" />
-          Open sign-in page
-        </a>
-      )}
-      {deviceCode === null ? null : (
-        <p className="text-sm text-foreground">
-          Code:{" "}
-          <span className="font-mono text-base font-semibold tracking-wide">
-            {deviceCode}
-          </span>
-        </p>
-      )}
-      {active.account.provider === "claude" && url !== null ? (
-        <form noValidate onSubmit={submit} className="flex flex-col gap-2">
-          <label htmlFor={fieldId} className="text-sm text-foreground">
-            Code from the sign-in page
-          </label>
-          <div className="flex gap-2">
-            <Input
-              id={fieldId}
-              type="password"
-              value={code}
-              autoComplete="off"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              disabled={busy}
-              onChange={(event) => {
-                setCode(event.target.value);
-              }}
-            />
-            <Button type="submit" disabled={busy}>
-              Submit code
-            </Button>
-          </div>
-        </form>
-      ) : null}
-      <Button
-        variant="outline"
-        size="sm"
-        className="self-start"
-        onClick={onCancel}
-      >
-        Cancel sign-in
-      </Button>
-    </div>
-  );
-}
-
 function Confirm({
   account,
   busy,
@@ -232,71 +100,87 @@ function Confirm({
   );
 }
 
+function Rename({
+  account,
+  busy,
+  onSave,
+  onCancel,
+}: {
+  readonly account: api.Account;
+  readonly busy: boolean;
+  readonly onSave: (label: string) => void;
+  readonly onCancel: () => void;
+}) {
+  const fieldId = useId();
+  const [label, setLabel] = useState(account.label);
+  return (
+    <form
+      noValidate
+      className="flex flex-col gap-2 rounded-md bg-muted p-3"
+      onSubmit={(event: SubmitEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        onSave(label.trim());
+      }}
+    >
+      <label htmlFor={fieldId} className="text-sm text-foreground">
+        New name
+      </label>
+      <Input
+        id={fieldId}
+        value={label}
+        maxLength={48}
+        autoComplete="off"
+        autoFocus
+        disabled={busy}
+        onChange={(event) => {
+          setLabel(event.target.value);
+        }}
+      />
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" size="sm" disabled={busy}>
+          Save name
+        </Button>
+        <Button variant="outline" size="sm" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 /**
  * The engine's AI accounts: each one is its own CLI sign-in on the engine.
- * Adding one starts its sign-in at once.
+ * Adding one, or signing one in again, opens the shared sign-in dialog.
+ * `botId` is the bot the user works with, so a first sign-in can become its
+ * default; `onAccountsChanged` tells the app about every change made here.
  */
 export function Accounts({
   engineKey,
   accounts,
   reload,
+  botId,
+  onAccountsChanged,
 }: {
   readonly engineKey: string;
   readonly accounts: readonly api.Account[];
   readonly reload: () => Promise<void>;
+  readonly botId?: number | undefined;
+  readonly onAccountsChanged?: (() => void) | undefined;
 }) {
   const labelId = useId();
-  const [active, setActive] = useState<Active | null>(null);
+  const [signing, setSigning] = useState<Signing | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<number | null>(null);
+  const [renaming, setRenaming] = useState<number | null>(null);
   const [provider, setProvider] = useState<api.AccountProvider>("codex");
   const [label, setLabel] = useState("");
 
-  const settle = useCallback(
-    (account: api.Account, login: api.Login) => {
-      if (login.phase === "waiting") {
-        setActive({ account, login });
-        return;
-      }
-      setActive(null);
-      if (login.phase === "done") {
-        setNote(`${account.label} is signed in.`);
-      } else {
-        setProblem("Sign-in failed. Try again.");
-      }
-      void reload();
-    },
-    [reload],
-  );
-
-  // While a sign-in waits, ask the engine again after a short pause. Each
-  // answer replaces `active`, which schedules the next question.
-  useEffect(() => {
-    if (active === null || busy) {
-      return;
-    }
-    const { account } = active;
-    let current = true;
-    const timer = window.setTimeout(() => {
-      api.signIn(engineKey, account.id, "poll").then(
-        (login) => {
-          if (current) settle(account, login);
-        },
-        (error: unknown) => {
-          if (current) {
-            setActive(null);
-            setProblem(message("poll", error));
-          }
-        },
-      );
-    }, POLL_MS);
-    return () => {
-      current = false;
-      window.clearTimeout(timer);
-    };
-  }, [engineKey, active, busy, settle]);
+  const changed = () => {
+    void reload();
+    onAccountsChanged?.();
+  };
 
   const act = (step: Step, call: Promise<void>) => {
     setBusy(true);
@@ -313,23 +197,12 @@ export function Accounts({
     );
   };
 
-  const start = (account: api.Account) => {
+  const sign = (next: Signing) => {
     setConfirming(null);
-    setActive({ account, login: { phase: "waiting", url: null, code: null } });
-    act(
-      "start",
-      api.signIn(engineKey, account.id, "start").then(
-        (login) => {
-          settle(account, login);
-          // A started sign-in drops the account's previous identity.
-          if (login.phase === "waiting") void reload();
-        },
-        (error: unknown) => {
-          setActive(null);
-          throw error;
-        },
-      ),
-    );
+    setRenaming(null);
+    setProblem(null);
+    setNote(null);
+    setSigning(next);
   };
 
   const add = (event: SubmitEvent<HTMLFormElement>) => {
@@ -340,32 +213,28 @@ export function Accounts({
       setProblem(message("create", new api.RequestError(400, "invalid")));
       return;
     }
-    setBusy(true);
-    setProblem(null);
-    setNote(null);
-    api
-      .createAccount(engineKey, provider, name)
-      .then(async (id) => {
-        setLabel("");
-        await reload();
-        setBusy(false);
-        // The sign-in only needs these fields of the new account.
-        start({
-          id,
-          provider,
-          label: name,
-          status: "unknown",
-          lastCheck: null,
-          accountLabel: null,
-        });
-      })
-      .catch((error: unknown) => {
-        setBusy(false);
-        setProblem(message("create", error));
-      });
+    setLabel("");
+    sign({ provider, label: name });
   };
 
-  const busyLogin = active !== null;
+  const rename = (account: api.Account, name: string) => {
+    if (!api.LABEL.test(name)) {
+      setNote(null);
+      setProblem(message("rename", new api.RequestError(400, "invalid")));
+      return;
+    }
+    act(
+      "rename",
+      api.renameAccount(engineKey, account.id, name).then(async () => {
+        setRenaming(null);
+        await reload();
+        onAccountsChanged?.();
+        setNote(`Renamed to ${name}.`);
+      }),
+    );
+  };
+
+  const locked = busy || signing !== null;
   let list: ReactNode;
   if (accounts.length === 0) {
     list = <p className="text-sm text-foreground">No accounts yet.</p>;
@@ -397,9 +266,13 @@ export function Accounts({
                     variant="outline"
                     size="sm"
                     aria-label={`Sign in ${account.label}`}
-                    disabled={busy || busyLogin}
+                    disabled={locked}
                     onClick={() => {
-                      start(account);
+                      sign({
+                        provider: account.provider,
+                        label: account.label,
+                        accountId: account.id,
+                      });
                     }}
                   >
                     Sign in
@@ -408,7 +281,7 @@ export function Accounts({
                     variant="outline"
                     size="sm"
                     aria-label={`Check ${account.label}`}
-                    disabled={busy}
+                    disabled={locked}
                     onClick={() => {
                       act(
                         "check",
@@ -416,6 +289,7 @@ export function Accounts({
                           .signIn(engineKey, account.id, "check")
                           .then(async (login) => {
                             await reload();
+                            onAccountsChanged?.();
                             setNote(
                               login.phase === "done"
                                 ? `${account.label} is signed in.`
@@ -430,9 +304,22 @@ export function Accounts({
                   <Button
                     variant="outline"
                     size="sm"
-                    aria-label={`Remove ${account.label}`}
-                    disabled={busy || active?.account.id === account.id}
+                    aria-label={`Rename ${account.label}`}
+                    disabled={locked}
                     onClick={() => {
+                      setConfirming(null);
+                      setRenaming(account.id);
+                    }}
+                  >
+                    Rename
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={`Remove ${account.label}`}
+                    disabled={locked}
+                    onClick={() => {
+                      setRenaming(null);
                       setConfirming(account.id);
                     }}
                   >
@@ -440,6 +327,18 @@ export function Accounts({
                   </Button>
                 </div>
               </div>
+              {renaming === account.id ? (
+                <Rename
+                  account={account}
+                  busy={busy}
+                  onCancel={() => {
+                    setRenaming(null);
+                  }}
+                  onSave={(name) => {
+                    rename(account, name);
+                  }}
+                />
+              ) : null}
               {confirming === account.id ? (
                 <Confirm
                   account={account}
@@ -455,39 +354,9 @@ export function Accounts({
                         .then(async () => {
                           setConfirming(null);
                           await reload();
+                          onAccountsChanged?.();
                           setNote(`${account.label} was removed.`);
                         }),
-                    );
-                  }}
-                />
-              ) : null}
-              {active?.account.id === account.id ? (
-                <LoginPanel
-                  active={active}
-                  busy={busy}
-                  onSubmit={(code) => {
-                    if (!PAGE_CODE.test(code)) {
-                      setProblem(
-                        message("submit", new api.RequestError(400, "invalid")),
-                      );
-                      return;
-                    }
-                    act(
-                      "submit",
-                      api
-                        .submitCode(engineKey, account.id, code)
-                        .then((login) => {
-                          settle(account, login);
-                        }),
-                    );
-                  }}
-                  onCancel={() => {
-                    setActive(null);
-                    act(
-                      "cancel",
-                      api.signIn(engineKey, account.id, "cancel").then(() => {
-                        setNote("Sign-in cancelled.");
-                      }),
                     );
                   }}
                 />
@@ -511,7 +380,7 @@ export function Accounts({
           label="Provider of the new account"
           value={provider}
           options={["codex", "claude"]}
-          disabled={busy}
+          disabled={locked}
           onChange={(next) => {
             if (next !== "echo") setProvider(next);
           }}
@@ -525,12 +394,12 @@ export function Accounts({
             value={label}
             maxLength={48}
             autoComplete="off"
-            disabled={busy || busyLogin}
+            disabled={locked}
             onChange={(event) => {
               setLabel(event.target.value);
             }}
           />
-          <Button type="submit" disabled={busy || busyLogin}>
+          <Button type="submit" disabled={locked}>
             Add and sign in
           </Button>
         </div>
@@ -539,6 +408,23 @@ export function Accounts({
           in the engine&apos;s private storage and never in the database.
         </p>
       </form>
+      {signing === null ? null : (
+        <LoginDialog
+          engineKey={engineKey}
+          botId={botId}
+          provider={signing.provider}
+          label={signing.label}
+          accountId={signing.accountId}
+          onChanged={changed}
+          onConnected={() => {
+            setNote(`${signing.label} is signed in.`);
+          }}
+          onClose={() => {
+            setSigning(null);
+            changed();
+          }}
+        />
+      )}
     </div>
   );
 }
