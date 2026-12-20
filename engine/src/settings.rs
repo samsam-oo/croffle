@@ -4,9 +4,18 @@
 //! | key            | value                                                         | writer                 |
 //! |----------------|---------------------------------------------------------------|------------------------|
 //! | `telemetry`    | `bool`; absent means the question was never answered         | any active device      |
-//! | `ai.default`   | provider name (`"echo"`, `"codex"`, `"claude"`)               | any active device      |
+//! | `ai.default`   | provider name (`"echo"`, `"codex"`, `"claude"`)               | any active device¹     |
 //! | `bot.<id>.ai`  | [`BotAi`]; absent means the bot follows `ai.default`         | any active device      |
+//! | `ai.first_sign_in` | `true` once an AI account was first signed in; else absent | the engine only²   |
 //! | `channels`     | [`Rooms`]: the sponsoring device and the linked room IDs      | the sponsor itself     |
+//!
+//! ¹ No route writes it directly: it is seeded (see [`seed_ai`]) and the
+//! engine's first sign-in may switch an untouched seeded `echo` on behalf
+//! of the device that signed in (see
+//! [`login_succeeded`](crate::ai::data::login_succeeded)).
+//!
+//! ² Inserted once by [`mark_first_sign_in`], like a seed: no device and no
+//! event, and never changed or removed afterwards. [`put`] refuses it.
 //!
 //! Unknown keys, values of the wrong shape, oversized values, and values that
 //! [`guard::check`] flags as credential-shaped are refused before anything is
@@ -22,6 +31,12 @@
 //! [`put`] returned `true`. There is no generic HTTP write path; each
 //! setting is written by the module that owns it, which adds its own
 //! cross-row checks (for example that AI accounts exist).
+//!
+//! Writers of the AI choices (`ai.default` and `bot.<id>.ai`) serialize on
+//! a transaction-scoped lock, taken by [`put`] before it stores one. A
+//! decision that depends on several of them takes it first with
+//! [`lock_ai`] and then reads them with [`current`]: no value it read
+//! changes before its transaction ends.
 //!
 //! [`seed_ai`] stores the initial `ai.default` of a fresh database without a
 //! device and without an event: bootstrapping a value is not a change, so
@@ -49,6 +64,10 @@ const MAX_MODEL_BYTES: usize = 96;
 const MAX_ROOM_BYTES: usize = 256;
 /// Digits of the largest `i64`.
 const MAX_ID_DIGITS: usize = 19;
+/// Advisory lock key of the AI choice write lock.
+const AI_LOCK: i64 = i64::from_be_bytes(*b"crofaich");
+/// Key recording that an AI account was signed in once.
+const FIRST_SIGN_IN: &str = "ai.first_sign_in";
 
 /// The AI choice of one bot, stored under [`bot_key`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +110,7 @@ pub fn bot_key(bot: i64) -> String {
 enum Key {
     Telemetry,
     AiDefault,
+    FirstSignIn,
     BotAi(i64),
     Channels,
 }
@@ -101,6 +121,7 @@ impl Key {
         match name {
             "telemetry" => Ok(Self::Telemetry),
             "ai.default" => Ok(Self::AiDefault),
+            FIRST_SIGN_IN => Ok(Self::FirstSignIn),
             "channels" => Ok(Self::Channels),
             _ => name
                 .strip_prefix("bot.")
@@ -121,7 +142,7 @@ impl Key {
 
     fn max_bytes(self) -> usize {
         match self {
-            Self::Telemetry | Self::AiDefault => MAX_SMALL_BYTES,
+            Self::Telemetry | Self::AiDefault | Self::FirstSignIn => MAX_SMALL_BYTES,
             Self::BotAi(_) => MAX_BOT_AI_BYTES,
             Self::Channels => MAX_ROOMS_BYTES,
         }
@@ -137,6 +158,8 @@ impl Key {
         let canonical = match self {
             Self::Telemetry => Value::Bool(value.as_bool().ok_or(Fault::Invalid)?),
             Self::AiDefault => canonical(&typed::<Provider>(value)?)?,
+            Self::FirstSignIn if *value == Value::Bool(true) => Value::Bool(true),
+            Self::FirstSignIn => return Err(Fault::Invalid),
             Self::BotAi(_) => {
                 let ai: BotAi = typed(value)?;
                 let mut seen = HashSet::with_capacity(ai.accounts.len());
@@ -212,7 +235,8 @@ fn valid_room(room: &str) -> bool {
 /// credential-shaped value; `Unauthorized` unless `device` is an active
 /// paired device (`Forbidden` for a node). `channels` may be written only
 /// by the sponsor it names (`Forbidden` otherwise), and `bot.<id>.ai` only
-/// for an existing bot.
+/// for an existing bot. `ai.first_sign_in` is the engine's own and
+/// `Invalid` here.
 pub async fn put(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
@@ -221,7 +245,13 @@ pub async fn put(
     first_only: bool,
 ) -> Result<bool, Fault> {
     let parsed = Key::parse(key)?;
+    if parsed == Key::FirstSignIn {
+        return Err(Fault::Invalid);
+    }
     let value = parsed.validate(value)?;
+    if matches!(parsed, Key::AiDefault | Key::BotAi(_)) {
+        lock_ai(tx).await?;
+    }
     // The share lock holds off a revocation until `tx` ends.
     let node: bool = sqlx::query_scalar(
         "SELECT kind = 'node' FROM croffle.devices \
@@ -278,6 +308,57 @@ pub async fn put(
     Ok(written)
 }
 
+/// Takes the AI choice lock until `tx` ends. Every [`put`] of `ai.default`
+/// or `bot.<id>.ai` takes it first, so once this returns, every earlier
+/// write of them has committed and no other transaction writes one before
+/// `tx` ends. Lock order: AI account rows (and the `ai.first_sign_in` row
+/// of [`mark_first_sign_in`], which no holder of this lock waits for),
+/// then this, then the writing device's row, the rows of these keys, and
+/// the event log. Under it, read these keys with [`current`]; never lock
+/// their rows before it (no [`read_in`] of them).
+pub async fn lock_ai(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(AI_LOCK)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Records inside `tx` that an AI account was signed in, unless it was
+/// already: no device and no event, like a seed. Returns whether this call
+/// stored it, that is whether this is the engine's first sign-in; a
+/// concurrent first one holds the row until its transaction ends, and this
+/// then stores nothing.
+pub async fn mark_first_sign_in(tx: &mut Transaction<'_, Postgres>) -> Result<bool, Fault> {
+    let value = Key::FirstSignIn.validate(&Value::Bool(true))?;
+    Ok(sqlx::query(
+        "INSERT INTO croffle.settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING",
+    )
+    .bind(FIRST_SIGN_IN)
+    .bind(&value)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+/// The value stored under `key` inside `tx` and the device that wrote it
+/// (`None` for a seeded value), without locking the row. Stable until `tx`
+/// ends only under [`lock_ai`] for the keys it covers. `Invalid` for an
+/// unknown key.
+pub async fn current(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &str,
+) -> Result<Option<(Value, Option<i64>)>, Fault> {
+    Key::parse(key)?;
+    Ok(
+        sqlx::query_as("SELECT value, updated_by FROM croffle.settings WHERE key = $1")
+            .bind(key)
+            .fetch_optional(&mut **tx)
+            .await?,
+    )
+}
+
 /// Stores `provider` as the initial `ai.default` unless a value exists.
 /// No device and no event: this bootstraps a fresh database.
 pub async fn seed_ai(pool: &PgPool, provider: &str) -> Result<(), Fault> {
@@ -329,6 +410,7 @@ mod tests {
     fn only_registered_keys_in_canonical_spelling_parse() {
         assert_eq!(Key::parse("telemetry"), Ok(Key::Telemetry));
         assert_eq!(Key::parse("ai.default"), Ok(Key::AiDefault));
+        assert_eq!(Key::parse("ai.first_sign_in"), Ok(Key::FirstSignIn));
         assert_eq!(Key::parse("channels"), Ok(Key::Channels));
         assert_eq!(Key::parse("bot.1.ai"), Ok(Key::BotAi(1)));
         assert_eq!(Key::parse(&bot_key(i64::MAX)), Ok(Key::BotAi(i64::MAX)));
@@ -371,6 +453,10 @@ mod tests {
         }
         for value in [json!("Echo"), json!("openai"), json!(""), json!(null)] {
             bad(Key::AiDefault, value);
+        }
+        ok(Key::FirstSignIn, json!(true));
+        for value in [json!(false), json!(null), json!("true"), json!(1)] {
+            bad(Key::FirstSignIn, value);
         }
 
         let bot = Key::BotAi(1);

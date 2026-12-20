@@ -17,7 +17,11 @@
 //!   "accounts":[n,…]}]}`, accounts by ID, every bot with its effective
 //!   choice.
 //! - `POST /api/ai/accounts` `{"provider":"codex"|"claude","label":"…"}` adds
-//!   an account without a login and answers `201 {"id":n}`.
+//!   an account without a login and answers `201 {"id":n}`. A label is
+//!   trimmed, then 1 to 48 letters, digits, spaces, `.`, `_`, and `-`.
+//! - `POST /api/ai/rename` `{"account_id":n,"label":"…"}` gives an account
+//!   a new label, checked as above, and answers `{"ok":true}`. It changes
+//!   metadata only, so it is allowed while the account is in use.
 //! - `POST /api/ai/settings` `{"bot_id":n,"provider":"…","model":"…",
 //!   "accounts":[n,…]}` sets a bot's choice and answers `{"ok":true}`. An
 //!   empty model is the CLI's default; the model applies to the provider's
@@ -31,6 +35,10 @@
 //!   login, or a status check is `conflict`; a directory that cannot be
 //!   erased keeps the account (`unavailable`). A bot whose explicit order
 //!   becomes empty falls back to `echo` rather than to every account.
+//!
+//! The first sign-in of the engine (see [`login_succeeded`]) may switch an
+//! untouched `echo` default to the signed-in provider, once: every later
+//! sign-in, and a first one that did not switch, leaves the settings alone.
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -161,6 +169,11 @@ pub async fn profile(pool: &PgPool, id: i64) -> Result<Profile, Fault> {
 /// label (for example `codex login status`) keeps the stored one; a
 /// reported label that is not usable clears it, as does signing out.
 /// [`Fault::Invalid`] when the account does not exist.
+///
+/// The first signed-in result of an account also records when it was
+/// first signed in and uses up the engine's first sign-in (see
+/// [`settings::mark_first_sign_in`]) without changing any choice; a
+/// finished login records itself through [`login_succeeded`] instead.
 pub async fn checked(
     pool: &PgPool,
     id: i64,
@@ -169,21 +182,108 @@ pub async fn checked(
 ) -> Result<(), Fault> {
     let keep = signed_in && label.is_none();
     let label = label.filter(|label| signed_in && account_label(label));
-    let updated = sqlx::query(
-        "UPDATE croffle.ai_accounts SET status = $2, \
-         account_label = CASE WHEN $4 THEN account_label ELSE $3 END, \
-         last_check = now() WHERE id = $1",
+    let mut tx = pool.begin().await?;
+    // Whether this check is the account's first signed-in one; the row
+    // lock of the update keeps a concurrent check from also seeing it.
+    let first: Option<bool> = sqlx::query_scalar(
+        "UPDATE croffle.ai_accounts a SET status = $2, \
+         account_label = CASE WHEN $4 THEN a.account_label ELSE $3 END, \
+         signed_in_at = CASE WHEN $5 THEN coalesce(a.signed_in_at, now()) \
+                        ELSE a.signed_in_at END, \
+         last_check = now() \
+         FROM (SELECT id, signed_in_at IS NULL AS unseen FROM croffle.ai_accounts \
+               WHERE id = $1 FOR UPDATE) o \
+         WHERE a.id = o.id RETURNING $5 AND o.unseen",
     )
     .bind(id)
     .bind(if signed_in { "signed_in" } else { "signed_out" })
     .bind(label)
     .bind(keep)
-    .execute(pool)
+    .bind(signed_in)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match first {
+        None => return Err(Fault::Invalid),
+        // Every account with `signed_in_at` was counted already.
+        Some(true) => {
+            settings::mark_first_sign_in(&mut tx).await?;
+        }
+        Some(false) => {}
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Records that a login of `profile`, started by `device` from the chat of
+/// `bot` if any, ended signed in, with the account name or email the CLI
+/// reported (stored as [`checked`] does). Returns whether `ai.default`
+/// changed, so the caller runs
+/// [`Events::notify`](crate::events::Events::notify).
+///
+/// In the same transaction, the first sign-in of the engine (none recorded
+/// before, by a login, a check, or a run, for any account) switches
+/// `ai.default` to the profile's provider when all of these hold: `bot` is
+/// an existing bot without its own choice, `ai.default` is still the
+/// seeded `echo` that no device wrote (or absent), and `device` is still
+/// an active paired device. The switch is a [`settings::put`] by `device`,
+/// so it appends one `settings_changed` event. Whatever it decides, the
+/// first sign-in is used up: a later sign-in never switches, so an
+/// explicit choice around the first login is never overridden.
+///
+/// Concurrent first sign-ins serialize on the stored first sign-in, and
+/// the decision reads the settings under [`settings::lock_ai`], so a
+/// choice saved at the same time either is seen or is saved after the
+/// switch. [`Fault::Invalid`] when the account no longer exists.
+pub async fn login_succeeded(
+    pool: &PgPool,
+    device: i64,
+    bot: Option<i64>,
+    profile: &Profile,
+    label: Option<&str>,
+) -> Result<bool, Fault> {
+    if profile.provider == Provider::Echo {
+        return Err(Fault::Invalid);
+    }
+    let keep = label.is_none();
+    let label = label.filter(|label| account_label(label));
+    let mut tx = pool.begin().await?;
+    let updated = sqlx::query(
+        "UPDATE croffle.ai_accounts SET status = 'signed_in', \
+         account_label = CASE WHEN $3 THEN account_label ELSE $2 END, \
+         signed_in_at = coalesce(signed_in_at, now()), last_check = now() \
+         WHERE id = $1 AND dir = $4",
+    )
+    .bind(profile.id)
+    .bind(label)
+    .bind(keep)
+    .bind(&profile.dir)
+    .execute(&mut *tx)
     .await?;
     if updated.rows_affected() == 0 {
         return Err(Fault::Invalid);
     }
-    Ok(())
+    let first = settings::mark_first_sign_in(&mut tx).await?;
+    let switched = match bot {
+        Some(bot) if first => switch(&mut tx, device, bot, profile.provider).await?,
+        _ => false,
+    };
+    tx.commit().await?;
+    Ok(switched)
+}
+
+/// Whether the profile directory of account `id` may hold login data that
+/// only a removal may erase: the account was signed in at some point, or
+/// it predates the record of that (migration `0012`). A cancelled login
+/// may clean up only a directory of which this is `false`.
+/// [`Fault::Invalid`] when the account does not exist.
+pub async fn keeps_profile(pool: &PgPool, id: i64) -> Result<bool, Fault> {
+    sqlx::query_scalar(
+        "SELECT signed_in_at IS NOT NULL OR legacy FROM croffle.ai_accounts WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(Fault::Invalid)
 }
 
 /// The provider session chat session `session` last used with `account`.
@@ -271,6 +371,13 @@ struct Remove {
     account_id: i64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rename {
+    account_id: i64,
+    label: String,
+}
+
 #[derive(Serialize)]
 struct Done {
     ok: bool,
@@ -320,6 +427,21 @@ pub(crate) async fn settings(State(state): State<AppState>, request: Request) ->
             state.events.notify();
             respond(StatusCode::OK, &DONE)
         }
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// `POST /api/ai/rename`.
+pub(crate) async fn rename(State(state): State<AppState>, request: Request) -> Response {
+    if let Err(fault) = device(&state, request.headers()).await {
+        return http::fault(fault);
+    }
+    let body: Rename = match read_json(request).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    match relabel(&state.pool, body.account_id, &body.label).await {
+        Ok(()) => respond(StatusCode::OK, &DONE),
         Err(fault) => http::fault(fault),
     }
 }
@@ -382,17 +504,10 @@ async fn listing(pool: &PgPool) -> Result<Listing, Fault> {
 }
 
 async fn add(pool: &PgPool, provider: Provider, label: &str) -> Result<i64, Fault> {
-    let label = label.trim();
-    if provider == Provider::Echo
-        || label.is_empty()
-        || label.len() > MAX_LABEL
-        || !label
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b" ._-".contains(&byte))
-    {
+    if provider == Provider::Echo {
         return Err(Fault::Invalid);
     }
-    guard::check(label)?;
+    let label = label_of(label)?;
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|_| Fault::Unavailable)?;
     Ok(sqlx::query_scalar(
@@ -403,6 +518,84 @@ async fn add(pool: &PgPool, provider: Provider, label: &str) -> Result<i64, Faul
     .bind(hex::encode(random))
     .fetch_one(pool)
     .await?)
+}
+
+async fn relabel(pool: &PgPool, id: i64, label: &str) -> Result<(), Fault> {
+    if id <= 0 {
+        return Err(Fault::Invalid);
+    }
+    let label = label_of(label)?;
+    let updated = sqlx::query("UPDATE croffle.ai_accounts SET label = $2 WHERE id = $1")
+        .bind(id)
+        .bind(label)
+        .execute(pool)
+        .await?;
+    if updated.rows_affected() == 0 {
+        return Err(Fault::Invalid);
+    }
+    Ok(())
+}
+
+/// `label` trimmed, when it is 1 to [`MAX_LABEL`] letters, digits, spaces,
+/// `.`, `_`, and `-` and not credential-shaped.
+fn label_of(label: &str) -> Result<&str, Fault> {
+    let label = label.trim();
+    if label.is_empty()
+        || label.len() > MAX_LABEL
+        || !label
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b" ._-".contains(&byte))
+    {
+        return Err(Fault::Invalid);
+    }
+    guard::check(label)?;
+    Ok(label)
+}
+
+/// Switches `ai.default` to `provider` for the first sign-in, if `bot`
+/// follows an untouched `echo` default and `device` may still write.
+/// Returns whether it did.
+async fn switch(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+    bot: i64,
+    provider: Provider,
+) -> Result<bool, Fault> {
+    // In `settings::put`'s lock order: the AI choice lock, then the device.
+    settings::lock_ai(tx).await?;
+    // A revoked device or a node changes nothing, and stays so until
+    // commit.
+    let app: Option<bool> = sqlx::query_scalar(
+        "SELECT kind <> 'node' FROM croffle.devices \
+         WHERE id = $1 AND revoked_at IS NULL FOR SHARE",
+    )
+    .bind(device)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if app != Some(true) {
+        return Ok(false);
+    }
+    let bot_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.bots WHERE id = $1)")
+            .bind(bot)
+            .fetch_one(&mut **tx)
+            .await?;
+    if !bot_exists
+        || settings::current(tx, &settings::bot_key(bot))
+            .await?
+            .is_some()
+    {
+        return Ok(false);
+    }
+    let untouched = match settings::current(tx, DEFAULT).await? {
+        None => true,
+        Some((value, writer)) => writer.is_none() && parse_default(value)? == Provider::Echo,
+    };
+    if !untouched {
+        return Ok(false);
+    }
+    let value = serde_json::to_value(provider).map_err(|_| Fault::Unavailable)?;
+    settings::put(tx, device, DEFAULT, &value, false).await
 }
 
 async fn choose(pool: &PgPool, device: i64, body: Choose) -> Result<(), Fault> {
@@ -497,12 +690,13 @@ async fn forget(
     let bots: Vec<i64> = sqlx::query_scalar("SELECT id FROM croffle.bots ORDER BY id")
         .fetch_all(&mut **tx)
         .await?;
-    // Every choice is read and locked before the first write takes the
-    // event log's lock, so a concurrent save cannot deadlock with this.
+    // Under the AI choice lock, taken after the account row as every saved
+    // choice takes it, no choice changes until this commits.
+    settings::lock_ai(tx).await?;
     let mut affected = Vec::new();
     for bot in bots {
         let key = settings::bot_key(bot);
-        let Some(value) = settings::read_in(tx, &key).await? else {
+        let Some((value, _)) = settings::current(tx, &key).await? else {
             continue;
         };
         let choice = parse(value)?;
@@ -553,9 +747,13 @@ async fn stored(pool: &PgPool, bot: i64) -> Result<Option<BotAi>, Fault> {
 /// The default provider; `echo` until one is seeded.
 async fn default(pool: &PgPool) -> Result<Provider, Fault> {
     match settings::get(pool, DEFAULT).await? {
-        Some(value) => serde_json::from_value(value).map_err(|_| Fault::Unavailable),
+        Some(value) => parse_default(value),
         None => Ok(Provider::Echo),
     }
+}
+
+fn parse_default(value: serde_json::Value) -> Result<Provider, Fault> {
+    serde_json::from_value(value).map_err(|_| Fault::Unavailable)
 }
 
 /// The choice of a bot without its own: `provider` with its default model
@@ -609,6 +807,26 @@ mod tests {
             "../../etc/passwd-0000-0000-0000000000",
         ] {
             assert!(!is_uuid(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn labels_are_trimmed_plain_bounded_names() {
+        assert_eq!(label_of("  Claude 1 "), Ok("Claude 1"));
+        assert_eq!(label_of("ChatGPT 1"), Ok("ChatGPT 1"));
+        assert_eq!(label_of("a._-Z9"), Ok("a._-Z9"));
+        let longest = "a".repeat(MAX_LABEL);
+        assert_eq!(label_of(&longest), Ok(longest.as_str()));
+        for bad in [
+            "",
+            "   ",
+            "tab\there",
+            "line\nbreak",
+            "slash/name",
+            "émoji",
+            &"a".repeat(MAX_LABEL + 1),
+        ] {
+            assert_eq!(label_of(bad), Err(Fault::Invalid), "{bad:?}");
         }
     }
 
