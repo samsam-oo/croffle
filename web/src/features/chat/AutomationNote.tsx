@@ -85,12 +85,7 @@ export function AutomationNote({
     ...(suffix === null ? [] : [suffix]),
   ].join(" ");
   return (
-    <li
-      className="
-        mt-6 flex gap-3 pr-12
-        sm:pr-24
-      "
-    >
+    <li className="mt-6 flex gap-3">
       <span aria-hidden="true" className="w-8 shrink-0" />
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <Disclosure
