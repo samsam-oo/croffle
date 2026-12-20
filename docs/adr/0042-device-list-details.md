@@ -151,9 +151,15 @@ upgrade.
     Each entry is a compact row: an icon, its client label, or its kind
     and ID without one, then the address and when it last connected,
     when known; without a recorded connection the address is labelled
-    as the one it paired from.
+    as the one it paired from. On a phone-width screen the row keeps two
+    lines, the name and the address, with a long address shortened; the
+    last connection time is left out of view there but stays in the
+    entry's accessible name, since the details repeat it in full.
     Selecting an entry opens its details in place, one entry at a time:
-    its ID, when it was paired, when it last connected, and Revoke.
+    its full address, its ID, the full date and time it was paired and
+    last connected, and Revoke, which on a phone-width screen takes a
+    full-width row of its own below them. The revoke confirmation also
+    shows the full address.
     There is no revoked section, revoked time, or revoked state.
     Revoking still asks for confirmation first, and the entry then
     leaves the list.

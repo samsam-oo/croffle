@@ -43,6 +43,13 @@
   newest 100 events (plus running turns' starts and pending approvals
   older than those) instead of the whole log; older events come from
   `POST /api/chat/history`. The text below is unchanged.
+- Note (2026-12-20): the proposed
+  [0042](0042-device-list-details.md) amends items 2 and 3: a revoked
+  device or node is deleted from `croffle.devices`, `actor_id` and the
+  other columns that record a device name a number in the number-only
+  `croffle.actors` table, which outlives the device, and
+  `croffle-engine devices` lists active devices and nodes only. The
+  text below is unchanged.
 
 ## Context
 
