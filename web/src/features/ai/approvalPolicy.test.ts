@@ -1,10 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  APPROVAL_KINDS,
   type ApprovalPolicy,
   getApprovals,
-  policySummary,
   saveApprovals,
 } from "./approvalPolicy";
 
@@ -203,13 +201,4 @@ describe("approval policies", () => {
       });
     },
   );
-
-  it("sums a policy up as Auto, Manual, or Custom", () => {
-    expect(policySummary(AUTO)).toBe("Auto");
-    expect(policySummary(MANUAL)).toBe("Manual");
-    for (const kind of APPROVAL_KINDS) {
-      expect(policySummary({ ...AUTO, [kind]: "manual" })).toBe("Custom");
-      expect(policySummary({ ...MANUAL, [kind]: "auto" })).toBe("Custom");
-    }
-  });
 });

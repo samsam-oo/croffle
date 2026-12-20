@@ -134,20 +134,6 @@ export function sharedMode(approvals: ApprovalPolicy): ApprovalMode | null {
     : null;
 }
 
-/** "Auto" or "Manual" when every kind agrees, otherwise "Custom". */
-export function policySummary(
-  approvals: ApprovalPolicy,
-): "Auto" | "Manual" | "Custom" {
-  switch (sharedMode(approvals)) {
-    case "auto":
-      return "Auto";
-    case "manual":
-      return "Manual";
-    default:
-      return "Custom";
-  }
-}
-
 function samePolicy(a: ApprovalPolicy, b: ApprovalPolicy): boolean {
   return APPROVAL_KINDS.every((kind) => a[kind] === b[kind]);
 }
