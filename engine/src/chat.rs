@@ -29,6 +29,14 @@
 //! - `ai_delta` with the next piece of the reply, at most 16 KiB each,
 //!   stored about every [`FLUSH_INTERVAL`], so every device sees the reply
 //!   grow and a replay shows it again;
+//! - `ai_boundary` right before a tool call runs, after the reply text
+//!   before it is flushed, with the decimal offset in UTF-16 code units
+//!   into the whole reply, text the guard still holds back included, at
+//!   which the call came; only when the reply grew since the previous
+//!   `ai_boundary`, so a call before any text or right after another call
+//!   has none. A call refused before it logs anything leaves no tool event
+//!   after its boundary, so the reply splits there only when a tool event
+//!   follows before the next `ai_boundary` or the ending;
 //! - tool events of [`tools::execute`] for each tool call;
 //! - exactly one ending, committed together with clearing `ai_turn`: zero or
 //!   more `assistant_part` and one `assistant` whose texts together are the
@@ -44,7 +52,12 @@
 //! then drops the adapter, which kills the CLI. A cancellation recorded
 //! before the ending wins over a finished reply. A turn left open by a
 //! dropped run is failed with `unavailable` when its session starts the
-//! next turn, and every open turn on startup by [`recover`].
+//! next turn. A turn left open because the engine stopped mid-turn is
+//! failed on the next startup by [`recover`] with [`INTERRUPTED`], so it is
+//! never mistaken for a provider failure; its tool calls are not repeated.
+//! A development reload drains first (see [`Drain`]): replies, follow-ups,
+//! and approvals finish before the engine restarts, and no automatic turn
+//! starts meanwhile.
 
 use std::collections::VecDeque;
 use std::pin::Pin;
@@ -72,6 +85,8 @@ use crate::http::{self, AppState};
 use crate::nodes::Hub;
 use crate::risk;
 
+mod drain;
+pub use drain::{Drain, Pass};
 const DEFAULT_BOT: &str = "croffle";
 const MAX_NAME_CHARS: usize = 64;
 const MAX_BOTS: i64 = 64;
@@ -90,6 +105,10 @@ pub const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 pub const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 /// Pieces buffered between the adapter and the turn.
 const PIECE_QUEUE: usize = 32;
+/// The `ai_failed` code [`recover`] stores for a turn that the engine
+/// stopped in the middle of (restart, reload, crash, or stop), as opposed
+/// to a [`Fault`] of the turn itself.
+pub const INTERRUPTED: &str = "interrupted";
 
 /// A bot and its session, as listed to every active device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -116,6 +135,7 @@ pub struct Chat {
     auth: Auth,
     ai: Ai,
     nodes: Hub,
+    drain: Drain,
     approval_mode: ApprovalMode,
 }
 
@@ -128,8 +148,15 @@ impl Chat {
             events,
             ai,
             nodes,
+            drain: Drain::default(),
             approval_mode: ApprovalMode::default(),
         }
+    }
+
+    /// The drain gate every message and automatic turn passes; see
+    /// [`Drain`].
+    pub fn drain(&self) -> &Drain {
+        &self.drain
     }
 
     /// The same chat, deciding new gated actions of chat and AI turns,
@@ -346,7 +373,8 @@ impl Chat {
 
     /// Runs the adapter for `running`, storing its streamed text in `reply`
     /// and as `ai_delta` events and executing its tool calls one at a time,
-    /// until it finishes or the turn has to stop.
+    /// each after its `ai_boundary`, until it finishes or the turn has to
+    /// stop.
     async fn drive(&self, running: &Running<'_>, reply: &mut Reply) -> End {
         let (sender, mut pieces) = mpsc::channel(PIECE_QUEUE);
         let run = self.ai.run(
@@ -364,7 +392,8 @@ impl Chat {
         let mut poll = time::interval(CANCEL_POLL);
         poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut flush_at: Option<Instant> = None;
-        let mut queued: VecDeque<(String, Answer)> = VecDeque::new();
+        // Each call with the reply offset at which it came.
+        let mut queued: VecDeque<(String, Answer, usize)> = VecDeque::new();
         let mut call: Option<(ToolCall<'_>, Answer)> = None;
         let mut outcome: Option<Result<(), Fault>> = None;
         let mut open = true;
@@ -375,8 +404,11 @@ impl Chat {
             // Calls queued after the adapter returned have nobody waiting.
             if call.is_none()
                 && outcome.is_none()
-                && let Some((action, answer)) = queued.pop_front()
+                && let Some((action, answer, at)) = queued.pop_front()
             {
+                if let Err(fault) = self.boundary(running, reply, at).await {
+                    return End::Failed(fault);
+                }
                 call = Some((self.tool(running, action), answer));
             }
             tokio::select! {
@@ -413,7 +445,7 @@ impl Chat {
                         Some(Piece::Tool { action, reply: answer }) => {
                             // Text before a call is stored before its events.
                             flush_at = None;
-                            queued.push_back((action, answer));
+                            queued.push_back((action, answer, reply.units));
                             self.flush(running, reply).await
                         }
                     };
@@ -495,6 +527,30 @@ impl Chat {
         }
         self.commit(tx).await?;
         reply.stored = reply.text.len();
+        Ok(())
+    }
+
+    /// Stores `ai_boundary` with the reply offset `at` before a tool call
+    /// runs, unless the reply did not grow since the last one.
+    async fn boundary(
+        &self,
+        running: &Running<'_>,
+        reply: &mut Reply,
+        at: usize,
+    ) -> Result<(), Fault> {
+        if at <= reply.marked {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        let offset = at.to_string();
+        events::append_in(
+            &mut tx,
+            running.device,
+            running.event("ai_boundary", &offset),
+        )
+        .await?;
+        self.commit(tx).await?;
+        reply.marked = at;
         Ok(())
     }
 
@@ -720,7 +776,7 @@ pub(crate) async fn cancel(State(state): State<AppState>, request: Request) -> R
 }
 
 /// Fails every AI turn left open by an engine that stopped, with
-/// `ai_failed` `unavailable`, and frees every session lease. Call once on
+/// `ai_failed` [`INTERRUPTED`], and frees every session lease. Call once on
 /// startup, before serving: it assumes no other engine instance runs turns
 /// on the same database.
 pub async fn recover(pool: &PgPool) -> Result<(), Fault> {
@@ -730,7 +786,7 @@ pub async fn recover(pool: &PgPool) -> Result<(), Fault> {
             .await?;
     for session in open {
         let mut tx = pool.begin().await?;
-        close_open(&mut tx, session).await?;
+        fail_open(&mut tx, session, INTERRUPTED).await?;
         tx.commit().await?;
     }
     sqlx::query(
@@ -745,6 +801,15 @@ pub async fn recover(pool: &PgPool) -> Result<(), Fault> {
 /// its run ended without storing an ending. Locks the session row for the
 /// rest of `tx`; the caller notifies after commit.
 async fn close_open(tx: &mut Transaction<'_, Postgres>, session: i64) -> Result<(), Fault> {
+    fail_open(tx, session, Fault::Unavailable.code()).await
+}
+
+/// [`close_open`] with the `ai_failed` code `code`.
+async fn fail_open(
+    tx: &mut Transaction<'_, Postgres>,
+    session: i64,
+    code: &str,
+) -> Result<(), Fault> {
     let open: Option<(Option<i64>, i64)> =
         sqlx::query_as("SELECT ai_turn, bot_id FROM croffle.sessions WHERE id = $1 FOR UPDATE")
             .bind(session)
@@ -758,7 +823,7 @@ async fn close_open(tx: &mut Transaction<'_, Postgres>, session: i64) -> Result<
         .fetch_one(&mut **tx)
         .await?;
     tools::expire(tx, session, turn).await?;
-    let failed = event("ai_failed", bot, session, 0, Fault::Unavailable.code());
+    let failed = event("ai_failed", bot, session, 0, code);
     events::append_in(tx, actor, failed).await?;
     sqlx::query(
         "UPDATE croffle.sessions SET ai_turn = NULL, cancel_requested = false WHERE id = $1",
@@ -826,6 +891,11 @@ struct Reply {
     stored: usize,
     /// Bytes received from the adapter, released or held back.
     received: usize,
+    /// The same text in UTF-16 code units, the offset an `ai_boundary`
+    /// names.
+    units: usize,
+    /// Offset of the last stored `ai_boundary`.
+    marked: usize,
 }
 
 impl Reply {
@@ -838,6 +908,7 @@ impl Reply {
         }
         let released = self.guard.push(piece)?;
         self.text.push_str(&released);
+        self.units += piece.chars().map(char::len_utf16).sum::<usize>();
         Ok(())
     }
 

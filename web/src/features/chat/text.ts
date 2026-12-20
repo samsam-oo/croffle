@@ -248,7 +248,9 @@ export function replyErrorMessage(code: string): string {
     case "unauthorized":
       return "No account in this bot's order is signed in.";
     case "unavailable":
-      return "The AI provider did not answer or timed out.";
+      return "The reply was interrupted before it finished.";
+    case "interrupted":
+      return "The reply stopped because the engine restarted.";
     default:
       return `Failed (${code}).`;
   }

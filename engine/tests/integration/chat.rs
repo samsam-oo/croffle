@@ -790,7 +790,8 @@ async fn turns_left_open_fail_before_the_next_turn_and_on_recovery() {
     assert_eq!(fx.session(bot.session_id).await, (None, false, false));
 
     // An engine that stopped mid-turn left the turn, its cancel request,
-    // and its lease; startup recovery fails the turn and frees the lease.
+    // and its lease; startup recovery fails the turn as interrupted, not
+    // as a provider failure, and frees the lease.
     let turn = fx.open_turn(b, &bot).await;
     sqlx::query(
         "UPDATE croffle.sessions SET cancel_requested = true, \
@@ -805,7 +806,7 @@ async fn turns_left_open_fail_before_the_next_turn_and_on_recovery() {
     chat::recover(&fx.pool).await.expect("recover");
     chat::recover(&fx.pool).await.expect("recover again");
     let log = fx.log().await;
-    assert_eq!(log[before..], [row("ai_failed", b, 0, "unavailable")]);
+    assert_eq!(log[before..], [row("ai_failed", b, 0, chat::INTERRUPTED)]);
     assert_eq!(fx.session(bot.session_id).await, (None, false, false));
     assert_eq!(
         fx.chat.cancel(a, bot.session_id, turn).await,

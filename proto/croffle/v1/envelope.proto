@@ -100,7 +100,14 @@ message Event {
   // identifies the turn), "ai_delta" pieces, then either "assistant_part"
   // pieces followed by one final "assistant" whose texts together form the
   // full reply, or "ai_cancelled" or "ai_failed" (empty text or a fault
-  // code). "ai_fallback" names the next account as "<provider>:<account id>".
+  // code; "interrupted" when the engine stopped mid-turn and its next start
+  // closed the turn). Right before a tool call runs, "ai_boundary" may mark
+  // where the reply stood: its text is the decimal count of UTF-16 code
+  // units of the whole streamed reply before the call, including text still
+  // held back, written only when the reply grew since the last one. A
+  // client splits the reply there only when a tool event follows before
+  // the next "ai_boundary" or the ending.
+  // "ai_fallback" names the next account as "<provider>:<account id>".
   // "settings_changed" carries the changed setting key as its text.
   string kind = 2;
   // Related bot, or zero when not relevant. Must not be negative.
