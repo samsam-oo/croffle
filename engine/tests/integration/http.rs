@@ -201,6 +201,7 @@ async fn ai_routes_admit_only_active_devices() {
     const JSON: &str = "Content-Type: application/json";
     let posts = [
         "/api/ai/accounts",
+        "/api/ai/rename",
         "/api/ai/settings",
         "/api/ai/remove",
         "/api/ai/login",

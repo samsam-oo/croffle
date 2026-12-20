@@ -8,6 +8,7 @@
 
 mod agent_channel;
 mod ai;
+mod ai_connect;
 mod ai_data;
 mod ai_login;
 mod ai_tools;

@@ -112,6 +112,8 @@ case "${1:-} ${2:-}" in
   exit 0 ;;
 "login --device-auth")
   noted login
+  # The pinned CLI refuses a `CODEX_HOME` that does not exist.
+  [ -d "${CODEX_HOME:-/nonexistent}" ] || { printf 'Error: path does not exist\n' >&2; exit 1; }
   printf '\nWelcome to Codex [v\033[90m0.0.0\033[0m]\n\n'
   printf '1. Open this link in your browser and sign in to your account\n   \033[94m%s\033[0m\n\n' '@CODEX_URL@'
   printf '2. Enter this one-time code \033[90m(expires in 15 minutes)\033[0m\n   \033[94m%s\033[0m\n\n' '@CODEX_CODE@'
