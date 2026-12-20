@@ -67,7 +67,8 @@ case "$cli" in
             "--strict-mcp-config" "--tools <tools...>" \
             "--allowedTools, --allowed-tools <tools...>" "--permission-mode <mode>" \
             '"dontAsk"' "--setting-sources <sources>" "--disable-slash-commands" \
-            "--append-system-prompt <prompt>" "--system-prompt-snapshot <on|off>"
+            "--append-system-prompt <prompt>" "--system-prompt-snapshot <on|off>" \
+            "--replay-user-messages"
         offers "auth" "login [options]" "status [options]"
         offers "auth login" "--claudeai"
         offers "auth status" "--json"
@@ -91,18 +92,21 @@ case "$cli" in
             done
         }
         has ClientRequest.json initialize account/read thread/start thread/resume \
-            turn/start turn/interrupt
+            turn/start turn/steer turn/interrupt
         has ServerRequest.json item/tool/call
         has ServerNotification.json item/agentMessage/delta item/completed turn/completed error
         jq -e '.definitions
             | (.ThreadStartParams.properties | has("dynamicTools") and has("environments")
                 and has("ephemeral") and has("sandbox") and has("approvalPolicy"))
             and (.TurnStartParams.properties | has("environments") and has("additionalContext"))
+            and (.TurnSteerParams.required | index("expectedTurnId") != null
+                and index("input") != null and index("threadId") != null)
+            and (.TurnSteerResponse.properties | has("turnId"))
             and (.AdditionalContextEntry.properties | has("kind") and has("value"))
             and (.AdditionalContextKind.enum | index("application") != null)
             and (.InitializeCapabilities.properties | has("experimentalApi"))' \
             "$schema/codex_app_server_protocol.v2.schemas.json" >/dev/null ||
-            fail "app-server schema lacks the thread, turn, additional context, or dynamic tool fields"
+            fail "app-server schema lacks the thread, turn, steer, additional context, or dynamic tool fields"
         ;;
     *)
         fail "unknown CLI (expected codex or claude)"
