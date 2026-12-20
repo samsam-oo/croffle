@@ -27,9 +27,12 @@
 //!   `ai_tool` event with its exact text and dispatched for the turn's
 //!   device. The outcome is logged as a `result` or `error` event, except
 //!   that a `/recent` answer is only logged when it fails.
-//! - A risky action becomes a pending approval bound to the turn
-//!   (`approvals.ai_turn`) with the usual `approval_requested` event. The
-//!   call waits until an active device decides it through
+//! - Under [`ApprovalMode::Auto`], the turn's `approval_mode`, a risky
+//!   action takes the same route.
+//! - Under [`ApprovalMode::Manual`], a risky action becomes a pending
+//!   approval bound to the turn (`approvals.ai_turn`) with the usual
+//!   `approval_requested` event. The call waits until an active device
+//!   decides it through
 //!   [`Chat::decide`](crate::chat::Chat::decide), which records the
 //!   decision but never dispatches turn approvals itself. An approved
 //!   action runs for the deciding device, as approved chat actions do, and
@@ -56,6 +59,7 @@ use tokio::time::{self, MissedTickBehavior};
 use crate::Fault;
 use crate::auth::{Auth, Kind};
 use crate::channels::Channels;
+use crate::config::ApprovalMode;
 use crate::events::{self, Events};
 use crate::guard;
 use crate::nodes::Hub;
@@ -81,6 +85,9 @@ pub struct Context<'a> {
     pub bot: i64,
     /// Cursor of the turn's `ai_started` event, as in `sessions.ai_turn`.
     pub turn: i64,
+    /// Whether risky actions, SOUL changes, skill activations, and
+    /// schedule creations wait for a device's decision.
+    pub approval_mode: ApprovalMode,
 }
 
 /// Runs one tool call of the turn and answers its output.
@@ -108,7 +115,7 @@ pub async fn execute(context: &Context<'_>, action: &str) -> Result<String, Faul
     let auth = Auth::new(context.pool.clone());
     auth.check(context.device, Kind::Device).await?;
 
-    if !request.requires_approval() {
+    if !context.manual() || !request.requires_approval() {
         logged(context, action).await?;
         return dispatch(context, context.device, action, room, 0).await;
     }
@@ -216,6 +223,11 @@ pub async fn expire(
 }
 
 impl Context<'_> {
+    /// Whether approval-gated work waits for a device's decision.
+    fn manual(&self) -> bool {
+        matches!(self.approval_mode, ApprovalMode::Manual)
+    }
+
     fn event(&self, kind: &str, approval: i64, text: &str) -> v1::Event {
         v1::Event {
             kind: kind.to_owned(),

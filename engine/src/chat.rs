@@ -9,7 +9,10 @@
 //!
 //! Nothing here executes action text. A node action a user typed and the
 //! risk classifier allows, or that an active device approved, is returned
-//! as an [`Action`] for the caller to route to a node. Channel posts and
+//! as an [`Action`] for the caller to route to a node. In the default
+//! [`ApprovalMode::Auto`] a typed action the classifier gates takes the
+//! same route as an allowed one; only [`ApprovalMode::Manual`] makes it a
+//! pending approval. Channel posts and
 //! reactions are the AI's tools, never the user's: a typed `/say` or
 //! `/react` is plain chat for the AI.
 //!
@@ -62,6 +65,7 @@ use crate::ai::{Ai, Piece};
 use crate::api;
 use crate::auth::{Auth, Kind};
 use crate::channels::Channels;
+use crate::config::ApprovalMode;
 use crate::events::{self, Events};
 use crate::guard;
 use crate::http::{self, AppState};
@@ -96,7 +100,8 @@ pub struct Bot {
 }
 
 /// A node action that may be dispatched: allowed by the risk classifier or
-/// approved by an active device. `text` is the original action text.
+/// the approval mode, or approved by an active device. `text` is the
+/// original action text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Action {
     pub session_id: i64,
@@ -111,9 +116,11 @@ pub struct Chat {
     auth: Auth,
     ai: Ai,
     nodes: Hub,
+    approval_mode: ApprovalMode,
 }
 
 impl Chat {
+    /// Chat in the default [`ApprovalMode::Auto`].
     pub fn new(pool: PgPool, events: Events, ai: Ai, nodes: Hub) -> Self {
         Self {
             auth: Auth::new(pool.clone()),
@@ -121,6 +128,17 @@ impl Chat {
             events,
             ai,
             nodes,
+            approval_mode: ApprovalMode::default(),
+        }
+    }
+
+    /// The same chat, deciding new gated actions of chat and AI turns,
+    /// scheduled ones included, by `mode`.
+    #[must_use]
+    pub fn with_approval_mode(self, mode: ApprovalMode) -> Self {
+        Self {
+            approval_mode: mode,
+            ..self
         }
     }
 
@@ -199,8 +217,10 @@ impl Chat {
     /// Plain chat runs an AI turn (see the module docs) and returns once its
     /// ending is stored; a failed, timed-out, or cancelled turn is `Ok`
     /// with its ending stored, a device revoked meanwhile `Unauthorized`.
-    /// A node action the risk classifier allows is returned for dispatch; a
-    /// risky one becomes a pending approval and returns `None`. Everything
+    /// A node action the risk classifier allows is returned for dispatch,
+    /// and so is a risky one in [`ApprovalMode::Auto`]; in
+    /// [`ApprovalMode::Manual`] a risky one becomes a pending approval and
+    /// returns `None`. Everything
     /// else, channel commands included, is chat for the AI, whose channel
     /// tools address the rooms `channels` links.
     ///
@@ -241,9 +261,10 @@ impl Chat {
             request,
             channels,
         } = turn;
-        let risky = request
-            .as_ref()
-            .is_some_and(risk::Request::requires_approval);
+        let risky = self.approval_mode == ApprovalMode::Manual
+            && request
+                .as_ref()
+                .is_some_and(risk::Request::requires_approval);
         let mut tx = self.pool.begin().await?;
         // Locks the session row before the event log, like every writer of
         // a turn's ending.
@@ -434,6 +455,7 @@ impl Chat {
                 session: running.session,
                 bot: running.bot,
                 turn: running.turn,
+                approval_mode: self.approval_mode,
             };
             tools::execute(&context, &action).await
         })

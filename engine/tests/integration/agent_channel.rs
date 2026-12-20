@@ -8,7 +8,8 @@
 //! decision (longer than the CLI's idle limit) and is sent only to the room
 //! bound at request time once approved, and never once denied; the helper
 //! cannot express node actions; room text stays data, never an action; a
-//! `/say` typed by the user is plain chat and sends nothing. The per-run
+//! `/say` typed by the user is plain chat and sends nothing; in the default
+//! automatic approval mode a sensitive post is sent at once. The per-run
 //! credential is read only from the running CLI's environment, held in
 //! memory, and must not appear in any table, log line, recorded file, or
 //! process argument list, nor work once the turn has ended. Assertions
@@ -29,6 +30,7 @@ use croffle_engine::ai::Ai;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::{Adapter, Channels, Command, Incoming, Sink};
 use croffle_engine::chat::{Action, Chat};
+use croffle_engine::config::ApprovalMode;
 use croffle_engine::events::Events;
 use croffle_engine::http::AppState;
 use croffle_engine::{db, settings};
@@ -204,7 +206,12 @@ struct Setup {
 }
 
 impl Setup {
+    /// A setup whose risky actions wait for a device's decision.
     async fn start(provider: &'static str) -> Self {
+        Self::start_in(provider, ApprovalMode::Manual).await
+    }
+
+    async fn start_in(provider: &'static str, mode: ApprovalMode) -> Self {
         let logs = Logs::default();
         let capture = logs.capture();
         let db = TestDb::create().await;
@@ -216,13 +223,14 @@ impl Setup {
         let ai = Ai::new(fakes.home())
             .with_bins(fakes.codex(), fakes.claude())
             .with_limits(IDLE, Duration::from_secs(300));
-        let state = AppState::with_ai(pool.clone(), ai.clone());
+        let state = AppState::with_ai(pool.clone(), ai.clone()).with_approval_mode(mode);
         let chat = Chat::new(
             pool.clone(),
             Events::new(pool.clone()),
             ai,
             state.nodes().clone(),
-        );
+        )
+        .with_approval_mode(mode);
         let device = pair(&pool, 1).await;
         let other = pair(&pool, 2).await;
 
@@ -691,5 +699,35 @@ async fn denied_malformed_and_user_typed_commands_send_nothing() {
     assert_eq!(setup.room.sent(), [say("after the denial")]);
 
     setup.assert_never_kept(&run).await;
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn automatic_mode_sends_a_sensitive_post_at_once() {
+    let setup = Setup::start_in("codex", ApprovalMode::Auto).await;
+    let sensitive: &[&str] = &["channel", "say", "slack", SENSITIVE];
+    setup.plan(&[sensitive]);
+    let start = setup.last_cursor().await;
+
+    let turn = setup.send("remind the room");
+    assert_eq!(setup.call(1).await, ok("sent\n"));
+    assert_eq!(ended(turn).await, Ok(None));
+    assert_eq!(setup.room.sent(), [say(SENSITIVE)]);
+    let events = setup.events(start).await;
+    let action = format!("/say slack {SENSITIVE}");
+    let tool = events
+        .iter()
+        .position(|(kind, text)| kind == "ai_tool" && *text == action)
+        .expect("the post is logged as a tool call");
+    assert_eq!(
+        events.get(tool + 1),
+        Some(&("result".to_owned(), "sent".to_owned()))
+    );
+    assert!(!events.iter().any(|(kind, _)| kind.starts_with("approval")));
+    let approvals: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.approvals")
+        .fetch_one(&setup.pool)
+        .await
+        .expect("count approvals");
+    assert_eq!(approvals, 0);
     setup.finish().await;
 }

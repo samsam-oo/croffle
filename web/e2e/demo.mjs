@@ -1356,6 +1356,8 @@ async function demo(work) {
     BIND_ADDR: "127.0.0.1:0",
     CROFFLE_WEB_ROOT: WEB_ROOT,
     CROFFLE_AI: "echo",
+    // The demo denies and approves risky actions, so they must ask.
+    CROFFLE_APPROVAL_MODE: "manual",
     CROFFLE_AI_HOME: aiHome,
     PATH: tools,
   });

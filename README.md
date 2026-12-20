@@ -100,6 +100,20 @@ curl http://localhost:8080/healthz
 docker compose --env-file .env -f deploy/compose.yaml down   # -v deletes data and AI logins
 ```
 
+**Approvals are off by default.** With `CROFFLE_APPROVAL_MODE` unset
+(or `auto`), the engine runs what used to wait for an "Approval needed"
+card at once: risky `/run`, `/read`, and `/write` commands, every
+`/computer` action on a node's screen, sensitive-looking channel posts,
+and the agent's SOUL changes, skill activations, and schedules, also in
+scheduled turns nobody watches. Text the agent reads (channel messages,
+node output, files, web pages) can steer all of that; pairing, node
+scopes, the secret guard, and revocation still apply. To be asked
+first, set `CROFFLE_APPROVAL_MODE=manual` in `.env` and run the `up`
+command above again so the engine restarts with it; an empty or other
+value stops the engine. Requests
+already pending stay pending either way. See
+[docs/security.md](docs/security.md).
+
 **Upgrading a stack from before M6 deletes its imported AI accounts and
 needs other commands;** follow
 [docs/ai-engines.md](docs/ai-engines.md#upgrading-an-existing-stack)
@@ -374,10 +388,11 @@ A reaction works only on a message received from that room. Slack takes
 emoji names, Discord a Unicode or custom `name:id` emoji, and Telegram
 only its own reaction set. Posts go only to the platform's linked room,
 as plain text without mentions, and are at most 2000 characters. They
-are sent without approval unless they look sensitive (for example
-contain `password`, `token`, a private key marker, a croffle key or
-pairing link, or a long random-looking string); then the app shows an
-approval request, and if the linked room changed in the meantime,
+are sent without approval; with `CROFFLE_APPROVAL_MODE=manual`, a post
+that looks sensitive (for example
+containing `password`, `token`, a private key marker, a croffle key or
+pairing link, or a long random-looking string) makes the app show an
+approval request first, and if the linked room changed in the meantime,
 nothing is sent ("Not sent. The linked room changed since the
 approval."). The check is a heuristic and misses some secrets; see
 [docs/security.md](docs/security.md#m5-services) and
@@ -389,7 +404,9 @@ Under "OLLO account (optional)" in the app's Settings you enter a
 one-time code from OLLO (a masked field the app does not keep); the
 engine keeps the resulting session only in memory (a restart logs out)
 and, while logged in, sends one push per new approval request that says
-only that an approval is waiting. Logging out stops pushes at once.
+only that an approval is waiting (only with
+`CROFFLE_APPROVAL_MODE=manual`; the default makes none). Logging out
+stops pushes at once.
 
 **Telemetry and crash reports.** On first use after pairing, the app asks
 "Share usage and crash reports?" with "Send usage and crash reports"
@@ -485,8 +502,10 @@ which calls `POST /api/nodes/{id}/scopes` `{"scopes":0..7}` (1 `shell`,
 node also limits itself with `CROFFLE_NODE_SCOPES`
 (default `shell,files`; add `screen` explicitly). In chat, `/run`,
 `/read`, `/write`, and `/computer` go to the only eligible node or to
-`@<node-id>`, for example `/run@2 ls`. Plain `http` links are for a
-trusted LAN only; elsewhere use `https`.
+`@<node-id>`, for example `/run@2 ls`. By default risky commands and
+`/computer` run without asking (see "Approvals are off by default"
+above); grant `shell` and `screen` only where that is acceptable.
+Plain `http` links are for a trusted LAN only; elsewhere use `https`.
 
 Screen (optional, unverified on real desktops): set `CROFFLE_VNC_PORT` to
 a VNC server listening on the node's `127.0.0.1` for the live relay

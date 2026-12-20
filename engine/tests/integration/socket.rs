@@ -461,7 +461,7 @@ async fn chat_streams_and_replays_across_devices() {
 
 #[tokio::test]
 async fn approvals_are_shared_and_first_decision_wins() {
-    let harness = Harness::start().await;
+    let harness = Harness::manual().await;
     let addr = harness.addr();
     let auth = Auth::new(harness.pool.clone());
     let first = pair(&auth, Kind::Device, 1).await;
@@ -538,6 +538,53 @@ async fn approvals_are_shared_and_first_decision_wins() {
             .all(|event| !matches!(event.kind.as_str(), "result" | "error")),
         "{rest:?}"
     );
+
+    a.close().await;
+    b.close().await;
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn automatic_mode_releases_risky_actions_at_once() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let auth = Auth::new(harness.pool.clone());
+    let first = pair(&auth, Kind::Device, 1).await;
+    let second = pair(&auth, Kind::Device, 2).await;
+    let (mut a, bootstrap, _) = Client::connect(addr, &first.key, 0).await;
+    let (mut b, _, _) = Client::connect(addr, &second.key, 0).await;
+    let session_id = bootstrap[1].session_id;
+
+    // Released like an ordinary action; without a connected node it ends
+    // with an `unavailable` error event, and no device is asked.
+    let risky = "/run rm -rf /tmp/croffle-socket-auto";
+    a.send(send_chat(session_id, risky)).await;
+    let frames = a.until(is_kind("error")).await;
+    let sent = events(&frames);
+    let tail: Vec<_> = sent
+        .iter()
+        .filter(|event| event.session_id == session_id)
+        .skip_while(|event| event.text != risky)
+        .map(|event| (event.kind.as_str(), event.approval_id, event.actor_id))
+        .collect();
+    assert_eq!(
+        tail,
+        [("user", 0, first.id), ("error", 0, first.id)],
+        "{sent:?}"
+    );
+    assert_eq!(last_event(&frames).text, Fault::Unavailable.code());
+    let seen = b.until(is_kind("error")).await;
+    assert!(
+        events(&seen)
+            .iter()
+            .all(|event| !event.kind.starts_with("approval_")),
+        "{seen:?}"
+    );
+    let approvals: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.approvals")
+        .fetch_one(&harness.pool)
+        .await
+        .expect("count approvals");
+    assert_eq!(approvals, 0);
 
     a.close().await;
     b.close().await;

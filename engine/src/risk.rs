@@ -2,6 +2,12 @@
 //! turn's `croffle` tool, and for channel commands, requested only by an AI
 //! turn's tool ([`crate::ai::tools`]).
 //!
+//! "Needs approval" below describes `CROFFLE_APPROVAL_MODE=manual`, where a
+//! risky action waits for an active device. In the default `auto` mode
+//! ([`crate::config::ApprovalMode`]) actions are still parsed and validated
+//! here, but a risky one runs like an allowed one, without a pending
+//! approval.
+//!
 //! A chat message is a node action only when it starts with one of these
 //! forms ([`parse_node`]); every other message, including text that merely
 //! mentions them and every `/say` or `/react`, is plain chat for the AI:
