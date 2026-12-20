@@ -140,11 +140,22 @@ impl Connection {
         self.state.chat.bootstrap(self.device).await?;
         // Subscribe before the replay so that no wake-up is missed.
         let mut wakes = self.state.events.subscribe();
-        if auth.cursor > self.state.events.latest().await? {
+        if auth.cursor == 0 {
+            // A fresh client gets the recent tail only, in cursor order, and
+            // pages back over HTTP. Cursors commit in order, so paging from
+            // the newest one sent misses nothing that commits meanwhile.
+            let recent = self.state.events.recent().await?;
+            self.state.auth.check(self.device, Kind::Device).await?;
+            for event in recent {
+                self.cursor = event.cursor;
+                self.send(Payload::Event(event)).await?;
+            }
+        } else if auth.cursor > self.state.events.latest().await? {
             // The client knows a log this engine does not have.
             return Err(Fault::Conflict.into());
+        } else {
+            self.cursor = auth.cursor;
         }
-        self.cursor = auth.cursor;
         self.deliver().await?;
         self.send(Payload::Ready(v1::Ready {
             device_id: self.device,

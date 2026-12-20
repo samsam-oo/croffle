@@ -69,7 +69,7 @@ const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
 
 /// Routes that accept a JSON body with `POST`, besides
 /// `/api/nodes/{id}/scopes` and `/api/devices/{id}/revoke`.
-const JSON_ROUTES: [&str; 13] = [
+const JSON_ROUTES: &[&str] = &[
     "/api/pair",
     "/api/bots",
     "/api/nodes/pair",
@@ -83,6 +83,7 @@ const JSON_ROUTES: [&str; 13] = [
     "/api/ai/remove",
     "/api/ai/login",
     "/api/ai/cancel",
+    "/api/chat/history",
 ];
 
 /// Shared state of the HTTP layer.
@@ -194,6 +195,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/devices/{id}/revoke",
             post(api::revoke_device).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/chat/history",
+            post(api::chat_history).fallback(method_not_allowed),
         )
         .route(
             "/api/telemetry",

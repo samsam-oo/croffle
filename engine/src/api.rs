@@ -21,11 +21,21 @@
 //!   caller itself included) and answers it in the same form. Repeating it
 //!   is a no-op; an unknown ID is `invalid`. Live connections of the revoked
 //!   key close at their next check.
+//! - `POST /api/chat/history` `{"session_id":n,"before":n}` or
+//!   `{"session_id":n,"after":n}` pages through one session's events,
+//!   which a fresh `/ws` replay leaves out beyond its newest ones. It
+//!   answers `{"events":[{"cursor":n,"actor_id":n,"kind":"…","bot_id":n,
+//!   "session_id":n,"approval_id":n,"text":"…"}],"more":bool}` with up to
+//!   40 of the session's events with a cursor below `before` (positive) or
+//!   above `after` (not negative), the ones closest to it, oldest first;
+//!   `more` tells whether the session has further events in that
+//!   direction. Exactly one of `before` and `after` is given; an unknown
+//!   session is `invalid`.
 //!
 //! The node routes in [`crate::nodes`] reuse `device`, `read_json`, and
 //! `respond` from here.
 //!
-//! The bot, device, and node invite routes need
+//! The bot, device, chat history, and node invite routes need
 //! `Authorization: Bearer <key>` of an active device; node keys are
 //! refused. Request bodies must be
 //! `application/json`, at most
@@ -39,11 +49,13 @@ use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
+use croffle_proto::v1;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::Fault;
 use crate::auth::{DeviceInfo, Kind};
+use crate::events::Bound;
 use crate::http::{self, AppState, MAX_JSON_BYTES};
 use crate::ingress::ClientAddr;
 
@@ -70,6 +82,59 @@ struct CreateBot {
 #[derive(Serialize)]
 struct Created {
     session_id: i64,
+}
+
+/// Body of `POST /api/chat/history`: the session and exactly one bound.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum HistoryRequest {
+    Before(Older),
+    After(Newer),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Older {
+    session_id: i64,
+    before: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Newer {
+    session_id: i64,
+    after: i64,
+}
+
+#[derive(Serialize)]
+struct History {
+    events: Vec<HistoryEvent>,
+    more: bool,
+}
+
+#[derive(Serialize)]
+struct HistoryEvent {
+    cursor: i64,
+    actor_id: i64,
+    kind: String,
+    bot_id: i64,
+    session_id: i64,
+    approval_id: i64,
+    text: String,
+}
+
+impl From<v1::Event> for HistoryEvent {
+    fn from(event: v1::Event) -> Self {
+        Self {
+            cursor: event.cursor,
+            actor_id: event.actor_id,
+            kind: event.kind,
+            bot_id: event.bot_id,
+            session_id: event.session_id,
+            approval_id: event.approval_id,
+            text: event.text,
+        }
+    }
 }
 
 /// The only accepted body of `POST /api/devices/{id}/revoke` and
@@ -200,6 +265,30 @@ pub(crate) async fn revoke_device(
     };
     match state.auth.revoke(target).await {
         Ok(revoked) => respond(StatusCode::OK, &Listed::from(revoked)),
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// `POST /api/chat/history`.
+pub(crate) async fn chat_history(State(state): State<AppState>, request: Request) -> Response {
+    if let Err(fault) = device(&state, request.headers()).await {
+        return http::fault(fault);
+    }
+    let (session_id, bound) = match read_json(request).await {
+        Ok(HistoryRequest::Before(Older { session_id, before })) => {
+            (session_id, Bound::Before(before))
+        }
+        Ok(HistoryRequest::After(Newer { session_id, after })) => (session_id, Bound::After(after)),
+        Err(response) => return response,
+    };
+    match state.events.history(session_id, bound).await {
+        Ok((events, more)) => respond(
+            StatusCode::OK,
+            &History {
+                events: events.into_iter().map(HistoryEvent::from).collect(),
+                more,
+            },
+        ),
         Err(fault) => http::fault(fault),
     }
 }

@@ -1,11 +1,14 @@
 //! HTTP behavior of the engine against a real database.
 
 use std::collections::BTreeSet;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use croffle_engine::auth::{Auth, Kind};
+use croffle_engine::auth::{Auth, Credentials, Kind};
 use croffle_engine::{db, healthcheck};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::PgPool;
 
 use crate::support::{self, FAKE_PASSWORD, Harness, TestDb, TestServer};
 
@@ -198,7 +201,6 @@ async fn ai_routes_admit_only_active_devices() {
     let device = pair(Kind::Device).await;
     let bearer = |key: &str| format!("Authorization: Bearer {key}");
     let (node, revoked, device) = (bearer(&node.key), bearer(&revoked.key), bearer(&device.key));
-    const JSON: &str = "Content-Type: application/json";
     let posts = [
         "/api/ai/accounts",
         "/api/ai/rename",
@@ -392,4 +394,380 @@ async fn migrations_run_concurrently_and_idempotently() {
     first.close().await;
     second.close().await;
     test_db.drop_database().await;
+}
+
+const HISTORY: &str = "/api/chat/history";
+const JSON: &str = "Content-Type: application/json";
+/// Most session events in one chat history page.
+const HISTORY_PAGE: usize = 40;
+
+/// Pairs a `kind` credential from documentation address `n`, so the
+/// pairing limiter never interferes.
+async fn paired(auth: &Auth, kind: Kind, n: u8) -> Credentials {
+    let token = auth.issue(kind).await.expect("issue a pairing token");
+    auth.redeem(&token, kind, IpAddr::V4(Ipv4Addr::new(192, 0, 2, n)))
+        .await
+        .expect("redeem the pairing token")
+}
+
+fn bearer(credentials: &Credentials) -> String {
+    format!("Authorization: Bearer {}", credentials.key)
+}
+
+/// A bot named `name` with its session; returns both IDs.
+async fn chat_session(pool: &PgPool, device: i64, name: &str) -> (i64, i64) {
+    let bot: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.bots (name, created_by) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(name)
+    .bind(device)
+    .fetch_one(pool)
+    .await
+    .expect("create a bot");
+    let session =
+        sqlx::query_scalar("INSERT INTO croffle.sessions (bot_id) VALUES ($1) RETURNING id")
+            .bind(bot)
+            .fetch_one(pool)
+            .await
+            .expect("create a session");
+    (bot, session)
+}
+
+/// Stores `event` as a raw event row and returns it with its cursor, as
+/// chat history answers it.
+async fn store(pool: &PgPool, mut event: Value) -> Value {
+    let id = |field: &str| event[field].as_i64().expect("an ID field");
+    let cursor: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.events (actor_id, kind, bot_id, session_id, approval_id, text) \
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING cursor",
+    )
+    .bind(id("actor_id"))
+    .bind(event["kind"].as_str().expect("a kind"))
+    .bind(id("bot_id"))
+    .bind(id("session_id"))
+    .bind(id("approval_id"))
+    .bind(event["text"].as_str().expect("a text"))
+    .fetch_one(pool)
+    .await
+    .expect("store an event");
+    event["cursor"] = json!(cursor);
+    event
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Page {
+    events: Vec<Value>,
+    more: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Toward {
+    Before(i64),
+    After(i64),
+}
+
+impl Toward {
+    fn body(self, session: i64) -> Value {
+        match self {
+            Self::Before(cursor) => json!({"session_id": session, "before": cursor}),
+            Self::After(cursor) => json!({"session_id": session, "after": cursor}),
+        }
+    }
+
+    /// The page the contract demands of a session holding `all`, oldest
+    /// first: the at most [`HISTORY_PAGE`] events nearest the exclusive
+    /// cursor, and whether more lie beyond them in that direction.
+    fn expected(self, all: &[Value]) -> Page {
+        let cursor = |event: &&Value| event["cursor"].as_i64().expect("a cursor");
+        let (events, more) = match self {
+            Self::Before(before) => {
+                let older: Vec<&Value> = all.iter().filter(|e| cursor(e) < before).collect();
+                let start = older.len().saturating_sub(HISTORY_PAGE);
+                (older[start..].to_vec(), start > 0)
+            }
+            Self::After(after) => {
+                let newer: Vec<&Value> = all.iter().filter(|e| cursor(e) > after).collect();
+                let end = newer.len().min(HISTORY_PAGE);
+                (newer[..end].to_vec(), newer.len() > end)
+            }
+        };
+        Page {
+            events: events.into_iter().cloned().collect(),
+            more,
+        }
+    }
+}
+
+async fn history(addr: SocketAddr, key: &str, body: &Value) -> Page {
+    let response =
+        support::request_with_body(addr, "POST", HISTORY, &[JSON, key], &body.to_string()).await;
+    assert_eq!(response.status, 200, "{body}: {response:?}");
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/json"),
+        "{response:?}"
+    );
+    response.assert_security_headers();
+    serde_json::from_str(&response.body).expect("a history page")
+}
+
+/// Chat history admits only an active paired device, on the engine's own
+/// origin, without a query, with a bounded JSON body naming an existing
+/// session and exactly one positive `before` or nonnegative `after`
+/// cursor; credentials are checked before the body is read.
+#[tokio::test]
+async fn chat_history_admits_only_active_devices_and_strict_bodies() {
+    const UNAUTHORIZED: &str = r#"{"error":"unauthorized"}"#;
+    const FORBIDDEN: &str = r#"{"error":"forbidden"}"#;
+    const INVALID: &str = r#"{"error":"invalid"}"#;
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let auth = Auth::new(harness.pool.clone());
+    let node = bearer(&paired(&auth, Kind::Node, 1).await);
+    let revoked = paired(&auth, Kind::Device, 2).await;
+    auth.revoke(revoked.id).await.expect("revoke the device");
+    let revoked = bearer(&revoked);
+    let credentials = paired(&auth, Kind::Device, 3).await;
+    let device = bearer(&credentials);
+    let (_, session) = chat_session(&harness.pool, credentials.id, "a").await;
+    let valid = json!({"session_id": session, "after": 0}).to_string();
+
+    // A body that is not JSON shows the credential is checked first.
+    for headers in [
+        vec![JSON],
+        vec![JSON, revoked.as_str()],
+        vec![JSON, "Authorization: Bearer not-a-key"],
+        vec![JSON, device.as_str(), device.as_str()],
+    ] {
+        support::request_with_body(addr, "POST", HISTORY, &headers, "not json")
+            .await
+            .assert_json(401, UNAUTHORIZED);
+    }
+    support::request_with_body(addr, "POST", HISTORY, &[JSON, &node], "not json")
+        .await
+        .assert_json(403, FORBIDDEN);
+    support::request_with_body(
+        addr,
+        "POST",
+        &format!("{HISTORY}?after=0"),
+        &[JSON, &device],
+        &valid,
+    )
+    .await
+    .assert_json(400, INVALID);
+    support::request_with_body(
+        addr,
+        "POST",
+        HISTORY,
+        &[JSON, &device, "Origin: https://attacker.example.com"],
+        &valid,
+    )
+    .await
+    .assert_json(403, FORBIDDEN);
+    support::request(addr, "GET", HISTORY, &[&device])
+        .await
+        .assert_json(405, r#"{"error":"method_not_allowed"}"#);
+    support::request_with_body(addr, "POST", HISTORY, &[&device], &valid)
+        .await
+        .assert_json(415, r#"{"error":"unsupported_media_type"}"#);
+    let oversized = format!(
+        r#"{{"session_id":{session},"after":0,"pad":"{}"}}"#,
+        "a".repeat(croffle_engine::http::MAX_JSON_BYTES)
+    );
+    support::request_with_body(addr, "POST", HISTORY, &[JSON, &device], &oversized)
+        .await
+        .assert_json(413, r#"{"error":"payload_too_large"}"#);
+
+    let unknown = session + 1000;
+    for body in [
+        "[1]".to_owned(),
+        format!(r#"{{"session_id":{session}}}"#),
+        format!(r#"{{"session_id":{session},"before":5,"after":1}}"#),
+        format!(r#"{{"session_id":{session},"before":null}}"#),
+        r#"{"session_id":0,"after":0}"#.to_owned(),
+        format!(r#"{{"session_id":{session},"before":0}}"#),
+        format!(r#"{{"session_id":{session},"after":-1}}"#),
+        format!(r#"{{"session_id":"{session}","after":0}}"#),
+        format!(r#"{{"session_id":{session},"after":1.5}}"#),
+        format!(r#"{{"session_id":{session},"before":9223372036854775808}}"#),
+        format!(r#"{{"session_id":{session},"after":0,"limit":10}}"#),
+        format!(r#"{{"session_id":{session},"after":0,"after":0}}"#),
+        format!("{valid}{{}}"),
+        format!(r#"{{"session_id":{unknown},"after":0}}"#),
+    ] {
+        support::request_with_body(addr, "POST", HISTORY, &[JSON, &device], &body)
+            .await
+            .assert_json(400, INVALID);
+    }
+
+    // A session without events answers an exhausted empty page each way.
+    let empty = Page {
+        events: Vec::new(),
+        more: false,
+    };
+    for toward in [Toward::Before(i64::MAX), Toward::After(0)] {
+        assert_eq!(history(addr, &device, &toward.body(session)).await, empty);
+    }
+    // Revocation takes effect on the next request.
+    auth.revoke(credentials.id)
+        .await
+        .expect("revoke the device");
+    support::request_with_body(addr, "POST", HISTORY, &[JSON, &device], &valid)
+        .await
+        .assert_json(401, UNAUTHORIZED);
+    harness.finish().await;
+}
+
+/// Chat history pages one session's raw event rows, turn markers and
+/// approvals included, oldest first in both directions: each page holds the
+/// at most 40 events nearest its exclusive cursor, which may fall on a gap or
+/// on another session's or a global event; consecutive pages meet without a
+/// gap or an overlap, and `more` is false exactly when that direction is
+/// exhausted.
+#[tokio::test]
+async fn chat_history_pages_one_session_each_way_without_gaps_or_overlap() {
+    const KINDS: [&str; 5] = [
+        "user",
+        "ai_started",
+        "ai_delta",
+        "ai_done",
+        "approval_requested",
+    ];
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let pool = &harness.pool;
+    let auth = Auth::new(pool.clone());
+    let device = paired(&auth, Kind::Device, 1).await;
+    let other = paired(&auth, Kind::Device, 2).await;
+    let key = bearer(&device);
+    let (bot_a, a) = chat_session(pool, device.id, "a").await;
+    let (bot_b, b) = chat_session(pool, device.id, "b").await;
+    let row = |actor: i64, kind: &str, bot: i64, session: i64, approval: usize, text: String| {
+        json!({
+            "actor_id": actor,
+            "kind": kind,
+            "bot_id": bot,
+            "session_id": session,
+            "approval_id": approval,
+            "text": text,
+        })
+    };
+
+    // 81 events of A, interleaved with B's, a global event, and the gap a
+    // rolled-back writer leaves.
+    let (mut in_a, mut in_b, mut global, mut gap) = (Vec::new(), Vec::new(), 0, 0);
+    for i in 0..81_usize {
+        let kind = KINDS[i % KINDS.len()];
+        let actor = if i % 4 == 0 { other.id } else { device.id };
+        let approval = if kind == "approval_requested" {
+            i + 1
+        } else {
+            0
+        };
+        let text = format!("a{i} \"quoted\" \\ ✓\n");
+        in_a.push(store(pool, row(actor, kind, bot_a, a, approval, text)).await);
+        if i % 4 == 0 {
+            let text = format!("b{i}");
+            in_b.push(store(pool, row(device.id, "user", bot_b, b, 0, text)).await);
+        }
+        if i == 10 {
+            let event = row(device.id, "bot_created", bot_a, 0, 0, String::new());
+            global = store(pool, event).await["cursor"]
+                .as_i64()
+                .expect("a cursor");
+        }
+        if i == 20 {
+            let mut tx = pool.begin().await.expect("begin");
+            gap = sqlx::query_scalar(
+                "INSERT INTO croffle.events (actor_id, kind, bot_id, session_id, approval_id, text) \
+                 VALUES ($1, 'user', $2, $3, 0, 'lost') RETURNING cursor",
+            )
+            .bind(device.id)
+            .bind(bot_a)
+            .bind(a)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("store an event that is rolled back");
+            tx.rollback().await.expect("roll back");
+        }
+    }
+    let at = |i: usize| in_a[i]["cursor"].as_i64().expect("a cursor");
+
+    // Walking either way joins the pages into exactly the session.
+    let (mut pages, mut before) = (Vec::new(), i64::MAX);
+    while pages.len() < 4 {
+        let page = history(addr, &key, &Toward::Before(before).body(a)).await;
+        before = page
+            .events
+            .first()
+            .map_or(0, |e| e["cursor"].as_i64().expect("a cursor"));
+        pages.insert(0, page.events);
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(pages.iter().map(Vec::len).collect::<Vec<_>>(), [1, 40, 40]);
+    assert_eq!(pages.concat(), in_a);
+    let (mut pages, mut after) = (Vec::new(), 0);
+    while pages.len() < 4 {
+        let page = history(addr, &key, &Toward::After(after).body(a)).await;
+        after = page
+            .events
+            .last()
+            .map_or(0, |e| e["cursor"].as_i64().expect("a cursor"));
+        pages.push(page.events);
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(pages.iter().map(Vec::len).collect::<Vec<_>>(), [40, 40, 1]);
+    assert_eq!(pages.concat(), in_a);
+
+    // Endpoints, exactly 40 versus 41 beyond the cursor, and cursors that
+    // are not the session's.
+    let foreign = in_b[10]["cursor"].as_i64().expect("a cursor");
+    for toward in [
+        Toward::Before(at(0)),
+        Toward::Before(at(40)),
+        Toward::Before(at(41)),
+        Toward::After(at(39)),
+        Toward::After(at(40)),
+        Toward::After(at(80)),
+        Toward::Before(gap),
+        Toward::After(gap),
+        Toward::Before(foreign),
+        Toward::After(foreign),
+        Toward::Before(global),
+        Toward::After(global),
+    ] {
+        assert_eq!(
+            history(addr, &key, &toward.body(a)).await,
+            toward.expected(&in_a),
+            "{toward:?}"
+        );
+    }
+    assert_eq!(
+        history(addr, &key, &Toward::Before(i64::MAX).body(b)).await,
+        Page {
+            events: in_b,
+            more: false
+        }
+    );
+
+    // The live tail is exhausted until the session grows.
+    let tail = Toward::After(at(80)).body(a);
+    let newest = store(
+        pool,
+        row(other.id, "ai_started", bot_a, a, 0, String::new()),
+    )
+    .await;
+    assert_eq!(
+        history(addr, &key, &tail).await,
+        Page {
+            events: vec![newest],
+            more: false
+        }
+    );
+    harness.finish().await;
 }
