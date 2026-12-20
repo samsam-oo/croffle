@@ -514,12 +514,7 @@ async fn open(engine: &Engine) -> Result<Stream, &'static str> {
                 .map_err(|_| "could not resolve the engine host")?
                 .collect(),
         };
-        // Plain HTTP to `localhost` must stay on this machine.
-        if !engine.tls()
-            && !addrs
-                .iter()
-                .all(|addr| addr.ip().to_canonical().is_loopback())
-        {
+        if !engine.tls() && !plain_stays_local(&host, &addrs) {
             return Err(PLAIN_HTTP);
         }
         for addr in addrs {
@@ -549,6 +544,18 @@ async fn open(engine: &Engine) -> Result<Stream, &'static str> {
     .map_err(|_| UNREACHABLE)?
     .map_err(|_| "TLS handshake with the engine failed (is its certificate trusted?)")?;
     Ok(Box::new(tls))
+}
+
+/// Whether plain HTTP may connect to `addrs`, resolved from `host`: the name
+/// `localhost` must stay on this machine. IP literals already passed
+/// `trusted_plain` when the engine was checked.
+fn plain_stays_local(host: &Host<&str>, addrs: &[SocketAddr]) -> bool {
+    match host {
+        Host::Domain(_) => addrs
+            .iter()
+            .all(|addr| addr.ip().to_canonical().is_loopback()),
+        Host::Ipv4(_) | Host::Ipv6(_) => true,
+    }
 }
 
 /// TLS client settings over the operating system trust store, loaded once.
@@ -1004,6 +1011,53 @@ mod tests {
             "https://engine.example.com/".to_owned(),
         ] {
             assert!(parse_link(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn plain_http_keeps_localhost_on_this_machine_and_admits_local_literals() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        let admits = |origin: &str, ips: &[IpAddr]| {
+            let engine = Engine::parse(origin).expect(origin);
+            let addrs: Vec<SocketAddr> = ips.iter().map(|&ip| SocketAddr::new(ip, 8080)).collect();
+            plain_stays_local(&engine.url.host().expect(origin), &addrs)
+        };
+        let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let loopback6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+        let mapped = IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped());
+        let home = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20));
+        let office = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        let unique_local = IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1));
+
+        for ips in [
+            &[loopback][..],
+            &[loopback6],
+            &[mapped],
+            &[loopback, loopback6],
+        ] {
+            assert!(admits("http://localhost:8080", ips), "{ips:?}");
+        }
+        for ips in [
+            &[home][..],
+            &[unique_local],
+            &[loopback, office],
+            &[office, loopback6],
+        ] {
+            assert!(!admits("http://localhost:8080", ips), "{ips:?}");
+        }
+        for ip in [loopback, loopback6, home, office, unique_local] {
+            let origin = format!("http://{}", SocketAddr::new(ip, 8080));
+            assert!(admits(&origin, &[ip]), "{origin}");
+        }
+
+        let public = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
+        let public6 = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1));
+        for origin in [
+            format!("http://{}", SocketAddr::new(public, 8080)),
+            format!("http://{}", SocketAddr::new(public6, 8080)),
+            "http://engine.example.com:8080".to_owned(),
+        ] {
+            assert_eq!(Engine::parse(&origin), Err(PLAIN_HTTP), "{origin}");
         }
     }
 
