@@ -16,6 +16,12 @@
 //!
 //! The node key lives only in the state file and the `auth` frame; it is
 //! never logged or passed to a child process.
+//!
+//! The computer's host name (see [`crate::host`]) is the node's default name
+//! in the app. It is sent only in the `auth` frame, beside the node key, and
+//! only to an engine that announces [`wire::HOSTNAME_HEADER`] when it accepts
+//! the link; older engines refuse the field. The pairing request never
+//! carries it.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -46,11 +52,18 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use url::{Host, Position, Url};
 
+use crate::mcp::Computer;
 use crate::screen::Screen;
 use crate::wire::{self, Frame};
 
-/// Scopes offered when `CROFFLE_NODE_SCOPES` is unset.
-pub const DEFAULT_SCOPES: u32 = wire::SHELL | wire::FILES;
+/// Scopes offered when `CROFFLE_NODE_SCOPES` is unset: `shell` and `files`,
+/// plus `screen` on macOS, where the node serves its own screen. `browser` is
+/// never among them. The engine still has to grant each one.
+pub const DEFAULT_SCOPES: u32 = if cfg!(target_os = "macos") {
+    wire::SHELL | wire::FILES | wire::SCREEN
+} else {
+    wire::SHELL | wire::FILES
+};
 /// MCP tasks served at once per link; more get a "node busy" error.
 pub const MAX_TASKS: usize = 4;
 /// Shortest and longest wait before reconnecting after a failure.
@@ -75,7 +88,7 @@ const BAD_ENGINE: &str = "invalid engine URL: expected a bare http or https orig
 const PLAIN_HTTP: &str =
     "plain http is allowed only for localhost or a loopback, private, or link-local IP address";
 const BAD_SCOPES: &str =
-    "invalid CROFFLE_NODE_SCOPES: use none or a comma list of shell, files, screen";
+    "invalid CROFFLE_NODE_SCOPES: use none or a comma list of shell, files, screen, browser";
 const BAD_STATE: &str = "the state file is not a valid croffle node state";
 const UNREACHABLE: &str = "could not connect to the engine";
 const PAIR_FAILED: &str = "pairing request failed";
@@ -87,7 +100,8 @@ const NOT_ABSOLUTE: &str = "CROFFLE_NODE_STATE must be an absolute file path";
 const LOST: &str = "the link to the engine was lost";
 
 /// Parses `CROFFLE_NODE_SCOPES`: unset means [`DEFAULT_SCOPES`], `none` means
-/// no scope, otherwise a comma list of distinct `shell`, `files`, `screen`.
+/// no scope, otherwise a comma list of distinct `shell`, `files`, `screen`,
+/// `browser`.
 pub fn parse_scopes(text: Option<&str>) -> Result<u32, &'static str> {
     let Some(text) = text else {
         return Ok(DEFAULT_SCOPES);
@@ -101,6 +115,7 @@ pub fn parse_scopes(text: Option<&str>) -> Result<u32, &'static str> {
             "shell" => wire::SHELL,
             "files" => wire::FILES,
             "screen" => wire::SCREEN,
+            "browser" => wire::BROWSER,
             _ => return Err(BAD_SCOPES),
         };
         if scopes & bit != 0 {
@@ -117,6 +132,7 @@ pub fn scope_names(scopes: u32) -> String {
         (wire::SHELL, "shell"),
         (wire::FILES, "files"),
         (wire::SCREEN, "screen"),
+        (wire::BROWSER, "browser"),
     ]
     .into_iter()
     .filter(|(bit, _)| scopes & bit != 0)
@@ -479,19 +495,32 @@ pub struct Config {
     state: State,
     root: PathBuf,
     scopes: u32,
+    computer: Computer,
 }
 
 impl Config {
     /// Loads the state file and checks the working directory. `scopes` are
-    /// the locally offered capabilities.
-    pub fn new(state: &Path, root: &Path, scopes: u32) -> Result<Self, &'static str> {
+    /// the locally offered capabilities and `computer` the local Computer
+    /// Use checked once for them (see [`Computer`]).
+    pub fn new(
+        state: &Path,
+        root: &Path,
+        scopes: u32,
+        computer: Computer,
+    ) -> Result<Self, &'static str> {
         // Load first: without a pairing, the root does not matter yet.
         let state_file = State::load(state)?;
         Ok(Self {
             root: check_root(root, state)?,
             state: state_file,
             scopes,
+            computer,
         })
+    }
+
+    /// Local Computer Use; its `Display` is the start-up summary line.
+    pub fn computer(&self) -> &Computer {
+        &self.computer
     }
 }
 
@@ -709,15 +738,18 @@ fn report(message: &str) {
 async fn session(config: &Arc<Config>, shutdown: &mut watch::Receiver<bool>) -> Outcome {
     let connect = async {
         let io = open(&config.state.engine).await?;
+        // Only outgoing `result` frames may carry an image; nothing the
+        // engine sends needs that room.
+        let inbound = wire::MAX_FRAME - wire::MAX_IMAGE;
         let limits = WebSocketConfig::default()
-            .max_message_size(Some(wire::MAX_FRAME))
-            .max_frame_size(Some(wire::MAX_FRAME));
+            .max_message_size(Some(inbound))
+            .max_frame_size(Some(inbound));
         let handshake = tokio_tungstenite::client_async_with_config(
             config.state.engine.socket_url(),
             io,
             Some(limits),
         );
-        let (mut socket, _) = timeout(HANDSHAKE_TIMEOUT, handshake)
+        let (mut socket, response) = timeout(HANDSHAKE_TIMEOUT, handshake)
             .await
             .map_err(|_| UNREACHABLE)?
             .map_err(|_| "the engine refused the node link")?;
@@ -725,6 +757,12 @@ async fn session(config: &Arc<Config>, shutdown: &mut watch::Receiver<bool>) -> 
             kind: "auth".to_owned(),
             text: config.state.key.clone(),
             scopes: config.scopes,
+            // Read anew for every link, so a renamed computer shows up.
+            hostname: if response.headers().contains_key(wire::HOSTNAME_HEADER) {
+                crate::host::name()
+            } else {
+                String::new()
+            },
             ..Frame::default()
         };
         let auth = wire::encode(&auth).map_err(|_| PROTOCOL)?;
@@ -866,16 +904,24 @@ async fn serve(
             "task" => {
                 let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
                     // Dropped when the queue is full; the engine times out.
-                    let _ = tx.try_send(reply(frame.id, busy(frame.id)));
+                    let _ = tx.try_send(reply(frame.id, busy(frame.id), Vec::new()));
                     continue;
                 };
                 let config = Arc::clone(config);
                 let tx = tx.clone();
                 tasks.spawn(async move {
-                    let text =
-                        crate::mcp::handle(&config.root, effective, frame.id, &frame.text).await;
+                    let response = crate::mcp::handle(
+                        &config.root,
+                        effective,
+                        frame.id,
+                        &frame.text,
+                        &config.computer,
+                    )
+                    .await;
                     // A closed queue means the link is gone; nothing to tell.
-                    let _ = tx.send(reply(frame.id, text)).await;
+                    let _ = tx
+                        .send(reply(frame.id, response.text, response.image))
+                        .await;
                     drop(permit);
                 });
             }
@@ -889,17 +935,20 @@ async fn serve(
     }
 }
 
-/// A `result` frame, replaced by a JSON-RPC error when it would not fit.
-fn reply(id: u64, text: String) -> Frame {
-    let text = if text.is_empty() || text.len() > wire::MAX_TEXT {
-        error_response(id, "result too large")
-    } else {
-        text
-    };
+/// A `result` frame with `image` as its data, replaced by a JSON-RPC error
+/// without data when either would not fit.
+fn reply(id: u64, text: String, image: Vec<u8>) -> Frame {
+    let (text, data) =
+        if text.is_empty() || text.len() > wire::MAX_TEXT || image.len() > wire::MAX_IMAGE {
+            (error_response(id, "result too large"), Vec::new())
+        } else {
+            (text, image)
+        };
     Frame {
         kind: "result".to_owned(),
         id,
         text,
+        data,
         ..Frame::default()
     }
 }
@@ -952,16 +1001,23 @@ mod tests {
     const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     #[test]
-    fn scopes_default_to_shell_and_files_and_parse_strictly() {
-        assert_eq!(parse_scopes(None), Ok(wire::SHELL | wire::FILES));
+    fn scopes_default_per_platform_and_parse_strictly() {
+        let default = if cfg!(target_os = "macos") {
+            wire::SHELL | wire::FILES | wire::SCREEN
+        } else {
+            wire::SHELL | wire::FILES
+        };
+        assert_eq!(parse_scopes(None), Ok(default));
         assert_eq!(parse_scopes(Some("none")), Ok(0));
         assert_eq!(parse_scopes(Some("screen")), Ok(wire::SCREEN));
         assert_eq!(parse_scopes(Some("files,shell,screen")), Ok(7));
+        assert_eq!(parse_scopes(Some("browser")), Ok(wire::BROWSER));
         for bad in [
             "",
             "shell,",
             ",shell",
             "shell,shell",
+            "browser,browser",
             "Shell",
             "shell files",
             "all",
@@ -970,7 +1026,7 @@ mod tests {
             assert_eq!(parse_scopes(Some(bad)), Err(BAD_SCOPES), "{bad:?}");
         }
         assert_eq!(scope_names(0), "none");
-        assert_eq!(scope_names(7), "shell,files,screen");
+        assert_eq!(scope_names(wire::ALL), "shell,files,screen,browser");
     }
 
     #[test]
@@ -1156,11 +1212,32 @@ mod tests {
 
     #[test]
     fn replies_stay_within_the_wire_bound() {
-        let frame = reply(9, "x".repeat(wire::MAX_TEXT + 1));
+        let frame = reply(9, "x".repeat(wire::MAX_TEXT + 1), Vec::new());
         let error: serde_json::Value = serde_json::from_str(&frame.text).expect("json");
         assert_eq!(error["id"], 9);
         assert_eq!(error["error"]["message"], "result too large");
         assert!(wire::encode(&frame).is_ok());
-        assert_eq!(reply(9, "{}".to_owned()).text, "{}");
+        assert_eq!(reply(9, "{}".to_owned(), Vec::new()).text, "{}");
+    }
+
+    #[test]
+    fn replies_carry_an_image_only_beside_text_that_fits() {
+        let mut png =
+            b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89"
+                .to_vec();
+        png.extend_from_slice(b"\0\0\0\0IEND\xae\x42\x60\x82");
+        let frame = reply(9, "{}".to_owned(), png.clone());
+        assert_eq!((frame.text.as_str(), &frame.data), ("{}", &png));
+        let raw = wire::encode(&frame).expect("result with image encodes");
+        assert_eq!(wire::decode(&raw).map(|frame| frame.data), Ok(png.clone()));
+        // Text too large: the error replaces it and the image is dropped.
+        let frame = reply(9, "x".repeat(wire::MAX_TEXT + 1), png);
+        assert!(frame.data.is_empty());
+        assert!(frame.text.contains("result too large"));
+        // An image over the cap is never sent.
+        let frame = reply(9, "{}".to_owned(), vec![0; wire::MAX_IMAGE + 1]);
+        assert!(frame.data.is_empty());
+        assert!(frame.text.contains("result too large"));
+        assert!(wire::encode(&frame).is_ok());
     }
 }

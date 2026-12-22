@@ -10,10 +10,34 @@
 //!   `CROFFLE_NODE_STATE`). The engine keeps the node pending until it is
 //!   approved in the app.
 //! - `croffle-node run` keeps the outbound engine link up, serving the
-//!   capabilities in `CROFFLE_NODE_SCOPES` (default `shell,files`) that the
+//!   capabilities in `CROFFLE_NODE_SCOPES` (default `shell,files`, plus
+//!   `screen` on macOS; `none` or an explicit list always wins) that the
 //!   engine granted, inside `CROFFLE_NODE_ROOT`. The root has no default on
-//!   purpose: the operator picks what the node's tools may touch. `SIGINT`
-//!   or `SIGTERM` closes the link and exits with status 0.
+//!   purpose: the operator picks what the node's tools may touch. The screen
+//!   is the node's own on macOS, or the loopback VNC server named by
+//!   `CROFFLE_VNC_PORT` on any platform (see [`croffle_node::screen`]).
+//!   Once the state file and root are accepted, it prints one stderr line
+//!   saying whether the AI's Computer Use is on (with the cua-driver path)
+//!   or off and why (see [`croffle_node::mcp::Computer`]). Plain `run`
+//!   takes the driver only from `CROFFLE_CUA_DRIVER`. When the scopes offer
+//!   `browser`, which is never a default, a second line says whether the
+//!   bots' browsers are on (see [`croffle_node::mcp::browser_summary`]).
+//!   `SIGINT` or `SIGTERM` closes the link, then any open bot browsers, and
+//!   exits with status 0.
+//! - `croffle-node run --computer-use` (macOS only) is `run` with Computer
+//!   Use through a Cua-signed app: the `CuaDriver.app` beside the real
+//!   `croffle-node` executable, as in croffle's macOS bundle, or, only when
+//!   nothing is there, `/Applications/CuaDriver.app`, which croffle's
+//!   `install-macos.sh` installs. It is checked at start, before the state
+//!   file, and any problem fails the start with the next step instead of
+//!   running with Computer Use off or with another copy: the app missing,
+//!   modified, or not signed by Cua (team `YCK386LBJ7`, identifier
+//!   `com.trycua.driver`), a bundled app older than 0.78.0, or the screen
+//!   scope left out of `CROFFLE_NODE_SCOPES`. The bundled app's service
+//!   runs from before the link starts until the node ends, on a socket in a
+//!   private directory of this run, and its own window asks for the macOS
+//!   permissions it lacks. It ignores `CROFFLE_CUA_DRIVER` entirely.
+//!   Elsewhere the flag is refused.
 //!
 //! Any other invocation prints the usage and exits with status 64; failures
 //! print one line on stderr and exit with status 1. Arguments and
@@ -26,10 +50,18 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use croffle_node::client::{self, Config, State};
+use croffle_node::mcp::{self, Computer, NEEDS_PERMISSIONS, NOT_MACOS};
 use croffle_node::paths::StatePath;
 use tokio::sync::watch;
 
 const VERSION_LINE: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"));
+#[cfg(target_os = "macos")]
+const USAGE: &str = concat!(
+    "usage: ",
+    env!("CARGO_PKG_NAME"),
+    " [--version | pair | run [--computer-use]]"
+);
+#[cfg(not(target_os = "macos"))]
 const USAGE: &str = concat!(
     "usage: ",
     env!("CARGO_PKG_NAME"),
@@ -46,7 +78,10 @@ const SCOPES_ENV: &str = "CROFFLE_NODE_SCOPES";
 enum Command {
     Version,
     Pair,
-    Run,
+    /// `run`, with `--computer-use` when `computer_use`.
+    Run {
+        computer_use: bool,
+    },
     Usage,
 }
 
@@ -56,10 +91,15 @@ where
     I: IntoIterator<Item = OsString>,
 {
     let mut args = args.into_iter();
-    match (args.next(), args.next()) {
-        (Some(first), None) if first == "--version" => Command::Version,
-        (Some(first), None) if first == "pair" => Command::Pair,
-        (Some(first), None) if first == "run" => Command::Run,
+    match (args.next(), args.next(), args.next()) {
+        (Some(first), None, None) if first == "--version" => Command::Version,
+        (Some(first), None, None) if first == "pair" => Command::Pair,
+        (Some(first), None, None) if first == "run" => Command::Run {
+            computer_use: false,
+        },
+        (Some(first), Some(flag), None) if first == "run" && flag == "--computer-use" => {
+            Command::Run { computer_use: true }
+        }
         _ => Command::Usage,
     }
 }
@@ -78,7 +118,7 @@ fn main() -> ExitCode {
             return ExitCode::from(EXIT_USAGE);
         }
         Command::Pair => pair(),
-        Command::Run => run(),
+        Command::Run { computer_use } => run(computer_use),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -143,7 +183,10 @@ fn pair() -> Result<(), String> {
     .map_err(|_| "could not write to stdout".to_owned())
 }
 
-fn run() -> Result<(), String> {
+fn run(computer_use: bool) -> Result<(), String> {
+    if computer_use && !cfg!(target_os = "macos") {
+        return Err(NOT_MACOS.to_owned());
+    }
     let state_path = StatePath::from_env()?;
     state_path.prepare(false)?;
     let path = state_path.file();
@@ -158,7 +201,17 @@ fn run() -> Result<(), String> {
             value.to_str().ok_or("CROFFLE_NODE_SCOPES must be UTF-8")?,
         ))?,
     };
-    let config = Config::new(path, &root, scopes).map_err(at(path))?;
+    let computer = if computer_use {
+        Computer::signed_app(scopes)?
+    } else {
+        Computer::from_env(scopes)
+    };
+    let config = Config::new(path, &root, scopes, computer).map_err(at(path))?;
+    eprintln!("croffle-node: {}", config.computer());
+    if let Some(summary) = mcp::browser_summary(scopes) {
+        eprintln!("croffle-node: {summary}");
+    }
+    let app = config.computer().app();
     runtime()?.block_on(async {
         let (stop, stopped) = watch::channel(false);
         let signal = shutdown_signal()?;
@@ -167,7 +220,21 @@ fn run() -> Result<(), String> {
             // `run` holds the receiver until it returns.
             let _ = stop.send(true);
         });
-        client::run(config, stopped).await?;
+        let ended = async {
+            if let Some(app) = &app
+                && !app.start().await?
+            {
+                eprintln!("croffle-node: {NEEDS_PERMISSIONS}");
+            }
+            client::run(config, stopped).await
+        }
+        .await;
+        // However the link ended, browsers must save their profiles first.
+        mcp::close_browsers().await;
+        if let Some(app) = &app {
+            app.stop().await;
+        }
+        ended?;
         eprintln!("croffle-node: stopped");
         Ok::<(), String>(())
     })
@@ -218,7 +285,16 @@ mod tests {
     fn accepts_exactly_one_known_command() {
         assert_eq!(parse(args(&["--version"])), Command::Version);
         assert_eq!(parse(args(&["pair"])), Command::Pair);
-        assert_eq!(parse(args(&["run"])), Command::Run);
+        assert_eq!(
+            parse(args(&["run"])),
+            Command::Run {
+                computer_use: false
+            }
+        );
+        assert_eq!(
+            parse(args(&["run", "--computer-use"])),
+            Command::Run { computer_use: true }
+        );
     }
 
     #[test]
@@ -234,6 +310,12 @@ mod tests {
             &["connect", "--version"],
             &["pair", "https://engine.example.com/#pair=x"],
             &["run", "--now"],
+            &["run", "--computer-use", "--computer-use"],
+            &["run", "--computer-use=1"],
+            &["run", "--Computer-Use"],
+            &["--computer-use", "run"],
+            &["--computer-use"],
+            &["pair", "--computer-use"],
             &["Run"],
         ] {
             assert_eq!(parse(args(case)), Command::Usage, "{case:?}");

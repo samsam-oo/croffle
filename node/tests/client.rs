@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use croffle_node::client::{self, Config, Engine, State};
+use croffle_node::host;
+use croffle_node::mcp::Computer;
 use croffle_node::wire::{self, Frame};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -14,8 +16,9 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role};
 
 const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 const KEY: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
@@ -208,11 +211,11 @@ fn state_file_is_fresh_private_and_checked_on_load() {
     assert!(again.save(&paths.state).is_err(), "never replaced");
     assert_eq!(State::load(&paths.state).expect("loaded").id(), 4);
     assert!(State::load(Path::new("relative.state")).is_err());
-    assert!(Config::new(&paths.state, &paths.root, 0).is_ok());
+    assert!(Config::new(&paths.state, &paths.root, 0, Computer::from_env(0)).is_ok());
     let nested = paths.root.join("node.state");
     save(&nested, "https://engine.example.com");
     assert_eq!(
-        Config::new(&nested, &paths.root, 0).map(|_| ()),
+        Config::new(&nested, &paths.root, 0, Computer::from_env(0)).map(|_| ()),
         Err("the state file must be outside CROFFLE_NODE_ROOT")
     );
 }
@@ -302,7 +305,13 @@ fn start(
     scopes: u32,
 ) -> (watch::Sender<bool>, JoinHandle<Result<(), &'static str>>) {
     save(&paths.state, origin);
-    let config = Config::new(&paths.state, &paths.root, scopes).expect("config");
+    let config = Config::new(
+        &paths.state,
+        &paths.root,
+        scopes,
+        Computer::from_env(scopes),
+    )
+    .expect("config");
     let (stop, stopped) = watch::channel(false);
     (stop, tokio::spawn(client::run(config, stopped)))
 }
@@ -310,6 +319,50 @@ fn start(
 async fn expect_auth(socket: &mut Socket, scopes: u32) {
     let auth = next_frame(socket).await;
     assert_eq!(auth, frame("auth", 0, KEY, scopes));
+}
+
+/// The mock engines above announce nothing, like engines from before host
+/// names, and get an `auth` without one; this one takes it.
+#[tokio::test]
+async fn host_name_goes_only_to_an_engine_that_takes_it() {
+    let paths = paths();
+    let (listener, origin) = bind().await;
+    let (stop, node) = start(&paths, &origin, wire::FILES);
+    let (mut stream, _) = timeout(WAIT, listener.accept())
+        .await
+        .expect("node connects")
+        .expect("accept");
+    let request = read_request(&mut stream).await;
+    let key = request
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("sec-websocket-key")
+                .then(|| value.trim())
+        })
+        .expect("websocket key");
+    let response = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nconnection: Upgrade\r\nupgrade: websocket\r\n\
+         sec-websocket-accept: {}\r\n{}: 1\r\n\r\n",
+        derive_accept_key(key.as_bytes()),
+        wire::HOSTNAME_HEADER
+    );
+    stream.write_all(response.as_bytes()).await.expect("write");
+    let mut socket = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
+    let auth = next_frame(&mut socket).await;
+    assert_eq!(
+        auth,
+        Frame {
+            hostname: host::name(),
+            ..frame("auth", 0, KEY, wire::FILES)
+        }
+    );
+    stop.send(true).expect("stop");
+    finish(socket).await;
+    assert_eq!(
+        timeout(WAIT, node).await.expect("stops").expect("join"),
+        Ok(())
+    );
 }
 
 #[tokio::test]
@@ -404,6 +457,32 @@ async fn pending_node_reconnects_when_the_grant_changes() {
         timeout(WAIT, node).await.expect("stops").expect("join"),
         Ok(())
     );
+}
+
+/// Screen streams need the scope both offered locally and granted by the
+/// engine; otherwise `open` is answered with `close` and nothing starts,
+/// whatever the platform's screen source.
+#[tokio::test]
+async fn screen_needs_the_local_offer_and_the_grant() {
+    for (offered, granted) in [
+        (wire::FILES | wire::SCREEN, wire::FILES),
+        (wire::FILES, wire::FILES | wire::SCREEN),
+    ] {
+        let paths = paths();
+        let (listener, origin) = bind().await;
+        let (stop, node) = start(&paths, &origin, offered);
+        let mut socket = accept(&listener).await;
+        expect_auth(&mut socket, offered).await;
+        send(&mut socket, frame("ready", 0, "", granted)).await;
+        send(&mut socket, frame("open", 5, "", 0)).await;
+        assert_eq!(next_frame(&mut socket).await, frame("close", 5, "", 0));
+        stop.send(true).expect("stop");
+        finish(socket).await;
+        assert_eq!(
+            timeout(WAIT, node).await.expect("stops").expect("join"),
+            Ok(())
+        );
+    }
 }
 
 #[tokio::test]

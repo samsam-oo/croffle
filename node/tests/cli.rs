@@ -6,6 +6,9 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const EXIT_USAGE: i32 = 64;
+#[cfg(target_os = "macos")]
+const USAGE: &str = "usage: croffle-node [--version | pair | run [--computer-use]]\n";
+#[cfg(not(target_os = "macos"))]
 const USAGE: &str = "usage: croffle-node [--version | pair | run]\n";
 const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 const KEY: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
@@ -83,6 +86,8 @@ fn other_invocations_fail_with_usage_and_no_stdout() {
         &["serve"],
         &["--version", "extra"],
         &["pair", "https://engine.example.com/#pair=x"],
+        &["run", "--computer-use", "extra"],
+        &["run", "--computer-use=/opt/cua-driver"],
     ] {
         let output = run(args);
         assert_eq!(output.status.code(), Some(EXIT_USAGE), "{args:?}");
@@ -149,6 +154,89 @@ fn commands_need_their_environment() {
             state.display()
         )
     );
+}
+
+/// `run --computer-use` is macOS only; elsewhere it is refused before any
+/// other check, with the plain `run` way to configure a driver.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn computer_use_flag_is_refused_off_macos() {
+    let output = run(&["run", "--computer-use"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        text(output.stderr),
+        "croffle-node: --computer-use is only available on macOS; elsewhere set \
+         CROFFLE_CUA_DRIVER to the absolute path of cua-driver and start with \
+         `croffle-node run`\n"
+    );
+}
+
+/// On macOS, `run --computer-use` fails the start, before the state file
+/// and the app are looked at, when the screen scope is left out. An
+/// exported `CROFFLE_CUA_DRIVER` neither enables it nor is mentioned.
+#[cfg(target_os = "macos")]
+#[test]
+fn computer_use_flag_needs_the_screen_scope_whatever_the_driver_setting() {
+    let dir = private_dir();
+    let root = private_dir();
+    let state = dir.path().join("node.state");
+    let driver = dir.path().join("cua-driver");
+    std::fs::write(&driver, "#!/bin/sh\n").expect("driver");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    }
+    let output = run_with(
+        &["run", "--computer-use"],
+        &[
+            ("CROFFLE_NODE_STATE", state.as_path()),
+            ("CROFFLE_NODE_ROOT", root.path()),
+            ("CROFFLE_NODE_SCOPES", Path::new("shell,files")),
+            ("CROFFLE_CUA_DRIVER", driver.as_path()),
+        ],
+        "",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        text(output.stderr),
+        "croffle-node: --computer-use needs the screen scope; leave CROFFLE_NODE_SCOPES unset \
+         or add screen to it\n"
+    );
+}
+
+/// On macOS, whatever is named `CuaDriver.app` beside the real executable is
+/// the app used, also through a link and from another directory; a broken
+/// one fails the start instead of falling back to `/Applications`.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_broken_app_beside_the_node_fails_the_start() {
+    let bundle = private_dir();
+    let elsewhere = private_dir();
+    let executable = bundle.path().join("croffle-node");
+    std::fs::copy(env!("CARGO_BIN_EXE_croffle-node"), &executable).expect("copy");
+    std::fs::create_dir(bundle.path().join("CuaDriver.app")).expect("app");
+    let link = elsewhere.path().join("croffle-node");
+    std::os::unix::fs::symlink(&executable, &link).expect("symlink");
+    for program in [&executable, &link] {
+        let output = Command::new(program)
+            .args(["run", "--computer-use"])
+            .env_clear()
+            .env("CROFFLE_NODE_STATE", elsewhere.path().join("node.state"))
+            .env("CROFFLE_NODE_ROOT", bundle.path())
+            .current_dir(elsewhere.path())
+            .stdin(Stdio::null())
+            .output()
+            .expect("failed to spawn croffle-node");
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            text(output.stderr),
+            "croffle-node: --computer-use needs the CuaDriver.app beside croffle-node \
+             unmodified and signed by Cua (com.trycua.driver, team YCK386LBJ7); unpack \
+             croffle's macOS bundle again\n"
+        );
+    }
 }
 
 /// A one-shot engine that pairs node `id` and returns the request it got.
@@ -389,7 +477,8 @@ async fn run_closes_the_link_and_exits_cleanly_on_sigterm() {
         .env_clear()
         .env("CROFFLE_NODE_STATE", state.as_path())
         .env("CROFFLE_NODE_ROOT", root.path())
-        .env("CROFFLE_NODE_SCOPES", "files")
+        .env("CROFFLE_NODE_SCOPES", "files,screen")
+        .env("CROFFLE_CUA_DRIVER", "relative-secret/cua-driver")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -410,7 +499,7 @@ async fn run_closes_the_link_and_exits_cleanly_on_sigterm() {
     let auth = wire::decode(&raw).expect("frame");
     assert_eq!(
         (auth.kind.as_str(), auth.text.as_str(), auth.scopes),
-        ("auth", KEY, wire::FILES)
+        ("auth", KEY, wire::FILES | wire::SCREEN)
     );
     let ready = Frame {
         kind: "ready".to_owned(),
@@ -472,5 +561,17 @@ async fn run_closes_the_link_and_exits_cleanly_on_sigterm() {
     seen.extend_from_slice(&rest);
     let log = String::from_utf8_lossy(&seen);
     assert!(log.contains("croffle-node: stopped"), "{log}");
+    // One Computer Use summary that never echoes a relative driver value.
+    assert_eq!(
+        log.matches(
+            "croffle-node: computer use off: CROFFLE_CUA_DRIVER is not an absolute path; set it \
+             to the absolute path of the cua-driver executable\n"
+        )
+        .count(),
+        1,
+        "{log}"
+    );
+    assert_eq!(log.matches("computer use").count(), 1, "{log}");
+    assert!(!log.contains("relative-secret"), "{log}");
     assert!(!log.contains(KEY), "the key is never logged");
 }

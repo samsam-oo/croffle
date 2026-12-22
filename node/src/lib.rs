@@ -8,6 +8,7 @@
 #[cfg(any(windows, test))]
 mod acl;
 pub mod client;
+pub mod host;
 pub mod mcp;
 pub mod ops;
 pub mod paths;
