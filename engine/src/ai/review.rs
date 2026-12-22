@@ -1,0 +1,224 @@
+//! Reviews: one-shot background runs of a bot's AI ([`Ai::review`]), and
+//! the one-shot run that the engine's own helper (module `assist`) shares
+//! with them.
+//!
+//! A review walks the bot's ordered steps like a chat turn, each account
+//! with its step's model and the same sign-in checks and fallback, but
+//! never with a message's model override, and as a separate
+//! provider session: no `croffle` tool and no channel helper, a new
+//! ephemeral thread or unsaved session every time (never resumed, never
+//! stored), and the prompt sent as given, without SOUL or MEMORY. It gives
+//! way to the foreground: while a chat turn holds the bot's session it does
+//! not start, and one that starts meanwhile ends it.
+//!
+//! [`Ai::answer`] is the same isolated run without giving way, for the
+//! conversations of managed channels ([`crate::channels`]).
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use sqlx::PgPool;
+use tokio::sync::mpsc;
+
+use super::data::{self, Attempt, Provider};
+use super::{Ai, MAX_PROMPT, Piece, Turn, claude, codex, login};
+use crate::Fault;
+
+/// Longest review, when shorter than the attempt limit.
+const MAX: Duration = Duration::from_secs(600);
+/// Longest review reply, in bytes.
+pub(crate) const MAX_REPLY: usize = 32 * 1024;
+/// How often a running review looks for a foreground turn.
+const POLL: Duration = Duration::from_secs(1);
+
+/// Why a one-shot run ([`Ai::one_shot`]) gave no reply.
+pub(super) enum Stop {
+    /// The account answered, stalled, or ran out of time: nothing else may
+    /// be tried.
+    Final(Fault),
+    /// The account is signed out: its other attempts are pointless.
+    SignedOut,
+    /// Nothing was produced: another attempt may follow.
+    Next(Fault),
+}
+
+impl Ai {
+    /// [`Ai::answer`], giving way to the foreground: a chat turn of the bot
+    /// running at the start or starting meanwhile is [`Fault::Conflict`].
+    /// Dropping the future stops the CLI.
+    pub(crate) async fn review(
+        &self,
+        pool: &PgPool,
+        bot: i64,
+        prompt: &str,
+    ) -> Result<String, Fault> {
+        if foreground(pool, bot).await? {
+            return Err(Fault::Conflict);
+        }
+        tokio::select! {
+            reply = self.answer(pool, bot, prompt) => reply,
+            fault = yielded(pool, bot) => Err(fault),
+        }
+    }
+
+    /// Answers `prompt` with the AI of `bot` in a separate one-shot run and
+    /// returns the reply text, not yet checked by the guard. A prompt over
+    /// [`MAX_PROMPT`] or a reply over [`MAX_REPLY`] is [`Fault::Invalid`];
+    /// no usable account is [`Fault::Unauthorized`]. Dropping the future
+    /// stops the CLI.
+    pub(crate) async fn answer(
+        &self,
+        pool: &PgPool,
+        bot: i64,
+        prompt: &str,
+    ) -> Result<String, Fault> {
+        if prompt.len() > MAX_PROMPT {
+            return Err(Fault::Invalid);
+        }
+        let limit = self.settings.max.min(MAX);
+        self.by_steps(pool, bot, prompt, limit).await
+    }
+
+    /// The reply of the first of the ordered steps of `bot` that answers
+    /// `prompt` in a one-shot run ([`Ai::one_shot`]), each for at most
+    /// `limit`; [`Fault::Unauthorized`] without a usable account.
+    async fn by_steps(
+        &self,
+        pool: &PgPool,
+        bot: i64,
+        prompt: &str,
+        limit: Duration,
+    ) -> Result<String, Fault> {
+        let attempts = data::choices(pool, bot).await?;
+        let mut last = Fault::Unauthorized;
+        let mut signed_out = HashSet::new();
+        for attempt in &attempts {
+            if signed_out.contains(&attempt.account_id) {
+                last = Fault::Unauthorized;
+                continue;
+            }
+            match self.one_shot(pool, attempt, prompt, limit).await {
+                Ok(reply) => return Ok(reply),
+                Err(Stop::Final(fault)) => return Err(fault),
+                Err(Stop::SignedOut) => {
+                    signed_out.insert(attempt.account_id);
+                    last = Fault::Unauthorized;
+                }
+                Err(Stop::Next(fault)) => last = fault,
+            }
+        }
+        Err(last)
+    }
+
+    /// Runs `prompt` once on the account and model of `attempt`, for at
+    /// most `limit`, isolated: no tool, no channel helper, no context, and
+    /// no stored provider session. Returns the reply text, at most
+    /// [`MAX_REPLY`] bytes ([`Fault::Invalid`] beyond), not yet checked by
+    /// the guard.
+    pub(super) async fn one_shot(
+        &self,
+        pool: &PgPool,
+        attempt: &Attempt,
+        prompt: &str,
+        limit: Duration,
+    ) -> Result<String, Stop> {
+        let _hold = self.hold(attempt.account_id).await;
+        let profile = match data::profile(pool, attempt.account_id).await {
+            Ok(profile) => profile,
+            // Removed while waiting for the lock.
+            Err(Fault::Invalid) => return Err(Stop::Next(Fault::Unauthorized)),
+            Err(fault) => return Err(Stop::Next(fault)),
+        };
+        if self.signing_in(profile.id) {
+            return Err(Stop::Next(Fault::Unauthorized));
+        }
+        match login::signed_in(self, pool, &profile).await {
+            Ok(true) => {}
+            Ok(false) => return Err(Stop::SignedOut),
+            Err(fault) => return Err(Stop::Next(fault)),
+        }
+        let model = attempt.model.as_str();
+        let fast = attempt.fast && self.supports_fast(&profile, model).await;
+        let command = self.build(&profile, None, fast).map_err(Stop::Next)?;
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut turn = Turn::new(prompt, model, None, &tx, self.settings.idle);
+        turn.effort = attempt.effort.as_deref();
+        turn.fast = fast;
+        turn.isolated = true;
+        let run = tokio::time::timeout(limit, async {
+            match profile.provider {
+                Provider::Codex => codex::run(command, &turn).await,
+                Provider::Claude => claude::run(command, &turn).await,
+            }
+        });
+        let mut run = std::pin::pin!(run);
+        let mut reply = String::new();
+        let outcome = loop {
+            tokio::select! {
+                outcome = &mut run => break outcome,
+                Some(piece) = rx.recv() => add(&mut reply, piece).map_err(Stop::Final)?,
+            }
+        };
+        while let Ok(piece) = rx.try_recv() {
+            add(&mut reply, piece).map_err(Stop::Final)?;
+        }
+        let fault = match outcome {
+            Ok(Ok(_)) => return Ok(reply),
+            Ok(Err(fault)) => fault,
+            Err(_) => return Err(Stop::Final(Fault::Unavailable)),
+        };
+        tracing::warn!(
+            ai.provider = profile.provider.as_str(),
+            ai.account = profile.id,
+            ai.step = attempt.step,
+            fault = fault.code(),
+            "ai one-shot run failed"
+        );
+        // Nothing is retried once the account answered or stalled.
+        if turn.acted() || turn.stalled() {
+            return Err(Stop::Final(fault));
+        }
+        if fault == Fault::Unauthorized
+            && let Ok(false) = login::signed_in(self, pool, &profile).await
+        {
+            return Err(Stop::SignedOut);
+        }
+        Err(Stop::Next(fault))
+    }
+}
+
+/// Appends reply text, within [`MAX_REPLY`].
+fn add(reply: &mut String, piece: Piece) -> Result<(), Fault> {
+    if let Piece::Text(text) = piece {
+        if reply.len() + text.len() > MAX_REPLY {
+            return Err(Fault::Invalid);
+        }
+        reply.push_str(&text);
+    }
+    Ok(())
+}
+
+/// Whether a chat turn holds a direct session of `bot`; group chats never
+/// reach what a review changes.
+async fn foreground(pool: &PgPool, bot: i64) -> Result<bool, Fault> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.sessions WHERE bot_id = $1 AND members = '{}' \
+         AND (ai_turn IS NOT NULL OR lease_expires > now()))",
+    )
+    .bind(bot)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Returns once a chat turn of `bot` starts: [`Fault::Conflict`], or the
+/// fault of a failed check.
+async fn yielded(pool: &PgPool, bot: i64) -> Fault {
+    loop {
+        tokio::time::sleep(POLL).await;
+        match foreground(pool, bot).await {
+            Ok(false) => {}
+            Ok(true) => return Fault::Conflict,
+            Err(fault) => return fault,
+        }
+    }
+}
