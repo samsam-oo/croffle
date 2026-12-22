@@ -145,10 +145,11 @@ CROFFLE_PROXY_KEY=$(random_hex)
 # Loopback only. Reach it through an SSH tunnel, or set the address of a
 # trusted internal interface and run: croffle-compose up -d
 CROFFLE_BIND_ADDR=127.0.0.1
-CROFFLE_AI=echo
 CROFFLE_ALLOW_PUBLIC=0
 # This bundle is shared, so its engine image has no vendor AI CLIs (Codex,
-# Claude Code): AI accounts cannot sign in here. Keep these 0.
+# Claude Code): AI accounts cannot sign in here and bots have no AI
+# provider (CROFFLE_AI stays empty). Keep these 0.
+CROFFLE_AI=
 INSTALL_CODEX_CLI=0
 INSTALL_CLAUDE_CLI=0
 EOF

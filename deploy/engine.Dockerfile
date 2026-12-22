@@ -8,6 +8,11 @@
 # The image serves the production web UI, built here from the pnpm lockfile,
 # at / and /assets/ from CROFFLE_WEB_ROOT.
 #
+# The `dev` target is the toolchain image for `pnpm dev` (deploy/compose.dev.yaml):
+# Rust, Node.js, and the vendor CLIs, without any application source or
+# build output; the sources are bind-mounted read-only and compiled at run
+# time. It is never the default target and never a production image.
+#
 # Vendor CLIs (installed by default). Each build argument is independent and
 # must be 0 or 1; 0 leaves that CLI out:
 #   docker build -f deploy/engine.Dockerfile -t croffle-engine:local \
@@ -19,6 +24,9 @@
 # The image holds no credentials: each AI account signs in through its CLI
 # from the app, and the CLI keeps its login in that account's profile
 # directory under CROFFLE_AI_HOME (a persistent volume in deploy/compose.yaml).
+# Nor does it hold the engine's encryption key, which comes from
+# CROFFLE_SECRET_KEY at run time or is generated on first start into
+# /var/lib/croffle/ai.secrets (a second persistent volume).
 
 ARG RUST_VERSION=1.99.1
 ARG NODE_VERSION=24
@@ -122,11 +130,12 @@ check_libraries() {
 # open a browser; the distroless runtime image has no `true` of its own.
 install -m 0755 /usr/bin/true /out/true
 check_libraries /out/true
-# /var/lib/croffle (root, 0755) and CROFFLE_AI_HOME /var/lib/croffle/ai
-# (runtime user, 0700): one profile directory per AI account. Docker copies
-# the owner and mode of ai into a fresh named volume mounted on it.
+# /var/lib/croffle (root, 0755), and in it, both of the runtime user and
+# 0700: CROFFLE_AI_HOME ai, with one profile directory per AI account, and
+# ai.secrets, for the engine's generated encryption key. Docker copies the
+# owner and mode of each into a fresh named volume mounted on it.
 install -d -m 0755 /out/state/lib/croffle
-install -d -o 65532 -g 65532 -m 0700 /out/state/croffle/ai
+install -d -o 65532 -g 65532 -m 0700 /out/state/croffle/ai /out/state/croffle/ai.secrets
 
 if [ "$INSTALL_CODEX_CLI" = 0 ] && [ "$INSTALL_CLAUDE_CLI" = 0 ]; then
     exit 0
@@ -218,6 +227,28 @@ fi
 rm -rf "$work"
 EOF
 
+# Node.js for the development watcher (scripts/dev-engine.mjs); only its
+# executable is used. Same Debian release as the dev image, so the shared
+# libraries it links (glibc, libgcc, libstdc++) are the ones the dev image has.
+FROM node:${NODE_VERSION}-trixie-slim AS node-runtime
+
+# Development toolchain for `pnpm dev` (deploy/compose.dev.yaml builds it with
+# `target: dev`). The Rust image's toolchain (rustup in /usr/local/rustup,
+# proxies in /usr/local/cargo/bin) is readable and executable by any user, so
+# the container runs as the host user; Compose points CARGO_HOME and
+# CARGO_TARGET_DIR at a private cache mount, so nothing here is written at
+# run time. No application source is copied: Compose bind-mounts it.
+FROM rust:${RUST_VERSION}-slim-trixie AS dev
+COPY --from=node-runtime --chown=0:0 --chmod=0755 /usr/local/bin/node /usr/local/bin/node
+# Vendor CLIs, if any, as in the runtime image; the engine finds them on PATH.
+COPY --from=vendor --chown=0:0 /out/opt/ /opt/
+COPY --from=vendor --chown=0:0 /out/bin/ /usr/local/bin/
+# Fails the build if a shared library Node.js needs is missing.
+RUN node --version >/dev/null
+WORKDIR /src
+# Compose sets the host user; this default keeps the image off root.
+USER 65532:65532
+
 # Same Debian release as the builder, so the glibc the binary links matches.
 FROM gcr.io/distroless/cc-debian13:nonroot
 
@@ -230,10 +261,11 @@ ENV CROFFLE_WEB_ROOT=/usr/share/croffle/web
 COPY --from=vendor --chown=0:0 /out/opt/ /opt/
 COPY --from=vendor --chown=0:0 /out/bin/ /usr/local/bin/
 COPY --from=vendor --chown=0:0 --chmod=0755 /out/true /usr/bin/true
-# AI account profiles (CLI logins). Only the runtime user may enter it; mount
-# a persistent volume here (deploy/compose.yaml does), or every login is lost
-# when the container is recreated. Each COPY creates one entry inside a
-# directory that already exists, so it gets exactly this owner and mode.
+# AI account profiles (CLI logins) in ai, and the generated encryption key in
+# ai.secrets. Only the runtime user may enter them; mount a persistent volume
+# on each (deploy/compose.yaml does), or every login and the key are lost
+# when the container is recreated. Each COPY creates empty directories inside
+# one that already exists, so they get exactly this owner and mode.
 COPY --from=vendor --chown=0:0 --chmod=0755 /out/state/lib/ /var/lib/
 COPY --from=vendor --chown=65532:65532 --chmod=0700 /out/state/croffle/ /var/lib/croffle/
 ENV CROFFLE_AI_HOME=/var/lib/croffle/ai

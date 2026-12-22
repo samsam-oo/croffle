@@ -26,11 +26,15 @@
 # works); add deploy/compose.semantic.yaml for a local embedding sidecar and
 # pgvector (see that file).
 #
+# The bots' web browser is off in this file alone; add
+# deploy/compose.browser.yaml for a node that runs it in its own container,
+# after pairing (see that file).
+#
 # Outbound network: the engine joins the `egress` network and can reach the
 # internet (vendor APIs, linked channels, hosted push, telemetry), and with it
 # every address the Docker host can reach, including the host's LAN. To give
 # the engine no route out at all, add deploy/compose.isolated.yaml (see that
-# file); AI accounts other than echo and every outbound integration then fail.
+# file); every AI account and every outbound integration then fail.
 # Nothing in this stack filters egress. Where the host and its LAN must stay
 # out of reach, add host firewall rules for the subnet of the egress network
 # (`<project>_egress`, croffle_egress by default) as described in
@@ -151,22 +155,46 @@ services:
       # "1" also admits public clients, only for webhook deliveries
       # (POST /hooks/<id>) that Caddy received over HTTPS.
       CROFFLE_PUBLIC_HOOKS: ${CROFFLE_PUBLIC_HOOKS:-0}
-      # AI provider for a fresh database only: echo (default), codex, or
-      # claude. Afterwards each bot's provider, model, and account order are
+      # AI provider for a fresh database only: codex or claude, or empty
+      # (default) for none, so bots stay without AI until one is chosen in
+      # the app. Afterwards each bot's provider, model, and account order are
       # settings stored in the database and changed in the app; this value is
-      # no longer read for them. It must not be empty.
-      CROFFLE_AI: ${CROFFLE_AI:-echo}
+      # no longer read for them.
+      CROFFLE_AI: ${CROFFLE_AI:-}
       # Embedding server for semantic document search; empty (default)
       # leaves it off. deploy/compose.semantic.yaml sets it to its sidecar.
       # Only a loopback or private address or a dotless host name is
       # accepted, so documents are never sent to an outside service.
       CROFFLE_EMBEDDING_URL: ${CROFFLE_EMBEDDING_URL:-}
-      # Idle MEMORY review: empty or 1 (default) on, 0 off.
+      # Idle MEMORY review into MEMORY and topic documents (after 2 quiet
+      # minutes or 6 waiting turns) and the hourly cleanup of those notes:
+      # empty or 1 (default) on, 0 off.
       CROFFLE_IDLE_REVIEW: ${CROFFLE_IDLE_REVIEW:-}
-      # Risky actions: auto (default while unset) allows them without
-      # asking, manual asks for approval in the app. Set but empty stays
-      # empty, which the engine refuses at startup.
+      # Skill learning: 1 on, empty or 0 (default) off. The second is the
+      # number of successful tool steps that starts a review: 3 to 100,
+      # empty for 10.
+      CROFFLE_SKILL_REVIEW: ${CROFFLE_SKILL_REVIEW:-}
+      CROFFLE_SKILL_REVIEW_STEPS: ${CROFFLE_SKILL_REVIEW_STEPS:-}
+      # Approval mode only for bots without their own approval settings
+      # (Settings > Bot settings in the app always wins): auto (default
+      # while unset) allows risky actions without asking, manual asks for
+      # approval in the app. Set but empty stays empty, which the engine
+      # refuses at startup.
       CROFFLE_APPROVAL_MODE: ${CROFFLE_APPROVAL_MODE-auto}
+      # Exact MCP server URLs, comma-separated, that may be on a loopback
+      # or private address (Settings > MCP servers in the app registers
+      # servers; without a listed URL only public HTTPS ones connect).
+      # Empty (default) allows none. Never put a secret in these URLs.
+      CROFFLE_MCP_ENDPOINTS: ${CROFFLE_MCP_ENDPOINTS:-}
+      # Optional 64-hex key that encrypts the OAuth sign-ins to MCP servers
+      # and the API keys and channel secrets entered under Settings >
+      # Connections, in files on the `ai-profiles` volume (mcp-oauth/,
+      # integrations/, and channels/), never in the database. Empty
+      # (default): the engine generates one once and keeps it on the
+      # `engine-secrets` volume below. A value set here always wins and is
+      # never written to a volume. Only the engine gets it. See .env.example
+      # for upgrades, overrides, and backups.
+      CROFFLE_SECRET_KEY: ${CROFFLE_SECRET_KEY:-}
       # The image sets CROFFLE_AI_HOME=/var/lib/croffle/ai, where the
       # `ai-profiles` volume below is mounted.
       # Opt-in outbound integrations; each contacts nothing while its variables
@@ -196,9 +224,19 @@ services:
     volumes:
       # CLI logins of every AI account, one 0700 directory per account,
       # owned by the engine user (uid 65532; a fresh volume takes owner and
-      # mode from the image). Treat the volume as a secret: never copy it off
-      # this machine. `down --volumes` deletes it and every login with it.
+      # mode from the image), and the encrypted MCP OAuth sign-ins in
+      # mcp-oauth/, integration API keys in integrations/, and channel
+      # secrets in channels/. Treat the volume as a secret, since the CLI
+      # logins are in clear: store any backup like the accounts' passwords.
+      # `down --volumes` deletes it and every login with it.
       - ai-profiles:/var/lib/croffle/ai
+      # The generated key (engine.key, 0600) that opens those encrypted
+      # files, used while CROFFLE_SECRET_KEY is empty; same owner and mode
+      # as above. A volume of its own, so that a copy of `ai-profiles` alone
+      # does not reveal them; mount it into no other service and back it up
+      # apart from `ai-profiles`. Without the key those files cannot be read
+      # and the engine refuses to start; `down --volumes` deletes it too.
+      - engine-secrets:/var/lib/croffle/ai.secrets
     # The only other writable path: a private 0700 directory per AI turn
     # holding the socket of the `croffle` helper (the channel tools the AI
     # CLI runs) and a link to it; removed when the turn ends.
@@ -267,3 +305,4 @@ volumes:
   postgres-data: {}
   caddy-data: {}
   ai-profiles: {}
+  engine-secrets: {}
