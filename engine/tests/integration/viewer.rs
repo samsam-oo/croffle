@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use croffle_engine::auth::{Auth, Credentials, Kind};
-use croffle_engine::node_wire::{self, FILES, Frame, SCREEN, SHELL};
+use croffle_engine::node_wire::{self, ALL, FILES, Frame, SCREEN, SHELL};
 use croffle_engine::nodes;
 use croffle_engine::socket::PROTOCOL;
 use croffle_engine::viewer::READY;
@@ -21,6 +21,9 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::support::Harness;
+
+#[path = "browser_viewer.rs"]
+mod browser_viewer;
 
 /// Longest wait for one frame; covers the revocation poll.
 const WAIT: Duration = Duration::from_secs(15);
@@ -111,7 +114,7 @@ impl MockNode {
         node.send(Frame {
             kind: "auth".to_owned(),
             text: key.to_owned(),
-            scopes: SHELL | FILES | SCREEN,
+            scopes: ALL,
             ..Frame::default()
         })
         .await;

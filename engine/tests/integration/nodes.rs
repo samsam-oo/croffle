@@ -7,10 +7,10 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use croffle_engine::Fault;
-use croffle_engine::auth::{Auth, Credentials, Kind};
+use croffle_engine::auth::{Auth, Credentials, DeviceInfo, Kind};
 use croffle_engine::http::{AppState, router};
 use croffle_engine::ingress::IngressPolicy;
-use croffle_engine::node_wire::{FILES, Frame, SCREEN, SHELL, decode, encode};
+use croffle_engine::node_wire::{FILES, Frame, HOSTNAME_HEADER, SCREEN, SHELL, decode, encode};
 use croffle_engine::nodes::{self, Hub, NodeInfo};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
@@ -22,7 +22,7 @@ use tokio_tungstenite::tungstenite::http::header::ORIGIN;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-use crate::support::{Harness, TestDb, TestServer, request, request_with_body};
+use crate::support::{self, Harness, TestDb, TestServer, request, request_with_body};
 
 /// Longest wait for one frame; covers the grant poll.
 const WAIT: Duration = Duration::from_secs(15);
@@ -72,19 +72,47 @@ impl Node {
         Self(ws)
     }
 
+    /// Opens `/node` with a browser's `User-Agent`, through the trusted
+    /// proxy of [`Harness::behind_proxy`] for `client`.
+    async fn open_from(addr: SocketAddr, client: IpAddr) -> Self {
+        let mut request = format!("ws://{addr}/node")
+            .into_client_request()
+            .expect("valid client request");
+        let user_agent = ("user-agent", FIREFOX_ON_LINUX.to_owned());
+        for (name, value) in support::forwarded(client).into_iter().chain([user_agent]) {
+            request.headers_mut().insert(
+                name,
+                HeaderValue::from_str(&value).expect("valid header value"),
+            );
+        }
+        let (ws, _) = connect_async(request).await.expect("upgrade accepted");
+        Self(ws)
+    }
+
     /// Authenticates offering `offered` and returns the `ready` scopes.
     async fn connect(addr: SocketAddr, key: &str, offered: u32) -> (Self, u32) {
-        let mut node = Self::open(addr).await;
-        node.send(Frame {
+        Self::open(addr).await.authenticate(key, offered).await
+    }
+
+    /// Authenticates this link offering `offered` and returns the `ready`
+    /// scopes.
+    async fn authenticate(self, key: &str, offered: u32) -> (Self, u32) {
+        self.authenticate_as(key, offered, "").await
+    }
+
+    /// [`Node::authenticate`] reporting `hostname`; empty reports none.
+    async fn authenticate_as(mut self, key: &str, offered: u32, hostname: &str) -> (Self, u32) {
+        self.send(Frame {
             kind: "auth".to_owned(),
             text: key.to_owned(),
             scopes: offered,
+            hostname: hostname.to_owned(),
             ..Frame::default()
         })
         .await;
-        let ready = node.next().await;
+        let ready = self.next().await;
         assert_eq!(ready.kind, "ready", "{ready:?}");
-        (node, ready.scopes)
+        (self, ready.scopes)
     }
 
     async fn send(&mut self, frame: Frame) {
@@ -172,7 +200,8 @@ async fn list(addr: SocketAddr, key: &str) -> (u16, String) {
     (response.status, response.body)
 }
 
-async fn set_scopes(addr: SocketAddr, key: &str, target: &str, body: &str) -> (u16, String) {
+/// Posts `body` to a node route `target`, such as `/api/nodes/1/scopes`.
+async fn change(addr: SocketAddr, key: &str, target: &str, body: &str) -> (u16, String) {
     let response = request_with_body(
         addr,
         "POST",
@@ -194,7 +223,10 @@ async fn pending_nodes_link_without_scopes_until_approved_in_the_app() {
     let device = pair(&pool, Kind::Device, 1).await;
     let node = pair(&pool, Kind::Node, 2).await;
 
-    let pending = format!(r#"[{{"id":{},"scopes":0,"online":false}}]"#, node.id);
+    let pending = format!(
+        r#"[{{"id":{},"scopes":0,"effective":0,"online":false,"name":null,"hostname":null}}]"#,
+        node.id
+    );
     assert_eq!(list(addr, &device.key).await, (200, pending));
     assert_eq!(list(addr, &node.key).await.0, 403);
     assert_eq!(request(addr, "GET", "/api/nodes", &[]).await.status, 401);
@@ -206,7 +238,10 @@ async fn pending_nodes_link_without_scopes_until_approved_in_the_app() {
         [NodeInfo {
             id: node.id,
             scopes: 0,
-            online: true
+            effective: 0,
+            online: true,
+            name: None,
+            hostname: None
         }]
     );
     assert_eq!(
@@ -221,14 +256,19 @@ async fn pending_nodes_link_without_scopes_until_approved_in_the_app() {
 
     // Approval in the app closes the link so the node re-authenticates.
     let target = format!("/api/nodes/{}/scopes", node.id);
-    let approved = format!(r#"{{"id":{},"scopes":3,"online":true}}"#, node.id);
+    let approved = format!(
+        r#"{{"id":{},"scopes":3,"effective":0,"online":true,"name":null,"hostname":null}}"#,
+        node.id
+    );
     assert_eq!(
-        set_scopes(addr, &device.key, &target, r#"{"scopes":3}"#).await,
+        change(addr, &device.key, &target, r#"{"scopes":3}"#).await,
         (200, approved)
     );
     link.closed(AGAIN).await;
     let (mut link, ready) = Node::connect(addr, &node.key, SHELL | SCREEN).await;
     assert_eq!(ready, SHELL, "granted ∩ offered");
+    let listed = hub.nodes(&pool).await.expect("list nodes").remove(0);
+    assert_eq!((listed.scopes, listed.effective), (SHELL | FILES, SHELL));
 
     let task = tokio::spawn({
         let (hub, pool) = (hub.clone(), pool.clone());
@@ -253,7 +293,7 @@ async fn pending_nodes_link_without_scopes_until_approved_in_the_app() {
 
     // Withdrawing every scope closes the link again.
     assert_eq!(
-        set_scopes(addr, &device.key, &target, r#"{"scopes":0}"#)
+        change(addr, &device.key, &target, r#"{"scopes":0}"#)
             .await
             .0,
         200
@@ -290,6 +330,13 @@ async fn tasks_relay_tool_results_and_failures() {
             "computer",
             serde_json::json!({ "action": { "type": "click", "x": 1, "y": 2 } }),
         ),
+        (
+            r#"/computer {"type":"key","pid":42,"window_id":7,"key":"enter"}"#,
+            "computer",
+            serde_json::json!({
+                "action": { "type": "key", "pid": 42, "window_id": 7, "key": "enter" },
+            }),
+        ),
     ];
     for (text, tool, expected) in cases {
         let task = tokio::spawn({
@@ -302,7 +349,13 @@ async fn tasks_relay_tool_results_and_failures() {
         assert_eq!(task.await.expect("task"), Ok("error: denied".to_owned()));
     }
 
-    for bad in ["hello", "/computer [1]", "/computer {not json"] {
+    for bad in [
+        "hello",
+        "/computer [1]",
+        "/computer {not json",
+        r#"/computer {"type":"key","pid":42,"key":"enter"}"#,
+        r#"/computer {"type":"move","pid":42,"window_id":7,"x":1,"y":2}"#,
+    ] {
         assert_eq!(
             hub.execute(&pool, device.id, bad).await,
             Err(Fault::Invalid),
@@ -401,7 +454,10 @@ async fn several_nodes_need_a_selector_and_stay_isolated() {
         [NodeInfo {
             id: first.id,
             scopes: SHELL,
-            online: true
+            effective: SHELL,
+            online: true,
+            name: None,
+            hostname: None
         }]
     );
     harness.finish().await;
@@ -507,6 +563,173 @@ async fn screen_streams_relay_bytes_and_close_both_ways() {
     harness.finish().await;
 }
 
+const FIREFOX_ON_LINUX: &str =
+    "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0";
+
+#[tokio::test]
+async fn node_links_record_the_latest_address_and_leave_with_revocation() {
+    let harness = Harness::behind_proxy().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let auth = Auth::new(pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let node = pair(&pool, Kind::Node, 2).await;
+    nodes::grant(&pool, node.id, SHELL).await.expect("grant");
+    let paired = auth.devices().await.expect("list devices");
+    // Documentation addresses (RFC 5737, RFC 3849).
+    let lan = IpAddr::from([198, 51, 100, 8]);
+    let v6 = IpAddr::from([0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x20]);
+
+    // A refused link records nothing.
+    let mut refused = Node::open_from(addr, lan).await;
+    refused
+        .send(Frame {
+            kind: "auth".to_owned(),
+            text: device.key.clone(),
+            ..Frame::default()
+        })
+        .await;
+    refused.closed(POLICY).await;
+    assert_eq!(auth.devices().await.expect("list devices"), paired);
+
+    // An authenticated link records the forwarded address and when, before
+    // `ready`, and never a client for a node.
+    let before = support::database_millis(&pool).await;
+    let (link, scopes) = Node::open_from(addr, v6)
+        .await
+        .authenticate(&node.key, SHELL)
+        .await;
+    let after = support::database_millis(&pool).await;
+    assert_eq!(scopes, SHELL);
+    let listed = auth.devices().await.expect("list devices");
+    let at = listed[1].last_connected_at.expect("connection time");
+    assert!((before..=after).contains(&at), "{listed:?}");
+    assert_eq!(
+        listed,
+        [
+            paired[0].clone(),
+            DeviceInfo {
+                last_ip: Some(v6),
+                client: None,
+                last_connected_at: Some(at),
+                ..paired[1].clone()
+            }
+        ]
+    );
+
+    // Revoking the node closes its link and removes it with its grant.
+    auth.revoke(node.id).await.expect("revoke");
+    link.closed(POLICY).await;
+    assert_eq!(
+        auth.devices().await.expect("list devices"),
+        [paired[0].clone()]
+    );
+    let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.node_grants")
+        .fetch_one(&pool)
+        .await
+        .expect("count grants");
+    assert_eq!(grants, 0);
+    harness.finish().await;
+}
+
+/// The name and host name of the only listed node.
+async fn names(hub: &Hub, pool: &PgPool) -> (Option<String>, Option<String>) {
+    let mut nodes = hub.nodes(pool).await.expect("list nodes");
+    assert_eq!(nodes.len(), 1, "{nodes:?}");
+    let node = nodes.remove(0);
+    (node.name, node.hostname)
+}
+
+#[tokio::test]
+async fn nodes_report_their_host_name_and_keep_the_users_name() {
+    let (harness, hub) = start().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let node = pair(&pool, Kind::Node, 2).await;
+    let target = format!("/api/nodes/{}/name", node.id);
+    let some = |name: &str| Some(name.to_owned());
+
+    // The engine says it takes a host name, and gets it with the key only.
+    let (ws, response) = connect_async(format!("ws://{addr}/node"))
+        .await
+        .expect("upgrade accepted");
+    assert!(response.headers().contains_key(HOSTNAME_HEADER));
+    assert_eq!(names(&hub, &pool).await, (None, None));
+    let (first, _) = Node(ws)
+        .authenticate_as(&node.key, SHELL, "studio-mac.local")
+        .await;
+    assert_eq!(names(&hub, &pool).await, (None, some("studio-mac.local")));
+
+    // A name is trimmed, needs no reconnect, and leaves the rest alone.
+    let named = format!(
+        r#"{{"id":{},"scopes":0,"effective":0,"online":true,"name":"거실 맥","hostname":"studio-mac.local"}}"#,
+        node.id
+    );
+    assert_eq!(
+        change(addr, &device.key, &target, r#"{"name":"  거실 맥 "}"#).await,
+        (200, named)
+    );
+
+    // Neither a new host name, one no longer sent, nor a grant changes it.
+    let (second, _) = Node::open(addr)
+        .await
+        .authenticate_as(&node.key, SHELL, "studio-2.example.com")
+        .await;
+    first.closed(POLICY).await;
+    assert_eq!(
+        names(&hub, &pool).await,
+        (some("거실 맥"), some("studio-2.example.com"))
+    );
+    let scopes = format!("/api/nodes/{}/scopes", node.id);
+    let granted = change(addr, &device.key, &scopes, r#"{"scopes":1}"#).await;
+    assert_eq!(granted.0, 200);
+    assert!(granted.1.contains(r#""name":"거실 맥""#), "{}", granted.1);
+    second.closed(AGAIN).await;
+    let (third, ready) = Node::connect(addr, &node.key, SHELL).await;
+    assert_eq!(ready, SHELL);
+    assert_eq!(names(&hub, &pool).await, (some("거실 맥"), None));
+
+    // The longest name fits; bad ones change nothing.
+    let longest = "가".repeat(nodes::MAX_NAME_CHARS);
+    let body = serde_json::json!({ "name": longest }).to_string();
+    assert_eq!(change(addr, &device.key, &target, &body).await.0, 200);
+    let too_long = format!(r#"{{"name":"{longest}가"}}"#);
+    let of_device = format!("/api/nodes/{}/name", device.id);
+    for (key, target, body, status) in [
+        (&device.key, &target, too_long.as_str(), 400),
+        (&device.key, &target, r#"{"name":"  "}"#, 400),
+        (&device.key, &target, r#"{"name":"a\nb"}"#, 400),
+        (&device.key, &target, "{}", 400),
+        (&device.key, &target, r#"{"name":"a","x":1}"#, 400),
+        (&device.key, &of_device, r#"{"name":"a"}"#, 400),
+        (&node.key, &target, r#"{"name":"a"}"#, 403),
+    ] {
+        assert_eq!(
+            change(addr, key, target, body).await.0,
+            status,
+            "{target} {body}"
+        );
+    }
+    assert_eq!(names(&hub, &pool).await, (Some(longest), None));
+
+    // Clearing the name brings the host name back.
+    let (_fourth, _) = Node::open(addr)
+        .await
+        .authenticate_as(&node.key, SHELL, "studio-mac.local")
+        .await;
+    third.closed(POLICY).await;
+    assert_eq!(
+        change(addr, &device.key, &target, r#"{"name":null}"#)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(names(&hub, &pool).await, (None, some("studio-mac.local")));
+    let listed = Auth::new(pool.clone()).devices().await.expect("devices");
+    assert_eq!(listed[1].hostname, some("studio-mac.local"));
+    assert_eq!((&listed[1].name, &listed[0].hostname), (&None, &None));
+    harness.finish().await;
+}
+
 #[tokio::test]
 async fn grants_and_links_refuse_bad_input() {
     let (harness, _hub) = start().await;
@@ -514,7 +737,7 @@ async fn grants_and_links_refuse_bad_input() {
     let device = pair(&pool, Kind::Device, 1).await;
     let node = pair(&pool, Kind::Node, 2).await;
 
-    for (node_id, scopes) in [(node.id, 8), (device.id, 1), (node.id + 100, 1), (0, 1)] {
+    for (node_id, scopes) in [(node.id, 16), (device.id, 1), (node.id + 100, 1), (0, 1)] {
         assert_eq!(
             nodes::grant(&pool, node_id, scopes).await,
             Err(Fault::Invalid)
@@ -522,7 +745,7 @@ async fn grants_and_links_refuse_bad_input() {
     }
     let target = format!("/api/nodes/{}/scopes", node.id);
     for (key, target, body, status) in [
-        (&device.key, target.as_str(), r#"{"scopes":8}"#, 400),
+        (&device.key, target.as_str(), r#"{"scopes":16}"#, 400),
         (&device.key, target.as_str(), r#"{"scopes":-1}"#, 400),
         (&device.key, target.as_str(), r#"{"scopes":1,"x":1}"#, 400),
         (
@@ -540,12 +763,15 @@ async fn grants_and_links_refuse_bad_input() {
         (&node.key, target.as_str(), r#"{"scopes":7}"#, 403),
     ] {
         assert_eq!(
-            set_scopes(addr, key, target, body).await.0,
+            change(addr, key, target, body).await.0,
             status,
             "{target} {body}"
         );
     }
-    let pending = format!(r#"[{{"id":{},"scopes":0,"online":false}}]"#, node.id);
+    let pending = format!(
+        r#"[{{"id":{},"scopes":0,"effective":0,"online":false,"name":null,"hostname":null}}]"#,
+        node.id
+    );
     assert_eq!(list(addr, &device.key).await, (200, pending));
 
     // A device key, a first frame other than `auth`, and text frames are
