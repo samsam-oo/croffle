@@ -16,6 +16,7 @@ mod api;
 mod auth;
 mod binary;
 mod calendar;
+mod channel_connections;
 mod channel_settings;
 mod channels;
 mod chat;

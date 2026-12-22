@@ -37,12 +37,12 @@ use sqlx::PgPool;
 
 use crate::ai::{self, Ai};
 use crate::auth::Auth;
-use crate::channels::Channels;
+use crate::channels::{self, Channels};
 use crate::chat::Chat;
 use crate::config::ApprovalMode;
 use crate::events::Events;
 use crate::hosted::Hosted;
-use crate::ingress::ClientAddr;
+use crate::ingress::{self, ClientAddr};
 use crate::nodes::Hub;
 use crate::telemetry::Telemetry;
 use crate::web::WebAssets;
@@ -52,8 +52,14 @@ use crate::{Fault, api, chat, db, hosted, nodes, socket, telemetry, viewer};
 pub const MAX_URI_LEN: usize = 2048;
 /// Largest accepted JSON request body, in bytes.
 pub const MAX_JSON_BYTES: usize = 1024;
+/// Largest accepted JSON request body of `POST /api/channels`, in bytes:
+/// the largest stored configuration fits twice.
+pub const MAX_CHANNELS_BYTES: usize = 128 * 1024;
 /// Upper bound for handling one request.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Upper bound for `POST /api/channels`, which checks new secrets with the
+/// chat platform.
+pub const CHANNELS_TIMEOUT: Duration = Duration::from_secs(60);
 /// Upper bound for the database round trip of a readiness check.
 pub const HEALTH_DB_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -247,15 +253,25 @@ pub fn router(state: AppState) -> Router {
             "/api/ai/cancel",
             post(chat::cancel).fallback(method_not_allowed),
         )
+        .route(
+            "/api/channels",
+            get(channels::api::get)
+                .post(channels::api::post)
+                .fallback(method_not_allowed),
+        )
         .route("/ws", get(socket::upgrade).fallback(method_not_allowed))
         .route_layer(middleware::from_fn(guard));
-    let node = Router::new()
+    let machines = Router::new()
         .route("/node", get(nodes::upgrade).fallback(method_not_allowed))
-        .route_layer(middleware::from_fn(node_guard));
+        .route(
+            "/hooks/{id}",
+            post(channels::webhook::receive).fallback(method_not_allowed),
+        )
+        .route_layer(middleware::from_fn(machine_guard));
     let mut app = Router::new()
         .route("/healthz", get(healthz).fallback(method_not_allowed))
         .merge(guarded)
-        .merge(node);
+        .merge(machines);
     if let Some(web) = state.web.clone() {
         let assets = web.clone();
         app = app
@@ -292,9 +308,10 @@ async fn guard(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// Checks of the node link: no query string and no `Origin` at all, so no
-/// web page can open a node connection.
-async fn node_guard(request: Request, next: Next) -> Response {
+/// Checks of the node link and webhook deliveries: no query string and no
+/// `Origin` at all, so no web page can open a node connection or deliver a
+/// webhook.
+async fn machine_guard(request: Request, next: Next) -> Response {
     if request.uri().query().is_some() {
         return fault(Fault::Invalid);
     }
@@ -565,7 +582,9 @@ mod tests {
             headers.insert(name, HeaderValue::from_str(value).expect("valid value"));
         }
         let peer = std::net::IpAddr::from([127, 0, 0, 1]);
-        policy.admit(peer, &mut headers).expect("admitted")
+        policy
+            .admit(peer, &Method::GET, &Uri::from_static("/"), &mut headers)
+            .expect("admitted")
     }
 
     fn origin_allowed(host: Option<&str>, origins: &[&str], https: bool) -> bool {
@@ -668,6 +687,11 @@ mod tests {
         assert!(!accepts_body(&req(Method::GET, "/api/bots", Some("1"))));
         assert!(!accepts_body(&req(Method::POST, "/healthz", Some("1"))));
         assert!(!accepts_body(&req(Method::POST, "/api/pair/", Some("1"))));
+            ("/api/channels", MAX_CHANNELS_BYTES),
+            (
+                "/hooks/0123456789abcdef0123456789abcdef",
+                channels::webhook::MAX_BYTES,
+            ),
         for path in [
             "/api/telemetry",
             "/api/telemetry/report",
@@ -718,6 +742,8 @@ mod tests {
             "/api/nodes/1/screen",
             "/api/nodes",
             "/node",
+            "/hooks/0123456789abcdef",
+            "/hooks/0123456789abcdef0123456789abcdef/",
         ] {
             assert!(!accepts_body(&req(Method::POST, path, Some("1"))), "{path}");
         }

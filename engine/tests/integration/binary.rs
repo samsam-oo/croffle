@@ -611,6 +611,7 @@ async fn compose_defaults_leave_optional_integrations_off() {
         ("CROFFLE_PROXY_KEY", proxy_key.as_str()),
         ("CROFFLE_ALLOW_PUBLIC", "0"),
         (config::AI, "echo"),
+        ("CROFFLE_PUBLIC_HOOKS", "0"),
         (ai::HOME, root),
         (config::APPROVAL_MODE, "auto"),
     ];

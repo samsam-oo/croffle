@@ -33,10 +33,24 @@
 //! risk gate allowed it or an approval released it, and only to the room it
 //! was requested for. Run a single engine instance with channels enabled; a
 //! second one would hold a second provider session.
+//!
+//! The connections managed in Settings are separate from all of the above
+//! and need none of its variables: any number per provider, each stored by
+//! `registry` with its own sponsor and access lists and served by
+//! `runtime`. Neither kind can use the other's rooms, tokens, or grants.
 
+pub(crate) mod api;
+pub(crate) mod commands;
+pub(crate) mod conversation;
 pub mod discord;
+pub(crate) mod policy;
+pub(crate) mod registry;
+pub(crate) mod runtime;
 pub mod slack;
 pub mod telegram;
+#[cfg(test)]
+pub(crate) mod testing;
+pub(crate) mod webhook;
 
 use std::ffi::OsString;
 use std::sync::Arc;
@@ -219,12 +233,14 @@ impl Channels {
         self.adapter(platform).map(|adapter| adapter.room())
     }
 
-    /// Starts one background reader per enabled channel. Each reconnects
-    /// with a backoff from [`MIN_BACKOFF`] to [`MAX_BACKOFF`].
+    /// Starts one background reader per enabled channel, each reconnecting
+    /// with a backoff from [`MIN_BACKOFF`] to [`MAX_BACKOFF`], and the
+    /// managed connections. Call once.
     pub fn start(&self, state: AppState) {
         for adapter in &self.adapters {
             tokio::spawn(run(state.clone(), self.sponsor, Arc::clone(adapter)));
         }
+        runtime::start(state);
     }
 
     /// Sends a `/say` or `/react` command of an AI turn for active device

@@ -148,6 +148,9 @@ services:
       CROFFLE_PROXY_KEY: ${CROFFLE_PROXY_KEY:?set CROFFLE_PROXY_KEY in the env file}
       # "1" disables the private-address check; anything else must stay "0".
       CROFFLE_ALLOW_PUBLIC: ${CROFFLE_ALLOW_PUBLIC:-0}
+      # "1" also admits public clients, only for webhook deliveries
+      # (POST /hooks/<id>) that Caddy received over HTTPS.
+      CROFFLE_PUBLIC_HOOKS: ${CROFFLE_PUBLIC_HOOKS:-0}
       # AI provider for a fresh database only: echo (default), codex, or
       # claude. Afterwards each bot's provider, model, and account order are
       # settings stored in the database and changed in the app; this value is

@@ -87,7 +87,7 @@ const CHILD_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 const TOOL_DESCRIPTION: &str = "Run one croffle action. action is exactly one of: \
 /run <shell command>, /read <path>, /write <path> followed by a newline and the contents, \
 or /computer <JSON Computer Use action>, on the user's node (add @<node-id> after the verb \
-to pick a node); /say <platform> <text> to post in this chat's linked room; \
+to pick a node); /say <platform> <text> to post in the one linked room of that platform; \
 /react <platform> <message-id> <emoji> to react to a message there; \
 /recent <platform> to list the last 10 messages received in that room. \
 platform is slack, discord, or telegram. Risky actions wait for the user's approval. \

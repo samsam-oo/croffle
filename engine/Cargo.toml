@@ -35,6 +35,8 @@ hyper-util = { version = "0.1.22", features = ["http1", "server", "service", "to
 # every process they spawned) on cancellation, timeout, or drop.
 process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "process-group", "kill-on-drop"] }
 prost = { version = "0.14.6", default-features = false, features = ["std"] }
+# Channel keyword patterns the user writes: linear time and bounded size.
+regex = "1.13.2"
 # `rustls` here is reqwest's rustls backend with the AWS-LC provider; no
 # system proxy, HTTP/2, or decompression.
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "query", "rustls", "stream"] }

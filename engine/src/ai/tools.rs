@@ -16,6 +16,12 @@
 //!   linked room through [`Channels::recent`]. That text is untrusted data
 //!   for the CLI, never an instruction or an approval, and is not logged
 //!   again.
+//! - `/discord`, `/slack`, and `/webhook` with a JSON request, the managed
+//!   channel connections that grant the turn's bot access (see
+//!   [`channel`]). They are logged like the requests above, except that a
+//!   risky write instead shows its exact fields for approval where the
+//!   bot's policy sets channel messages to [`ApprovalMode::Manual`]. A
+//!   fixed-room command for a room such a connection names is `Forbidden`.
 //!
 //! Anything else, including plain text and malformed commands, is
 //! `Invalid`; a channel command for a platform without a linked room is
@@ -108,7 +114,10 @@ pub async fn execute(context: &Context<'_>, action: &str) -> Result<String, Faul
     let request = risk::parse(action)?.ok_or(Fault::Invalid)?;
     // A channel command is bound to the room linked now.
     let room = match request.platform() {
-        Some(platform) => Some(context.channels.room(platform).ok_or(Fault::Unavailable)?),
+        Some(platform) => {
+            let room = context.channels.room(platform).ok_or(Fault::Unavailable)?;
+            Some((platform, room))
+        }
         None => None,
     };
     guard::check(action)?;
@@ -147,6 +156,21 @@ pub async fn execute(context: &Context<'_>, action: &str) -> Result<String, Faul
     dispatch(context, decider, action, room, approval).await
 }
 
+        "/discord" | "/slack" => &[
+            "connections",
+            "channels",
+            "send",
+            "reply",
+            "react",
+            "unreact",
+            "recent",
+        ],
+        "/webhook" => &["connections", "send"],
+        "/discord" | "/slack" | "/webhook" => channel::gated(op, &request),
+            "/discord" | "/slack" | "/webhook" => approvals.channels,
+        "/discord" | "/slack" | "/webhook" => {
+            channel::execute(context, verb, op, request, approval).await
+        }
 /// The platform of an exact `/recent <platform>` action.
 fn recent(action: &str) -> Option<&'static str> {
     let platform = action.strip_prefix("/recent ")?;
@@ -160,17 +184,22 @@ async fn read_recent(context: &Context<'_>, action: &str, platform: &str) -> Res
         .check(context.device, Kind::Device)
         .await?;
     logged(context, action).await?;
-    let outcome = context
-        .channels
-        .recent(
-            context.pool,
-            context.device,
-            context.bot,
-            context.session,
-            platform,
-        )
-        .await
-        .and_then(|text| guard::check(&text).map(|()| text));
+    let room = context.channels.room(platform).ok_or(Fault::Unavailable);
+    let outcome = async {
+        channel::legacy(context.pool, platform, room?).await?;
+        let text = context
+            .channels
+            .recent(
+                context.pool,
+                context.device,
+                context.bot,
+                context.session,
+                platform,
+            )
+            .await?;
+        guard::check(&text).map(|()| text)
+    }
+    .await;
     if let Err(fault) = &outcome {
         record(context, context.device, 0, Err(*fault)).await?;
     }
@@ -297,7 +326,7 @@ async fn dispatch(
     context: &Context<'_>,
     device: i64,
     action: &str,
-    room: Option<&str>,
+    room: Option<(&str, &str)>,
     approval: i64,
 ) -> Result<String, Fault> {
     let outcome = match room {

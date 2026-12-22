@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::routing::get;
-use croffle_engine::ingress::{ALLOW_PUBLIC, ClientAddr, IngressPolicy, PROXY_KEY};
+use croffle_engine::ingress::{ALLOW_PUBLIC, ClientAddr, IngressPolicy, PROXY_KEY, PUBLIC_HOOKS};
 
 use crate::support::{self, RawResponse, TestServer};
 
@@ -58,6 +58,7 @@ impl Probe {
         let hits = Arc::new(AtomicUsize::new(0));
         let app = Router::new()
             .route("/probe", get(probe))
+            .route("/hooks/{id}", get(probe).post(probe))
             .with_state(Arc::clone(&hits));
         let server = TestServer::serve(app, policy).await;
         Self { server, hits }
@@ -248,6 +249,58 @@ async fn denial_precedes_routing_and_keeps_the_connection_usable() {
         response.body.ends_with("127.0.0.1|false|clean"),
         "{response:?}"
     );
+    probe.finish().await;
+}
+
+#[tokio::test]
+async fn public_hooks_admit_only_https_deliveries_of_public_clients() {
+    let public = "203.0.113.7";
+    let hook = format!("/hooks/{}", "0a".repeat(16));
+    let (key, client) = (proof(KEY), forwarded_for(public));
+    let https = "X-Forwarded-Proto: https";
+    let delivery = [key.as_str(), client.as_str(), https];
+
+    let probe = Probe::start(&[(PROXY_KEY, KEY)]).await;
+    let response = support::request(probe.server.addr(), "POST", &hook, &delivery).await;
+    response.assert_json(403, FORBIDDEN);
+    probe.finish().await;
+
+    let probe = Probe::start(&[(PROXY_KEY, KEY), (PUBLIC_HOOKS, "1")]).await;
+    let addr = probe.server.addr();
+    let response = support::request(addr, "POST", &hook, &delivery).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    assert_eq!(response.body, format!("{public}|true|clean"));
+
+    let query = format!("{hook}?a=1");
+    let http = [key.as_str(), client.as_str(), "X-Forwarded-Proto: http"];
+    let unproven = [client.as_str(), https];
+    let wrong = proof(WRONG_KEY);
+    let forged = [wrong.as_str(), client.as_str(), https];
+    for (method, target, headers) in [
+        ("GET", hook.as_str(), &delivery[..]),
+        ("POST", "/probe", &delivery[..]),
+        ("POST", "/hooks/short", &delivery[..]),
+        ("POST", query.as_str(), &delivery[..]),
+        ("POST", hook.as_str(), &http[..]),
+        ("POST", hook.as_str(), &delivery[..2]),
+        ("POST", hook.as_str(), &unproven[..]),
+        ("POST", hook.as_str(), &forged[..]),
+    ] {
+        let response = support::request(addr, method, target, headers).await;
+        response.assert_json(403, FORBIDDEN);
+    }
+    assert_eq!(probe.hits.load(Ordering::SeqCst), 1);
+
+    // Each request of one connection is decided on its own.
+    let head = format!("Host: localhost\r\n{key}\r\n{client}\r\n{https}\r\n");
+    let pipelined = format!(
+        "POST {hook} HTTP/1.1\r\n{head}Content-Length: 0\r\n\r\n\
+         GET /probe HTTP/1.1\r\n{head}Connection: close\r\n\r\n"
+    );
+    let response = support::send_raw(addr, pipelined.as_bytes()).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    assert!(response.body.ends_with(FORBIDDEN), "{response:?}");
+    assert_eq!(probe.hits.load(Ordering::SeqCst), 2);
     probe.finish().await;
 }
 
