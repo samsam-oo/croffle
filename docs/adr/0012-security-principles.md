@@ -10,6 +10,12 @@
   M6 does not meet "account tokens are encrypted at rest" for AI
   accounts. Whether this principle is amended for CLI-owned credentials
   or met by encrypting the volume is open; this ADR's text is unchanged.
+- Note (2026-12-22): superseded in part by
+  [0078](0078-one-engine-secret-key.md) (proposed; the owner approved its
+  direction), only as an exception: when no `CROFFLE_SECRET_KEY` is set,
+  the engine may keep a key it generated in a private file on its own
+  disk, apart from the data encrypted with it. The text below is
+  unchanged.
 
 ## Context
 
