@@ -207,6 +207,32 @@ fn say(room: &str, text: &str) -> Result<Value, Fault> {
     }))
 }
 
+/// `chat.update` body showing `text` in place of the message `ts`.
+///
+/// An update cannot turn off formatting or link previews as [`say`] does.
+/// So the text goes in a rich text block, which Slack does not parse, with
+/// `text` as its plain fallback, and text with a URL, which the block would
+/// not make a link, is `Invalid`, like text over Slack's limit for updates.
+fn update(room: &str, ts: &str, text: &str) -> Result<Value, Fault> {
+    let fallback = escape(text);
+    if text.trim().is_empty() || text.contains("://") || fallback.chars().count() > MAX_SAY_CHARS {
+        return Err(Fault::Invalid);
+    }
+    Ok(json!({
+        "channel": room,
+        "ts": ts,
+        "text": fallback,
+        "parse": "none",
+        "blocks": [{
+            "type": "rich_text",
+            "elements": [{
+                "type": "rich_text_section",
+                "elements": [{ "type": "text", "text": text }],
+            }],
+        }],
+    }))
+}
+
 /// `reactions.add` and `reactions.remove` body.
 fn reaction(room: &str, message: &str, emoji: &str) -> Result<Value, Fault> {
     let name = emoji_name(emoji).ok_or(Fault::Invalid)?;
@@ -232,13 +258,24 @@ fn ok(reply: &Value) -> Result<(), Fault> {
             | "missing_scope"
             | "restricted_action"
             | "messages_tab_disabled"
-            | "not_allowed_token_type",
+            | "not_allowed_token_type"
+            | "no_permission"
+            | "access_denied"
+            | "method_not_supported_for_channel_type"
+            | "method_deprecated"
+            | "deprecated_endpoint"
+            | "unknown_method"
+            | "cant_update_message"
+            | "cant_delete_message"
+            | "edit_window_closed"
+            | "is_inactive",
         ) => Fault::Forbidden,
         Some("ratelimited") => Fault::Limited,
         Some("already_reacted" | "no_reaction") => Fault::Conflict,
         Some(
             "message_not_found"
             | "thread_not_found"
+            | "invalid_thread_ts"
             | "cannot_reply_to_message"
             | "invalid_name"
             | "msg_too_long"

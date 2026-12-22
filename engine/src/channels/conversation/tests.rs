@@ -1,20 +1,23 @@
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{Uri, header};
+use axum::http::{Method, Uri, header};
 use axum::response::IntoResponse;
 use sqlx::types::Json;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
+use tokio::time::{sleep, timeout};
 use url::Url;
 
 use super::super::registry::Secrets;
-use super::super::slack::TEST_API;
 use super::super::testing::Database;
+use super::super::{discord, slack as slack_adapter};
 use super::*;
 use crate::ai::Ai;
 use crate::ingress::IngressPolicy;
@@ -24,13 +27,22 @@ const ROOM: &str = "C0ROOM";
 const LIVE_ROOM: &str = "C0TESTROOM";
 const USER: &str = "U0TESTUSER";
 const MESSAGE: &str = "1700000000.000100";
-/// The ID the fake Slack gives every new message.
+/// The ID the fake platform gives every new message, and those it gives a
+/// message to be replaced by the answer.
 const POSTED: &str = "1700000000.000200";
+const DRAFT: &str = "1700000000.000150";
+/// A Discord room, a thread in it, a person, and what a new message gets.
+const GUILD_ROOM: &str = "100";
+const GUILD_THREAD: &str = "300";
+const GUILD_USER: &str = "7";
+const GUILD_POSTED: &str = "400";
+const STATUS: &str = "assistant.threads.setStatus";
 /// Needs an approval in manual mode, but is no credential.
 const SENSITIVE: &str = "the password is changed on Friday";
 
 /// A signed-in Claude Code that takes only an isolated run, records its
-/// prompt in `@DIR@/prompts`, and answers `@ANSWER@`.
+/// prompt in `@DIR@/prompts`, thinks while there is a `@DIR@/hold`, and
+/// answers `@ANSWER@`, or fails if there is a `@DIR@/fail`.
 const CLAUDE: &str = r##"#!/bin/sh
 say() { printf '%s\n' "$1"; }
 if [ "$1 $2 $3" = 'auth status --json' ]; then
@@ -44,34 +56,103 @@ id=$(printf '%s\n' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
 say "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$id\",\"response\":{}}}"
 IFS= read -r line || exit 3
 printf '%s\n' "$line" >> '@DIR@/prompts'
+while [ -e '@DIR@/hold' ]; do sleep 0.02; done
+if [ -e '@DIR@/fail' ]; then exit 3; fi
 say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"@ANSWER@"}}}'
 say '{"type":"result","subtype":"success","is_error":false}'
 "##;
 
-/// The method and body of each call the fake Slack got.
-type Calls = Arc<Mutex<Vec<(String, Value)>>>;
-
-async fn accept(State(calls): State<Calls>, uri: Uri, body: Bytes) -> impl IntoResponse {
-    let method = uri.path().trim_start_matches("/api/").to_owned();
-    let body = serde_json::from_slice(&body).unwrap_or_default();
-    calls.lock().expect("calls").push((method, body));
-    let json = [(header::CONTENT_TYPE, "application/json")];
-    (json, json!({ "ok": true, "ts": POSTED }).to_string())
+/// A loopback Slack and Discord.
+#[derive(Default)]
+struct Fake {
+    /// The method, for Discord the path, and body of each call.
+    calls: Mutex<Vec<(String, Value)>>,
+    /// What the next calls of a method get, and after how long, before all
+    /// others succeed.
+    answers: Mutex<HashMap<String, VecDeque<(Duration, Value)>>>,
 }
 
-/// A Slack connection that answers mentions in threads, over a loopback
-/// Slack, for a bot whose AI is [`CLAUDE`].
+impl Fake {
+    fn answer(&self, method: &str, after: Duration, reply: Value) {
+        let mut answers = self.answers.lock().expect("answers");
+        let queue = answers.entry(method.to_owned()).or_default();
+        queue.push_back((after, reply));
+    }
+
+    fn refuse(&self, method: &str, error: &str) {
+        let reply = json!({ "ok": false, "error": error });
+        self.answer(method, Duration::ZERO, reply);
+    }
+
+    /// Whether `method` was called `times` since the last look.
+    fn called(&self, method: &str, times: usize) -> bool {
+        let calls = self.calls.lock().expect("calls");
+        calls.iter().filter(|(name, _)| name == method).count() >= times
+    }
+
+    async fn until(&self, method: &str, times: usize) {
+        let called = async {
+            while !self.called(method, times) {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        timeout(Duration::from_secs(10), called)
+            .await
+            .unwrap_or_else(|_| panic!("{method} not called {times} times"));
+    }
+}
+
+async fn accept(
+    State(fake): State<Arc<Fake>>,
+    verb: Method,
+    uri: Uri,
+    body: Bytes,
+) -> impl IntoResponse {
+    let method = uri.path().trim_start_matches("/api/").to_owned();
+    let mut reply = json!({ "ok": true, "ts": POSTED, "id": GUILD_POSTED });
+    let mut after = Duration::ZERO;
+    if verb == Method::GET {
+        // Discord looks channels up all the time; no test counts that.
+        let id = method.trim_start_matches("channels/");
+        reply = if id == GUILD_THREAD {
+            json!({ "id": id, "type": 11, "parent_id": GUILD_ROOM })
+        } else {
+            json!({ "id": id, "type": 0 })
+        };
+    } else {
+        let mut answers = fake.answers.lock().expect("answers");
+        if let Some(next) = answers.get_mut(&method).and_then(VecDeque::pop_front) {
+            (after, reply) = next;
+        }
+        let body = serde_json::from_slice(&body).unwrap_or_default();
+        fake.calls.lock().expect("calls").push((method, body));
+    }
+    sleep(after).await;
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    (json, reply.to_string())
+}
+
+/// A connection over a loopback platform for a bot whose AI is [`CLAUDE`].
 struct Live {
     db: Database,
     state: AppState,
     c: Connection,
     api: Url,
-    calls: Calls,
+    fake: Arc<Fake>,
     dir: TempDir,
 }
 
 impl Live {
+    /// Slack, answering mentions in threads with reactions but no typing.
     async fn start(answer: &str) -> Self {
+        let rules = json!({
+            "receive_only": false, "reply": "thread", "typing": false, "processing": "eyes",
+            "completed": "white_check_mark", "failed": "x",
+        });
+        Self::with(answer, "slack", rules).await
+    }
+
+    async fn with(answer: &str, provider: &str, rules: Value) -> Self {
         let db = Database::create().await;
         let dir = tempfile::tempdir().expect("temp dir");
         let cli = dir.path().join("claude");
@@ -98,8 +179,8 @@ impl Live {
             .expect("choose the AI");
         tx.commit().await.expect("commit");
 
-        let calls = Calls::default();
-        let app = Router::new().fallback(accept).with_state(calls.clone());
+        let fake = Arc::new(Fake::default());
+        let app = Router::new().fallback(accept).with_state(Arc::clone(&fake));
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let api = format!("http://{}/api/", listener.local_addr().expect("address"));
         tokio::spawn(server::serve(
@@ -109,42 +190,70 @@ impl Live {
             std::future::pending(),
         ));
 
+        let (room, user, identity, app_token) = if provider == "slack" {
+            (LIVE_ROOM, USER, "U0TESTBOT", "xapp-fake")
+        } else {
+            (GUILD_ROOM, GUILD_USER, "900", "")
+        };
         let config = json!({
-            "name": "Team", "provider": "slack", "owner": default_bot(&db).await,
-            "enabled": true, "rooms": [LIVE_ROOM], "users": [USER],
-            "rules": {
-                "receive_only": false, "reply": "thread", "processing": "eyes",
-                "completed": "white_check_mark", "failed": "x",
-            },
+            "name": "Team", "provider": provider, "owner": default_bot(&db).await,
+            "enabled": true, "rooms": [room], "users": [user], "rules": rules,
         });
         let config = serde_json::from_value(config).expect("config");
         let secrets = Secrets {
             token: "xoxb-fake".to_owned(),
-            app_token: "xapp-fake".to_owned(),
+            app_token: app_token.to_owned(),
         };
-        let c = registry::insert(&db.pool, sponsor, config, secrets, "U0TESTBOT")
+        let c = registry::insert(&db.pool, sponsor, config, secrets, identity)
             .await
             .expect("add a connection");
         Self {
             state,
             c,
             api: Url::parse(&api).expect("URL"),
-            calls,
+            fake,
             dir,
             db,
         }
     }
 
     async fn process(&self, state: &AppState, m: &Incoming) -> Result<(), Fault> {
-        TEST_API
-            .scope(self.api.clone(), process(state, &self.c, m))
-            .await
+        let done = process(state, &self.c, m);
+        if self.c.config.provider == "slack" {
+            slack_adapter::TEST_API.scope(self.api.clone(), done).await
+        } else {
+            discord::TEST_API.scope(self.api.clone(), done).await
+        }
     }
 
-    /// The calls Slack got since the last look.
-    fn calls(&self) -> Vec<(String, Value)> {
-        std::mem::take(&mut *self.calls.lock().expect("calls"))
+    /// Processes `m` with an AI that thinks until `method` was called
+    /// `times`; returns the calls up to then and the outcome.
+    async fn think(
+        &self,
+        state: &AppState,
+        m: &Incoming,
+        method: &str,
+        times: usize,
+    ) -> (Vec<(String, Value)>, Result<(), Fault>) {
+        let hold = self.dir.path().join("hold");
+        fs::write(&hold, "").expect("hold the answer");
+        let thinking = async {
+            self.fake.until(method, times).await;
+            let calls = self.calls();
+            fs::remove_file(&hold).expect("let it answer");
+            calls
+        };
+        tokio::join!(thinking, self.process(state, m))
     }
+
+    /// The calls the platform got since the last look, lookups aside.
+    fn calls(&self) -> Vec<(String, Value)> {
+        std::mem::take(&mut *self.fake.calls.lock().expect("calls"))
+    }
+}
+
+fn names(calls: &[(String, Value)]) -> Vec<&str> {
+    calls.iter().map(|(method, _)| method.as_str()).collect()
 }
 
 /// Each reaction set or cleared, and `post` for a message, in order.
@@ -168,6 +277,18 @@ fn delivery(id: &str, text: &str) -> Incoming {
         sender: "webhook".to_owned(),
         text: text.to_owned(),
         ..Incoming::default()
+    }
+}
+
+/// Rules that answer with nothing but typing around it.
+fn typing_rules(reply: &str) -> Value {
+    json!({ "receive_only": false, "reply": reply })
+}
+
+fn asked_as(id: &str) -> Incoming {
+    Incoming {
+        id: id.to_owned(),
+        ..asked("what shipped?")
     }
 }
 
@@ -291,16 +412,17 @@ fn places_never_share_a_key() {
         room: HOOK.to_owned(),
         ..m.clone()
     };
-    let keys = [
-        scope(&m, None).0,
-        scope(&m, Some("9")).0,
-        scope(&m, Some("U1")).0,
-        scope(&message("9", "U2", ""), None).0,
-        scope(&dm, None).0,
-        scope(&hook, None).0,
-    ];
-    for (at, key) in keys.iter().enumerate() {
-        assert!(!keys[..at].contains(key), "{key}");
+    // Stored keys must go on matching; the kind alone names the chat.
+    for (scoped, key, kind) in [
+        (scope(&m, None), "channel C0ROOM U1", "Channel"),
+        (scope(&m, Some("9")), "thread C0ROOM 9", "Thread"),
+        (scope(&m, Some("U1")), "thread C0ROOM U1", "Thread"),
+        (scope(&dm, None), "dm C0ROOM U1", "Direct message"),
+        (scope(&dm, Some("9")), "thread C0ROOM 9", "Thread"),
+        (scope(&hook, None), "hook", "webhook"),
+        (scope(&hook, Some("9")), "hook", "webhook"),
+    ] {
+        assert_eq!(scoped, (key.to_owned(), kind));
     }
     // Provider IDs may hold the usual separators.
     let odd = |room: &str, sender: &str| {
@@ -326,9 +448,12 @@ fn texts_are_bounded_and_never_carry_a_credential() {
     assert_eq!(shorten("é".repeat(5), 5), "é".repeat(5));
     assert_eq!(shorten("é".repeat(6), 5), format!("{}…", "é".repeat(4)));
 
-    let title = title(&"n\n".repeat(90), &format!("thread {}", "1".repeat(128)));
-    assert_eq!(title.chars().count(), MAX_TITLE_CHARS);
-    assert!(title.contains(" · thread 1") && !title.contains('\n'));
+    assert_eq!(title(" Te\nam ", "Thread", 2), "Team · Thread 2");
+    assert_eq!(title("Team", WEBHOOK, 1), "Team · webhook");
+    // A long name is cut, never the number that tells chats apart.
+    let long = title(&"é\n".repeat(90), "Direct message", MAX_CONVERSATIONS);
+    assert!(long.starts_with('é') && long.ends_with("é · Direct message 1024"));
+    assert!(long.chars().count() <= MAX_TITLE_CHARS && !long.contains('\n'));
 }
 
 #[test]
@@ -389,12 +514,49 @@ async fn conversations_keep_apart_and_a_message_starts_once() {
             .is_none()
     );
     assert_eq!(shown(&db).await, before);
-    let chats: Vec<bool> =
-        sqlx::query_scalar("SELECT is_primary FROM croffle.sessions ORDER BY is_primary")
+
+    // Each connection numbers its own conversations.
+    let mut home = c.clone();
+    home.id = "b".repeat(32);
+    home.config.name = "Home".to_owned();
+    sqlx::query(
+        "INSERT INTO croffle.channel_connections \
+             (id, revision, sponsor, identity, generation, config) \
+         SELECT $1, revision, sponsor, 'U0OTHER', repeat('b', 64), config \
+         FROM croffle.channel_connections WHERE id = $2",
+    )
+    .bind(&home.id)
+    .bind(&c.id)
+    .execute(&db.pool)
+    .await
+    .expect("store another connection");
+    let direct = Incoming {
+        dm: true,
+        ..message("1", "U1", "eta")
+    };
+    started(&state, &home, &direct, None).await;
+    let titles: Vec<String> =
+        sqlx::query_scalar("SELECT title FROM croffle.sessions WHERE channel_only ORDER BY id")
             .fetch_all(&db.pool)
             .await
-            .expect("sessions");
-    assert_eq!(chats, [false, false, false, false, true]);
+            .expect("titles");
+    assert_eq!(
+        titles,
+        [
+            "Team · Channel 1",
+            "Team · Channel 2",
+            "Team · Thread 3",
+            "Team · Thread 4",
+            "Home · Direct message 1",
+        ]
+    );
+    // No device has a chat list to read again.
+    let told: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM croffle.events WHERE kind = 'chat_tree'")
+            .fetch_one(&db.pool)
+            .await
+            .expect("events");
+    assert_eq!(told, 0);
     db.drop().await;
 }
 
@@ -442,7 +604,7 @@ async fn unanswered_messages_are_quoted_only_while_retained() {
 }
 
 #[tokio::test]
-async fn a_receive_only_match_is_shown_without_a_turn() {
+async fn a_receive_only_match_is_recorded_without_a_turn() {
     let db = Database::create().await;
     let state = AppState::new(db.pool.clone());
     let c = slack(&db, &state, json!({})).await;
@@ -490,12 +652,13 @@ async fn a_failed_webhook_is_recorded_once_outside_the_primary_chat() {
             format!("incoming d-1 failed {bot}\nunauthorized"),
         ]
     );
-    let primary: bool = sqlx::query_scalar("SELECT is_primary FROM croffle.sessions WHERE id = $1")
-        .bind(shown[0].0)
-        .fetch_one(&db.pool)
-        .await
-        .expect("session");
-    assert!(!primary);
+    let chat: (bool, String) =
+        sqlx::query_as("SELECT is_primary, title FROM croffle.sessions WHERE id = $1")
+            .bind(shown[0].0)
+            .fetch_one(&db.pool)
+            .await
+            .expect("session");
+    assert_eq!(chat, (false, "Team · webhook".to_owned()));
     db.drop().await;
 }
 
@@ -574,7 +737,7 @@ async fn an_answer_to_a_borrowed_post_knows_its_text_and_author() {
     sent(pool, &c, scout, &post(None, "report"), "10")
         .await
         .expect("record");
-    // No conversation is there to show it in, but it is kept with its ID.
+    // No conversation is there to record it in, but it is kept with its ID.
     assert!(shown(&db).await.is_empty());
     let kept: (String, Option<i64>, String) =
         sqlx::query_as("SELECT message_id, bot_id, text FROM croffle.channel_history")
@@ -726,6 +889,343 @@ async fn a_sensitive_answer_is_withheld_only_in_manual_mode() {
 }
 
 #[tokio::test]
+async fn private_notes_reach_a_prompt_only_when_allowed() {
+    let mut live = Live::start("Noted.").await;
+    let pool = &live.db.pool;
+    let chat = &live.state.chat;
+    chat.create(live.c.sponsor, "Scout").await.expect("bot");
+    sqlx::query(
+        "UPDATE croffle.documents SET content = CASE WHEN bot_id IS NULL THEN 'profile-note' \
+             WHEN bot_id = $1 THEN lower(title) || '-note' ELSE 'scout-note' END",
+    )
+    .bind(live.c.config.owner)
+    .execute(pool)
+    .await
+    .expect("write the notes");
+    for (id, memory, profile) in [
+        ("1700000000.000300", false, false),
+        ("1700000000.000400", true, false),
+        ("1700000000.000500", false, true),
+        ("1700000000.000600", true, true),
+    ] {
+        live.c.config.rules.memory = memory;
+        live.c.config.rules.user_profile = profile;
+        assert_eq!(live.process(&live.state, &asked_as(id)).await, Ok(()));
+        let prompts = fs::read_to_string(live.dir.path().join("prompts")).expect("prompts");
+        let prompt = prompts.lines().last().expect("a prompt");
+        assert_eq!(prompt.contains("memory-note"), memory, "{id}");
+        assert_eq!(prompt.contains("profile-note"), profile, "{id}");
+        assert!(!prompt.contains("soul-note") && !prompt.contains("scout-note"));
+    }
+    live.db.drop().await;
+}
+
+#[tokio::test]
+async fn nothing_of_a_turn_is_stored_after_its_connection_changed() {
+    let db = Database::create().await;
+    let state = AppState::new(db.pool.clone());
+    let c = slack(&db, &state, json!({})).await;
+    let m = message("1", "U1", "question");
+    let turn = started(&state, &c, &m, None).await;
+    let before = shown(&db).await;
+    sqlx::query("UPDATE croffle.channel_connections SET revision = revision + 1")
+        .execute(&db.pool)
+        .await
+        .expect("change the connection");
+    let late = posted(&state, &c, &m, None, &turn, "2", "answer").await;
+    assert_eq!(late, Err(Fault::Conflict));
+    assert_eq!(shown(&db).await, before);
+    let kept: Vec<String> = sqlx::query_scalar("SELECT message_id FROM croffle.channel_history")
+        .fetch_all(&db.pool)
+        .await
+        .expect("history");
+    assert_eq!(kept, ["1"]);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_slack_thread_shows_a_status_until_the_answer() {
+    let live = Live::with("Release 7 shipped.", "slack", typing_rules("thread")).await;
+    // Slack may have taken it all the same: it is tried again, and no
+    // message is posted instead.
+    live.fake.refuse(STATUS, "internal_error");
+    let m = asked("what shipped?");
+    let (during, done) = live.think(&live.state, &m, STATUS, 2).await;
+    assert_eq!(done, Ok(()));
+    assert_eq!(names(&during), [STATUS, STATUS]);
+    for (_, body) in &during {
+        assert_eq!(body["channel_id"], LIVE_ROOM);
+        assert_eq!(body["thread_ts"], MESSAGE);
+        assert_ne!(body["status"], "");
+    }
+    // The answer clears it.
+    let after = live.calls();
+    assert_eq!(names(&after), ["chat.postMessage"]);
+    assert_eq!(after[0].1["thread_ts"], MESSAGE);
+    assert_eq!(after[0].1["text"], "Release 7 shipped.");
+
+    // Neither a repeated message nor one nobody may send shows anything.
+    assert_eq!(live.process(&live.state, &m).await, Ok(()));
+    let stranger = Incoming {
+        sender: "U0STRANGER".to_owned(),
+        ..asked_as("1700000000.000300")
+    };
+    assert_eq!(live.process(&live.state, &stranger).await, Ok(()));
+    let mut silent = live.c.clone();
+    silent.config.rules.receive_only = true;
+    let recorded = asked_as("1700000000.000400");
+    let stored = slack_adapter::TEST_API
+        .scope(live.api.clone(), process(&live.state, &silent, &recorded))
+        .await;
+    assert_eq!(stored, Ok(()));
+    sleep(typing::RENEW).await;
+    assert!(live.calls().is_empty());
+
+    // Without an answer it is cleared.
+    fs::write(live.dir.path().join("fail"), "").expect("make the AI fail");
+    let failing = asked_as("1700000000.000500");
+    let (during, done) = live.think(&live.state, &failing, STATUS, 1).await;
+    assert!(done.is_err());
+    assert_eq!(names(&during), [STATUS]);
+    let after = live.calls();
+    assert_eq!(names(&after), [STATUS]);
+    assert_eq!(after[0].1["thread_ts"], failing.id);
+    assert_eq!(after[0].1["status"], "");
+    live.db.drop().await;
+}
+
+#[tokio::test]
+async fn where_slack_has_no_status_a_message_becomes_the_answer() {
+    let mut live = Live::with("Release 7 shipped.", "slack", typing_rules("thread")).await;
+    let post = "chat.postMessage";
+    let draft = || json!({ "ok": true, "ts": DRAFT });
+
+    // Refused in a thread.
+    live.fake
+        .refuse(STATUS, "method_not_supported_for_channel_type");
+    live.fake.answer(post, Duration::ZERO, draft());
+    let m = asked("what shipped?");
+    let (during, done) = live.think(&live.state, &m, post, 1).await;
+    assert_eq!(done, Ok(()));
+    assert_eq!(names(&during), [STATUS, post]);
+    assert_eq!(during[1].1["thread_ts"], MESSAGE);
+    let after = live.calls();
+    assert_eq!(names(&after), ["chat.update"]);
+    assert_eq!(after[0].1["ts"], DRAFT);
+    assert_eq!(after[0].1["text"], "Release 7 shipped.");
+    // The answer is recorded under the ID it has.
+    let bot = bot_name(&live.db.pool, live.c.config.owner)
+        .await
+        .expect("bot");
+    let last = shown(&live.db).await.pop().expect("an event");
+    assert_eq!(
+        last.1,
+        format!("slack {DRAFT} out {bot}\nRelease 7 shipped.")
+    );
+
+    // An update would not reach the channel.
+    live.c.config.rules.broadcast = true;
+    live.fake.refuse(STATUS, "missing_scope");
+    live.fake.answer(post, Duration::ZERO, draft());
+    let m = asked_as("1700000000.000300");
+    let (_, done) = live.think(&live.state, &m, post, 1).await;
+    assert_eq!(done, Ok(()));
+    let after = live.calls();
+    assert_eq!(names(&after), ["chat.delete", post]);
+    assert_eq!(after[0].1["ts"], DRAFT);
+    assert_eq!(after[1].1["reply_broadcast"], true);
+    live.c.config.rules.broadcast = false;
+
+    // Outside threads there is no status to try.
+    live.c.config.rules.reply = "same".to_owned();
+    live.fake.answer(post, Duration::ZERO, draft());
+    let m = asked_as("1700000000.000400");
+    let (during, done) = live.think(&live.state, &m, post, 1).await;
+    assert_eq!(done, Ok(()));
+    assert_eq!(names(&during), [post]);
+    assert!(during[0].1["thread_ts"].is_null());
+    assert_eq!(names(&live.calls()), ["chat.update"]);
+
+    // An update that may have worked is no reason to post the answer again,
+    // unless the message is gone.
+    for (id, kept, expected) in [
+        ("1700000000.000500", false, Ok(())),
+        ("1700000000.000600", true, Err(Fault::Unavailable)),
+    ] {
+        live.fake.answer(post, Duration::ZERO, draft());
+        live.fake.refuse("chat.update", "internal_error");
+        let mut calls = vec!["chat.update"];
+        if kept {
+            for _ in 0..3 {
+                live.fake.refuse("chat.delete", "internal_error");
+            }
+            calls.extend(["chat.delete"; 3]);
+        } else {
+            calls.extend(["chat.delete", post]);
+        }
+        let (_, done) = live.think(&live.state, &asked_as(id), post, 1).await;
+        assert_eq!(done, expected);
+        assert_eq!(names(&live.calls()), calls);
+    }
+
+    // Nor does a message that could not be posted cost the answer.
+    live.fake.refuse(post, "not_in_channel");
+    let m = asked_as("1700000000.000700");
+    let (_, done) = live.think(&live.state, &m, post, 1).await;
+    assert_eq!(done, Ok(()));
+    assert_eq!(names(&live.calls()), [post]);
+    live.db.drop().await;
+}
+
+#[tokio::test]
+async fn no_typing_message_is_left_behind() {
+    let live = Live::with(SENSITIVE, "slack", typing_rules("same")).await;
+    let post = "chat.postMessage";
+    let draft = || json!({ "ok": true, "ts": DRAFT });
+
+    // Held back for an approval.
+    let manual = live.state.clone().with_approval_mode(ApprovalMode::Manual);
+    live.fake.answer(post, Duration::ZERO, draft());
+    let (_, done) = live.think(&manual, &asked("when?"), post, 1).await;
+    assert_eq!(done, Err(Fault::Forbidden));
+    let after = live.calls();
+    assert_eq!(names(&after), ["chat.delete"]);
+    assert_eq!(after[0].1["ts"], DRAFT);
+
+    // Posted only after the answer, which did not wait for it.
+    live.fake.answer(post, typing::WAIT * 2, draft());
+    let m = asked_as("1700000000.000300");
+    let (_, done) = live.think(&live.state, &m, post, 1).await;
+    assert_eq!(done, Ok(()));
+    let after = live.calls();
+    assert_eq!(names(&after), [post]);
+    assert_eq!(after[0].1["text"], SENSITIVE);
+    live.fake.until("chat.delete", 1).await;
+    assert_eq!(live.calls()[0].1["ts"], DRAFT);
+
+    // The turn is aborted while the message is being posted.
+    let hold = live.dir.path().join("hold");
+    fs::write(&hold, "").expect("hold the answer");
+    let abort = async |id: &str, changed: bool| {
+        let after = Duration::from_millis(200);
+        live.fake.answer(post, after, draft());
+        let m = asked_as(id);
+        tokio::select! {
+            done = live.process(&live.state, &m) => panic!("not aborted: {done:?}"),
+            () = live.fake.until(post, 1) => {}
+        }
+        if changed {
+            sqlx::query("UPDATE croffle.channel_connections SET revision = revision + 1")
+                .execute(&live.db.pool)
+                .await
+                .expect("change the connection");
+        }
+    };
+    abort("1700000000.000400", false).await;
+    live.fake.until("chat.delete", 1).await;
+    assert_eq!(names(&live.calls()), [post, "chat.delete"]);
+
+    // A changed connection may do nothing more for the old turn.
+    abort("1700000000.000500", true).await;
+    sleep(Duration::from_millis(600)).await;
+    assert_eq!(names(&live.calls()), [post]);
+    live.db.drop().await;
+}
+
+#[tokio::test]
+async fn discord_types_where_the_answer_goes() {
+    let mut live = Live::with("Release 7 shipped.", "discord", typing_rules("same")).await;
+    let room_post = "channels/100/messages";
+    for (id, thread, reply, typed, posted) in [
+        ("201", None, "same", "channels/100/typing", vec![room_post]),
+        (
+            "202",
+            Some(GUILD_THREAD),
+            "same",
+            "channels/300/typing",
+            vec!["channels/300/messages"],
+        ),
+        (
+            "203",
+            Some(GUILD_THREAD),
+            "channel",
+            "channels/100/typing",
+            vec![room_post],
+        ),
+        // Only the answer starts the thread.
+        (
+            "204",
+            None,
+            "thread",
+            "channels/100/typing",
+            vec!["channels/100/messages/204/threads", "channels/204/messages"],
+        ),
+    ] {
+        live.c.config.rules.reply = reply.to_owned();
+        let started = json!({ "id": id, "type": 11, "parent_id": GUILD_ROOM });
+        let start = format!("channels/100/messages/{id}/threads");
+        live.fake.answer(&start, Duration::ZERO, started);
+        let m = Incoming {
+            room: GUILD_ROOM.to_owned(),
+            thread: thread.map(str::to_owned),
+            ..message(id, GUILD_USER, "what shipped?")
+        };
+        // Renewed for as long as it takes.
+        let (during, done) = live.think(&live.state, &m, typed, 3).await;
+        assert_eq!(done, Ok(()), "{id}");
+        assert_eq!(names(&during), [typed; 3], "{id}");
+        // One more may have been under way.
+        let mut after = live.calls();
+        after.retain(|(method, _)| method != typed);
+        assert_eq!(names(&after), posted, "{id}");
+        assert_eq!(
+            after.last().expect("a post").1["content"],
+            "Release 7 shipped."
+        );
+        sleep(typing::RENEW * 3).await;
+        assert!(live.calls().is_empty(), "{id}: typing after the answer");
+    }
+
+    live.c.config.rules.typing = false;
+    live.c.config.rules.reply = "same".to_owned();
+    let m = Incoming {
+        room: GUILD_ROOM.to_owned(),
+        ..message("205", GUILD_USER, "and now?")
+    };
+    assert_eq!(live.process(&live.state, &m).await, Ok(()));
+    assert_eq!(names(&live.calls()), [room_post]);
+    live.db.drop().await;
+}
+
+#[tokio::test]
+async fn only_channel_chats_count_against_their_limit() {
+    let db = Database::create().await;
+    let state = AppState::new(db.pool.clone());
+    let c = slack(&db, &state, json!({})).await;
+    // As many as the app can have, then as many of removed connections.
+    for hidden in [false, true] {
+        sqlx::query(
+            "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
+             SELECT $1, false, 'x', $2 FROM generate_series(1, $3::bigint)",
+        )
+        .bind(c.config.owner)
+        .bind(hidden)
+        .bind(MAX_CHATS)
+        .execute(&db.pool)
+        .await
+        .expect("fill up");
+        let m = message(if hidden { "2" } else { "1" }, "U1", "new");
+        let begun = start(&state, &c, &m, Some(m.id.as_str())).await;
+        if hidden {
+            assert_eq!(begun.err(), Some(Fault::Limited));
+        } else {
+            assert!(begun.expect("start").is_some());
+        }
+    }
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn past_the_cap_no_conversation_starts_and_none_is_reused() {
     let db = Database::create().await;
     let state = AppState::new(db.pool.clone());
@@ -759,6 +1259,6 @@ async fn past_the_cap_no_conversation_starts_and_none_is_reused() {
         .fetch_one(pool)
         .await
         .expect("title");
-    assert_eq!(title, "Team · U1 in C0ROOM");
+    assert_eq!(title, "Team · Channel 1");
     db.drop().await;
 }

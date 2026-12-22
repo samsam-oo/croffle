@@ -430,14 +430,12 @@ impl Sink for Store {
         }
         let mut tx = self.pool.begin().await?;
         // The share lock holds off a revocation until this commits.
-        let node: bool = sqlx::query_scalar(
-            "SELECT kind = 'node' FROM croffle.devices \
-             WHERE id = $1 AND revoked_at IS NULL FOR SHARE",
-        )
-        .bind(self.sponsor)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(Fault::Unauthorized)?;
+        let node: bool =
+            sqlx::query_scalar("SELECT kind = 'node' FROM croffle.devices WHERE id = $1 FOR SHARE")
+                .bind(self.sponsor)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(Fault::Unauthorized)?;
         if node {
             return Err(Fault::Forbidden);
         }

@@ -40,9 +40,25 @@
   receiving first, command-style features),
   [0015](0015-local-network-transport-and-ingress.md) (who can reach the
   engine), [0062](0062-mcp-servers-assigned-to-bots.md) (public HTTPS with
-  pinned addresses), and
-  [0068](0068-oauth-sign-in-for-mcp-servers.md) (sealed files under an
-  outside key).
+  pinned addresses),
+  [0068](0068-oauth-sign-in-for-mcp-servers.md) (sealed files), and
+  [0078](0078-one-engine-secret-key.md) (one engine secret key, generated
+  when none is set, with a key derived per purpose).
+- Superseded in part by:
+  [0084](0084-integration-and-channel-credentials-over-http.md)
+  (proposed, owner-directed), only for where item 10 lets secrets be
+  entered: plain HTTP is no longer refused. The text below is unchanged.
+- Superseded in part by:
+  [0087](0087-typing-shown-in-channels-and-channel-messages-kept-out-of-the-app.md)
+  (proposed, owner-directed): the typing indicator of item 4 is on by
+  default and also on Slack, and the messages, results, and chats of
+  items 3, 5, 9, and 10 are kept but no longer shown in the app. The text
+  below is unchanged.
+- Superseded in part by:
+  [0089](0089-change-the-answering-bot-and-opt-in-memory-in-channels.md)
+  (proposed, owner-directed): the owner bot of item 1 can be changed,
+  except for outgoing webhooks, and the run of item 5 can be given MEMORY
+  and USER where the user turns that on. The text below is unchanged.
 
 ## Context
 
@@ -95,7 +111,7 @@ Everything starts closed, and empty means nobody:
 | Rooms | Channel IDs the connection may receive from and post to. Threads follow their parent channel |
 | Users, roles | Who may trigger the bot. A user ID, or on Discord also a role ID; with both lists empty nobody can |
 | Direct messages | A separate switch, and the sender must be a listed user; a role is not enough |
-| Bot grants | Per croffle bot: **send**, **react**, **read** |
+| Bot grants | Per croffle bot, the owner bot included: **send**, **react**, **read**. Answering an allowed message needs none |
 
 A trigger rule never widens this. A bot's own messages, and those of
 other platform bots, are never answered.
@@ -105,20 +121,33 @@ other platform bots, are never answered.
 Rules are set per connection and can be replaced as a whole for one room.
 
 - **Receive only** is on for a new connection: nothing is answered until
-  the user turns it off.
-- **Triggers:** a mention (on by default), a reply to the bot, keywords
-  (contains, starts with, exact, or a regular expression; with or without
-  case), or every message.
-- **In a thread:** only with a mention each time (default), automatically
-  after one mention, automatically after the bot has replied there, every
-  message, or never.
-- **Follow-ups:** how long automatic answers last in a channel (off by
-  default) and in a thread (30 minutes by default; 0 means no end), and
-  whether only the person who started it is followed. A follow-up belongs
-  to one connection: posting through a borrowed connection starts none.
-- **Several bots:** a message aimed at someone else is ignored by
-  default. In a shared thread, mentioning another croffle bot hands the
-  conversation to it.
+  the user turns it off. A message that would have been answered is
+  recorded in the owner bot's chat for good, whatever the retention time,
+  without an AI run, a reaction, or an answer.
+- **Triggers outside threads:** a mention (on by default), a reply to the
+  bot, keywords (contains, starts with, exact, or a regular expression;
+  with or without case), or every message. An allowed direct message
+  needs no trigger.
+- **In a thread** its own setting alone decides:
+  - a mention every time (default); keywords and replies do nothing;
+  - automatically after one mention, which a keyword or a reply does not
+    replace;
+  - automatically after the bot has replied, started by a mention, a
+    keyword, or, if that trigger is on, a reply to it;
+  - every message; or
+  - never, not even on a mention.
+
+  A mention counts only while the mention trigger is on. Slack reports
+  replies to the bot only in threads.
+- **Follow-ups:** how long after its last answer the bot goes on by itself
+  in a channel (off by default) and in a thread (30 minutes by default; 0
+  means no end), and whether only the person who started it is followed.
+  Only an automatic answer starts a follow-up; a post the bot sends from
+  the app or for a schedule starts none. Turning the connection off or
+  losing its sponsor ends all of them for good.
+- **Several bots:** a message that mentions only someone else is ignored
+  by default. In a shared thread, mentioning another connected croffle bot
+  hands the conversation to it.
 
 The decision is made by the engine from these rules, not by a model. A
 **tester** in Settings shows what a made-up message would do and why. It
@@ -139,9 +168,11 @@ indicator, are optional.
 An accepted message starts one isolated run of the owner bot's AI:
 
 - a fresh session, with no tools, no nodes, no `/mcp`, no other bots, and
-  without the bot's MEMORY, the USER profile, or other chats;
+  without the bot's SOUL, MEMORY, the USER profile, or other chats;
+- the bot's name and the **instructions** the user wrote for the
+  connection, which are the only trusted text;
 - the message, and a bounded number of earlier messages of the same
-  thread or room, quoted as untrusted text;
+  conversation and place, quoted as untrusted text;
 - the engine, not the model, posts the answer, to the place of item 4;
 - the answer passes the secret guard and the risk check. If the owner
   bot's "Channel messages" approval is Manual, risky text is not posted.
@@ -151,18 +182,23 @@ on a computer is still asked for in the app.
 
 The exchange, starting with the message that triggered it, is kept in a
 chat of the owner bot that belongs to that thread, that person in that
-channel, or that direct chat. Messages that trigger nothing are dropped
-unless a retention time is set, and are then kept only that long, as
-context.
+channel, or that direct chat. As context for later answers a message is
+quoted for at most 30 days. Messages that trigger nothing are dropped
+unless a retention time is set, and are then kept only that long. All
+connections together can have 1024 conversations; beyond that, or at the
+engine's limit of 4096 chats, no new one starts and its message fails. A
+chat is never reused for another conversation.
 
 ### 6. Receiving reliably
 
 A message is stored before the platform is told it was received, and is
 taken once per connection, room, and message ID. Text from people or
 rooms that are not allowed is not stored. Each connection works through
-its messages one at a time and has a limit per minute (20 by default, at
-most 120). After a crash a reply that may already have been posted is not
-posted again; the message can then stay without an answer.
+its messages one at a time, with at most 100 waiting for up to 30 minutes
+each, and has a limit per minute (20 by default, at most 120). A message
+is taken out of the queue before it is answered, so that no reply is ever
+posted twice; after a crash or a change of the connection it can stay
+without an answer.
 
 ### 7. Commands of the agent
 
@@ -181,7 +217,8 @@ engine, read-only, and need no activation.
 Each command checks the acting bot's grant, the room, the revision of the
 connection, and the devices again right before it is sent. The **"Channel
 messages"** approval applies to the acting bot, as for `/say`: Auto by
-default, and in Manual risky text waits for the user.
+default. In Manual, risky text and every `/webhook send` wait for the
+user.
 
 ### 8. Writing first
 
@@ -189,19 +226,22 @@ From the app or from a schedule
 ([0044](0044-scheduled-reminders-and-prompts.md)) a bot with **send** can
 post to an allowed room without being addressed there. Triggers do not
 limit this, and a connection set to receive only can still be used for
-it. A post by a borrowing bot appears under the platform bot's name; the
-owner bot's record of the conversation notes which croffle bot wrote it,
-so that it can follow a reply.
+it. A post by a borrowing bot appears under the platform bot's name.
+croffle remembers which bot wrote it and gives it to the owner bot as
+context, so that it can follow a reply.
 
 ### 9. Webhooks
 
 - **Incoming.** `POST /hooks/{id}` takes a JSON body signed with
   HMAC-SHA256 over the raw bytes (`X-Hub-Signature-256: sha256=<hex>`)
   and a delivery ID (`X-GitHub-Delivery` or `X-Delivery-Id`), which is
-  GitHub's format. It answers `202` once the delivery is stored. Each
+  GitHub's format. It answers `202` once the delivery is stored. The
+  signature does not cover the ID, so a delivery is dropped, still with
+  `202`, when its ID or its content was seen before on that webhook. Each
   delivery is a run of its own under item 5, with the **instructions**
-  the user wrote for that webhook as the only trusted text. The result is
-  recorded in croffle and sent nowhere.
+  the user wrote for that webhook as the only trusted text and nothing of
+  earlier events. The result is recorded in one lasting chat per webhook
+  and sent nowhere.
 - **Outgoing.** `/webhook send` posts JSON to the one URL saved with the
   connection: public HTTPS only, addresses checked and pinned, and no
   redirects. The URL counts as a secret.
@@ -218,14 +258,14 @@ so that it can follow a reply.
 Tokens, signing secrets, and outgoing URLs are typed in Settings, which
 is accepted only over HTTPS or on `localhost` or a loopback address. They
 are kept in sealed files under `channels/` on the `ai-profiles` volume,
-encrypted with AES-256-GCM under `CROFFLE_MCP_OAUTH_KEY` like integration
-keys, and bound to the connection, its provider, and a random generation.
-They are never returned, logged, or put into an event, a prompt, or
-PostgreSQL. Without the key, channel connections are off.
+encrypted with AES-256-GCM and bound to the connection, its provider, and
+a random generation. The key is derived for channels alone from the
+engine's secret key (0078), so the user has none to prepare. Secrets are
+never returned, logged, or put into an event, a prompt, or PostgreSQL.
 
 PostgreSQL holds the rest: connections (migration `0042`), follow-ups
 (`0043`), the inbox (`0044`), and conversations (`0045`). Deleting a
-connection deletes its rows there.
+connection deletes its rows there; the chats it made stay in the app.
 
 `GET` and `POST /api/channels` list, save, remove, and test, for any
 active device. Every save names the revision it changes, so that two
@@ -235,8 +275,10 @@ devices cannot overwrite each other unnoticed.
 
 Slack, Discord, and Telegram rooms set through the environment keep
 working as before, with `/say`, `/react`, and `/recent`, and remain the
-only way to use Telegram. They share nothing with connections, and cannot
-be used to get around a connection's grants.
+only way to use Telegram. They share nothing with connections. When a
+connection, even one that is off, also names their room, `/say`,
+`/react`, and `/recent` are refused there, so that they cannot get around
+its grants.
 
 ## Alternatives considered
 
@@ -268,16 +310,19 @@ be used to get around a connection's grants.
 - Their messages, and the quoted ones around them, go to that bot's AI
   vendor. People in the room may not expect that; croffle does not tell
   them.
-- A bot in Discord or Slack knows less than the same bot in the app: it
-  has its identity but not its memory.
+- A bot in Discord or Slack is less than the same bot in the app: it has
+  its name and the connection's instructions, not its character or memory.
+  Whoever wants it to sound the same has to say so in the instructions.
 - Quoting is not a defense against prompt injection. What bounds the harm
   is that the run has no tools and its answer has one fixed destination.
   It can still say something wrong or rude in public.
 - A bot's posts from the app run with its normal tools. With automatic
   approval, a bot steered by something it read elsewhere can post to
   every room it was granted.
-- One key now seals MCP sign-ins, integration keys, and channel secrets;
-  losing it loses all three.
+- The engine's one secret key now protects MCP sign-ins, integration keys,
+  and channel secrets; losing it loses all three.
+- Two genuine webhook events with the same content count as one; a sender
+  that needs both has to include something that differs, such as a time.
 - As with M5, only one engine may run a connection.
 - Not verified: no real Discord, Slack, or webhook sender was used. The
   adapters follow the public protocol documentation.
@@ -288,7 +333,6 @@ be used to get around a connection's grants.
   changed, receive-only and mention-only above all.
 - Whether trusted people should ever be able to use tools from outside,
   and how approvals would reach them.
-- Whether `CROFFLE_MCP_OAUTH_KEY` should be renamed or split.
 - Whether `CROFFLE_PUBLIC_HOOKS` stays as drafted.
 - Whether webhooks need filters by event, and signature formats other
   than GitHub's.

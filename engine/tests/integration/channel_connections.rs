@@ -1,13 +1,16 @@
 //! Managed channel connections over `GET`/`POST /api/channels` and signed
 //! deliveries to `POST /hooks/{id}`: only active paired devices of the
-//! engine's own origin read, change, or preview them; secrets are taken only
-//! over HTTPS or loopback and never answered or stored in PostgreSQL; a
-//! change or preview needs the current revision; a preview decides by the
-//! stored rules and leaves nothing behind. Saving seals secrets under the
-//! engine's keys, which are set up once per process from its AI home, so
-//! that test runs itself again as a child process with a home of its own.
+//! engine's own origin read, change, or preview them; secrets are taken over
+//! plain HTTP too, on loopback and other hosts, and never answered, logged,
+//! or stored in PostgreSQL; a change or preview needs the current revision;
+//! a preview decides by the stored rules and leaves nothing behind; another
+//! bot takes a connection over without its secrets being entered. Saving new
+//! ones seals them under the engine's keys, which are set up once per process
+//! from its AI home, so the tests that save run themselves again as a child
+//! process with a home of its own ([`isolated`]).
 
 use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use aws_lc_rs::hmac;
@@ -30,6 +33,13 @@ const CHILD_WAIT: Duration = Duration::from_secs(120);
 const ROOM: &str = "1000000000000000001";
 const QUIET_ROOM: &str = "1000000000000000002";
 const USER: &str = "2000000000000000001";
+/// `Host` of an engine reached over plain HTTP on another host than
+/// loopback, and the origin of its app there.
+const LAN: &str = "engine.example.com:8080";
+const LAN_ORIGIN: &str = "http://engine.example.com:8080";
+/// Obviously fake; repeated by [`token`] to the length of a signing secret.
+const SECRET: &str = "not-a-real-signing-secret-";
+const OTHER_SECRET: &str = "another-fake-signing-secret-";
 
 fn bearer(key: &str) -> String {
     format!("Authorization: Bearer {key}")
@@ -44,6 +54,20 @@ async fn post(harness: &Harness, key: &str, body: &Value) -> RawResponse {
     let auth = bearer(key);
     let body = body.to_string();
     support::request_with_body(harness.addr(), "POST", CHANNELS, &[JSON, &auth], &body).await
+}
+
+/// `GET`, or `POST` with `body`, to the engine at [`LAN`], as a page of
+/// `origin` sends it.
+async fn page(harness: &Harness, key: &str, origin: &str, body: Option<&Value>) -> RawResponse {
+    let method = if body.is_some() { "POST" } else { "GET" };
+    let body = body.map(Value::to_string).unwrap_or_default();
+    let auth = bearer(key);
+    let request = format!(
+        "{method} {CHANNELS} HTTP/1.1\r\nHost: {LAN}\r\nConnection: close\r\n\
+         Origin: {origin}\r\n{auth}\r\n{JSON}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    support::send_raw(harness.addr(), request.as_bytes()).await
 }
 
 fn parsed(response: &RawResponse) -> Value {
@@ -72,6 +96,10 @@ fn hook(owner: i64, name: &str) -> Value {
     json!({ "name": name, "provider": "incoming", "owner": owner, "enabled": true })
 }
 
+fn token(secret: &str) -> String {
+    secret.repeat(2)
+}
+
 #[tokio::test]
 async fn only_devices_of_the_engines_origin_reach_the_connections() {
     let harness = Harness::start().await;
@@ -81,9 +109,9 @@ async fn only_devices_of_the_engines_origin_reach_the_connections() {
     let events = count(&harness.pool, "events").await;
     let auth = bearer(&key);
 
-    let overview = list(&harness, &key).await;
-    assert_eq!(overview["connections"], json!([]));
-    assert_eq!(overview["secure"], true, "loopback");
+    // This process never set up the engine's keys.
+    let empty = json!({ "enabled": false, "connections": [] });
+    assert_eq!(list(&harness, &key).await, empty);
 
     let save = json!({
         "op": "save", "config": hook(owner, "Deploys"), "secrets": { "token": "k".repeat(40) },
@@ -109,17 +137,16 @@ async fn only_devices_of_the_engines_origin_reach_the_connections() {
         refused(&send(&[JSON, &auth], &query).await, 400, "invalid");
     }
 
-    // Plain HTTP to another host than loopback: readable, but no secrets.
-    let lan = format!("Host: engine.example.com\r\nConnection: close\r\n{auth}\r\n");
-    let read = format!("GET {CHANNELS} HTTP/1.1\r\n{lan}\r\n");
-    let overview = parsed(&support::send_raw(harness.addr(), read.as_bytes()).await);
-    assert_eq!(overview["secure"], false);
-    let write = format!(
-        "POST {CHANNELS} HTTP/1.1\r\n{lan}{JSON}\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    let response = support::send_raw(harness.addr(), write.as_bytes()).await;
-    refused(&response, 403, "forbidden");
+    // Another host than loopback answers the same; without the engine's
+    // keys, no secret is taken on either.
+    let overview = page(&harness, &key, LAN_ORIGIN, None).await;
+    assert_eq!(parsed(&overview), empty);
+    for response in [
+        post(&harness, &key, &save).await,
+        page(&harness, &key, LAN_ORIGIN, Some(&save)).await,
+    ] {
+        refused(&response, 503, "unavailable");
+    }
 
     let mut unknown_field = save.clone();
     unknown_field["config"]["everyone"] = json!(true);
@@ -143,7 +170,8 @@ async fn only_devices_of_the_engines_origin_reach_the_connections() {
     }
     // Refused by its declared length, before any of it is read.
     let long = format!(
-        "POST {CHANNELS} HTTP/1.1\r\n{lan}{JSON}\r\nContent-Length: {}\r\n\r\n",
+        "POST {CHANNELS} HTTP/1.1\r\nHost: {LAN}\r\nConnection: close\r\n{auth}\r\n{JSON}\r\n\
+         Content-Length: {}\r\n\r\n",
         MAX_BODY + 1
     );
     let response = support::send_raw(harness.addr(), long.as_bytes()).await;
@@ -224,6 +252,67 @@ async fn a_preview_applies_the_current_rules_and_leaves_nothing_behind() {
     harness.finish().await;
 }
 
+#[tokio::test]
+async fn another_bot_takes_over_a_chat_connection_without_its_token() {
+    let harness = Harness::start().await;
+    let pool = harness.pool.clone();
+    let (device, key) = pair(&harness, Kind::Device).await;
+    let (_, node) = pair(&harness, Kind::Node).await;
+    let owner = bot(&pool, device, "owner").await;
+    let next = bot(&pool, device, "next").await;
+    let id = store_discord(&pool, device, owner).await;
+    let private = |config: &Value| {
+        [&config["rules"], &config["overrides"][QUIET_ROOM]]
+            .map(|rules| (rules["memory"].clone(), rules["user_profile"].clone()))
+    };
+    let save = |revision: i64, config: &Value| json!({ "op": "save", "id": id, "revision": revision, "config": config });
+
+    let mut config = list(&harness, &key).await["connections"][0]["config"].clone();
+    let off = (json!(false), json!(false));
+    assert_eq!(private(&config), [off.clone(), off.clone()], "by default");
+    config["rules"]["memory"] = json!(true);
+    config["overrides"][QUIET_ROOM]["user_profile"] = json!(true);
+    config["grants"] = json!([{ "bot": owner, "send": true, "react": false, "read": false }]);
+    let saved = parsed(&post(&harness, &key, &save(1, &config)).await);
+    assert_eq!(saved["connections"][0]["config"], config, "each on its own");
+
+    let mut moved = config.clone();
+    moved["owner"] = json!(next);
+    let mut unknown = config.clone();
+    unknown["owner"] = json!(next + 1);
+    refused(
+        &post(&harness, &node, &save(2, &moved)).await,
+        403,
+        "forbidden",
+    );
+    refused(
+        &post(&harness, &key, &save(1, &moved)).await,
+        409,
+        "conflict",
+    );
+    refused(
+        &post(&harness, &key, &save(2, &unknown)).await,
+        400,
+        "invalid",
+    );
+    assert_eq!(
+        list(&harness, &key).await["connections"][0]["config"],
+        config
+    );
+
+    let answer = parsed(&post(&harness, &key, &save(2, &moved)).await);
+    let stored = &answer["connections"][0];
+    moved["rules"]["memory"] = json!(false);
+    moved["overrides"][QUIET_ROOM]["user_profile"] = json!(false);
+    assert_eq!(private(&moved), [off.clone(), off]);
+    assert_eq!(stored["config"], moved);
+    assert_eq!(
+        (&stored["id"], &stored["revision"], &stored["identity"]),
+        (&json!(id), &json!(3), &json!("3000000000000000001"))
+    );
+    harness.finish().await;
+}
+
 /// Posts `body` to hook `id` as delivery `delivery`, signed with `secret`.
 async fn deliver(
     harness: &Harness,
@@ -251,8 +340,7 @@ async fn hooks_are_saved_and_delivered_to() {
     secrets::initialize(&pool).await.expect("engine keys");
     let (device, key) = pair(&harness, Kind::Device).await;
     let owner = bot(&pool, device, "owner").await;
-    // Obviously fake, and long enough for a signing secret.
-    let secret = "not-a-real-signing-secret-".repeat(2);
+    let secret = token(SECRET);
 
     let save = json!({
         "op": "save", "config": hook(owner, "Deploys"), "secrets": { "token": secret },
@@ -290,7 +378,7 @@ async fn hooks_are_saved_and_delivered_to() {
     assert_eq!(listed["connections"][0]["config"]["name"], "Releases");
 
     let accepted = |response: &RawResponse| assert_eq!(response.status, 202, "{response:?}");
-    let wrong = "another-fake-signing-secret-".repeat(2);
+    let wrong = token(OTHER_SECRET);
     let forged = deliver(&harness, &id, &wrong, "d-1", &[]).await;
     refused(&forged, 401, "unauthorized");
     let browser = ["Origin: http://localhost"];
@@ -314,16 +402,204 @@ async fn hooks_are_saved_and_delivered_to() {
     harness.finish().await;
 }
 
+async fn hooks_change_their_bot_and_keep_their_secret() {
+    let harness = Harness::start().await;
+    let pool = harness.pool.clone();
+    secrets::initialize(&pool).await.expect("engine keys");
+    let (device, key) = pair(&harness, Kind::Device).await;
+    let owner = bot(&pool, device, "owner").await;
+    let next = bot(&pool, device, "next").await;
+    let secret = token(SECRET);
+    let add = json!({
+        "op": "save", "config": hook(owner, "Deploys"), "secrets": { "token": secret },
+    });
+    let added = parsed(&post(&harness, &key, &add).await);
+    let id = added["connections"][0]["id"]
+        .as_str()
+        .expect("connection ID")
+        .to_owned();
+    let delivered = deliver(&harness, &id, &secret, "d-1", &[]).await;
+    assert_eq!(delivered.status, 202, "{delivered:?}");
+    let waiting = async || -> Vec<bool> {
+        sqlx::query_scalar("SELECT message IS NOT NULL FROM croffle.channel_inbox")
+            .fetch_all(&pool)
+            .await
+            .expect("read the inbox")
+    };
+    assert_eq!(waiting().await, [true]);
+
+    let save = |config: Value| json!({ "op": "save", "id": id, "revision": 1, "config": config });
+    let mut private = hook(next, "Deploys");
+    private["rules"] = json!({ "memory": true });
+    let response = post(&harness, &key, &save(private)).await;
+    refused(&response, 400, "invalid");
+    let moved = parsed(&post(&harness, &key, &save(hook(next, "Deploys"))).await);
+    let stored = &moved["connections"][0];
+    assert_eq!(
+        (&stored["id"], &stored["revision"]),
+        (&json!(id), &json!(2))
+    );
+    assert_eq!(stored["config"]["owner"], next);
+    assert_eq!(stored["config"]["grants"], json!([]));
+
+    // The event that waited is not for the next bot, and with the kept
+    // secret it is still known when it comes again.
+    assert_eq!(waiting().await, [false]);
+    let again = deliver(&harness, &id, &secret, "d-2", &[]).await;
+    assert_eq!(again.status, 202, "{again:?}");
+    assert_eq!(waiting().await, [false]);
+
+    // An outgoing webhook stays with its bot.
+    let mut outgoing = hook(owner, "Out");
+    outgoing["provider"] = json!("outgoing");
+    let add = json!({
+        "op": "save", "config": outgoing,
+        "secrets": { "token": "https://hooks.example.com/run" },
+    });
+    let added = parsed(&post(&harness, &key, &add).await);
+    let id = added["connections"][1]["id"].clone();
+    outgoing["owner"] = json!(next);
+    let save = json!({ "op": "save", "id": id, "revision": 1, "config": outgoing });
+    refused(&post(&harness, &key, &save).await, 409, "conflict");
+    harness.finish().await;
+}
+
+async fn secrets_are_saved_and_replaced_over_plain_http() {
+    let harness = Harness::start().await;
+    let pool = harness.pool.clone();
+    secrets::initialize(&pool).await.expect("engine keys");
+    let (device, key) = pair(&harness, Kind::Device).await;
+    let (_, node) = pair(&harness, Kind::Node).await;
+    let owner = bot(&pool, device, "owner").await;
+    let (first, second) = (token(SECRET), token(OTHER_SECRET));
+    let save = json!({
+        "op": "save", "config": hook(owner, "Deploys"), "secrets": { "token": first },
+    });
+
+    let overview = page(&harness, &key, LAN_ORIGIN, None).await;
+    let empty = json!({ "enabled": true, "connections": [] });
+    assert_eq!(parsed(&overview), empty);
+
+    // Still only a paired device, and only from the engine's own page.
+    let unknown = "0".repeat(64);
+    let other_scheme = LAN_ORIGIN.replacen("http:", "https:", 1);
+    for (key, origin, status, code) in [
+        (&unknown, LAN_ORIGIN, 401, "unauthorized"),
+        (&node, LAN_ORIGIN, 403, "forbidden"),
+        (&key, "http://evil.example.com", 403, "forbidden"),
+        (&key, other_scheme.as_str(), 403, "forbidden"),
+    ] {
+        let response = page(&harness, key, origin, Some(&save)).await;
+        refused(&response, status, code);
+    }
+    assert_eq!(count(&pool, "connections").await, 0);
+
+    let added = page(&harness, &key, LAN_ORIGIN, Some(&save)).await;
+    let stored = parsed(&added)["connections"][0].clone();
+    assert_eq!(stored["revision"], 1);
+    let id = stored["id"].as_str().expect("connection ID").to_owned();
+    let delivered = deliver(&harness, &id, &first, "d-1", &[]).await;
+    assert_eq!(delivered.status, 202, "{delivered:?}");
+
+    let mut replace = save;
+    replace["id"] = json!(id);
+    replace["revision"] = json!(1);
+    replace["secrets"]["token"] = json!(second);
+    let replaced = page(&harness, &key, LAN_ORIGIN, Some(&replace)).await;
+    let connections = parsed(&replaced)["connections"].clone();
+    assert_eq!(connections.as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        (&connections[0]["id"], &connections[0]["revision"]),
+        (&json!(id), &json!(2))
+    );
+    let old = deliver(&harness, &id, &first, "d-2", &[]).await;
+    refused(&old, 401, "unauthorized");
+    let delivered = deliver(&harness, &id, &second, "d-2", &[]).await;
+    assert_eq!(delivered.status, 202, "{delivered:?}");
+
+    // Neither secret is answered, in the database, or readable on disk.
+    let overview = page(&harness, &key, LAN_ORIGIN, None).await;
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT to_jsonb(c)::text FROM croffle.channel_connections c \
+         UNION ALL SELECT to_jsonb(e)::text FROM croffle.events e \
+         UNION ALL SELECT to_jsonb(i)::text FROM croffle.channel_inbox i",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("read the rows");
+    let home = PathBuf::from(std::env::var_os(ai::HOME).expect("AI home"));
+    let sealed = files(&home.join("channels"));
+    assert!(!sealed.is_empty(), "the secret is sealed in the AI home");
+    let shown = [added.body, replaced.body, overview.body];
+    for text in shown.iter().chain(&rows).chain(&sealed) {
+        assert_secret_free(text);
+    }
+    harness.finish().await;
+}
+
+fn assert_secret_free(text: &str) {
+    for secret in [SECRET, OTHER_SECRET] {
+        assert!(!text.contains(secret), "a secret is disclosed");
+    }
+}
+
+/// The content of every file below `dir`.
+fn files(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).expect("read a directory") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else {
+            let content = std::fs::read(&path).expect("read a file");
+            found.push(String::from_utf8_lossy(&content).into_owned());
+        }
+    }
+    found
+}
+
 #[tokio::test]
 async fn webhooks_keep_their_secret_and_take_only_signed_deliveries() {
+    isolated(
+        "webhooks_keep_their_secret_and_take_only_signed_deliveries",
+        hooks_are_saved_and_delivered_to(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn webhooks_are_handed_to_another_bot_without_their_secret() {
+    isolated(
+        "webhooks_are_handed_to_another_bot_without_their_secret",
+        hooks_change_their_bot_and_keep_their_secret(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn plain_http_on_another_host_takes_and_replaces_secrets() {
+    isolated(
+        "plain_http_on_another_host_takes_and_replaces_secrets",
+        secrets_are_saved_and_replaced_over_plain_http(),
+    )
+    .await;
+}
+
+/// Runs `test`, whose body is `body`, in a child process with an AI home of
+/// its own. The child logs everything down to `DEBUG`, which must not hold
+/// a signing secret.
+async fn isolated(test: &str, body: impl Future<Output = ()>) {
     if std::env::var_os(CHILD).is_some() {
-        return hooks_are_saved_and_delivered_to().await;
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .init();
+        return body.await;
     }
     let place = tempfile::tempdir().expect("temporary directory");
     std::fs::set_permissions(place.path(), std::fs::Permissions::from_mode(0o700))
         .expect("private directory");
     let (_, module) = module_path!().split_once("::").expect("crate prefix");
-    let test = format!("{module}::webhooks_keep_their_secret_and_take_only_signed_deliveries");
+    let test = format!("{module}::{test}");
     let mut command = tokio::process::Command::new(std::env::current_exe().expect("test binary"));
     command
         .args([test.as_str(), "--exact", "--nocapture", "--test-threads=1"])
@@ -341,4 +617,6 @@ async fn webhooks_keep_their_secret_and_take_only_signed_deliveries() {
         output.status.success() && stdout.contains("test result: ok. 1 passed"),
         "child test failed:\n{stdout}\n{stderr}"
     );
+    assert_secret_free(&stdout);
+    assert_secret_free(&stderr);
 }

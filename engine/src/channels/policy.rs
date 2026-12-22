@@ -17,8 +17,9 @@
 //! (`croffle.channel_follows`) and go on without a mention, for
 //! `thread_follow` or `channel_follow` seconds after its last answer. The
 //! connected bot mentioned last holds it: from then on the others need a
-//! mention or a reply to them there. A connection that is turned off, or
-//! whose sponsor is no longer paired, loses what it holds (migration `0043`).
+//! mention or a reply to them there. A connection that is turned off, that
+//! gets another owner ([`registry`]), or whose sponsor is no longer paired
+//! loses what it holds.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -71,7 +72,8 @@ pub(crate) struct Rules {
     pub(crate) ignore_others: bool,
     /// Slack: show thread replies in the channel too.
     pub(crate) broadcast: bool,
-    /// Discord: show the typing indicator.
+    /// Show in the conversation that an answer is being written. Webhooks
+    /// have no place for it and ignore this.
     pub(crate) typing: bool,
     /// Reactions to the message while and after it is answered, or empty.
     pub(crate) processing: String,
@@ -81,6 +83,13 @@ pub(crate) struct Rules {
     pub(crate) context: u32,
     /// Seconds messages without a trigger are kept; 0 discards them.
     pub(crate) retention: u32,
+    /// Let the AI read the owner's MEMORY notes for an automatic answer to
+    /// someone [`Config::users`](registry::Config::users) names; a role alone
+    /// is not enough. The answer may disclose them to everyone in the
+    /// conversation. Discord and Slack only; another owner turns it off.
+    pub(crate) memory: bool,
+    /// The same for the USER notes, which all bots share.
+    pub(crate) user_profile: bool,
 }
 
 impl Default for Rules {
@@ -101,12 +110,14 @@ impl Default for Rules {
             initiator_only: false,
             ignore_others: true,
             broadcast: false,
-            typing: false,
+            typing: true,
             processing: String::new(),
             completed: String::new(),
             failed: String::new(),
             context: 10,
             retention: 0,
+            memory: false,
+            user_profile: false,
         }
     }
 }
@@ -137,8 +148,8 @@ impl Rules {
                     && seen.insert(self.fold(keyword))
             })
             && !(self.broadcast && (provider != "slack" || self.reply == "channel"))
-            && !(self.typing && provider != "discord")
             && !(self.initiator_only && self.threads == "all")
+            && (matches!(provider, "discord" | "slack") || !(self.memory || self.user_profile))
             && marks.iter().enumerate().all(|(at, mark)| {
                 mark.is_empty() || (emoji(provider, mark) && !marks[..at].contains(mark))
             });
@@ -451,7 +462,7 @@ async fn trigger(
 /// Makes `c` the holder of `thread`, or of the room when empty, because of
 /// `m`, unless another connection has the better claim: while it holds the
 /// place, the later mention, or without any mention the later message; once
-/// its hold expired, the later message. Fails as [`registry::current`] does.
+/// its hold expired, the later message. Fails as [`registry::pin`] does.
 async fn hold(
     pool: &PgPool,
     c: &Connection,
@@ -467,8 +478,9 @@ async fn hold(
     if !numeric {
         return Err(Fault::Invalid);
     }
-    // Turned off while it answered, it must not hold anything again.
-    registry::current(pool, c).await?;
+    // Turned off or given to another bot while it answered, it must not hold
+    // anything again.
+    let mut tx = registry::pin(pool, c).await?;
     // An expired hold of this connection starts anew. Others are kept for a
     // day, for answers to older messages that are still being written.
     sqlx::query(
@@ -480,7 +492,7 @@ async fn hold(
     .bind(&m.room)
     .bind(thread)
     .bind(&c.id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     sqlx::query(
         "INSERT INTO croffle.channel_follows AS f \
@@ -513,13 +525,15 @@ async fn hold(
     .bind(&m.id)
     .bind(answered)
     .bind(rules.window(thread).map(f64::from))
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    Ok(tx.commit().await?)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use serde_json::{Value, json};
     use sqlx::types::Json;
 
@@ -616,6 +630,8 @@ mod tests {
     #[test]
     fn defaults_fill_omissions_and_unknown_fields_are_refused() {
         assert_eq!(rules(json!({})), Rules::default());
+        assert!(rules(json!({})).typing && !rules(json!({"typing": false})).typing);
+        assert!(!rules(json!({})).memory && !rules(json!({})).user_profile);
         assert!(serde_json::from_value::<Rules>(json!({"mentions": true})).is_err());
         for provider in ["discord", "slack", "incoming", "outgoing"] {
             assert_eq!(Rules::default().validate(provider), Ok(()));
@@ -646,13 +662,16 @@ mod tests {
             ),
             ("slack", json!({"broadcast": true, "reply": "channel"})),
             ("discord", json!({"broadcast": true})),
-            ("slack", json!({"typing": true})),
             ("slack", json!({"initiator_only": true, "threads": "all"})),
             ("slack", json!({"completed": "eyes", "failed": "eyes"})),
             ("slack", json!({"processing": "👀"})),
             ("discord", json!({"processing": "eyes"})),
             ("discord", json!({"processing": "../x"})),
             ("incoming", json!({"processing": "eyes"})),
+            ("incoming", json!({"memory": true})),
+            ("incoming", json!({"user_profile": true})),
+            ("outgoing", json!({"memory": true})),
+            ("outgoing", json!({"user_profile": true})),
         ] {
             assert_eq!(
                 rules(value.clone()).validate(provider),
@@ -663,7 +682,7 @@ mod tests {
         for (provider, value) in [
             (
                 "slack",
-                json!({"broadcast": true, "processing": "eyes", "failed": "thumbsup::skin-tone-2"}),
+                json!({"broadcast": true, "typing": true, "processing": "eyes", "failed": "thumbsup::skin-tone-2"}),
             ),
             (
                 "discord",
@@ -677,6 +696,8 @@ mod tests {
                 "slack",
                 json!({"match_mode": "regex", "keywords": [r"\w", r"\W"]}),
             ),
+            ("slack", json!({"memory": true})),
+            ("discord", json!({"user_profile": true})),
         ] {
             assert_eq!(
                 rules(value.clone()).validate(provider),
@@ -684,6 +705,94 @@ mod tests {
                 "{provider} {value}"
             );
         }
+    }
+
+    /// Connections stored before typing was on by default show it from the
+    /// upgrade on, also in rooms with their own rules. Nothing else changes.
+    #[tokio::test]
+    async fn the_upgrade_turns_typing_on_and_keeps_everything_else() {
+        let db = Database::create().await;
+        let sponsor = db.pair().await;
+        let config = |provider: &str, typing: bool, overrides: Value| {
+            json!({
+                "name": "Bot", "provider": provider, "owner": 1, "enabled": true,
+                "rooms": ["10", "11"], "users": ["1"], "rate": 7,
+                "grants": [{"bot": 1, "send": true, "react": false, "read": true}],
+                "rules": {"typing": typing, "receive_only": false, "keywords": ["false"]},
+                "overrides": overrides,
+            })
+        };
+        let quiet = |typing: bool| json!({"typing": typing, "dm": false, "context": 3});
+        let mut bare = config("discord", false, json!({}));
+        bare.as_object_mut().expect("object").remove("overrides");
+        let mut upgraded_bare = bare.clone();
+        upgraded_bare["rules"]["typing"] = json!(true);
+        // Each stored configuration, and what the upgrade makes of it.
+        let cases = [
+            (
+                config(
+                    "discord",
+                    false,
+                    json!({"10": quiet(false), "11": quiet(true)}),
+                ),
+                config(
+                    "discord",
+                    true,
+                    json!({"10": quiet(true), "11": quiet(true)}),
+                ),
+            ),
+            (
+                config("slack", false, json!({})),
+                config("slack", true, json!({})),
+            ),
+            // Only a room has it off.
+            (
+                config("discord", true, json!({"10": quiet(false)})),
+                config("discord", true, json!({"10": quiet(true)})),
+            ),
+            (bare, upgraded_bare),
+            // Nothing to turn on.
+            (
+                config("discord", true, json!({"10": quiet(true)})),
+                config("discord", true, json!({"10": quiet(true)})),
+            ),
+            (
+                config("incoming", false, json!({})),
+                config("incoming", false, json!({})),
+            ),
+        ];
+        for (id, (before, _)) in ('a'..='f').zip(&cases) {
+            let hook = before["provider"] == "incoming";
+            sqlx::query(
+                "INSERT INTO croffle.channel_connections \
+                     (id, sponsor, identity, generation, config) VALUES ($1, $2, $3, $4, $5)",
+            )
+            .bind(id.to_string().repeat(32))
+            .bind(sponsor)
+            .bind(if hook { String::new() } else { id.to_string() })
+            .bind(id.to_string().repeat(64))
+            .bind(Json(before))
+            .execute(&db.pool)
+            .await
+            .expect("store the connection");
+        }
+        sqlx::raw_sql(include_str!("../../migrations/0051_channel_typing.sql"))
+            .execute(&db.pool)
+            .await
+            .expect("upgrade");
+        let stored: Vec<(i64, Json<Value>)> = sqlx::query_as(
+            "SELECT revision, config FROM croffle.channel_connections ORDER BY position",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .expect("read the connections");
+        assert_eq!(stored.len(), cases.len());
+        for ((revision, Json(config)), (before, after)) in stored.into_iter().zip(cases) {
+            assert_eq!(config, after);
+            // A page that still has the old value must not save it back.
+            assert_eq!(revision, if before == after { 1 } else { 2 });
+        }
+        db.drop().await;
     }
 
     #[test]
@@ -959,6 +1068,32 @@ mod tests {
         .execute(&db.pool)
         .await
         .expect("revoke the sponsor of B");
+        let holds: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.channel_follows")
+            .fetch_one(&db.pool)
+            .await
+            .expect("count the holds");
+        assert_eq!(holds, 0);
+        db.drop().await;
+    }
+
+    /// An answer that ends while the connection is being changed must not
+    /// follow the conversation for the next owner.
+    #[tokio::test]
+    async fn an_answer_during_a_change_follows_nothing() {
+        let db = Database::create().await;
+        let c = stored(&db, 'a', json!({"threads": "after_reply"})).await;
+        let m = mention("100", Some("50"));
+        let d = decide(&db.pool, &c, &m, true).await.expect("decide");
+        let mut change = db.pool.begin().await.expect("begin");
+        sqlx::query("UPDATE croffle.channel_connections SET revision = revision + 1")
+            .execute(&mut *change)
+            .await
+            .expect("change the connection");
+        let mut late = Box::pin(participated(&db.pool, &c, &m, &d));
+        let waited = tokio::time::timeout(Duration::from_millis(300), &mut late).await;
+        assert!(waited.is_err(), "it did not wait for the change");
+        change.commit().await.expect("commit");
+        assert_eq!(late.await, Err(Fault::Conflict));
         let holds: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.channel_follows")
             .fetch_one(&db.pool)
             .await

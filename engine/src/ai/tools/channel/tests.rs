@@ -17,7 +17,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use url::Url;
 
-use crate::ai::tools::{self, Context, skill};
+use crate::ai::tools::{self, Context, Focus, skill};
 use crate::channels::commands::{self, Operation};
 use crate::channels::registry::{self, Connection, Secrets};
 use crate::channels::slack::TEST_API;
@@ -175,8 +175,9 @@ impl Engine {
                 bot: turn.bot,
                 turn: turn.cursor,
                 approval_mode: mode,
+                calls: None,
             };
-            let output = tools::execute(&context, &action).await?;
+            let output = tools::execute(&context, &Focus::default(), &action).await?;
             Ok(output.text)
         })))
     }

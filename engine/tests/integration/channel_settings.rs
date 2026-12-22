@@ -6,6 +6,7 @@
 
 use std::ffi::OsString;
 
+use croffle_engine::auth::Auth;
 use croffle_engine::channels::Channels;
 use croffle_engine::settings::EVENT_KIND;
 use croffle_engine::{Fault, db, outbound};
@@ -114,9 +115,8 @@ impl Fixture {
     }
 
     async fn revoke(&self, device: i64) {
-        sqlx::query("UPDATE croffle.devices SET revoked_at = now() WHERE id = $1")
-            .bind(device)
-            .execute(&self.pool)
+        Auth::new(self.pool.clone())
+            .revoke(device)
             .await
             .expect("revoke device");
     }

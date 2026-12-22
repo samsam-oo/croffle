@@ -8,6 +8,9 @@
 //! connection is still enabled at the caller's revision with an active
 //! sponsor before its secrets are read. Nothing is ever resent: an
 //! `Unavailable` answer may follow a message the provider did post.
+//!
+//! `typing`, `stop_typing`, and the drafts serve a running answer only: the
+//! agent's commands do not offer them.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -43,9 +46,12 @@ impl Operation {
     /// Whether the operation has exactly the fields `provider` needs for it:
     /// `payload` alone for an outgoing webhook's `send`; else a `channel`
     /// and for `send` a `text`, for `reply` a `message` and `text`, for
-    /// `react` and `unreact` a `message` and `emoji`, and for Discord's
-    /// `typing` nothing more. `thread` is optional in a chat. The providers
-    /// check their own ID and emoji formats and text length.
+    /// `react` and `unreact` a `message` and `emoji`, and for `typing`
+    /// nothing more. `thread` is optional in a chat, except that Slack's
+    /// `typing` and `stop_typing` need it. Slack's `draft` takes nothing
+    /// more; `finish_draft` and `discard_draft` name the draft as `message`,
+    /// the first with the final `text`. The providers check their own ID and
+    /// emoji formats and text length.
     pub(crate) fn validate(&self, provider: &str) -> Result<(), Fault> {
         let (message, text, emoji) = match (provider, self.op.as_str()) {
             ("outgoing", "send") => {
@@ -61,7 +67,10 @@ impl Operation {
             ("discord" | "slack", "send") => (false, true, false),
             ("discord" | "slack", "reply") => (true, true, false),
             ("discord" | "slack", "react" | "unreact") => (true, false, true),
-            ("discord", "typing") => (false, false, false),
+            ("discord", "typing") | ("slack", "draft") => (false, false, false),
+            ("slack", "typing" | "stop_typing") if self.thread.is_some() => (false, false, false),
+            ("slack", "finish_draft") => (true, true, false),
+            ("slack", "discard_draft") => (true, false, false),
             _ => return Err(Fault::Invalid),
         };
         let valid = id(&self.channel)
@@ -98,7 +107,8 @@ fn reaches(c: &Connection, op: &Operation) -> bool {
 }
 
 /// Runs `op` on `c`, as it was when the caller chose it, and answers the
-/// provider's message ID for `send` and `reply`, else a fixed text.
+/// provider's message ID for `send`, `reply`, `draft`, and `finish_draft`,
+/// else a fixed text.
 /// `Invalid` for a malformed operation or credential-shaped text,
 /// `Forbidden` for a room `c` does not reach, and whatever
 /// [`registry::current`] and the provider answer.
@@ -165,7 +175,6 @@ mod tests {
             assert!(!valid("slack", op.clone()), "{op}");
         }
         assert!(valid("discord", json!({"op": "typing", "channel": "1"})));
-        assert!(!valid("slack", json!({"op": "typing", "channel": "1"})));
         assert!(valid(
             "outgoing",
             json!({"op": "send", "payload": {"a": 1}})
@@ -175,5 +184,35 @@ mod tests {
             "outgoing",
             json!({"op": "send", "channel": "https", "payload": {"a": 1}})
         ));
+    }
+
+    #[test]
+    fn slack_status_and_drafts_take_only_their_own_fields() {
+        for op in [
+            json!({"op": "typing", "channel": "C1", "thread": "17.01"}),
+            json!({"op": "stop_typing", "channel": "C1", "thread": "17.01"}),
+            json!({"op": "draft", "channel": "C1"}),
+            json!({"op": "draft", "channel": "C1", "thread": "17.01"}),
+            json!({"op": "finish_draft", "channel": "C1", "message": "17.02", "text": "hi"}),
+            json!({"op": "discard_draft", "channel": "C1", "message": "17.02"}),
+        ] {
+            assert!(valid("slack", op.clone()), "{op}");
+            assert!(!valid("outgoing", op.clone()), "{op}");
+            assert_eq!(valid("discord", op.clone()), op["op"] == "typing", "{op}");
+        }
+        for op in [
+            json!({"op": "typing", "channel": "C1"}),
+            json!({"op": "stop_typing", "channel": "C1"}),
+            json!({"op": "typing", "channel": "C1", "thread": "17.01", "text": "hi"}),
+            json!({"op": "stop_typing", "channel": "C1", "thread": "17.01", "message": "17.02"}),
+            json!({"op": "draft", "channel": "C1", "text": "hi"}),
+            json!({"op": "draft", "channel": "C1", "message": "17.02"}),
+            json!({"op": "finish_draft", "channel": "C1", "message": "17.02"}),
+            json!({"op": "finish_draft", "channel": "C1", "text": "hi"}),
+            json!({"op": "discard_draft", "channel": "C1"}),
+            json!({"op": "discard_draft", "channel": "C1", "message": "17.02", "text": "hi"}),
+        ] {
+            assert!(!valid("slack", op.clone()), "{op}");
+        }
     }
 }

@@ -42,13 +42,22 @@
   and never authorizes anything. Room binding and risk approval stay.
   This realizes [0009](0009-channels-and-push.md)'s "exposed to bots as
   command-style adapters". The text below is unchanged.
-
+- Amended in part by: [0046](0046-automatic-approval-by-default.md)
+  (proposed), only where item 4 asks for approval for risky text and
+  item 6 pushes for each approval request: both hold with
+  `CROFFLE_APPROVAL_MODE=manual`; in the default `auto` mode risky text
+  is sent like other text (the room checks stay), and no approval
+  request, so no push, is made. The rest of this ADR stands.
 - Superseded in part by:
   [0076](0076-channel-connections-owned-by-one-bot.md) (proposed), only
   for the channel connections it adds: they may have several rooms,
   answer allowed people, keep their tokens in sealed files, and include
   generic incoming webhooks (items 2, 3, and 5). The rooms set through
   the environment here are unchanged.
+- Superseded in part by:
+  [0087](0087-typing-shown-in-channels-and-channel-messages-kept-out-of-the-app.md)
+  (proposed, owner-directed), only where item 3 has the app show channel
+  events: they are still stored, but no longer sent to the app.
 
 ## Context
 
