@@ -23,6 +23,11 @@
   its speaker; every other tool is refused, and no skill index is
   given. In a direct chat `/history` still reads only that chat. The
   rest of this ADR stands.
+- Amended in part by:
+  [0076](0076-channel-connections-owned-by-one-bot.md) (proposed), only
+  `/skill`: `read` with the name of a channel provider returns a
+  read-only guide built into the engine, which needs no activation
+  (item 5).
 
 ## Context
 

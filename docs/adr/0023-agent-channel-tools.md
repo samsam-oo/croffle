@@ -48,6 +48,11 @@
   (proposed), only in that a group chat's turns get no channel tools
   and no helper; channel messages still arrive in the default bot's
   primary chat. The rest of this ADR stands.
+- Superseded in part by:
+  [0076](0076-channel-connections-owned-by-one-bot.md) (proposed), only
+  for the channel connections it adds: `/say`, `/react`, and `/recent`
+  (items 2 and 5) do not reach them, and `/discord`, `/slack`, and
+  `/webhook` do. The rooms set through the environment are unchanged.
 
 ## Context
 
