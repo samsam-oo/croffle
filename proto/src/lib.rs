@@ -15,8 +15,9 @@ use prost::Message;
 pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/croffle.v1.rs"));
 
-    /// Shows only the lengths of `text` and `data`, which carry node keys,
-    /// JSON-RPC payloads, and screen bytes that must not reach logs.
+    /// Shows only the lengths of `text`, `data`, and `hostname`, which carry
+    /// node keys, JSON-RPC payloads, screen bytes, and host names that must
+    /// not reach logs.
     impl std::fmt::Debug for NodeFrame {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("NodeFrame")
@@ -25,6 +26,7 @@ pub mod v1 {
                 .field("text_len", &self.text.len())
                 .field("data_len", &self.data.len())
                 .field("scopes", &self.scopes)
+                .field("hostname_len", &self.hostname.len())
                 .finish()
         }
     }
@@ -50,6 +52,23 @@ pub const MAX_KEY_BYTES: usize = 128;
 
 /// Largest [`v1::Event::kind`] or [`v1::Error::code`] accepted, in bytes.
 pub const MAX_NAME_BYTES: usize = 64;
+
+/// Largest [`v1::ChatModel::model`] accepted, in bytes.
+pub const MAX_MODEL_BYTES: usize = 96;
+
+/// Largest [`v1::ChatModel::effort`] level accepted, in bytes.
+pub const MAX_EFFORT_BYTES: usize = 32;
+
+/// Largest [`v1::ChatModel::account_id`] accepted: 2^53 - 1, the largest
+/// integer a JavaScript number holds exactly.
+pub const MAX_ACCOUNT_ID: i64 = (1 << 53) - 1;
+
+/// Latest [`v1::Event::created_at_ms`] accepted: 8.64e15 Unix milliseconds,
+/// the latest time a JavaScript `Date` holds. Zero means unknown.
+pub const MAX_CREATED_AT_MS: i64 = 8_640_000_000_000_000;
+
+/// Values of [`v1::ChatModel::provider`].
+pub const MODEL_PROVIDERS: [&str; 2] = ["codex", "claude"];
 
 /// Reason an envelope was rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +97,9 @@ pub enum WireError {
         len: usize,
     },
     /// The named schema field breaks its rule: a non-positive required ID, a
-    /// negative optional ID or cursor, or a malformed key, kind, or code.
+    /// negative optional ID or cursor, an event time out of range, or a
+    /// malformed key, kind, code, provider, model, effort, saved-model flag,
+    /// fast mode, or account.
     InvalidField(&'static str),
 }
 
@@ -154,7 +175,48 @@ pub fn validate(envelope: &Envelope) -> Result<(), WireError> {
         }
         Some(Payload::SendChat(send)) => {
             check(send.session_id > 0, "session_id")?;
-            required_text(&send.text)
+            required_text(&send.text)?;
+            match &send.model_override {
+                None => Ok(()),
+                Some(choice) => {
+                    check(
+                        MODEL_PROVIDERS.contains(&choice.provider.as_str()),
+                        "provider",
+                    )?;
+                    check(is_model(&choice.model), "model")?;
+                    check(
+                        choice
+                            .effort
+                            .as_deref()
+                            .is_none_or(|effort| effort.is_empty() || is_effort(effort)),
+                        "effort",
+                    )?;
+                    check(
+                        choice
+                            .account_id
+                            .is_none_or(|id| (1..=MAX_ACCOUNT_ID).contains(&id)),
+                        "account_id",
+                    )?;
+                    // A pinned account runs exactly the named model, never
+                    // the saved one of a step it may not belong to.
+                    check(
+                        !choice.use_saved_model
+                            || (choice.model.is_empty()
+                                && choice.account_id.is_none()
+                                && (choice.effort.is_some() || choice.fast.is_some())),
+                        "use_saved_model",
+                    )?;
+                    // Which models offer fast mode only the account's CLI
+                    // knows, so the engine decides when the turn runs; the
+                    // CLI's default model (empty) is never one it names.
+                    check(
+                        choice.fast != Some(true)
+                            || choice.use_saved_model
+                            || !choice.model.is_empty(),
+                        "fast",
+                    )
+                }
+            }
         }
         Some(Payload::Decide(decide)) => check(decide.approval_id > 0, "approval_id"),
         Some(Payload::Event(event)) => {
@@ -164,6 +226,10 @@ pub fn validate(envelope: &Envelope) -> Result<(), WireError> {
             check(event.session_id >= 0, "session_id")?;
             check(event.approval_id >= 0, "approval_id")?;
             check(event.actor_id > 0, "actor_id")?;
+            check(
+                (0..=MAX_CREATED_AT_MS).contains(&event.created_at_ms),
+                "created_at_ms",
+            )?;
             bounded_text(&event.text)
         }
         Some(Payload::Error(error)) => check(is_name(&error.code), "code"),
@@ -196,6 +262,31 @@ fn bounded_text(text: &str) -> Result<(), WireError> {
     }
 }
 
+/// Whether `model` names a model the way an AI choice does: empty for the
+/// provider's default, or 1 to [`MAX_MODEL_BYTES`] ASCII characters starting
+/// with a letter or digit, then letters, digits, and `._:-`.
+pub fn is_model(model: &str) -> bool {
+    model.is_empty()
+        || (model.len() <= MAX_MODEL_BYTES
+            && model.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && model
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte)))
+}
+
+/// Whether `effort` is shaped like a reasoning effort level: 1 to
+/// [`MAX_EFFORT_BYTES`] lowercase ASCII letters, digits, `_`, and `-`,
+/// starting with a letter. Empty (Auto) is not a level. Which levels a
+/// model takes only its provider's CLI knows.
+pub fn is_effort(effort: &str) -> bool {
+    effort.len() <= MAX_EFFORT_BYTES
+        && matches!(
+            effort.as_bytes(),
+            [b'a'..=b'z', rest @ ..]
+                if rest.iter().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+        )
+}
+
 /// 1 to [`MAX_KEY_BYTES`] lowercase hexadecimal characters.
 fn is_key(key: &str) -> bool {
     (1..=MAX_KEY_BYTES).contains(&key.len())
@@ -216,7 +307,9 @@ fn is_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use v1::{Authenticate, ChatMessage, Decide, Error, Event, Hello, Ping, Ready, SendChat};
+    use v1::{
+        Authenticate, ChatMessage, ChatModel, Decide, Error, Event, Hello, Ping, Ready, SendChat,
+    };
 
     fn chat(text: String) -> Envelope {
         envelope(Payload::ChatMessage(ChatMessage { text }))
@@ -228,6 +321,59 @@ mod tests {
         }
     }
 
+    fn chat_model(provider: &str, model: &str) -> ChatModel {
+        ChatModel {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            effort: None,
+            use_saved_model: false,
+            fast: None,
+            account_id: None,
+        }
+    }
+
+    fn send_override(choice: ChatModel) -> Envelope {
+        envelope(Payload::SendChat(SendChat {
+            session_id: 1,
+            text: "hi".to_owned(),
+            model_override: Some(choice),
+        }))
+    }
+
+    fn send_with(provider: &str, model: &str) -> Envelope {
+        send_override(chat_model(provider, model))
+    }
+
+    fn send_effort(provider: &str, effort: &str) -> Envelope {
+        send_override(ChatModel {
+            effort: Some(effort.to_owned()),
+            ..chat_model(provider, "")
+        })
+    }
+
+    fn send_fast(provider: &str, model: &str, fast: bool) -> Envelope {
+        send_override(ChatModel {
+            fast: Some(fast),
+            ..chat_model(provider, model)
+        })
+    }
+
+    fn send_saved_model(model: &str, effort: Option<&str>, fast: Option<bool>) -> Envelope {
+        send_override(ChatModel {
+            effort: effort.map(str::to_owned),
+            use_saved_model: true,
+            fast,
+            ..chat_model("claude", model)
+        })
+    }
+
+    fn send_account(account_id: i64) -> Envelope {
+        send_override(ChatModel {
+            account_id: Some(account_id),
+            ..chat_model("codex", "")
+        })
+    }
+
     fn event() -> Event {
         Event {
             cursor: 1,
@@ -237,6 +383,7 @@ mod tests {
             text: "hi".to_owned(),
             approval_id: 0,
             actor_id: 1,
+            created_at_ms: 1_797_759_000_000,
         }
     }
 
@@ -379,6 +526,7 @@ mod tests {
                 envelope(Payload::SendChat(SendChat {
                     session_id: 0,
                     text: "hi".to_owned(),
+                    model_override: None,
                 })),
                 invalid("session_id"),
             ),
@@ -386,8 +534,97 @@ mod tests {
                 envelope(Payload::SendChat(SendChat {
                     session_id: 1,
                     text: String::new(),
+                    model_override: None,
                 })),
                 Err(WireError::EmptyChatText),
+            ),
+            (send_with("claude", ""), Ok(())),
+            (send_with("claude", "sonnet"), Ok(())),
+            (send_with("codex", "gpt-5.1-codex:x_y"), Ok(())),
+            (send_with("codex", &"m".repeat(MAX_MODEL_BYTES)), Ok(())),
+            (send_with("", "sonnet"), invalid("provider")),
+            (send_with("gemini", ""), invalid("provider")),
+            (send_with("Claude", "sonnet"), invalid("provider")),
+            (send_with("claude", "auto "), invalid("model")),
+            (send_with("claude", "-x"), invalid("model")),
+            (send_with("claude", "a/b"), invalid("model")),
+            (send_with("claude", "a b"), invalid("model")),
+            (send_with("claude", "\u{e9}"), invalid("model")),
+            (
+                send_with("codex", &"m".repeat(MAX_MODEL_BYTES + 1)),
+                invalid("model"),
+            ),
+            (send_effort("codex", ""), Ok(())),
+            (send_effort("claude", ""), Ok(())),
+            (send_effort("codex", "level-2_b"), Ok(())),
+            (send_effort("claude", &"e".repeat(MAX_EFFORT_BYTES)), Ok(())),
+            (
+                send_override(ChatModel {
+                    effort: Some("level".to_owned()),
+                    fast: Some(true),
+                    ..chat_model("codex", "model-a")
+                }),
+                Ok(()),
+            ),
+            // Whether a named model offers fast mode is the engine's call.
+            (send_fast("claude", "model-b", true), Ok(())),
+            (send_fast("codex", "model-a", false), Ok(())),
+            (send_fast("claude", "", false), Ok(())),
+            (send_fast("codex", "", true), invalid("fast")),
+            (send_fast("claude", "", true), invalid("fast")),
+            (send_effort("codex", "High"), invalid("effort")),
+            (send_effort("codex", " low"), invalid("effort")),
+            (send_effort("codex", "low "), invalid("effort")),
+            (send_effort("claude", "1x"), invalid("effort")),
+            (send_effort("claude", "-x"), invalid("effort")),
+            (send_effort("claude", "a.b"), invalid("effort")),
+            (
+                send_effort("codex", &"e".repeat(MAX_EFFORT_BYTES + 1)),
+                invalid("effort"),
+            ),
+            (send_saved_model("", Some("low"), None), Ok(())),
+            (send_saved_model("", Some(""), None), Ok(())),
+            (send_saved_model("", None, Some(false)), Ok(())),
+            (send_saved_model("", Some("high"), Some(true)), Ok(())),
+            (send_saved_model("", None, Some(true)), Ok(())),
+            (send_saved_model("", None, None), invalid("use_saved_model")),
+            (
+                send_saved_model("sonnet", Some("low"), None),
+                invalid("use_saved_model"),
+            ),
+            (send_account(1), Ok(())),
+            (send_account(MAX_ACCOUNT_ID), Ok(())),
+            (
+                send_override(ChatModel {
+                    effort: Some("high".to_owned()),
+                    fast: Some(true),
+                    account_id: Some(12),
+                    ..chat_model("claude", "opus")
+                }),
+                Ok(()),
+            ),
+            (send_account(0), invalid("account_id")),
+            (send_account(-1), invalid("account_id")),
+            (send_account(MAX_ACCOUNT_ID + 1), invalid("account_id")),
+            (send_account(i64::MAX), invalid("account_id")),
+            (send_account(i64::MIN), invalid("account_id")),
+            (
+                send_override(ChatModel {
+                    effort: Some("low".to_owned()),
+                    use_saved_model: true,
+                    fast: Some(false),
+                    account_id: Some(12),
+                    ..chat_model("claude", "")
+                }),
+                invalid("use_saved_model"),
+            ),
+            (
+                send_override(ChatModel {
+                    fast: Some(true),
+                    account_id: Some(12),
+                    ..chat_model("codex", "")
+                }),
+                invalid("fast"),
             ),
             (
                 envelope(Payload::Decide(Decide {
@@ -435,6 +672,42 @@ mod tests {
                 })),
                 invalid("actor_id"),
             ),
+            // Zero is an unknown time: events logged before times were kept.
+            (
+                envelope(Payload::Event(Event {
+                    created_at_ms: 0,
+                    ..event()
+                })),
+                Ok(()),
+            ),
+            (
+                envelope(Payload::Event(Event {
+                    created_at_ms: MAX_CREATED_AT_MS,
+                    ..event()
+                })),
+                Ok(()),
+            ),
+            (
+                envelope(Payload::Event(Event {
+                    created_at_ms: -1,
+                    ..event()
+                })),
+                invalid("created_at_ms"),
+            ),
+            (
+                envelope(Payload::Event(Event {
+                    created_at_ms: MAX_CREATED_AT_MS + 1,
+                    ..event()
+                })),
+                invalid("created_at_ms"),
+            ),
+            (
+                envelope(Payload::Event(Event {
+                    created_at_ms: i64::MIN,
+                    ..event()
+                })),
+                invalid("created_at_ms"),
+            ),
             (
                 envelope(Payload::Error(Error {
                     code: "unauthorized".to_owned(),
@@ -451,6 +724,15 @@ mod tests {
                 envelope(Payload::Ready(Ready {
                     device_id: 1,
                     cursor: 0,
+                    chat_account_override: true,
+                })),
+                Ok(()),
+            ),
+            (
+                envelope(Payload::Ready(Ready {
+                    device_id: 1,
+                    cursor: 0,
+                    chat_account_override: false,
                 })),
                 Ok(()),
             ),
@@ -458,6 +740,7 @@ mod tests {
                 envelope(Payload::Ready(Ready {
                     device_id: 0,
                     cursor: 0,
+                    chat_account_override: true,
                 })),
                 invalid("device_id"),
             ),
@@ -465,6 +748,7 @@ mod tests {
                 envelope(Payload::Ready(Ready {
                     device_id: 1,
                     cursor: -1,
+                    chat_account_override: true,
                 })),
                 invalid("cursor"),
             ),
@@ -489,9 +773,10 @@ mod tests {
             text: "a".repeat(MAX_CHAT_TEXT_BYTES),
             approval_id: -1,
             actor_id: -1,
+            created_at_ms: -1,
         }));
-        // Negative IDs are invalid but encode to the longest varints, so this
-        // bounds the size of every valid event.
+        // Negative IDs and times are invalid but encode to the longest
+        // varints, so this bounds the size of every valid event.
         assert!(largest.encoded_len() < MAX_ENVELOPE_BYTES);
 
         let with_text = |text: String| envelope(Payload::Event(Event { text, ..event() }));
@@ -504,6 +789,83 @@ mod tests {
                 len: MAX_CHAT_TEXT_BYTES + 1
             })
         );
+    }
+
+    #[test]
+    fn largest_valid_send_chat_fits_the_envelope_limit() {
+        let largest = envelope(Payload::SendChat(SendChat {
+            session_id: i64::MAX,
+            text: "\u{2615}".repeat(MAX_CHAT_TEXT_BYTES / 3),
+            model_override: Some(ChatModel {
+                effort: Some("e".repeat(MAX_EFFORT_BYTES)),
+                fast: Some(true),
+                account_id: Some(MAX_ACCOUNT_ID),
+                ..chat_model("claude", &"m".repeat(MAX_MODEL_BYTES))
+            }),
+        }));
+        let bytes = encode_envelope(&largest).expect("largest send chat encodes");
+        assert!(bytes.len() < MAX_ENVELOPE_BYTES);
+        assert_eq!(decode_envelope(&bytes), Ok(largest));
+    }
+
+    #[test]
+    fn keeps_empty_override_fields_apart_from_absent_ones() {
+        let none = envelope(Payload::SendChat(SendChat {
+            session_id: 1,
+            text: "hi".to_owned(),
+            model_override: None,
+        }));
+        let pairs = [
+            (send_with("codex", ""), none),
+            (send_effort("codex", ""), send_with("codex", "")),
+            (
+                send_override(ChatModel {
+                    fast: Some(false),
+                    ..chat_model("codex", "")
+                }),
+                send_with("codex", ""),
+            ),
+            (send_account(1), send_with("codex", "")),
+        ];
+        for (present, absent) in pairs {
+            let bytes = encode_envelope(&present).expect("present field encodes");
+            assert_ne!(
+                bytes,
+                encode_envelope(&absent).expect("absent field encodes"),
+                "{present:?}"
+            );
+            assert_eq!(decode_envelope(&bytes), Ok(present));
+        }
+    }
+
+    #[test]
+    fn is_effort_accepts_only_level_shaped_names() {
+        for effort in [
+            "a",
+            "low",
+            "x2",
+            "deep_think",
+            "level-9",
+            &*"z".repeat(MAX_EFFORT_BYTES),
+        ] {
+            assert!(is_effort(effort), "{effort:?}");
+        }
+        for effort in [
+            "",
+            "High",
+            "2x",
+            "_low",
+            "-low",
+            "low ",
+            " low",
+            "a.b",
+            "a/b",
+            "a:b",
+            "\u{e9}",
+            &*"z".repeat(MAX_EFFORT_BYTES + 1),
+        ] {
+            assert!(!is_effort(effort), "{effort:?}");
+        }
     }
 
     #[test]

@@ -8,8 +8,11 @@
 # so croffle-proto rejects them; a length comparison alone would not.
 # Vectors marked "retired" carry a payload this version no longer knows;
 # croffle-proto rejects them and clients decode them without a payload.
+# Vectors marked "invalid" are canonical, but break a field rule of the
+# schema; croffle-proto rejects them, clients never send them, and clients
+# drop such frames when they receive them.
 #
-# Format: <valid|malformed|noncanonical|retired> <name> <lowercase hex>
+# Format: <valid|malformed|noncanonical|retired|invalid> <name> <lowercase hex>
 
 valid hello 0a020801
 valid ping-default 1200
@@ -20,6 +23,14 @@ valid chat-message-utf8 1a0d0a0b63726f66666c6520e29895
 valid authenticate 22080a0430306666102a
 valid authenticate-from-start 22080a06616263313233
 valid send-chat 2a0a08071206686920e29895
+valid send-chat-model 2a1c08071206686920e298951a100a06636c617564651206736f6e6e6574
+valid send-chat-model-auto 2a0f0807120268691a070a05636f646578
+valid send-chat-model-effort 2a210807120268691a190a05636f64657812076770742d352e351a0578686967682801
+valid send-chat-effort-auto 2a180807120268691a100a06636c6175646512046f7075731a00
+valid send-chat-saved-model 2a170807120268691a0f0a06636c617564651a036c6f772001
+valid send-chat-saved-model-fast 2a130807120268691a0b0a05636f64657820012800
+valid send-chat-account 2a220807120268691a1a0a05636f64657812076770742d352e351a04686967682800300c
+valid send-chat-account-max 2a190807120268691a110a06636c6175646530ffffffffffffff0f
 valid decide-approve 320408031001
 valid decide-deny 32020803
 valid event 3a1b08ac021209617373697374616e74180120022a0568656c6c6f3809
@@ -31,11 +42,26 @@ valid event-ai-cancelled 3a1708b002120c61695f63616e63656c6c6564180120023809
 valid event-ai-failed 3a2108b102120961695f6661696c6564180120022a0b756e617661696c61626c653809
 valid event-ai-fallback 3a2008b202120b61695f66616c6c6261636b180120022a08636f6465783a31323809
 valid event-settings-changed 3a2308b302121073657474696e67735f6368616e67656418012a08626f742e312e61693809
+valid event-created-at 3a1a08b402120475736572180120022a026869380940c0bba596a934
+valid event-created-at-max 3a1c08b402120475736572180120022a0268693809408080f0968cc1ac0f
 valid error 420e0a0c756e617574686f72697a6564
 valid ready 4a05080510ac02
 valid ready-empty-log 4a020805
+valid ready-chat-account 4a07080510ac021801
 malformed truncated 0a0208
 malformed invalid-utf8 1a030a01ff
 noncanonical send-chat-reordered 2a051201610801
 noncanonical decide-bool-two 320408011002
 retired delta 52070802120368656c
+invalid send-chat-model-provider 2a100807120268691a080a0667656d696e69
+invalid send-chat-model-name 2a150807120268691a0d0a06636c617564651203612062
+invalid send-chat-effort-name 2a170807120268691a0f0a06636c617564651a05556c747261
+invalid send-chat-saved-model-name 2a1f0807120268691a170a06636c617564651206736f6e6e65741a036c6f772001
+invalid send-chat-saved-model-empty 2a110807120268691a090a05636f6465782001
+invalid send-chat-fast-model 2a110807120268691a090a05636f6465782801
+invalid send-chat-account-zero 2a110807120268691a090a05636f6465783000
+invalid send-chat-account-negative 2a1a0807120268691a120a05636f64657830ffffffffffffffffff01
+invalid send-chat-account-unsafe 2a180807120268691a100a05636f646578308080808080808010
+invalid send-chat-account-saved-model 2a190807120268691a110a06636c617564651a036c6f772001300c
+invalid event-created-at-negative 3a1e08b402120475736572180120022a026869380940ffffffffffffffffff01
+invalid event-created-at-late 3a1c08b402120475736572180120022a0268693809408180f0968cc1ac0f
