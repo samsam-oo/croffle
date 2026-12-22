@@ -8,8 +8,10 @@
 //!   `ghs_`, `ghr_`, and `github_pat_` tokens, GitLab `glpat-`, Slack
 //!   `xox?-` and `xapp-`, Google `AIza` keys and `ya29.` tokens, npm, PyPI,
 //!   and Hugging Face tokens, AWS `AKIA`/`ASIA` key IDs, Telegram bot tokens,
-//!   Discord bot tokens, JWTs (two `eyJ` segments), and the per-run helper
-//!   credential (`croffle_run_` and 64 hex digits);
+//!   Discord bot tokens, Composio project, organization, and user keys
+//!   (`ak_`, `oak_`, `uak_`, at their exact lengths, also joined to other
+//!   text by `_`, `-`, or `.`), JWTs (two `eyJ` segments), and the per-run
+//!   helper credential (`croffle_run_` and 64 hex digits);
 //! - PEM private key blocks;
 //! - `Bearer` values and `Authorization` header values;
 //! - URLs with a password in their user info, and URLs or links whose query
@@ -34,7 +36,10 @@
 //! but not credential-shaped text, as before.
 //!
 //! [`Stream`] applies the same check to text that arrives in pieces, so a
-//! credential split across deltas is never released in part.
+//! credential split across deltas is never released in part. Where the text
+//! pauses, such as at a tool call, [`Stream::pause`] lets go of the held last
+//! word early only when it is plain prose that is neither a value nor the
+//! start of a known token, and keeps checking it with what follows.
 //!
 //! # Limitations
 //!
@@ -86,6 +91,10 @@ const PREFIXES: [(&str, usize); 26] = [
     ("hf_", 30),
     ("dop_v1_", 30),
 ];
+
+/// Prefixes of Composio project, organization, and user API keys and the
+/// exact length of the random base64url body each has.
+const COMPOSIO: [(&str, usize); 3] = [("ak_", 20), ("oak_", 20), ("uak_", 43)];
 
 /// Key names, without `_`, `-`, and `.` and in lower case, whose ending
 /// marks a secret.
@@ -181,13 +190,20 @@ pub fn withhold(text: String) -> String {
 /// holds the unfinished word back, so a credential (which never contains
 /// whitespace) is never released in part. Each check also covers the last
 /// released bytes, so a key or `Bearer` released earlier and its value
-/// released later are seen together. All released pieces concatenated equal
-/// the input. After a refusal every call is refused.
+/// released later are seen together. [`Stream::pause`] may release the
+/// unfinished word early; it is still checked as part of the whole word
+/// later. All released pieces concatenated equal the input. After a refusal
+/// every call is refused.
 #[derive(Default)]
 pub struct Stream {
-    /// Checked context, then the held text from `start`.
+    /// Checked context, then the held word from `start`.
     buf: String,
     start: usize,
+    /// End of the text returned so far: `start`, or the end of the held word
+    /// when [`Stream::pause`] released it early.
+    sent: usize,
+    /// No text arrived since the last [`Stream::pause`].
+    paused: bool,
     failed: bool,
 }
 
@@ -199,6 +215,7 @@ impl Stream {
         if self.failed {
             return Err(Fault::Invalid);
         }
+        self.paused = false;
         let from = self.buf.len();
         self.buf.push_str(delta);
         let Some((at, space)) = self.buf[from..]
@@ -209,6 +226,35 @@ impl Stream {
             return Ok(String::new());
         };
         self.release(from + at + space.len_utf8())
+    }
+
+    /// Returns the held last word early where the text pauses, such as
+    /// before a tool call, when it is clearly safe: plain prose (letters and
+    /// digits of any script, emoji, and sentence punctuation) that, with the
+    /// context before it, passes the check, cannot still grow into a known
+    /// token format, and does not stand where a secret key's, scheme's,
+    /// `Bearer`'s, or sign-in code label's value goes. Otherwise returns
+    /// nothing and keeps holding it. The word stays held for checking
+    /// together with what follows; only the released text moves on, so
+    /// nothing is returned twice. A pause with no new text since the last
+    /// one does nothing.
+    pub fn pause(&mut self) -> String {
+        if self.failed || self.paused {
+            return String::new();
+        }
+        self.paused = true;
+        let (context, word) = self.buf.split_at(self.start);
+        if self.sent == self.buf.len()
+            || !prose(word)
+            || open_token(word)
+            || value_expected(context)
+            || credential(&self.buf)
+        {
+            return String::new();
+        }
+        let released = self.buf[self.sent..].to_owned();
+        self.sent = self.buf.len();
+        released
     }
 
     /// Checks and returns the held rest at the end of the stream.
@@ -226,7 +272,7 @@ impl Stream {
             self.buf = String::new();
             return Err(Fault::Invalid);
         }
-        let released = self.buf[self.start..cut].to_owned();
+        let released = self.buf[self.sent..cut].to_owned();
         // Keep at most CONTEXT_BYTES of released text, starting at
         // whitespace so no word is cut into a new shape.
         let floor = self
@@ -241,14 +287,114 @@ impl Stream {
         };
         self.buf.drain(..keep);
         self.start = cut - keep;
+        self.sent = self.start;
         Ok(released)
     }
+}
+
+/// Plain prose: letters and digits of any script, emoji, and sentence
+/// punctuation, without the quotes, braces, and marks of keys, links, and
+/// values, and not ending in an identifier joiner.
+fn prose(word: &str) -> bool {
+    !word.ends_with(['_', '-'])
+        && word.chars().all(|c| {
+            !c.is_ascii()
+                || c.is_ascii_alphanumeric()
+                || matches!(
+                    c,
+                    '.' | ',' | '!' | '?' | ';' | '\'' | '(' | ')' | '_' | '-'
+                )
+        })
+}
+
+/// Whether the end of `word` may still grow into a vendor token, a JWT, or
+/// a Discord or Telegram bot token, as [`tokens`] splits them.
+fn open_token(word: &str) -> bool {
+    let run = word
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches('.');
+    let id = run.split('.').next().unwrap_or_default();
+    let bot = word
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':')))
+        .next()
+        .unwrap_or_default();
+    let grows = |prefix: &str| run.starts_with(prefix) || prefix.starts_with(run);
+    let discord = id.starts_with(['M', 'N', 'O'])
+        && base64url(id)
+        && if run.contains('.') {
+            (23..=28).contains(&id.len())
+        } else {
+            id.len() <= 28
+        };
+    (!run.is_empty()
+        && (PREFIXES
+            .iter()
+            .map(|(prefix, _)| *prefix)
+            .chain(["AKIA", "ASIA", "eyJ"])
+            .any(grows)
+            || open_composio(run)
+            || discord))
+        || (!bot.is_empty() && bot.len() <= 12 && bot.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether a Composio key starts, or may still start, in `run` or after a
+/// joiner in it.
+fn open_composio(run: &str) -> bool {
+    std::iter::once(run)
+        .chain(
+            run.match_indices(['_', '-', '.'])
+                .map(|(at, _)| &run[at + 1..]),
+        )
+        .filter(|rest| !rest.is_empty())
+        .any(|rest| {
+            COMPOSIO
+                .iter()
+                .any(|(prefix, _)| rest.starts_with(prefix) || prefix.starts_with(rest))
+        })
+}
+
+/// Whether a word right after `context` is where the value of a secret key
+/// (also past an authorization scheme), of `Bearer`, or of a sign-in code
+/// label goes.
+fn value_expected(context: &str) -> bool {
+    let lower = context.to_ascii_lowercase();
+    // Values follow on the same line, past spaces, tabs, quotes, and `=`.
+    let line = context.rsplit('\n').next().unwrap_or_default();
+    let line_lower = &lower[lower.len() - line.len()..];
+    for (at, _) in line.rmatch_indices([':', '=']) {
+        let gap = line[at + 1..].trim_matches([' ', '\t', '=', '"', '\'', '`']);
+        if !gap.is_empty() && !SCHEMES.contains(&gap.to_ascii_lowercase().as_str()) {
+            break;
+        }
+        if secret_name(&normalized(name_before(&line[..at]))) {
+            return true;
+        }
+    }
+    let head = line_lower.trim_end_matches([' ', '\t']);
+    let bearer = head.len() < line_lower.len()
+        && head.strip_suffix("bearer").is_some_and(|before| {
+            before
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric())
+        });
+    bearer
+        || CODE_LABELS.iter().any(|label| {
+            lower.match_indices(label).any(|(at, _)| {
+                let after = &context[at + label.len()..];
+                let note = after.trim_start_matches([' ', '\t', ':', '=']);
+                code_start(after).is_empty() || (note.starts_with('(') && !note.contains(')'))
+            })
+        })
 }
 
 fn credential(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     private_key(text)
         || tokens(text)
+        || composio(text)
         || links(text)
         || assignments(text, &lower)
         || bearer(text, &lower)
@@ -290,6 +436,24 @@ fn vendor(run: &str) -> bool {
                 && literal(body)
                 && body.bytes().any(|b| b.is_ascii_digit())
                 && body.bytes().any(|b| b.is_ascii_alphabetic())
+        })
+    })
+}
+
+/// A Composio API key that no letter or digit directly touches; `_` and `-`
+/// may, as in Markdown italics or a joined name, although they can also be
+/// part of a key. A name of exactly this shape is refused as well.
+fn composio(text: &str) -> bool {
+    let touches = |byte: Option<&u8>| byte.is_some_and(u8::is_ascii_alphanumeric);
+    COMPOSIO.iter().any(|(prefix, len)| {
+        text.match_indices(prefix).any(|(at, _)| {
+            let start = at + prefix.len();
+            let end = start + len;
+            !touches(text.as_bytes()[..at].last())
+                && !touches(text.as_bytes().get(end))
+                && text
+                    .get(start..end)
+                    .is_some_and(|body| base64url(body) && literal(body))
         })
     })
 }
@@ -434,10 +598,8 @@ fn assignments(text: &str, lower: &str) -> bool {
 fn name_before(text: &str) -> &str {
     let text = text.trim_end_matches([' ', '\t']);
     let text = text.strip_suffix(['"', '\'', '`']).unwrap_or(text);
-    let start = text
-        .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
-        .map_or(0, |at| at + 1);
-    &text[start..]
+    text.rsplit_once(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+        .map_or(text, |(_, name)| name)
 }
 
 /// An unquoted value: up to whitespace, a quote, or a delimiter.
@@ -480,19 +642,7 @@ fn bearer(text: &str, lower: &str) -> bool {
 fn codes(text: &str, lower: &str) -> bool {
     CODE_LABELS.iter().any(|label| {
         lower.match_indices(label).any(|(at, _)| {
-            let rest = window(&text[at + label.len()..]).trim_start_matches([' ', '\t', ':', '=']);
-            // A short note such as "(expires in 15 minutes)", then the code,
-            // possibly on the next line.
-            let rest = rest
-                .strip_prefix('(')
-                .and_then(|note| note.split_once(')'))
-                .filter(|(note, _)| note.len() <= MAX_NOTE)
-                .map_or(rest, |(_, after)| after)
-                .trim_start_matches([' ', '\t', '\r', '\n', ':', '=']);
-            let rest = rest
-                .strip_prefix("is ")
-                .unwrap_or(rest)
-                .trim_start_matches([' ', '\t', '"', '\'', '`']);
+            let rest = code_start(window(&text[at + label.len()..]));
             let code = &rest[..rest
                 .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
                 .unwrap_or(rest.len())];
@@ -504,6 +654,22 @@ fn codes(text: &str, lower: &str) -> bool {
                 && !code.starts_with('-')
         })
     })
+}
+
+/// The text after a code label from where its code starts: past `:` or `=`,
+/// a short note such as "(expires in 15 minutes)", a line break, "is", and
+/// an opening quote.
+fn code_start(rest: &str) -> &str {
+    let rest = rest.trim_start_matches([' ', '\t', ':', '=']);
+    let rest = rest
+        .strip_prefix('(')
+        .and_then(|note| note.split_once(')'))
+        .filter(|(note, _)| note.len() <= MAX_NOTE)
+        .map_or(rest, |(_, after)| after)
+        .trim_start_matches([' ', '\t', '\r', '\n', ':', '=']);
+    rest.strip_prefix("is ")
+        .unwrap_or(rest)
+        .trim_start_matches([' ', '\t', '"', '\'', '`'])
 }
 
 /// The start of `text` a value is looked for in, so repeated keys cannot
@@ -562,6 +728,10 @@ mod tests {
             format!("{}{}", "AKIA", "ABCDEFGH23456789"),
             format!("{}{mixed}", "AIza"),
             format!("{}.{mixed}", "ya29"),
+            format!("{}_{}", "ak", "Ab1_-".repeat(4)),
+            format!("use {}_{}.Then retry", "ak", "aBcDe".repeat(4)),
+            format!("{{\"key\":\"{}_{}\"}}", "oak", "Ab1_-".repeat(4)),
+            format!("{}_{}", "uak", &mixed[..41]) + "-_",
             format!(
                 "{}.{}.{}",
                 "eyJ".to_owned() + &"a".repeat(12),
@@ -648,12 +818,98 @@ mod tests {
             "https://github.com/org/repo/issues?state=open&q=is%3Aopen".to_owned(),
             "https://engine.example.com/#pair=<PAIRING_TOKEN>".to_owned(),
             "risk-assessment-2024-report-v12345 sklearn".to_owned(),
+            // Composio prefixes: other lengths, longer words, opaque IDs,
+            // and placeholders.
+            "let ak_len = ak_from_env(); // oak_tree uak_".to_owned(),
+            "ak_123e4567-e89b-12d3-a456-426614174000".to_owned(),
+            format!("ak_{hex} break_{}", "a1b2c".repeat(4)),
+            format!("ak_{} ak_{}", "Ab1".repeat(6), "Ab1".repeat(7)),
+            format!("uak_{} peak_{}", "Ab1_-".repeat(4), "Ab1_-".repeat(4)),
+            "set the Composio key to ak_your_Project_Key_001".to_owned(),
             "the bearer of bad news".to_owned(),
             format!("-----BEGIN {} KEY-----", "PUBLIC"),
         ];
         for text in passing {
             assert_eq!(check(&text), Ok(()), "{text:?}");
             assert_eq!(withhold(text.clone()), text);
+        }
+    }
+
+    /// Composio keys in mixed case, without digits, in one case, and with
+    /// letters only.
+    fn composio_fakes() -> Vec<String> {
+        vec![
+            format!("{}_{}", "ak", "Ab1_-".repeat(4)),
+            format!("{}_{}", "ak", "aBcDe".repeat(4)),
+            format!("{}_{}", "ak", "a1b2c".repeat(4)),
+            format!("{}_{}", "oak", "7Q2KX".repeat(4)),
+            format!("{}_{}", "ak", "qwzkv".repeat(4)),
+            format!("{}_{}", "uak", &"a1B2c".repeat(9)[..43]),
+        ]
+    }
+
+    #[test]
+    fn composio_keys_are_refused_however_they_are_joined() {
+        for key in composio_fakes() {
+            for (before, after) in [
+                ("", ""),
+                ("_", "_"),
+                ("__", "__"),
+                ("***", "***"),
+                ("~~", "~~"),
+                ("키", "입니다"),
+                ("home-", "-old"),
+                ("project_", "_backup"),
+                ("cfg.", ".bak"),
+                ("a/", "/b"),
+                ("[", "](https://example.org)"),
+                ("\"", "\\n"),
+            ] {
+                let text = format!("{before}{key}{after}");
+                assert_eq!(check(&text), Err(Fault::Invalid), "{text:?}");
+            }
+            // Inside a longer word it is not a key of this format.
+            assert_eq!(check(&format!("bre{key}")), Ok(()), "{key:?}");
+            assert_eq!(check(&format!("{key}Z")), Ok(()), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn stream_holds_joined_composio_keys_back() {
+        for key in composio_fakes() {
+            for (before, after) in [
+                ("_", "_"),
+                ("home-", "-old"),
+                ("cfg.", ".bak"),
+                ("키", "는"),
+            ] {
+                for (cut, _) in key.char_indices().skip(1) {
+                    let mut guard = Stream::default();
+                    // The joined text may be released before the key starts.
+                    assert_eq!(guard.push(before).as_deref(), Ok(""));
+                    guard.pause();
+                    assert_eq!(guard.push(&key[..cut]).as_deref(), Ok(""));
+                    assert_eq!(guard.pause(), "", "{before}{key} at {cut}");
+                    assert_eq!(guard.push(&key[cut..]).as_deref(), Ok(""));
+                    assert_eq!(guard.pause(), "", "{before}{key} at {cut}");
+                    assert_eq!(guard.push(after).as_deref(), Ok(""));
+                    assert_eq!(guard.pause(), "", "{before}{key}{after} at {cut}");
+                    assert_eq!(guard.push(" "), Err(Fault::Invalid));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn multibyte_text_before_assignment_marks() {
+        // Two-, three-, and four-byte characters right before `:` or `=`.
+        for text in ["café: open", "관련: 완료", "\"관련\"=1", "\u{10400}: x"] {
+            assert_eq!(check(text), Ok(()), "{text:?}");
+        }
+        // A secret key name right after a wider character is still the key.
+        for wide in ["é", "관", "\u{10400}"] {
+            let text = format!("{wide}password: {}", "hunter22x");
+            assert_eq!(check(&text), Err(Fault::Invalid), "{text:?}");
         }
     }
 
@@ -703,6 +959,171 @@ mod tests {
         guard.push(head).expect("held");
         assert_eq!(guard.push(tail).as_deref(), Ok(""));
         assert_eq!(guard.finish(), Err(Fault::Invalid));
+    }
+
+    #[test]
+    fn stream_passes_multibyte_prose_with_marks() {
+        let text = "알림 설정 관련: 완료, 값=다음 단계\n".repeat(8);
+        let pieces: Vec<&str> = text.split_inclusive(':').collect();
+        assert_eq!(stream(&pieces), Ok(text.clone()));
+        assert_eq!(
+            stream(&["설정", "password: ", "hunter22x", " "]),
+            Err(Fault::Invalid)
+        );
+    }
+
+    #[test]
+    fn pause_releases_safe_prose_once() {
+        let mut guard = Stream::default();
+        assert_eq!(
+            guard
+                .push("연결된 맥에서 😀 macOS 버전을 확인해 볼게.")
+                .as_deref(),
+            Ok("연결된 맥에서 😀 macOS 버전을 확인해 ")
+        );
+        assert_eq!(guard.pause(), "볼게.");
+        // Consecutive calls without new text release nothing again.
+        assert_eq!(guard.pause(), "");
+        assert_eq!(guard.push(" 다음 🎉").as_deref(), Ok(" 다음 "));
+        assert_eq!(guard.pause(), "🎉");
+        assert_eq!(guard.push("Let me check").as_deref(), Ok("Let me "));
+        assert_eq!(guard.pause(), "check");
+        assert_eq!(guard.push(" it, done.").as_deref(), Ok(" it, "));
+        assert_eq!(guard.pause(), "done.");
+        assert_eq!(guard.finish().as_deref(), Ok(""));
+
+        // A released word that grows is not sent twice.
+        let mut guard = Stream::default();
+        assert_eq!(guard.pause(), "");
+        assert_eq!(guard.push("확인").as_deref(), Ok(""));
+        assert_eq!(guard.pause(), "확인");
+        assert_eq!(guard.push("해").as_deref(), Ok(""));
+        assert_eq!(guard.pause(), "해");
+        assert_eq!(guard.push("요 끝").as_deref(), Ok("요 "));
+        assert_eq!(guard.finish().as_deref(), Ok("끝"));
+    }
+
+    #[test]
+    fn pause_holds_ambiguous_ends() {
+        let mixed = "Ab1".repeat(14);
+        let held = [
+            "my login: {\"refresh_".to_owned(),
+            "see snake_".to_owned(),
+            "password: hunt".to_owned(),
+            "{\"api_key\": \"Ab1".to_owned(),
+            "Authorization: Basic dXNl".to_owned(),
+            "curl -H Bearer Ab1Ab1".to_owned(),
+            "Enter the device code: WDJB".to_owned(),
+            "one-time code (expires soon)\nWD".to_owned(),
+            "open https://example.org/a?q".to_owned(),
+            format!("key {}", &format!("sk-{}-{mixed}", "proj")[..12]),
+            "AKIA".to_owned(),
+            "ey".to_owned(),
+            format!("M{}", "a1".repeat(6)),
+            "bot 1234567".to_owned(),
+            "x=1".to_owned(),
+        ];
+        for text in held {
+            let mut guard = Stream::default();
+            let released = guard.push(&text).expect("no credential yet");
+            assert_eq!(guard.pause(), "", "{text:?}");
+            assert!(text.starts_with(&released));
+        }
+    }
+
+    #[test]
+    fn pause_never_leaks_split_values() {
+        // The value of a key, a scheme, and a code label stay held across a
+        // tool call and fail the stream once complete.
+        let mixed = "Ab1".repeat(8);
+        for (head, value) in [
+            ("password: ", "hunter22x"),
+            ("Authorization: Bearer ", mixed.as_str()),
+            ("{\"refresh_token\": \"", mixed.as_str()),
+            ("Enter the device code: ", "WDJB-MJHT"),
+        ] {
+            let (first, rest) = value.split_at(4);
+            let mut guard = Stream::default();
+            let mut out = guard.push(head).expect("key only");
+            out.push_str(&guard.push(first).expect("held"));
+            out.push_str(&guard.pause());
+            assert!(!out.contains(first), "{head:?}");
+            assert_eq!(guard.push(rest).as_deref(), Ok(""), "{head:?}");
+            assert_eq!(guard.pause(), "", "{head:?}");
+            assert_eq!(guard.push("\" "), Err(Fault::Invalid), "{head:?}");
+        }
+
+        // A vendor key split at a tool call: no part is released.
+        let key = format!("sk-{}-{}", "proj", "Ab1".repeat(14));
+        let (head, tail) = key.split_at(10);
+        let mut guard = Stream::default();
+        assert_eq!(guard.push("here ").as_deref(), Ok("here "));
+        assert_eq!(guard.push(head).as_deref(), Ok(""));
+        assert_eq!(guard.pause(), "");
+        assert_eq!(guard.push(tail).as_deref(), Ok(""));
+        assert_eq!(guard.pause(), "");
+        assert_eq!(guard.finish(), Err(Fault::Invalid));
+
+        // A prose word released early stays checked with what follows it.
+        let mut guard = Stream::default();
+        assert_eq!(guard.push("set pass").as_deref(), Ok("set "));
+        assert_eq!(guard.pause(), "pass");
+        assert_eq!(guard.push("word: ").as_deref(), Ok("word: "));
+        assert_eq!(guard.push("hunter22x "), Err(Fault::Invalid));
+        assert_eq!(guard.pause(), "");
+    }
+
+    #[test]
+    fn pause_inside_tokens_releases_none_of_them() {
+        let mixed = "Ab1".repeat(14);
+        let tokens = [
+            format!("sk-{}-{mixed}", "proj"),
+            format!("{}{mixed}", "sk_live_"),
+            format!("{}_{mixed}", "ghp"),
+            format!("{}{mixed}", "github_pat_"),
+            format!("{}{mixed}", "glpat-"),
+            format!("{}-1234567890-{mixed}", "xoxb"),
+            format!("{}{mixed}", "AIza"),
+            format!("{}.{mixed}", "ya29"),
+            format!("{}_{mixed}", "npm"),
+            format!("{}_{mixed}", "hf"),
+            format!("{}_{}", "ak", "Ab1_-".repeat(4)),
+            format!("{}_{}", "oak", "Ab1_-".repeat(4)),
+            format!("{}_{}", "uak", &"Ab1_-".repeat(9)[..43]),
+            format!("{}_{}", "croffle_run", "0123456789abcdef".repeat(4)),
+            format!("{}{}", "AKIA", "ABCDEFGH23456789"),
+            format!(
+                "{}.{}.{}",
+                "eyJ".to_owned() + &"a".repeat(12),
+                "eyJ".to_owned() + &"b".repeat(12),
+                "c".repeat(12)
+            ),
+            format!(
+                "{}.{}.{}",
+                "M".to_owned() + &"a1".repeat(12),
+                "Gh7Kx2",
+                "z9".repeat(14)
+            ),
+            format!("{}:{}", "123456789", "A1b".repeat(11) + "c2"),
+        ];
+        for token in &tokens {
+            // A tool call at every point inside the token, also after a
+            // prose word released early that the token continues.
+            for (lead, prose) in [("here ", ""), ("here 확인", "확인")] {
+                for (cut, _) in token.char_indices().skip(1) {
+                    let mut guard = Stream::default();
+                    let mut out = guard.push(lead).expect("prose");
+                    out.push_str(&guard.pause());
+                    assert_eq!(out, ["here ", prose].concat());
+                    out.push_str(&guard.push(&token[..cut]).expect("held"));
+                    out.push_str(&guard.pause());
+                    assert_eq!(out, ["here ", prose].concat(), "{token:?} at {cut}");
+                    assert_eq!(guard.push(&token[cut..]).as_deref(), Ok(""));
+                    assert_eq!(guard.pause(), "", "{token:?} at {cut}");
+                    assert_eq!(guard.finish(), Err(Fault::Invalid), "{token:?}");
+                }
+            }
+        }
     }
 
     #[test]
