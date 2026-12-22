@@ -10,6 +10,12 @@ import { errorCode } from "./names";
 
 /** How often a waiting sign-in asks the engine whether it finished. */
 export const POLL_MS = 2000;
+/**
+ * The least time the verify stage stays on screen, so that a sign-in the
+ * engine reports done at once still shows it. Only the view waits for it,
+ * never a request or a callback.
+ */
+export const VERIFY_MS = 600;
 /** A code from a sign-in page: no spaces, bounded. */
 const PAGE_CODE = /^\S{1,512}$/u;
 
@@ -65,6 +71,10 @@ export function message(step: Step, error: unknown): string {
 
 export const FAILED = "Sign-in failed. Try again.";
 
+/** The stages of a sign-in, in order, as the dialog shows them. */
+export const STAGES = ["prepare", "sign-in", "verify", "done"] as const;
+export type Stage = (typeof STAGES)[number];
+
 /** What the sign-in shows right now. */
 export type View =
   | { readonly step: "creating" }
@@ -75,14 +85,41 @@ export type View =
       readonly url: string | null;
       /** Codex device code to enter on that page. */
       readonly code: string | null;
-      /** A Claude page code is on its way to the engine. */
-      readonly sending: boolean;
       readonly problem: string | null;
     }
-  | { readonly step: "stopping" }
-  | { readonly step: "cancelled" }
-  | { readonly step: "failed"; readonly problem: string }
+  | {
+      /**
+       * A Claude page code was sent and the sign-in has not ended yet, or
+       * the engine reported it done and the stage still shows for
+       * `VERIFY_MS`. No link or code any more.
+       */
+      readonly step: "verifying";
+      /** The engine reported the account signed in. */
+      readonly connected: boolean;
+    }
+  | { readonly step: "stopping"; readonly stage: Stage }
+  | { readonly step: "cancelled"; readonly stage: Stage }
+  | { readonly step: "failed"; readonly problem: string; readonly stage: Stage }
   | { readonly step: "connected" };
+
+/** The stage `view` is in; one that stopped keeps the stage it reached. */
+export function stageOf(view: View): Stage {
+  switch (view.step) {
+    case "creating":
+    case "starting":
+      return "prepare";
+    case "waiting":
+      return view.url === null ? "prepare" : "sign-in";
+    case "verifying":
+      return "verify";
+    case "connected":
+      return "done";
+    case "stopping":
+    case "cancelled":
+    case "failed":
+      return view.stage;
+  }
+}
 
 export interface LoginTarget {
   engineKey: string;
@@ -158,6 +195,8 @@ export class LoginFlow {
   private mounted = false;
   private generation = 0;
   private timer: number | undefined;
+  /** When the current verify stage began, in `Date.now()` time. */
+  private verifyingSince = 0;
   private queue: Promise<void> = Promise.resolve();
 
   constructor(target: LoginTarget) {
@@ -217,7 +256,7 @@ export class LoginFlow {
   /** Sends the code a Claude sign-in page shows. */
   submit(entered: string): void {
     const view = this.view;
-    if (view.step !== "waiting" || view.sending || this.closing) {
+    if (view.step !== "waiting" || this.closing) {
       return;
     }
     const code = entered.trim();
@@ -229,7 +268,7 @@ export class LoginFlow {
       return;
     }
     const generation = this.next();
-    this.show({ ...view, sending: true, problem: null });
+    this.verify();
     this.enqueue(async () => {
       const id = this.accountId;
       if (id === null || generation !== this.generation) {
@@ -246,11 +285,7 @@ export class LoginFlow {
         }
         if (errorCode(error) === "invalid") {
           // Refused before it reached the CLI: the sign-in still waits.
-          this.show({
-            ...view,
-            sending: false,
-            problem: message("submit", error),
-          });
+          this.show({ ...view, problem: message("submit", error) });
           this.schedule(generation);
         } else {
           this.fail(message("submit", error));
@@ -264,16 +299,20 @@ export class LoginFlow {
     const { step } = this.view;
     if (
       this.closing ||
-      (step !== "creating" && step !== "starting" && step !== "waiting")
+      this.connected ||
+      (step !== "creating" &&
+        step !== "starting" &&
+        step !== "waiting" &&
+        step !== "verifying")
     ) {
       return;
     }
     this.next();
-    this.show({ step: "stopping" });
+    this.show({ step: "stopping", stage: stageOf(this.view) });
     this.enqueue(async () => {
       const stopped = await this.stop();
       if (stopped.result === "ended") {
-        this.show({ step: "cancelled" });
+        this.show({ step: "cancelled", stage: stageOf(this.view) });
       } else if (stopped.result === "unknown") {
         this.fail(stopped.problem);
       }
@@ -299,7 +338,7 @@ export class LoginFlow {
     }
     this.closing = true;
     this.next();
-    this.show({ step: "stopping" });
+    this.show({ step: "stopping", stage: stageOf(this.view) });
     this.enqueue(async () => {
       const stopped = await this.stop();
       if (stopped.result === "connected") {
@@ -368,9 +407,21 @@ export class LoginFlow {
 
   private fail(problem: string): void {
     this.next();
-    this.show({ step: "failed", problem });
+    this.show({ step: "failed", problem, stage: stageOf(this.view) });
   }
 
+  /** Shows the verify stage, which keeps its start once entered. */
+  private verify(): void {
+    if (this.view.step !== "verifying") {
+      this.verifyingSince = Date.now();
+    }
+    this.show({ step: "verifying", connected: this.connected });
+  }
+
+  /**
+   * Signed in: the callbacks run at once, while the verify stage stays on
+   * screen until it was shown for `VERIFY_MS`, then success replaces it.
+   */
   private connect(): void {
     this.next();
     if (this.connected) {
@@ -378,7 +429,13 @@ export class LoginFlow {
     }
     this.connected = true;
     this.closing = false;
-    this.show({ step: "connected" });
+    this.verify();
+    window.setTimeout(
+      () => {
+        this.show({ step: "connected" });
+      },
+      Math.max(0, VERIFY_MS - (Date.now() - this.verifyingSince)),
+    );
     this.events.onChanged();
     if (!this.closed) {
       this.events.onConnected();
@@ -441,13 +498,18 @@ export class LoginFlow {
         this.fail(FAILED);
         return;
       case "waiting": {
+        if (this.view.step === "verifying") {
+          // A sent page code stays verifying until the sign-in ends.
+          this.schedule(generation);
+          return;
+        }
         const { url, code } = login;
         if (url !== null && !api.official(this.target.provider, url)) {
           this.fail(message("start", new api.RequestError(0, "invalid")));
           return;
         }
         const problem = this.view.step === "waiting" ? this.view.problem : null;
-        this.show({ step: "waiting", url, code, sending: false, problem });
+        this.show({ step: "waiting", url, code, problem });
         this.schedule(generation);
       }
     }

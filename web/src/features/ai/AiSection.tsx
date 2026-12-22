@@ -1,117 +1,136 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useSyncExternalStore } from "react";
 
+import {
+  Button,
+  SettingsGroup,
+  SettingsPage,
+  SettingsRow,
+  SettingsSection,
+} from "../../ui";
 import type { Bot } from "../connection";
-import { Accounts } from "./Accounts";
-import * as api from "./api";
+import { ACCOUNTS_PAGE, Accounts } from "./Accounts";
+import type { AiSettings } from "./aiSettings";
 import { BotChoice } from "./BotChoice";
+import { HelperPage } from "./HelperPage";
 
 /**
- * AI settings inside the Settings dialog: which AI answers each bot, and
- * the engine's CLI accounts. Loaded when shown and again whenever any device
- * changes a setting (`revision`).
+ * The AI pages of the Settings dialog: Bot settings (which AI answers one
+ * bot, and its approvals), AI Accounts (the engine's CLI accounts), or
+ * Helper model (the account and model of croffle's own small tasks). They
+ * share what `settings` loaded, refreshed when shown, on a page switch, and
+ * again whenever any device changes an AI setting (`revision`). `settings`
+ * outlives the pages, so a page shown again starts from what it last
+ * showed, with the outcome of its writes. Bot settings stays usable while
+ * the AI state is not loaded: its approvals do not depend on it, nor do
+ * `children` (the bot's connected accounts and apps), shown after the
+ * approvals.
  */
 export function AiSection({
-  engineKey,
+  settings,
   bots,
   revision,
+  approvalsRevision,
   botId,
   onAccountsChanged,
+  page,
+  children,
 }: {
-  readonly engineKey: string;
+  /** What this opening of Settings loaded; its owner keeps it. */
+  readonly settings: AiSettings;
   readonly bots: readonly Bot[];
   /** Cursor of the newest settings change seen; a change reloads. */
   readonly revision: bigint;
-  /** The bot the chat shows: chosen first, and the bot a sign-in is for. */
+  /** Cursor of the newest approval policy change seen; a change reloads. */
+  readonly approvalsRevision: bigint;
+  /**
+   * On Bot settings, the bot shown (the first bot when undefined); on AI
+   * Accounts, the bot the chat shows, which a sign-in is for.
+   */
   readonly botId?: number | undefined;
   /** Called after the accounts changed here, so other views reload. */
   readonly onAccountsChanged?: (() => void) | undefined;
+  readonly page: "bot-settings" | "ai-accounts" | "helper-model";
+  /** On Bot settings, sections shown after the approvals. */
+  readonly children?: ReactNode;
 }) {
-  const [state, setState] = useState<api.AiState | null>(null);
-  const [failed, setFailed] = useState(false);
-  /** Only the newest load may set the state. */
-  const latest = useRef(0);
+  const { state, failed } = useSyncExternalStore(
+    settings.subscribe,
+    settings.getSnapshot,
+  );
 
-  const reload = useCallback(async () => {
-    latest.current += 1;
-    const mine = latest.current;
-    try {
-      const fresh = await api.getAi(engineKey);
-      if (mine === latest.current) {
-        setState(fresh);
-        setFailed(false);
-      }
-    } catch {
-      if (mine === latest.current) setFailed(true);
-    }
-  }, [engineKey]);
-
-  // Load when shown, and again after a settings change or a new bot.
+  // Load when shown, on a page switch, after a settings change or a new bot.
   useEffect(() => {
-    latest.current += 1;
-    const mine = latest.current;
-    api.getAi(engineKey).then(
-      (fresh) => {
-        if (mine === latest.current) {
-          setState(fresh);
-          setFailed(false);
-        }
-      },
-      () => {
-        if (mine === latest.current) setFailed(true);
-      },
-    );
-  }, [engineKey, revision, bots]);
+    void (page === "helper-model" ? settings.loadHelper() : settings.load());
+  }, [settings, revision, bots, page]);
 
+  if (page === "bot-settings") {
+    return (
+      <BotChoice
+        settings={settings}
+        bots={bots}
+        state={state}
+        failed={failed}
+        approvalsRevision={approvalsRevision}
+        botId={botId}
+      >
+        {children}
+      </BotChoice>
+    );
+  }
+  if (page === "helper-model") {
+    return (
+      <HelperPage
+        settings={settings}
+        accounts={state?.accounts ?? null}
+        failed={failed}
+      />
+    );
+  }
   if (state === null) {
     return (
-      <p className="text-sm text-foreground">
-        {failed ? "AI settings are not available right now." : "Loading…"}
-      </p>
+      <SettingsPage
+        title={ACCOUNTS_PAGE.title}
+        description={ACCOUNTS_PAGE.description}
+      >
+        <SettingsSection>
+          <SettingsGroup>
+            <SettingsRow
+              label={
+                failed ? (
+                  <span role="alert">
+                    AI settings are not available right now.
+                  </span>
+                ) : (
+                  "Loading…"
+                )
+              }
+              control={
+                failed ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      void settings.load();
+                    }}
+                  >
+                    Retry
+                  </Button>
+                ) : null
+              }
+            />
+          </SettingsGroup>
+        </SettingsSection>
+      </SettingsPage>
     );
   }
   return (
-    <div className="flex flex-col gap-4">
-      {failed ? (
-        <p role="alert" className="text-sm text-destructive">
-          Could not refresh the AI settings. Showing the last loaded ones.
-        </p>
-      ) : null}
-      <section
-        aria-labelledby="settings-ai-bots"
-        className="flex flex-col gap-2"
-      >
-        <h4
-          id="settings-ai-bots"
-          className="text-sm font-medium text-foreground"
-        >
-          Bot AI
-        </h4>
-        <BotChoice
-          engineKey={engineKey}
-          bots={bots}
-          state={state}
-          reload={reload}
-          initialBotId={botId}
-        />
-      </section>
-      <section
-        aria-labelledby="settings-ai-accounts"
-        className="flex flex-col gap-2"
-      >
-        <h4
-          id="settings-ai-accounts"
-          className="text-sm font-medium text-foreground"
-        >
-          Accounts
-        </h4>
-        <Accounts
-          engineKey={engineKey}
-          accounts={state.accounts}
-          reload={reload}
-          botId={botId}
-          onAccountsChanged={onAccountsChanged}
-        />
-      </section>
-    </div>
+    <Accounts
+      engineKey={settings.engineKey}
+      accounts={state.accounts}
+      reload={settings.load}
+      botId={botId}
+      onAccountsChanged={onAccountsChanged}
+      stale={failed}
+    />
   );
 }

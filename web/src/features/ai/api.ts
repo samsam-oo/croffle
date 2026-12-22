@@ -1,12 +1,13 @@
 /**
  * AI routes of the engine's JSON API: accounts (metadata only), the per-bot
- * AI choice, the CLI-driven sign-in, and stopping a reply. Same request
- * rules as the rest of the app (connection/http.ts). Sign-in links and
- * device codes are only returned to the caller; nothing here stores, logs,
- * or puts them in a URL.
+ * AI choice, the engine-wide helper model, the CLI-driven sign-in, and
+ * stopping a reply. Same request rules as the rest of the app
+ * (connection/http.ts). Sign-in links and device codes are only returned to
+ * the caller; nothing here stores, logs, or puts them in a URL.
  */
 import {
   RequestError,
+  flag,
   id,
   invalid,
   list,
@@ -15,23 +16,32 @@ import {
   text,
   type Json,
 } from "../connection/http";
+import { MODEL, isEffort } from "../connection/protocol";
+import type { ModelOption } from "./models";
 
 export { RequestError };
 
-export type Provider = "echo" | "codex" | "claude";
-export type AccountProvider = Exclude<Provider, "echo">;
+export type Provider = "codex" | "claude";
+/** The providers an account signs in with: every provider. */
+export type AccountProvider = Provider;
 export type AccountStatus = "unknown" | "signed_in" | "signed_out";
 export type LoginPhase = "waiting" | "done" | "failed";
 type LoginAction = "start" | "poll" | "cancel" | "check" | "submit";
 
 /** Account names the engine accepts: letters, digits, spaces, - _ and dots. */
 export const LABEL = /^[A-Za-z0-9 ._-]{1,48}$/u;
-/** Model names the engine accepts; empty means the provider's default. */
-export const MODEL = /^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,95})?$/u;
+/** The most steps the engine keeps in one bot's model order. */
+export const MAX_STEPS = 512;
 /** A device code as the CLI prints it. */
 const DEVICE_CODE = /^[A-Za-z0-9-]{1,32}$/u;
 /** Who the provider reports the account belongs to, as plain text. */
 const ACCOUNT_LABEL = /^[^\p{Cc}\p{Cf}]{1,254}$/u;
+/** A model's name as its CLI reports it, as plain text. */
+const MODEL_LABEL = /^[^\p{Cc}\p{Cf}]{1,128}$/u;
+/** The most models one account's CLI may report. */
+const MAX_MODELS = 256;
+/** The most effort levels one model may report. */
+const MAX_EFFORTS = 32;
 
 /** One signed-in CLI profile on the engine; never its credentials. */
 export interface Account {
@@ -45,19 +55,55 @@ export interface Account {
   accountLabel: string | null;
 }
 
-/** The effective AI choice of one bot. */
+/**
+ * One step of a bot's model order: an account of `provider` with a model,
+ * an effort, and Fast mode. A null `accountId` tries every account of
+ * `provider`, oldest first, and is only allowed as the bot's single step.
+ * A null `provider` is the unbound Auto step (no account, model `""`, no
+ * effort or Fast mode): the bot has no AI connected yet, and it too is
+ * only allowed alone.
+ */
+export interface AiStep {
+  provider: Provider | null;
+  accountId: number | null;
+  /** Empty for the provider's default model (Auto). */
+  model: string;
+  /**
+   * An effort level the account's CLI reports for the model (`isEffort`
+   * checks its shape); absent (or empty) for the CLI's own default (Auto),
+   * which is never written.
+   */
+  effort?: string | undefined;
+  /**
+   * Fast mode, only for a named model whose CLI reports it; absent (or
+   * false) when off, which is never written.
+   */
+  fast?: boolean | undefined;
+}
+
+/**
+ * The AI choice of one bot: the steps the engine tries, in order; never
+ * empty. The first step is the bot's own.
+ */
 export interface BotAi {
   botId: number;
-  provider: Provider;
-  /** Empty for the provider's default model. */
-  model: string;
-  /** Account ids in fallback order; empty tries every account of `provider`. */
-  accounts: number[];
+  steps: AiStep[];
 }
 
 export interface AiState {
   accounts: Account[];
   bots: BotAi[];
+}
+
+/**
+ * The account and model for croffle's own small tasks (naming chats and
+ * organizing them), one choice for the whole engine. A null `accountId` is
+ * Automatic, always with an empty `model`.
+ */
+export interface HelperModel {
+  readonly accountId: number | null;
+  /** Empty for the account's default model. */
+  readonly model: string;
 }
 
 /** A running sign-in as the initiating device sees it. */
@@ -127,23 +173,97 @@ function account(value: Json): Account {
   };
 }
 
+function step(value: Json): AiStep {
+  const fields = record(value);
+  const model = text(fields["model"]);
+  if (!MODEL.test(model)) {
+    throw invalid();
+  }
+  const effort = fields["effort"];
+  const fast = fields["fast"];
+  if (fields["provider"] === null) {
+    // The unbound Auto step: nothing but Auto, and no account.
+    if (
+      fields["account_id"] !== null ||
+      model !== "" ||
+      effort !== undefined ||
+      (fast !== undefined && fast !== false)
+    ) {
+      throw invalid();
+    }
+    return { provider: null, accountId: null, model };
+  }
+  const found: AiStep = {
+    provider: oneOf(fields["provider"], ["codex", "claude"] as const),
+    accountId: fields["account_id"] === null ? null : id(fields["account_id"]),
+    model,
+  };
+  if (effort !== undefined) {
+    // Auto is an absent effort: null or empty is not.
+    if (typeof effort !== "string" || !isEffort(effort)) {
+      throw invalid();
+    }
+    found.effort = effort;
+  }
+  if (fast !== undefined) {
+    // Auto has no Fast mode; which named models do is the CLI's to say.
+    if (typeof fast !== "boolean" || (fast && model === "")) {
+      throw invalid();
+    }
+    if (fast) {
+      found.fast = true;
+    }
+  }
+  return found;
+}
+
+/**
+ * Whether `steps` is an order the engine keeps: one to `MAX_STEPS` steps,
+ * no account and model twice, and a step without an account only alone.
+ */
+function validOrder(steps: readonly AiStep[]): boolean {
+  const pairs = new Set(
+    steps.map((entry) => `${String(entry.accountId)} ${entry.model}`),
+  );
+  return (
+    steps.length > 0 &&
+    steps.length <= MAX_STEPS &&
+    pairs.size === steps.length &&
+    (steps.length === 1 || steps.every((entry) => entry.accountId !== null))
+  );
+}
+
 function botAi(value: Json): BotAi {
   const fields = record(value);
-  const provider = oneOf(fields["provider"], [
-    "echo",
-    "codex",
-    "claude",
-  ] as const);
-  const model = text(fields["model"]);
-  const accounts = list(fields["accounts"] ?? null).map(id);
+  const steps = list(fields["steps"] ?? null).map(step);
+  if (!validOrder(steps)) {
+    throw invalid();
+  }
+  return { botId: id(fields["bot_id"]), steps };
+}
+
+function modelOption(value: Json): ModelOption {
+  const fields = record(value);
+  const modelId = text(fields["id"]);
+  const label = text(fields["label"]);
+  const efforts = list(fields["efforts"] ?? null).map(text);
   if (
-    !MODEL.test(model) ||
-    new Set(accounts).size !== accounts.length ||
-    (provider === "echo" && (model !== "" || accounts.length > 0))
+    modelId === "" ||
+    !MODEL.test(modelId) ||
+    !MODEL_LABEL.test(label) ||
+    efforts.length > MAX_EFFORTS ||
+    new Set(efforts).size !== efforts.length ||
+    !efforts.every(isEffort)
   ) {
     throw invalid();
   }
-  return { botId: id(fields["bot_id"]), provider, model, accounts };
+  return {
+    id: modelId,
+    label,
+    efforts,
+    fast: flag(fields["fast"]),
+    default: flag(fields["default"]),
+  };
 }
 
 /** An https link without credentials, port, or fragment; else null. */
@@ -229,15 +349,90 @@ export async function removeAccount(
   ok(await request("POST", "/api/ai/remove", key, { account_id: accountId }));
 }
 
+/**
+ * Saves the bot's whole model order. An order the engine refuses (no
+ * steps, among others) throws `invalid` without a request; the unbound
+ * Auto step stands for no AI connected.
+ */
 export async function saveBotAi(key: string, choice: BotAi): Promise<void> {
+  if (!validOrder(choice.steps)) {
+    throw invalid();
+  }
   ok(
     await request("POST", "/api/ai/settings", key, {
       bot_id: choice.botId,
-      provider: choice.provider,
-      model: choice.model,
-      accounts: choice.accounts,
+      // Auto effort and Fast mode off are absent on the wire, and the
+      // unbound step has neither.
+      steps: choice.steps.map((entry) =>
+        entry.provider === null
+          ? { provider: null, account_id: null, model: "" }
+          : {
+              provider: entry.provider,
+              account_id: entry.accountId,
+              model: entry.model,
+              ...(entry.effort === undefined || entry.effort === ""
+                ? {}
+                : { effort: entry.effort }),
+              ...(entry.fast === true ? { fast: true } : {}),
+            },
+      ),
     }),
   );
+}
+
+function helperModel(value: Json): HelperModel {
+  const fields = record(value);
+  const accountId =
+    fields["account_id"] === null ? null : id(fields["account_id"]);
+  const model = text(fields["model"]);
+  if (!MODEL.test(model) || (accountId === null && model !== "")) {
+    throw invalid();
+  }
+  return { accountId, model };
+}
+
+export async function getHelperModel(key: string): Promise<HelperModel> {
+  return helperModel(await request("GET", "/api/ai/helper", key));
+}
+
+/** Saves the helper model and returns the engine's stored one. */
+export async function saveHelperModel(
+  key: string,
+  choice: HelperModel,
+): Promise<HelperModel> {
+  return helperModel(
+    await request("POST", "/api/ai/helper", key, {
+      account_id: choice.accountId,
+      model: choice.model,
+    }),
+  );
+}
+
+/**
+ * The models the signed-in account's CLI reports, with each one's effort
+ * levels and Fast mode, and which one is its default (Auto). Asked of the
+ * CLI itself, never a prompt; a refusal throws like any request.
+ */
+export async function getModels(
+  key: string,
+  accountId: number,
+): Promise<ModelOption[]> {
+  const entries = list(
+    record(
+      await request("POST", "/api/ai/models", key, { account_id: accountId }),
+    )["models"] ?? null,
+  );
+  if (entries.length > MAX_MODELS) {
+    throw invalid();
+  }
+  const models = entries.map(modelOption);
+  if (
+    new Set(models.map((model) => model.id)).size !== models.length ||
+    models.filter((model) => model.default).length > 1
+  ) {
+    throw invalid();
+  }
+  return models;
 }
 
 /**

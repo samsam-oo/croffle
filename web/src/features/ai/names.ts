@@ -6,7 +6,6 @@ import {
 } from "./api";
 
 export const PROVIDER_NAMES: Readonly<Record<Provider, string>> = {
-  echo: "Echo (test)",
   codex: "Codex",
   claude: "Claude Code",
 };
