@@ -43,6 +43,13 @@
   This realizes [0009](0009-channels-and-push.md)'s "exposed to bots as
   command-style adapters". The text below is unchanged.
 
+- Superseded in part by:
+  [0076](0076-channel-connections-owned-by-one-bot.md) (proposed), only
+  for the channel connections it adds: they may have several rooms,
+  answer allowed people, keep their tokens in sealed files, and include
+  generic incoming webhooks (items 2, 3, and 5). The rooms set through
+  the environment here are unchanged.
+
 ## Context
 
 [0009](0009-channels-and-push.md) decided Slack, Discord, and Telegram
