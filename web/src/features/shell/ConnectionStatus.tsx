@@ -1,41 +1,40 @@
 import type { Engine } from "../connection";
-import { Badge } from "../../ui";
+import { cn } from "../../ui";
 
-type PairedStatus = Exclude<Engine["status"], "unpaired" | "pairing">;
-
+/** What the strip says while the device is not connected; nothing once it is. */
 const labels: Readonly<
-  Record<
-    PairedStatus,
-    { readonly text: string; readonly variant: "success" | "idle" | "warning" }
+  Partial<
+    Record<Engine["status"], { readonly name: string; readonly tone: string }>
   >
 > = {
-  online: { text: "Online", variant: "success" },
-  connecting: { text: "Connecting", variant: "idle" },
-  offline: { text: "Offline", variant: "warning" },
+  connecting: { name: "Connecting", tone: "text-primary" },
+  offline: { name: "Reconnecting", tone: "text-warning" },
 };
 
 /**
- * Live connection state of a paired device, announced politely. Below `sm`
- * only the colored dot shows; the label stays for assistive technology.
+ * The connection while it is not up: a thin indeterminate progress strip over
+ * the top edge of the workspace, so it takes no space, and a polite status
+ * for assistive technology. A connected device shows nothing. Rendered
+ * inside a positioned box, so the visually hidden status stays contained.
  */
 export function ConnectionStatus({
   status,
 }: {
-  readonly status: PairedStatus;
+  readonly status: Engine["status"];
 }) {
-  const { text, variant } = labels[status];
+  const label = labels[status];
   return (
-    <span role="status" aria-label="Connection" className="flex">
-      <Badge variant={variant} dot>
-        <span
-          className="
-            sr-only
-            sm:not-sr-only
-          "
-        >
-          {text}
-        </span>
-      </Badge>
-    </span>
+    <div className="pointer-events-none absolute inset-x-0 top-0 z-overlay">
+      <p role="status" className="sr-only">
+        {label === undefined ? "" : `${label.name} to the engine…`}
+      </p>
+      {label === undefined ? null : (
+        <div
+          role="progressbar"
+          aria-label={label.name}
+          className={cn("progress-strip", label.tone)}
+        />
+      )}
+    </div>
   );
 }

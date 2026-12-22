@@ -1,33 +1,38 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAiState } from "./features/ai/ChatAi";
 
+import { ConsentPage } from "./features/connect/ConsentPage";
 import { useEngine } from "./features/connection";
 import { PairingPage } from "./features/pairing/PairingPage";
 import { usePairingOffer } from "./features/pairing/usePairingOffer";
 import { settingsRevisions } from "./features/settings/revisions";
-import { SettingsDialog } from "./features/settings/SettingsDialog";
 import { TelemetryNotice } from "./features/settings/TelemetryNotice";
 import { useTelemetry } from "./features/settings/useTelemetry";
 import { ConnectionStatus } from "./features/shell/ConnectionStatus";
-import { DevicesDialog } from "./features/shell/DevicesDialog";
-import { DisconnectDialog } from "./features/shell/DisconnectDialog";
-import { TopBar } from "./features/shell/TopBar";
-import { Workspace, activeBot } from "./features/shell/Workspace";
+import { Controls } from "./features/shell/Controls";
+import { navigate } from "./features/shell/navigation";
+import { ThemeToggle } from "./features/shell/ThemeToggle";
+import { Workspace, useOpenChat } from "./features/shell/Workspace";
 import { useTheme } from "./features/theme/useTheme";
 
 /**
  * `pairingLink` is the `#pair=` value the page was opened with, already
- * removed from the address bar, or null.
+ * removed from the address bar, or null. `connectRequest` is likewise the
+ * `#connect=` value: an app waiting for the user's answer. It is kept only
+ * here, also while this browser pairs first.
  */
 export default function App({
   pairingLink = null,
+  connectRequest = null,
 }: {
   readonly pairingLink?: string | null;
+  readonly connectRequest?: string | null;
 }) {
   const engine = useEngine();
   const { theme, toggleTheme } = useTheme();
   const offer = usePairingOffer(engine, pairingLink);
+  const [connecting, setConnecting] = useState(connectRequest);
   const { status } = engine;
   const unpaired = status === "unpaired" || status === "pairing";
   const revisions = useMemo(
@@ -39,8 +44,18 @@ export default function App({
     status === "online",
     revisions.telemetry,
   );
-  const currentId = engine.deviceId > 0n ? Number(engine.deviceId) : null;
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const chat = useOpenChat(engine);
+  // The pages one device key had open are not the next one's. A link opened
+  // before any key was loaded or paired waits for it.
+  const pagesKey = useRef(engine.key);
+  useEffect(() => {
+    const before = pagesKey.current;
+    pagesKey.current = engine.key;
+    if (before !== "" && before !== engine.key) {
+      navigate("chat", null, "replace");
+      navigate("settings", null, "replace");
+    }
+  }, [engine.key]);
   const ai = useAiState(
     engine.key,
     status === "online",
@@ -48,60 +63,69 @@ export default function App({
     revisions.aiRuns,
     engine.bots,
   );
-  const active = activeBot(engine.bots, selectedId);
 
   return (
     <div
       className="
-        flex app-viewport flex-col overflow-y-auto bg-background font-sans
-        text-foreground
+        relative flex app-viewport flex-col overflow-clip bg-background
+        font-sans text-foreground
       "
     >
-      <TopBar
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        status={unpaired ? null : <ConnectionStatus status={status} />}
-        actions={
-          unpaired ? null : (
-            <>
-              <DevicesDialog
-                devices={engine.devices}
-                currentId={currentId}
-                onRevoke={engine.revoke}
-                disabled={status !== "online"}
-              />
-              <SettingsDialog
-                telemetry={telemetry}
-                engineKey={engine.key}
-                bots={engine.bots}
-                aiRevision={revisions.ai}
-                botId={active?.id}
-                onAccountsChanged={() => {
-                  void ai.reload();
-                }}
-              />
-              <DisconnectDialog onDisconnect={engine.disconnect} />
-            </>
-          )
-        }
-      />
       {unpaired ? (
-        <PairingPage
-          pairing={status === "pairing"}
-          error={engine.error}
-          onPair={engine.pair}
-        />
-      ) : (
         <>
-          <TelemetryNotice telemetry={telemetry} />
-          <Workspace
-            engine={engine}
-            offer={offer}
-            ai={ai}
-            selectedId={selectedId}
-            onSelect={setSelectedId}
+          <PairingPage
+            pairing={status === "pairing"}
+            error={engine.error}
+            connecting={connecting !== null}
+            onPair={engine.pair}
           />
+          {/* After the form in focus order; shown in the corner. */}
+          <div className="absolute top-3 right-3">
+            <ThemeToggle theme={theme} onToggle={toggleTheme} />
+          </div>
         </>
+      ) : connecting !== null ? (
+        <ConsentPage
+          key={engine.key}
+          deviceKey={engine.key}
+          request={connecting}
+          onLeave={(url) => {
+            // Replaces this page, so Back never returns to a used request.
+            window.location.replace(url);
+          }}
+          onClose={() => {
+            setConnecting(null);
+          }}
+        />
+      ) : engine.key === "" ? (
+        // The stored key still loads: whether this browser is paired, and so
+        // which page to show, is not known yet.
+        <ConnectionStatus status={status} />
+      ) : (
+        <Workspace
+          engine={engine}
+          offer={offer}
+          ai={ai}
+          chat={chat}
+          prompt={<TelemetryNotice telemetry={telemetry} />}
+          controls={
+            <Controls
+              engine={engine}
+              telemetry={telemetry}
+              aiRevision={revisions.ai}
+              approvalsRevision={revisions.approvals}
+              mcpRevision={revisions.mcp}
+              integrationsRevision={revisions.integrations}
+              channelsRevision={revisions.channels}
+              botId={chat.active?.bot.id}
+              onAccountsChanged={() => {
+                void ai.reload();
+              }}
+              theme={theme}
+              onToggleTheme={toggleTheme}
+            />
+          }
+        />
       )}
     </div>
   );

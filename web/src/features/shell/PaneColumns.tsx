@@ -1,0 +1,247 @@
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
+import {
+  loadRosterWidth,
+  rosterBox,
+  saveRosterWidth,
+  type PaneBox,
+} from "./paneWidths";
+
+declare module "react" {
+  interface CSSProperties {
+    /** The bot list's width in CSS px, read by `workspace-columns`. */
+    "--workspace-roster"?: number | undefined;
+  }
+}
+
+/** How far an arrow key moves the divider, in CSS px. */
+const STEP = 16;
+
+/** The divider being dragged. */
+interface Drag {
+  readonly pointerId: number;
+  /** Pointer x where the drag started, in CSS px. */
+  readonly x: number;
+  /** The bot list's box when the drag started; the drag stays within it. */
+  readonly box: PaneBox;
+  /** The width dragged to; null until the pointer moves. */
+  readonly width: number | null;
+}
+
+/** `width` rounded and kept within `box`. */
+function within(box: PaneBox, width: number): number {
+  return Math.min(box.max, Math.max(box.min, Math.round(width)));
+}
+
+/**
+ * The workspace grid (the bot list and the conversation, in that order). On
+ * wide screens a divider between them is dragged or moved with the arrow
+ * keys (Home and End for the bot list's smallest and largest width) and
+ * reset to the responsive default with a double click. A chosen width is
+ * saved on this device; while the window has no room for it, the bot list is
+ * narrower without forgetting it.
+ *
+ * Until a width is chosen, the responsive default in tokens.css applies
+ * untouched. The panes come in as children, so a drag re-renders the grid
+ * and its divider, never the chat.
+ */
+export function PaneColumns({
+  wide,
+  rosterId,
+  children,
+}: {
+  /** Whether the panes show side by side. */
+  readonly wide: boolean;
+  readonly rosterId: string;
+  readonly children: ReactNode;
+}) {
+  const grid = useRef<HTMLDivElement>(null);
+  const [preferred, setPreferred] = useState(loadRosterWidth);
+  const [room, setRoom] = useState<{ width: number; rem: number } | null>(null);
+  const [drag, setDrag] = useState<Drag | null>(null);
+
+  // A divider that goes away (the window narrows) ends its drag without
+  // saving.
+  if (drag !== null && !wide) {
+    setDrag(null);
+  }
+
+  // Measured before the first paint (ResizeObserver reports a new target
+  // before then), so a saved width shows from the first frame; the limits
+  // follow the window. Without ResizeObserver, window resizes do.
+  useLayoutEffect(() => {
+    const element = grid.current;
+    if (!wide || element === null) {
+      return;
+    }
+    const measure = () => {
+      const width = element.clientWidth;
+      const rem = Number.parseFloat(
+        getComputedStyle(document.documentElement).fontSize,
+      );
+      setRoom((last) =>
+        last?.width === width && last.rem === rem ? last : { width, rem },
+      );
+    };
+    if (typeof ResizeObserver === "undefined") {
+      measure();
+      window.addEventListener("resize", measure);
+      return () => {
+        window.removeEventListener("resize", measure);
+      };
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+    };
+  }, [wide]);
+
+  const chosen = drag?.width ?? preferred;
+  const box =
+    wide && room !== null && room.width > 0
+      ? rosterBox(chosen, room.width, room.rem)
+      : null;
+
+  /** Saves `width`, or without one the default. */
+  const save = (width: number | undefined) => {
+    setPreferred(width);
+    saveRosterWidth(width);
+  };
+
+  const start = (event: PointerEvent<HTMLDivElement>) => {
+    if (
+      !event.isPrimary ||
+      event.button !== 0 ||
+      drag !== null ||
+      box === null
+    ) {
+      return;
+    }
+    // No text selection while dragging; focus comes here so Escape cancels.
+    event.preventDefault();
+    event.currentTarget.focus();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDrag({ pointerId: event.pointerId, x: event.clientX, box, width: null });
+  };
+  const follow = (event: PointerEvent<HTMLDivElement>) => {
+    if (drag?.pointerId !== event.pointerId) {
+      return;
+    }
+    const width = within(drag.box, drag.box.width + event.clientX - drag.x);
+    if (width !== (drag.width ?? drag.box.width)) {
+      setDrag({ ...drag, width });
+    }
+  };
+  // A press, or a drag back to where it started, saves nothing.
+  const drop = (event: PointerEvent<HTMLDivElement>) => {
+    if (drag?.pointerId !== event.pointerId) {
+      return;
+    }
+    if (drag.width !== null && drag.width !== drag.box.width) {
+      save(drag.width);
+    }
+    setDrag(null);
+  };
+  const press = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (drag !== null) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.currentTarget.releasePointerCapture(drag.pointerId);
+        setDrag(null);
+      }
+      return;
+    }
+    if (box === null) {
+      return;
+    }
+    let width: number;
+    switch (event.key) {
+      case "ArrowLeft":
+        width = box.width - STEP;
+        break;
+      case "ArrowRight":
+        width = box.width + STEP;
+        break;
+      case "Home":
+        width = box.min;
+        break;
+      case "End":
+        width = box.max;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    width = within(box, width);
+    if (width !== box.width) {
+      save(width);
+    }
+  };
+
+  return (
+    <div
+      ref={grid}
+      style={{
+        "--workspace-roster": chosen === undefined ? undefined : box?.width,
+      }}
+      className="
+        grid min-h-0 flex-1 grid-cols-1 grid-rows-1
+        lg:workspace-columns
+      "
+    >
+      {children}
+      {wide ? (
+        <div
+          role="separator"
+          tabIndex={0}
+          aria-orientation="vertical"
+          aria-label="Resize bot list"
+          aria-controls={rosterId}
+          aria-valuenow={box?.width}
+          aria-valuemin={box?.min}
+          aria-valuemax={box?.max}
+          title="Drag to resize. Double-click to reset."
+          data-slot="pane-resizer"
+          data-dragging={drag === null ? undefined : ""}
+          onPointerDown={start}
+          onPointerMove={follow}
+          onPointerUp={drop}
+          onPointerCancel={() => {
+            setDrag(null);
+          }}
+          onLostPointerCapture={() => {
+            setDrag(null);
+          }}
+          onKeyDown={press}
+          onDoubleClick={() => {
+            if (preferred !== undefined) {
+              save(undefined);
+            }
+          }}
+          className="
+            group relative z-sticky col-start-2 row-start-1 -ml-1 w-2
+            cursor-col-resize touch-none justify-self-start select-none
+          "
+        >
+          <span
+            aria-hidden="true"
+            className="
+              pointer-events-none absolute inset-y-0 left-1 w-0.5 bg-transparent
+              transition-colors
+              group-hover:bg-border
+              group-focus-visible:bg-ring
+              group-data-dragging:bg-ring
+            "
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
