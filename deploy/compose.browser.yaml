@@ -1,0 +1,100 @@
+# Optional browser node, added to deploy/compose.yaml: a croffle node that
+# offers only the `browser` capability and runs agent-browser with Chromium,
+# one persistent profile per bot (browser.Dockerfile). It pairs, is granted,
+# and is revoked like any other node. Pass this file on every later command
+# too, along with any other override in use. From the repository root:
+#
+#   dc() { docker compose --env-file .env -f deploy/compose.yaml \
+#     -f deploy/compose.browser.yaml "$@"; }
+#   dc build browser
+#   dc up -d caddy          # recreates Caddy once, to join the new network
+#   dc exec -T engine croffle-engine pair node | dc run --rm -T browser pair
+#   dc exec engine croffle-engine grant <ID> browser   # or allow it in the app
+#   dc up -d
+#
+# The pipe hands the one-time link over on stdin, so it never appears on the
+# screen, in an argument, or in the shell history; `pair` prints the node's
+# ID. The link must use the default origin http://localhost:8080: in this
+# container that address is forwarded to Caddy (browser/entrypoint.sh).
+# Start `browser` only after pairing; unpaired, it exits and is restarted.
+#
+# To pair again, revoke the node, delete its key, and repeat from `pair`;
+# the profiles stay:
+#   dc exec engine croffle-engine revoke <ID>
+#   dc stop browser
+#   dc run --rm --no-deps --entrypoint rm browser \
+#     /var/lib/croffle-node/state/node.state
+#
+# Volumes: `browser-state` holds the node key and `browser-profiles` the
+# bots' cookies and sign-ins. Treat both as secrets. `down --volumes`
+# deletes them.
+#
+# Network: the container joins only `browser`, shared with Caddy, so it
+# reaches the engine through the ingress like any other client, and neither
+# the engine nor PostgreSQL directly. It publishes no port. The network has
+# unfiltered outbound access: a page or a bot can reach whatever the Docker
+# host can, including its LAN. Restrict it with host firewall rules for the
+# subnet of `<project>_browser` (croffle_browser by default), as described
+# for the engine in docs/ai-engines.md, but keep traffic inside that subnet
+# allowed: it is the node's way to Caddy.
+#
+# Needs Docker Engine 28 and Docker Compose 2.33.1 or later (gw_priority).
+
+services:
+  caddy:
+    networks:
+      # Keeps the published port on `edge`, so firewall rules for the
+      # `browser` subnet do not cut off the app's own clients.
+      edge:
+        gw_priority: 1
+      browser: {}
+
+  browser:
+    build:
+      context: ..
+      dockerfile: deploy/browser.Dockerfile
+    # Local name only; never pushed.
+    image: croffle-browser:local
+    restart: unless-stopped
+    depends_on:
+      caddy:
+        condition: service_started
+    # Also the node's default name in the app. Fixed, because Chromium takes
+    # a profile lock left by another host name for a browser still running
+    # elsewhere and would refuse the profile after the container is recreated.
+    hostname: croffle-browser
+    # Reaps the processes agent-browser and Chromium leave behind and passes
+    # stop signals to the node.
+    init: true
+    # Time for the browsers to close and write their profiles.
+    stop_grace_period: 30s
+    # Chromium's shared memory; Docker's default of 64 MB is too small.
+    shm_size: 1gb
+    volumes:
+      # Both owned by the image's user (uid 65532), mode 0700.
+      - browser-state:/var/lib/croffle-node/state
+      - browser-profiles:/var/lib/croffle-node/profiles
+    # The only other writable paths; emptied when the container stops.
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777
+      - /home/croffle:rw,nosuid,nodev,noexec,size=64m,uid=65532,gid=65532,mode=0700
+    networks:
+      - browser
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      # Docker's default profile (moby/profiles 9ee3204f0d0c, Apache-2.0)
+      # plus the three rules at its end marked `croffle:`. They let
+      # Chromium create the user, PID, and network namespaces of its own
+      # sandbox, which otherwise needs CAP_SYS_ADMIN or --no-sandbox.
+      - seccomp:./browser/seccomp.json
+
+networks:
+  # Bridge with outbound NAT; only Caddy and the browser join it.
+  browser: {}
+
+volumes:
+  browser-state: {}
+  browser-profiles: {}
