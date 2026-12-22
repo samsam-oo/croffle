@@ -1,0 +1,81 @@
+name: macos-node
+
+# Builds the ready-to-run macOS node package on demand, one per CPU type, and
+# keeps it as a workflow artifact. It publishes nothing and uses no secrets.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: macOS node (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            arch: arm64
+          - runner: macos-26-intel
+            arch: x86_64
+    defaults:
+      run:
+        shell: bash
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.99.1
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --component clippy
+          rustup default 1.99.1
+
+      # The Linux quality gates cannot compile the macOS-only code. This
+      # compiles the tests too but runs none of them.
+      - name: Lint the node for macOS (warnings denied)
+        run: cargo clippy -p croffle-node --all-targets --locked -- -D warnings
+
+      - name: Build the package
+        run: |
+          id=$(cargo pkgid --locked -p croffle-node)
+          PACKAGE=croffle-node-${id##*[#@]}-macos-$ARCH.tar.gz
+          echo "PACKAGE=$PACKAGE" >>"$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/package"
+          /bin/bash image/package-macos.sh "$RUNNER_TEMP/package/$PACKAGE"
+          cd "$RUNNER_TEMP/package"
+          shasum -a 256 "$PACKAGE" >"$PACKAGE.sha256"
+
+      # Checks the package as a user gets it. Only `croffle-node --version`
+      # runs: nothing starts Cua Driver, asks for a macOS permission, or
+      # captures or controls the screen.
+      - name: Check the unpacked package
+        run: |
+          cd "$RUNNER_TEMP/package"
+          shasum -a 256 -c "$PACKAGE.sha256"
+          mkdir "$RUNNER_TEMP/unpacked"
+          /usr/bin/tar -xzf "$PACKAGE" -C "$RUNNER_TEMP/unpacked"
+          cd "$RUNNER_TEMP"/unpacked/croffle-node-*/
+          test "$(lipo -archs croffle-node)" = "$ARCH"
+          ./croffle-node --version
+          lipo CuaDriver.app/Contents/MacOS/cua-driver -verify_arch "$ARCH"
+          codesign --verify --deep --strict --verbose=2 \
+            -R '=anchor apple generic and identifier "com.trycua.driver" and certificate leaf[subject.OU] = "YCK386LBJ7"' \
+            CuaDriver.app
+
+      - name: Upload the package and its SHA-256
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: croffle-node-macos-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/package/${{ env.PACKAGE }}
+            ${{ runner.temp }}/package/${{ env.PACKAGE }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
