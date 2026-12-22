@@ -6,13 +6,14 @@ import { cn } from "./cn";
 export const buttonVariants = cva(
   `
     inline-flex min-h-8 shrink-0 cursor-pointer items-center justify-center
-    rounded-full font-medium whitespace-nowrap transition-colors duration-150
-    ease-standard select-none
+    font-medium whitespace-nowrap transition-colors duration-150 ease-standard
+    select-none
     focus-visible:outline-2 focus-visible:outline-offset-2
     focus-visible:outline-ring
     disabled:pointer-events-none disabled:opacity-50
     aria-pressed:bg-primary aria-pressed:text-primary-foreground
     aria-pressed:hover:bg-primary/88 aria-pressed:hover:text-primary-foreground
+    aria-pressed:active:bg-primary/80
     pointer-coarse:min-h-11
     toggle:transition-none
   `,
@@ -22,29 +23,34 @@ export const buttonVariants = cva(
         default: `
           bg-primary text-primary-foreground
           hover:bg-primary/88
+          active:bg-primary/80
         `,
         secondary: `
           bg-secondary text-secondary-foreground
           hover:bg-accent hover:text-accent-foreground
+          active:bg-accent active:text-accent-foreground
         `,
         outline: `
           bg-input text-foreground
-          hover:bg-accent hover:text-accent-foreground
+          hover:bg-secondary
+          active:bg-accent active:text-accent-foreground
         `,
         ghost: `
           text-muted-foreground
           hover:bg-muted hover:text-foreground
+          active:bg-secondary active:text-foreground
         `,
         destructive: `
           bg-destructive text-destructive-foreground
           hover:bg-destructive/88
+          active:bg-destructive/80
         `,
       },
       size: {
-        sm: "gap-1 px-3 text-xs",
-        md: "min-h-10 gap-2 px-4 text-sm",
+        sm: "gap-1 rounded-md px-3 text-xs",
+        md: "min-h-10 gap-2 rounded-lg px-4 text-sm",
         icon: `
-          h-8 w-8
+          h-8 w-8 rounded-full
           pointer-coarse:h-12 pointer-coarse:w-12
         `,
       },
@@ -61,7 +67,9 @@ export type ButtonProps = ComponentProps<"button"> &
 
 /**
  * A button. `type` defaults to "button"; icon-only buttons (`size="icon"`)
- * need an `aria-label`. Toggle buttons (with `aria-pressed`) change color
+ * are round and need an `aria-label`; text buttons are softly squared.
+ * Touch has no hover, so every variant also answers a press (`active:`).
+ * Toggle buttons (with `aria-pressed`) change color
  * without a transition: fading between the inverted pressed fill and the
  * plain one passes through unreadable label/fill pairs.
  */

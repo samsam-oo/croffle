@@ -1,8 +1,9 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent, {
   PointerEventsCheckLevel,
 } from "@testing-library/user-event";
-import { useState } from "react";
+import { CopyIcon, QuoteIcon } from "lucide-react";
+import { useRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -19,6 +20,8 @@ import {
   DialogTitle,
   DialogTrigger,
   Textarea,
+  useQuickActions,
+  type QuickAction,
 } from "./index";
 
 describe("cn", () => {
@@ -318,6 +321,166 @@ describe("Dialog", () => {
 
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});
+
+const MESSAGE = "Hello there";
+
+function Thread({
+  getActions,
+}: {
+  getActions?: (composer: HTMLTextAreaElement | null) => readonly QuickAction[];
+}) {
+  const { open, menu } = useQuickActions();
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const actions = () =>
+    getActions?.(composer.current) ?? [
+      { label: "Copy message", icon: CopyIcon, copy: MESSAGE },
+      { label: "Quote reply", icon: QuoteIcon, onSelect: vi.fn() },
+    ];
+  return (
+    <>
+      <p
+        tabIndex={0}
+        aria-haspopup="menu"
+        onContextMenu={(event) => {
+          open(event, actions);
+        }}
+        onKeyDown={(event) => {
+          open(event, actions);
+        }}
+      >
+        {MESSAGE}
+      </p>
+      {menu}
+      <Textarea ref={composer} aria-label="Message" />
+    </>
+  );
+}
+
+describe("useQuickActions", () => {
+  it("opens only on the menu keys and closes back to the trigger on Escape and Tab", async () => {
+    const user = userEvent.setup();
+    const getActions = vi.fn((): readonly QuickAction[] => [
+      { label: "Copy message", icon: CopyIcon, copy: MESSAGE },
+      { label: "Quote reply", icon: QuoteIcon, onSelect: vi.fn() },
+    ]);
+    render(<Thread getActions={getActions} />);
+    const bubble = screen.getByText(MESSAGE);
+    bubble.focus();
+
+    await user.keyboard("a{Enter}{F10}");
+    expect(getActions).not.toHaveBeenCalled();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    const menu = screen.getByRole("menu", { name: "Quick actions" });
+    const copy = screen.getByRole("menuitem", { name: "Copy message" });
+    const quote = screen.getByRole("menuitem", { name: "Quote reply" });
+    expect(copy).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(quote).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(copy).toHaveFocus();
+    await user.keyboard("{ArrowUp}");
+    expect(quote).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+    expect(menu).not.toBeInTheDocument();
+    expect(bubble).toHaveFocus();
+
+    await user.keyboard("{ContextMenu}");
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    await user.tab();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(bubble).toHaveFocus();
+  });
+
+  it("lets an action move focus after the menu closes", async () => {
+    const user = userEvent.setup();
+    render(
+      <Thread
+        getActions={(composer) => [
+          {
+            label: "Quote reply",
+            icon: QuoteIcon,
+            onSelect: () => {
+              composer?.focus();
+            },
+          },
+        ]}
+      />,
+    );
+
+    await user.pointer({
+      keys: "[MouseRight]",
+      target: screen.getByText(MESSAGE),
+    });
+    await user.click(screen.getByRole("menuitem", { name: "Quote reply" }));
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus();
+  });
+
+  it("keeps the browser menu over selected text", () => {
+    render(<Thread />);
+    const bubble = screen.getByText(MESSAGE);
+    window.getSelection()?.selectAllChildren(bubble);
+
+    expect(fireEvent.contextMenu(bubble)).toBe(true);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    window.getSelection()?.removeAllRanges();
+  });
+
+  it("copies, confirms, and closes", async () => {
+    const user = userEvent.setup();
+    render(<Thread />);
+    const bubble = screen.getByText(MESSAGE);
+
+    await user.pointer({ keys: "[MouseRight]", target: bubble });
+    await user.click(screen.getByRole("menuitem", { name: "Copy message" }));
+
+    expect(await screen.findByText("Copied.")).toBeInTheDocument();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    await expect(navigator.clipboard.readText()).resolves.toBe(MESSAGE);
+  });
+
+  it("reports a refused copy in the status without a dialog", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(
+      new DOMException("Write permission denied.", "NotAllowedError"),
+    );
+    render(<Thread />);
+    const bubble = screen.getByText(MESSAGE);
+    bubble.focus();
+
+    await user.keyboard("{ContextMenu}{Enter}");
+
+    expect(await screen.findByText("Copy failed.")).toBeInTheDocument();
+    expect(screen.queryByText("Copied.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(bubble).toHaveFocus();
+  });
+
+  it("hides copy actions where the page has no clipboard, as on plain HTTP", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(navigator, "clipboard", "get").mockReturnValue(
+      undefined as unknown as Clipboard,
+    );
+    render(<Thread />);
+
+    await user.pointer({
+      keys: "[MouseRight]",
+      target: screen.getByText(MESSAGE),
+    });
+
+    expect(
+      screen.getByRole("menuitem", { name: "Quote reply" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitem", { name: "Copy message" }),
+    ).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });

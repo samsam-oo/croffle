@@ -3,6 +3,8 @@
  * below exist. Seeded once from the tweakcn preset "vercel"
  * (https://tweakcn.com/r/themes/vercel.json, 2026-12-19); not a dependency.
  * Surfaces are separated by tone, not borders (owner decision 2026-12-20).
+ * The light theme is a white canvas with neutral gray layers; bot replies
+ * sit in light gray bubbles (owner decision 2026-12-20).
  */
 
 @import "tailwindcss";
@@ -35,6 +37,21 @@
   /* Remote-screen preview ratio. */
   --aspect-video: 16 / 9;
 
+  /*
+   * Fixed illustration colors, the same in both themes: bot avatars print
+   * one ink on paper, and the screen standby artwork is a dark monitor with
+   * an off-white mark. The paper alone follows the theme (avatar-paper,
+   * below): neutral gray in light, warm in dark. Every ink keeps at least
+   * 4.7:1 on either paper.
+   */
+  --color-avatar-pine: oklch(0.46 0.07 170);
+  --color-avatar-clay: oklch(0.53 0.11 42);
+  --color-avatar-blue: oklch(0.48 0.085 252);
+  --color-avatar-plum: oklch(0.47 0.085 345);
+  --color-avatar-ochre: oklch(0.535 0.1 78);
+  --color-monitor: oklch(0.17 0.012 255);
+  --color-monitor-foreground: oklch(0.93 0.006 85);
+
   /* Typography. */
   --font-sans:
     "Geist Variable", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji",
@@ -52,6 +69,7 @@
   --text-base--line-height: 1.25rem;
   --text-lg: 1rem;
   --text-lg--line-height: 1.5rem;
+  --text-lg--letter-spacing: -0.006em;
   --text-xl: 1.25rem;
   --text-xl--line-height: 1.75rem;
   --text-xl--letter-spacing: -0.01em;
@@ -125,10 +143,13 @@
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-sidebar: var(--sidebar);
+  --color-sidebar-raised: var(--sidebar-raised);
   --color-surface: var(--surface);
   --color-surface-raised: var(--surface-raised);
   --color-surface-sunken: var(--surface-sunken);
+  --color-selected: var(--selected);
   --color-bubble-self: var(--bubble-self);
+  --color-bubble-self-foreground: var(--bubble-self-foreground);
   --color-bubble-other: var(--bubble-other);
   --color-card: var(--surface-raised);
   --color-card-foreground: var(--foreground);
@@ -143,6 +164,7 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-field-ring: var(--field-ring);
   --color-overlay: var(--overlay);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
@@ -150,6 +172,7 @@
   --color-success-foreground: var(--success-foreground);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
+  --color-avatar-paper: var(--avatar-paper);
 
   /* Bot states. */
   --color-idle: var(--state-idle);
@@ -184,15 +207,212 @@
   z-index: 60;
 }
 
-/* Layout. The shell fills the dynamic viewport (browser bars, keyboard). */
+/*
+ * Layout. The shell fills the box that holds the visible viewport (browser
+ * bars, keyboard): `#root` below the top safe area, or a dialog scrim; see
+ * the base layer.
+ */
 @utility app-viewport {
-  height: 100vh;
-  height: 100dvh;
+  height: 100%;
 }
 
-/* Bottom padding that clears the home indicator, never under 1rem. */
+/*
+ * A toast's distance above the bottom edge: 6rem over the visible
+ * viewport's bottom, so an open keyboard never covers it.
+ */
+@utility toast-offset {
+  bottom: calc(6rem + var(--keyboard-inset));
+}
+
+/*
+ * Bottom padding that clears the home indicator, never under 1rem. The
+ * keyboard covers the indicator, so over an open keyboard (an inset of at
+ * least 0.5rem) the padding gives way to it, down to 0.5rem.
+ */
 @utility safe-bottom {
-  padding-bottom: max(env(safe-area-inset-bottom), 1rem);
+  padding-bottom: max(
+    env(safe-area-inset-bottom) - var(--keyboard-inset),
+    1rem - min(var(--keyboard-inset), 0.5rem)
+  );
+}
+
+/*
+ * The chat's message field: at most 6rem tall, as any field, but on a very
+ * short visible viewport (a phone on its side, over its keyboard) never so
+ * tall that the thread above it gets less than 2.5rem. Around the field go
+ * the chat header (3.5rem on such a screen) and the composer's padding and
+ * model row (4.5rem). Never under a touch target (2.75rem); the field
+ * scrolls beyond. Bound to the element, so it outweighs the field's own
+ * `max-h-24` in any order.
+ */
+@utility composer-field {
+  &:is(textarea) {
+    max-height: clamp(2.75rem, var(--viewport-height) - 10.5rem, 6rem);
+  }
+}
+
+/*
+ * The message field of a new chat: a few lines tall from the start and up
+ * to 16rem, but never so tall that the recipients, the heading, and the
+ * model row (14rem) leave a short visible viewport.
+ */
+@utility composer-field-large {
+  &:is(textarea) {
+    min-height: min(5rem, max(2.75rem, var(--viewport-height) - 14rem));
+    max-height: clamp(2.75rem, var(--viewport-height) - 14rem, 16rem);
+  }
+}
+
+/*
+ * Centers a new chat's fields on a wide screen by a fixed room below them,
+ * so a growing message pushes its top up and never its controls down. The
+ * lists over those controls (`composer-popover`) leave `--composer-taken`
+ * out: that room, or a narrow screen's header (3.5rem), under which they
+ * would be cut off.
+ */
+@utility new-chat-offset {
+  --composer-taken: 3.5rem;
+
+  @media (width >= 64rem) {
+    --composer-taken: max(0rem, var(--viewport-height) / 2 - 10rem);
+    padding-bottom: var(--composer-taken);
+  }
+}
+
+/* Width of a new chat's recipient list. */
+@utility recipients-width {
+  width: min(20rem, 100%);
+}
+
+/*
+ * A list floating 4px above a composer control (the chat's effort levels),
+ * over the message field. The control carries `composer-popover-anchor`;
+ * the list, 10rem wide (the form's width when narrower), centers on it and
+ * shifts to stay within the form, its containing block. Without anchor
+ * positioning the control's own box holds the list instead, centered above
+ * it.
+ *
+ * At most 22rem tall, so every level fits when there is room, and never
+ * taller than the visible viewport above the control: its toolbar, at most
+ * 3rem, the 4px gap and the home indicator (or the keyboard), so its top
+ * stays on screen.
+ */
+@utility composer-popover-anchor {
+  anchor-name: --composer-popover;
+
+  @supports not (anchor-name: --composer-popover) {
+    position: relative;
+  }
+}
+
+@utility composer-popover {
+  position: absolute;
+  position-anchor: --composer-popover;
+  bottom: anchor(top);
+  left: clamp(0px, anchor(center) - 5rem, 100% - 10rem);
+  width: min(10rem, 100%);
+  margin-bottom: 0.25rem;
+  max-height: min(
+    22rem,
+    max(
+      5rem,
+      var(--viewport-height) - 3.25rem - var(--composer-taken, 0rem) -
+        max(env(safe-area-inset-bottom) - var(--keyboard-inset), 1rem)
+    )
+  );
+
+  @supports not (anchor-name: --composer-popover) {
+    bottom: 100%;
+    left: calc(50% - 5rem);
+    width: 10rem;
+  }
+}
+
+/*
+ * The chat's account and model choices, floating 4px above their composer
+ * control over the message field, from its left edge. The control carries
+ * `composer-account-anchor`, a name of its own so the effort list never
+ * lines up with it. The list, 18rem wide (the form's width when narrower),
+ * shifts left to stay within the form, its containing block. Without anchor
+ * positioning the control's own box holds the list instead, from its left
+ * edge and never wider than the viewport with its margins.
+ *
+ * As tall as `composer-popover` allows, and scrolling inside: never taller
+ * than the viewport above the control, so its top stays on screen.
+ */
+@utility composer-account-anchor {
+  anchor-name: --composer-account;
+
+  @supports not (anchor-name: --composer-account) {
+    position: relative;
+  }
+}
+
+@utility composer-account-popover {
+  position: absolute;
+  position-anchor: --composer-account;
+  bottom: anchor(top);
+  left: clamp(0px, anchor(left), 100% - min(18rem, 100%));
+  width: min(18rem, 100%);
+  margin-bottom: 0.25rem;
+  max-height: min(
+    22rem,
+    max(
+      5rem,
+      var(--viewport-height) - 3.25rem - var(--composer-taken, 0rem) -
+        max(env(safe-area-inset-bottom) - var(--keyboard-inset), 1rem)
+    )
+  );
+
+  @supports not (anchor-name: --composer-account) {
+    bottom: 100%;
+    left: 0;
+    width: min(18rem, calc(100vw - 2rem));
+  }
+}
+
+/*
+ * The chat's participant suggestions, floating over the thread just above
+ * the composer box. At most 12rem tall, and on a very short visible
+ * viewport (a phone over its keyboard) never taller than what is left above
+ * the composer: the chat header (3.5rem), the composer's padding and model
+ * row (4.5rem), a one-line field (2.75rem) and the gap (0.5rem). Never under
+ * a touch target; the list scrolls beyond.
+ */
+@utility mention-list {
+  max-height: clamp(2.75rem, var(--viewport-height) - 11.25rem, 12rem);
+}
+
+/*
+ * A mention of a participant: a soft blue tint behind its text, in the
+ * message field and in sent messages. The tint reaches 2px past the text
+ * on each side and 1px above and below without moving any text (the
+ * padding is taken back by margins, and an inline box's vertical padding
+ * never changes its line), on every line it wraps onto. Forced colors drop
+ * the tint, so it is outlined there instead.
+ */
+@utility mention-highlight {
+  margin-inline: -0.125rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--mention);
+  padding: 0.0625rem 0.125rem;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+
+  @media (forced-colors: active) {
+    outline: 1px solid Highlight;
+  }
+}
+
+/*
+ * The layer under the message field that holds its mention's tint
+ * (MentionBackdrop). While the field shows a scrollbar (`data-overflow`),
+ * the layer keeps the same room free, so its text wraps as the field's.
+ */
+@utility mention-backdrop {
+  &[data-overflow] {
+    scrollbar-gutter: stable;
+  }
 }
 
 /* Readable width of the chat thread and composer. */
@@ -209,107 +429,595 @@
   }
 }
 
+/*
+ * Chat Markdown emphasis. No italic face ships and the body turns synthesis
+ * off, so only this slant is synthesized.
+ */
+@utility markdown-emphasis {
+  font-style: italic;
+  font-synthesis-style: auto;
+}
+
+/*
+ * Chat Markdown strong text and headings: semibold, synthesized where a
+ * script (Korean on many devices) has no face that heavy.
+ */
+@utility markdown-strong {
+  font-weight: var(--font-weight-semibold);
+  font-synthesis-weight: auto;
+}
+
+/*
+ * Desktop workspace: roster rail and the conversation. Once the user resizes
+ * the rail, PaneColumns sets its width as unitless CSS px in
+ * `--workspace-roster` (the inline style allowlist). Unset, the `-px` length
+ * is invalid and the responsive default applies.
+ */
+@utility workspace-columns {
+  --workspace-roster-px: calc(var(--workspace-roster) * 1px);
+  grid-template-columns:
+    var(--workspace-roster-px, clamp(16rem, 21vw, 19rem))
+    minmax(0, 1fr);
+}
+
+/*
+ * The chat's Screen choices, floating 4px under the header's Screen button
+ * from its right edge; the button's wrapper is their containing block. At
+ * most 20rem wide, within the header's margins on a phone, and never taller
+ * than the visible viewport under the header; the list scrolls inside. The
+ * box itself is not drawn: its padding, outside that width, only keeps the
+ * shadows of its parts from being clipped.
+ */
+@utility screen-popover {
+  position: absolute;
+  top: 100%;
+  right: -0.5rem;
+  width: calc(min(20rem, 100vw - 1.5rem) + 1rem);
+  padding: 0.25rem 0.5rem 1.5rem;
+  max-height: max(
+    5rem,
+    var(--viewport-height) - env(safe-area-inset-top) - 4rem
+  );
+}
+
+/*
+ * The floating screen preview: 20rem wide, 60% of a phone's width, resting
+ * in the corner named by `data-corner` of the visible viewport, clear of
+ * the chat header above and the composer below.
+ *
+ * `--screen-room` is the visible height inside the safe areas. Where it is
+ * short (a phone on its side, over its keyboard) the box first moves up to
+ * 0.5rem from the edge, over the header or composer, then narrows so that
+ * its 16:9 picture and 11rem of controls still fit; it is never taller than
+ * the room. ViewerFrame lets the picture give way before the controls and
+ * scrolls what is under it.
+ */
+@utility screen-float {
+  --screen-room: calc(
+    var(--viewport-height) - env(safe-area-inset-top) -
+      max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset))
+  );
+  --screen-gap: clamp(0.5rem, var(--screen-room) - 20rem, 5rem);
+  position: fixed;
+  width: clamp(
+    12rem,
+    (var(--screen-room) - 12rem) * 16 / 9,
+    clamp(14rem, 60vw, 20rem)
+  );
+  max-height: calc(var(--screen-room) - var(--screen-gap) - 0.5rem);
+
+  &[data-corner^="top"] {
+    top: calc(
+      var(--viewport-top) + env(safe-area-inset-top) + var(--screen-gap)
+    );
+  }
+
+  &[data-corner^="bottom"] {
+    --screen-gap: clamp(0.5rem, var(--screen-room) - 20rem, 8rem);
+    bottom: calc(
+      var(--screen-gap) +
+        max(env(safe-area-inset-bottom), var(--keyboard-inset))
+    );
+  }
+
+  &[data-corner$="left"] {
+    left: calc(1rem + env(safe-area-inset-left));
+  }
+
+  &[data-corner$="right"] {
+    right: calc(1rem + env(safe-area-inset-right));
+  }
+}
+
+/* The layer under the expanded screen: the visible viewport. */
+@utility screen-stage {
+  position: fixed;
+  top: var(--viewport-top);
+  right: 0;
+  left: 0;
+  height: var(--viewport-height);
+}
+
+/*
+ * The expanded screen: the whole stage, clear of the safe areas, on a phone
+ * in either orientation; elsewhere a window that fits a 16:9 picture and
+ * 7rem of controls within 92% of the visible viewport.
+ */
+@utility screen-window {
+  width: 100%;
+  height: 100%;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset))
+    env(safe-area-inset-left);
+
+  @media (width >= 48rem) and (height >= 32rem) {
+    --screen-window-width: min(
+      92vw,
+      (var(--viewport-height) * 0.92 - 7rem) * 16 / 9
+    );
+    width: var(--screen-window-width);
+    height: calc(var(--screen-window-width) * 9 / 16 + 7rem);
+    padding: 0;
+    border-radius: var(--radius-2xl);
+  }
+}
+
+/* A model order step card: its place, the account (shrinking), its actions. */
+@utility step-columns {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+/*
+ * The account or effort choices of a model order step, floating 4px under
+ * their button from its left edge (over it with `data-side="above"`, from
+ * its right edge with `data-align="end"`), over the cards around; the
+ * button's wrapper is its containing block. At most 18rem tall;
+ * useFloatingList caps it lower with `data-room`, in rem, where the Settings
+ * pane shows less room on that side, and the list scrolls inside.
+ */
+@utility step-popover {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  margin-top: 0.25rem;
+  max-height: 18rem;
+
+  &[data-side="above"] {
+    top: auto;
+    bottom: 100%;
+    margin-top: 0;
+    margin-bottom: 0.25rem;
+  }
+
+  &[data-align="end"] {
+    right: 0;
+    left: auto;
+  }
+
+  &[data-room="16"] {
+    max-height: 16rem;
+  }
+
+  &[data-room="14"] {
+    max-height: 14rem;
+  }
+
+  &[data-room="12"] {
+    max-height: 12rem;
+  }
+
+  &[data-room="10"] {
+    max-height: 10rem;
+  }
+
+  &[data-room="8"] {
+    max-height: 8rem;
+  }
+
+  &[data-room="6"] {
+    max-height: 6rem;
+  }
+
+  &[data-room="4"] {
+    max-height: 4rem;
+  }
+}
+
+/* Width of a model order step's effort list, as the chat's (`composer-popover`). */
+@utility step-effort-width {
+  width: 10rem;
+}
+
+/* Readable width of the pairing screen. */
+@utility pairing-width {
+  max-width: 26rem;
+}
+
+/*
+ * Padding that clears every safe area (notches, home indicator); the
+ * keyboard's cover takes the home indicator's place.
+ */
+@utility safe-inset {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset))
+    env(safe-area-inset-left);
+}
+
+/*
+ * Settings window metrics: 960×680, never more than 92% of the viewport
+ * width or 88% of its visible height; a 240px section rail (208px on
+ * tablets); and setting rows at least 48px tall, under 48px title bars.
+ */
+@utility settings-window {
+  width: min(60rem, 92vw);
+  height: min(42.5rem, var(--viewport-height) * 0.88);
+}
+
+@utility settings-rail {
+  width: 15rem;
+}
+
+@utility settings-rail-compact {
+  width: 13rem;
+}
+
+@utility settings-row {
+  min-height: 3rem;
+}
+
+/* The Settings title bar and page toolbar, as tall as a row. */
+@utility settings-bar {
+  height: 3rem;
+}
+
+/*
+ * The dialogs that add an MCP server or an integration: 448px wide, or the
+ * width a narrow screen leaves. Bound to the panel, so it outweighs the
+ * panel's own responsive widths in any order.
+ */
+@utility mcp-dialog-width {
+  &:is([data-slot="dialog-content"]) {
+    width: min(28rem, 100%);
+  }
+}
+
+/*
+ * The bots of an MCP server or a connected account, and the apps to connect:
+ * up to five show whole. More scroll inside, cut halfway through the sixth
+ * row (rows of 2rem, 2.75rem on touch, under 4px of padding, which keeps
+ * focus rings unclipped), so it is plain that the list goes on.
+ */
+@utility bot-access-list {
+  &:has(> :nth-child(6)) {
+    max-height: 11.25rem;
+
+    @media (pointer: coarse) {
+      max-height: 15.375rem;
+    }
+  }
+}
+
+/*
+ * The connection strip: an indeterminate progress bar over the top edge of
+ * the workspace, in the current text color. A segment sweeps across a faint
+ * track; with reduced motion the track holds still at full strength, and
+ * forced colors draw it in Highlight.
+ */
+@utility progress-strip {
+  height: 0.1875rem;
+  overflow: hidden;
+  background-color: color-mix(in oklab, currentColor 24%, transparent);
+
+  &::after {
+    content: "";
+    display: block;
+    width: 40%;
+    height: 100%;
+    background-color: currentColor;
+    transform: translateX(-100%);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    &::after {
+      animation: progress-sweep 1400ms var(--ease-standard) infinite;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    background-color: currentColor;
+
+    &::after {
+      display: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    forced-color-adjust: none;
+    color: Highlight;
+  }
+}
+
+@keyframes progress-sweep {
+  to {
+    transform: translateX(250%);
+  }
+}
+
+/*
+ * The sign-in dialog's busy indicator: a turning icon. With reduced motion
+ * it holds still, and the status text next to it says what croffle waits
+ * for.
+ */
+@utility sign-in-spinner {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: sign-in-spin 900ms linear infinite;
+  }
+}
+
+@keyframes sign-in-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/*
+ * The dots of a reply still waiting for its first words: each of three
+ * sibling dots rises, brightens and settles in turn, a soft wave that goes
+ * on for as long as they show. Only transform and opacity move, so nothing
+ * shifts layout. With reduced motion the dots hold still at full strength.
+ */
+@utility typing-dot {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: typing-wave 1200ms ease-in-out infinite backwards;
+
+    &:nth-child(2) {
+      animation-delay: 160ms;
+    }
+
+    &:nth-child(3) {
+      animation-delay: 320ms;
+    }
+  }
+}
+
+@keyframes typing-wave {
+  0%,
+  60%,
+  100% {
+    opacity: 0.5;
+    transform: none;
+  }
+
+  30% {
+    opacity: 1;
+    transform: translateY(-0.25rem);
+  }
+}
+
+/*
+ * The number of calls in a group of tool steps (ToolCount), in digits of one
+ * width. While it grows, `data-from` holds the number before, drawn over the
+ * same place for ToolCount to slide away. The empty alternative text keeps
+ * that number from assistive technology; a browser that does not know the
+ * syntax drops it and only the new number moves.
+ */
+@utility tool-count {
+  position: relative;
+  display: inline-block;
+  font-variant-numeric: tabular-nums;
+
+  &[data-from]::before {
+    content: attr(data-from) / "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+/*
+ * The empty conversation's greeting: each of three sibling items (avatars or
+ * speech-bubble dots) squashes, lifts and lands in turn, three times with a
+ * shrinking hop, then settles for good. Only transform moves, so nothing
+ * shifts layout; the items need a box that takes a transform (block,
+ * inline-block, flex). Keying the artwork to the conversation replays it on
+ * another empty chat. With reduced motion the items hold still.
+ */
+@utility chat-greeting {
+  @media (prefers-reduced-motion: no-preference) {
+    transform-origin: 50% 100%;
+    animation: chat-greeting 3400ms var(--ease-standard) both;
+
+    &:nth-child(2) {
+      animation-delay: 140ms;
+    }
+
+    &:nth-child(3) {
+      animation-delay: 280ms;
+    }
+  }
+}
+
+@keyframes chat-greeting {
+  0%,
+  24%,
+  54%,
+  84%,
+  100% {
+    transform: none;
+  }
+
+  4% {
+    transform: scale(1.06, 0.92);
+  }
+
+  11% {
+    transform: translateY(calc(-0.25rem - 12%)) scale(0.96, 1.05);
+  }
+
+  19% {
+    transform: scale(1.04, 0.95);
+  }
+
+  34% {
+    transform: scale(1.04, 0.95);
+  }
+
+  41% {
+    transform: translateY(calc(-0.175rem - 8%)) scale(0.97, 1.03);
+  }
+
+  49% {
+    transform: scale(1.03, 0.97);
+  }
+
+  64% {
+    transform: scale(1.02, 0.97);
+  }
+
+  71% {
+    transform: translateY(calc(-0.1rem - 5%)) scale(0.99, 1.02);
+  }
+
+  78% {
+    transform: scale(1.01, 0.99);
+  }
+}
+
 @layer base {
   /*
-   * Surfaces are tonal layers, each a visible step from what it sits on.
-   * Light (lightest first): surface-raised, background, surface, sidebar,
-   * bubble-other, input, muted, surface-sunken, secondary, accent, border.
+   * Surfaces are tonal layers, each a step from what it sits on.
+   * Light (lightest first): background (also sidebar-raised), surface,
+   * sidebar, surface-raised (also bubble-other), input, muted, bubble-self,
+   * surface-sunken, selected, secondary, accent, border.
    * Dark (darkest first): surface-sunken, sidebar, background, surface,
-   * input, muted and bubble-other, surface-raised, border, secondary, accent.
-   * Selected rows, dialogs and node cards use surface-raised; muted is the
-   * quieter hover fill. foreground and muted-foreground keep at least
-   * 4.6:1 on every fill above (WCAG AA 4.5:1); primary-foreground pairs
-   * with primary and bubble-self.
+   * input, muted, bubble-other, surface-raised (also selected and
+   * sidebar-raised), secondary, border, accent.
+   * background is the conversation and Settings canvas, sidebar the roster
+   * rail, surface the inline cards; surface-raised holds setting groups,
+   * menus and dialogs (recessed gray on the white light canvas, lifted in
+   * dark), and sidebar-raised the fields and groups
+   * on the rail (white in light, surface-raised in dark). selected marks
+   * the current roster or Settings row, muted is the quiet hover fill and
+   * secondary the pressed one. foreground and muted-foreground keep at
+   * least 4.7:1 on every fill above (WCAG AA 4.5:1).
+   * bubble-self-foreground pairs with bubble-self, primary-foreground with
+   * primary, also at the 80% hover and pressed mixes. mention tints any
+   * of these as a light blue and keeps their text at least 4.7:1.
    */
 
-  /* Light theme (main): warm paper, ink accents. */
-  :root {
+  /*
+   * Light theme (main): white canvas, neutral gray layers, near-black ink.
+   * `[data-theme]` (ThemeScope) re-scopes either theme inside the page, for
+   * previews; it carries the theme's text color along.
+   */
+  :root,
+  [data-theme="light"] {
     color-scheme: light;
 
-    --background: oklch(0.981 0.006 80);
-    --foreground: oklch(0.2 0.008 70);
-    --sidebar: oklch(0.954 0.007 80);
-    --surface: oklch(0.958 0.006 80);
-    --surface-raised: oklch(0.997 0.002 80);
-    --surface-sunken: oklch(0.926 0.008 80);
-    --bubble-self: oklch(0.27 0.008 70);
-    --bubble-other: oklch(0.944 0.007 80);
-    --muted: oklch(0.932 0.007 80);
-    --muted-foreground: oklch(0.49 0.012 70);
-    --secondary: oklch(0.918 0.008 80);
-    --secondary-foreground: oklch(0.2 0.008 70);
-    --accent: oklch(0.9 0.009 80);
-    --accent-foreground: oklch(0.2 0.008 70);
-    --primary: oklch(0.22 0.008 70);
-    --primary-foreground: oklch(0.985 0.004 85);
-    --border: oklch(0.892 0.009 80);
-    --input: oklch(0.94 0.007 80);
-    --ring: oklch(0.3 0.008 70);
-    --overlay: oklch(0.2 0.008 70 / 0.32);
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.205 0 0);
+    --sidebar: oklch(0.976 0.0013 286);
+    --sidebar-raised: var(--background);
+    --surface: oklch(0.985 0 0);
+    --surface-raised: oklch(0.973 0.0013 286);
+    --surface-sunken: oklch(0.945 0.002 286);
+    --selected: oklch(0.938 0.0027 286);
+    --bubble-self: oklch(0.951 0.002 286);
+    --bubble-self-foreground: var(--foreground);
+    --bubble-other: var(--surface-raised);
+    --muted: oklch(0.958 0.0015 286);
+    --muted-foreground: oklch(0.488 0.011 286);
+    --secondary: oklch(0.931 0.003 286);
+    --secondary-foreground: oklch(0.205 0 0);
+    --accent: oklch(0.912 0.004 286);
+    --accent-foreground: oklch(0.205 0 0);
+    --primary: oklch(0.21 0.006 286);
+    --primary-foreground: oklch(0.985 0 0);
+    --border: oklch(0.895 0.005 286);
+    --input: oklch(0.964 0.0013 286);
+    --ring: oklch(0.595 0.01 286);
+    --field-ring: oklch(0.64 0.006 286);
+    --overlay: oklch(0.21 0.006 286 / 0.28);
+    --avatar-paper: oklch(0.967 0.0013 286);
+
+    /*
+     * The tint behind a mention (`mention-highlight`), translucent so it
+     * reads as a gentle blue over the field and both message bubbles.
+     */
+    --mention: oklch(0.62 0.15 255 / 0.18);
 
     /*
      * Status colors double as text on their own 10% tint (badges) over every
-     * surface from surface-sunken to surface-raised; each keeps at least
-     * 4.7:1 there (WCAG AA 4.5:1).
+     * surface from secondary to background; each keeps at least 4.8:1 there
+     * (WCAG AA 4.5:1).
      */
-    --destructive: oklch(0.49 0.185 27);
-    --destructive-foreground: oklch(0.985 0.004 85);
-    --success: oklch(0.46 0.105 155);
-    --success-foreground: oklch(0.985 0.004 85);
-    --warning: oklch(0.48 0.11 62);
-    --warning-foreground: oklch(0.985 0.004 85);
+    --destructive: oklch(0.485 0.17 27);
+    --destructive-foreground: oklch(0.985 0 0);
+    --success: oklch(0.46 0.1 155);
+    --success-foreground: oklch(0.985 0 0);
+    --warning: oklch(0.475 0.105 62);
+    --warning-foreground: oklch(0.985 0 0);
 
-    --state-idle: oklch(0.475 0.012 70);
-    --state-thinking: oklch(0.49 0.17 295);
-    --state-working: oklch(0.475 0.15 255);
-    --state-waiting: oklch(0.48 0.11 62);
-    --state-blocked: oklch(0.49 0.185 27);
-    --state-done: oklch(0.46 0.105 155);
+    --state-idle: oklch(0.47 0.011 286);
+    --state-thinking: oklch(0.48 0.15 295);
+    --state-working: oklch(0.47 0.135 255);
+    --state-waiting: oklch(0.475 0.105 62);
+    --state-blocked: oklch(0.485 0.17 27);
+    --state-done: oklch(0.46 0.1 155);
 
-    --elevation-sm: 0 1px 2px 0 oklch(0.2 0.008 70 / 0.05);
+    --elevation-sm: 0 1px 2px 0 oklch(0.21 0.006 286 / 0.05);
     --elevation-md:
-      0 1px 2px 0 oklch(0.2 0.008 70 / 0.05),
-      0 6px 16px -4px oklch(0.2 0.008 70 / 0.1);
+      0 1px 2px 0 oklch(0.21 0.006 286 / 0.05),
+      0 6px 16px -4px oklch(0.21 0.006 286 / 0.1);
   }
 
-  /* Dark theme: deep charcoal, lighter layers sit higher. */
-  .dark {
+  /* Dark theme: deep slate, lighter layers sit higher. */
+  .dark,
+  [data-theme="dark"] {
     color-scheme: dark;
 
-    --background: oklch(0.19 0.004 70);
-    --foreground: oklch(0.94 0.004 80);
-    --sidebar: oklch(0.155 0.004 70);
-    --surface: oklch(0.222 0.004 70);
-    --surface-raised: oklch(0.278 0.005 70);
-    --surface-sunken: oklch(0.145 0.003 70);
-    --bubble-self: oklch(0.88 0.006 80);
-    --bubble-other: oklch(0.245 0.005 70);
-    --muted: oklch(0.245 0.005 70);
-    --muted-foreground: oklch(0.72 0.008 75);
-    --secondary: oklch(0.31 0.005 70);
-    --secondary-foreground: oklch(0.94 0.004 80);
-    --accent: oklch(0.34 0.006 70);
-    --accent-foreground: oklch(0.96 0.004 80);
-    --primary: oklch(0.94 0.004 80);
-    --primary-foreground: oklch(0.18 0.004 70);
-    --border: oklch(0.3 0.005 70);
-    --input: oklch(0.238 0.005 70);
-    --ring: oklch(0.8 0.01 75);
-    --overlay: oklch(0.08 0.003 70 / 0.62);
+    --background: oklch(0.195 0.01 255);
+    --foreground: oklch(0.945 0.004 255);
+    --sidebar: oklch(0.168 0.009 255);
+    --sidebar-raised: var(--surface-raised);
+    --surface: oklch(0.218 0.01 255);
+    --surface-raised: oklch(0.272 0.011 255);
+    --surface-sunken: oklch(0.15 0.008 255);
+    --selected: var(--surface-raised);
+    --bubble-self: oklch(0.88 0.008 255);
+    --bubble-self-foreground: var(--primary-foreground);
+    --bubble-other: oklch(0.255 0.011 255);
+    --muted: oklch(0.248 0.01 255);
+    --muted-foreground: oklch(0.72 0.012 255);
+    --secondary: oklch(0.298 0.011 255);
+    --secondary-foreground: oklch(0.945 0.004 255);
+    --accent: oklch(0.33 0.012 255);
+    --accent-foreground: oklch(0.96 0.004 255);
+    --primary: oklch(0.925 0.005 255);
+    --primary-foreground: oklch(0.19 0.01 255);
+    --border: oklch(0.315 0.011 255);
+    --input: oklch(0.238 0.01 255);
+    --ring: oklch(0.8 0.012 255);
+    --field-ring: var(--ring);
+    --overlay: oklch(0.08 0.01 255 / 0.6);
+    --avatar-paper: oklch(0.968 0.012 85);
+    --mention: oklch(0.72 0.13 250 / 0.3);
 
-    --destructive: oklch(0.72 0.165 24);
-    --destructive-foreground: oklch(0.17 0.004 70);
-    --success: oklch(0.74 0.13 155);
-    --success-foreground: oklch(0.17 0.004 70);
-    --warning: oklch(0.8 0.13 75);
-    --warning-foreground: oklch(0.17 0.004 70);
+    --destructive: oklch(0.72 0.155 24);
+    --destructive-foreground: oklch(0.17 0.01 255);
+    --success: oklch(0.74 0.125 155);
+    --success-foreground: oklch(0.17 0.01 255);
+    --warning: oklch(0.8 0.125 75);
+    --warning-foreground: oklch(0.17 0.01 255);
 
-    --state-idle: oklch(0.7 0.008 75);
-    --state-thinking: oklch(0.74 0.13 295);
-    --state-working: oklch(0.73 0.12 250);
-    --state-waiting: oklch(0.8 0.13 75);
+    --state-idle: oklch(0.72 0.012 255);
+    --state-thinking: oklch(0.74 0.125 295);
+    --state-working: oklch(0.73 0.115 250);
+    --state-waiting: oklch(0.8 0.125 75);
     --state-blocked: oklch(0.72 0.155 24);
-    --state-done: oklch(0.74 0.13 155);
+    --state-done: oklch(0.74 0.125 155);
 
     --elevation-sm: 0 1px 2px 0 oklch(0 0 0 / 0.3);
     --elevation-md:
@@ -322,13 +1030,68 @@
    * edge of full-bleed panels. Pane scrollbars stay thin and quiet.
    */
   html {
+    overscroll-behavior: none;
     scrollbar-color: var(--border) transparent;
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
   }
 
+  /*
+   * The visible viewport. On iOS the keyboard covers the page without
+   * shrinking 100dvh, and Safari pans the visible area down to a focused
+   * field; viewport.ts measures that area while unzoomed into
+   * `--visual-viewport-height`/`-top` (CSS px). Unmeasured, the dynamic
+   * viewport stands in, at the top. `--keyboard-inset` is how much of the
+   * layout viewport's bottom the visible area leaves out: the keyboard's
+   * cover, 0 where the page resizes for the keyboard or none is shown.
+   */
+  :root {
+    --viewport-height: var(--visual-viewport-height, 100vh);
+    --viewport-top: var(--visual-viewport-top, 0px);
+    --keyboard-inset: 0px;
+  }
+
+  @supports (height: 100dvh) {
+    :root {
+      --viewport-height: var(--visual-viewport-height, 100dvh);
+      --keyboard-inset: max(
+        0px,
+        100dvh - var(--viewport-height) - var(--viewport-top)
+      );
+    }
+  }
+
+  /*
+   * The shell holds the visible viewport: fixed, so the page itself never
+   * scrolls or bounces while its panes do, and moved down with Safari's pan.
+   * viewport-fit=cover: its sides keep clear of landscape notches, and its
+   * content starts below the status bar of a home screen app. Dialogs sit
+   * outside it; the Settings sheet clears the safe areas itself.
+   */
+  #root {
+    position: fixed;
+    top: var(--viewport-top);
+    right: env(safe-area-inset-right);
+    left: env(safe-area-inset-left);
+    height: var(--viewport-height);
+    padding-top: env(safe-area-inset-top);
+  }
+
+  /*
+   * A dialog scrim, fixed in its portal, covers the visible viewport too:
+   * the height and the pan outweigh its `inset-0` bottom edge.
+   */
+  [data-slot="dialog-overlay"] {
+    height: var(--viewport-height);
+    margin-top: var(--viewport-top);
+  }
+
   * {
     scrollbar-width: thin;
+  }
+
+  [data-theme] {
+    color: var(--foreground);
   }
 
   /* An open dialog locks page scrolling. */
@@ -336,11 +1099,60 @@
     overflow: hidden;
   }
 
-  /* viewport-fit=cover: keep content clear of landscape notches. */
+  /*
+   * A setting reached from Settings search glows briefly. The tint is an
+   * inset shadow, so it sits over any fill and follows the element's radius.
+   */
+  @keyframes settings-highlight {
+    from,
+    40% {
+      box-shadow: inset 0 0 0 100vmax
+        color-mix(in oklab, var(--primary) 9%, transparent);
+    }
+
+    to {
+      box-shadow: inset 0 0 0 100vmax transparent;
+    }
+  }
+
+  [data-settings-highlight] {
+    animation: settings-highlight 1600ms var(--ease-standard) both;
+  }
+
+  /*
+   * The workspace divider shows focus with its own line in the ring color
+   * (PaneColumns), not an outline around its hit area. Forced colors
+   * outline it again below.
+   */
+  [data-slot="pane-resizer"]:focus-visible {
+    outline: none;
+  }
+
+  /*
+   * Quick actions and the formatting tools sit at the pointer or trigger.
+   * place() measures the popup and writes its clamped viewport offsets to
+   * data-x/data-y in px, read here with typed attr() (no inline style).
+   * Until then the offsets fall back to the top-left corner, where it is
+   * measured. Browsers without typed attr() center the popup on the visible
+   * viewport instead, above an open keyboard.
+   */
+  [data-slot="quick-actions"],
+  [data-slot="format-tools"] {
+    top: calc(var(--viewport-top) + var(--viewport-height) / 2);
+    left: 50%;
+    translate: -50% -50%;
+  }
+
+  @supports (top: attr(data-y px, 0px)) {
+    [data-slot="quick-actions"],
+    [data-slot="format-tools"] {
+      top: attr(data-y px, 0px);
+      left: attr(data-x px, 0px);
+      translate: none;
+    }
+  }
+
   body {
-    min-height: 100dvh;
-    padding-right: env(safe-area-inset-right);
-    padding-left: env(safe-area-inset-left);
     background-color: var(--background);
     color: var(--foreground);
     font-family: var(--font-sans);
@@ -350,6 +1162,7 @@
     font-optical-sizing: auto;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    font-synthesis: none;
     text-rendering: optimizeLegibility;
   }
 
@@ -365,12 +1178,15 @@
    */
   @media (forced-colors: active) {
     .bg-sidebar,
+    .bg-sidebar-raised,
     .bg-surface,
     .bg-surface-raised,
     .bg-surface-sunken,
+    .bg-selected,
     .bg-bubble-self,
     .bg-bubble-other,
     .bg-input,
+    .bg-monitor,
     [data-slot="input"],
     [data-slot="textarea"],
     [data-slot="dialog-content"],
@@ -380,9 +1196,33 @@
       outline-offset: -1px;
     }
 
-    [data-slot="button"] {
+    [data-slot="button"],
+    [data-slot="settings-select"],
+    [data-slot="switch-track"] {
       outline: 1px solid ButtonText;
       outline-offset: -1px;
+    }
+
+    [data-slot="switch-thumb"] {
+      forced-color-adjust: none;
+      background-color: ButtonText;
+    }
+
+    [aria-checked="true"]
+      > [data-slot="switch-track"]
+      > [data-slot="switch-thumb"] {
+      background-color: Highlight;
+    }
+
+    [data-settings-highlight] {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
+    /* The workspace divider under the pointer, focused, or being dragged. */
+    [data-slot="pane-resizer"]:is(:hover, :focus-visible, [data-dragging]) {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
     }
 
     [aria-invalid="true"] {
@@ -418,6 +1258,13 @@
       animation-iteration-count: 1 !important;
       transition-duration: 1ms !important;
       scroll-behavior: auto !important;
+    }
+
+    /* The search highlight holds still instead of fading. */
+    [data-settings-highlight] {
+      animation: none !important;
+      box-shadow: inset 0 0 0 100vmax
+        color-mix(in oklab, var(--primary) 9%, transparent);
     }
   }
 }

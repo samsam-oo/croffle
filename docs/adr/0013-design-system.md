@@ -20,6 +20,10 @@
   chat-app layout. 0024 also adds tonal color roles and the radius steps
   `xl` 16px and `2xl` 24px. The rest of this ADR stands; the text below
   is unchanged and keeps the 2026-12-19 direction as history.
+- Note (2026-12-20): the proposed
+  [0026](0026-settings-window-and-autosave.md) adds named utilities for
+  the Settings window, rail, and rows, and a lint rule for Settings
+  pages. The scales and rules here are unchanged.
 
 ## Context
 

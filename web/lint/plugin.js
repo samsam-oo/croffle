@@ -10,9 +10,12 @@
  * - croffle/interactive-min-height: raw <button>, <input>, <select>, and
  *   <textarea> elements (only possible in src/ui) carry min-h-8 and
  *   pointer-coarse:min-h-11 and no smaller height.
+ * - croffle/settings-structure: Settings screens use the Settings* ui
+ *   primitives in their hierarchy (see settings-structure.js).
  */
 
 import { ICON_SIZES, TOUCH_STEP } from "./design-policy.js";
+import { settingsStructure } from "./settings-structure.js";
 
 /** @import { Rule, SourceCode } from "eslint" */
 
@@ -474,6 +477,7 @@ const plugin = {
     "interactive-min-height": interactiveMinHeight,
     "no-inline-style": noInlineStyle,
     "no-raw-color": noRawColor,
+    "settings-structure": settingsStructure,
   },
 };
 
