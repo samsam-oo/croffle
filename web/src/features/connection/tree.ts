@@ -1,10 +1,10 @@
-import type { Bot, ChatTree, TreeChange } from "./types";
+import type { Bot, ChatRoot, ChatTree, TreeChange } from "./types";
 
 /** Title of each bot's primary direct chat. */
 export const PRIMARY_TITLE = "General";
 /**
- * Title of a new direct chat; the engine shows its first message instead
- * until it is renamed.
+ * Title of a new chat; the engine shows its first message instead until it
+ * is named.
  */
 export const NEW_CHAT_TITLE = "New chat";
 /** Longest chat or folder title, in characters after trimming. */
@@ -41,7 +41,7 @@ function isPlace(value: unknown): value is number | null {
   return value === null || isId(value);
 }
 
-function isKind(value: unknown): value is "chat" | "folder" {
+function isKind(value: unknown): value is ChatRoot["kind"] {
   return value === "chat" || value === "folder";
 }
 
@@ -88,16 +88,7 @@ export function checkChange(change: TreeChange): TreeChange | null {
     }
     case "folder": {
       const name = title(change.title);
-      return name === null ||
-        !isPlace(change.bot_id) ||
-        !isPlace(change.parent_id)
-        ? null
-        : {
-            op: "folder",
-            bot_id: change.bot_id,
-            title: name,
-            parent_id: change.parent_id,
-          };
+      return name === null ? null : { op: "folder", title: name };
     }
     case "rename": {
       const name = title(change.title);
@@ -105,14 +96,32 @@ export function checkChange(change: TreeChange): TreeChange | null {
         ? null
         : { op: "rename", kind: change.kind, id: change.id, title: name };
     }
-    case "move":
+    case "reorder":
       return !isKind(change.kind) ||
+        !isId(change.id) ||
+        !isKind(change.target_kind) ||
+        !isId(change.target_id) ||
+        (change.kind === change.target_kind &&
+          change.id === change.target_id) ||
+        typeof change.after !== "boolean"
+        ? null
+        : {
+            op: "reorder",
+            kind: change.kind,
+            id: change.id,
+            target_kind: change.target_kind,
+            target_id: change.target_id,
+            after: change.after,
+          };
+    case "move":
+      // Folders are one level: only chats move, whatever a caller passes.
+      return (change.kind as unknown) !== "chat" ||
         !isId(change.id) ||
         !isPlace(change.folder_id)
         ? null
         : {
             op: "move",
-            kind: change.kind,
+            kind: "chat",
             id: change.id,
             folder_id: change.folder_id,
           };
@@ -131,6 +140,10 @@ export function checkChange(change: TreeChange): TreeChange | null {
             id: change.id,
             archived: change.archived,
           };
+    case "organize":
+      return { op: "organize" };
+    case "undo_organize":
+      return isId(change.id) ? { op: "undo_organize", id: change.id } : null;
     default:
       return null;
   }

@@ -4,8 +4,11 @@
  */
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 
+import type { ModelOverride } from "./types";
+
 import {
   AuthenticateSchema,
+  ChatModelSchema,
   DecideSchema,
   type Envelope,
   EnvelopeSchema,
@@ -19,11 +22,33 @@ export const PROTOCOL = "croffle.v1";
 export const MAX_FRAME_BYTES = 64 * 1024;
 /** Largest chat text in UTF-8 bytes. */
 export const MAX_TEXT_BYTES = 16384;
+/**
+ * Latest Unix millisecond a `Date` holds: the bound of `Event.created_at_ms`
+ * and of every engine time.
+ */
+export const MAX_TIME_MS = 8_640_000_000_000_000n;
+
+/**
+ * Model names of `ChatModel.model` and of a bot's AI choice: empty for the
+ * provider's default (Auto), or 1 to 96 ASCII characters starting with a
+ * letter or digit, then letters, digits, and `._:-`.
+ */
+export const MODEL = /^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,95})?$/u;
+
+/**
+ * Reasoning effort names of `ChatModel.effort` and a bot step's `effort`:
+ * the levels themselves come from the signed-in CLI (`/api/ai/models`), so
+ * only their shape is checked here, like the engine does. Auto (the CLI's
+ * own default) is no level: an absent step effort, or an empty override
+ * effort.
+ */
+export const EFFORT = /^[a-z][a-z0-9_-]{0,31}$/u;
 
 const KEY = /^[0-9a-f]{1,128}$/;
 const TOKEN = /^[0-9a-f]{64}$/i;
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
-const FRAGMENT = "#pair=";
+const PAIR = "#pair=";
+const CONNECT = "#connect=";
 
 const encoder = new TextEncoder();
 
@@ -44,6 +69,43 @@ export function isChatText(text: string): boolean {
   );
 }
 
+/** Whether `value` has the shape of an effort level; never Auto. */
+export function isEffort(value: string): boolean {
+  return EFFORT.test(value);
+}
+
+/**
+ * Whether `choice` may be sent as a `SendChat.model_override`: an effort,
+ * if any, is Auto (empty) or shaped like a level; Fast is only turned on
+ * for a named model (never Auto); an account, if pinned, is a positive
+ * safe integer; and keeping the saved model needs an empty model, an
+ * effort or Fast choice, and no pinned account. Whether the model offers
+ * the level or Fast mode is the engine's to check against its CLI.
+ */
+export function isModelOverride(choice: {
+  readonly provider: string;
+  readonly model: string;
+  readonly effort?: string | undefined;
+  readonly useSavedModel?: boolean | undefined;
+  readonly fast?: boolean | undefined;
+  readonly accountId?: number | undefined;
+}): choice is ModelOverride {
+  const { provider, model, effort, fast, accountId } = choice;
+  const saved = choice.useSavedModel === true;
+  return (
+    (provider === "codex" || provider === "claude") &&
+    MODEL.test(model) &&
+    (effort === undefined || effort === "" || isEffort(effort)) &&
+    (fast !== true || saved || model !== "") &&
+    (accountId === undefined ||
+      (Number.isSafeInteger(accountId) && accountId > 0)) &&
+    (!saved ||
+      (model === "" &&
+        accountId === undefined &&
+        (effort !== undefined || fast !== undefined)))
+  );
+}
+
 function encode(payload: Envelope["payload"]): Uint8Array<ArrayBuffer> {
   const bytes = toBinary(EnvelopeSchema, create(EnvelopeSchema, { payload }));
   return new Uint8Array(bytes);
@@ -56,11 +118,36 @@ export function authenticateFrame(key: string, cursor: bigint) {
   });
 }
 
-export function sendChatFrame(sessionId: bigint, text: string) {
-  return encode({
-    case: "sendChat",
-    value: create(SendChatSchema, { sessionId, text }),
-  });
+/**
+ * A `SendChat` frame; without `modelOverride` the field stays absent, and
+ * so do the override's `effort`, `use_saved_model`, `fast`, and
+ * `account_id` when not given.
+ */
+export function sendChatFrame(
+  sessionId: bigint,
+  text: string,
+  modelOverride?: ModelOverride,
+) {
+  const value = create(SendChatSchema, { sessionId, text });
+  if (modelOverride !== undefined) {
+    value.modelOverride = create(ChatModelSchema, {
+      provider: modelOverride.provider,
+      model: modelOverride.model,
+    });
+    if (modelOverride.effort !== undefined) {
+      value.modelOverride.effort = modelOverride.effort;
+    }
+    if (modelOverride.useSavedModel === true) {
+      value.modelOverride.useSavedModel = true;
+    }
+    if (modelOverride.fast !== undefined) {
+      value.modelOverride.fast = modelOverride.fast;
+    }
+    if (modelOverride.accountId !== undefined) {
+      value.modelOverride.accountId = BigInt(modelOverride.accountId);
+    }
+  }
+  return encode({ case: "sendChat", value });
 }
 
 export function decideFrame(approvalId: bigint, approve: boolean) {
@@ -105,7 +192,9 @@ function valid(payload: Payload): boolean {
         event.botId >= 0n &&
         event.sessionId >= 0n &&
         event.approvalId >= 0n &&
-        event.actorId > 0n
+        event.actorId > 0n &&
+        event.createdAtMs >= 0n &&
+        event.createdAtMs <= MAX_TIME_MS
       );
     }
     case "ready":
@@ -140,23 +229,35 @@ export function pairingToken(input: string, origin: string): PairingInput {
         "This link is for a different engine address. Open it on that address.",
     };
   }
-  const token = url.hash.startsWith(FRAGMENT)
-    ? url.hash.slice(FRAGMENT.length)
-    : "";
+  const token = url.hash.startsWith(PAIR) ? url.hash.slice(PAIR.length) : "";
   return TOKEN.test(token)
     ? { token: token.toLowerCase() }
     : { error: "This link has no valid pairing token." };
 }
 
 /**
- * Removes a `#pair=` fragment from the address bar, keeping path and query,
- * and returns its value. Call once before the first render.
+ * Removes a fragment starting with `prefix` from the address bar, keeping
+ * path and query, and returns the rest of it, or null for any other.
  */
-export function takePairingFragment(): string | null {
+function takeFragment(prefix: string): string | null {
   const { hash, pathname, search } = window.location;
-  if (!hash.startsWith(FRAGMENT)) {
+  if (!hash.startsWith(prefix)) {
     return null;
   }
   window.history.replaceState(window.history.state, "", pathname + search);
-  return hash.slice(FRAGMENT.length);
+  return hash.slice(prefix.length);
+}
+
+/** Takes the token of a pairing link. Call once before the first render. */
+export function takePairingFragment(): string | null {
+  return takeFragment(PAIR);
+}
+
+/**
+ * Takes the ID of an app's connection request, which the engine's
+ * authorization endpoint opens the page with. Call once before the first
+ * render.
+ */
+export function takeConnectFragment(): string | null {
+  return takeFragment(CONNECT);
 }

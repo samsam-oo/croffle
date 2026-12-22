@@ -5,10 +5,22 @@
  * except the device key, through the storage feature.
  */
 import type { Event } from "../../generated/croffle/v1/envelope_pb";
-import type { Bot, Device, EngineStatus, NodeInfo } from "./types";
+import type {
+  Bot,
+  ChatHistory,
+  ChatRoom,
+  ChatTree,
+  Device,
+  EngineStatus,
+  HistoryPage,
+  ModelOverride,
+  NodeInfo,
+  TreeChange,
+} from "./types";
 
 import { cancelTurn } from "../ai/api";
 import { clearKey, loadKey, saveKey } from "../storage";
+import { compactTurn } from "./compact";
 import * as api from "./http";
 import {
   PROTOCOL,
@@ -18,10 +30,12 @@ import {
   decode,
   isChatText,
   isKey,
+  isModelOverride,
   pairingToken,
   pingFrame,
   sendChatFrame,
 } from "./protocol";
+import { NEW_CHAT_TITLE, checkChange } from "./tree";
 
 /** First reconnect delay; doubles per failed attempt up to the maximum. */
 export const RETRY_BASE_MS = 1000;
@@ -38,6 +52,17 @@ export const PING_AFTER_MS = 25_000;
 export const DEAD_AFTER_MS = 60_000;
 /** Events kept in memory; older ones are dropped first. */
 export const MAX_EVENTS = 5000;
+/**
+ * Newest events the engine replays to a client resuming from cursor zero
+ * (the engine's `RECENT_LIMIT`), besides the starts of older open turns
+ * sent ahead of them.
+ */
+export const RECENT_EVENTS = 100;
+/**
+ * Kind of a message in a connected or linked channel. The app shows none of
+ * them, also when an engine from before they stayed there sends them.
+ */
+const CHANNEL = "channel";
 /** Event kinds that end an AI turn. */
 const TERMINAL: Readonly<Record<string, true>> = {
   assistant: true,
@@ -47,12 +72,39 @@ const TERMINAL: Readonly<Record<string, true>> = {
 /** Event kinds that carry an open AI turn's reply. */
 const PIECES: Readonly<Record<string, true>> = {
   ai_delta: true,
+  ai_boundary: true,
+  ai_steered: true,
   assistant_part: true,
   ai_fallback: true,
 };
-/** Longest bot name accepted for creation. */
+/**
+ * Event kinds after which the chat tree is reloaded. They tell of the tree
+ * itself, so they never count as activity of the chat they name.
+ */
+const TREE_CHANGES: Readonly<Record<string, true>> = {
+  bot: true,
+  session: true,
+  chat_tree: true,
+};
+/**
+ * Names the AI turn `event` belongs to: a session runs at most one turn per
+ * bot at a time, and a group session one per answering bot at once.
+ */
+function turnKey(event: Event): string {
+  return `${String(event.sessionId)}:${String(event.botId)}`;
+}
+/** Longest name of a bot or node. */
 const MAX_NAME_CHARS = 64;
-const ALL_SCOPES = 7;
+const ALL_SCOPES = 15;
+
+/** `name` trimmed, or null when the engine would refuse it. */
+function checkedName(name: string): string | null {
+  const trimmed = name.trim();
+  const chars = Array.from(trimmed).length;
+  return chars === 0 || chars > MAX_NAME_CHARS || /\p{Cc}/u.test(trimmed)
+    ? null
+    : trimmed;
+}
 
 export const MESSAGES = {
   badToken:
@@ -69,15 +121,17 @@ export const MESSAGES = {
   unauthorized:
     "This device was revoked or its key is no longer valid. Pair it again.",
   unreachable: "Cannot reach the engine. Retrying…",
+  unanswered: "The engine did not answer. Trying again…",
   requestFailed: "Cannot reach the engine. Check the connection and try again.",
   notConnected: "Not connected to the engine. Try again once it is online.",
   forbidden: "This device may not do that.",
   conflict: "Another device already handled this.",
   limited: "Too many requests. Wait a moment and try again.",
   invalid: "The engine refused this request. Check it and try again.",
+  nodeName: `Use a name of 1 to ${String(MAX_NAME_CHARS)} characters, without control characters.`,
   unavailable: "The engine could not finish this request. Try again.",
-  stranded: (id: number) =>
-    `Could not undo the new pairing: device ${String(id)} is still active. Revoke device ${String(id)} from another paired device or with croffle-engine revoke ${String(id)}.`,
+  stranded:
+    "Could not undo the new pairing, so it may still have access. On a paired device, open Settings → Devices and revoke the device paired just now that never connected; if none is listed, it is already gone. Without a paired device, pair one with a new link first.",
 } as const;
 
 export interface Snapshot {
@@ -89,9 +143,13 @@ export interface Snapshot {
   nodes: readonly NodeInfo[];
   devices: readonly Device[];
   events: readonly Event[];
+  tail: bigint | null;
+  log: number;
+  /** Null until the first tree loads after pairing. */
+  tree: ChatTree | null;
 }
 
-type Resource = "bots" | "nodes" | "devices";
+type Resource = "bots" | "nodes" | "devices" | "tree";
 type Blocked = "unsupported" | "failed" | null;
 
 function codeMessage(code: string): string {
@@ -128,16 +186,46 @@ export class EngineClient {
   #error: string | null = null;
   #deviceId = 0n;
   #bots: readonly Bot[] = [];
+  /** Whether `#bots` was read since pairing; the tree waits for it. */
+  #botsRead = false;
   #nodes: readonly NodeInfo[] = [];
   #devices: readonly Device[] = [];
+  #tree: ChatTree | null = null;
+  /**
+   * Newest event cursor seen per session ID, so a tree that was read before
+   * those events arrived still shows their activity.
+   */
+  readonly #activity = new Map<number, number>();
+  /** Tree reloads waiting for a reply to their request or a newer one. */
+  #treeWaiters: { request: number; done: (read: boolean) => void }[] = [];
   #events: Event[] = [];
-  /** Cursor of each session's open AI turn, kept apart from eviction. */
-  readonly #open = new Map<bigint, bigint>();
+  /**
+   * Cursor of each open AI turn, by `turnKey`, kept apart from eviction: a
+   * group session runs one turn per answering bot at once.
+   */
+  readonly #open = new Map<string, bigint>();
   /** Published copy of `#events`, replaced whenever they change. */
   #published: readonly Event[] = [];
+  /**
+   * First cursor of the replay from zero that the engine's recent window
+   * holds, once `Ready` ended that replay; null until then.
+   */
+  #start: bigint | null = null;
+  /** Cursors of the last `RECENT_EVENTS` events of the replay from zero. */
+  #replay: bigint[] = [];
+  /** One past the newest cursor `#trim` dropped, or 0n. */
+  #cut = 0n;
+  /** Bumped when the log is reloaded from zero, staling history pages. */
+  #log = 0;
 
   #socket: WebSocket | null = null;
   #ready = false;
+  /**
+   * Whether this connection's `Ready` announced that the engine honors a
+   * pinned `ChatModel.account_id`; an engine that does not would answer a
+   * pinned message from another account.
+   */
+  #accountOverride = false;
   /** Connection attempts that failed since the last `Ready`. */
   #failures = 0;
   /** The log is stale (engine `conflict` on resume); replay from zero. */
@@ -154,7 +242,10 @@ export class EngineClient {
     bots: 0,
     nodes: 0,
     devices: 0,
+    tree: 0,
   };
+  /** Resources whose newest read failed; the poll reads them again. */
+  readonly #unread = new Set<Resource>();
 
   constructor() {
     this.#snapshot = this.#build();
@@ -216,17 +307,24 @@ export class EngineClient {
     this.#forget(null);
   };
 
-  readonly send = (sessionId: bigint, text: string): boolean => {
+  readonly send = (
+    sessionId: bigint,
+    text: string,
+    modelOverride?: ModelOverride,
+  ): boolean => {
     const socket = this.#socket;
     if (
       socket === null ||
       !this.#ready ||
       sessionId <= 0n ||
-      !isChatText(text)
+      !isChatText(text) ||
+      (modelOverride !== undefined &&
+        (!isModelOverride(modelOverride) ||
+          (modelOverride.accountId !== undefined && !this.#accountOverride)))
     ) {
       return false;
     }
-    socket.send(sendChatFrame(sessionId, text));
+    socket.send(sendChatFrame(sessionId, text, modelOverride));
     return true;
   };
 
@@ -284,6 +382,45 @@ export class EngineClient {
     );
   };
 
+  readonly renameNode = async (
+    nodeId: number,
+    name: string | null,
+    showFailure?: (message: string) => boolean,
+  ): Promise<boolean> => {
+    if (!Number.isSafeInteger(nodeId) || nodeId <= 0) {
+      this.#report(MESSAGES.invalid, showFailure);
+      return false;
+    }
+    const checked = name === null ? null : checkedName(name);
+    if (name !== null && checked === null) {
+      this.#report(MESSAGES.nodeName, showFailure);
+      return false;
+    }
+    return this.#act(
+      (key) => api.renameNode(key, nodeId, checked),
+      (node) => {
+        // Lists requested before the ack may still hold the old name.
+        this.#requests.nodes += 1;
+        this.#nodes = this.#nodes.map((known) =>
+          known.id === node.id ? node : known,
+        );
+        // The device list names the node too: both change at once.
+        this.#devices = this.#devices.map((known) => {
+          if (known.id !== node.id) {
+            return known;
+          }
+          const device = { ...known };
+          delete device.name;
+          return node.name === undefined
+            ? device
+            : { ...device, name: node.name };
+        });
+        this.#fetch("devices");
+      },
+      showFailure,
+    );
+  };
+
   readonly revoke = (id: number): void => {
     if (!Number.isSafeInteger(id) || id <= 0) {
       return;
@@ -293,25 +430,37 @@ export class EngineClient {
       () => {
         if (BigInt(id) === this.#deviceId) {
           this.#forget(null);
-        } else {
-          this.#fetch("devices");
+          return;
+        }
+        // A list requested before the ack may still hold the device.
+        this.#requests.devices += 1;
+        const revoked = this.#devices.find((device) => device.id === id);
+        this.#devices = this.#devices.filter((device) => device.id !== id);
+        if (revoked === undefined || revoked.kind === "node") {
+          this.#nodes = this.#nodes.filter((node) => node.id !== id);
+          // Replaces a node list from before the ack that is still in flight.
+          this.#fetch("nodes");
         }
       },
     );
   };
 
-  readonly createBot = (name: string): void => {
-    const trimmed = name.trim();
-    const chars = Array.from(trimmed).length;
-    if (chars === 0 || chars > MAX_NAME_CHARS || /\p{Cc}/u.test(trimmed)) {
+  readonly createBot = (
+    name: string,
+    onCreated: (sessionId: bigint) => void,
+  ): void => {
+    const checked = checkedName(name);
+    if (checked === null) {
       this.#error = MESSAGES.invalid;
       this.#emit();
       return;
     }
     void this.#act(
-      (key) => api.createBot(key, trimmed),
-      () => {
+      (key) => api.createBot(key, checked),
+      (sessionId) => {
         this.#fetch("bots");
+        this.#fetch("tree");
+        onCreated(sessionId);
       },
     );
   };
@@ -320,6 +469,132 @@ export class EngineClient {
     this.#fetch("bots");
     this.#fetch("nodes");
     this.#fetch("devices");
+    this.#fetch("tree");
+  };
+
+  readonly changeTree = async (change: TreeChange): Promise<number> => {
+    const checked = checkChange(change);
+    if (checked === null) {
+      throw api.invalid();
+    }
+    const key = this.#key;
+    const stale = () => new api.RequestError(0, "stale");
+    if (key === "") {
+      throw stale();
+    }
+    let changed: number;
+    try {
+      changed = await api.changeTree(key, checked);
+    } catch (error) {
+      if (key !== this.#key) {
+        throw stale();
+      }
+      if (!(error instanceof api.RequestError)) {
+        throw new api.RequestError(0, "unavailable");
+      }
+      if (error.status === 401) {
+        this.#forget(MESSAGES.unauthorized);
+      }
+      throw error;
+    }
+    if (key !== this.#key) {
+      throw stale();
+    }
+    this.#error = null;
+    // Only a tree read after the change holds it. A failed read is repeated
+    // by the poll or after a reconnect; the change stays applied and shows
+    // then, so the ID is still the answer.
+    const read = await this.#reloadTree();
+    if (key !== this.#key) {
+      throw stale();
+    }
+    if (!read && checked.op === "chat") {
+      this.#addChat(changed, checked);
+    }
+    return changed;
+  };
+
+  /**
+   * Puts chat `id`, which the engine just created as asked, in the tree
+   * whose reload failed, so it can be opened. The next tree read replaces
+   * it with what the engine says, also when the chat is archived or gone.
+   */
+  #addChat(id: number, asked: Extract<TreeChange, { op: "chat" }>): void {
+    const tree = this.#tree;
+    if (tree === null || tree.chats.some((chat) => chat.id === id)) {
+      return;
+    }
+    const chat: ChatRoom = {
+      id,
+      botId: asked.bot_id,
+      members: asked.members,
+      title: asked.title,
+      folderId: asked.folder_id,
+      pinned: false,
+      archived: false,
+      activity: this.#activity.get(id) ?? 0,
+    };
+    this.#tree = {
+      ...tree,
+      chats: [...tree.chats, chat],
+      ...(tree.order === undefined
+        ? {}
+        : { order: [{ kind: "chat" as const, id }, ...tree.order] }),
+    };
+    this.#emit();
+  }
+
+  /**
+   * Reloads the tree; resolves once this read or a newer one settled, to
+   * whether it was read.
+   */
+  #reloadTree(): Promise<boolean> {
+    this.#fetch("tree");
+    if (this.#key === "") {
+      return Promise.resolve(false);
+    }
+    const request = this.#requests.tree;
+    return new Promise<boolean>((done) => {
+      this.#treeWaiters.push({ request, done });
+    });
+  }
+
+  readonly history = async (
+    sessionId: bigint,
+    page: HistoryPage,
+  ): Promise<ChatHistory> => {
+    const key = this.#key;
+    const log = this.#log;
+    const fresh = () => key !== "" && key === this.#key && log === this.#log;
+    if (!fresh()) {
+      throw new api.RequestError(0, "stale");
+    }
+    let next = page;
+    for (;;) {
+      let result: ChatHistory;
+      try {
+        result = await api.loadHistory(key, sessionId, next);
+      } catch (error) {
+        if (!fresh()) {
+          throw new api.RequestError(0, "stale");
+        }
+        if (error instanceof api.RequestError && error.status === 401) {
+          this.#forget(MESSAGES.unauthorized);
+        }
+        throw error;
+      }
+      if (!fresh()) {
+        throw new api.RequestError(0, "stale");
+      }
+      const events = result.events.filter((event) => event.kind !== CHANNEL);
+      const edge = result.events.at("before" in next ? 0 : -1);
+      if (events.length > 0 || !result.more || edge === undefined) {
+        return { events, more: result.more };
+      }
+      // Nothing to show on this page, but more past it: go on from its end.
+      next =
+        "before" in next ? { before: edge.cursor } : { after: edge.cursor };
+    }
   };
 
   #build(): Snapshot {
@@ -332,6 +607,15 @@ export class EngineClient {
       nodes: this.#nodes,
       devices: this.#devices,
       events: this.#published,
+      // Without the bots that own its chats a tree would look empty.
+      tree: this.#botsRead ? this.#tree : null,
+      tail:
+        this.#start === null
+          ? null
+          : this.#start > this.#cut
+            ? this.#start
+            : this.#cut,
+      log: this.#log,
     };
   }
 
@@ -470,7 +754,7 @@ export class EngineClient {
       undone = false;
     }
     this.#pairing = false;
-    this.#error = undone ? error : MESSAGES.stranded(paired.id);
+    this.#error = undone ? error : MESSAGES.stranded;
     this.#emit();
   }
 
@@ -502,14 +786,30 @@ export class EngineClient {
   #clearData(): void {
     this.#deviceId = 0n;
     this.#bots = [];
+    this.#botsRead = false;
     this.#nodes = [];
     this.#devices = [];
+    this.#tree = null;
+    this.#unread.clear();
+    // Replies to tree requests sent before are dropped.
+    this.#requests.tree += 1;
+    this.#release(this.#requests.tree, false);
     this.#events = [];
     this.#open.clear();
     this.#published = [];
-    this.#cursor = 0n;
+    this.#restart();
     this.#failures = 0;
     this.#reset = false;
+  }
+
+  /** Forgets the stream position, so the next replay starts from zero. */
+  #restart(): void {
+    this.#cursor = 0n;
+    this.#start = null;
+    this.#replay = [];
+    this.#cut = 0n;
+    this.#log += 1;
+    this.#activity.clear();
   }
 
   readonly #onOnline = (): void => {
@@ -581,6 +881,7 @@ export class EngineClient {
     const socket = this.#socket;
     this.#socket = null;
     this.#ready = false;
+    this.#accountOverride = false;
     window.clearTimeout(this.#retry);
     window.clearInterval(this.#watchdog);
     window.clearInterval(this.#poll);
@@ -612,7 +913,9 @@ export class EngineClient {
       this.#connect();
     } else {
       this.#failures += 1;
-      this.#error ??= MESSAGES.unreachable;
+      if (this.#error === null || this.#error === MESSAGES.unanswered) {
+        this.#error = MESSAGES.unreachable;
+      }
       const delay = Math.min(
         RETRY_MAX_MS,
         RETRY_BASE_MS * 2 ** Math.min(this.#failures - 1, 16),
@@ -650,15 +953,30 @@ export class EngineClient {
           return;
         }
         this.#ready = true;
+        this.#accountOverride = payload.value.chatAccountOverride;
         this.#failures = 0;
         this.#error = null;
         this.#deviceId = payload.value.deviceId;
         if (payload.value.cursor > this.#cursor) {
           this.#cursor = payload.value.cursor;
         }
+        if (this.#start === null) {
+          // Fewer events than the window: the replay was the whole log.
+          // Otherwise the window starts no later than the last
+          // `RECENT_EVENTS` replayed, even with older open turns' starts
+          // ahead of it and new events after it.
+          this.#start =
+            this.#replay.length < RECENT_EVENTS ? 0n : (this.#replay[0] ?? 0n);
+          this.#replay = [];
+        }
         this.#poll = window.setInterval(() => {
-          this.#fetch("nodes");
-          this.#fetch("devices");
+          for (const resource of new Set<Resource>([
+            "nodes",
+            "devices",
+            ...this.#unread,
+          ])) {
+            this.#fetch(resource);
+          }
         }, POLL_MS);
         this.#published = this.#events.slice();
         this.refresh();
@@ -678,13 +996,30 @@ export class EngineClient {
       return;
     }
     this.#cursor = event.cursor;
+    if (
+      this.#start === null &&
+      this.#replay.push(event.cursor) > RECENT_EVENTS
+    ) {
+      this.#replay.shift();
+    }
+    // It moves the stream's position and the replay's window, nothing else.
+    if (event.kind === CHANNEL) {
+      return;
+    }
+    const room = Number(event.sessionId);
+    const first = room > 0 && !this.#activity.has(room);
+    if (room > 0 && TREE_CHANGES[event.kind] !== true) {
+      this.#activity.set(room, Number(event.cursor));
+    }
     if (event.kind === "ai_started") {
-      this.#open.set(event.sessionId, event.cursor);
+      this.#open.set(turnKey(event), event.cursor);
     } else if (TERMINAL[event.kind] === true) {
-      this.#open.delete(event.sessionId);
+      this.#open.delete(turnKey(event));
     }
     if (event.kind === "assistant") {
-      this.#compact(event.sessionId);
+      // Pieces stay only as the record of a stopped or failed reply, and
+      // other bots' turns running alongside keep all of theirs.
+      compactTurn(this.#events, event);
     }
     this.#events.push(event);
     if (this.#events.length > MAX_EVENTS) {
@@ -695,46 +1030,88 @@ export class EngineClient {
       if (event.kind === "bot" || event.kind === "session") {
         this.#fetch("bots");
       }
+      if (TREE_CHANGES[event.kind] === true) {
+        this.#fetch("tree");
+      } else if (PIECES[event.kind] !== true) {
+        this.#touch(room, event.kind, first);
+      }
       this.#published = this.#events.slice();
       this.#emit();
     }
   }
 
   /**
-   * Drops the `ai_delta` pieces of the session's turn that just completed:
-   * its `assistant_part` and `assistant` events hold the full text, so the
-   * pieces are never shown again. Stopped or failed turns keep theirs as the
-   * only record of the partial reply.
+   * Raises the activity of chat `room` to its newest event, without a reload;
+   * reply pieces are skipped, so a streaming reply keeps the tree as it is.
+   * A first message in a chat still titled as new reloads the tree, which
+   * then shows that message as its title. So does the `first` event of a
+   * chat the tree lacks: a read under way may predate that message.
    */
-  #compact(sessionId: bigint): void {
-    const start = this.#events.findLastIndex(
-      (event) =>
-        event.sessionId === sessionId &&
-        (event.kind === "ai_started" || TERMINAL[event.kind] === true),
-    );
-    const rest = this.#events
-      .splice(start + 1)
-      .filter(
-        (event) => event.sessionId !== sessionId || event.kind !== "ai_delta",
-      );
-    this.#events.push(...rest);
+  #touch(room: number, kind: string, first: boolean): void {
+    const tree = this.#tree;
+    const index = tree?.chats.findIndex((chat) => chat.id === room) ?? -1;
+    const chat = tree?.chats[index];
+    if (tree === null || chat === undefined) {
+      if (first) {
+        this.#fetch("tree");
+      }
+      return;
+    }
+    if (kind === "user" && chat.title === NEW_CHAT_TITLE) {
+      this.#fetch("tree");
+    }
+    const activity = this.#activity.get(room) ?? 0;
+    if (activity > chat.activity) {
+      const chats = tree.chats.slice();
+      chats[index] = { ...chat, activity };
+      this.#tree = { ...tree, chats };
+    }
+  }
+
+  /** Applies a loaded tree with the activity seen since it was read. */
+  #applyTree(tree: ChatTree): void {
+    this.#tree = {
+      ...tree,
+      chats: tree.chats.map((chat) => {
+        const activity = this.#activity.get(chat.id) ?? 0;
+        return activity > chat.activity ? { ...chat, activity } : chat;
+      }),
+    };
+  }
+
+  /**
+   * Settles the tree reloads waiting on `request` or an older one with
+   * whether the tree was `read`.
+   */
+  #release(request: number, read: boolean): void {
+    const waiting = this.#treeWaiters;
+    this.#treeWaiters = waiting.filter((waiter) => waiter.request > request);
+    for (const waiter of waiting) {
+      if (waiter.request <= request) {
+        waiter.done(read);
+      }
+    }
   }
 
   /**
    * Drops the oldest events down to `MAX_EVENTS`. An open turn's
    * `ai_started` and its pieces are kept, so its reply stays whole and can
    * still be stopped; dropping an ended turn's `ai_started` drops the rest of
-   * that turn with it, so no reply is ever shown cut at the front. Only when
-   * open turns alone overflow the cap are their oldest pieces, then their
-   * starts, dropped as well. The scan stops as soon as nothing more must go,
-   * so a full log costs only the few events it looks at.
+   * that turn with it, so no reply is ever shown cut at the front. Turns are
+   * told apart by session and bot, so other bots' turns in a group session
+   * age out on their own. Only when open turns alone overflow the cap are
+   * their oldest pieces, then their starts, dropped as well. The scan stops
+   * as soon as nothing more must go, so a full log costs only the few events
+   * it looks at.
    */
   #trim(): void {
     const events = this.#events;
     let excess = events.length - MAX_EVENTS;
-    // Sessions whose ended turn is being dropped up to its terminal event.
-    const dropping = new Set<bigint>();
+    // Turns, by `turnKey`, being dropped up to their terminal event.
+    const dropping = new Set<string>();
     const kept: Event[] = [];
+    // Newest cursor dropped; the log is whole again after it.
+    let cut = 0n;
     // Events looked at from the front; everything after stays as it is.
     let index = 0;
     for (const event of events) {
@@ -742,18 +1119,21 @@ export class EngineClient {
         break;
       }
       index += 1;
-      const session = event.sessionId;
-      const open = this.#open.get(session);
       const turn = event.kind === "ai_started" || PIECES[event.kind] === true;
       const terminal = TERMINAL[event.kind] === true;
-      // A turn cut off without its terminal event ends at the next start.
+      // Only a turn's own events are looked up by their key.
+      const key = turn || terminal ? turnKey(event) : "";
+      const open = turn ? this.#open.get(key) : undefined;
+      // A turn cut off without its terminal event ends at its bot's next
+      // start.
       if (event.kind === "ai_started") {
-        dropping.delete(session);
+        dropping.delete(key);
       }
-      if (dropping.has(session) && (turn || terminal)) {
+      if ((turn || terminal) && dropping.has(key)) {
         if (terminal) {
-          dropping.delete(session);
+          dropping.delete(key);
         }
+        cut = event.cursor;
         excess -= 1;
       } else if (
         excess <= 0 ||
@@ -762,23 +1142,32 @@ export class EngineClient {
         kept.push(event);
       } else {
         if (event.kind === "ai_started") {
-          dropping.add(session);
+          dropping.add(key);
         }
+        cut = event.cursor;
         excess -= 1;
       }
     }
     events.splice(0, index, ...kept);
     let over = events.length - MAX_EVENTS;
     if (over > 0) {
-      this.#events = events
-        .filter((event) => {
-          if (over > 0 && PIECES[event.kind] === true) {
-            over -= 1;
-            return false;
-          }
-          return true;
-        })
-        .slice(Math.max(over, 0));
+      const rest = events.filter((event) => {
+        if (over > 0 && PIECES[event.kind] === true) {
+          over -= 1;
+          cut = event.cursor > cut ? event.cursor : cut;
+          return false;
+        }
+        return true;
+      });
+      const dropped = Math.max(over, 0);
+      const last = rest[dropped - 1];
+      if (last !== undefined && last.cursor > cut) {
+        cut = last.cursor;
+      }
+      this.#events = rest.slice(dropped);
+    }
+    if (cut >= this.#cut) {
+      this.#cut = cut + 1n;
     }
   }
 
@@ -795,7 +1184,7 @@ export class EngineClient {
         this.#events = [];
         this.#open.clear();
         this.#published = [];
-        this.#cursor = 0n;
+        this.#restart();
       }
       return;
     }
@@ -805,23 +1194,23 @@ export class EngineClient {
 
   /**
    * Runs an authenticated request and applies its result; resolves to
-   * whether the request succeeded.
+   * whether the request succeeded. A failure is reported as by `#report`.
    */
   async #act<T>(
     run: (key: string) => Promise<T>,
     apply: (result: T) => void,
+    showFailure?: (message: string) => boolean,
   ): Promise<boolean> {
     const key = this.#key;
     if (key === "") {
-      this.#error = MESSAGES.notConnected;
-      this.#emit();
+      this.#report(MESSAGES.notConnected, showFailure);
       return false;
     }
     let result: T;
     try {
       result = await run(key);
     } catch (error) {
-      this.#failed(key, error);
+      this.#failed(key, error, showFailure);
       return false;
     }
     if (key !== this.#key) {
@@ -833,7 +1222,11 @@ export class EngineClient {
     return true;
   }
 
-  /** Reloads one resource; only the newest response is applied. */
+  /**
+   * Reloads one resource; only the newest response is applied. While online,
+   * a read that gets no answer is told until every failed read succeeded;
+   * once the connection is lost too, it is that one problem.
+   */
   #fetch(resource: Resource): void {
     const key = this.#key;
     if (key === "") {
@@ -845,14 +1238,43 @@ export class EngineClient {
       key === this.#key && request === this.#requests[resource];
     const failed = (error: unknown) => {
       if (fresh()) {
-        this.#failed(key, error);
+        this.#unread.add(resource);
+        if (error instanceof api.RequestError) {
+          this.#failed(key, error);
+        } else {
+          this.#error ??= this.#ready
+            ? MESSAGES.unanswered
+            : MESSAGES.unreachable;
+          this.#emit();
+        }
+        if (resource === "tree") {
+          this.#release(request, false);
+        }
+      }
+    };
+    const succeeded = () => {
+      this.#unread.delete(resource);
+      if (this.#unread.size === 0 && this.#error === MESSAGES.unanswered) {
+        this.#error = null;
       }
     };
     switch (resource) {
+      case "tree":
+        api.loadTree(key).then((tree) => {
+          if (fresh()) {
+            succeeded();
+            this.#applyTree(tree);
+            this.#emit();
+            this.#release(request, true);
+          }
+        }, failed);
+        return;
       case "bots":
         api.listBots(key).then((bots) => {
           if (fresh()) {
+            succeeded();
             this.#bots = bots;
+            this.#botsRead = true;
             this.#emit();
           }
         }, failed);
@@ -860,6 +1282,7 @@ export class EngineClient {
       case "nodes":
         api.listNodes(key).then((nodes) => {
           if (fresh()) {
+            succeeded();
             this.#nodes = nodes;
             this.#emit();
           }
@@ -868,6 +1291,7 @@ export class EngineClient {
       case "devices":
         api.listDevices(key).then((devices) => {
           if (fresh()) {
+            succeeded();
             this.#devices = devices;
             this.#emit();
           }
@@ -876,19 +1300,29 @@ export class EngineClient {
     }
   }
 
-  #failed(key: string, error: unknown): void {
+  #failed(
+    key: string,
+    error: unknown,
+    showFailure?: (message: string) => boolean,
+  ): void {
     if (key !== this.#key) {
       return;
     }
-    if (error instanceof api.RequestError) {
-      if (error.status === 401) {
-        this.#forget(MESSAGES.unauthorized);
-        return;
-      }
-      this.#error = codeMessage(error.code);
+    if (!(error instanceof api.RequestError)) {
+      this.#report(MESSAGES.requestFailed, showFailure);
+    } else if (error.status === 401) {
+      this.#forget(MESSAGES.unauthorized);
     } else {
-      this.#error = MESSAGES.requestFailed;
+      this.#report(codeMessage(error.code), showFailure);
     }
+  }
+
+  /** Puts `message` in `error`, unless `showFailure` shows it to the user. */
+  #report(message: string, showFailure?: (message: string) => boolean): void {
+    if (showFailure?.(message) === true) {
+      return;
+    }
+    this.#error = message;
     this.#emit();
   }
 }

@@ -18,19 +18,23 @@ export function useEngine(): Engine {
     return client.stop;
   }, [client]);
 
-  return useMemo(
-    () => ({
-      ...snapshot,
+  return useMemo(() => {
+    const { tree, ...rest } = snapshot;
+    return {
+      ...rest,
+      ...(tree === null ? {} : { tree }),
       pair: client.pair,
       disconnect: client.disconnect,
       send: client.send,
       decide: client.decide,
       cancel: client.cancel,
       grant: client.grant,
+      renameNode: client.renameNode,
       revoke: client.revoke,
       createBot: client.createBot,
       refresh: client.refresh,
-    }),
-    [snapshot, client],
-  );
+      changeTree: client.changeTree,
+      history: client.history,
+    };
+  }, [snapshot, client]);
 }
