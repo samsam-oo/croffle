@@ -1,0 +1,1105 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+
+import type {
+  ChatEvent,
+  ChatHistory,
+  Engine,
+  HistoryPage,
+} from "../connection";
+
+import { compactTurn } from "../connection";
+import type { ChatHistories, HeldHistory } from "./histories";
+import { messageAt } from "./linked";
+import { buildTimeline } from "./timeline";
+
+/** Most session events held and shown at once, reply pieces aside. */
+export const WINDOW = 240;
+/** Events of one history page, the engine's limit. */
+export const PAGE = 40;
+/** Most events of a chat kept once it is left, reply pieces included. */
+export const KEPT = 80;
+/** Most text of a chat kept once it is left, in UTF-16 code units. */
+const KEPT_TEXT = 100_000;
+
+/** Event kinds that end an AI turn. */
+const TERMINAL: Readonly<Record<string, true>> = {
+  assistant: true,
+  ai_cancelled: true,
+  ai_failed: true,
+};
+/** Event kinds that carry an open AI turn's reply. */
+const PIECES: Readonly<Record<string, true>> = {
+  ai_delta: true,
+  ai_boundary: true,
+  ai_steered: true,
+  assistant_part: true,
+  ai_fallback: true,
+};
+
+type Direction = "older" | "newer";
+
+interface Request {
+  /**
+   * `latest` loads the page above the live tail, to show both in place of a
+   * window apart from it; `target` loads the window around a message.
+   */
+  readonly page: Direction | "latest" | "target";
+  readonly cursor: bigint;
+}
+
+/** The message asked for by its cursor, and how far finding it got. */
+interface Seek {
+  readonly cursor: bigint;
+  /** `done` once the window showed it, or the reader left for the latest. */
+  readonly status: "loading" | "failed" | "missing" | "done";
+  /** The cursor the message goes by in the window, once found. */
+  readonly at?: bigint;
+  /** Where looking for it goes on when it was not reached yet. */
+  readonly reached?: Search;
+}
+
+/** Events loaded while looking for a message, without a gap. */
+interface Search {
+  /** The logged event asked for. */
+  readonly target: ChatEvent;
+  /** The cursor its message goes by in `events`; null while not shown. */
+  readonly at: bigint | null;
+  /** At most `WINDOW`, reply pieces aside. */
+  readonly events: readonly ChatEvent[];
+  /** As in `HeldHistory`. */
+  readonly from: bigint;
+  readonly through: bigint;
+  /** Further events exist after `through`. */
+  readonly more: boolean;
+}
+
+/** What the hook remembers for one session of one log. */
+interface State extends HeldHistory {
+  /** Apart from the live tail: events after `through` are not shown. */
+  readonly newer: boolean;
+  readonly request: Request | null;
+  readonly failed: Direction | null;
+  readonly seek: Seek | null;
+}
+
+/** The window as last rendered, read when a page arrives. */
+interface View {
+  readonly state: State;
+  /** The live log and the start of its tail it was built from. */
+  readonly live: readonly ChatEvent[];
+  readonly tail: bigint | null;
+  /** Every session event the window could show, before trimming. */
+  readonly all: readonly ChatEvent[];
+  /** `all` holds every session event from this cursor on; null: unknown. */
+  readonly floor: bigint | null;
+  /** Newest cursor of the live log; `all` is complete up to it unless apart. */
+  readonly last: bigint;
+  /** The window's events: `all` trimmed to `WINDOW` events. */
+  readonly held: readonly ChatEvent[];
+  /** Cursor the next older page lies before; null when there is none. */
+  readonly lower: bigint | null;
+  readonly older: boolean;
+  readonly events: readonly ChatEvent[];
+}
+
+export interface ChatHistoryWindow {
+  /**
+   * The open session's events, oldest first, at most `WINDOW`; at the live
+   * tail also, ahead of them, the live markers from `pinned` they leave out.
+   */
+  readonly events: readonly ChatEvent[];
+  /** Older events exist above `events`. */
+  readonly older: boolean;
+  /** Newer events exist below `events`; false at the live tail. */
+  readonly newer: boolean;
+  readonly loading: Direction | null;
+  readonly failed: Direction | null;
+  /** Loads the page above; a no-op while loading or at the start. */
+  readonly loadOlder: () => void;
+  /** Loads the page below; a no-op while loading or at the live tail. */
+  readonly loadNewer: () => void;
+  /**
+   * Returns to the live tail. When that alone holds few of the session's
+   * events, the window stays until the page above it has loaded too.
+   */
+  readonly jumpToLatest: () => void;
+  /**
+   * Where the message asked for is: on its way, the window staying as it is
+   * until then; not loaded, or not reached yet in a very long reply, see
+   * `retryTarget`; or not in this chat. Null once `events` show it, and
+   * without one.
+   */
+  readonly seeking?: "loading" | "failed" | "missing" | null;
+  /**
+   * The cursor the message asked for goes by in `events`, once found; not
+   * always the one asked for, which may be of an event inside a reply that
+   * went by it while its start was not loaded.
+   */
+  readonly target?: bigint | null;
+  /**
+   * Looks for the message again, from where a very long reply was left; a
+   * no-op unless that failed.
+   */
+  readonly retryTarget?: () => void;
+}
+
+function initial(
+  key: string,
+  log: number,
+  sessionId: bigint,
+  seek: Seek | null = null,
+): State {
+  return {
+    key,
+    log,
+    sessionId,
+    archive: [],
+    from: null,
+    through: 0n,
+    filled: false,
+    newer: false,
+    request: null,
+    failed: null,
+    seek,
+  };
+}
+
+/** Looks for the message at `target` instead of the one before, if any. */
+function aim(state: State, target: bigint | null): State {
+  return {
+    ...state,
+    request: state.request?.page === "target" ? null : state.request,
+    seek: target === null ? null : { cursor: target, status: "loading" },
+  };
+}
+
+/**
+ * Where a session just opened starts: with what was kept of it when it was
+ * left, while that is of the same log and no event between it and the live
+ * tail was dropped; else with the live tail alone.
+ */
+function reopen(
+  histories: ChatHistories | undefined,
+  key: string,
+  log: number,
+  sessionId: bigint,
+  tail: bigint | null,
+): State {
+  const kept = histories?.get(sessionId);
+  return kept?.key === key &&
+    kept.log === log &&
+    tail !== null &&
+    kept.through + 1n >= tail
+    ? { ...kept, newer: false, request: null, failed: null, seek: null }
+    : initial(key, log, sessionId);
+}
+
+/**
+ * Whether an event takes room in the window. The pieces of a reply do not:
+ * most go once it is stored, so messages pushed out by them would come back
+ * when the reply ends.
+ */
+const counts = (event: ChatEvent) => event.kind !== "ai_delta";
+
+/** How many of `events` count, up to `limit`. */
+function countUpTo(events: readonly ChatEvent[], limit: number): number {
+  let count = 0;
+  for (const event of events) {
+    if (counts(event)) {
+      count += 1;
+      if (count === limit) {
+        break;
+      }
+    }
+  }
+  return count;
+}
+
+/** Index from which `events` hold their last `WINDOW` that count. */
+function windowStart(events: readonly ChatEvent[]): number {
+  if (events.length <= WINDOW) {
+    return 0;
+  }
+  let count = 0;
+  return (
+    events.findLastIndex((event) => {
+      count += counts(event) ? 1 : 0;
+      return count > WINDOW;
+    }) + 1
+  );
+}
+
+/** Index up to which `events` hold their first `WINDOW` that count. */
+function windowEnd(events: readonly ChatEvent[]): number {
+  if (events.length <= WINDOW) {
+    return events.length;
+  }
+  let count = 0;
+  const end = events.findIndex((event) => {
+    count += counts(event) ? 1 : 0;
+    return count > WINDOW;
+  });
+  return end === -1 ? events.length : end;
+}
+
+/**
+ * Compacts the turns that completed with `compactTurn`, as in the live log:
+ * their `assistant_part` and `assistant` events hold the full text. Stopped
+ * or failed turns keep their pieces, and turns other bots run alongside in a
+ * group keep theirs until they complete. Repeating it changes nothing, so
+ * it runs again whenever held events and a page or the tail are joined.
+ */
+function compact(events: readonly ChatEvent[]): ChatEvent[] {
+  const kept: ChatEvent[] = [];
+  for (const event of events) {
+    if (event.kind === "assistant") {
+      compactTurn(kept, event);
+    }
+    kept.push(event);
+  }
+  return kept;
+}
+
+const isBoundary = (event: ChatEvent) =>
+  event.kind === "ai_started" || TERMINAL[event.kind] === true;
+
+/**
+ * Indexes of the starts of the turns still open at the end of the session
+ * events `events`, newest first: a group session runs one per answering bot
+ * at once.
+ */
+function openStarts(events: readonly ChatEvent[]): number[] {
+  const starts: number[] = [];
+  const seen = new Set<bigint>();
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event === undefined || !isBoundary(event) || seen.has(event.botId)) {
+      continue;
+    }
+    seen.add(event.botId);
+    if (event.kind === "ai_started") {
+      starts.push(index);
+    }
+  }
+  return starts;
+}
+
+/** Moves a front cut back to the start of the turns still open at the end. */
+function keepOpenTurn(all: readonly ChatEvent[], cut: number): number {
+  const start = openStarts(all).at(-1);
+  return start !== undefined && start < cut ? start : cut;
+}
+
+/**
+ * Hides the turns of the session events `events` cut off at the front, up to
+ * their ends, so no reply shows only its last pieces. A turn starting among
+ * the hidden events hides with them, through its end. Nothing is hidden past
+ * half the window or half a page, so what comes in at the end never hides
+ * more at the front, nor any piece of a turn whose start lies ahead and that
+ * is still open, such as one pinned ahead while other bots end theirs.
+ */
+function dropFront(events: readonly ChatEvent[]): readonly ChatEvent[] {
+  // The last event to hide: the latest end of a turn cut off at the front,
+  // within the first half.
+  const half = countUpTo(events, PAGE) / 2;
+  let last = -1;
+  let seen = 0;
+  // Bots with a start or end in `events`.
+  const bounded = new Set<bigint>();
+  // Each other bot's first piece: its open turn started ahead of `events`.
+  const ahead = new Map<bigint, number>();
+  for (const [index, event] of events.entries()) {
+    const bot = event.botId;
+    seen += counts(event) ? 1 : 0;
+    if (isBoundary(event)) {
+      if (!bounded.has(bot)) {
+        bounded.add(bot);
+        ahead.delete(bot);
+        if (TERMINAL[event.kind] === true && seen <= half) {
+          last = index;
+        }
+      }
+    } else if (
+      PIECES[event.kind] === true &&
+      !bounded.has(bot) &&
+      !ahead.has(bot)
+    ) {
+      ahead.set(bot, index);
+    }
+  }
+  const limit = Math.min(events.length, ...ahead.values());
+  if (last === -1 || last >= limit) {
+    return events;
+  }
+  const running = new Set<bigint>();
+  seen = 0;
+  for (let index = 0; index < limit; index += 1) {
+    const event = events[index];
+    if (event === undefined) {
+      break;
+    }
+    seen += counts(event) ? 1 : 0;
+    if (seen > half) {
+      break;
+    }
+    if (event.kind === "ai_started") {
+      running.add(event.botId);
+    } else if (TERMINAL[event.kind] === true) {
+      running.delete(event.botId);
+    }
+    if (index >= last && running.size === 0) {
+      return events.slice(index + 1);
+    }
+  }
+  return events;
+}
+
+/**
+ * The session's live markers that must stay in reach, oldest first: the
+ * starts of its turns still open, one per answering bot, and its approval
+ * requests still pending, each before cursor `before`; all of them when it
+ * is undefined.
+ */
+function pinned(
+  live: readonly ChatEvent[],
+  sessionId: bigint,
+  before: bigint | undefined,
+): ChatEvent[] {
+  // Each bot's open turn start, by bot.
+  const open = new Map<bigint, ChatEvent>();
+  const pending = new Map<bigint, ChatEvent>();
+  for (const event of live) {
+    if (event.sessionId !== sessionId) {
+      continue;
+    }
+    if (event.kind === "ai_started") {
+      open.set(event.botId, event);
+    } else if (TERMINAL[event.kind] === true) {
+      open.delete(event.botId);
+    } else if (event.kind === "approval_requested") {
+      pending.set(event.approvalId, event);
+    } else if (
+      event.kind === "approval_approved" ||
+      event.kind === "approval_denied"
+    ) {
+      pending.delete(event.approvalId);
+    }
+  }
+  return [...pending.values(), ...open.values()]
+    .filter((event) => before === undefined || event.cursor < before)
+    .sort((a, b) => (a.cursor < b.cursor ? -1 : 1));
+}
+
+/** Puts the live markers `events` leave out ahead of them. */
+function pin(
+  events: readonly ChatEvent[],
+  live: readonly ChatEvent[],
+  sessionId: bigint,
+): readonly ChatEvent[] {
+  const markers = pinned(live, sessionId, events[0]?.cursor);
+  return markers.length > 0 ? [...markers, ...events] : events;
+}
+
+/**
+ * Hides the turns cut off at the end, likewise: from the earliest start of
+ * one in the second half on.
+ */
+function dropEnd(events: readonly ChatEvent[]): readonly ChatEvent[] {
+  let cut = -1;
+  for (const start of openStarts(events)) {
+    if (start * 2 < events.length) {
+      break;
+    }
+    cut = start;
+  }
+  return cut === -1 ? events : events.slice(0, cut);
+}
+
+function build(
+  state: State,
+  live: readonly ChatEvent[],
+  tail: bigint | null,
+  paged: boolean,
+): View {
+  const last = live.at(-1)?.cursor ?? 0n;
+  if (!paged) {
+    const own = live.filter((event) => event.sessionId === state.sessionId);
+    return {
+      state,
+      live,
+      tail: null,
+      all: own,
+      floor: null,
+      last,
+      held: own,
+      lower: null,
+      older: false,
+      events: own,
+    };
+  }
+  // Older events ahead of the tail, such as the start of a turn still open,
+  // are not contiguous with it; history serves them in place, and until then
+  // `pin` shows those still open or pending ahead of the window.
+  const since = tail ?? 0n;
+  const own = live.filter(
+    (event) => event.sessionId === state.sessionId && event.cursor >= since,
+  );
+  let all: readonly ChatEvent[] = own;
+  let floor: bigint | null = tail;
+  if (state.newer) {
+    all = state.archive;
+    floor = state.from;
+  } else if (
+    state.from !== null &&
+    (tail === null || state.through + 1n >= tail)
+  ) {
+    // A held archive joins the tail while no event between them was dropped.
+    const through = state.through;
+    all = compact([
+      ...state.archive,
+      ...own.filter((event) => event.cursor > through),
+    ]);
+    floor = state.from;
+  }
+  const start = state.newer ? 0 : windowStart(all);
+  const cut = start > 0 ? keepOpenTurn(all, start) : 0;
+  const held = cut > 0 ? all.slice(cut) : all;
+  const lower = cut > 0 ? (held[0]?.cursor ?? floor) : floor;
+  const older = lower !== null && lower > 0n && held[0]?.kind !== "session";
+  // While the message asked for is held, no turn is hidden: what it shows by
+  // may lie among the events of other bots' turns cut off at either end.
+  const target = state.seek?.at;
+  const whole =
+    target !== undefined && held.some((event) => event.cursor === target);
+  let events = older && !whole ? dropFront(held) : held;
+  // Apart from the live tail the window shows only what it holds; one
+  // reaching the start already holds every marker.
+  if (state.newer) {
+    events = whole ? events : dropEnd(events);
+  } else if (older) {
+    events = pin(events, live, state.sessionId);
+  }
+  return { state, live, tail, all, floor, last, held, lower, older, events };
+}
+
+/** The live tail alone holds little of a session that has more above. */
+function sparse(view: View): boolean {
+  return view.older && countUpTo(view.held, PAGE) < PAGE;
+}
+
+/**
+ * The view's state holding all that its window at the live tail holds, so
+ * that none of it goes when the live log drops its oldest events.
+ */
+function hold(view: View): State {
+  const { state, held, last, lower } = view;
+  return state.newer || lower === null
+    ? state
+    : {
+        ...state,
+        archive: held,
+        from: lower,
+        through: last > state.through ? last : state.through,
+      };
+}
+
+/** Asks for the page above the window, whose end at `cursor` stays held. */
+function askOlder(view: View, cursor: bigint): State {
+  return {
+    ...hold(view),
+    request: { page: "older", cursor },
+    failed: null,
+  };
+}
+
+/** The cursor an `ai_steered` text names: the message the turn took in. */
+const TAKEN_IN = /^[1-9][0-9]{0,18}(?=:)/;
+
+/** The message that `event` says its turn took in, by its cursor, or null. */
+function takenIn(event: ChatEvent): bigint | null {
+  const named =
+    event.kind === "ai_steered" ? TAKEN_IN.exec(event.text)?.[0] : undefined;
+  return named === undefined ? null : BigInt(named);
+}
+
+/**
+ * The cursor by which `events` show the message that the logged event
+ * `target` names, or null while they do not. `target` itself may be a reply
+ * piece compacted away, or lie before `events` when nothing its turn said
+ * since does: its message is then the first of that turn. In a window
+ * `apart` from the live tail an open reply without words does not show.
+ */
+function locate(
+  events: readonly ChatEvent[],
+  target: ChatEvent,
+  apart: boolean,
+): bigint | null {
+  const items = buildTimeline(events, target.sessionId);
+  const passed = (events[0]?.cursor ?? 0n) > target.cursor;
+  const message = passed
+    ? items.find(
+        (item) =>
+          item.type === "reply" &&
+          item.botId === target.botId &&
+          item.turn === 0n,
+      )
+    : messageAt(
+        items,
+        events.some((event) => event.cursor === target.cursor)
+          ? events
+          : [...events, target],
+        target.cursor,
+      );
+  if (
+    message === undefined ||
+    message === null ||
+    (apart &&
+      message.type === "reply" &&
+      message.state === "streaming" &&
+      message.text.trim() === "" &&
+      message.fallbacks.length === 0)
+  ) {
+    return null;
+  }
+  const at = BigInt(message.key);
+  // The words after a message taken in part from those before it only where
+  // that message is loaded.
+  const taken = passed || at === target.cursor ? null : takenIn(target);
+  return taken === null || events.some((event) => event.cursor === taken)
+    ? at
+    : null;
+}
+
+/** Whether `event` is of an AI turn that `events` do not show the end of. */
+function unfinished(events: readonly ChatEvent[], event: ChatEvent): boolean {
+  return (
+    (event.kind === "ai_started" || PIECES[event.kind] === true) &&
+    !events.some(
+      (other) =>
+        other.cursor > event.cursor &&
+        other.botId === event.botId &&
+        isBoundary(other),
+    )
+  );
+}
+
+type Load = (page: HistoryPage) => Promise<ChatHistory>;
+
+/** Most further pages loaded at once until a message asked for shows. */
+const FURTHER = 20;
+
+/** The cursor from which on the events after a page's start are held. */
+function startOf(page: ChatHistory): bigint {
+  return page.more ? (page.events[0]?.cursor ?? 0n) : 0n;
+}
+
+/**
+ * Loads the page above the event at `cursor` and the one from it on; null
+ * when the session has no such event.
+ */
+async function startSearch(load: Load, cursor: bigint): Promise<Search | null> {
+  const [above, below] = await Promise.all([
+    load({ before: cursor }),
+    load({ after: cursor - 1n }),
+  ]);
+  const target = below.events[0];
+  return target?.cursor === cursor
+    ? {
+        target,
+        at: null,
+        events: compact([...above.events, ...below.events]),
+        from: startOf(above),
+        through: below.events.at(-1)?.cursor ?? cursor,
+        more: below.more,
+      }
+    : null;
+}
+
+/**
+ * Goes on from `search` until its events show the message, `FURTHER` pages
+ * at most and while `wanted`; `at` stays null when they do not yet. A reply
+ * shows where its first words come, which may be many tool calls after the
+ * event it goes by: the window slides down its turn, never past the turn's
+ * end. One that took a message in shows below that message, which may lie
+ * many pieces above; where that is out of reach, the window starts at the
+ * words after it. Null when the event names no message shown.
+ */
+async function continueSearch(
+  load: Load,
+  search: Search,
+  wanted: () => boolean,
+): Promise<Search | null> {
+  const { target } = search;
+  const taken = takenIn(target);
+  let { events, from, through, more } = search;
+  for (let left = FURTHER; ; left -= 1) {
+    const at = locate(events, target, more);
+    if (at !== null) {
+      return { target, at, events, from, through, more };
+    }
+    if (taken !== null && taken < from && from < target.cursor) {
+      if (left <= 0 || countUpTo(events, WINDOW) + PAGE > WINDOW) {
+        events = events.filter((event) => event.cursor >= target.cursor);
+        from = target.cursor;
+      } else {
+        const page = await load({ before: from });
+        events = compact([...page.events, ...events]);
+        from = startOf(page);
+      }
+    } else if (!more || !unfinished(events, target)) {
+      return null;
+    } else if (left <= 0 || !wanted()) {
+      return { target, at, events, from, through, more };
+    } else {
+      const page = await load({ after: through });
+      events = compact([...events, ...page.events]);
+      through = page.events.at(-1)?.cursor ?? through;
+      more = page.more;
+      const start = windowStart(events);
+      if (start > 0) {
+        events = events.slice(start);
+        from = events[0]?.cursor ?? from;
+      }
+    }
+  }
+}
+
+/** Starts looking for the message asked for, unless the window shows it. */
+function startSeek(
+  view: View,
+  seek: Seek,
+  online: boolean,
+  paged: boolean,
+): State {
+  const { state, held, tail } = view;
+  const event = held.find(({ cursor }) => cursor === seek.cursor);
+  const at = event === undefined ? null : locate(held, event, state.newer);
+  if (at !== null) {
+    return { ...state, seek: { ...seek, status: "done", at } };
+  }
+  if (!paged) {
+    return { ...state, seek: { ...seek, status: "missing" } };
+  }
+  return online && tail !== null
+    ? {
+        ...state,
+        request: { page: "target", cursor: seek.cursor },
+        failed: null,
+      }
+    : state;
+}
+
+/**
+ * What the state becomes by itself; the same state when nothing is due. It
+ * looks for the message asked for first, ahead of any page under way. At the
+ * live tail it drops history that no longer joins the tail, loads one page
+ * above a sparse one, and takes the live events in well before the live log
+ * drops them, once they outnumber what still joins the two.
+ */
+function advance(view: View, online: boolean, paged: boolean): State {
+  const { state, tail, last, lower } = view;
+  const { seek } = state;
+  if (seek?.status === "loading" && state.request?.page !== "target") {
+    const started = startSeek(view, seek, online, paged);
+    if (started !== state) {
+      return started;
+    }
+  }
+  if (state.newer || state.request !== null || tail === null) {
+    return state;
+  }
+  if (state.from !== null && state.through + 1n < tail) {
+    return initial(state.key, state.log, state.sessionId, seek);
+  }
+  if (
+    online &&
+    !state.filled &&
+    state.failed === null &&
+    lower !== null &&
+    sparse(view)
+  ) {
+    return askOlder(view, lower);
+  }
+  return state.from !== null &&
+    last > state.through &&
+    last - state.through > state.through - tail
+    ? hold(view)
+    : state;
+}
+
+/**
+ * The end of the window at the live tail, to keep once the chat is left: at
+ * most `KEPT` events and `KEPT_TEXT` of text. Null when there is none, or
+ * when that would cut a reply still coming in.
+ */
+function recent(view: View): HeldHistory | null {
+  const { state, live, held, lower, last } = view;
+  if (state.newer || lower === null) {
+    return null;
+  }
+  let text = 0;
+  let cut = held.length;
+  while (cut > 0 && held.length - cut < KEPT) {
+    text += held[cut - 1]?.text.length ?? 0;
+    if (text > KEPT_TEXT) {
+      break;
+    }
+    cut -= 1;
+  }
+  let from = lower;
+  if (cut > 0) {
+    const first = held[cut];
+    if (
+      first === undefined ||
+      pinned(live, state.sessionId, first.cursor).some(
+        (event) => event.kind === "ai_started",
+      )
+    ) {
+      return null;
+    }
+    from = first.cursor;
+  }
+  return {
+    key: state.key,
+    log: state.log,
+    sessionId: state.sessionId,
+    archive: cut > 0 ? held.slice(cut) : held,
+    from,
+    through: last > state.through ? last : state.through,
+    filled: state.filled,
+  };
+}
+
+/** Adds the page above, trimming the far end past `WINDOW`. */
+function addOlder(view: View, before: bigint, page: ChatHistory): State {
+  const { state } = view;
+  if (view.floor === null || view.floor > before) {
+    // The window no longer reaches the page: drop it.
+    return { ...state, request: null };
+  }
+  let archive = compact([
+    ...page.events,
+    ...view.all.filter((event) => event.cursor >= before),
+  ]);
+  let through = state.newer
+    ? state.through
+    : view.last > state.through
+      ? view.last
+      : state.through;
+  let newer = state.newer;
+  const end = windowEnd(archive);
+  if (end < archive.length) {
+    archive = archive.slice(0, end);
+    through = archive.at(-1)?.cursor ?? through;
+    newer = true;
+  }
+  return {
+    ...state,
+    archive,
+    from: page.more ? (page.events[0]?.cursor ?? 0n) : 0n,
+    through,
+    filled: true,
+    newer,
+    request: null,
+    failed: null,
+  };
+}
+
+/** Adds the page below, trimming the far end past `WINDOW`. */
+function addNewer(
+  view: View,
+  after: bigint,
+  page: ChatHistory,
+  last: bigint,
+): State {
+  const { state } = view;
+  if (!state.newer || state.through !== after) {
+    return { ...state, request: null };
+  }
+  let archive = compact([...state.archive, ...page.events]);
+  let from = state.from;
+  const start = windowStart(archive);
+  if (start > 0) {
+    archive = archive.slice(start);
+    from = archive[0]?.cursor ?? from;
+  }
+  const end = page.events.at(-1)?.cursor ?? after;
+  return {
+    ...state,
+    archive,
+    from,
+    // Nothing more after the page: the session had no events between it and
+    // the live log's newest cursor when the page was asked for.
+    through: page.more ? end : end > last ? end : last,
+    newer: page.more,
+    request: null,
+    failed: null,
+  };
+}
+
+/**
+ * Shows the message asked for among the events found, or stays when it was
+ * not found or not reached yet. `last` is the live log's newest cursor when
+ * they were asked for.
+ */
+function addTarget(
+  view: View,
+  cursor: bigint,
+  found: Search | null,
+  last: bigint,
+): State {
+  const { state, tail } = view;
+  if (found === null) {
+    return { ...state, request: null, seek: { cursor, status: "missing" } };
+  }
+  const { at, events, from, more } = found;
+  if (at === null) {
+    return {
+      ...state,
+      request: null,
+      seek: { cursor, status: "failed", reached: found },
+    };
+  }
+  const through = more || found.through > last ? found.through : last;
+  return {
+    ...state,
+    archive: events,
+    from,
+    through,
+    filled: true,
+    // Apart also when the live log dropped events since they were loaded.
+    newer: more || tail === null || through + 1n < tail,
+    request: null,
+    failed: null,
+    seek: { cursor, status: "done", at },
+  };
+}
+
+/**
+ * The open session's chat as a bounded window of its events: the live tail
+ * of `engine.events`, extended upward with history pages on request. Paging
+ * away from the live tail keeps at most `WINDOW` events, trimming the far
+ * end, and then shows no live events until paged back or `jumpToLatest`.
+ * At the live tail, an open turn's start and pending approval requests the
+ * window leaves out still show ahead of it.
+ * A sparse session on a truncated tail loads one page above by itself.
+ * History loaded onto the live tail stays while the live log drops its
+ * oldest events, and with `histories` the window's end is there again when
+ * the user comes back to the session.
+ * With `target`, the cursor a message goes by, the window moves to that
+ * message once, unless it already shows it; paging goes on from there.
+ * Without `engine.history` it is the session's live events, unbounded.
+ */
+export function useChatHistory(
+  engine: Engine,
+  sessionId: bigint,
+  histories?: ChatHistories,
+  target: bigint | null = null,
+): ChatHistoryWindow {
+  const { key, history, status } = engine;
+  const log = engine.log ?? 0;
+  const tail = engine.tail === undefined ? 0n : engine.tail;
+  const [stored, setState] = useState(() =>
+    reopen(histories, key, log, sessionId, tail),
+  );
+  let state = stored;
+  if (
+    stored.key !== key ||
+    stored.log !== log ||
+    stored.sessionId !== sessionId
+  ) {
+    state = reopen(histories, key, log, sessionId, tail);
+  }
+  if ((state.seek?.cursor ?? null) !== target) {
+    state = aim(state, target);
+  }
+  if (state !== stored) {
+    setState(state);
+  }
+  const paged = history !== undefined;
+  const online = status === "online";
+  const view = useMemo(
+    () => build(state, engine.events, tail, paged),
+    [state, engine.events, tail, paged],
+  );
+  const advanced = advance(view, online, paged);
+  if (advanced !== state) {
+    setState(advanced);
+  }
+  const latest = useRef(view);
+  useEffect(() => {
+    latest.current = view;
+  });
+
+  // Runs with the last view of the session left, before the next one's.
+  useEffect(
+    () => () => {
+      const kept = recent(latest.current);
+      if (kept !== null) {
+        histories?.keep(kept);
+      }
+    },
+    [histories, key, log, sessionId],
+  );
+
+  const { request } = state;
+  const asked = request?.page;
+  const cursor = request?.cursor;
+
+  // One request at a time; a new session, key, or log drops it unheard.
+  useEffect(() => {
+    if (history === undefined || asked === undefined || cursor === undefined) {
+      return;
+    }
+    let active = true;
+    const last = latest.current.last;
+    if (asked === "target") {
+      const settle = (change: (now: View) => State) => {
+        if (active) {
+          const now = latest.current;
+          const next = change(now);
+          setState((prev) => (prev === now.state ? next : prev));
+        }
+      };
+      const load: Load = (page) => history(sessionId, page);
+      const reached = latest.current.state.seek?.reached;
+      const started =
+        reached === undefined
+          ? startSearch(load, cursor)
+          : Promise.resolve(reached);
+      started
+        .then((search) =>
+          search === null ? null : continueSearch(load, search, () => active),
+        )
+        .then(
+          (found) => {
+            settle((now) => addTarget(now, cursor, found, last));
+          },
+          () => {
+            settle(({ state: now }) => ({
+              ...now,
+              request: null,
+              seek: { ...now.seek, cursor, status: "failed" },
+            }));
+          },
+        );
+      return () => {
+        active = false;
+      };
+    }
+    const page = asked === "newer" ? { after: cursor } : { before: cursor };
+    history(sessionId, page).then(
+      (result) => {
+        if (!active) {
+          return;
+        }
+        const now = latest.current;
+        const next =
+          asked === "newer"
+            ? addNewer(now, cursor, result, last)
+            : addOlder(
+                asked === "older"
+                  ? now
+                  : build(
+                      initial(key, log, sessionId, now.state.seek),
+                      now.live,
+                      now.tail,
+                      true,
+                    ),
+                cursor,
+                result,
+              );
+        setState((prev) => (prev === now.state ? next : prev));
+      },
+      () => {
+        if (!active) {
+          return;
+        }
+        const now = latest.current;
+        setState((prev) =>
+          prev !== now.state
+            ? prev
+            : asked === "latest"
+              ? // The live tail still shows, with a retry for what is above.
+                {
+                  ...initial(key, log, sessionId, prev.seek),
+                  failed: "older",
+                }
+              : { ...prev, request: null, failed: asked },
+        );
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [history, key, log, sessionId, asked, cursor]);
+
+  const lower = view.lower;
+  const loadOlder = () => {
+    if (!paged || request !== null || !view.older || lower === null) {
+      return;
+    }
+    setState((prev) => (prev === state ? askOlder(view, lower) : prev));
+  };
+  const loadNewer = () => {
+    if (!paged || request !== null || !state.newer) {
+      return;
+    }
+    setState((prev) =>
+      prev === state
+        ? {
+            ...prev,
+            request: { page: "newer", cursor: prev.through },
+            failed: null,
+          }
+        : prev,
+    );
+  };
+  const jumpToLatest = () => {
+    if (asked === "latest") {
+      return;
+    }
+    // Leaving for the latest messages also gives up on the one asked for.
+    const seek: Seek | null =
+      target === null ? null : { cursor: target, status: "done" };
+    const fresh = initial(key, log, sessionId, seek);
+    const end = build(fresh, engine.events, tail, paged);
+    setState(
+      online && end.lower !== null && sparse(end)
+        ? {
+            ...state,
+            request: { page: "latest", cursor: end.lower },
+            failed: null,
+            seek,
+          }
+        : fresh,
+    );
+  };
+  const retryTarget = () => {
+    setState((prev) =>
+      prev === state && prev.seek?.status === "failed"
+        ? { ...prev, seek: { ...prev.seek, status: "loading" } }
+        : prev,
+    );
+  };
+  const seeking = state.seek?.status ?? "done";
+
+  return {
+    events: view.events,
+    older: view.older,
+    newer: paged && state.newer,
+    loading:
+      asked === undefined || asked === "target"
+        ? null
+        : asked === "older"
+          ? "older"
+          : "newer",
+    failed: state.failed,
+    loadOlder,
+    loadNewer,
+    jumpToLatest,
+    seeking: seeking === "done" ? null : seeking,
+    target: state.seek?.at ?? null,
+    retryTarget,
+  };
+}
