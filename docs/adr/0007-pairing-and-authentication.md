@@ -8,6 +8,12 @@
   [Owner clarification (2026-12-19)](#owner-clarification-2026-12-19-persistent-device-keys);
   the implementation defaults are in the proposed
   [0018](0018-m4-app-client-shell-and-device-credentials.md).
+- Note (2026-12-20): the owner directed that the approval system stays
+  but that risky actions are allowed by default without asking; the
+  proposed [0046](0046-automatic-approval-by-default.md) drafts this as
+  `CROFFLE_APPROVAL_MODE=auto` (default) or `manual`, where "only risky
+  actions require explicit user approval" below holds only in manual
+  mode. This ADR's text is unchanged.
 
 ## Context
 

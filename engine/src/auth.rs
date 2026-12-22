@@ -14,6 +14,14 @@
 //! engine instances. Devices in the app may also mint node tokens, never
 //! device tokens; at most [`MAX_NODE_INVITES`] of those can be unexpired
 //! at once. Nothing here logs.
+//!
+//! For the device list, each row keeps only the latest client address and
+//! coarse [`Client`] description, set by pairing and replaced by every
+//! authenticated connection, plus the time of that connection and, for a
+//! node, the host name it reported then. A node's `name` is the user's
+//! (see [`crate::nodes`]); nothing here changes it. Revoking
+//! deletes the row; only its numeric ID stays, in `croffle.actors`, for
+//! history.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -24,6 +32,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 use crate::Fault;
+use crate::user_agent::Client;
 
 const SECRET_BYTES: usize = 32;
 /// Redemption attempts allowed per source in one window.
@@ -98,12 +107,69 @@ impl fmt::Debug for Credentials {
     }
 }
 
-/// A paired device or node as listed, without key material.
+/// Where a pairing or connection came from: the admitted client address
+/// and, when recognized, the coarse client. A bare address converts into
+/// one without a client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Contact {
+    pub ip: IpAddr,
+    pub client: Option<Client>,
+}
+
+impl From<IpAddr> for Contact {
+    fn from(ip: IpAddr) -> Self {
+        Self { ip, client: None }
+    }
+}
+
+/// An active device or node as listed, without key material. Times are
+/// Unix milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
     pub id: i64,
     pub kind: Kind,
-    pub revoked: bool,
+    pub paired_at: i64,
+    /// Address of the last authenticated connection, or of the pairing
+    /// before the first one; `None` for rows paired before it was kept.
+    pub last_ip: Option<IpAddr>,
+    /// [`Client`] label of the same request; always `None` for nodes.
+    pub client: Option<String>,
+    /// Last authenticated `/ws` (device) or `/node` (node) connection.
+    pub last_connected_at: Option<i64>,
+    /// Name the user gave a node; always `None` for devices.
+    pub name: Option<String>,
+    /// Host name a node reported on its last connection; always `None` for
+    /// devices.
+    pub hostname: Option<String>,
+}
+
+type ListedRow = (
+    i64,
+    bool,
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+);
+
+impl From<ListedRow> for DeviceInfo {
+    fn from(
+        (id, node, paired_at, last_ip, client, last_connected_at, name, hostname): ListedRow,
+    ) -> Self {
+        Self {
+            id,
+            kind: Kind::from_node(node),
+            paired_at,
+            // The column only holds host addresses, which always parse.
+            last_ip: last_ip.and_then(|ip| ip.parse().ok()),
+            client,
+            last_connected_at,
+            name,
+            hostname,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -164,12 +230,19 @@ impl Auth {
         Ok(hex::encode(token))
     }
 
-    /// Consumes a pairing token for `kind` from `ip` and creates a device
-    /// of that kind. A token of another kind is `Unauthorized`, like an
-    /// unknown one, and stays unused. Every attempt counts against the
-    /// limiter before the token is looked at; a limited attempt leaves the
-    /// token unused.
-    pub async fn redeem(&self, token: &str, kind: Kind, ip: IpAddr) -> Result<Credentials, Fault> {
+    /// Consumes a pairing token for `kind` from `from` and creates a
+    /// device of that kind, recording its address and, for a device, its
+    /// client. A token of another kind is `Unauthorized`, like an unknown
+    /// one, and stays unused. Every attempt counts against the limiter
+    /// before the token is looked at; a limited attempt leaves the token
+    /// unused.
+    pub async fn redeem(
+        &self,
+        token: &str,
+        kind: Kind,
+        from: impl Into<Contact>,
+    ) -> Result<Credentials, Fault> {
+        let Contact { ip, client } = from.into();
         self.admit(ip).await?;
         let hash = decode(token).ok_or(Fault::Unauthorized)?;
         let key = secret()?;
@@ -180,13 +253,17 @@ impl Auth {
             "WITH token AS ( \
                  DELETE FROM croffle.pairing_tokens \
                  WHERE hash = $1 AND kind = $2 AND expires_at > now() RETURNING kind) \
-             INSERT INTO croffle.devices (kind, key_hash) \
-             SELECT kind, $3 FROM token \
+             INSERT INTO croffle.devices (kind, key_hash, last_ip, client) \
+             SELECT kind, $3, CAST($4::text AS inet), \
+                    CASE WHEN kind = 'device' THEN $5::text END \
+             FROM token \
              RETURNING id",
         )
         .bind(hash.as_slice())
         .bind(kind.as_str())
         .bind(digest(&key).as_slice())
+        .bind(ip.to_canonical().to_string())
+        .bind(client.map(|client| client.to_string()))
         .fetch_optional(&self.pool)
         .await?
         .ok_or(Fault::Unauthorized)?;
@@ -201,14 +278,12 @@ impl Auth {
     /// are all `Unauthorized`.
     pub async fn verify(&self, key: &str) -> Result<Principal, Fault> {
         let hash = decode(key).ok_or(Fault::Unauthorized)?;
-        let (id, node): (i64, bool) = sqlx::query_as(
-            "SELECT id, kind = 'node' FROM croffle.devices \
-             WHERE key_hash = $1 AND revoked_at IS NULL",
-        )
-        .bind(hash.as_slice())
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(Fault::Unauthorized)?;
+        let (id, node): (i64, bool) =
+            sqlx::query_as("SELECT id, kind = 'node' FROM croffle.devices WHERE key_hash = $1")
+                .bind(hash.as_slice())
+                .fetch_optional(&self.pool)
+                .await?
+                .ok_or(Fault::Unauthorized)?;
         Ok(Principal {
             id,
             kind: Kind::from_node(node),
@@ -218,13 +293,12 @@ impl Auth {
     /// Confirms that `device_id` is still active and of `kind`: unknown or
     /// revoked is `Unauthorized`, another kind is `Forbidden`.
     pub async fn check(&self, device_id: i64, kind: Kind) -> Result<(), Fault> {
-        let node: bool = sqlx::query_scalar(
-            "SELECT kind = 'node' FROM croffle.devices WHERE id = $1 AND revoked_at IS NULL",
-        )
-        .bind(device_id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(Fault::Unauthorized)?;
+        let node: bool =
+            sqlx::query_scalar("SELECT kind = 'node' FROM croffle.devices WHERE id = $1")
+                .bind(device_id)
+                .fetch_optional(&self.pool)
+                .await?
+                .ok_or(Fault::Unauthorized)?;
         if Kind::from_node(node) == kind {
             Ok(())
         } else {
@@ -232,41 +306,70 @@ impl Auth {
         }
     }
 
-    /// Revokes a device or node for good, by the operator or from the app
-    /// by an authenticated device, and answers it. Repeating it is a no-op;
-    /// an unknown ID is `Invalid`.
-    pub async fn revoke(&self, device_id: i64) -> Result<DeviceInfo, Fault> {
-        let (id, node): (i64, bool) = sqlx::query_as(
-            "UPDATE croffle.devices SET revoked_at = coalesce(revoked_at, now()) \
-             WHERE id = $1 RETURNING id, kind = 'node'",
+    /// Records an authenticated connection of `device_id` from `from`:
+    /// replaces its address, for a device its client (cleared when
+    /// unrecognized), and for a node its `hostname` (cleared when `None`),
+    /// and sets the connection time. A revoked or unknown row is left alone
+    /// and is `Unauthorized`.
+    pub async fn connected(
+        &self,
+        device_id: i64,
+        from: impl Into<Contact>,
+        hostname: Option<&str>,
+    ) -> Result<(), Fault> {
+        let Contact { ip, client } = from.into();
+        let updated = sqlx::query(
+            "UPDATE croffle.devices \
+             SET last_ip = CAST($2::text AS inet), \
+                 client = CASE WHEN kind = 'device' THEN $3::text END, \
+                 hostname = CASE WHEN kind = 'node' THEN $4::text END, \
+                 last_connected_at = now() \
+             WHERE id = $1",
         )
         .bind(device_id)
-        .fetch_optional(&self.pool)
+        .bind(ip.to_canonical().to_string())
+        .bind(client.map(|client| client.to_string()))
+        .bind(hostname)
+        .execute(&self.pool)
         .await?
-        .ok_or(Fault::Invalid)?;
-        Ok(DeviceInfo {
-            id,
-            kind: Kind::from_node(node),
-            revoked: true,
-        })
+        .rows_affected();
+        if updated == 0 {
+            return Err(Fault::Unauthorized);
+        }
+        Ok(())
     }
 
-    /// Every paired device and node, oldest first, for the operator and
+    /// Revokes a device or node for good, by the operator or from the app
+    /// by an authenticated device: deletes its row, key digest and details
+    /// included, and with a node its grant. Its ID stays only as an actor
+    /// in history. Repeating it, also concurrently, succeeds again; an ID
+    /// that was never paired is `Invalid`.
+    pub async fn revoke(&self, device_id: i64) -> Result<(), Fault> {
+        let known: bool = sqlx::query_scalar(
+            "WITH gone AS (DELETE FROM croffle.devices WHERE id = $1 RETURNING id) \
+             SELECT EXISTS (SELECT 1 FROM gone) \
+                 OR EXISTS (SELECT 1 FROM croffle.actors WHERE id = $1)",
+        )
+        .bind(device_id)
+        .fetch_one(&self.pool)
+        .await?;
+        if known { Ok(()) } else { Err(Fault::Invalid) }
+    }
+
+    /// Every active device and node, oldest first, for the operator and
     /// for authenticated devices in the app.
     pub async fn devices(&self) -> Result<Vec<DeviceInfo>, Fault> {
-        let rows: Vec<(i64, bool, bool)> = sqlx::query_as(
-            "SELECT id, kind = 'node', revoked_at IS NOT NULL FROM croffle.devices ORDER BY id",
+        let rows: Vec<ListedRow> = sqlx::query_as(
+            "SELECT id, kind = 'node', \
+                    floor(extract(epoch FROM created_at) * 1000)::bigint, \
+                    host(last_ip), client, \
+                    floor(extract(epoch FROM last_connected_at) * 1000)::bigint, \
+                    name, hostname \
+             FROM croffle.devices ORDER BY id",
         )
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(id, node, revoked)| DeviceInfo {
-                id,
-                kind: Kind::from_node(node),
-                revoked,
-            })
-            .collect())
+        Ok(rows.into_iter().map(DeviceInfo::from).collect())
     }
 
     /// Counts one redemption attempt from `ip`, or refuses it with
@@ -311,19 +414,19 @@ impl Auth {
     }
 }
 
-fn secret() -> Result<[u8; SECRET_BYTES], Fault> {
+pub(crate) fn secret() -> Result<[u8; SECRET_BYTES], Fault> {
     let mut bytes = [0; SECRET_BYTES];
     getrandom::fill(&mut bytes).map_err(|_| Fault::Unavailable)?;
     Ok(bytes)
 }
 
-fn digest(secret: &[u8]) -> [u8; 32] {
+pub(crate) fn digest(secret: &[u8]) -> [u8; 32] {
     Sha256::digest(secret).into()
 }
 
 /// Digest of a token or key in its only accepted form: exactly 64
 /// lowercase hex characters.
-fn decode(text: &str) -> Option<[u8; 32]> {
+pub(crate) fn decode(text: &str) -> Option<[u8; 32]> {
     if text.len() != SECRET_BYTES * 2
         || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
@@ -336,7 +439,7 @@ fn decode(text: &str) -> Option<[u8; 32]> {
 
 /// Limiter key: the IPv4 address (also when IPv4-mapped), or the IPv6 /64
 /// network, since one IPv6 host usually controls a whole /64.
-fn source(ip: IpAddr) -> [u8; 16] {
+pub(crate) fn source(ip: IpAddr) -> [u8; 16] {
     match ip.to_canonical() {
         IpAddr::V4(v4) => v4.to_ipv6_mapped().octets(),
         IpAddr::V6(v6) => {

@@ -23,6 +23,19 @@
   안해도될듯 디비에서 완전 삭제해도될듯"). That direction replaces the
   earlier draft's revoked section, its `revoked` and `revoked_at`
   fields, and its retention of revoked rows.
+- Note (2026-12-20, later): at the user's request the Devices shortcut
+  at the foot of the left pane was removed as redundant, so item 11's
+  list is shown only in Settings → Devices; the list itself is
+  unchanged. The text below is unchanged.
+- Amended in part by: [0072](0072-node-names.md) (proposed), for nodes
+  only: item 6 (entries gain `name` and `hostname`), item 7 (a node's
+  connection also records its host name), and item 11 (a node is shown by
+  its name or host name, and renamed in its details). The rest of this
+  ADR stands.
+- Superseded in part by: [0083](0083-names-instead-of-internal-ids.md)
+  (proposed; the owner directed on 2026-12-22 that the app show no
+  internal IDs), only in item 11: neither the row nor the details show an
+  ID. The rest of this ADR stands.
 - Owner direction, as above: identifying details and a cleaner list;
   no revoked entries in the list; revoked devices removed from the
   database. Drafted for this change and not approved by the owner:
