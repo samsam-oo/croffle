@@ -1,11 +1,25 @@
 import { create } from "@bufbuild/protobuf";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 
 import { EventSchema } from "../generated/croffle/v1/envelope_pb";
-import type { ChatEvent, Engine } from "../features/connection";
+import { participantsOf, recipientsOf } from "../features/chat/mention";
+import {
+  NEW_CHAT_TITLE,
+  PRIMARY_TITLE,
+  type Bot,
+  type ChatEvent,
+  type ChatFolder,
+  type ChatRoom,
+  type ChatRoot,
+  type ChatTree,
+  type Engine,
+  type TreeChange,
+} from "../features/connection";
+import { RequestError } from "../features/connection/http";
+import { MAX_TITLE_CHARS, checkChange } from "../features/connection/tree";
 
 /**
- * Design preview only: static, made-up bots, nodes, devices, and
+ * Design preview only: static, made-up bots, nodes, devices, chat tree, and
  * conversations. Nothing here talks to an engine; actions only change this
  * memory.
  */
@@ -17,32 +31,514 @@ const SELF = 1n;
 /** Another paired device that typed a node command. */
 const TEAMMATE = 3n;
 
-type Draft = Pick<ChatEvent, "kind" | "sessionId"> &
-  Partial<Pick<ChatEvent, "text" | "actorId" | "approvalId">>;
+/** Device times count back from when the preview loaded. */
+const LOADED = Date.now();
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 
+/** A chat of the fixture tree; activity comes from its events. */
+function room(
+  id: number,
+  botId: number,
+  title: string,
+  fields: Partial<
+    Pick<ChatRoom, "members" | "folderId" | "pinned" | "archived">
+  > = {},
+): ChatRoom {
+  return {
+    id,
+    botId,
+    members: [],
+    title,
+    folderId: null,
+    pinned: false,
+    archived: false,
+    activity: 0,
+    ...fields,
+  };
+}
+
+/** Maple leads the launch chats with Juniper and Wren. */
+const LAUNCH_BOTS = [2, 1, 4] as const;
+
+/**
+ * Folders hold chats with any bots: Launch has one with several, and the
+ * archived one hides its chat.
+ */
+const FOLDERS: readonly ChatFolder[] = [
+  { id: 1, title: "Operations", archived: false },
+  { id: 2, title: "Launch", archived: false },
+  { id: 3, title: "2025 cleanup", archived: true },
+];
+/**
+ * Every bot's primary chat, Sage's still unused, then the rest: two pinned
+ * ones, an archived one, one titled by its first message, those with several
+ * bots, and loose ones for Organize to file.
+ */
+const CHATS: readonly ChatRoom[] = [
+  ...[1, 2, 3, 4, 5].map((id) => room(id, id, PRIMARY_TITLE)),
+  room(6, 1, "Snapshot retention", { folderId: 1 }),
+  room(7, 1, "Disk usage alerts", { folderId: 1 }),
+  room(8, 1, "Old log rotation", { folderId: 3 }),
+  room(9, 1, "Weekly report", { pinned: true }),
+  room(10, 2, "Changelog wording", { archived: true }),
+  room(11, 2, NEW_CHAT_TITLE),
+  room(12, 4, "Launch page checks"),
+  room(13, 2, "Launch plan", { members: LAUNCH_BOTS, pinned: true }),
+  room(14, 1, "Ops standup", { members: [1, 3] }),
+  room(15, 2, "Beta feedback", { members: LAUNCH_BOTS, folderId: 2 }),
+  room(16, 6, PRIMARY_TITLE),
+  room(17, 5, "Newsletter outline"),
+];
+
+/** Every chat and folder as last arranged. */
+const ORDER: readonly ChatRoot[] = [
+  { kind: "chat", id: 13 },
+  { kind: "chat", id: 9 },
+  { kind: "folder", id: 1 },
+  { kind: "folder", id: 2 },
+  { kind: "folder", id: 3 },
+  ...[1, 2, 11, 14, 12, 3, 17, 4, 5, 15, 6, 7, 8, 10, 16].map((id) => ({
+    kind: "chat" as const,
+    id,
+  })),
+];
+
+/** Where Organize files each chat that is still loose, by folder title. */
+const FILING: readonly (readonly [title: string, chats: readonly number[]])[] =
+  [
+    ["Writing", [11, 17]],
+    ["Launch", [12]],
+  ];
+
+type Draft = Pick<ChatEvent, "kind" | "sessionId"> &
+  Partial<Pick<ChatEvent, "text" | "actorId" | "approvalId" | "botId">>;
+
+/** Appends events; each answers as its chat's owner or lead unless it names its bot. */
 function append(
   events: readonly ChatEvent[],
   drafts: readonly Draft[],
+  chats: readonly ChatRoom[],
 ): readonly ChatEvent[] {
   let cursor = events.at(-1)?.cursor ?? 0n;
   return [
     ...events,
     ...drafts.map(({ sessionId, ...fields }) => {
       cursor += 1n;
+      const lead = chats.find((chat) => chat.id === Number(sessionId));
       return create(EventSchema, {
         actorId: SELF,
+        botId: BigInt(lead?.botId ?? 0),
         ...fields,
         cursor,
         sessionId,
-        botId: sessionId,
       });
     }),
   ];
 }
 
-type Line = readonly [kind: string, text?: string, actorId?: bigint];
+/**
+ * The bots that answer a message in `chat`: the direct chat's own bot, or in
+ * a group those its leading mentions name, else the lead. Null where a
+ * leading mention names no single participant, which the engine refuses.
+ */
+function addressees(
+  chat: ChatRoom,
+  bots: readonly Bot[],
+  text: string,
+): readonly bigint[] | null {
+  const participants = participantsOf(chat.botId, chat.members, bots);
+  if (participants === undefined) {
+    return [BigInt(chat.botId)];
+  }
+  return recipientsOf(text, participants)?.map(({ id }) => BigInt(id)) ?? null;
+}
+
+/**
+ * The turns that answer the message at `cursor`, one per bot of `to`, all
+ * started at once, as the engine does, then each bot's reply.
+ */
+function answers(
+  sessionId: bigint,
+  cursor: bigint,
+  to: readonly bigint[],
+): readonly Draft[] {
+  return [
+    ...to.map((botId) => ({
+      kind: "ai_started",
+      sessionId,
+      text: cursor.toString(),
+      botId,
+    })),
+    ...to.map((botId) => ({
+      kind: "assistant",
+      sessionId,
+      text: "Noted.",
+      botId,
+    })),
+  ];
+}
+
+/**
+ * The tree as the engine reads it: activity from each chat's newest event,
+ * a chat still titled as new named by its first message, whitespace
+ * collapsed and cut to the longest title, and everything as last arranged.
+ */
+function readTree(demo: Demo): ChatTree {
+  const latest = new Map<number, number>();
+  const firsts = new Map<number, string>();
+  for (const event of demo.events) {
+    const id = Number(event.sessionId);
+    latest.set(id, Number(event.cursor));
+    if (event.kind === "user" && !firsts.has(id)) {
+      const words = event.text.replace(/\s+/gu, " ").trim();
+      firsts.set(id, Array.from(words).slice(0, MAX_TITLE_CHARS).join(""));
+    }
+  }
+  return {
+    chats: demo.chats.map((chat) => {
+      const first = firsts.get(chat.id);
+      return {
+        ...chat,
+        title:
+          chat.title === NEW_CHAT_TITLE && first !== undefined && first !== ""
+            ? first
+            : chat.title,
+        activity: latest.get(chat.id) ?? 0,
+      };
+    }),
+    folders: demo.folders,
+    order: demo.order,
+  };
+}
+
+function sameRoot(a: ChatRoot, b: ChatRoot): boolean {
+  return a.kind === b.kind && a.id === b.id;
+}
+
+/** The state after a change, and the ID the change answers. */
+interface Applied {
+  readonly demo: Demo;
+  readonly id: number;
+}
+
+/**
+ * Files the loose chats of `FILING`, into a folder it creates where none
+ * has the title. Pinned chats and those a person placed stay where they are;
+ * `undo` remembers the rest.
+ */
+function organize(demo: Demo): Applied {
+  let { chats, folders, order } = demo;
+  const moved = new Map<number, number>();
+  const created: number[] = [];
+  for (const [title, filed] of FILING) {
+    const loose = chats.filter(
+      (chat) =>
+        filed.includes(chat.id) &&
+        chat.folderId === null &&
+        !chat.pinned &&
+        !chat.archived &&
+        !demo.placed.includes(chat.id),
+    );
+    if (loose.length === 0) continue;
+    let folderId = folders.find(
+      (folder) => folder.title === title && !folder.archived,
+    )?.id;
+    if (folderId === undefined) {
+      folderId = nextId(folders);
+      created.push(folderId);
+      folders = [...folders, { id: folderId, title, archived: false }];
+      order = [{ kind: "folder", id: folderId }, ...order];
+    }
+    const target = folderId;
+    for (const chat of loose) moved.set(chat.id, target);
+    chats = chats.map((chat) =>
+      loose.includes(chat) ? { ...chat, folderId: target } : chat,
+    );
+  }
+  if (moved.size === 0) return { demo, id: 0 };
+  const id = demo.organized + 1;
+  return {
+    demo: {
+      ...demo,
+      chats,
+      folders,
+      order,
+      organized: id,
+      undo: { id, moved, created },
+    },
+    id,
+  };
+}
+
+/** The ID after the newest of `items`. */
+function nextId(items: readonly { readonly id: number }[]): number {
+  return Math.max(0, ...items.map((item) => item.id)) + 1;
+}
+
+/**
+ * Applies one checked change as the engine would, or answers its error
+ * code: `invalid` for unknown IDs, `conflict` for an outdated undo. New
+ * chats and folders come first.
+ */
+function applyChange(
+  demo: Demo,
+  change: TreeChange,
+): Applied | "invalid" | "conflict" {
+  const { chats, folders, order } = demo;
+  const isBot = (id: number) => demo.bots.some((bot) => bot.id === id);
+  const isFolder = (id: number | null) =>
+    id === null || folders.some((folder) => folder.id === id);
+  const add = (chat: ChatRoom) => ({
+    demo: {
+      ...demo,
+      chats: [...chats, chat],
+      order: [{ kind: "chat" as const, id: chat.id }, ...order],
+    },
+    id: chat.id,
+  });
+  /** Changes chat `id`; refused when there is none. */
+  const edit = (id: number, fields: Partial<ChatRoom>): Applied | "invalid" =>
+    chats.some((chat) => chat.id === id)
+      ? {
+          demo: {
+            ...demo,
+            chats: chats.map((chat) =>
+              chat.id === id ? { ...chat, ...fields } : chat,
+            ),
+          },
+          id,
+        }
+      : "invalid";
+  switch (change.op) {
+    case "chat": {
+      if (
+        !isBot(change.bot_id) ||
+        !change.members.every(isBot) ||
+        !isFolder(change.folder_id)
+      ) {
+        return "invalid";
+      }
+      return add(
+        room(nextId(chats), change.bot_id, change.title, {
+          members: change.members,
+          folderId: change.folder_id,
+        }),
+      );
+    }
+    case "folder": {
+      const id = nextId(folders);
+      return {
+        demo: {
+          ...demo,
+          folders: [...folders, { id, title: change.title, archived: false }],
+          order: [{ kind: "folder", id }, ...order],
+        },
+        id,
+      };
+    }
+    case "reorder": {
+      const rest = order.filter((item) => !sameRoot(item, change));
+      const at = rest.findIndex((item) =>
+        sameRoot(item, { kind: change.target_kind, id: change.target_id }),
+      );
+      if (rest.length === order.length || at === -1) return "invalid";
+      const item = { kind: change.kind, id: change.id };
+      return {
+        demo: {
+          ...demo,
+          order: rest.toSpliced(at + (change.after ? 1 : 0), 0, item),
+        },
+        id: change.id,
+      };
+    }
+    case "rename":
+    case "archive": {
+      const { id } = change;
+      const fields =
+        change.op === "rename"
+          ? { title: change.title }
+          : { archived: change.archived };
+      if (change.kind === "chat") return edit(id, fields);
+      return isFolder(id)
+        ? {
+            demo: {
+              ...demo,
+              folders: folders.map((folder) =>
+                folder.id === id ? { ...folder, ...fields } : folder,
+              ),
+            },
+            id,
+          }
+        : "invalid";
+    }
+    case "pin":
+      return edit(change.id, { pinned: change.pinned });
+    case "move": {
+      if (!isFolder(change.folder_id)) return "invalid";
+      const moved = edit(change.id, { folderId: change.folder_id });
+      return moved === "invalid"
+        ? moved
+        : {
+            ...moved,
+            demo: { ...moved.demo, placed: [...demo.placed, change.id] },
+          };
+    }
+    case "organize":
+      return organize(demo);
+    case "undo_organize": {
+      const { undo } = demo;
+      if (
+        undo?.id !== change.id ||
+        chats.some(
+          (chat) =>
+            (undo.moved.get(chat.id) ?? chat.folderId) !== chat.folderId,
+        )
+      ) {
+        return "conflict";
+      }
+      const restored = chats.map((chat) =>
+        undo.moved.has(chat.id) ? { ...chat, folderId: null } : chat,
+      );
+      // A folder it created goes again, unless something else is in it now.
+      const gone = undo.created.filter(
+        (id) => !restored.some((chat) => chat.folderId === id),
+      );
+      return {
+        demo: {
+          ...demo,
+          chats: restored,
+          folders: folders.filter((folder) => !gone.includes(folder.id)),
+          order: order.filter(
+            (item) => item.kind === "chat" || !gone.includes(item.id),
+          ),
+          undo: null,
+        },
+        id: change.id,
+      };
+    }
+  }
+}
+
+/** Index of the session's open turn's `ai_started`, or -1 when none is open. */
+function openTurn(events: readonly ChatEvent[], sessionId: bigint): number {
+  const index = events.findLastIndex(
+    (event) =>
+      event.sessionId === sessionId &&
+      ["ai_started", "assistant", "ai_cancelled", "ai_failed"].includes(
+        event.kind,
+      ),
+  );
+  return events[index]?.kind === "ai_started" ? index : -1;
+}
+
+type Line = readonly [
+  kind: string,
+  text?: string,
+  actorId?: bigint,
+  botId?: bigint,
+];
 
 const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
+  [
+    8n,
+    [
+      ["user", "Rotate the old app logs."],
+      ["ai_started"],
+      ["assistant", "Rotated and compressed 12 log files."],
+    ],
+  ],
+  [
+    10n,
+    [
+      ["user", "Is “Fixed” or “Fixes” better in the changelog?"],
+      ["ai_started"],
+      ["assistant", "“Fixed” reads more naturally in past-tense notes."],
+    ],
+  ],
+  [
+    6n,
+    [
+      ["user", "How many nightly snapshots do we keep?"],
+      ["ai_started"],
+      ["assistant", "Fourteen nightly and four weekly snapshots."],
+    ],
+  ],
+  [
+    7n,
+    [
+      ["user", "Warn me when the root disk passes 85%."],
+      ["ai_started"],
+      ["assistant", "Done: I'll post here when / crosses 85%."],
+    ],
+  ],
+  [
+    9n,
+    [
+      ["user", "Summarize this week's backups."],
+      ["ai_started"],
+      [
+        "assistant",
+        "Seven runs, all complete; the largest was 4.4 GB on Tuesday.",
+      ],
+      ["user", "Which emails from this week still need a reply?"],
+      ["ai_started"],
+      ["ai_delta", "I'll look through your inboxes."],
+    ],
+  ],
+  [
+    11n,
+    [
+      ["user", "Rewrite the onboarding email so it sounds friendlier"],
+      ["ai_started"],
+      [
+        "assistant",
+        "Here's a warmer opening: “Welcome aboard! We're glad you're here.”",
+      ],
+    ],
+  ],
+  [
+    12n,
+    [
+      ["user", "Check the launch page on a phone."],
+      ["ai_started"],
+      ["assistant", "It loads in 1.2 seconds and nothing overflows."],
+    ],
+  ],
+  [
+    17n,
+    [
+      ["user", "Outline the December newsletter."],
+      ["ai_started"],
+      ["assistant", "Three parts: what's new, a customer story, and dates."],
+    ],
+  ],
+  [
+    14n,
+    [
+      ["user", "Anything to flag for today?"],
+      ["ai_started"],
+      ["assistant", "Backups are green. Atlas is still watching disk space."],
+      ["user", "@Atlas how much is left?", SELF, 3n],
+      ["ai_started", "", SELF, 3n],
+      ["assistant", "38 GB free on /, about 22%.", SELF, 3n],
+    ],
+  ],
+  [
+    13n,
+    [
+      ["user", "When does the beta go out?"],
+      ["ai_started"],
+      ["assistant", "Thursday at 10:00, once Wren's site checks pass."],
+      ["user", "@Wren are the site checks green?", SELF, 4n],
+      ["ai_started", "", SELF, 4n],
+      ["assistant", "Yes, all 48 passed this morning.", SELF, 4n],
+      ["user", "@Juniper is a backup scheduled before the release?", SELF, 1n],
+      ["ai_started", "", SELF, 1n],
+      ["assistant", "Yes, a full backup runs Wednesday at 23:00.", SELF, 1n],
+    ],
+  ],
   [
     1n,
     [
@@ -55,10 +551,6 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
       ["assistant", "Two older snapshots are still on disk."],
       ["ai_started"],
       ["assistant", "Want me to clear them?"],
-      [
-        "channel",
-        "slack 1766.0002\nCould someone post the backup summary here?",
-      ],
       ["user", "/run@2 trash old-snapshots", TEAMMATE],
       ["approval_requested", "/run@2 trash old-snapshots", TEAMMATE],
     ],
@@ -75,14 +567,34 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
   [
     3n,
     [
+      ["user", "Did the logs rotate last night?"],
+      ["ai_started"],
+      ["ai_tool", "/schedule now"],
+      ["result", "ok"],
+      ["ai_tool", "/run@2 ls logs"],
+      ["result", "app.log\napp.log.1.gz"],
+      ["assistant", "Yes, last night's log is rotated and compressed."],
       ["user", "How much disk is left?"],
       ["ai_started"],
+      ["ai_tool", "/nodes list"],
+      ["result", "ok"],
+      ["ai_tool", "/nodes capabilities"],
+      ["result", "ok"],
       ["ai_tool", "/run@2 df -h /"],
     ],
   ],
   [
     4n,
     [
+      ["user", "Does the site still build?"],
+      ["ai_started"],
+      ["ai_tool", "/read@2 site/config.json"],
+      ["result", '{ "output": "dist" }'],
+      ["ai_tool", "/run@2 make build"],
+      ["result", "Built 36 pages"],
+      ["ai_tool", "/run@2 make links"],
+      ["result", "No broken links"],
+      ["assistant", "Yes, all 36 pages build and every link works."],
       ["user", "Do the site checks pass?"],
       ["ai_started"],
       ["ai_tool", "/run@2 make check"],
@@ -93,6 +605,15 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
   [
     5n,
     [
+      ["user", "How long is the guide?"],
+      ["ai_started"],
+      ["ai_tool", "/read@2 docs/guide.md"],
+      ["result", "# Guide\nStart here."],
+      ["ai_tool", "/read@2 docs/glossary.md"],
+      ["error", "unavailable"],
+      ["ai_tool", "/run@2 wc -w docs/guide.md"],
+      ["result", "1840 docs/guide.md"],
+      ["assistant", "About 1,840 words. I couldn't read the glossary."],
       ["user", "Translate the guide into Spanish."],
       ["ai_started"],
       ["ai_fallback", "claude:2"],
@@ -101,9 +622,34 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
   ],
 ];
 
-type Demo = Pick<Engine, "bots" | "nodes" | "devices" | "events">;
+/** The preview's whole state. */
+interface Demo
+  extends
+    Pick<Engine, "bots" | "nodes" | "devices" | "events">,
+    Required<ChatTree> {
+  /** Chats a person moved, which Organize leaves alone. */
+  readonly placed: readonly number[];
+  /** Undo ID of the last Organize that changed something, 0 before any. */
+  readonly organized: number;
+  /**
+   * What the last Organize changed, until undone: the folder each chat went
+   * to, and the folders it created.
+   */
+  readonly undo: {
+    readonly id: number;
+    readonly moved: ReadonlyMap<number, number>;
+    readonly created: readonly number[];
+  } | null;
+}
 
-/** Juniper waits on approval 1; Maple replies; Atlas runs a tool; Wren is done; Quill failed. */
+/**
+ * Juniper waits on approval 1; Maple replies; Atlas runs a tool; Wren is
+ * done; Quill failed; Sage has no message yet. Three tool calls in a row,
+ * which the chat groups, show running in Atlas, done in Wren, and with a
+ * failure in Quill; shorter runs stay apart in Juniper, Atlas, and Wren.
+ * Juniper's pinned Weekly report
+ * waits for a choice of Gmail accounts (see `HELD` and api.ts).
+ */
 const DEMO: Demo = {
   bots: [
     { id: 1, name: "Juniper", sessionId: 1n },
@@ -111,60 +657,155 @@ const DEMO: Demo = {
     { id: 3, name: "Atlas", sessionId: 3n },
     { id: 4, name: "Wren", sessionId: 4n },
     { id: 5, name: "Quill", sessionId: 5n },
+    { id: 6, name: "Sage", sessionId: 16n },
   ],
-  nodes: [{ id: 2, scopes: 7, online: true }],
+  chats: CHATS,
+  folders: FOLDERS,
+  order: ORDER,
+  placed: [],
+  organized: 0,
+  undo: null,
+  nodes: [
+    {
+      id: 2,
+      scopes: 7,
+      effective: 7,
+      online: true,
+      hostname: "studio-mac.local",
+    },
+  ],
+  // Addresses are documentation ranges only (RFC 5737, RFC 3849).
   devices: [
-    { id: 1, kind: "device", revoked: false },
-    { id: 2, kind: "node", revoked: false },
-    { id: 3, kind: "device", revoked: false },
-    { id: 4, kind: "device", revoked: true },
+    // This browser.
+    {
+      id: 1,
+      kind: "device",
+      paired_at: LOADED - 41 * DAY,
+      last_ip: "203.0.113.24",
+      client: "Chrome on macOS",
+      last_connected_at: LOADED - 2 * MINUTE,
+    },
+    // The node, behind a long IPv6 address.
+    {
+      id: 2,
+      kind: "node",
+      paired_at: LOADED - 30 * DAY,
+      last_ip: "2001:db8:85a3:4c1e:9f2b:7a10:3e44:c0de",
+      client: null,
+      last_connected_at: LOADED - 6 * MINUTE,
+      hostname: "studio-mac.local",
+    },
+    // The teammate's phone.
+    {
+      id: 3,
+      kind: "device",
+      paired_at: LOADED - 19 * DAY,
+      last_ip: "198.51.100.73",
+      client: "Safari on iPhone",
+      last_connected_at: LOADED - 26 * HOUR,
+    },
+    // Paired before the engine recorded addresses, quiet since.
+    {
+      id: 5,
+      kind: "device",
+      paired_at: LOADED - 120 * DAY,
+      last_ip: null,
+      client: null,
+      last_connected_at: null,
+    },
+    // Paired, but its socket never connected: only the pairing address.
+    {
+      id: 6,
+      kind: "device",
+      paired_at: LOADED - 3 * HOUR,
+      last_ip: "192.0.2.15",
+      client: "Firefox on Linux",
+      last_connected_at: null,
+    },
+    // A phone last seen a few days ago.
+    {
+      id: 9,
+      kind: "device",
+      paired_at: LOADED - 8 * DAY,
+      last_ip: "198.51.100.7",
+      client: "Chrome on Android",
+      last_connected_at: LOADED - 3 * DAY,
+    },
   ],
   events: SCRIPT.reduce<readonly ChatEvent[]>(
     (events, [sessionId, lines]) =>
       append(
         events,
-        lines.map(([kind, text = "", actorId = SELF]) => ({
+        lines.map(([kind, text = "", actorId = SELF, botId]) => ({
           kind,
           sessionId,
           text,
           actorId,
           approvalId: kind === "approval_requested" ? 1n : 0n,
+          ...(botId === undefined ? {} : { botId }),
         })),
+        CHATS,
       ),
     [],
   ),
 };
 
-/** The preview's engine: fixture data plus memory-only actions. */
-export function useFixtureEngine(): Engine {
-  const [state, setState] = useState(DEMO);
+/** The turn of the Weekly report chat that needs an account chosen. */
+export const HELD = {
+  sessionId: 9,
+  botId: 1,
+  turn: Number(DEMO.events[openTurn(DEMO.events, 9n)]?.cursor),
+};
 
-  return useMemo(() => {
-    const add = (drafts: readonly Draft[]) => {
-      setState((current) => ({
-        ...current,
-        events: append(current.events, drafts),
-      }));
-    };
-    const reset = () => {
-      setState(DEMO);
-    };
-    return {
-      ...state,
-      status: "online",
-      error: null,
-      deviceId: SELF,
-      key: PREVIEW_KEY,
+/**
+ * One preview's state and its memory-only actions. As with the real engine's
+ * client, the actions never change and always act on the newest state, so a
+ * chat just created takes a message at once.
+ */
+function createDemo() {
+  let state = DEMO;
+  const listeners = new Set<() => void>();
+  const update = (next: Demo) => {
+    state = next;
+    for (const listener of listeners) listener();
+  };
+  const add = (drafts: readonly Draft[]) => {
+    update({ ...state, events: append(state.events, drafts, state.chats) });
+  };
+  const reset = () => {
+    update(DEMO);
+  };
+  return {
+    get: () => state,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    actions: {
       pair: reset,
       disconnect: reset,
       refresh: () => {
         // Fixture data has nothing newer to load.
       },
       send: (sessionId, text) => {
+        const chat = state.chats.find(
+          (known) => known.id === Number(sessionId),
+        );
+        const to =
+          chat === undefined ? null : addressees(chat, state.bots, text);
+        const botId = to?.[0];
+        if (to === null || botId === undefined) {
+          return false;
+        }
+        // Like the engine, a follow-up to an open turn waits for it to end.
+        const cursor = (state.events.at(-1)?.cursor ?? 0n) + 1n;
         add([
-          { kind: "user", sessionId, text },
-          { kind: "ai_started", sessionId },
-          { kind: "assistant", sessionId, text: "Noted." },
+          { kind: "user", sessionId, text, botId },
+          ...(openTurn(state.events, sessionId) === -1
+            ? answers(sessionId, cursor, to)
+            : []),
         ]);
         return true;
       },
@@ -196,43 +837,121 @@ export function useFixtureEngine(): Engine {
         const last = state.events.findLast(
           (event) => event.sessionId === sessionId,
         );
+        // Follow-ups sent during the turn are answered next, in order, each
+        // turn naming the message it answers.
+        const chat = state.chats.find(
+          (known) => known.id === Number(sessionId),
+        );
+        const open = openTurn(state.events, sessionId);
+        const queued =
+          open === -1
+            ? []
+            : state.events
+                .slice(open + 1)
+                .filter(
+                  (event) =>
+                    event.sessionId === sessionId && event.kind === "user",
+                );
         add([
           ...(last?.kind === "ai_tool"
             ? [{ kind: "error", sessionId, text: "unavailable" }]
             : []),
           { kind: "ai_cancelled", sessionId },
+          ...queued.flatMap((event) =>
+            answers(
+              sessionId,
+              event.cursor,
+              (chat === undefined
+                ? null
+                : addressees(chat, state.bots, event.text)) ?? [event.botId],
+            ),
+          ),
         ]);
         return Promise.resolve(true);
       },
       grant: (nodeId, scopes) => {
-        setState((current) => ({
-          ...current,
-          nodes: current.nodes.map((node) =>
-            node.id === nodeId ? { ...node, scopes } : node,
+        update({
+          ...state,
+          nodes: state.nodes.map((node) =>
+            // It offers everything but a browser.
+            node.id === nodeId
+              ? { ...node, scopes, effective: scopes & 7 }
+              : node,
           ),
-        }));
+        });
+      },
+      renameNode: (nodeId, name) => {
+        const renamed = <T extends { id: number; name?: string }>(entry: T) => {
+          if (entry.id !== nodeId) return entry;
+          const next = { ...entry };
+          const named: { name?: string } = next;
+          if (name === null) delete named.name;
+          else named.name = name;
+          return next;
+        };
+        update({
+          ...state,
+          nodes: state.nodes.map(renamed),
+          devices: state.devices.map(renamed),
+        });
+        return Promise.resolve(true);
       },
       revoke: (id) => {
         if (BigInt(id) === SELF) {
           reset();
           return;
         }
-        setState((current) => ({
-          ...current,
-          devices: current.devices.map((device) =>
-            device.id === id ? { ...device, revoked: true } : device,
-          ),
-        }));
-      },
-      createBot: (name) => {
-        setState((current) => {
-          const id = Math.max(0, ...current.bots.map((bot) => bot.id)) + 1;
-          return {
-            ...current,
-            bots: [...current.bots, { id, name, sessionId: BigInt(id) }],
-          };
+        update({
+          ...state,
+          nodes: state.nodes.filter((node) => node.id !== id),
+          devices: state.devices.filter((device) => device.id !== id),
         });
       },
-    } satisfies Engine;
-  }, [state]);
+      createBot: (name, onCreated) => {
+        const id = nextId(state.bots);
+        const session = nextId(state.chats);
+        update({
+          ...state,
+          bots: [...state.bots, { id, name, sessionId: BigInt(session) }],
+          chats: [...state.chats, room(session, id, PRIMARY_TITLE)],
+          order: [{ kind: "chat", id: session }, ...state.order],
+        });
+        onCreated(BigInt(session));
+      },
+      changeTree: (change) => {
+        const checked = checkChange(change);
+        const applied =
+          checked === null ? "invalid" : applyChange(state, checked);
+        if (typeof applied === "string") {
+          return Promise.reject(
+            new RequestError(applied === "conflict" ? 409 : 400, applied),
+          );
+        }
+        if (applied.demo !== state) update(applied.demo);
+        return Promise.resolve(applied.id);
+      },
+    } satisfies Partial<Engine>,
+  };
+}
+
+/** The preview's engine: fixture data plus memory-only actions. */
+export function useFixtureEngine(): Engine {
+  const [demo] = useState(createDemo);
+  const state = useSyncExternalStore(demo.subscribe, demo.get);
+
+  return useMemo(
+    () => ({
+      ...demo.actions,
+      bots: state.bots,
+      nodes: state.nodes,
+      devices: state.devices,
+      events: state.events,
+      tree: readTree(state),
+      status: "online",
+      error: null,
+      deviceId: SELF,
+      key: PREVIEW_KEY,
+    }),
+    [state, demo],
+  );
 }

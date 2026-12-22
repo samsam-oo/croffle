@@ -1,45 +1,31 @@
 import type { ReactNode } from "react";
-import { cn } from "../../ui";
 
 /**
- * A tinted, borderless card under the top bar for connection problems and
- * pending decisions.
+ * A pending decision as a quiet card in the rail: a lead line, one line of
+ * detail, and its actions. `label` names the region.
  */
 export function Notice({
-  tone,
-  role,
   label,
+  lead,
   children,
   actions,
 }: {
-  readonly tone: "warning" | "destructive" | "neutral";
-  readonly role: "alert" | "status" | "region";
-  /** Accessible name; required for a region. */
-  readonly label: string | null;
+  readonly label: string;
+  readonly lead: ReactNode;
   readonly children: ReactNode;
   readonly actions: ReactNode;
 }) {
   return (
     <div
-      role={role}
-      aria-label={label ?? undefined}
-      className={cn(
-        `
-          mx-3 mt-3 flex shrink-0 flex-col gap-3 rounded-xl px-4 py-3 text-sm
-          text-foreground
-          sm:mx-5 sm:flex-row sm:items-center sm:justify-between
-        `,
-        tone === "warning" && "bg-warning/10",
-        tone === "destructive" && "bg-destructive/10",
-        tone === "neutral" && "bg-surface",
-      )}
+      role="region"
+      aria-label={label}
+      className="flex shrink-0 flex-col gap-3 rounded-xl bg-surface-raised p-4"
     >
-      <p className="min-w-0">{children}</p>
-      {actions === null ? null : (
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          {actions}
-        </div>
-      )}
+      <div className="flex flex-col gap-1 text-sm">
+        <p className="font-medium text-foreground">{lead}</p>
+        <p className="text-muted-foreground">{children}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">{actions}</div>
     </div>
   );
 }

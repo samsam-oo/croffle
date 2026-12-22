@@ -30,6 +30,12 @@
   revoked section. Who may list and revoke, the confirmation, and the
   end of a revoked key's connections are unchanged. The text below is
   unchanged.
+- Note (2026-12-22): the proposed
+  [0071](0071-nodes-in-settings-and-a-floating-screen.md) amends item 5:
+  nodes are approved and edited in Settings → Connections → Nodes, and
+  the screen floats over the open chat instead of a right panel. The
+  three levels, the viewer, and the relay are unchanged. The text below
+  is unchanged.
 
 ## Context
 

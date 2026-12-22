@@ -1,14 +1,6 @@
-import { Link2 } from "lucide-react";
 import { useId, useState, type SubmitEvent } from "react";
-import {
-  Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Input,
-} from "../../ui";
+import { CroffleMark } from "../shell/CroffleMark";
+import { Button, Input } from "../../ui";
 
 /**
  * Shown while this browser holds no device key. The field takes a pairing
@@ -18,10 +10,13 @@ import {
 export function PairingPage({
   pairing,
   error,
+  connecting,
   onPair,
 }: {
   readonly pairing: boolean;
   readonly error: string | null;
+  /** An app's connection request waits on this page until it is paired. */
+  readonly connecting: boolean;
   readonly onPair: (input: string) => void;
 }) {
   const [value, setValue] = useState("");
@@ -45,98 +40,85 @@ export function PairingPage({
   };
 
   return (
-    <main className="flex min-w-0 flex-1 items-center justify-center p-4">
-      <Card
-        className="
-          w-full
-          sm:w-2/3
-          md:w-1/2
-          lg:w-1/3
-        "
-      >
-        <CardHeader>
-          <span
-            aria-hidden="true"
+    <main className="flex min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-12">
+      <div className="m-auto flex w-full pairing-width flex-col gap-10">
+        <div className="flex flex-col items-start gap-6">
+          <CroffleMark />
+          <div className="flex flex-col gap-2">
+            <h1 className="text-2xl font-semibold tracking-tight">
+              Pair this device
+            </h1>
+            <p className="text-base text-muted-foreground">
+              {connecting
+                ? "An app wants to connect to one of your bots. Pair this browser first, then decide here."
+                : "Connect this browser to your croffle engine."}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-col gap-3">
+          <p className="text-sm font-medium text-foreground">
+            On the engine host, run
+          </p>
+          <code
             className="
-              mb-3 flex h-12 w-12 items-center justify-center rounded-full
-              bg-surface-raised text-foreground
+              rounded-xl bg-surface-sunken px-4 py-3 font-mono text-sm
+              wrap-break-word text-foreground
             "
           >
-            <Link2 className="size-5" />
-          </span>
-          <CardTitle>
-            <h1 className="text-xl">Pair this device</h1>
-          </CardTitle>
-          <CardDescription className="flex flex-col gap-3 pt-1">
-            <span>On the engine host, run:</span>
-            <code
-              className="
-                rounded-xl bg-surface-sunken px-4 py-3 font-mono break-all
-                text-foreground
-              "
+            {"croffle-engine pair device <engine-origin>"}
+          </code>
+          <p className="text-sm text-muted-foreground">
+            Replace <code className="font-mono">{"<engine-origin>"}</code> with
+            the address you use to open croffle, including the scheme, host, and
+            port. Then{" "}
+            {connecting
+              ? "paste the printed link below; this page holds the app's request."
+              : "open the printed link on this device, or paste it below."}
+          </p>
+        </div>
+        <form noValidate onSubmit={submit} className="flex flex-col gap-4">
+          <div className="flex flex-col gap-2">
+            <label
+              htmlFor={fieldId}
+              className="text-sm font-medium text-foreground"
             >
-              {"croffle-engine pair device <engine-origin>"}
-            </code>
-            <span>
-              Replace <code className="font-mono">{"<engine-origin>"}</code>{" "}
-              with the address you use to open croffle, with the same scheme,
-              host, and port. Open the printed link on this device, or paste it
-              below.
-            </span>
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form noValidate onSubmit={submit} className="flex flex-col gap-4">
-            <div className="flex flex-col gap-2">
-              <label
-                htmlFor={fieldId}
-                className="text-sm font-medium text-foreground"
-              >
-                Pairing link or token
-              </label>
-              <Input
-                id={fieldId}
-                value={value}
-                autoComplete="off"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                disabled={pairing}
-                aria-invalid={problem === null ? undefined : true}
-                aria-describedby={
-                  problem === null ? hintId : `${errorId} ${hintId}`
-                }
-                onChange={(event) => {
-                  setValue(event.target.value);
-                  setMissing(false);
-                }}
-              />
-              <p id={hintId} className="text-xs text-muted-foreground">
-                Links work once and expire after five minutes. This browser
-                keeps its device key until you disconnect or revoke it.
-              </p>
-            </div>
+              Pairing link or token
+            </label>
+            <Input
+              id={fieldId}
+              value={value}
+              autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              disabled={pairing}
+              aria-invalid={problem === null ? undefined : true}
+              aria-describedby={
+                problem === null ? hintId : `${errorId} ${hintId}`
+              }
+              onChange={(event) => {
+                setValue(event.target.value);
+                setMissing(false);
+              }}
+            />
             {problem === null ? null : (
-              <p
-                id={errorId}
-                role="alert"
-                className="
-                  rounded-xl bg-destructive/10 px-4 py-3 text-sm
-                  text-destructive
-                "
-              >
+              <p id={errorId} role="alert" className="text-sm text-destructive">
                 {problem}
               </p>
             )}
-            <div role="status" className="sr-only">
-              {pairing ? "Pairing…" : ""}
-            </div>
-            <Button type="submit" disabled={pairing}>
-              {pairing ? "Pairing…" : "Pair device"}
-            </Button>
-          </form>
-        </CardContent>
-      </Card>
+            <p id={hintId} className="text-xs text-muted-foreground">
+              Links work once and expire after five minutes. This browser keeps
+              its device key until you disconnect or revoke it.
+            </p>
+          </div>
+          <div role="status" className="sr-only">
+            {pairing ? "Pairing…" : ""}
+          </div>
+          <Button type="submit" disabled={pairing} className="w-full">
+            {pairing ? "Pairing…" : "Pair device"}
+          </Button>
+        </form>
+      </div>
     </main>
   );
 }

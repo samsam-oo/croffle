@@ -29,8 +29,8 @@ export function DisconnectDialog({
           <DialogTitle>Disconnect this browser?</DialogTitle>
           <DialogDescription>
             This browser forgets its device key and needs a new pairing link to
-            reconnect. To cut off its access on the engine as well, revoke it
-            under Devices first.
+            reconnect. To cut off its access on the engine as well, revoke it in
+            Settings → Devices first.
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
