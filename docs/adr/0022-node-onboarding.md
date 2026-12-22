@@ -26,6 +26,27 @@
   and everything else not listed above, is a drafted default recorded in
   `croffle-questions.md` item 32 outside the repository; it is not
   accepted.
+- Amended in part by: [0051](0051-built-in-screen-on-macos-nodes.md)
+  (proposed), only where item 4 keeps the default scopes at
+  `shell,files`: on macOS an unset `CROFFLE_NODE_SCOPES` means
+  `shell,files,screen`; and in item 2, where the macOS install line
+  starts with `MACOSX_DEPLOYMENT_TARGET=14.0`. The rest of this ADR
+  stands.
+- Amended in part by: [0069](0069-cua-driver-bundled-with-the-macos-node.md)
+  (proposed), only item 2 on macOS: with "Let AI see and control this
+  Mac" chosen the install step is `bash node/install-macos.sh`, which
+  also installs the signed Cua Driver app; the plain macOS line, the
+  pairing step, and the rest of this ADR stand.
+- Amended in part by:
+  [0080](0080-ready-to-run-mac-bundle-with-cua-driver.md) (proposed),
+  only item 2 on macOS: with that choice there is no install step; the
+  lines run `./croffle-node` in the folder of the ready-to-run bundle.
+  The rest of this ADR stands.
+- Amended in part by:
+  [0071](0071-nodes-in-settings-and-a-floating-screen.md) (proposed),
+  only where items 2 and 3 put "Add node" and the pending node in the
+  screen panel: both are in Settings → Connections → Nodes. The rest of
+  this ADR stands.
 
 ## Context
 
