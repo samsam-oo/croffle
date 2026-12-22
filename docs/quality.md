@@ -78,8 +78,8 @@ prints a summary of the gates that passed. Gates, in order:
 | 7 | Lint, web, including the design-system gate | `pnpm --dir web run lint` |
 | 8 | Type check, Rust | `cargo check --workspace --all-targets --locked` |
 | 9 | Type check, web | `pnpm --dir web run typecheck` |
-| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI runs against fake Codex and Claude Code CLIs, AI accounts, login, the first-sign-in switch, renaming, settings, tool calls, and the channel helper, the secret guard, wire interop, node link and screen relay, node program, device routes and web UI serving, native shell origin and command checks, channel adapters, intake, settings, agent channel tools, and room binding, OLLO login and push, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
-| 11 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages, AI settings, Connect AI, the sign-in dialog, and the chat's AI status, settings, telemetry, OLLO login, adding a node, and screen panel, plus design rule tests) | `pnpm --dir web run test` |
+| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI runs against fake Codex and Claude Code CLIs (with ordered account and model steps across providers, each step's effort and Fast mode, per-message model, effort, and Fast mode overrides on the first step, model lists read from the fake CLIs, and bots without a chosen account), AI accounts, login, the first-sign-in switch, renaming, settings and the migrations from Echo and to steps, tool calls, and the channel helper, the secret guard, wire interop, node link and screen relay, node program, device routes and web UI serving, native shell origin and command checks, channel adapters, intake, settings, agent channel tools, and room binding, OLLO login and push, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
+| 11 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages left out, AI settings with the ordered steps (account, model, effort, and Fast mode in compact cards, offered from synthetic per-account model lists, and the "Choose an account" step), Connect AI, the sign-in dialog, the quick switch behind the Connect AI card, and the per-chat account and model picker (accounts, then that account's models, pinning the account) and effort and Fast mode choices from the model lists, the Settings window (pages, search, phone layout, and saving each change as it is made), telemetry, OLLO login, adding a node, the Nodes page (approval, scopes, withdraw, and revoke) with its badge for waiting nodes, the narrow panes ("Back to chats"), and the floating screen (a computer or a browser, chosen with its switch, opened by hand or by a live `ai_screen` event, never by a replayed one, and closed with its chat), plus design rule tests) | `pnpm --dir web run test` |
 | 12 | Tests, image scripts (offline) | `bash image/tests/run.sh` |
 | 13 | Build, Rust release | `cargo build --workspace --release --locked` |
 | 14 | Build, web | `pnpm --dir web run build` |
@@ -102,26 +102,75 @@ prints a summary of the gates that passed. Gates, in order:
 - **Engine integration tests.** Each area has its own file under
   `engine/tests/integration/`. The test that covers the first migration
   applies only `0001`; every other test applies all migrations. WebSocket
-  tests run a real server on loopback. Node link and screen relay tests
-  (`nodes.rs`, `viewer.rs`) use mock nodes on loopback.
+  tests run a real server on loopback. Node link, screen relay, and browser
+  tests (`nodes.rs`, `viewer.rs`, `browser_viewer.rs`, `browser_tools.rs`)
+  use mock nodes on loopback.
 - **M6 AI tests.** `ai.rs` runs the engine against fake `codex` and
   `claude` executables (`fakes.rs`) in temporary directories that speak
   the app-server and stream-json formats of the pinned versions:
   streaming, resume, fallback across two accounts with different fake
-  tokens (including a simulated rate limit), idle timeout, cancellation,
-  and tool calls. `ai_login.rs` covers the login phases and status
-  probes (since M7 also the pinned Claude Code prompt form, cancel
+  tokens (including a simulated rate limit), ordered steps across both
+  providers with the same account repeated under another model (each
+  step's model, effort, and Fast mode reaching its CLI, a chat's
+  override of model, effort, or Fast mode changing only the first step,
+  and no further step after text or a tool call), idle
+  timeout, cancellation, and tool calls; since
+  [ADR 0036](adr/0036-guided-sign-in-and-models-from-the-clis.md) also
+  `POST /api/ai/models` against fake model lists (Codex `model/list`
+  pages, Claude Code `initialize` models with a default entry): lists
+  per account, the cache, no thread or turn, `409` for a signed-out,
+  unchecked, or missing profile, `503` for a CLI without an answer,
+  `400` for bad IDs, and the sanitizing (hidden or bad IDs skipped, bad
+  labels replaced by the ID, bad or repeated efforts dropped, one
+  default); Fast mode saved only when reported, a stored one kept
+  without asking again, and run only while reported (else at standard
+  speed, without failover); a bot with only the unbound Auto step
+  answering nothing and never reaching a signed-in account, also when a
+  message names that account; since
+  [ADR 0040](adr/0040-account-and-model-for-this-chat.md) a message
+  pinned to an account (`ChatModel.account_id`) running on that account
+  alone with exactly the model, effort, and Fast mode it names, without
+  a fallback even when limited, and failing `unauthorized` without any
+  run for an account of another provider, signed out, unknown, or
+  removed, with nothing saved; and efforts
+  checked by shape in overrides and on the socket. `ai_login.rs` covers the login
+  phases and status probes (since M7 also the pinned Claude Code prompt
+  form, cancel
   erasing a fresh profile and a retry, an existing login never erased,
   a finished login winning over cancel, and a wrong code),
   `ai_connect.rs` the M7 first-sign-in switch of `ai.default` (explicit
   choices kept, choices saved during a sign-in winning, failed and
   cancelled sign-ins keeping the chance, a status check using it up, an
-  upgraded engine) and renaming, `ai_data.rs` the account, settings, and
-  removal routes
-  (including that removal deletes the profile directory), `ai_tools.rs`
-  the tool gate and approvals, `settings.rs` and `channel_settings.rs`
-  the settings registry and its migration, and the channel helper and
-  agent channel tools run through a real turn. A leak check fails if a
+  upgraded engine, a bot saved as not connected never switched, a bot
+  without a provider listing the unbound step) and
+  renaming, `ai_data.rs` the account, settings, and removal routes
+  (including that removal deletes the profile directory) and the
+  ordered steps: the unbound Auto step listed, saved, and allowed only
+  alone without model, effort, Fast mode, or account, `[]` refused,
+  removal storing the unbound step with its `settings_changed`, efforts
+  checked by shape, the Fast mode write checks against fake model lists,
+  the longest order (512 steps with 96-byte models and 32-byte
+  efforts) within the 128 KiB body limit, an inherited default as
+  one automatic step expanded oldest first, explicit steps across
+  providers in exact order, the same account with two models, 512 steps
+  saved and 513 refused, every invalid step refused with nothing stored
+  or announced (provider mismatch, unknown account, an identical repeat,
+  an automatic step not alone, a bad or secret-shaped model in a later
+  step, the old `{provider, model, accounts}` body), and removal
+  dropping only that account's steps and never widening an emptied
+  list, `ai_tools.rs` the tool gate and approvals, `settings.rs` and
+  `channel_settings.rs` the settings registry and its migrations
+  (migration `0019`: a stored `[]` becoming the unbound step with
+  writer and time kept and no event, earlier upgrades ending there, the
+  largest stored order with 32-byte efforts and Fast mode, and a
+  credential-shaped effort refused; migration `0018` from `0017`: models kept only on the old provider's
+  accounts, an empty order becoming one automatic step, removed accounts
+  dropped, writer, time, default, and first sign-in kept without
+  events, and more than 512 accounts failing the upgrade unchanged),
+  `http.rs` the body limit of `POST /api/ai/settings` and
+  `POST /api/ai/models` admitting only active devices, and the
+  channel helper and agent channel tools run through a real turn. A
+  leak check fails if a
   fake token, sign-in URL, device code, or helper credential appears in
   any table, event, or captured log line. No test calls a real Codex or
   Claude Code CLI, logs in, uses real credentials, or needs network.
@@ -142,7 +191,13 @@ prints a summary of the gates that passed. Gates, in order:
 - **Node tests.** Unit tests in `node/src/` and integration tests in
   `node/tests/` (`cli.rs`, `client.rs`) run in gate 10. They use mock
   engines, a mock VNC server, and throwaway directories on loopback; the
-  Computer Use tests run a fake `cua-driver` executable on Unix only. No
+  Computer Use tests run a fake `cua-driver` executable on Unix only. The
+  built-in macOS screen's RFB server, pixel and Zlib encoder, and input
+  mapping are compiled for tests on every host
+  ([ADR 0051](adr/0051-built-in-screen-on-macos-nodes.md), proposed);
+  its ScreenCaptureKit capture and `CGEvent` posting compile only on
+  macOS, which needs Apple's Swift tools 5.9 or later and a macOS 14
+  SDK, so the Linux runner and CI neither build nor run them. No
   test touches a real screen, VNC server, Cua Driver, or remote host. Both
   the engine and the node check the node wire format against the same
   byte fixtures, written separately into each side's tests.
@@ -153,8 +208,15 @@ prints a summary of the gates that passed. Gates, in order:
   release build on Linux under Xvfb with a throwaway Secret Service is
   recorded in [security.md](security.md#implementation-boundaries).
 - **Image tests (gate 12 since M4).** `bash image/tests/run.sh` tests the
-  node installer, the VM seed builder, and first-boot bundle verification
-  offline with fake artifacts; `docker`, `curl`, `wget`, and `xorriso` are
+  node installer, the VM seed builder, first-boot bundle verification,
+  and the macOS bundle packager `image/package-macos.sh` (from a fake
+  checkout with stand-ins for `cargo`, Apple's tools, and the Cua Driver
+  archive;
+  [ADR 0080](adr/0080-ready-to-run-mac-bundle-with-cua-driver.md),
+  proposed) offline with fake artifacts, so it does not show that a
+  bundle works on a Mac. `node/install-macos.sh` runs
+  only on macOS and no gate runs it, its `codesign` checks, or a real
+  Cua Driver archive; `docker`, `curl`, `wget`, and `xorriso` are
   replaced by stubs that fail the run if called. It needs no network. The
   image scripts have no format or lint gate.
 - **End-to-end demo (gate 15).** `web/e2e/demo.mjs` drives the built app
@@ -165,7 +227,10 @@ prints a summary of the gates that passed. Gates, in order:
   script with an empty environment (`env -i`) except `PATH`, `LANG`, a
   private `HOME` and `TMPDIR` under a fresh 0700 directory, `DATABASE_URL`,
   `PLAYWRIGHT_BROWSERS_PATH`, and, if set, `CROFFLE_E2E_SCREENSHOTS`. The
-  engine listens on a random loopback port with `CROFFLE_AI=echo` and,
+  engine listens on a random loopback port without `CROFFLE_AI` (so its
+  bot starts not connected), without `CROFFLE_APPROVAL_MODE` (so the
+  engine's `auto` fallback applies to bots without their own approval
+  settings) and,
   as its whole `PATH`, an empty private directory in the run directory,
   and a mock VNC server (RFB 3.8, no
   authentication, one small raw frame) on another; every child process
@@ -178,40 +243,147 @@ prints a summary of the gates that passed. Gates, in order:
   browser refuses it as a device link without spending it, pairs the
   node with it through `croffle-node pair` on stdin without
   `CROFFLE_NODE_STATE` (the state file lands on the default path, mode
-  0600 in a 0700 directory), approves the node in the app with every
-  scope preselected, checks an Echo reply, the output and exit status
-  of a `/run printf` command, a risky `/run rm` denied (file kept) and
-  then approved (file removed), `/say` and `/react` typed by the user
-  shown as plain chat that Echo repeats, the first-use usage report
-  question answered with an opt-out and Settings showing that choice
-  without an OLLO login (the engine has no report or OLLO endpoint),
-  AI sign-in (M7): "Add and sign in" in Settings reporting the missing
-  CLI and the dialog's "Close" removing that new account with no profile
-  directory left; then the demo writes fake `codex` and `claude`
+  0600 in a 0700 directory), opens Settings → Nodes from the badge of the
+  waiting node, approves the node there with every
+  scope preselected, checks that before any sign-in the chat offers no
+  account or model to pick, a message gets no reply but a failure naming
+  Connect AI, and the output and exit status of a `/run printf` command
+  still arrive, a chat longer than the window scrolled to its end moving
+  only the message log (the page and the rail header stay
+  in place), a risky `/run` on the unconfigured default bot running
+  without an approval, then Settings → Bot settings → that bot →
+  Approvals showing "Approval mode" Auto, one category changed under
+  "Customize approvals" showing Custom, and Manual setting all seven
+  (kept after a reload), after which a risky `/run rm` is denied (file
+  kept) and then approved (file removed), bots the chat list adds
+  later showing "Approval mode" Auto, `/say` and `/react` typed by the user
+  shown as plain chat that the fake Claude Code answers, the first-use
+  usage report question answered with an opt-out and Settings showing
+  that choice
+  without an OLLO login (the engine has no report or OLLO endpoint);
+  Screen at 390 and 320 pixels: none in the chat list, "Screen" in the
+  open chat's header, which has no AI switch, opening over the chat
+  without leaving it or losing its draft and without sideways scrolling
+  (checked with axe at 390), then "Back to chats" to the chat's row;
+  the one desktop divider, "Resize bot list", with the chat taking all the
+  room beside it, the width kept through a reload with
+  `croffle.pane-widths` holding only `roster`, a `screen` width saved by
+  an earlier version ignored, and the entry removed once reset;
+  the Settings window: opening on Appearance, each page (Appearance,
+  Privacy, Bot settings, AI Accounts, Nodes, Devices, OLLO, Helper model,
+  Archived chats) checked with axe and for
+  no sideways scrolling on the desktop, on the second device, and at 390
+  and 320 pixels (page list first, "Back to settings" returning focus to
+  the page's entry), the theme switched to Dark and back from
+  Appearance, Ctrl+F or ⌘F focusing the search, Escape clearing the
+  query without closing, and Enter on "Model order" opening Bot settings
+  on a bot's page with
+  "Account 1" focused, a fresh bot showing one "Primary" card
+  "Account 1: Choose an account" with a disabled "Model 1" at "Auto",
+  no effort, Fast mode, "Remove", or "Add model", the note "Choose an
+  account to connect this bot.", and no settings write (screenshot
+  `settings-bot-ai-unbound`); AI sign-in
+  (M7): the empty "AI Accounts" page offering the one-tap sign-ins,
+  "Add account" and "Add and sign in" reporting the
+  missing CLI, and the dialog's "Close" removing that new account with
+  no profile directory left; then the demo writes fake `codex` and
+  `claude`
   programs (`web/e2e/fakes.mjs`, POSIX `sh`) into the engine's `PATH`
-  directory, which answer only the login and status commands with a
-  fabricated link, code, and credential file and exit 64 on anything
-  else, so no model request is possible; the "Getting started" hint and
-  the "Connect AI" card; a Codex sign-in showing its device code and
+  directory, which answer the login and status commands with a
+  fabricated link, code, and credential file, the model-list requests
+  only (Claude Code `initialize` with a `default` entry, Codex
+  `model/list` with one hidden model) with synthetic models
+  (`e2e-steady`, `e2e-swift`, `e2e-plain`; `e2e-prime`, `e2e-base`, and
+  the hidden `e2e-hidden`), and, for a signed-in fake
+  `claude -p` only, one scripted offline turn that streams the message
+  back (naming the model, effort, and Fast mode when the engine passed
+  `--model`, `--effort`, or `--settings` with `"fastMode":true`) and never
+  calls a tool; everything else exits 64, so no real model request is
+  possible; the first run with an empty "Chats", the draft of a new
+  chat, and the unused "General" hidden; the chat list
+  (`web/e2e/explorer.mjs`) with chats created only by a draft's first
+  message, to one bot or to several, the same several again making
+  another independent chat, titles and
+  Organize from the fake helper with an undo, a hand-given name and a
+  hand-moved chat left alone, order, pins, and one-level folders for
+  chats of any bot by mouse, touch, and keyboard (Ctrl+X and Ctrl+V
+  included), archiving with Undo and restoring from Settings → Other →
+  Archived chats, and search; Settings → Other → Helper model naming a
+  chat on a chosen account and model and set back to Automatic; the
+  "Getting started" hint, the "Connect AI" card, no AI
+  switch in the chat header, and no account or model to pick; a Codex
+  sign-in showing its device code and
   "Copy code", "Cancel sign-in" leaving no profile directory, and
   "Close" dropping the account; at a 390-pixel width "Show Connect AI",
   a wrong Claude code ending in "Sign-in failed. Try again.", "Try
-  again" with the right code, "Claude is connected" and "Done", the chat
-  confirmation that the bot now answers with "Claude 1", the header "AI
-  for croffle: Claude Code · Claude 1", and the quick switch back to
-  Echo; in Settings, renaming the account, a bot's provider and model
-  saved, reloaded, and set back to Echo, and removing the account with
-  no profile directory left; the engine's output and the page and its
-  storage checked free of the fake link, code, and credential; the
+  again" with the right code, "Claude is connected" and "Done", no
+  sign-in line in the chat afterwards, the account and
+  model button under the message field naming that account on "Auto"
+  with "Default" checked among its accounts and "Add account", and one
+  Claude Code reply without a duplicate; the account and model popup
+  opening 4 px above its button, aligned with it, within the message
+  form on a wide, a 390-pixel, and a 320-pixel screen without moving the
+  message field, another account's models ("Models for <account>",
+  exactly the fake CLI's models, the hidden one left out) previewed in
+  the same place and left with "Back to accounts", Escape, a press
+  outside, or the focus leaving, changing nothing; a listed model
+  picked and reaching the CLI as `--model=`, kept after sending, an
+  effort, a listed model with Fast mode, and a model without efforts
+  (sent without `--effort`) picked in turn, the same account keeping
+  its saved effort, a model picked again turning Fast mode off, "Auto"
+  pinning the account, "Default" dropping the whole pick and sending no
+  model, no `POST /api/ai/settings` from the picker, and a pick gone
+  after the browser restart below; in Settings,
+  the account's "Actions for <name>" list (check,
+  a rename cancelled with Escape and one saved with Enter), the bot's
+  "Model order" at one card "All Claude Code accounts" with "Auto",
+  "Model 1" offering exactly the fake CLI's models and "Auto" the
+  default model's efforts, a listed model and a "Custom model ID 1"
+  (which drops effort and Fast mode) saved without a save button
+  ("Saving…" then "Saved.", failing on "Not saved"), an invalid ID
+  explained and not saved, the custom ID kept after reopening, a second
+  (Codex) account leaving the bot unchanged, an account change within
+  Claude Code keeping the model and one to Codex resetting it to
+  "Auto", a new card repeating an existing account and model held
+  unsaved with an alert and no request, a final order across both
+  providers reached with "Add model" that includes a listed Fast model
+  in Fast mode at its own top effort level, the account list as rows
+  floating at each "Account N" button (the button on its own line below
+  640 pixels), within Settings and the screen, unclipped, marking the
+  current account, closed by Escape without closing Settings or losing
+  focus, and without moving the card or its model, "Effort N", "Fast
+  mode N", "Move N up" and "Move N down", the "Effort N" levels as
+  one vertical list floating at its button, within Settings, marking
+  the current level, and moving neither the card, its controls, nor
+  the page's scroll position,
+  the only saved card never removable,
+  adding and removing a fourth card, and kept after reopening, chat
+  then answered with `--effort=high` and no `--model`, each card's
+  model, effort, and Fast mode on one line below its account and
+  actions, checked with axe and for no sideways scrolling on
+  the desktop and at 390 and 320 pixels, the chat's account and model
+  button still at the saved default, and removing the Codex account leaving
+  the two Claude cards, then removing the Claude account bringing back
+  the "Choose an account" card, a Connect AI card with both sign-ins,
+  and no account or model to pick in chat, rather
+  than any other account; the engine's output and the
+  page and its storage checked free of the fake link, code, and
+  credential; the
   sign-in dialog checked with axe and for no sideways scrolling at 390
-  pixels; Settings fitting a 320-pixel
-  width, the noVNC preview (the mock frame on the canvas, no input)
-  and pointer input after "Take over", a second device paired from a
+  pixels; the noVNC preview in the floating screen (the mock frame on the
+  canvas, no input) and pointer input after "Expand screen" and "Take
+  over", a second device paired from a
   `#pair=` link (fragment removed, same conversation, not asked again
   about usage reports) and revoked from the first, a browser restart
   with the same profile that stays paired (a non-extractable
-  AES-GCM key in IndexedDB, nothing in `localStorage` or
-  `sessionStorage`), "Disconnect" clearing the stored records, and axe
+  AES-GCM key in IndexedDB, nothing in `localStorage` but the theme
+  entry `croffle.theme` and, if the bot list was resized,
+  `croffle.pane-widths` with only its `roster` field, nothing in
+  `sessionStorage`) and replays the
+  conversation in the dark theme chosen before, removing the account
+  after a first "Keep" with no profile directory left, "Disconnect"
+  clearing the stored records but keeping the light theme chosen after
+  the restart, also through a reload of the pairing page, and axe
   (WCAG 2.0, 2.1, and 2.2 A and AA tags; any violation fails) on the
   pairing page, in both themes, in Settings after its entry animation
   has settled, and at a 390 × 844 page width, Settings included. It fails
@@ -221,7 +393,10 @@ prints a summary of the gates that passed. Gates, in order:
   run is bounded to 8 minutes (30 s per step), always stops its browsers
   and processes and deletes its
   directory, and redacts 64-hex strings and `pair=` fragments from its
-  output. `CROFFLE_E2E_SCREENSHOTS`, set to an existing absolute directory
+  output. When the script is run on its own, `CROFFLE_E2E_PROFILE=debug`
+  uses the binaries of `cargo build --workspace` in `target/debug`
+  instead of the release ones; `pnpm quality` always uses release.
+  `CROFFLE_E2E_SCREENSHOTS`, set to an existing absolute directory
   outside the repository, saves screenshots there, with the sign-in link
   and code masked; nothing is written into the repository.
 - **Real sign-in start check (manual, not a gate).**
@@ -231,6 +406,15 @@ prints a summary of the gates that passed. Gates, in order:
   [ai-engines.md](ai-engines.md#real-sign-in-start-check-script)). It
   needs Docker and network, so `pnpm quality` does not run it; a passing
   `pnpm quality` says nothing about the real CLIs.
+- **Semantic search smoke check (manual, not a gate).**
+  `cargo run -p croffle-engine --example semantic_search` runs document
+  search against a real Text Embeddings Inference server for
+  `intfloat/multilingual-e5-small` (`CROFFLE_EMBEDDING_URL`) and a
+  disposable pgvector PostgreSQL whose role is a superuser
+  (`DATABASE_URL`); the example's header gives the Docker commands (see
+  [documents.md](documents.md#verification-limits)). The gates use plain
+  PostgreSQL without an embedding server, so a passing `pnpm quality`
+  says nothing about the real model. It passed once on 2026-12-20.
 - **CI.** [`.github/workflows/quality.yml`](../.github/workflows/quality.yml)
   runs `pnpm quality` on `ubuntu-24.04` for pushes to `main`, pull requests,
   and manual runs, with read-only `contents` permission and a 60-minute
@@ -239,6 +423,17 @@ prints a summary of the gates that passed. Gates, in order:
   headless shell. It uses the PostgreSQL binaries preinstalled on the
   runner image, so the major version may differ from the Compose stack.
   The workflow has not run on GitHub because nothing has been pushed.
+- **Mac bundle workflow (manual, not a gate).**
+  [`.github/workflows/macos-node.yml`](../.github/workflows/macos-node.yml)
+  ([ADR 0080](adr/0080-ready-to-run-mac-bundle-with-cua-driver.md),
+  proposed) starts only by hand, on GitHub's `macos-26` (arm64) and
+  `macos-26-intel` (x86_64) runners. It runs Clippy on the node with its
+  macOS code, builds the bundle with `image/package-macos.sh`, and checks
+  the unpacked result: its SHA-256, processor type, Cua AI's signature,
+  and `croffle-node --version`. It runs no tests and never starts Cua
+  Driver, asks for a macOS permission, or uses the screen. Its permission
+  is read-only `contents`, it uses no secrets, and it publishes nothing;
+  the bundles stay as artifacts for 14 days. It has never run.
 
 Individual gates for one area can be run with the commands in the table.
 The design-system lint and its rule tests also run on their own:
@@ -277,10 +472,64 @@ explicit delegation (owner-delegated, 2026-12-19):
   blanket file-level disables are allowed, and the gate counts the
   disables.
 - **M1 defaults** ([ADR 0014](adr/0014-m1-workspace-and-tooling.md)):
-  stylelint is not used, and the inline `style` allowlist is empty.
+  stylelint is not used, and the inline `style` allowlist was empty until
+  the proposed [ADR 0043](adr/0043-resizable-workspace-panes.md) added
+  the pane widths `--workspace-roster` and `--workspace-screen`, set
+  only in `PaneColumns.tsx`; the proposed
+  [ADR 0071](adr/0071-nodes-in-settings-and-a-floating-screen.md) removes
+  `--workspace-screen` with the screen panel. The visible viewport's lengths of the
+  proposed [ADR 0059](adr/0059-phone-chat-in-the-visible-screen.md) are
+  not inline `style`: `web/src/viewport.ts` declares them in one
+  constructed style sheet.
+- **Settings pages** (proposed
+  [ADR 0026](adr/0026-settings-window-and-autosave.md#settings-lint)):
+  `croffle/settings-structure` keeps each file that imports a
+  `Settings*` part on the shared page, section, group, and row nesting,
+  without classes on the layout parts or raw headings. The settings
+  window, rail, and row sizes are named utilities in `tokens.css`
+  (`settings-window`, `settings-rail`, `settings-rail-compact`,
+  `settings-row`); no generic scale was relaxed.
 
 Enforcement details and what is still unverified are listed in
 [ADR 0013](adr/0013-design-system.md#m1-implementation-status).
+
+## First-view review
+
+Proposed in [ADR 0032](adr/0032-at-a-glance-ui-and-first-view-review.md);
+that every UI is understandable at a glance and is reviewed for it
+after it is built is owner-directed, the steps are drafted. It applies
+to every new or changed page, card, dialog, menu, or status in the web
+client and the native shell, not only chat. It is a review, not a gate:
+no command, lint rule, or test decides it.
+
+After the change works, before reporting it done:
+
+1. **Render the final UI.** Every state the change touches (empty,
+   loading, error, each branch), at a desktop width and 390 px (320 px
+   where text can wrap), in both themes when colors or emphasis change.
+   Use the running app or `CROFFLE_E2E_SCREENSHOTS`, not code or a
+   mock-up.
+2. **Look without explanation.** With the spec and code out of sight,
+   answer from each screen alone:
+   - **What and now:** what this is and its current state.
+   - **Next action:** the most likely step; it is the most prominent
+     control, named with a verb and its object.
+   - **Result and scope:** what that step does and what it affects
+     (this bot, this chat, this device, every device).
+   - **Alternatives and way back:** other options, visibly quieter, and
+     cancel, undo, or recovery.
+3. **Fix and look again.** An answer that is missing, ambiguous, needs
+   a paragraph, or needs another screen means the UI changes (order,
+   weight, grouping, labels, fewer choices), not more text or a help
+   page. Repeat from step 1.
+4. **Report evidence.** The states and widths reviewed, where the
+   screenshots are (outside the repository), the four answers per
+   state, and what changed. Name every state not reviewed (for example
+   a real vendor sign-in, other browsers, a real phone) as unverified.
+
+The review is the builder's or a second reviewer's fresh look; it is
+not user testing and never reported as such. Whether real users
+understand a screen stays unverified until people are tested with it.
 
 ## Test principles
 
@@ -295,16 +544,39 @@ Enforcement details and what is still unverified are listed in
   every bot's conversation visible to every paired device, a key that cannot
   manage other or revoked devices, approval by a different active device,
   first-decision-wins races, and the risk classifier's allow and gate
-  table, including bypass attempts. For M3 it means pending nodes, scope
+  table, including bypass attempts. Since the proposed
+  [ADR 0046](adr/0046-automatic-approval-by-default.md) it also means
+  `CROFFLE_APPROVAL_MODE` refusing an empty or unknown value, auto mode
+  (the engine's default, also in tests) running risky typed and agent
+  actions, SOUL changes, skill activations, and schedules without
+  approval events while every other check (grants, secret guard,
+  revocation, stale turns, scheduled turns' ban on schedule changes)
+  still refuses, and approval-flow tests selecting manual mode
+  explicitly. Since the proposed
+  [ADR 0053](adr/0053-approval-settings-per-bot.md) it also means
+  `POST /api/ai/approvals` refusing a missing, extra, or unknown field
+  or value and an unknown bot without storing anything, node and
+  revoked keys refused, a stored policy winning over the fallback in
+  both directions, each category gating only its own actions, a change
+  applying to the next action of a running turn, and a switch to auto
+  leaving pending approvals pending. For M3 it means pending nodes, scope
   grants and withdrawals, revoked nodes and devices, scope intersection on
   both sides, root escapes in file paths, shell timeouts and output
   bounds, and malformed or oversized node frames. For M4 it means device
-  listing and revocation by devices only, the static file boundary of the
+  listing and revocation by devices only, active entries only in the
+  list, device details (address, client label, connection time) written
+  only by a successful pairing or authenticated connection and never by
+  a refused key, with no raw `User-Agent` stored, a revoke that deletes
+  the row and a node's grant while history keeps the actor number, a
+  repeated revoke succeeding and a never-issued ID refused, migration
+  `0023` deleting revoked rows and turning an older engine's revoke
+  into deletion, the static file boundary of the
   web UI, keys kept out of URLs, logs, and the page, the stored key's
   storage choice and failure handling, the native shell's origin and
   command checks, and pairing, revocation, and persistence in the
   end-to-end demo. For M5 it means channel text that never becomes a
-  command, approval, or AI input, messages from other rooms and bots
+  command, approval, or AI input and never reaches a client (live,
+  replayed, or in the chat history), messages from other rooms and bots
   dropped, deduplication and acknowledgement only after storage, a
   revoked sponsor, unknown or unconfigured platforms rejected, risky
   replies gated and bound to their room across restarts and room
@@ -337,12 +609,21 @@ Enforcement details and what is still unverified are listed in
   it exists.
 - For docs-only changes, verify links, status values, consistency, and the
   diff; no code gates are needed.
+- For a new or changed UI, report the
+  [first-view review](#first-view-review) evidence, or say that it was
+  not done.
 - The runner and CI cover the M1 skeleton, the M2 engine core, the M3
   node against mocks, and the M4 web client in headless Chromium against
   a local engine, node, and mock VNC server, the M5 services against
   loopback mocks, and the M6 AI engine against fake CLIs. Real Codex and
   Claude Code CLIs and vendor logins, a real desktop, VNC server, or Cua
-  Driver, Windows and macOS node runs, other browsers, running the native
+  Driver, Windows and macOS node runs (including building the macOS
+  screen code, its permission prompts, and takeover input), other
+  browsers, the browser node with a real Chromium or agent-browser
+  ([ADR 0079](adr/0079-browser-for-bots-on-a-node.md)), background input to
+  a real window and step screenshots of a real screen
+  ([ADR 0086](adr/0086-continue-work-in-the-same-window-and-tab.md)),
+  running the native
   shell, and any real Slack, Discord, Telegram, OLLO, or telemetry
   endpoint are not covered. Starting
   the Compose stack (with or without egress), building the engine image
