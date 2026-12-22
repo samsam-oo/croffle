@@ -12,33 +12,87 @@
 //! | `read_file`  | `{path}`                  | [`FILES`]       |
 //! | `write_file` | `{path, content}`         | [`FILES`]       |
 //! | `computer`   | `{action}` (see below)    | [`SCREEN`]      |
+//! | `computer_observe` | `{action}` (see below) | [`SCREEN`]   |
+//! | `browser`    | `{bot_id, action}`        | [`BROWSER`]     |
 //!
-//! `computer` additionally needs the operator to configure cua-driver through
-//! [`DRIVER_ENV`]; it is disabled by default. Its `action` object is described
-//! in the `computer` module. Tool text is limited to 12 KiB and the whole
-//! response to 32 KiB; error messages are fixed strings.
+//! `computer` and `computer_observe` additionally need the operator to
+//! configure cua-driver through [`DRIVER_ENV`], or on macOS to start with
+//! `croffle-node run --computer-use` for the Cua-signed app beside
+//! `croffle-node`, or else at [`SIGNED_APP`]; they are disabled by default.
+//! [`Computer`] checks the driver once when the node starts, and only a
+//! driver it accepted is advertised and run.
+//! Their `action` objects are described in the `computer` module.
+//!
+//! `browser` drives the own, persistent browser of the bot `bot_id`, which
+//! the engine alone chooses. It is likewise advertised and run only when the
+//! operator configured it; see the `browser` module.
+//!
+//! Tool text is limited to 12 KiB and the whole response to 32 KiB; error
+//! messages are fixed strings. Only a successful `computer_observe` capture
+//! (`screenshot`, `get_window_state` unless asked for the tree alone, or
+//! `zoom`) and the `browser` actions `frame` and `screenshot` also yield an
+//! image: raw PNG or JPEG bytes of at most [`MAX_IMAGE`], carried beside the
+//! response, never inside it.
 
+mod browser;
 mod computer;
 mod cua;
+mod driver;
 
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
-pub use cua::DRIVER_ENV;
+pub use cua::{Computer, DRIVER_ENV, NOT_MACOS};
+pub use driver::{App, NEEDS_PERMISSIONS, SIGNED_APP};
 
 use crate::ops::MAX_OUTPUT as MAX_TOOL_TEXT;
-use crate::wire::{FILES, MAX_TEXT as MAX_MESSAGE, SCREEN, SHELL};
-use cua::Driver;
+use crate::wire::{BROWSER, FILES, MAX_IMAGE, MAX_TEXT as MAX_MESSAGE, SCREEN, SHELL, image_mime};
+use cua::{Driver, Reply};
 
 /// The MCP protocol revision spoken by the node and to cua-driver.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// Appended to text cut at [`MAX_TOOL_TEXT`].
 const TRUNCATED: &str = "\n[truncated]";
+const NOT_CONFIGURED: &str = "computer use is not configured on this node";
+const NO_BROWSER: &str = "the browser is not configured on this node";
 
-/// Answers one JSON-RPC request. `scopes` are the effective scopes.
-pub async fn handle(root: &Path, scopes: u32, id: u64, request: &str) -> String {
-    respond(root, scopes, id, request, Driver::from_env().as_ref()).await
+/// The start-up line about the bots' browsers, when `scopes` offer them.
+pub fn browser_summary(scopes: u32) -> Option<&'static str> {
+    (scopes & BROWSER != 0).then(|| {
+        if browser::configured() {
+            "browser on: the AI gets the browser tool only while the app grants this node browser"
+        } else {
+            "browser off: set CROFFLE_AGENT_BROWSER and CROFFLE_BROWSER_PROFILES to the absolute \
+             paths of the agent-browser executable and the profile directory"
+        }
+    })
+}
+
+/// Closes the bots' browsers so they save their profiles. Call it once the
+/// link has ended, before the process exits.
+pub async fn close_browsers() {
+    browser::close_all().await;
+}
+
+/// One JSON-RPC response and, for a successful screen or browser capture
+/// only, the image it returned. `image` is empty or a PNG or JPEG of at most
+/// [`MAX_IMAGE`] bytes.
+pub struct Response {
+    pub text: String,
+    pub image: Vec<u8>,
+}
+
+/// Answers one JSON-RPC request. `scopes` are the effective scopes;
+/// `computer` is the local Computer Use checked at start.
+pub async fn handle(
+    root: &Path,
+    scopes: u32,
+    id: u64,
+    request: &str,
+    computer: &Computer,
+) -> Response {
+    respond(root, scopes, id, request, computer.driver()).await
 }
 
 async fn respond(
@@ -47,37 +101,91 @@ async fn respond(
     id: u64,
     request: &str,
     driver: Option<&Driver>,
-) -> String {
-    match dispatch(root, scopes, id, request, driver).await {
-        Ok(Answer::Value(result)) => {
-            json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
-        }
-        Ok(Answer::Tool { text, error }) => tool_result(id, &text, error),
+) -> Response {
+    let (text, image) = match dispatch(root, scopes, id, request, driver).await {
+        Ok(Answer::Value(result)) => (
+            json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
+            Vec::new(),
+        ),
+        Ok(Answer::Tool { text, error, image }) => (tool_result(id, &text, error), image),
         Err(fault) => {
             let (code, message) = fault.code();
-            json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
-                .to_string()
+            (
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+                    .to_string(),
+                Vec::new(),
+            )
         }
-    }
+    };
+    Response { text, image }
 }
 
 enum Answer {
     Value(Value),
-    Tool { text: String, error: bool },
+    /// Tool text; `image` is non-empty only for a successful capture.
+    Tool {
+        text: String,
+        error: bool,
+        image: Vec<u8>,
+    },
 }
 
 impl Answer {
     fn tool(outcome: Result<String, &'static str>) -> Self {
         match outcome {
-            Ok(text) => Self::Tool { text, error: false },
+            Ok(text) => Self::text(Reply { text, error: false }),
             Err(message) => Self::failure(message),
         }
     }
 
-    fn failure(message: &'static str) -> Self {
+    fn text(reply: Reply) -> Self {
         Self::Tool {
+            text: reply.text,
+            error: reply.error,
+            image: Vec::new(),
+        }
+    }
+
+    fn failure(message: &'static str) -> Self {
+        Self::text(Reply {
             text: message.to_owned(),
             error: true,
+        })
+    }
+
+    /// The answer to an observation. A successful one that is `imaged` must
+    /// carry a valid image; any other and failed calls never carry one.
+    fn observed(imaged: bool, reply: Reply, image: Vec<u8>) -> Self {
+        if reply.error || !imaged {
+            return Self::text(reply);
+        }
+        if image.len() > MAX_IMAGE || image_mime(&image).is_none() {
+            return Self::failure("computer use backend returned no valid image");
+        }
+        Self::Tool {
+            text: reply.text,
+            error: false,
+            image,
+        }
+    }
+
+    /// The answer to a successful browser action `kind`. `frame` and
+    /// `screenshot` must carry a valid image; no other action carries one.
+    fn browsed(kind: &str, text: String, image: Vec<u8>) -> Self {
+        if !matches!(kind, "frame" | "screenshot") {
+            return Self::text(Reply { text, error: false });
+        }
+        if image_mime(&image).is_none() {
+            return Self::failure("the browser returned no valid image");
+        }
+        // The viewer parses this text, so it must not be clipped.
+        if kind == "frame" && text.len() > MAX_TOOL_TEXT {
+            return Self::failure("the browser state is too large");
+        }
+        Self::Tool {
+            text,
+            error: false,
+            image,
         }
     }
 }
@@ -145,16 +253,19 @@ async fn dispatch(
             "serverInfo": {"name": "croffle-node", "version": env!("CARGO_PKG_VERSION")},
         }))),
         "ping" => Ok(Answer::Value(json!({}))),
-        "tools/list" => Ok(Answer::Value(
-            json!({"tools": tools(scopes, driver.is_some())}),
-        )),
+        "tools/list" => {
+            let browser = scopes & BROWSER != 0 && browser::configured();
+            Ok(Answer::Value(
+                json!({"tools": tools(scopes, driver.is_some(), browser)}),
+            ))
+        }
         "tools/call" => call(root, scopes, params, driver).await,
         _ => Err(Fault::Method),
     }
 }
 
-/// Tool definitions allowed by `scopes` and the local backend.
-fn tools(scopes: u32, computer_configured: bool) -> Vec<Value> {
+/// Tool definitions allowed by `scopes` and the local backends.
+fn tools(scopes: u32, computer_configured: bool, browser_configured: bool) -> Vec<Value> {
     let text = |name: &str| json!({"type": "string", "description": name});
     let object = |properties: Value, required: &[&str]| {
         json!({
@@ -190,11 +301,60 @@ fn tools(scopes: u32, computer_configured: bool) -> Vec<Value> {
     if scopes & SCREEN != 0 && computer_configured {
         tools.push(json!({
             "name": "computer",
-            "description": "Perform one input action on the node's desktop through cua-driver.",
+            "description": "Perform one input action through cua-driver, on the node's desktop or, with pid and window_id, in one window in the background.",
             "inputSchema": object(json!({"action": computer::schema()}), &["action"]),
+        }));
+        tools.push(json!({
+            "name": "computer_observe",
+            "description": "Look at the node's screen through cua-driver: a desktop screenshot, the window list, one window's accessibility tree with or without its screenshot, or a zoomed window region. Captures are at most 1280 px on the long edge.",
+            "inputSchema": object(json!({"action": computer::observation_schema()}), &["action"]),
+        }));
+    }
+    if scopes & BROWSER != 0 && browser_configured {
+        tools.push(json!({
+            "name": "browser",
+            "description": "Use one bot's own persistent browser on this node.",
+            "inputSchema": object(
+                json!({
+                    "bot_id": {"type": "integer", "minimum": 1},
+                    "action": browser_schema(),
+                }),
+                &["bot_id", "action"],
+            ),
         }));
     }
     tools
+}
+
+/// JSON Schema of the `browser` tool's `action` argument.
+fn browser_schema() -> Value {
+    use computer::variant;
+    let string = json!({"type": "string"});
+    let position = json!({"type": "integer", "minimum": 0});
+    json!({
+        "description": "One browser action. URLs are http or https without credentials; ref is an element reference such as @e1 from the latest snapshot; x and y are viewport pixels of the latest frame; delta is vertical pixels, negative for up. frame and screenshot return an image.",
+        "oneOf": [
+            variant("open", json!({"url": string}), &["url"]),
+            variant("resume", json!({"url": string}), &["url"]),
+            variant("snapshot", json!({}), &[]),
+            variant("click", json!({"ref": string}), &["ref"]),
+            variant("fill", json!({"ref": string, "text": string}), &["ref", "text"]),
+            variant("press", json!({"key": string}), &["key"]),
+            variant("scroll", json!({"delta": {"type": "integer"}}), &["delta"]),
+            variant("read", json!({}), &[]),
+            variant("screenshot", json!({}), &[]),
+            variant("tabs", json!({}), &[]),
+            variant("tab", json!({"index": position}), &["index"]),
+            variant("new_tab", json!({"url": string}), &["url"]),
+            variant("close_tab", json!({}), &[]),
+            variant("back", json!({}), &[]),
+            variant("forward", json!({}), &[]),
+            variant("reload", json!({}), &[]),
+            variant("frame", json!({}), &[]),
+            variant("pointer", json!({"x": position, "y": position}), &["x", "y"]),
+            variant("type", json!({"text": string}), &["text"]),
+        ],
+    })
 }
 
 async fn call(
@@ -220,7 +380,8 @@ async fn call(
     let (scope, denied) = match name {
         "shell" => (SHELL, "shell scope is not granted on this node"),
         "read_file" | "write_file" => (FILES, "files scope is not granted on this node"),
-        "computer" => (SCREEN, "screen scope is not granted on this node"),
+        "computer" | "computer_observe" => (SCREEN, "screen scope is not granted on this node"),
+        "browser" => (BROWSER, "browser scope is not granted on this node"),
         _ => return Err(Fault::Params("unknown tool")),
     };
     if scopes & scope == 0 {
@@ -239,28 +400,68 @@ async fn call(
             let [path, content] = strings(arguments, ["path", "content"])?;
             Ok(Answer::tool(crate::ops::write(root, path, content).await))
         }
-        _ => {
-            if arguments.keys().any(|key| key != "action") {
-                return Err(Fault::Params("unknown argument"));
-            }
-            let action = arguments
-                .get("action")
-                .ok_or(Fault::Params("missing argument"))?;
-            let action = computer::parse(action).map_err(Fault::Params)?;
+        "computer" => {
+            let action = computer::parse(action(arguments)?).map_err(Fault::Params)?;
             let Some(driver) = driver else {
-                return Ok(Answer::failure(
-                    "computer use is not configured on this node",
-                ));
+                return Ok(Answer::failure(NOT_CONFIGURED));
             };
             Ok(match driver.call(action.tool, action.arguments).await {
-                Ok(reply) => Answer::Tool {
-                    text: reply.text,
-                    error: reply.error,
-                },
+                Ok(reply) => Answer::text(reply),
+                Err(message) => Answer::failure(message),
+            })
+        }
+        "browser" => {
+            let (bot_id, action) = browser_arguments(arguments)?;
+            let (kind, _) = computer::kind(action).map_err(Fault::Params)?;
+            if !browser::configured() {
+                return Ok(Answer::failure(NO_BROWSER));
+            }
+            Ok(match browser::run(bot_id, action).await {
+                Ok((text, image)) => Answer::browsed(kind, text, image),
+                Err(message) => Answer::failure(message),
+            })
+        }
+        _ => {
+            let action = computer::parse_observation(action(arguments)?).map_err(Fault::Params)?;
+            let Some(driver) = driver else {
+                return Ok(Answer::failure(NOT_CONFIGURED));
+            };
+            let imaged = cua::imaged(action.tool, &action.arguments);
+            Ok(match driver.observe(action.tool, action.arguments).await {
+                Ok((reply, image)) => Answer::observed(imaged, reply, image),
                 Err(message) => Answer::failure(message),
             })
         }
     }
+}
+
+/// The only argument of the computer tools: `action`.
+fn action(arguments: &Map<String, Value>) -> Result<&Value, Fault> {
+    if arguments.keys().any(|key| key != "action") {
+        return Err(Fault::Params("unknown argument"));
+    }
+    arguments
+        .get("action")
+        .ok_or(Fault::Params("missing argument"))
+}
+
+/// The arguments of the browser tool: a positive `bot_id` and `action`.
+fn browser_arguments(arguments: &Map<String, Value>) -> Result<(i64, &Value), Fault> {
+    if arguments
+        .keys()
+        .any(|key| !["bot_id", "action"].contains(&key.as_str()))
+    {
+        return Err(Fault::Params("unknown argument"));
+    }
+    let bot_id = arguments
+        .get("bot_id")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
+        .ok_or(Fault::Params("bot_id must be a positive integer"))?;
+    let action = arguments
+        .get("action")
+        .ok_or(Fault::Params("missing argument"))?;
+    Ok((bot_id, action))
 }
 
 /// Extracts exactly the named string arguments, rejecting any other member.
@@ -324,8 +525,36 @@ mod tests {
     async fn ask(scopes: u32, request: Value, driver: Option<&Driver>) -> Value {
         let id = request["id"].as_u64().unwrap_or(7);
         let response = respond(root(), scopes, id, &request.to_string(), driver).await;
-        assert!(response.len() <= MAX_MESSAGE);
-        serde_json::from_str(&response).unwrap_or(Value::Null)
+        assert!(response.image.is_empty());
+        parse(&response.text)
+    }
+
+    fn parse(text: &str) -> Value {
+        assert!(text.len() <= MAX_MESSAGE);
+        serde_json::from_str(text).unwrap_or(Value::Null)
+    }
+
+    /// A 1x1 PNG with a valid header and trailer.
+    fn png() -> Vec<u8> {
+        let mut png =
+            b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89"
+                .to_vec();
+        png.extend_from_slice(b"\0\0\0\0IEND\xae\x42\x60\x82");
+        png
+    }
+
+    fn reply(text: &str, error: bool) -> Reply {
+        Reply {
+            text: text.to_owned(),
+            error,
+        }
+    }
+
+    fn tool_answer(answer: Answer) -> (String, bool, Vec<u8>) {
+        match answer {
+            Answer::Tool { text, error, image } => (text, error, image),
+            Answer::Value(_) => panic!("not a tool answer"),
+        }
     }
 
     fn tools_call(name: &str, arguments: Value) -> Value {
@@ -348,7 +577,50 @@ mod tests {
     #[test]
     fn handle_can_run_on_a_spawned_task() {
         fn send<T: Send>(_future: T) {}
-        send(handle(root(), 0, 1, ""));
+        send(handle(root(), 0, 1, "", &Computer::new(0, None)));
+    }
+
+    /// The computer tools are advertised exactly when the start-up check
+    /// accepted the driver, whatever the effective scopes claim.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_checked_driver_is_advertised() {
+        use super::cua::tests::fake::Fake;
+        let request = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/list"}).to_string();
+        let list = request.as_str();
+        let advertised = |computer: Computer| async move {
+            let response = handle(root(), SCREEN, 7, list, &computer).await;
+            names(&parse(&response.text))
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let fake = Fake::answering("{}");
+        assert_eq!(
+            advertised(fake.computer()).await,
+            ["computer", "computer_observe"]
+        );
+        let missing = std::env::temp_dir().join("croffle-no-such-cua-driver");
+        let values: [Option<std::ffi::OsString>; 4] = [
+            None,
+            Some("".into()),
+            Some("cua-driver".into()),
+            Some(missing.into_os_string()),
+        ];
+        for value in values {
+            assert!(
+                advertised(Computer::new(SCREEN, value.clone()))
+                    .await
+                    .is_empty(),
+                "{value:?}"
+            );
+        }
+        // A driver checked under local scopes without screen stays off.
+        assert!(
+            advertised(Computer::new(SHELL, Some(fake.program().into_os_string())))
+                .await
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -382,18 +654,107 @@ mod tests {
             names(&ask(FILES, list.clone(), None).await),
             ["read_file", "write_file"]
         );
+        // Whether `browser` is listed depends on this machine's operator
+        // settings; the next test covers it without them.
+        let scopes = ALL & !BROWSER;
         assert_eq!(
-            names(&ask(ALL, list.clone(), None).await),
+            names(&ask(scopes, list.clone(), None).await),
             ["shell", "read_file", "write_file"]
         );
         let driver = Driver::new("/nonexistent/cua-driver".into(), std::time::Duration::ZERO);
         assert_eq!(
-            names(&ask(ALL, list.clone(), Some(&driver)).await),
-            ["shell", "read_file", "write_file", "computer"]
+            names(&ask(scopes, list.clone(), Some(&driver)).await),
+            [
+                "shell",
+                "read_file",
+                "write_file",
+                "computer",
+                "computer_observe"
+            ]
         );
         assert_eq!(
-            names(&ask(SCREEN | FILES, list, Some(&driver)).await),
-            ["read_file", "write_file", "computer"]
+            names(&ask(SCREEN | FILES, list.clone(), Some(&driver)).await),
+            ["read_file", "write_file", "computer", "computer_observe"]
+        );
+        assert_eq!(
+            names(&ask(SHELL | FILES, list.clone(), Some(&driver)).await),
+            ["shell", "read_file", "write_file"]
+        );
+        assert!(names(&ask(SCREEN, list, None).await).is_empty());
+    }
+
+    #[test]
+    fn the_browser_needs_its_scope_and_backend() {
+        let files = ["shell", "read_file", "write_file"];
+        let screen = ["computer", "computer_observe"];
+        for (scopes, computer, browser, expected) in [
+            (BROWSER, false, true, vec!["browser"]),
+            (BROWSER, true, false, vec![]),
+            (ALL, false, false, files.to_vec()),
+            (ALL, true, false, [&files[..], &screen].concat()),
+            (ALL, false, true, [&files[..], &["browser"]].concat()),
+            (
+                ALL,
+                true,
+                true,
+                [&files[..], &screen, &["browser"]].concat(),
+            ),
+            (ALL & !BROWSER, true, true, [&files[..], &screen].concat()),
+        ] {
+            let listed = json!({"result": {"tools": tools(scopes, computer, browser)}});
+            assert_eq!(names(&listed), expected, "{scopes} {computer} {browser}");
+        }
+    }
+
+    #[test]
+    fn only_browser_captures_carry_a_valid_image() {
+        let browsed =
+            |kind, text: &str, image| tool_answer(Answer::browsed(kind, text.to_owned(), image));
+        for kind in ["frame", "screenshot"] {
+            assert_eq!(
+                browsed(kind, "{}", png()),
+                ("{}".to_owned(), false, png()),
+                "{kind}"
+            );
+            for image in [Vec::new(), b"GIF89a".to_vec(), vec![0; MAX_IMAGE + 1]] {
+                let (_, error, image) = browsed(kind, "{}", image);
+                assert!(error && image.is_empty(), "{kind}");
+            }
+        }
+        assert_eq!(
+            browsed("read", "page", png()),
+            ("page".to_owned(), false, Vec::new())
+        );
+        // A frame's JSON is refused rather than clipped into invalid JSON.
+        let (_, error, image) = browsed("frame", &"x".repeat(MAX_TOOL_TEXT + 1), png());
+        assert!(error && image.is_empty());
+    }
+
+    #[tokio::test]
+    async fn computer_observe_advertises_only_the_canonical_actions() {
+        let driver = Driver::new("/nonexistent/cua-driver".into(), std::time::Duration::ZERO);
+        let list = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/list"});
+        let response = ask(SCREEN, list, Some(&driver)).await;
+        let tool = response["result"]["tools"]
+            .as_array()
+            .and_then(|tools| tools.iter().find(|tool| tool["name"] == "computer_observe"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        assert_eq!(tool["inputSchema"]["required"], json!(["action"]));
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        let action = &tool["inputSchema"]["properties"]["action"]["oneOf"];
+        let kinds: Vec<&str> = action
+            .as_array()
+            .map(|variants| {
+                variants
+                    .iter()
+                    .filter_map(|variant| variant["properties"]["type"]["const"].as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            kinds,
+            ["screenshot", "list_windows", "get_window_state", "zoom"]
         );
     }
 
@@ -407,8 +768,9 @@ mod tests {
         let written = respond(dir.path(), FILES, 7, &write.to_string(), None).await;
         let read = tools_call("read_file", json!({"path": "note.txt"}));
         let read = respond(dir.path(), FILES, 7, &read.to_string(), None).await;
-        let written: Value = serde_json::from_str(&written).unwrap_or(Value::Null);
-        let read: Value = serde_json::from_str(&read).unwrap_or(Value::Null);
+        assert!(written.image.is_empty() && read.image.is_empty());
+        let written = parse(&written.text);
+        let read = parse(&read.text);
         assert_eq!(written["result"]["isError"], false);
         assert_eq!(
             read["result"],
@@ -444,6 +806,24 @@ mod tests {
                 SCREEN,
                 "screen scope is not granted on this node",
             ),
+            (
+                "computer_observe",
+                json!({"action": {"type": "screenshot"}}),
+                SCREEN,
+                "screen scope is not granted on this node",
+            ),
+            (
+                "computer_observe",
+                json!({"action": {"type": "list_windows"}}),
+                SCREEN,
+                "screen scope is not granted on this node",
+            ),
+            (
+                "browser",
+                json!({"bot_id": 1, "action": {"type": "frame"}}),
+                BROWSER,
+                "browser scope is not granted on this node",
+            ),
         ];
         for (name, arguments, scope, message) in cases {
             let response = ask(ALL & !scope, tools_call(name, arguments), Some(&driver)).await;
@@ -457,19 +837,72 @@ mod tests {
 
     #[tokio::test]
     async fn computer_is_disabled_without_a_configured_driver() {
-        let response = ask(
-            ALL,
-            tools_call(
-                "computer",
-                json!({"action": {"type": "key", "key": "enter"}}),
+        for (name, action) in [
+            ("computer", json!({"type": "key", "key": "enter"})),
+            ("computer_observe", json!({"type": "screenshot"})),
+            (
+                "computer_observe",
+                json!({"type": "get_window_state", "pid": 1, "window_id": 2}),
             ),
-            None,
-        )
-        .await;
-        assert_eq!(response["result"]["isError"], true);
+        ] {
+            let response = ask(ALL, tools_call(name, json!({"action": action})), None).await;
+            assert_eq!(response["result"]["isError"], true, "{name}");
+            assert_eq!(
+                response["result"]["content"][0]["text"],
+                "computer use is not configured on this node",
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_successful_captures_carry_a_valid_image() {
         assert_eq!(
-            response["result"]["content"][0]["text"],
-            "computer use is not configured on this node"
+            tool_answer(Answer::observed(true, reply("tree", false), png())),
+            ("tree".to_owned(), false, png())
+        );
+        // A failed call never carries an image, whatever came with it.
+        assert_eq!(
+            tool_answer(Answer::observed(
+                true,
+                reply("window_id_not_found", true),
+                png()
+            )),
+            ("window_id_not_found".to_owned(), true, Vec::new())
+        );
+        for image in [
+            Vec::new(),
+            b"GIF89a".to_vec(),
+            png()[..png().len() - 1].to_vec(),
+            vec![0; MAX_IMAGE + 1],
+        ] {
+            assert_eq!(
+                tool_answer(Answer::observed(true, reply("ok", false), image)),
+                (
+                    "computer use backend returned no valid image".to_owned(),
+                    true,
+                    Vec::new()
+                )
+            );
+        }
+        assert_eq!(
+            tool_answer(Answer::observed(false, reply("[]", false), png())),
+            ("[]".to_owned(), false, Vec::new())
+        );
+    }
+
+    #[test]
+    fn an_image_survives_clipped_tool_text() {
+        let long = "é".repeat(MAX_MESSAGE);
+        let answer = Answer::observed(true, reply(&long, false), png());
+        let (text, error, image) = tool_answer(answer);
+        let response = parse(&tool_result(7, &text, error));
+        assert_eq!(image, png());
+        assert_eq!(response["result"]["isError"], false);
+        assert!(
+            response["result"]["content"][0]["text"]
+                .as_str()
+                .is_some_and(|text| text.ends_with(TRUNCATED))
         );
     }
 
@@ -477,8 +910,7 @@ mod tests {
     async fn malformed_requests_get_protocol_errors() {
         let code = |response: Value| response["error"]["code"].as_i64();
         let raw = |text: &'static str| async move {
-            serde_json::from_str::<Value>(&respond(root(), ALL, 7, text, None).await)
-                .unwrap_or(Value::Null)
+            parse(&respond(root(), ALL, 7, text, None).await.text)
         };
         assert_eq!(code(raw("{").await), Some(-32700));
         assert_eq!(raw("{").await["id"], 7);
@@ -488,10 +920,7 @@ mod tests {
             "a".repeat(MAX_MESSAGE)
         );
         assert_eq!(
-            code(
-                serde_json::from_str(&respond(root(), ALL, 7, &large, None).await)
-                    .unwrap_or(Value::Null)
-            ),
+            code(parse(&respond(root(), ALL, 7, &large, None).await.text)),
             Some(-32600)
         );
         for (request, expected) in [
@@ -519,7 +948,35 @@ mod tests {
                 json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "shell"}}),
                 -32602,
             ),
+            (tools_call("unknown", json!({})), -32602),
             (tools_call("browser", json!({})), -32602),
+            (
+                tools_call("browser", json!({"action": {"type": "read"}})),
+                -32602,
+            ),
+            (
+                tools_call("browser", json!({"bot_id": 0, "action": {"type": "read"}})),
+                -32602,
+            ),
+            (
+                tools_call(
+                    "browser",
+                    json!({"bot_id": "1", "action": {"type": "read"}}),
+                ),
+                -32602,
+            ),
+            (tools_call("browser", json!({"bot_id": 1})), -32602),
+            (
+                tools_call("browser", json!({"bot_id": 1, "action": "read"})),
+                -32602,
+            ),
+            (
+                tools_call(
+                    "browser",
+                    json!({"bot_id": 1, "action": {"type": "read"}, "profile": "x"}),
+                ),
+                -32602,
+            ),
             (tools_call("shell", json!({})), -32602),
             (tools_call("shell", json!({"command": 1})), -32602),
             (
@@ -543,9 +1000,58 @@ mod tests {
                 ),
                 -32602,
             ),
+            (
+                tools_call(
+                    "computer",
+                    json!({"action": {"type": "key", "key": "a", "pid": 1}}),
+                ),
+                -32602,
+            ),
+            (tools_call("computer_observe", json!({})), -32602),
+            (
+                tools_call("computer_observe", json!({"action": "screenshot"})),
+                -32602,
+            ),
+            (
+                tools_call(
+                    "computer_observe",
+                    json!({"action": {"type": "get_desktop_state"}}),
+                ),
+                -32602,
+            ),
+            (
+                tools_call(
+                    "computer_observe",
+                    json!({"action": {"type": "key", "key": "a"}}),
+                ),
+                -32602,
+            ),
+            (
+                tools_call(
+                    "computer_observe",
+                    json!({"action": {"type": "screenshot"}, "pid": 1}),
+                ),
+                -32602,
+            ),
+            (
+                tools_call(
+                    "computer_observe",
+                    json!({"action": {"type": "screenshot", "screenshot_out_file": "/tmp/x"}}),
+                ),
+                -32602,
+            ),
+            (
+                tools_call(
+                    "computer_observe",
+                    json!({"action": {"type": "zoom", "pid": 1, "window_id": 2,
+                        "x1": 5, "y1": 0, "x2": 5, "y2": 9}}),
+                ),
+                -32602,
+            ),
         ] {
             let response = respond(root(), ALL, 7, &request.to_string(), None).await;
-            let response: Value = serde_json::from_str(&response).unwrap_or(Value::Null);
+            assert!(response.image.is_empty());
+            let response = parse(&response.text);
             assert_eq!(response["id"], 7, "{request}");
             assert_eq!(code(response), Some(expected), "{request}");
         }
@@ -599,6 +1105,136 @@ mod tests {
             received[2]["params"],
             json!({"name": "type_text", "arguments":
             {"scope": "desktop", "text": "hi", "literal": true}})
+        );
+    }
+
+    /// The user moved to another window, so the driver refuses background
+    /// input: the refusal is the answer, without the driver's own text, and
+    /// nothing else is tried.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_window_input_is_reported_and_never_sent_elsewhere() {
+        use super::cua::tests::fake::Fake;
+        let captured =
+            r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"frame"}]}}"#;
+        let refused = r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"Mail (\"Salary\") is in front"}],"structuredContent":{"effect":"refused","code":"background_unavailable"},"isError":true}}"#;
+        for (action, replies, tools) in [
+            (
+                json!({"type": "click", "x": 3, "y": 4}),
+                vec![captured, refused],
+                vec!["get_window_state", "click"],
+            ),
+            (
+                json!({"type": "scroll", "x": 3, "y": 4, "direction": "down"}),
+                vec![captured, refused],
+                vec!["get_window_state", "scroll"],
+            ),
+            // A window that is gone or not this process's cannot be captured.
+            (
+                json!({"type": "click", "x": 3, "y": 4}),
+                vec![refused],
+                vec!["get_window_state"],
+            ),
+            (
+                json!({"type": "type", "text": "hi"}),
+                vec![refused],
+                vec!["type_text"],
+            ),
+            (
+                json!({"type": "key", "key": "enter"}),
+                vec![refused],
+                vec!["press_key"],
+            ),
+            (
+                json!({"type": "hotkey", "keys": ["cmd", "l"]}),
+                vec![refused],
+                vec!["hotkey"],
+            ),
+        ] {
+            let mut action = action;
+            action["pid"] = json!(9);
+            action["window_id"] = json!(7);
+            let fake = Fake::replying(&replies);
+            let driver = Driver::new(fake.program(), std::time::Duration::from_secs(10));
+            let call = tools_call("computer", json!({"action": action}));
+            let response = ask(SCREEN, call, Some(&driver)).await;
+            assert_eq!(
+                response["result"],
+                json!({"content": [{"type": "text", "text":
+                    "the window input was refused (background_unavailable); nothing was sent"}],
+                    "isError": true}),
+                "{action}"
+            );
+            let calls: Vec<Value> = fake
+                .received()
+                .into_iter()
+                .filter(|message| message["method"] == "tools/call")
+                .map(|message| message["params"].clone())
+                .collect();
+            let names: Vec<&str> = calls
+                .iter()
+                .filter_map(|call| call["name"].as_str())
+                .collect();
+            assert_eq!(names, tools, "{action}");
+            for call in &calls {
+                assert_eq!(call["arguments"]["pid"], 9, "{call}");
+                assert_eq!(call["arguments"]["window_id"], 7, "{call}");
+                if call["name"] != "get_window_state" {
+                    assert_eq!(call["arguments"]["delivery_mode"], "background", "{call}");
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_window_tree_alone_is_a_success_without_an_image() {
+        use super::cua::tests::fake::Fake;
+        let fake = Fake::answering(
+            r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"tree"}]}}"#,
+        );
+        let driver = Driver::new(fake.program(), std::time::Duration::from_secs(10));
+        for (screenshot, error) in [(false, false), (true, true)] {
+            let request = tools_call(
+                "computer_observe",
+                json!({"action": {"type": "get_window_state", "pid": 9, "window_id": 7,
+                    "screenshot": screenshot}}),
+            );
+            let response = respond(root(), SCREEN, 7, &request.to_string(), Some(&driver)).await;
+            assert!(response.image.is_empty());
+            assert_eq!(parse(&response.text)["result"]["isError"], error);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn screenshots_return_the_driver_image_beside_its_text() {
+        use super::cua::tests::fake::Fake;
+        // `png()` in standard base64.
+        let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAElFTkSuQmCC";
+        let fake = Fake::answering(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"result":{{"content":[{{"type":"text","text":"desktop"}},{{"type":"image","mimeType":"image/png","data":"{data}"}}]}}}}"#
+        ));
+        let driver = Driver::new(fake.program(), std::time::Duration::from_secs(10));
+        let request = tools_call(
+            "computer_observe",
+            json!({"action": {"type": "screenshot"}}),
+        );
+        let response = respond(root(), SCREEN, 7, &request.to_string(), Some(&driver)).await;
+        assert_eq!(response.image, png());
+        assert_eq!(
+            parse(&response.text),
+            json!({"jsonrpc": "2.0", "id": 7, "result": {
+                "content": [{"type": "text", "text": "desktop"}], "isError": false}})
+        );
+        let calls: Vec<Value> = fake
+            .received()
+            .into_iter()
+            .filter(|message| message["method"] == "tools/call")
+            .collect();
+        assert_eq!(
+            calls.last().map(|call| &call["params"]["name"]),
+            Some(&json!("get_desktop_state"))
         );
     }
 }

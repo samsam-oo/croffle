@@ -12,20 +12,24 @@
 //! empty:
 //!
 //! - `auth`, node to engine, first frame: `text` is the node key, 64
-//!   lowercase hexadecimal characters; `scopes` are the offered scopes.
+//!   lowercase hexadecimal characters; `scopes` are the offered scopes;
+//!   `hostname` is empty or the computer's host name (see [`is_hostname`]),
+//!   sent only when the engine's upgrade response has [`HOSTNAME_HEADER`].
 //! - `ready`, engine to node: `scopes` are the granted scopes, zero while the
 //!   node waits for approval.
 //! - `task`, engine to node: positive `id` equal to the numeric JSON-RPC id;
 //!   `text` is one MCP JSON-RPC request of 1 to [`MAX_TEXT`] UTF-8 bytes.
 //! - `result`, node to engine: the task `id`; `text` is the JSON-RPC response
-//!   of 1 to [`MAX_TEXT`] UTF-8 bytes.
+//!   of 1 to [`MAX_TEXT`] UTF-8 bytes; `data` is empty or one PNG or JPEG
+//!   image of at most [`MAX_IMAGE`] bytes that [`image_mime`] recognizes, the
+//!   capture a screen observation or browser view returns beside its text.
 //! - `open` (engine to node), `opened` (node to engine), and `close` (either
 //!   way): positive screen stream `id`.
 //! - `rfb`, either way: positive stream `id`; `data` is 1 to [`MAX_DATA`]
 //!   stream bytes.
 //!
-//! Scopes are a bitmask of [`SHELL`], [`FILES`], and [`SCREEN`]. Keepalive
-//! uses WebSocket ping and pong, not frames.
+//! Scopes are a bitmask of [`SHELL`], [`FILES`], [`SCREEN`], and
+//! [`BROWSER`]. Keepalive uses WebSocket ping and pong, not frames.
 
 use std::fmt;
 
@@ -37,22 +41,44 @@ pub const SHELL: u32 = 1;
 pub const FILES: u32 = 2;
 /// Scope bit: screen stream and computer-use actions.
 pub const SCREEN: u32 = 4;
+/// Scope bit: the bots' own browsers.
+pub const BROWSER: u32 = 8;
 /// Every scope bit this version knows.
-pub const ALL: u32 = SHELL | FILES | SCREEN;
+pub const ALL: u32 = SHELL | FILES | SCREEN | BROWSER;
+/// Largest `result` image, in bytes.
+pub const MAX_IMAGE: usize = 4 * 1024 * 1024;
 /// Largest encoded frame accepted, in bytes. Every valid frame is smaller.
-pub const MAX_FRAME: usize = 131_072;
+pub const MAX_FRAME: usize = MAX_IMAGE + 131_072;
 /// Largest `task` or `result` text, in UTF-8 bytes.
 pub const MAX_TEXT: usize = 32_768;
 /// Largest `rfb` payload, in bytes.
 pub const MAX_DATA: usize = 65_536;
+/// Largest `auth` host name, in UTF-8 bytes.
+pub const MAX_HOSTNAME: usize = 255;
+/// Header of the engine's upgrade response, with any value, that says it
+/// takes a `hostname` in `auth`. Without it the frame must not carry one.
+pub const HOSTNAME_HEADER: &str = "x-croffle-node-hostname";
 
 /// Length of the `auth` node key in hexadecimal characters.
 const KEY_LEN: usize = 64;
 
+/// The PNG file signature.
+const PNG_SIGNATURE: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
+/// Length and type of the `IHDR` chunk that opens every PNG.
+const PNG_IHDR: [u8; 8] = *b"\0\0\0\x0dIHDR";
+/// Bytes of the `IHDR` chunk: length, type, 13 bytes of data, CRC.
+const PNG_IHDR_LEN: usize = 25;
+/// The `IEND` chunk that closes every PNG: length, type, and its fixed CRC.
+const PNG_IEND: [u8; 12] = *b"\0\0\0\0IEND\xae\x42\x60\x82";
+/// JPEG start of image followed by the first marker's prefix.
+const JPEG_SOI: [u8; 3] = [0xff, 0xd8, 0xff];
+/// JPEG end of image.
+const JPEG_EOI: [u8; 2] = [0xff, 0xd9];
+
 /// One node link frame. Field numbers are part of the wire contract.
 ///
-/// `Debug` shows only the lengths of `text` and `data`, so node keys,
-/// JSON-RPC payloads, and screen bytes never reach logs.
+/// `Debug` shows only the lengths of `text`, `data`, and `hostname`, so node
+/// keys, JSON-RPC payloads, screen bytes, and host names never reach logs.
 #[derive(prost::Message, Clone, PartialEq, Eq)]
 #[prost(skip_debug)]
 pub struct Frame {
@@ -71,6 +97,9 @@ pub struct Frame {
     /// Scope bitmask (`auth`, `ready`).
     #[prost(uint32, tag = "5")]
     pub scopes: u32,
+    /// The computer's host name, or empty (`auth`).
+    #[prost(string, tag = "6")]
+    pub hostname: String,
 }
 
 impl fmt::Debug for Frame {
@@ -81,6 +110,7 @@ impl fmt::Debug for Frame {
             .field("text_len", &self.text.len())
             .field("data_len", &self.data.len())
             .field("scopes", &self.scopes)
+            .field("hostname_len", &self.hostname.len())
             .finish()
     }
 }
@@ -108,7 +138,51 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, &'static str> {
     Ok(frame.encode_to_vec())
 }
 
-/// Checks the per-kind field rules in the order id, text, data, scopes.
+/// The MIME type of an image a `result` frame may carry: `image/png` or
+/// `image/jpeg`, inferred from the bytes alone.
+///
+/// The image must be 1 to [`MAX_IMAGE`] bytes and start and end as its
+/// format requires: a PNG opens with the signature and an `IHDR` chunk of
+/// nonzero width and height and closes with `IEND`; a JPEG opens with start
+/// of image and a marker and closes with end of image. Chunk CRCs and the
+/// image content are not checked. Anything else is `None`.
+pub fn image_mime(data: &[u8]) -> Option<&'static str> {
+    if data.len() > MAX_IMAGE {
+        return None;
+    }
+    if let Some(body) = data.strip_prefix(&PNG_SIGNATURE) {
+        let ihdr = body.get(..PNG_IHDR_LEN)?;
+        let (width, height) = (ihdr.get(8..12)?, ihdr.get(12..16)?);
+        let valid = ihdr.starts_with(&PNG_IHDR)
+            && width != [0; 4]
+            && height != [0; 4]
+            && body.len() >= PNG_IHDR_LEN + PNG_IEND.len()
+            && body.ends_with(&PNG_IEND);
+        return valid.then_some("image/png");
+    }
+    if let Some(body) = data.strip_prefix(&JPEG_SOI) {
+        // A marker code, neither fill, a second start, nor the end, must
+        // follow start of image.
+        let valid = matches!(body.first(), Some(0xc0..=0xd7 | 0xda..=0xfe))
+            && body.len() > JPEG_EOI.len()
+            && body.ends_with(&JPEG_EOI);
+        return valid.then_some("image/jpeg");
+    }
+    None
+}
+
+/// Whether `name` is a host name an `auth` frame may carry: 1 to
+/// [`MAX_HOSTNAME`] bytes of letters and digits of any script, `-`, `_`, and
+/// `.`.
+pub fn is_hostname(name: &str) -> bool {
+    (1..=MAX_HOSTNAME).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Checks the per-kind field rules in the order id, text, data, scopes,
+/// hostname.
 fn validate(frame: &Frame) -> Result<(), &'static str> {
     let text = frame.text.len();
     let data = frame.data.len();
@@ -120,10 +194,16 @@ fn validate(frame: &Frame) -> Result<(), &'static str> {
             is_mask(frame.scopes),
         ),
         "ready" => (frame.id == 0, text == 0, data == 0, is_mask(frame.scopes)),
-        "task" | "result" => (
+        "task" => (
             frame.id > 0,
             (1..=MAX_TEXT).contains(&text),
             data == 0,
+            frame.scopes == 0,
+        ),
+        "result" => (
+            frame.id > 0,
+            (1..=MAX_TEXT).contains(&text),
+            data == 0 || image_mime(&frame.data).is_some(),
             frame.scopes == 0,
         ),
         "open" | "opened" | "close" => (frame.id > 0, text == 0, data == 0, frame.scopes == 0),
@@ -138,7 +218,11 @@ fn validate(frame: &Frame) -> Result<(), &'static str> {
     check(id, "invalid frame id")?;
     check(text, "invalid frame text")?;
     check(data, "invalid frame data")?;
-    check(scopes, "invalid frame scopes")
+    check(scopes, "invalid frame scopes")?;
+    check(
+        frame.hostname.is_empty() || (frame.kind == "auth" && is_hostname(&frame.hostname)),
+        "invalid frame hostname",
+    )
 }
 
 fn check(valid: bool, error: &'static str) -> Result<(), &'static str> {
@@ -165,8 +249,10 @@ mod tests {
     const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const TASK: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
     const RESULT: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}"#;
+    // A 1x1 grayscale PNG.
+    const PNG: &str = "89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b550000000a4944415478da6360000000020001e527defc0000000049454e44ae426082";
 
-    const VALID: [(&str, &str); 10] = [
+    const VALID: [(&str, &str); 13] = [
         (
             "auth",
             "0a04617574681a40303132333435363738396162636465663031323334353637383961626364656630313233343536373839616263646566303132333435363738396162636465662807",
@@ -175,7 +261,12 @@ mod tests {
             "auth-no-scopes",
             "0a04617574681a4030313233343536373839616263646566303132333435363738396162636465663031323334353637383961626364656630313233343536373839616263646566",
         ),
+        (
+            "auth-hostname",
+            "0a04617574681a40303132333435363738396162636465663031323334353637383961626364656630313233343536373839616263646566303132333435363738396162636465662807321073747564696f2d6d61632e6c6f63616c",
+        ),
         ("ready", "0a0572656164792803"),
+        ("ready-browser", "0a0572656164792808"),
         ("ready-pending", "0a057265616479"),
         (
             "task",
@@ -185,13 +276,17 @@ mod tests {
             "result",
             "0a06726573756c7410011a2e7b226a736f6e727063223a22322e30222c226964223a312c22726573756c74223a7b22746f6f6c73223a5b5d7d7d",
         ),
+        (
+            "result-image",
+            "0a06726573756c7410011a2e7b226a736f6e727063223a22322e30222c226964223a312c22726573756c74223a7b22746f6f6c73223a5b5d7d7d224389504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b550000000a4944415478da6360000000020001e527defc0000000049454e44ae426082",
+        ),
         ("open", "0a046f70656e10ac02"),
         ("opened", "0a066f70656e656410ac02"),
         ("close-max-id", "0a05636c6f736510ffffffffffffffffff01"),
         ("rfb", "0a0372666210ac02220c524642203030332e3030380a"),
     ];
 
-    const REJECTED: [(&str, &str, &str); 26] = [
+    const REJECTED: [(&str, &str, &str); 32] = [
         ("truncated", "0a046175", "malformed frame"),
         ("invalid-utf8", "0a01ff", "malformed frame"),
         ("wrong-wire-type", "0a046f70656e120100", "malformed frame"),
@@ -208,7 +303,7 @@ mod tests {
         ),
         (
             "unknown-field",
-            "0a046f70656e10ac023000",
+            "0a046f70656e10ac023800",
             "non-canonical frame",
         ),
         (
@@ -231,6 +326,26 @@ mod tests {
             "invalid frame scopes",
         ),
         (
+            "result-not-image",
+            "0a06726573756c7410011a2e7b226a736f6e727063223a22322e30222c226964223a312c22726573756c74223a7b22746f6f6c73223a5b5d7d7d220178",
+            "invalid frame data",
+        ),
+        (
+            "result-image-no-iend",
+            "0a06726573756c7410011a2e7b226a736f6e727063223a22322e30222c226964223a312c22726573756c74223a7b22746f6f6c73223a5b5d7d7d223789504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b550000000a4944415478da6360000000020001e527defc",
+            "invalid frame data",
+        ),
+        (
+            "result-image-no-text",
+            "0a06726573756c741001224389504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b550000000a4944415478da6360000000020001e527defc0000000049454e44ae426082",
+            "invalid frame text",
+        ),
+        (
+            "task-image",
+            "0a047461736b10011a2e7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f6c697374227d224389504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b550000000a4944415478da6360000000020001e527defc0000000049454e44ae426082",
+            "invalid frame data",
+        ),
+        (
             "auth-uppercase-key",
             "0a04617574681a40303132333435363738394142434445463031323334353637383941424344454630313233343536373839414243444546303132333435363738394142434445462801",
             "invalid frame text",
@@ -247,12 +362,22 @@ mod tests {
         ),
         (
             "auth-unknown-scope",
-            "0a04617574681a40303132333435363738396162636465663031323334353637383961626364656630313233343536373839616263646566303132333435363738396162636465662808",
+            "0a04617574681a40303132333435363738396162636465663031323334353637383961626364656630313233343536373839616263646566303132333435363738396162636465662810",
             "invalid frame scopes",
         ),
         (
+            "auth-hostname-space",
+            "0a04617574681a403031323334353637383961626364656630313233343536373839616263646566303132333435363738396162636465663031323334353637383961626364656628073203612062",
+            "invalid frame hostname",
+        ),
+        (
+            "ready-hostname",
+            "0a057265616479320161",
+            "invalid frame hostname",
+        ),
+        (
             "ready-unknown-scope",
-            "0a0572656164792808",
+            "0a0572656164792810",
             "invalid frame scopes",
         ),
         ("ready-text", "0a0572656164791a0178", "invalid frame text"),
@@ -272,6 +397,42 @@ mod tests {
         ("rfb-zero-id", "0a03726662220178", "invalid frame id"),
     ];
 
+    const IMAGES: [(&str, &str, Option<&str>); 13] = [
+        ("png", PNG, Some("image/png")),
+        (
+            "jpeg",
+            "ffd8ffe000104a46494600010100000100010000ffd9",
+            Some("image/jpeg"),
+        ),
+        ("jpeg-shortest", "ffd8ffe0ffd9", Some("image/jpeg")),
+        ("empty", "", None),
+        ("png-signature-only", "89504e470d0a1a0a", None),
+        (
+            "png-no-ihdr",
+            "89504e470d0a1a0a0000000049454e44ae426082",
+            None,
+        ),
+        (
+            "png-zero-width",
+            "89504e470d0a1a0a0000000d49484452000000000000000108000000003a7e9b550000000a4944415478da6360000000020001e527defc0000000049454e44ae426082",
+            None,
+        ),
+        (
+            "png-no-iend",
+            "89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b550000000a4944415478da6360000000020001e527defc",
+            None,
+        ),
+        (
+            "png-trailing-byte",
+            "89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b550000000a4944415478da6360000000020001e527defc0000000049454e44ae42608200",
+            None,
+        ),
+        ("jpeg-soi-eoi", "ffd8ffd9", None),
+        ("jpeg-fill-after-soi", "ffd8ff00ffd9", None),
+        ("jpeg-no-eoi", "ffd8ffe000104a464946000101", None),
+        ("gif", "4749463839610100010000003b", None),
+    ];
+
     fn frame(kind: &str, id: u64, text: &str, data: &[u8], scopes: u32) -> Frame {
         Frame {
             kind: kind.to_owned(),
@@ -279,6 +440,7 @@ mod tests {
             text: text.to_owned(),
             data: data.to_vec(),
             scopes,
+            hostname: String::new(),
         }
     }
 
@@ -286,10 +448,16 @@ mod tests {
         match name {
             "auth" => frame("auth", 0, KEY, &[], SHELL | FILES | SCREEN),
             "auth-no-scopes" => frame("auth", 0, KEY, &[], 0),
+            "auth-hostname" => Frame {
+                hostname: "studio-mac.local".to_owned(),
+                ..frame("auth", 0, KEY, &[], SHELL | FILES | SCREEN)
+            },
             "ready" => frame("ready", 0, "", &[], SHELL | FILES),
+            "ready-browser" => frame("ready", 0, "", &[], BROWSER),
             "ready-pending" => frame("ready", 0, "", &[], 0),
             "task" => frame("task", 1, TASK, &[], 0),
             "result" => frame("result", 1, RESULT, &[], 0),
+            "result-image" => frame("result", 1, RESULT, &hex(PNG), 0),
             "open" => frame("open", 300, "", &[], 0),
             "opened" => frame("opened", 300, "", &[], 0),
             "close-max-id" => frame("close", u64::MAX, "", &[], 0),
@@ -310,6 +478,16 @@ mod tests {
             .collect()
     }
 
+    /// A PNG of `len` bytes: the fixture's signature and `IHDR`, zeros,
+    /// then `IEND`.
+    fn png(len: usize) -> Vec<u8> {
+        let mut png = hex(PNG);
+        png.truncate(8 + 25);
+        png.resize(len - 12, 0);
+        png.extend_from_slice(b"\0\0\0\0IEND\xae\x42\x60\x82");
+        png
+    }
+
     #[test]
     fn valid_vectors_round_trip_byte_for_byte() {
         for (name, bytes) in VALID {
@@ -328,6 +506,25 @@ mod tests {
     }
 
     #[test]
+    fn image_vectors_have_the_agreed_mime() {
+        for (name, bytes, mime) in IMAGES {
+            assert_eq!(image_mime(&hex(bytes)), mime, "{name}");
+        }
+    }
+
+    #[test]
+    fn bounds_result_images_in_bytes() {
+        let at_limit = frame("result", 1, &"a".repeat(MAX_TEXT), &png(MAX_IMAGE), 0);
+        let bytes = encode(&at_limit).expect("image at the limit encodes");
+        assert!(bytes.len() <= MAX_FRAME);
+        assert_eq!(decode(&bytes), Ok(at_limit));
+        let over = frame("result", 1, RESULT, &png(MAX_IMAGE + 1), 0);
+        assert_eq!(image_mime(&over.data), None);
+        assert_eq!(encode(&over), Err("invalid frame data"));
+        assert_eq!(decode(&over.encode_to_vec()), Err("invalid frame data"));
+    }
+
+    #[test]
     fn encode_refuses_frames_decode_would_reject() {
         let cases = [
             (frame("ping", 1, "", &[], 0), "unknown frame kind"),
@@ -336,7 +533,7 @@ mod tests {
                 frame("auth", 0, &KEY.to_uppercase(), &[], 1),
                 "invalid frame text",
             ),
-            (frame("ready", 0, "", &[], 8), "invalid frame scopes"),
+            (frame("ready", 0, "", &[], ALL + 1), "invalid frame scopes"),
             (frame("rfb", 1, "", &[], 0), "invalid frame data"),
             (frame("close", 1, "", &[1], 0), "invalid frame data"),
         ];
@@ -374,16 +571,40 @@ mod tests {
     }
 
     #[test]
+    fn host_names_are_bounded_and_plain() {
+        let longest = "a".repeat(MAX_HOSTNAME);
+        for name in [
+            "studio-mac.local",
+            "build1.example.com",
+            "DESKTOP_7",
+            "거실-pc",
+            longest.as_str(),
+        ] {
+            assert!(is_hostname(name), "{name}");
+        }
+        let long = "a".repeat(MAX_HOSTNAME + 1);
+        // Under the limit in characters, over it in bytes.
+        let multibyte = "가".repeat(MAX_HOSTNAME / 3 + 1);
+        for name in ["", "my mac", "a\nb", "a\u{202e}b", &long, &multibyte] {
+            assert!(!is_hostname(name), "{name:?}");
+        }
+    }
+
+    #[test]
     fn largest_frames_fit_the_frame_limit() {
-        // Fields no kind combines, each at its bound, with the longest kind
-        // and varints: a strict upper bound on every valid frame.
-        let largest = frame(
-            "opened",
-            u64::MAX,
-            &"a".repeat(MAX_TEXT),
-            &[0; MAX_DATA],
-            u32::MAX,
-        );
+        // Fields no kind combines, each at its bound (data at MAX_IMAGE, the
+        // larger data bound), with the longest kind and varints: a strict
+        // upper bound on every valid frame.
+        let largest = Frame {
+            hostname: "a".repeat(MAX_HOSTNAME),
+            ..frame(
+                "opened",
+                u64::MAX,
+                &"a".repeat(MAX_TEXT),
+                &vec![0; MAX_IMAGE],
+                u32::MAX,
+            )
+        };
         assert!(largest.encoded_len() < MAX_FRAME);
     }
 

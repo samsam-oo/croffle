@@ -16,6 +16,50 @@
   port, VNC credentials and screen-driver setup left to the operator).
   That approval does not accept this ADR as a whole; items 1, 2, 8, and 9
   are drafted defaults. This is not legal advice.
+- Amended in part by: [0046](0046-automatic-approval-by-default.md)
+  (proposed), only where item 5 makes every `/computer` action wait for
+  approval: that holds with `CROFFLE_APPROVAL_MODE=manual`; in the
+  default `auto` mode it runs like an allowed action. Scopes and node
+  checks are unchanged. The rest of this ADR stands.
+- Amended in part by: [0051](0051-built-in-screen-on-macos-nodes.md)
+  (proposed; direction owner-approved 2026-12-20), on macOS only: item 7,
+  where without `CROFFLE_VNC_PORT` the node serves the relayed RFB stream
+  itself from ScreenCaptureKit and `CGEvent` (a valid port still selects
+  the loopback VNC server; an invalid one refuses every stream), and
+  item 4, where an unset `CROFFLE_NODE_SCOPES` also offers `screen`. The
+  wire, the relay, the grant, and Cua Driver for `/computer` are
+  unchanged. The rest of this ADR stands.
+- Amended in part by: [0072](0072-node-names.md) (proposed), only item 3:
+  `NodeFrame` gains `hostname` 6, which `auth` carries when the engine
+  announces that it takes it. The rest of this ADR stands.
+- Amended in part by: [0079](0079-browser-for-bots-on-a-node.md)
+  (proposed): item 2 gains the MCP tool `browser`; in items 3 and 4 a
+  fourth scope, 8 `browser`, never offered by default, and an image in a
+  `result` that answers it. The rest of this ADR stands.
+- Superseded in part by: [0058](0058-ai-screen-observation-through-cua-driver.md)
+  (proposed; the owner asked on 2026-12-20 for the agent to see the
+  screen through Cua Driver): item 2's "no screen capture", dropped
+  images, `--text-only` for every call, and screen-pixel coordinates;
+  item 3's 131072-byte limit for a `result` that carries an image; and
+  the consequence "Actions are blind". The agent gets a separate
+  `computer_observe` tool with screenshots, windows, accessibility
+  trees, and zoom. The rest of this ADR stands.
+- Amended in part by: [0086](0086-continue-work-in-the-same-window-and-tab.md)
+  (proposed), only item 2: `click`, `scroll`, `type`, `key`, and `hotkey`
+  may name one window and then act on it in the background. The rest of
+  this ADR stands.
+- Superseded in part by: [0069](0069-cua-driver-bundled-with-the-macos-node.md)
+  (proposed; the owner directed on 2026-12-20 to ship Cua Driver with
+  Mac nodes if its licence allows), on macOS only: item 2's "The
+  operator installs it; croffle does not bundle, download, or update
+  it" and `CROFFLE_CUA_DRIVER` as the only switch, and the consequence
+  that screen control depends on an operator-installed program. The
+  Mac node package and `node/install-macos.sh` bring the pinned,
+  unmodified, signature-checked Cua Driver 0.78.0 app with its licence
+  notices (since the proposed
+  [0080](0080-ready-to-run-mac-bundle-with-cua-driver.md) the package is
+  a ready-to-run bundle), and `croffle-node run --computer-use` uses it.
+  Linux and Windows, the driver protocol, and the rest of this ADR stand.
 
 ## Context
 
