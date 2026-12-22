@@ -1,10 +1,7 @@
 import type { ChatEvent } from "../connection";
-import {
-  parseAction,
-  parseChannelCommand,
-  parseChannelEvent,
-  type ChannelMessage,
-} from "./text";
+import { recipientsOf, unmentioned, type Participant } from "./mention";
+import { parseAction, parseChannelCommand } from "./text";
+import { quiet, toolKind } from "./tool";
 
 /** Outcome of a node action or a channel command: its output, or an engine error code. */
 export interface Outcome {
@@ -31,14 +28,29 @@ export interface Fallback {
 
 const FALLBACK = /^(codex|claude):([1-9][0-9]{0,18})$/;
 
+/** An `ai_boundary` offset: decimal UTF-16 code units, within a safe integer. */
+const BOUNDARY = /^(?:0|[1-9][0-9]{0,14})$/;
+
+/** Words to show, not white space alone. */
+const WORDS = /\S/u;
+
+/** An `ai_steered` text: the message's cursor, then its reply offset. */
+const STEERED = /^(0|[1-9][0-9]{0,18}):(0|[1-9][0-9]{0,14})$/;
+
 /**
- * One AI reply. While `streaming` it shows the turn's `ai_delta` pieces;
- * once `done`, the complete stored text; once `stopped` or `failed`, the
- * pieces that arrived before.
+ * One message of an AI reply. A turn that calls tools shows as several: the
+ * words before a tool call, then the words after it below the call. While
+ * the turn is open its latest message is `streaming` and shows the pieces
+ * that arrived, empty below a call no words follow yet; once `done`, each
+ * shows its part of the complete stored text; once `stopped` or `failed`,
+ * the pieces that arrived before, with the ending on the latest message.
  */
 export interface Reply {
   readonly type: "reply";
+  /** Cursor of `ai_started` for the first message, of the split before a later one. */
   readonly key: string;
+  /** The bot that speaks: the room's lead, or the participant asked. */
+  readonly botId: bigint;
   /** Cursor of the turn's `ai_started` event, or 0 when not in the log. */
   readonly turn: bigint;
   readonly state: "streaming" | "done" | "stopped" | "failed";
@@ -49,11 +61,27 @@ export interface Reply {
   readonly code: string;
   /** Accounts the turn moved on to, in order, before any text. */
   readonly fallbacks: readonly Fallback[];
+  /**
+   * A tool call or approval of its turn follows its words, so they end
+   * there: words still arriving for it belong before that step.
+   */
+  readonly beforeStep: boolean;
 }
 
 export type Item =
   | {
-      readonly type: "user" | "note";
+      readonly type: "user";
+      readonly key: string;
+      readonly kind: string;
+      readonly text: string;
+      readonly actorId: bigint;
+      /** The bot asked to answer: the lead, unless it names others. */
+      readonly botId: bigint;
+      /** A node command the engine runs, not chat for the AI. */
+      readonly command: boolean;
+    }
+  | {
+      readonly type: "note";
       readonly key: string;
       readonly kind: string;
       readonly text: string;
@@ -79,10 +107,26 @@ export type Item =
       /** A node action the AI ran without needing approval. */
       readonly type: "tool";
       readonly key: string;
+      /** The bot whose turn ran it. */
+      readonly botId: bigint;
       readonly action: string;
       readonly outcome: Outcome | null;
+      /**
+       * Its turn went on past it or ended, so no outcome is still coming
+       * for it: some tools log none.
+       */
+      readonly settled: boolean;
+      /**
+       * How its turn ended while it still waited for an outcome: stopped,
+       * or failed or cut off; null when it settled otherwise or not yet.
+       */
+      readonly interrupted: "stopped" | "failed" | null;
+      /**
+       * It ran, or may have, at the same time as a shell command or as one
+       * itself, so which outcome is its own is not known.
+       */
+      readonly unclear: boolean;
     }
-  | ({ readonly type: "channel"; readonly key: string } & ChannelMessage)
   | {
       readonly type: "approval";
       readonly key: string;
@@ -97,31 +141,169 @@ export type Item =
     };
 
 type Approval = Extract<Item, { type: "approval" }>;
+type Tool = Extract<Item, { type: "tool" }>;
+
+/**
+ * One message of a turn being built. Offsets count UTF-16 code units into
+ * the turn's whole reply; `end` is null for the latest message.
+ */
+interface Segment {
+  index: number;
+  start: number;
+  end: number | null;
+}
+
+/**
+ * The steps of a bot's turn that still owe a result. A result does not name
+ * its step, so while a shell command runs alongside another step none is
+ * attributed: the output of an old `/run` could show as another step's, or
+ * a failure as a success.
+ */
+interface Owed {
+  /** Where the steps are among the items; `QUIET` for a quiet one. */
+  readonly steps: number[];
+  /** Whether one of `steps` is a shell command. */
+  shell: boolean;
+  /** Whether the turn ran an old `/run`, whose result is its raw output. */
+  raw: boolean;
+  /** Whether results cannot be told apart; with `raw`, until the turn ends. */
+  unclear: boolean;
+  /**
+   * What the turn's silent steps may still log. They owe nothing, so an
+   * outcome of such a kind may be theirs and not that of the step waiting.
+   */
+  readonly stray: Set<Outcome["kind"]>;
+  /** Whether such an outcome was taken for that of one of `steps`. */
+  doubtful: boolean;
+}
+
+/** Stands for the place of a quiet step, which is not among the items. */
+const QUIET = -1;
+
+/**
+ * An open AI turn of the session being built. A group's members addressed
+ * together run concurrent turns, at most one per bot, each built apart.
+ */
+interface Turn {
+  readonly turn: bigint;
+  readonly botId: bigint;
+  /** The automatic trigger its `ai_started` names, or -1. */
+  readonly trigger: number;
+  /** Text of its `ai_delta` pieces in the log. */
+  streamed: string;
+  /** Offset in the whole reply where `streamed` starts. */
+  base: number;
+  /** Whether `base` is known: the turn's start is in the log or a boundary placed it. */
+  aligned: boolean;
+  /** Text of its `assistant_part` events so far. */
+  parts: string;
+  readonly segments: Segment[];
+  /** The latest of `segments`. */
+  last: Segment;
+  /**
+   * A split before a tool call whose next message shows no text yet: its
+   * key, where it starts, and whether a tool or approval sits before it.
+   */
+  split: { key: string; start: number; separated: boolean } | null;
+  /** Whether the latest separator already has a split before it. */
+  splitBefore: boolean;
+  /** The empty place right after its latest tool call or approval, or -1. */
+  slot: number;
+  /** Cursor of its latest `ai_delta` piece, or "" before one. */
+  lastDelta: string;
+  /** Its tool calls without an outcome that may still get one. */
+  readonly pending: number[];
+  /**
+   * Its latest quiet step still waiting, not yet in the conversation: it
+   * splits nothing unless it fails or the turn ends before it answers.
+   */
+  quiet: Tool | null;
+}
 
 /**
  * Turns the shared event log into the conversation of one session, in log
  * order. Decisions and action outcomes that carry an approval ID are folded
  * into the approval they answer, so each approval shows who asked, who
- * decided, and what came of it. An AI turn becomes one reply at the place it
- * started: its streamed pieces while open, then its complete text.
+ * decided, and what came of it. An AI turn shows at the place it started,
+ * split into one reply message per stretch of words between its tool calls
+ * and approvals: each later stretch sits right below the call before it.
+ * The engine marks each split with `ai_boundary` at the offset into the
+ * whole reply, so the complete stored text splits exactly where the streamed
+ * pieces did; a turn logged before those markers splits at the pieces that
+ * had arrived. In a group chat, with its `participants`, a command is read
+ * after the leading mentions, the way the engine reads it.
+ *
+ * An open turn always has exactly one `streaming` message, its latest: below
+ * a tool call or approval it waits there, empty, from the moment the step is
+ * logged, and keeps its key while further steps go above it and once its
+ * words arrive. A message of white space alone never shows before a step:
+ * the next one goes on in its place, under its key.
+ *
+ * A quiet step (see `quiet`) is part of how the bot replies, not news for
+ * the conversation: while it runs and once it answers it shows nothing and
+ * splits nothing, so the words around it stay one message. It shows, and
+ * splits the reply like any call, only when it fails or its turn is
+ * stopped, fails, or is cut off before it answers.
+ *
+ * Members addressed together answer in concurrent turns whose events
+ * interleave in the log. Every turn event names its bot, so each turn, its
+ * tool calls, and their outcomes are kept apart by bot: one turn's words,
+ * splits, and endings never touch another's.
+ *
+ * A message sent to a bot while its turn runs shows where it was logged.
+ * When the turn took it in, `ai_steered` names it and the reply offset at
+ * that moment: the words from there on show right below it, as the same
+ * turn, while earlier words, tool calls, and other messages stay in place.
+ * One logged before the turn started, while it still waited in line, moves
+ * down to that place, as do the messages waiting behind it.
  */
 export function buildTimeline(
   events: readonly ChatEvent[],
   sessionId: bigint,
+  participants?: readonly Participant[],
 ): readonly Item[] {
-  const items: Item[] = [];
+  // Null marks a place kept right after a tool call or approval for the
+  // words that follow it; places never used are dropped at the end.
+  const items: (Item | null)[] = [];
   const approvals = new Map<bigint, number>();
+  // The automatic trigger of the latest batch of turns, or -1.
   let trigger = -1;
+  // The kind of the session's previous event: the turns of one batch start
+  // together, their `ai_started` events next to each other.
+  let previous = "";
   // An outcome without an approval or tool call answers the session's latest
   // command. Before M6 a device could type `/say` and `/react` itself; such
   // logged commands still word their outcomes for the room. Today they are
   // plain chat, and only the AI's tool calls act on a room.
   let channelCommand = false;
-  // The open turn's reply, its overflow parts so far, and its latest tool
-  // call still waiting for an outcome; -1 when there is none.
-  let reply = -1;
-  let parts = "";
-  let tool = -1;
+  // The open turns, by bot.
+  const turns = new Map<bigint, Turn>();
+  // Each bot's latest tool call still waiting for an outcome.
+  const tools = new Map<bigint, number>();
+  // What each bot's steps still owe, also in a turn cut off at the front.
+  const owing = new Map<bigint, Owed>();
+  // The empty place right below each chat message, by its cursor, and the
+  // bot it asked: a turn that takes the message in goes on there.
+  const below = new Map<string, { index: number; readonly botId: bigint }>();
+
+  /**
+   * Moves the message at cursor `message`, logged before the turn started at
+   * `turn` that takes it in, below what that turn showed so far, and the
+   * messages logged between the two, which still wait, after it.
+   */
+  const lower = (message: bigint, turn: bigint) => {
+    for (const [key, place] of below) {
+      const cursor = BigInt(key);
+      if (cursor < message || cursor >= turn) {
+        continue;
+      }
+      const from = place.index - 1;
+      items.push(items[from] ?? null, null);
+      items[from] = null;
+      place.index = items.length - 1;
+    }
+  };
+
   const update = (approvalId: bigint, change: Partial<Approval>): boolean => {
     const index = approvals.get(approvalId);
     const current = index === undefined ? undefined : items[index];
@@ -131,50 +313,368 @@ export function buildTimeline(
     items[index] = { ...current, ...change };
     return true;
   };
-  const open = (key: string, turn: bigint): number => {
-    items.push({
-      type: "reply",
-      key,
-      turn,
-      state: "streaming",
-      text: "",
-      actorId: 0n,
-      code: "",
-      fallbacks: [],
-    });
-    return items.length - 1;
+  const reply = (
+    key: string,
+    of: { readonly turn: bigint; readonly botId: bigint },
+  ): Reply => ({
+    type: "reply",
+    key,
+    botId: of.botId,
+    turn: of.turn,
+    state: "streaming",
+    text: "",
+    actorId: 0n,
+    code: "",
+    fallbacks: [],
+    beforeStep: false,
+  });
+  const begin = (
+    key: string,
+    started: bigint,
+    botId: bigint,
+    aligned: boolean,
+    cause: number,
+  ): Turn => {
+    // A call logged outside any turn of the bot gets no outcome once the
+    // bot goes on.
+    const loose = tools.get(botId);
+    const call = loose === undefined ? undefined : items[loose];
+    if (loose !== undefined && call?.type === "tool" && call.outcome === null) {
+      items[loose] = { ...call, settled: true };
+    }
+    items.push(reply(key, { turn: started, botId }));
+    const first: Segment = { index: items.length - 1, start: 0, end: null };
+    const current: Turn = {
+      turn: started,
+      botId,
+      trigger: cause,
+      streamed: "",
+      base: 0,
+      aligned,
+      parts: "",
+      segments: [first],
+      last: first,
+      split: null,
+      splitBefore: false,
+      slot: -1,
+      lastDelta: "",
+      pending: [],
+      quiet: null,
+    };
+    turns.set(botId, current);
+    return current;
   };
   // Without its `ai_started` (dropped from memory), a turn still shows.
-  const streaming = (key: string): Reply => {
-    if (reply === -1) {
-      reply = open(key, 0n);
+  const open = (key: string, botId: bigint): Turn =>
+    turns.get(botId) ?? begin(key, 0n, botId, false, -1);
+  /** Offset in the whole reply just past the pieces that arrived. */
+  const arrived = (current: Turn) => current.base + current.streamed.length;
+  /** Places the turn's pieces once a boundary says where they start. */
+  const align = (current: Turn, base: number) => {
+    for (const segment of current.segments) {
+      segment.start += base;
+      segment.end = segment.end === null ? null : segment.end + base;
     }
-    return items[reply] as Reply;
+    if (current.split !== null) {
+      current.split.start += base;
+    }
+    current.base = base;
+    current.aligned = true;
   };
-  const end = (key: string, change: Partial<Reply>) => {
-    const current = streaming(key);
-    items[reply] = { ...current, ...change };
-    reply = -1;
-    parts = "";
-    tool = -1;
+  // An earlier tool call gets no outcome once its turn went on or ended; a
+  // quiet step that went on answered, and stays out of sight.
+  const settle = (current: Turn, interrupted: Tool["interrupted"] = null) => {
+    current.quiet = null;
+    for (const index of current.pending) {
+      const call = items[index];
+      if (call?.type === "tool" && call.outcome === null) {
+        items[index] = { ...call, settled: true, interrupted };
+      }
+    }
+    current.pending.length = 0;
   };
+  /** Marks steps whose results cannot be told apart. */
+  const blur = (steps: readonly number[]) => {
+    for (const index of steps) {
+      const call = items[index];
+      if (call?.type === "tool") {
+        items[index] = { ...call, unclear: true };
+      }
+    }
+  };
+  /** Notes what the step just logged at `index` owes, or may still log. */
+  const owe = (botId: bigint, index: number, action: string) => {
+    const { shell, silent } = toolKind(action);
+    const owed: Owed = owing.get(botId) ?? {
+      steps: [],
+      shell: false,
+      raw: false,
+      unclear: false,
+      stray: new Set(),
+      doubtful: false,
+    };
+    owing.set(botId, owed);
+    if (silent) {
+      owed.stray.add("error");
+      // The notes of a chat go by the name of memory, and do log a result.
+      if (action.startsWith("/memory ")) {
+        owed.stray.add("result");
+      }
+      return;
+    }
+    owed.steps.push(index);
+    owed.shell ||= shell !== null;
+    owed.raw ||= shell === "raw";
+    if (owed.unclear) {
+      blur([index]);
+    } else if (
+      owed.shell &&
+      (owed.steps.length > 1 || (owed.raw && owed.doubtful))
+    ) {
+      owed.unclear = true;
+      blur(owed.steps);
+    }
+  };
+  /**
+   * Takes an outcome logged while the step at `at` waited, if any, off what
+   * the bot's turn owes. True when it must not show, as whose it is cannot
+   * be told.
+   */
+  const withheld = (
+    botId: bigint,
+    kind: Outcome["kind"],
+    at: number | undefined,
+  ): boolean => {
+    const owed = owing.get(botId);
+    if (owed === undefined) {
+      return false;
+    }
+    if (!owed.unclear) {
+      const own = at !== undefined && at === owed.steps.at(-1);
+      if (!own && kind === "error") {
+        return false;
+      }
+      if (own || !owed.shell) {
+        owed.doubtful ||= owed.steps.length > 0 && owed.stray.has(kind);
+        if (!(owed.shell && owed.raw && owed.doubtful)) {
+          owed.steps.pop();
+          owed.shell = false;
+          return !own && owed.raw && at !== QUIET;
+        }
+      }
+      // The one shell command ran on while a later step began, or this may
+      // be the outcome of a silent step before an old `/run`.
+      owed.unclear = true;
+      blur(owed.steps);
+    }
+    if (kind === "error" && at === QUIET) {
+      return false;
+    }
+    owed.steps.pop();
+    if (owed.steps.length === 0 && !owed.raw) {
+      owed.shell = false;
+      owed.unclear = false;
+    }
+    // Withheld from a silent step, a failure must not leave it as done.
+    if (kind === "error" && at !== undefined) {
+      blur([at]);
+    }
+    return at !== QUIET;
+  };
+  // A split with no tool call or approval after it (the call was invalid and
+  // logged nothing, or is a quiet step that shows nothing) joins its words
+  // back to the message before.
+  const showSplit = (current: Turn) => {
+    const split = current.split;
+    if (split === null) {
+      return;
+    }
+    current.split = null;
+    const before = current.last;
+    if (!split.separated) {
+      before.end = null;
+      return;
+    }
+    // The key must not repeat one of the turn's: a turn cut at the front
+    // can start at the very event that marks its first split. A leading zero
+    // sets it apart and still reads as the same cursor.
+    const taken = current.segments.some(
+      (segment) => items[segment.index]?.key === split.key,
+    );
+    const key = taken ? `0${split.key}` : split.key;
+    const free =
+      current.slot > before.index && items[current.slot] === null
+        ? current.slot
+        : -1;
+    const next = reply(key, current);
+    if (free === -1) {
+      items.push(next);
+    } else {
+      items[free] = next;
+    }
+    current.last = {
+      index: free === -1 ? items.length - 1 : free,
+      start: split.start,
+      end: null,
+    };
+    current.segments.push(current.last);
+  };
+  /**
+   * Adds a tool call or approval of the open turn, ending the words before
+   * it, and keeps a place after it for the words that follow; returns where
+   * `item` went.
+   */
+  const separate = (current: Turn, item: Item): number => {
+    settle(current);
+    const segment = current.last;
+    if (current.split === null && !current.splitBefore) {
+      if (arrived(current) > segment.start) {
+        // Logged before `ai_boundary`: the words split where pieces stopped.
+        segment.end = arrived(current);
+        current.split = {
+          key: current.lastDelta,
+          start: segment.end,
+          separated: false,
+        };
+      } else {
+        // No words yet, at the start or since a steered message: the reply
+        // waits below the call instead of above it.
+        const moved = items[segment.index] ?? null;
+        items[segment.index] = null;
+        segment.index = items.length + 1;
+        items.push(item, moved);
+        current.slot = -1;
+        current.splitBefore = false;
+        return items.length - 2;
+      }
+    }
+    if (current.split !== null) {
+      current.split.separated = true;
+    }
+    items.push(item, null);
+    current.slot = items.length - 1;
+    current.splitBefore = false;
+    return items.length - 2;
+  };
+  /** Writes the texts and states of the turn's messages, from `source`. */
+  const write = (
+    current: Turn,
+    source: string,
+    from: number,
+    last: Partial<Reply>,
+    drop: boolean,
+  ) => {
+    // The key of a message left out, which the next one goes on under.
+    let left: string | null = null;
+    current.segments.forEach((segment, position) => {
+      const item = items[segment.index];
+      if (item?.type !== "reply") {
+        return;
+      }
+      const text = source.slice(
+        Math.max(0, segment.start - from),
+        segment.end === null ? undefined : Math.max(0, segment.end - from),
+      );
+      const final = position === current.segments.length - 1;
+      const key = left ?? item.key;
+      if (
+        (drop || !final) &&
+        item.fallbacks.length === 0 &&
+        !WORDS.test(text)
+      ) {
+        items[segment.index] = null;
+        left = key;
+        return;
+      }
+      left = null;
+      // Every message but the latest ends at a step; the latest does once a
+      // step follows its split.
+      const beforeStep = !final || current.split?.separated === true;
+      items[segment.index] = final
+        ? { ...item, key, text, beforeStep, ...last }
+        : { ...item, key, text, beforeStep, state: "done" };
+    });
+  };
+  /** Ends the open turn; `stored` is the text of its `assistant` event. */
+  const end = (
+    key: string,
+    botId: bigint,
+    ending: Partial<Reply>,
+    stored: string | null = null,
+  ) => {
+    const current = open(key, botId);
+    const done = stored !== null;
+    const interrupted =
+      ending.state === "stopped" || ending.state === "failed"
+        ? ending.state
+        : null;
+    // A quiet step its turn ended before shows, as any call cut short does.
+    if (current.quiet !== null && interrupted !== null) {
+      separate(current, { ...current.quiet, settled: true, interrupted });
+    }
+    settle(current, interrupted);
+    const whole = done ? current.parts + stored : null;
+    let source = current.streamed;
+    let from = current.base;
+    if (whole !== null) {
+      // The complete text holds the pieces; one cut off at the front lines
+      // up by where its pieces sit in it.
+      const at =
+        current.aligned || current.streamed === ""
+          ? 0
+          : whole.indexOf(current.streamed);
+      if (at !== -1) {
+        source = whole;
+        from = current.aligned ? 0 : -at;
+      }
+    }
+    const split = current.split;
+    // Words after the last call get their message; a stop or failure shows
+    // below the call even without any.
+    if (split !== null && (!done || source.length + from > split.start)) {
+      showSplit(current);
+    }
+    write(current, source, from, ending, done);
+    turns.delete(botId);
+    tools.delete(botId);
+    owing.delete(botId);
+  };
+  const failed: Partial<Reply> = { state: "failed", code: "" };
 
   for (const event of events) {
-    // "bot" and "session" events are roster bookkeeping, not conversation.
+    // "bot" and "session" events are roster bookkeeping, "ai_screen" tells
+    // the floating screen what to show, and "channel" messages stay on their
+    // platform; none is conversation here.
     if (
       event.sessionId !== sessionId ||
       event.kind === "bot" ||
-      event.kind === "session"
+      event.kind === "session" ||
+      event.kind === "ai_screen" ||
+      event.kind === "channel"
     ) {
       continue;
     }
     const key = event.cursor.toString();
-    const { kind, text, actorId, approvalId } = event;
+    const { kind, text, actorId, approvalId, botId } = event;
+    const batched = previous === "ai_started";
+    previous = kind;
     switch (kind) {
-      case "user":
-        channelCommand = parseChannelCommand(text) !== null;
-        items.push({ type: kind, key, kind, text, actorId });
+      case "user": {
+        const typed = unmentioned(text, participants);
+        channelCommand = parseChannelCommand(typed) !== null;
+        // A node action goes to one bot; addressed to several, it is chat.
+        const to =
+          participants === undefined
+            ? undefined
+            : recipientsOf(text, participants);
+        const command = parseAction(typed) !== null && (to?.length ?? 1) === 1;
+        items.push({ type: kind, key, kind, text, actorId, botId, command });
+        if (!command) {
+          items.push(null);
+          below.set(key, { index: items.length - 1, botId });
+        }
         break;
+      }
       case "reminder":
       case "check_back":
       case "scheduled":
@@ -184,19 +684,104 @@ export function buildTimeline(
         items.push({ type: "automation", key, kind, text, replyFailed: false });
         break;
       case "ai_started":
-        // A wake and its start are committed together. A turn can split
-        // into several replies around tool calls before it fails.
-        trigger =
-          text !== "" && items.at(-1)?.key === text ? items.length - 1 : -1;
-        // The engine ends every turn; one left open was cut off.
-        if (reply !== -1) {
-          end(key, { state: "failed", code: "" });
+        if (!batched) {
+          // A wake and its start are committed together. A turn can split
+          // into several replies around tool calls before it fails.
+          trigger =
+            text !== "" && items.at(-1)?.key === text ? items.length - 1 : -1;
+          // The engine ends every turn of a batch before the next batch
+          // starts; one left open was cut off.
+          for (const cut of [...turns.keys()]) {
+            end(key, cut, failed);
+          }
+        } else if (turns.has(botId)) {
+          // One turn per bot at a time.
+          end(key, botId, failed);
         }
-        reply = open(key, event.cursor);
+        owing.delete(botId);
+        begin(key, event.cursor, botId, true, trigger);
         break;
       case "ai_delta": {
-        const current = streaming(key);
-        items[reply] = { ...current, text: current.text + text };
+        const current = open(key, botId);
+        settle(current);
+        current.streamed += text;
+        current.lastDelta = key;
+        if (current.split !== null && arrived(current) > current.split.start) {
+          showSplit(current);
+        }
+        break;
+      }
+      case "ai_boundary": {
+        if (!BOUNDARY.test(text)) {
+          break;
+        }
+        const offset = Number(text);
+        const current = open(key, botId);
+        settle(current);
+        if (!current.aligned) {
+          // Held-back words may still be on their way; at most they shift
+          // where a turn cut at the front starts.
+          align(current, Math.max(0, offset - current.streamed.length));
+        }
+        if (current.split !== null && offset > current.split.start) {
+          showSplit(current);
+        }
+        const segment = current.last;
+        if (current.split === null && offset > segment.start) {
+          segment.end = offset;
+          current.split = { key, start: offset, separated: false };
+          current.splitBefore = true;
+        }
+        break;
+      }
+      case "ai_steered": {
+        const match = STEERED.exec(text);
+        if (match === null) {
+          break;
+        }
+        const offset = Number(match[2]);
+        const current = open(key, botId);
+        if (!current.aligned) {
+          align(current, Math.max(0, offset - current.streamed.length));
+        }
+        // Words after the latest step and before the message stay below
+        // the step.
+        if (current.split !== null && offset > current.split.start) {
+          showSplit(current);
+        }
+        const message = match[1] ?? "";
+        const place = below.get(message);
+        // A message not in the log or asking another bot leaves the words
+        // where they are.
+        if (place?.botId !== botId) {
+          break;
+        }
+        const cursor = BigInt(message);
+        if (cursor < current.turn) {
+          lower(cursor, current.turn);
+        }
+        below.delete(message);
+        // So does one above where the turn now shows (cut at the front).
+        if (place.index <= current.last.index) {
+          break;
+        }
+        // Words still to come follow the message, not a step before it.
+        current.split = null;
+        current.splitBefore = false;
+        const segment = current.last;
+        if (offset > segment.start) {
+          segment.end = offset;
+          current.last = { index: place.index, start: offset, end: null };
+          current.segments.push(current.last);
+          items[place.index] = reply(key, current);
+        } else {
+          // Nothing said since the step or start before: that message
+          // moves below the steered one.
+          items[place.index] = items[segment.index] ?? null;
+          items[segment.index] = null;
+          segment.index = place.index;
+          segment.end = null;
+        }
         break;
       }
       case "ai_fallback": {
@@ -205,52 +790,90 @@ export function buildTimeline(
           items.push({ type: "note", key, kind, text, actorId });
           break;
         }
-        const current = streaming(key);
-        const fallback: Fallback = {
-          provider: match[1] === "codex" ? "codex" : "claude",
-          account: match[2] ?? "",
-        };
-        items[reply] = {
-          ...current,
-          fallbacks: [...current.fallbacks, fallback],
-        };
+        const current = open(key, botId);
+        const index = current.last.index;
+        const item = items[index];
+        if (item?.type === "reply") {
+          const fallback: Fallback = {
+            provider: match[1] === "codex" ? "codex" : "claude",
+            account: match[2] ?? "",
+          };
+          items[index] = {
+            ...item,
+            fallbacks: [...item.fallbacks, fallback],
+          };
+        }
         break;
       }
       case "assistant_part":
-        parts += text;
+        open(key, botId).parts += text;
         break;
       case "assistant":
-        end(key, { state: "done", text: parts + text });
+        end(key, botId, { state: "done" }, text);
         break;
       case "ai_cancelled":
-        end(key, { state: "stopped", actorId });
+        end(key, botId, { state: "stopped", actorId });
         break;
-      case "ai_failed":
-        if (trigger !== -1) {
-          const note = items[trigger];
-          if (note?.type === "automation") {
-            items[trigger] = { ...note, replyFailed: true };
-          }
+      case "ai_failed": {
+        const cause = turns.get(botId)?.trigger ?? -1;
+        const note = items[cause];
+        if (note?.type === "automation") {
+          items[cause] = { ...note, replyFailed: true };
         }
-        end(key, { state: "failed", code: text });
+        end(key, botId, { state: "failed", code: text });
         break;
-      case "ai_tool":
-        tool = items.length;
-        items.push({ type: "tool", key, action: text, outcome: null });
+      }
+      case "ai_tool": {
+        const call: Tool = {
+          type: "tool",
+          key,
+          botId,
+          action: text,
+          outcome: null,
+          settled: false,
+          interrupted: null,
+          unclear: false,
+        };
+        const current = turns.get(botId);
+        if (current === undefined) {
+          items.push(call);
+          tools.set(botId, items.length - 1);
+          owe(botId, items.length - 1, text);
+        } else if (quiet(text)) {
+          // A quiet step splits nothing while it runs or once it answers:
+          // the words go on in the same message.
+          settle(current);
+          current.quiet = call;
+          tools.delete(botId);
+          owe(botId, QUIET, text);
+        } else {
+          const index = separate(current, call);
+          tools.set(botId, index);
+          current.pending.push(index);
+          owe(botId, index, text);
+        }
         break;
-      case "approval_requested":
-        approvals.set(approvalId, items.length);
-        items.push({
+      }
+      case "approval_requested": {
+        const current = turns.get(botId);
+        const approval: Approval = {
           type: "approval",
           key,
           approvalId,
           action: text,
           requestedBy: actorId,
-          byBot: reply !== -1,
+          byBot: current !== undefined,
           decision: null,
           outcome: null,
-        });
+        };
+        if (current === undefined) {
+          items.push(approval);
+          approvals.set(approvalId, items.length - 1);
+        } else {
+          approvals.set(approvalId, separate(current, approval));
+        }
         break;
+      }
       case "approval_approved":
       case "approval_denied": {
         const approve = kind === "approval_approved";
@@ -260,23 +883,30 @@ export function buildTimeline(
         }
         break;
       }
-      case "channel": {
-        // Malformed channel events stay visible as plain notes.
-        const message = parseChannelEvent(text);
-        items.push(
-          message === null
-            ? { type: "note", key, kind, text, actorId }
-            : { type: "channel", key, ...message },
-        );
-        break;
-      }
       case "result":
       case "error": {
-        const call = approvalId === 0n && tool !== -1 ? items[tool] : undefined;
-        if (call?.type === "tool") {
+        // An outcome answers the latest call of the bot that ran it. A
+        // quiet step that failed shows like any call; one that answered
+        // stays out of sight.
+        const step = approvalId === 0n ? turns.get(botId) : undefined;
+        const at = approvalId === 0n ? tools.get(botId) : undefined;
+        const call = at === undefined ? undefined : items[at];
+        const waiting = (step?.quiet ?? null) === null ? at : QUIET;
+        if (approvalId === 0n && withheld(botId, kind, waiting)) {
+          break;
+        }
+        if (step !== undefined && step.quiet !== null) {
+          if (kind === "error") {
+            const outcome = { kind, text, actorId, channel: false };
+            separate(step, { ...step.quiet, outcome });
+          }
+          step.quiet = null;
+          break;
+        }
+        if (at !== undefined && call?.type === "tool") {
           const channel = parseChannelCommand(call.action) !== null;
-          items[tool] = { ...call, outcome: { kind, text, actorId, channel } };
-          tool = -1;
+          items[at] = { ...call, outcome: { kind, text, actorId, channel } };
+          tools.delete(botId);
           break;
         }
         const index = approvalId === 0n ? undefined : approvals.get(approvalId);
@@ -287,7 +917,15 @@ export function buildTimeline(
             : channelCommand;
         const outcome = { kind, text, actorId, channel };
         if (approvalId === 0n || !update(approvalId, { outcome })) {
-          items.push({ type: "outcome", key, ...outcome });
+          const item: Item = { type: "outcome", key, ...outcome };
+          // A tool call refused before it was logged still ends the words
+          // before it.
+          const current = turns.get(botId);
+          if (current === undefined) {
+            items.push(item);
+          } else {
+            separate(current, item);
+          }
         }
         break;
       }
@@ -295,13 +933,66 @@ export function buildTimeline(
         items.push({ type: "note", key, kind, text, actorId });
     }
   }
-  return items;
+  for (const current of turns.values()) {
+    // The reply waits below its latest step until words follow it.
+    if (current.split?.separated === true) {
+      showSplit(current);
+    }
+    write(current, current.streamed, current.base, {}, false);
+  }
+  // A quiet step logged outside any turn shows, too, only when it failed.
+  return items.filter(
+    (item): item is Item =>
+      item !== null &&
+      !(
+        item.type === "tool" &&
+        quiet(item.action) &&
+        item.outcome?.kind !== "error" &&
+        item.interrupted === null
+      ),
+  );
 }
 
-/** The reply of the session's open AI turn, or null when none is open. */
+/**
+ * The latest message of each open AI turn of the session, in timeline
+ * order: one per bot answering now, several while members addressed
+ * together answer at once.
+ */
+export function openReplies(items: readonly Item[]): readonly Reply[] {
+  return items.filter(
+    (item): item is Reply =>
+      item.type === "reply" && item.state === "streaming",
+  );
+}
+
+/** The latest open turn's reply, or null when none is open. */
 export function openReply(items: readonly Item[]): Reply | null {
-  const reply = items.findLast((item) => item.type === "reply");
-  return reply?.type === "reply" && reply.state === "streaming" ? reply : null;
+  return openReplies(items).at(-1) ?? null;
+}
+
+/** An open turn's reply that has nothing to show yet. */
+function unsaid(item: Item): boolean {
+  return (
+    item.type === "reply" &&
+    item.state === "streaming" &&
+    item.text === "" &&
+    item.fallbacks.length === 0
+  );
+}
+
+/** A tool call or approved action still running, or an approval waiting. */
+function underWay(item: Item | undefined): boolean {
+  switch (item?.type) {
+    case "tool":
+      return item.outcome === null && !item.settled;
+    case "approval":
+      return (
+        item.decision === null ||
+        (item.decision.approve && item.outcome === null)
+      );
+    default:
+      return false;
+  }
 }
 
 /** What the session is doing now, for the header and the busy indicator. */
@@ -311,22 +1002,28 @@ export function activityOf(items: readonly Item[]): Activity {
   if (items.some((item) => item.type === "approval" && !item.decision)) {
     return "waiting";
   }
-  // Incoming channel messages arrive at any time and never end a turn.
-  const last = items.findLast((item) => item.type !== "channel");
+  // A reply with nothing yet waits on what came before it.
+  const last = items.findLast((item) => !unsaid(item));
+  // Any open turn's call still running, even while another turn speaks.
+  const open = openReplies(items);
+  const speaking = new Set(open.map((reply) => reply.botId));
   if (
-    (last?.type === "approval" &&
-      last.decision?.approve === true &&
-      !last.outcome) ||
-    (last?.type === "tool" && !last.outcome)
+    underWay(last) ||
+    items.some(
+      (item) =>
+        item.type === "tool" && speaking.has(item.botId) && underWay(item),
+    )
   ) {
     return "running";
   }
-  if (openReply(items) !== null) {
+  if (open.length > 0) {
     return "replying";
   }
-  if (last?.type === "user") {
-    // Node commands get a result or an error event, never a reply.
-    return parseAction(last.text) ? "running" : "replying";
+  // Node commands get a result or an error event, never a reply. Plain chat
+  // is only answered by an open turn: a message whose turn never started
+  // (engine restart, revoked sender, conflict) leaves the session idle.
+  if (last?.type === "user" && last.command) {
+    return "running";
   }
   return "idle";
 }

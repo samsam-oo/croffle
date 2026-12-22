@@ -2,18 +2,11 @@ import type { Engine } from "../connection";
 
 /**
  * Names the device that caused an event: "you" for this device, otherwise
- * its ID, marked when it has been revoked since.
+ * "another device", as devices have no names of their own.
  */
 export function actorName(
   actorId: bigint,
-  engine: Pick<Engine, "deviceId" | "devices">,
+  engine: Pick<Engine, "deviceId">,
 ): string {
-  if (actorId === engine.deviceId) {
-    return "you";
-  }
-  const revoked = engine.devices.some(
-    (device) => BigInt(device.id) === actorId && device.revoked,
-  );
-  const name = `device ${actorId.toString()}`;
-  return revoked ? `${name} (revoked)` : name;
+  return actorId === engine.deviceId ? "you" : "another device";
 }

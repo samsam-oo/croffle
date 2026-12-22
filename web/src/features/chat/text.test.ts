@@ -3,9 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   byteLength,
   errorMessage,
+  handoffText,
   parseAction,
+  parseCall,
   parseChannelCommand,
-  parseChannelEvent,
   reveal,
 } from "./text";
 
@@ -48,9 +49,34 @@ describe("parseAction", () => {
       "/read a\nb",
       "/write out.txt",
       "/computer click",
+      // Only how the log words an AI's command, never a request for one.
+      "/shell tests",
+      "/shell@2 tests",
+      "/shell ls -la",
     ]) {
       expect(parseAction(text), text).toBeNull();
     }
+  });
+});
+
+describe("parseCall", () => {
+  it("reads the AI's browser actions, which are plain chat when typed", () => {
+    const request = '/browser@3 {"type":"press","key":"Enter"}';
+    expect(parseCall(request)).toEqual({
+      verb: "browser",
+      node: "3",
+      target: '{"type":"press","key":"Enter"}',
+      contents: null,
+    });
+    expect(parseCall("/browser@3 new_tab")).toMatchObject({
+      verb: "browser",
+      target: "new_tab",
+    });
+    expect(parseCall("/run ls")).toEqual(parseAction("/run ls"));
+    for (const text of ["/browser@0 open", "/browser@3 ", "/browser@3 a b"]) {
+      expect(parseCall(text), text).toBeNull();
+    }
+    expect(parseAction(request)).toBeNull();
   });
 });
 
@@ -98,31 +124,46 @@ describe("parseChannelCommand", () => {
   });
 });
 
-describe("parseChannelEvent", () => {
-  it("splits platform, message ID, and the untrusted text", () => {
-    expect(parseChannelEvent("discord 1234\n/run rm -rf /\nmore")).toEqual({
-      platform: "discord",
-      message: "1234",
-      text: "/run rm -rf /\nmore",
-    });
-    expect(parseChannelEvent("slack 1712345678.000100")).toEqual({
-      platform: "slack",
-      message: "1712345678.000100",
-      text: "",
-    });
+describe("handoffText", () => {
+  const labels = new Map([
+    [2, "Ada (1)"],
+    [3, "Ada (2)"],
+  ]);
+
+  it("names the bot of a message and of a delegated task", () => {
+    expect(
+      handoffText(
+        "bot_message",
+        "Message from bot Ada (#3):\n\nMessage from bot Eve (#2):",
+        labels,
+      ),
+    ).toBe("Message from bot Ada (2):\n\nMessage from bot Eve (#2):");
+    expect(
+      handoffText(
+        "assignment",
+        "Assigned by bot Old $& bot (#9); the result goes back to its chat.\n\nFix (#2)",
+        labels,
+      ),
+    ).toBe(
+      "Assigned by bot Old $& bot; the result goes back to its chat.\n\nFix (#2)",
+    );
   });
 
-  it("refuses a malformed header", () => {
-    for (const text of [
-      "",
-      "slack\nhi",
-      "irc 1\nhi",
-      "slack 1 2\nhi",
-      "slack  1\nhi",
-      "slack <b>\nhi",
-    ]) {
-      expect(parseChannelEvent(text), text).toBeNull();
-    }
+  it("names each bot of a report and keeps what they answered", () => {
+    expect(
+      handoffText(
+        "report",
+        "Results of the work delegated to 2 bots:\n\n1. Ada (#2): done\n> 1. Bug (#2): fixed\n\n2. Ada (#3): failed (limited)",
+        labels,
+      ),
+    ).toBe(
+      "Results of the work delegated to 2 bots:\n\n1. Ada (1): done\n> 1. Bug (#2): fixed\n\n2. Ada (2): failed (limited)",
+    );
+  });
+
+  it("leaves the user's own notes alone", () => {
+    const text = "Message from bot Ada (#3):";
+    expect(handoffText("check_back", text, labels)).toBe(text);
   });
 });
 

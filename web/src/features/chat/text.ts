@@ -71,22 +71,24 @@ export function reveal(text: string, strict = false): readonly Segment[] {
   return segments;
 }
 
-export type ActionVerb = "run" | "read" | "write" | "computer";
+/** Node actions a person can type. */
+type TypedVerb = "run" | "read" | "write" | "computer";
+export type ActionVerb = TypedVerb | "browser";
 
 /** A node action as written in chat, parsed for display only. */
 export interface Action {
   readonly verb: ActionVerb;
   /** Node chosen with `@<node-id>`, or null when the engine picks one. */
   readonly node: string | null;
-  /** Command, path, or Computer Use object. */
+  /** Command, path, Computer Use object, or browser operation. */
   readonly target: string;
   /** File contents for `/write`, otherwise null. */
   readonly contents: string | null;
 }
 
-const VERBS: readonly ActionVerb[] = ["run", "read", "write", "computer"];
+const VERBS: readonly TypedVerb[] = ["run", "read", "write", "computer"];
 
-function isVerb(value: string): value is ActionVerb {
+function isVerb(value: string): value is TypedVerb {
   return (VERBS as readonly string[]).includes(value);
 }
 
@@ -133,6 +135,21 @@ export function parseAction(text: string): Action | null {
     return null;
   }
   return { verb, node: nodeId, target, contents: null };
+}
+
+/** `/browser@<node-id>` with the operation's name, or its JSON to approve. */
+const BROWSER_CALL = /^\/browser@([1-9]\d*) ([a-z_]+|\{.*\})$/su;
+
+/**
+ * Parses the text of an `ai_tool` or `approval_requested` event: a node
+ * action, or one of the AI's browser, which the engine logs without what was
+ * typed. In a person's message `/browser` is plain chat (`parseAction`).
+ */
+export function parseCall(text: string): Action | null {
+  const [, node, target] = BROWSER_CALL.exec(text) ?? [];
+  return node === undefined || target === undefined
+    ? parseAction(text)
+    : { verb: "browser", node, target, contents: null };
 }
 
 /** Chat platforms the engine can link one room each of. */
@@ -197,27 +214,63 @@ export function parseChannelCommand(text: string): ChannelCommand | null {
     : null;
 }
 
-/** An incoming message from a linked room, as the engine logs it. */
-export interface ChannelMessage {
-  readonly platform: Platform;
-  readonly message: string;
-  /** Untrusted external text; may be empty. */
-  readonly text: string;
+/** How the engine names the other bot at the start of a handoff's text. */
+const HANDOFF: Readonly<Record<string, RegExp>> = {
+  bot_message: /^(Message from bot )(.+) \(#([1-9]\d*)\)(?=:(?:\n|$))/u,
+  assignment: /^(Assigned by bot )(.+) \(#([1-9]\d*)\)(?=; )/u,
+  // One line per bot; what each answered is quoted below it, after `> `.
+  report: /^(\d+\. )(.+) \(#([1-9]\d*)\)(?=: )/gmu,
+};
+
+/**
+ * An automatic turn's `text` with the bots the engine names there, which it
+ * writes as `Name (#ID)`, called by their label, or by that name once they
+ * are gone. Briefs, answers, and every other kind stay as they are.
+ */
+export function handoffText(
+  kind: string,
+  text: string,
+  labels: ReadonlyMap<number, string>,
+): string {
+  const named = HANDOFF[kind];
+  return named === undefined
+    ? text
+    : text.replace(
+        named,
+        (_written, lead: string, name: string, id: string) =>
+          `${lead}${labels.get(Number(id)) ?? name}`,
+      );
 }
 
-/** Splits a `channel` event's `<platform> <message-id>\n<text>`; null if malformed. */
-export function parseChannelEvent(text: string): ChannelMessage | null {
-  const newline = text.indexOf("\n");
-  const head = newline === -1 ? text : text.slice(0, newline);
-  const [platform = "", message = "", ...extra] = head.split(" ");
-  if (extra.length > 0 || !isPlatform(platform) || !MESSAGE_ID.test(message)) {
+/** A bot's write through a connection in Settings that waits for approval. */
+const CONNECTION_WRITE =
+  /^\/(?:(discord|slack) (send|reply|react|unreact)|webhook send)(?=\s|$)/u;
+
+const connectionLabels: Readonly<Record<string, string>> = {
+  send: "Send message",
+  reply: "Send reply",
+  react: "Add reaction",
+  unreact: "Remove reaction",
+};
+
+/**
+ * What an `approval_requested` text asks to send through a connection, and
+ * where; null when it is something else.
+ */
+export function parseConnectionWrite(
+  text: string,
+): { readonly label: string; readonly where: string } | null {
+  const match = CONNECTION_WRITE.exec(text);
+  if (match === null) {
     return null;
   }
-  return {
-    platform,
-    message,
-    text: newline === -1 ? "" : text.slice(newline + 1),
-  };
+  const [, platform, op = ""] = match;
+  return platform === undefined
+    ? { label: "Post data", where: "to an outgoing webhook" }
+    : {
+        label: connectionLabels[op] ?? op,
+        where: `on ${platformNames[platform as Platform]}`,
+      };
 }
 
 export const actionLabels: Readonly<Record<ActionVerb, string>> = {
@@ -225,6 +278,7 @@ export const actionLabels: Readonly<Record<ActionVerb, string>> = {
   read: "Read file",
   write: "Write file",
   computer: "Computer input",
+  browser: "Browser action",
 };
 
 export const channelLabels: Readonly<Record<ChannelCommand["verb"], string>> = {
@@ -246,7 +300,7 @@ export function replyErrorMessage(code: string): string {
     case "limited":
       return "Every account in this bot's order is rate limited or out of quota.";
     case "unauthorized":
-      return "No account in this bot's order is signed in.";
+      return "No AI account could answer. Choose an account or sign in under Connect AI.";
     case "unavailable":
       return "The reply was interrupted before it finished.";
     case "interrupted":
@@ -265,7 +319,7 @@ export function errorMessage(code: string, channel = false): string {
       case "forbidden":
         return "Not allowed. The device that links this room is no longer active.";
       case "invalid":
-        return "Rejected as invalid. Check the command format and use a message ID from the linked room.";
+        return "Rejected as invalid. Check the command format and that its message is from the linked room.";
       case "limited":
         return "Too many messages to this room. Try again shortly.";
       case "conflict":

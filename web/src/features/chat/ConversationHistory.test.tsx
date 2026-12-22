@@ -1,0 +1,794 @@
+import { create } from "@bufbuild/protobuf";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import type { Bot, ChatEvent, Engine } from "../connection";
+import { Conversation } from "./Conversation";
+import type { ChatHistoryWindow } from "./useChatHistory";
+
+const fake = vi.hoisted(
+  (): {
+    current: ChatHistoryWindow | null;
+    /** The message the history was last asked for. */
+    target: unknown;
+  } => ({ current: null, target: null }),
+);
+
+vi.mock("./useChatHistory", () => ({
+  useChatHistory: (...args: readonly unknown[]) => {
+    fake.target = args[3];
+    return fake.current;
+  },
+}));
+
+const SELF = 3n;
+const bot: Bot = { id: 1, name: "Scout", sessionId: 10n };
+/** Every entry of the simulated layout is this tall, in pixels. */
+const ROW = 100;
+/** The simulated log shows this many pixels. */
+const VIEW = 300;
+
+function event(
+  cursor: bigint,
+  kind: string,
+  fields: { text?: string; approvalId?: bigint } = {},
+): ChatEvent {
+  return create(EventSchema, {
+    cursor,
+    kind,
+    botId: 1n,
+    sessionId: bot.sessionId,
+    text: fields.text ?? "",
+    approvalId: fields.approvalId ?? 0n,
+    actorId: SELF,
+  });
+}
+
+/** User messages with cursors `from` through `to`. */
+function messages(from: number, to: number): ChatEvent[] {
+  const events: ChatEvent[] = [];
+  for (let cursor = from; cursor <= to; cursor += 1) {
+    events.push(
+      event(BigInt(cursor), "user", { text: `message ${String(cursor)}` }),
+    );
+  }
+  return events;
+}
+
+/** `events` logged on December `day` of 2026, local time, a minute apart. */
+function on(day: number, events: ChatEvent[]): ChatEvent[] {
+  for (const [index, event] of events.entries()) {
+    event.createdAtMs = BigInt(new Date(2026, 11, day, 12, index).getTime());
+  }
+  return events;
+}
+
+function engineWith(events: readonly ChatEvent[] = []): Engine {
+  return {
+    status: "online",
+    error: null,
+    deviceId: SELF,
+    key: "",
+    bots: [bot],
+    nodes: [],
+    devices: [],
+    events,
+    pair: vi.fn(),
+    disconnect: vi.fn(),
+    send: vi.fn(() => true),
+    decide: vi.fn(),
+    cancel: vi.fn(() => Promise.resolve(true)),
+    grant: vi.fn(),
+    revoke: vi.fn(),
+    createBot: vi.fn(),
+    refresh: vi.fn(),
+  };
+}
+
+function history(change: Partial<ChatHistoryWindow>): ChatHistoryWindow {
+  fake.current = {
+    events: [],
+    older: false,
+    newer: false,
+    loading: null,
+    failed: null,
+    loadOlder: vi.fn(),
+    loadNewer: vi.fn(),
+    jumpToLatest: vi.fn(),
+    ...fake.current,
+    ...change,
+  };
+  return fake.current;
+}
+
+function log() {
+  return screen.getByRole("log", { name: "Conversation with Scout" });
+}
+
+function rows(): number {
+  return log().querySelector("ol")?.children.length ?? 0;
+}
+
+/** The dates the log shows between days, as `YYYY-MM-DD`. */
+function dayDates(): (string | null)[] {
+  return Array.from(log().querySelectorAll("ol > li > time"), (time) =>
+    time.getAttribute("datetime"),
+  );
+}
+
+/** Scrolls the log as the reader would, firing its scroll event. */
+function scrollTo(top: number) {
+  log().scrollTop = top;
+  fireEvent.scroll(log());
+}
+
+/** The first entry at least partly in view. */
+function firstShown(): HTMLElement | undefined {
+  const items = within(log()).getAllByRole("listitem");
+  return items[Math.floor(log().scrollTop / ROW)];
+}
+
+/**
+ * Lays the log out as a stack of ROW-high entries in a VIEW-high scroller
+ * that clamps its scroll position, as a browser would.
+ */
+beforeEach(() => {
+  fake.current = null;
+  const tops = new WeakMap<Element, number>();
+  const isLog = (element: Element) => element.getAttribute("role") === "log";
+  const height = (element: Element) =>
+    isLog(element)
+      ? Math.max(
+          VIEW,
+          (element.querySelector("ol")?.children.length ?? 0) * ROW,
+        )
+      : 0;
+  vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(
+    function (this: Element) {
+      return height(this);
+    },
+  );
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(
+    function (this: Element) {
+      return isLog(this) ? VIEW : 0;
+    },
+  );
+  vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(function (
+    this: Element,
+  ) {
+    return tops.get(this) ?? 0;
+  });
+  vi.spyOn(Element.prototype, "scrollTop", "set").mockImplementation(function (
+    this: Element,
+    value: number,
+  ) {
+    tops.set(this, Math.min(Math.max(0, value), height(this) - VIEW));
+  });
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: Element) {
+      const scroller = this.closest('[role="log"]');
+      const index =
+        this.tagName === "LI" && this.parentElement?.tagName === "OL"
+          ? Array.prototype.indexOf.call(this.parentElement.children, this)
+          : -1;
+      const top =
+        index === -1 || scroller === null
+          ? 0
+          : index * ROW - (tops.get(scroller) ?? 0);
+      const size = index === -1 ? 0 : ROW;
+      return {
+        x: 0,
+        y: top,
+        top,
+        bottom: top + size,
+        left: 0,
+        right: 0,
+        width: 0,
+        height: size,
+        toJSON: () => ({}),
+      };
+    },
+  );
+});
+
+describe("Conversation history", () => {
+  it("loads older messages once on reaching the top and keeps the reading place", () => {
+    const loaded = history({ events: messages(101, 110), older: true });
+    const engine = engineWith(loaded.events);
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+
+    // Opens at the latest message, far from the top.
+    expect(log().scrollTop).toBe(10 * ROW - VIEW);
+    expect(loaded.loadOlder).not.toHaveBeenCalled();
+
+    scrollTo(400);
+    expect(loaded.loadOlder).not.toHaveBeenCalled();
+    scrollTo(50);
+    scrollTo(20);
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
+    expect(firstShown()).toHaveTextContent("message 101");
+
+    history({ loading: "older" });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(screen.getByText("Loading earlier messages")).toBeInTheDocument();
+
+    // The page comes in above: the message read stays where it was.
+    history({ events: messages(96, 110), loading: null });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(rows()).toBe(15);
+    expect(log().scrollTop).toBe(5 * ROW + 20);
+    expect(firstShown()).toHaveTextContent("message 101");
+    expect(screen.queryByText("Loading earlier messages")).toBeNull();
+
+    // Momentum that undoes the correction asks for nothing more...
+    scrollTo(10);
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
+    // ...until the reader leaves the top and comes back.
+    scrollTo(400);
+    scrollTo(100);
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(2);
+  });
+
+  it("never pulls back a reader still scrolling when a page is asked for or a message comes in below", () => {
+    const loaded = history({ events: messages(101, 110), older: true });
+    const { rerender } = render(
+      <Conversation engine={engineWith(loaded.events)} bot={bot} />,
+    );
+    scrollTo(150);
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
+
+    // The scroll goes on before its next event; asking renders the same
+    // messages anew.
+    log().scrollTop = 80;
+    history({ events: messages(101, 110), loading: "older" });
+    rerender(<Conversation engine={engineWith(loaded.events)} bot={bot} />);
+    expect(log().scrollTop).toBe(80);
+
+    log().scrollTop = 20;
+    const events = messages(101, 111);
+    history({ events });
+    rerender(<Conversation engine={engineWith(events)} bot={bot} />);
+    expect(log().scrollTop).toBe(20);
+    fireEvent.scroll(log());
+
+    // The page itself still keeps the message read in place.
+    history({ events: messages(96, 111), loading: null });
+    rerender(<Conversation engine={engineWith(events)} bot={bot} />);
+    expect(log().scrollTop).toBe(5 * ROW + 20);
+    expect(firstShown()).toHaveTextContent("message 101");
+  });
+
+  it("keeps the reading place while live messages trim the oldest", () => {
+    const loaded = history({ events: messages(101, 110), older: true });
+    const engine = engineWith(loaded.events);
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+    scrollTo(450);
+    expect(firstShown()).toHaveTextContent("message 105");
+
+    // A live message comes in; the window drops its two oldest.
+    const events = messages(103, 111);
+    history({ events });
+    rerender(<Conversation engine={engineWith(events)} bot={bot} />);
+    expect(firstShown()).toHaveTextContent("message 105");
+    expect(log().scrollTop).toBe(250);
+  });
+
+  it("dates an older page of the day before and keeps the reading place", () => {
+    const loaded = history({ events: on(20, messages(101, 110)), older: true });
+    const engine = engineWith(loaded.events);
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+    expect(dayDates()).toEqual([]);
+
+    scrollTo(20);
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
+    expect(firstShown()).toHaveTextContent("message 101");
+
+    // The page and the date above the first message of the next day both
+    // come in above: the message read stays where it was.
+    history({
+      events: [...on(19, messages(96, 100)), ...on(20, messages(101, 110))],
+    });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(dayDates()).toEqual(["2026-12-20"]);
+    expect(rows()).toBe(16);
+    expect(log().scrollTop).toBe(6 * ROW + 20);
+    expect(firstShown()).toHaveTextContent("message 101");
+  });
+
+  it("drops a date once trimming leaves its day first, keeping the reading place", () => {
+    const loaded = history({
+      events: [...on(19, messages(96, 100)), ...on(20, messages(101, 110))],
+      older: true,
+    });
+    const { rerender } = render(
+      <Conversation engine={engineWith(loaded.events)} bot={bot} />,
+    );
+    expect(rows()).toBe(16);
+    scrollTo(1050);
+    expect(firstShown()).toHaveTextContent("message 105");
+
+    // Live messages trim the oldest, the whole day before among them.
+    const events = on(20, messages(103, 111));
+    history({ events });
+    rerender(<Conversation engine={engineWith(events)} bot={bot} />);
+    expect(dayDates()).toEqual([]);
+    expect(firstShown()).toHaveTextContent("message 105");
+    expect(log().scrollTop).toBe(250);
+  });
+
+  it("fills a short log from above, one page at a time, and stops at the start", () => {
+    const loaded = history({ events: messages(101, 102), older: true });
+    const engine = engineWith(loaded.events);
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
+
+    // Nothing changed yet: the same view does not ask again.
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
+
+    history({ events: messages(98, 102), older: false });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
+    expect(rows()).toBe(5);
+  });
+
+  it("offers a retry after a page fails, without asking again on its own", () => {
+    const loaded = history({
+      events: messages(101, 110),
+      older: true,
+      failed: "older",
+    });
+    render(<Conversation engine={engineWith(loaded.events)} bot={bot} />);
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Could not load earlier messages",
+    );
+    scrollTo(400);
+    scrollTo(0);
+    expect(loaded.loadOlder).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry loading earlier messages" }),
+    );
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it("pages toward the latest messages near the bottom and jumps back to them", () => {
+    const loaded = history({ events: messages(101, 110), newer: true });
+    render(<Conversation engine={engineWith(messages(301, 302))} bot={bot} />);
+
+    scrollTo(300);
+    expect(loaded.loadNewer).not.toHaveBeenCalled();
+    scrollTo(650);
+    expect(loaded.loadNewer).toHaveBeenCalledTimes(1);
+    scrollTo(700);
+    expect(loaded.loadNewer).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
+    expect(loaded.jumpToLatest).toHaveBeenCalledTimes(1);
+    expect(log()).toHaveFocus();
+  });
+
+  it("opens the latest messages at their end once a jump has loaded them", () => {
+    history({ events: messages(101, 110), newer: true });
+    const engine = engineWith(messages(301, 302));
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+    fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
+
+    // The older messages stay meanwhile, also for a reader who scrolls.
+    history({ loading: "newer" });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(rows()).toBe(10);
+    scrollTo(300);
+
+    history({ events: messages(293, 302), newer: false, loading: null });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(log().scrollTop).toBe(10 * ROW - VIEW);
+    // The browser reports the move to the end.
+    fireEvent.scroll(log());
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  });
+
+  it("goes on following a log that grew before the event of its own scrolling", () => {
+    const loaded = history({ events: messages(101, 110) });
+    const { rerender } = render(
+      <Conversation engine={engineWith(loaded.events)} bot={bot} />,
+    );
+    expect(log().scrollTop).toBe(10 * ROW - VIEW);
+
+    // The last entry grew by more than the view; the reader moved nothing.
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(
+      10 * ROW + 2 * VIEW,
+    );
+    fireEvent.scroll(log());
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+
+    const events = messages(101, 111);
+    history({ events });
+    rerender(<Conversation engine={engineWith(events)} bot={bot} />);
+    expect(log().scrollTop).toBe(11 * ROW - VIEW);
+  });
+
+  it("calls a chat empty only once the log's replay is known", () => {
+    history({});
+    const engine = engineWith();
+    const { rerender } = render(
+      <Conversation engine={{ ...engine, tail: null }} bot={bot} />,
+    );
+    expect(screen.queryByText("No messages yet")).toBeNull();
+
+    rerender(<Conversation engine={{ ...engine, tail: 0n }} bot={bot} />);
+    expect(screen.getByText("No messages yet")).toBeInTheDocument();
+  });
+
+  it("waits for a new chat's first message instead of calling it empty, until it may be lost", () => {
+    history({});
+    const engine = engineWith();
+    const { rerender } = render(
+      <Conversation engine={engine} bot={bot} compose />,
+    );
+    expect(screen.queryByText("No messages yet")).toBeNull();
+
+    rerender(
+      <Conversation
+        engine={{ ...engine, error: "Too many requests." }}
+        bot={bot}
+        compose
+      />,
+    );
+    expect(screen.getByText("No messages yet")).toBeInTheDocument();
+    // Once said, it stays.
+    rerender(<Conversation engine={engine} bot={bot} compose />);
+    expect(screen.getByText("No messages yet")).toBeInTheDocument();
+  });
+
+  it("follows a reply waiting below its calls, unless the reader scrolled away", () => {
+    const started = [...messages(101, 110), event(111n, "ai_started")];
+    const show = (events: ChatEvent[]) => {
+      history({ events });
+      return <Conversation engine={engineWith(events)} bot={bot} />;
+    };
+    const { rerender } = render(show(started));
+    expect(log().scrollTop).toBe(rows() * ROW - VIEW);
+
+    // Each call comes in above the bubble, which stays in view at the end.
+    const called = [...started, event(112n, "ai_tool", { text: "/time" })];
+    rerender(show(called));
+    expect(rows()).toBe(12);
+    expect(log().scrollTop).toBe(12 * ROW - VIEW);
+    expect(log().querySelector("ol")?.lastElementChild).toContainElement(
+      log().querySelector<HTMLElement>('[data-slot="reply-waiting"]'),
+    );
+
+    // Read further up, more calls move nothing.
+    scrollTo(450);
+    expect(firstShown()).toHaveTextContent("message 105");
+    rerender(
+      show([
+        ...called,
+        event(113n, "result", { text: "12:00" }),
+        event(114n, "ai_tool", { text: "/schedule list" }),
+      ]),
+    );
+    expect(rows()).toBe(13);
+    expect(log().scrollTop).toBe(450);
+    expect(firstShown()).toHaveTextContent("message 105");
+  });
+
+  it("shows no reply waiting where an older page ends at a call", () => {
+    history({
+      events: [
+        event(101n, "user", { text: "what time is it?" }),
+        event(102n, "ai_started"),
+        event(103n, "ai_delta", { text: "Checking." }),
+        event(104n, "ai_boundary", { text: "9" }),
+        event(105n, "ai_tool", { text: "/time" }),
+      ],
+      newer: true,
+    });
+    render(<Conversation engine={engineWith(messages(300, 301))} bot={bot} />);
+
+    expect(screen.getByText("Checking.")).toBeInTheDocument();
+    expect(log().querySelector('[data-slot="reply-waiting"]')).toBeNull();
+    // The reply went on past the page: no empty entry stands for it.
+    expect(rows()).toBe(3);
+  });
+
+  it("shows older turns as they were while Stop follows the live reply", () => {
+    history({
+      events: [
+        event(101n, "user", { text: "check the disk" }),
+        event(102n, "ai_started"),
+        event(103n, "approval_requested", {
+          text: "fs.read /etc/hosts",
+          approvalId: 7n,
+        }),
+        event(104n, "ai_delta", { text: "Reading" }),
+      ],
+      newer: true,
+    });
+    const live = [
+      event(300n, "user", { text: "and now?" }),
+      event(301n, "ai_started"),
+      event(302n, "ai_delta", { text: "Working" }),
+    ];
+    render(<Conversation engine={engineWith(live)} bot={bot} />);
+
+    // The approval was decided past what is loaded: it takes no decision.
+    expect(screen.getByText("Approval requested")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(
+      screen.getByText("See newer messages for its decision"),
+    ).toBeInTheDocument();
+    // The old reply does not stream; the live one keeps its Stop.
+    expect(log()).not.toHaveTextContent("replying");
+    expect(screen.getByText("Replying")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Stop the reply" }),
+    ).toBeEnabled();
+  });
+
+  it("keeps an older approval actionable while the live events still wait on it", () => {
+    const requested = event(103n, "approval_requested", {
+      text: "fs.read /etc/hosts",
+      approvalId: 7n,
+    });
+    history({
+      events: [event(101n, "user", { text: "check" }), requested],
+      newer: true,
+    });
+    render(
+      <Conversation
+        engine={engineWith([requested, ...messages(200, 201)])}
+        bot={bot}
+      />,
+    );
+
+    expect(screen.getByText("Approval needed")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+    expect(screen.getByText("Needs approval")).toBeInTheDocument();
+  });
+});
+
+describe("Conversation opened by a link to a message", () => {
+  const CHAT = "/chats/10";
+  const linkTo = (cursor: number) => `${CHAT}/messages/${String(cursor)}`;
+
+  /** Opens `path` as a link, or Back and Forward, would. */
+  function visit(path: string, state: unknown = null) {
+    act(() => {
+      window.history.pushState(state, "", path);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+  }
+
+  /** The bubbles marked as the message the link opened. */
+  function marked(): (string | null)[] {
+    return Array.from(
+      log().querySelectorAll('[aria-current="true"]'),
+      (bubble) => bubble.textContent,
+    );
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("goes to the message once it has loaded, marks it once, and leaves the scrolling to the reader", () => {
+    vi.useFakeTimers();
+    visit(linkTo(105));
+    const loaded = history({
+      events: messages(301, 310),
+      older: true,
+      seeking: "loading",
+    });
+    const engine = engineWith(messages(301, 310));
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+
+    // On the way it neither shows the latest messages nor pages toward it.
+    expect(fake.target).toBe(105n);
+    expect(screen.getByText("Opening the linked message")).toBeInTheDocument();
+    expect(log().querySelector("ol")).toHaveClass("invisible");
+    expect(log().scrollTop).toBe(0);
+    scrollTo(100);
+    scrollTo(0);
+    expect(loaded.loadOlder).not.toHaveBeenCalled();
+
+    history({ events: messages(96, 115), newer: true, seeking: null });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(log().querySelector("ol")).not.toHaveClass("invisible");
+    expect(screen.queryByText("Opening the linked message")).toBeNull();
+    // The tenth entry, in the middle of the view.
+    expect(log().scrollTop).toBe(9 * ROW - (VIEW - ROW) / 2);
+    expect(marked()).toEqual(["message 105"]);
+    expect(document.activeElement).toHaveTextContent("message 105");
+    expect(loaded.loadOlder).not.toHaveBeenCalled();
+    expect(loaded.loadNewer).not.toHaveBeenCalled();
+
+    // Neither later events nor the end of the mark pull the reader back.
+    scrollTo(500);
+    history({ events: messages(96, 116) });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(log().scrollTop).toBe(500);
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(marked()).toEqual([]);
+    history({ events: messages(96, 117) });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(marked()).toEqual([]);
+    expect(log().scrollTop).toBe(500);
+
+    scrollTo(50);
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a message taller than the view from its start", () => {
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(60);
+    visit(linkTo(105));
+    const loaded = history({ events: messages(96, 115), newer: true });
+    render(<Conversation engine={engineWith(loaded.events)} bot={bot} />);
+    expect(log().scrollTop).toBe(9 * ROW);
+  });
+
+  it("follows the address to another message, back, and to the latest ones", () => {
+    visit(linkTo(105));
+    const loaded = history({
+      events: messages(101, 120),
+      older: true,
+      newer: true,
+    });
+    const engine = engineWith(messages(301, 310));
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+    expect(log().scrollTop).toBe(300);
+
+    visit(linkTo(115));
+    expect(log().scrollTop).toBe(1300);
+    expect(marked()).toEqual(["message 115"]);
+    visit(linkTo(105));
+    expect(log().scrollTop).toBe(300);
+    expect(marked()).toEqual(["message 105"]);
+
+    // Settings opening over the chat and closing again move nothing.
+    scrollTo(600);
+    visit("/settings/devices", { backgroundChat: "10/messages/105" });
+    visit(linkTo(105));
+    expect(log().scrollTop).toBe(600);
+    expect(loaded.jumpToLatest).not.toHaveBeenCalled();
+
+    // The chat itself, as when picked in the list.
+    visit(CHAT);
+    expect(marked()).toEqual([]);
+    expect(loaded.jumpToLatest).toHaveBeenCalledTimes(1);
+    history({ events: messages(301, 310), newer: false });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    expect(log().scrollTop).toBe(10 * ROW - VIEW);
+  });
+
+  it("lets go of the message on a jump to the latest ones still to load", () => {
+    visit(linkTo(105));
+    const loaded = history({ events: messages(101, 120), newer: true });
+    render(<Conversation engine={engineWith(messages(301, 310))} bot={bot} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
+    expect(window.location.pathname).toBe(CHAT);
+    expect(loaded.jumpToLatest).toHaveBeenCalledTimes(1);
+    expect(marked()).toEqual([]);
+    expect(log()).toHaveFocus();
+  });
+
+  it("jumps to the latest messages from one among them", () => {
+    visit(linkTo(101));
+    const loaded = history({ events: messages(101, 120) });
+    render(<Conversation engine={engineWith(loaded.events)} bot={bot} />);
+    // The first message: nothing scrolled, so no scroll event comes.
+    expect(log().scrollTop).toBe(0);
+    expect(marked()).toEqual(["message 101"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
+    expect(window.location.pathname).toBe(CHAT);
+    expect(log().scrollTop).toBe(20 * ROW - VIEW);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  });
+
+  it("offers a retry when the message did not load, over the latest ones", () => {
+    visit(linkTo(105));
+    const loaded = history({
+      events: messages(301, 310),
+      seeking: "failed",
+      retryTarget: vi.fn(),
+    });
+    render(<Conversation engine={engineWith(loaded.events)} bot={bot} />);
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Could not load the linked message",
+    );
+    expect(log().scrollTop).toBe(10 * ROW - VIEW);
+    expect(marked()).toEqual([]);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry loading the linked message" }),
+    );
+    expect(loaded.retryTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it("says when the chat has no such message, until dismissed", () => {
+    visit(linkTo(105));
+    const loaded = history({
+      events: messages(301, 310),
+      seeking: "missing",
+    });
+    render(<Conversation engine={engineWith(loaded.events)} bot={bot} />);
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Could not find the linked message",
+    );
+    expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
+    expect(marked()).toEqual([]);
+    scrollTo(300);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(log().scrollTop).toBe(300);
+  });
+
+  const split = [
+    event(101n, "user", { text: "what time is it?" }),
+    event(102n, "ai_started"),
+    event(103n, "ai_boundary", { text: "9" }),
+    event(104n, "ai_tool", { text: "/time" }),
+    event(105n, "assistant", { text: "Checking.It is noon." }),
+  ];
+
+  it.each([
+    ["the message sent", 101, "what time is it?"],
+    ["the words before a call", 102, "Checking."],
+    ["the words after it", 103, "It is noon."],
+    ["the end of the reply", 105, "It is noon."],
+  ])("marks only %s", (_what, cursor, text) => {
+    visit(linkTo(cursor));
+    history({ events: split });
+    render(<Conversation engine={engineWith(split)} bot={bot} />);
+    expect(marked()).toEqual([text]);
+  });
+
+  it("marks nothing for a link to a tool call", () => {
+    visit(linkTo(104));
+    history({ events: split });
+    render(<Conversation engine={engineWith(split)} bot={bot} />);
+    expect(marked()).toEqual([]);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Could not find the linked message",
+    );
+  });
+
+  it("links the later of two parts of a cut reply that share a cursor", () => {
+    // The stopped turn's start is not loaded: its first piece also marks
+    // where the words after the call begin.
+    const cut = [
+      event(104n, "ai_delta", { text: "Checking." }),
+      event(105n, "ai_tool", { text: "/time" }),
+      event(106n, "ai_delta", { text: "It is noon." }),
+      event(107n, "ai_cancelled"),
+    ];
+    visit(linkTo(104));
+    history({ events: cut });
+    render(<Conversation engine={engineWith(cut)} bot={bot} />);
+    expect(marked()).toEqual(["It is noon."]);
+
+    const menuOf = (text: string) => {
+      const bubble = screen.getByText(text).closest("[aria-keyshortcuts]");
+      if (bubble === null) {
+        throw new Error(`No bubble shows ${text}`);
+      }
+      fireEvent.contextMenu(bubble);
+      const items = screen
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent);
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      return items;
+    };
+    expect(menuOf("It is noon.")).toContain("Copy message link");
+    expect(menuOf("Checking.")).toContain("Quote reply");
+    expect(menuOf("Checking.")).not.toContain("Copy message link");
+  });
+});

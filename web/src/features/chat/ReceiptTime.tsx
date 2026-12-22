@@ -4,8 +4,8 @@ const clock = new Intl.DateTimeFormat(undefined, {
 });
 
 /**
- * When this device received a message live, in local time. Events carry no
- * time of their own, so only messages that arrived while shown have one.
+ * When this device received a message live, in local time. Only messages
+ * that arrived while shown have one; history shows its dates between days.
  */
 export function ReceiptTime({ time }: { readonly time: number }) {
   return (
