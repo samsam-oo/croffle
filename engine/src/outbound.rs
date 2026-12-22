@@ -53,15 +53,19 @@ fn tls() -> Result<rustls::ClientConfig, Fault> {
 /// The engine's one outbound HTTP client: bounded timeouts, no redirects,
 /// no proxy, no default headers. Clone it to share the connection pool.
 pub fn client() -> Result<reqwest::Client, Fault> {
-    reqwest::Client::builder()
+    builder()?.build().map_err(|_| Fault::Unavailable)
+}
+
+/// The settings of [`client`], for a client that needs its own on top, such
+/// as the remote MCP transport's pinned resolver. Every setting here stays.
+pub fn builder() -> Result<reqwest::ClientBuilder, Fault> {
+    Ok(reqwest::Client::builder()
         .tls_backend_preconfigured(tls()?)
         .redirect(Policy::none())
         .retry(reqwest::retry::never())
         .no_proxy()
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .map_err(|_| Fault::Unavailable)
+        .timeout(REQUEST_TIMEOUT))
 }
 
 /// Sends `request` once and parses its JSON body. A 2xx response with an
