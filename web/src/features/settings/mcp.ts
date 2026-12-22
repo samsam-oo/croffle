@@ -1,0 +1,362 @@
+/**
+ * MCP server routes of the engine's JSON API (`/api/mcp`): the registered
+ * remote servers and which bots may use them. Same request rules as the
+ * rest of the app (connection/http.ts). An endpoint URL is never a secret:
+ * it carries no user, query, or fragment. A server may also be signed in to
+ * with OAuth (`/api/mcp/oauth`); the engine keeps those tokens itself and no
+ * reply ever carries one.
+ */
+import {
+  RequestError,
+  flag,
+  id,
+  invalid,
+  list,
+  record,
+  request,
+  text,
+  type Json,
+} from "../connection/http";
+
+export { RequestError };
+
+/** The most servers the engine registers. */
+export const MAX_SERVERS = 32;
+/** The longest name, in UTF-8 bytes, once trimmed. */
+export const MAX_NAME_BYTES = 64;
+/** The longest endpoint URL, in UTF-8 bytes. */
+export const MAX_URL_BYTES = 1024;
+/** The most bots one server may be given to by name. */
+export const MAX_BOTS = 128;
+/** The longest sign-in or callback URL accepted from the engine. */
+const MAX_LINK_BYTES = 8192;
+
+/** A server ID: 32 random lowercase hex digits, never reused. */
+const SERVER_ID = /^[0-9a-f]{32}$/u;
+
+const encoder = new TextEncoder();
+
+/**
+ * Who may use a server: `null` for every bot, including bots created later;
+ * otherwise exactly these bots (none when empty).
+ */
+export type Access = readonly number[] | null;
+
+/**
+ * One registered remote MCP server; its name and endpoint never change.
+ * Its optional sign-in (`/api/mcp/oauth`) is separate from the
+ * registration and never travels with it.
+ */
+export interface McpServer {
+  readonly id: string;
+  readonly name: string;
+  readonly url: string;
+  readonly botIds: Access;
+}
+
+function bytes(value: string): number {
+  return encoder.encode(value).length;
+}
+
+function server(value: Json): McpServer {
+  const fields = record(value);
+  const serverId = text(fields["id"]);
+  const name = text(fields["name"]);
+  const url = text(fields["url"]);
+  if (
+    !SERVER_ID.test(serverId) ||
+    nameProblem(name) !== null ||
+    bytes(url) > MAX_URL_BYTES
+  ) {
+    throw invalid();
+  }
+  const raw = fields["bot_ids"];
+  let botIds: Access = null;
+  if (raw !== null) {
+    const ids = list(raw ?? false).map((entry) => id(entry));
+    if (ids.length > MAX_BOTS) {
+      throw invalid();
+    }
+    botIds = ids;
+  }
+  return { id: serverId, name, url, botIds };
+}
+
+function servers(value: Json): McpServer[] {
+  const found = list(record(value)["servers"] ?? false).map(server);
+  if (found.length > MAX_SERVERS) {
+    throw invalid();
+  }
+  return found;
+}
+
+/** Why a (trimmed) name cannot be registered, or null when it can. */
+export function nameProblem(name: string): string | null {
+  if (name === "") {
+    return "Enter a name.";
+  }
+  if (bytes(name) > MAX_NAME_BYTES) {
+    return "Use a shorter name, up to 64 bytes.";
+  }
+  return null;
+}
+
+/**
+ * Why an endpoint URL cannot be registered, or null when its shape can.
+ * The engine still decides whether the address is allowed.
+ */
+export function urlProblem(url: string): string | null {
+  if (url === "") {
+    return "Enter the server's endpoint URL.";
+  }
+  if (bytes(url) > MAX_URL_BYTES) {
+    return "Use a shorter URL, up to 1024 bytes.";
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return "Enter a full URL, such as https://mcp.example.com/mcp.";
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return "Use an https:// URL.";
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    return "Leave out any user name or password; the URL must not hold secrets.";
+  }
+  if (parsed.search !== "" || url.includes("?")) {
+    return "Leave out the query (?…); the URL must not hold secrets.";
+  }
+  if (parsed.hash !== "" || url.includes("#")) {
+    return "Leave out the fragment (#…).";
+  }
+  return null;
+}
+
+/** `GET /api/mcp`: every registered server, in registration order. */
+export async function getServers(key: string): Promise<McpServer[]> {
+  return servers(await request("GET", "/api/mcp", key));
+}
+
+/** Registers a server; answers the updated list. */
+export async function addServer(
+  key: string,
+  name: string,
+  url: string,
+  botIds: Access,
+): Promise<McpServer[]> {
+  return servers(
+    await request("POST", "/api/mcp", key, {
+      op: "add",
+      name,
+      url,
+      bot_ids: botIds,
+    }),
+  );
+}
+
+/** Replaces which bots may use a server; answers the updated list. */
+export async function assignServer(
+  key: string,
+  serverId: string,
+  botIds: Access,
+): Promise<McpServer[]> {
+  return servers(
+    await request("POST", "/api/mcp", key, {
+      op: "assign",
+      id: serverId,
+      bot_ids: botIds,
+    }),
+  );
+}
+
+/** Removes a server for good; answers the updated list. */
+export async function removeServer(
+  key: string,
+  serverId: string,
+): Promise<McpServer[]> {
+  return servers(
+    await request("POST", "/api/mcp", key, { op: "remove", id: serverId }),
+  );
+}
+
+/**
+ * The engine's stored sign-in for a server: none (it is called without
+ * signing in), a working one, or one the provider refused or let expire.
+ */
+export type SignIn = "none" | "connected" | "reconnect";
+
+/**
+ * How this device's latest sign-in for a server ended, while the engine
+ * still remembers it; `null` while one runs or when none ended lately.
+ */
+export type Outcome = "connected" | "failed" | null;
+
+/** One registered server's sign-in, as this device sees it. */
+export interface OauthServer {
+  readonly status: SignIn;
+  /** A sign-in started on this device is waiting for the provider. */
+  readonly pending: boolean;
+  readonly outcome: Outcome;
+}
+
+/** `GET /api/mcp/oauth`: whether servers can be signed in to, and how. */
+export interface OauthState {
+  /** The engine has the key it encrypts sign-ins with. */
+  readonly enabled: boolean;
+  /**
+   * Where the provider sends the browser back, or `null` when the app is
+   * not opened on a secure origin (https, or http on loopback).
+   */
+  readonly redirectUri: string | null;
+  /** By server ID; every registered server is listed. */
+  readonly servers: ReadonlyMap<string, OauthServer>;
+}
+
+/** A started sign-in: the provider's page and its host, for the link. */
+export interface SignInLink {
+  readonly url: string;
+  readonly host: string;
+}
+
+function signIn(value: Json | undefined): SignIn {
+  if (value === "none" || value === "connected" || value === "reconnect") {
+    return value;
+  }
+  throw invalid();
+}
+
+function outcome(value: Json | undefined): Outcome {
+  if (value === null || value === "connected" || value === "failed") {
+    return value;
+  }
+  throw invalid();
+}
+
+/** An absolute web URL without user information, or a refusal. */
+function webUrl(value: Json | undefined): URL {
+  const raw = text(value);
+  if (bytes(raw) > MAX_LINK_BYTES) {
+    throw invalid();
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw invalid();
+  }
+  if (
+    (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+    parsed.username !== "" ||
+    parsed.password !== ""
+  ) {
+    throw invalid();
+  }
+  return parsed;
+}
+
+function oauthState(value: Json): OauthState {
+  const fields = record(value);
+  const redirect = fields["redirect_uri"];
+  const found = new Map<string, OauthServer>();
+  for (const entry of list(fields["servers"] ?? false)) {
+    const item = record(entry);
+    const serverId = text(item["id"]);
+    if (!SERVER_ID.test(serverId) || found.has(serverId)) {
+      throw invalid();
+    }
+    found.set(serverId, {
+      status: signIn(item["status"]),
+      pending: flag(item["pending"]),
+      outcome: outcome(item["outcome"]),
+    });
+  }
+  if (found.size > MAX_SERVERS) {
+    throw invalid();
+  }
+  return {
+    enabled: flag(fields["enabled"]),
+    redirectUri: redirect === null ? null : webUrl(redirect).href,
+    servers: found,
+  };
+}
+
+function done(value: Json): void {
+  if (record(value)["ok"] !== true) {
+    throw invalid();
+  }
+}
+
+/** `GET /api/mcp/oauth`: every registered server's sign-in. */
+export async function getSignIns(key: string): Promise<OauthState> {
+  return oauthState(await request("GET", "/api/mcp/oauth", key));
+}
+
+/**
+ * Starts signing in to a server; a sign-in already running for it ends.
+ * The engine sets this browser's one-time sign-in cookie with the answer
+ * (a same-origin request, so the browser keeps it), and the provider's page
+ * must open in this same browser. Empty `clientId` lets the engine register
+ * itself with the provider; empty `scope` asks for the provider's default.
+ */
+export async function startSignIn(
+  key: string,
+  serverId: string,
+  clientId: string,
+  scope: string,
+): Promise<SignInLink> {
+  const body: Record<string, string> = { op: "start", id: serverId };
+  if (clientId !== "") body["client_id"] = clientId;
+  if (scope !== "") body["scope"] = scope;
+  const url = webUrl(
+    record(await request("POST", "/api/mcp/oauth", key, body))["url"],
+  );
+  return { url: url.href, host: url.host };
+}
+
+/** Ends the sign-in this device started for a server, if one runs. */
+export async function cancelSignIn(
+  key: string,
+  serverId: string,
+): Promise<void> {
+  done(
+    await request("POST", "/api/mcp/oauth", key, {
+      op: "cancel",
+      id: serverId,
+    }),
+  );
+}
+
+/** Forgets a server's sign-in: bots call it without signing in again. */
+export async function disconnectSignIn(
+  key: string,
+  serverId: string,
+): Promise<void> {
+  done(
+    await request("POST", "/api/mcp/oauth", key, {
+      op: "disconnect",
+      id: serverId,
+    }),
+  );
+}
+
+/**
+ * Why an optional client ID cannot be sent, or null when it can: printable
+ * ASCII only (RFC 6749 appendix A.1).
+ */
+export function clientIdProblem(clientId: string): string | null {
+  return /^[\x20-\x7e]*$/u.test(clientId)
+    ? null
+    : "Use only printable ASCII characters.";
+}
+
+/**
+ * The scopes to ask for, one space between them, or null when one is not
+ * an OAuth scope token (RFC 6749 section 3.3).
+ */
+export function scopeText(scope: string): string | null {
+  const tokens = scope.split(/\s+/u).filter((token) => token !== "");
+  return tokens.every((token) => /^[\x21\x23-\x5b\x5d-\x7e]+$/u.test(token))
+    ? tokens.join(" ")
+    : null;
+}
