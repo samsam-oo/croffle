@@ -22,11 +22,10 @@ pub const BIND_ADDR: &str = "BIND_ADDR";
 /// Listen address used when `BIND_ADDR` is not set: loopback only.
 pub const DEFAULT_BIND_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3000);
 /// Name of the variable holding the AI provider a fresh database starts
-/// with (optional): `echo`, `codex`, or `claude`. Once stored, the default
-/// is changed in the app, not here.
+/// with (optional): `codex` or `claude`. Unset or empty, a fresh database
+/// starts without a provider. Once stored, the default is changed in the
+/// app, not here.
 pub const AI: &str = "CROFFLE_AI";
-/// Provider used when `CROFFLE_AI` is not set.
-pub const DEFAULT_AI: &str = "echo";
 /// Name of the variable choosing how actions the risk classifier gates are
 /// decided for a bot without stored approvals (optional): `auto` (the
 /// default) or `manual`. A bot's own approvals
@@ -113,8 +112,8 @@ impl Config {
         &self.web_root
     }
 
-    /// The AI provider a fresh database starts with: `echo`, `codex`, or
-    /// `claude`.
+    /// The AI provider a fresh database starts with: `codex`, `claude`, or
+    /// empty for none.
     pub fn ai(&self) -> &'static str {
         self.ai
     }
@@ -153,15 +152,18 @@ pub fn bind_addr_from_lookup(
     })
 }
 
+/// Reads `CROFFLE_AI`: unlike other variables, an empty value means the
+/// same as an unset one, no provider (`""`).
 fn ai_from_lookup(lookup: impl Fn(&str) -> Option<OsString>) -> Result<&'static str, ConfigError> {
+    if lookup(AI).is_none_or(|raw| raw.is_empty()) {
+        return Ok("");
+    }
     match read_var(&lookup, AI, AI_MAX_LEN)?.as_deref() {
-        None => Ok(DEFAULT_AI),
-        Some("echo") => Ok("echo"),
         Some("codex") => Ok("codex"),
         Some("claude") => Ok("claude"),
-        Some(_) => Err(ConfigError::Invalid {
+        _ => Err(ConfigError::Invalid {
             name: AI,
-            reason: "expected echo, codex, or claude",
+            reason: "expected codex or claude, or empty for none",
         }),
     }
 }
@@ -487,14 +489,14 @@ mod tests {
 
     #[test]
     fn ai_names_only_the_initial_provider() {
-        assert_eq!(load(&[(DATABASE_URL, &db_url())]).ai(), "echo");
-        for provider in ["echo", "codex", "claude"] {
+        assert_eq!(load(&[(DATABASE_URL, &db_url())]).ai(), "");
+        for provider in ["", "codex", "claude"] {
             assert_eq!(
                 load(&[(DATABASE_URL, &db_url()), (AI, provider)]).ai(),
                 provider
             );
         }
-        for bad in ["", "Codex", "codex ", "openai", SECRET] {
+        for bad in ["echo", "Codex", "codex ", " ", "openai", SECRET] {
             let err = load_err(&[(DATABASE_URL, &db_url()), (AI, bad)]);
             assert_eq!(err.variable(), AI, "{bad}");
             assert!(!format!("{err} {err:?}").contains(SECRET), "{err:?}");

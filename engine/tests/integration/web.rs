@@ -1,6 +1,6 @@
-//! The engine-served web UI over real TCP: only the document and the loaded
-//! assets are served, with their media types and policies, and nothing else
-//! on disk is reachable. Needs no database.
+//! The engine-served web UI over real TCP: only the document, at the app's
+//! page addresses, and the loaded assets are served, with their media types
+//! and policies, and nothing else on disk is reachable. Needs no database.
 
 use std::fs;
 use std::path::PathBuf;
@@ -101,24 +101,26 @@ fn assert_ui_headers(response: &RawResponse, media_type: &str) {
     );
 }
 
+/// The document's own headers, on top of those of every UI response.
+fn assert_document_headers(response: &RawResponse) {
+    assert_ui_headers(response, "text/html; charset=utf-8");
+    let length = INDEX.len().to_string();
+    for (name, value) in [
+        ("content-length", length.as_str()),
+        ("cache-control", "no-store"),
+        ("content-security-policy", DOCUMENT_CSP),
+        ("cross-origin-opener-policy", "same-origin"),
+    ] {
+        assert_eq!(response.header(name), Some(value), "{name}: {response:?}");
+    }
+}
+
 #[tokio::test]
-async fn the_document_is_served_at_the_root_with_a_strict_policy() {
+async fn the_document_is_served_at_every_page_with_a_strict_policy() {
     let root = WebRoot::new();
     let server = serve(&root).await;
     let addr = server.addr();
 
-    let document = support::get(addr, "/").await;
-    assert_ui_headers(&document, "text/html; charset=utf-8");
-    assert_eq!(document.body, INDEX);
-    assert_eq!(document.header("cache-control"), Some("no-store"));
-    assert_eq!(
-        document.header("content-security-policy"),
-        Some(DOCUMENT_CSP)
-    );
-    assert_eq!(
-        document.header("cross-origin-opener-policy"),
-        Some("same-origin")
-    );
     for directive in [
         "default-src 'none'",
         "script-src 'self'",
@@ -131,21 +133,40 @@ async fn the_document_is_served_at_the_root_with_a_strict_policy() {
     assert!(!DOCUMENT_CSP.contains("unsafe"), "{DOCUMENT_CSP}");
     assert!(!DOCUMENT_CSP.contains('*'), "{DOCUMENT_CSP}");
 
-    let head = support::request(addr, "HEAD", "/", &[]).await;
-    assert_ui_headers(&head, "text/html; charset=utf-8");
-    assert_eq!(head.body, "");
-    let length = INDEX.len().to_string();
-    assert_eq!(head.header("content-length"), Some(length.as_str()));
+    for page in [
+        "/",
+        "/chats",
+        "/chats/new",
+        "/chats/16",
+        "/chats/16/messages/1",
+        "/chats/9007199254740991/messages/9223372036854775807",
+        "/settings",
+        "/settings/appearance",
+        "/settings/bot-settings",
+        "/settings/bot-settings/2",
+    ] {
+        let document = support::get(addr, page).await;
+        assert_document_headers(&document);
+        assert_eq!(document.body, INDEX, "{page}");
 
-    // Opened from a pairing link: the token stays in the fragment, which
-    // never reaches the server, and a query is refused.
-    support::get(addr, "/?pair=x")
-        .await
-        .assert_json(400, r#"{"error":"invalid"}"#);
-    for method in ["POST", "PUT", "DELETE", "OPTIONS"] {
-        let response = support::request(addr, method, "/", &[]).await;
-        response.assert_json(405, r#"{"error":"method_not_allowed"}"#);
-        assert_eq!(response.header("allow"), Some("GET,HEAD"), "{method}");
+        let head = support::request(addr, "HEAD", page, &[]).await;
+        assert_document_headers(&head);
+        assert_eq!(head.body, "", "{page}");
+
+        // Opened from a pairing link: the token stays in the fragment, which
+        // never reaches the server, and a query is refused.
+        support::get(addr, &format!("{page}?pair=x"))
+            .await
+            .assert_json(400, r#"{"error":"invalid"}"#);
+        for method in ["POST", "PUT", "DELETE", "OPTIONS"] {
+            let response = support::request(addr, method, page, &[]).await;
+            response.assert_json(405, r#"{"error":"method_not_allowed"}"#);
+            assert_eq!(
+                response.header("allow"),
+                Some("GET,HEAD"),
+                "{method} {page}"
+            );
+        }
     }
     server.stop().await;
 }
@@ -230,7 +251,45 @@ async fn nothing_else_on_disk_or_in_the_api_falls_through_to_the_ui() {
         "/api/",
         "/api/unknown",
         "/api/devices/1",
-        "/settings",
+        "/chats/",
+        "/chats/0",
+        "/chats/016",
+        "/chats/%31",
+        "/chats/list",
+        "/chats/16/",
+        "/chats/16/17",
+        "/chats/9007199254740992",
+        "/chats/messages/1",
+        "/chats//messages/1",
+        "/chats/0/messages/1",
+        "/chats/016/messages/1",
+        "/chats/new/messages/1",
+        "/chats/%31/messages/1",
+        "/chats/9007199254740992/messages/1",
+        "/chats/16/messages",
+        "/chats/16/messages/",
+        "/chats/16/messages/0",
+        "/chats/16/messages/01",
+        "/chats/16/messages/-1",
+        "/chats/16/messages/%31",
+        "/chats/16/messages/last",
+        "/chats/16/messages/1/",
+        "/chats/16/messages/1/2",
+        "/chats/16/messages/9223372036854775808",
+        "/chats/16/messages/..%2fsecret.txt",
+        "/chats/16/Messages/1",
+        "/chats/../secret.txt",
+        "/chats/..%2fsecret.txt",
+        "/settings/",
+        "/settings/Appearance",
+        "/settings/appearance/",
+        "/settings/appearance/2",
+        "/settings/secret.txt",
+        "/settings/%2e%2e",
+        "/settings/bot-settings/",
+        "/settings/bot-settings/02",
+        "/settings/bot-settings/2/3",
+        "/unknown",
     ] {
         let response = support::get(addr, target).await;
         response.assert_json(404, NOT_FOUND);
@@ -242,8 +301,8 @@ async fn nothing_else_on_disk_or_in_the_api_falls_through_to_the_ui() {
     server.stop().await;
 }
 
-/// Without a loaded UI (engine-only runs), `/` and `/assets/` stay plain
-/// `404`s for every method.
+/// Without a loaded UI (engine-only runs), the page addresses and `/assets/`
+/// stay plain `404`s for every method.
 #[tokio::test]
 async fn an_engine_without_ui_serves_no_document() {
     let pool = db::connect_lazy(support::unreachable_options());
@@ -256,6 +315,14 @@ async fn an_engine_without_ui_serves_no_document() {
         ("GET", "/"),
         ("HEAD", "/"),
         ("POST", "/"),
+        ("GET", "/chats"),
+        ("GET", "/chats/16"),
+        ("HEAD", "/chats/16"),
+        ("GET", "/chats/16/messages/1"),
+        ("HEAD", "/chats/16/messages/1"),
+        ("GET", "/settings"),
+        ("GET", "/settings/appearance"),
+        ("GET", "/settings/bot-settings/2"),
         ("GET", "/assets/index-Ab_9.js"),
     ] {
         let response = support::request(server.addr(), method, target, &[]).await;

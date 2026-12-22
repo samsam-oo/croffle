@@ -14,22 +14,34 @@
 //!   once) as `[{"id":n,"name":"…","session_id":n}]`.
 //! - `POST /api/bots` `{"name":"…"}` adds a bot with a session and answers
 //!   `201 {"session_id":n}`.
-//! - `GET /api/devices` lists every paired device and node, revoked ones
-//!   included, oldest first, as `[{"id":n,"kind":"device"|"node",
-//!   "revoked":bool}]`, never with key material.
+//! - `GET /api/devices` lists every active device and node, oldest first,
+//!   as `[{"id":n,"kind":"device"|"node","paired_at":ms,
+//!   "last_ip":"…"|null,"client":"…"|null,"last_connected_at":ms|null,
+//!   "name":"…"|null,"hostname":"…"|null}]`,
+//!   never with key material. Times are Unix milliseconds. `last_ip` is
+//!   the admitted client address of the last authenticated `/ws` (device)
+//!   or `/node` (node) connection, or of the pairing before the first
+//!   one; `client` is a coarse description such as `"Chrome on macOS"`
+//!   (see [`crate::user_agent`]), for devices only; both are `null` for
+//!   rows paired before they were kept. `name` and `hostname` are a node's
+//!   names as in [`crate::nodes`], always `null` for devices.
 //! - `POST /api/devices/{id}/revoke` `{}` revokes a device or node (the
-//!   caller itself included) and answers it in the same form. Repeating it
-//!   is a no-op; an unknown ID is `invalid`. Live connections of the revoked
-//!   key close at their next check.
+//!   caller itself included), deleting it from the list and the database,
+//!   and answers `{"id":n}`. Repeating it answers the same; an ID that was
+//!   never paired is `invalid`. Live connections of the revoked key close
+//!   at their next check.
 //! - `POST /api/chat/history` `{"session_id":n,"before":n}` or
 //!   `{"session_id":n,"after":n}` pages through one session's events,
 //!   which a fresh `/ws` replay leaves out beyond its newest ones. It
 //!   answers `{"events":[{"cursor":n,"actor_id":n,"kind":"…","bot_id":n,
-//!   "session_id":n,"approval_id":n,"text":"…"}],"more":bool}` with up to
-//!   40 of the session's events with a cursor below `before` (positive) or
-//!   above `after` (not negative), the ones closest to it, oldest first;
+//!   "session_id":n,"approval_id":n,"text":"…","created_at_ms":ms}],
+//!   "more":bool}` with up to 40 of the session's events with a cursor
+//!   below `before` (positive) or above `after` (not negative), the ones
+//!   closest to it, oldest first;
 //!   `more` tells whether the session has further events in that
-//!   direction. Exactly one of `before` and `after` is given; an unknown
+//!   direction. `created_at_ms` is when the engine stored the event, in
+//!   Unix milliseconds, or 0 when unknown (events stored before the time
+//!   was kept). Exactly one of `before` and `after` is given; an unknown
 //!   session is `invalid`.
 //!
 //! The node routes in [`crate::nodes`] reuse `device`, `read_json`, and
@@ -54,10 +66,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::Fault;
-use crate::auth::{DeviceInfo, Kind};
+use crate::auth::{Contact, DeviceInfo, Kind};
 use crate::events::Bound;
 use crate::http::{self, AppState, MAX_JSON_BYTES};
 use crate::ingress::ClientAddr;
+use crate::user_agent::Client;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -121,6 +134,7 @@ struct HistoryEvent {
     session_id: i64,
     approval_id: i64,
     text: String,
+    created_at_ms: i64,
 }
 
 impl From<v1::Event> for HistoryEvent {
@@ -133,6 +147,7 @@ impl From<v1::Event> for HistoryEvent {
             session_id: event.session_id,
             approval_id: event.approval_id,
             text: event.text,
+            created_at_ms: event.created_at_ms,
         }
     }
 }
@@ -148,11 +163,23 @@ struct Invite {
     token: String,
 }
 
+/// Answer of `POST /api/devices/{id}/revoke`.
+#[derive(Serialize)]
+struct Revoked {
+    id: i64,
+}
+
 #[derive(Serialize)]
 struct Listed {
     id: i64,
     kind: &'static str,
-    revoked: bool,
+    paired_at: i64,
+    /// Serialized as its text form.
+    last_ip: Option<std::net::IpAddr>,
+    client: Option<String>,
+    last_connected_at: Option<i64>,
+    name: Option<String>,
+    hostname: Option<String>,
 }
 
 impl From<DeviceInfo> for Listed {
@@ -160,7 +187,12 @@ impl From<DeviceInfo> for Listed {
         Self {
             id: device.id,
             kind: device.kind.as_str(),
-            revoked: device.revoked,
+            paired_at: device.paired_at,
+            last_ip: device.last_ip,
+            client: device.client,
+            last_connected_at: device.last_connected_at,
+            name: device.name,
+            hostname: device.hostname,
         }
     }
 }
@@ -171,11 +203,15 @@ pub(crate) async fn pair(
     Extension(client): Extension<ClientAddr>,
     request: Request,
 ) -> Response {
+    let from = Contact {
+        ip: client.ip(),
+        client: Client::from_headers(request.headers()),
+    };
     let body: PairRequest = match read_json(request).await {
         Ok(body) => body,
         Err(response) => return response,
     };
-    match state.auth.redeem(&body.token, body.kind, client.ip()).await {
+    match state.auth.redeem(&body.token, body.kind, from).await {
         Ok(credentials) => respond(
             StatusCode::OK,
             &Paired {
@@ -264,7 +300,7 @@ pub(crate) async fn revoke_device(
         Err(response) => return response,
     };
     match state.auth.revoke(target).await {
-        Ok(revoked) => respond(StatusCode::OK, &Listed::from(revoked)),
+        Ok(()) => respond(StatusCode::OK, &Revoked { id: target }),
         Err(fault) => http::fault(fault),
     }
 }
@@ -315,6 +351,26 @@ pub(crate) async fn device(state: &AppState, headers: &HeaderMap) -> Result<i64,
 /// other media types, other JSON values, unknown or duplicate fields, and
 /// trailing data.
 pub(crate) async fn read_json<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
+    read_json_within(request, MAX_JSON_BYTES).await
+}
+
+/// [`read_json`] for a route that takes a body of at most `limit` bytes,
+/// the limit [`http`] lets through for that route.
+pub(crate) async fn read_json_within<T: DeserializeOwned>(
+    request: Request,
+    limit: usize,
+) -> Result<T, Response> {
+    let bytes = read_json_bytes(request, limit).await?;
+    // Derived structs also deserialize from arrays; only objects are valid.
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return Err(http::fault(Fault::Invalid));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| http::fault(Fault::Invalid))
+}
+
+/// The body of a JSON request of at most `limit` bytes, not yet parsed;
+/// other media types are refused.
+pub(crate) async fn read_json_bytes(request: Request, limit: usize) -> Result<Bytes, Response> {
     let is_json = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -336,19 +392,14 @@ pub(crate) async fn read_json<T: DeserializeOwned>(request: Request) -> Result<T
             r#"{"error":"unsupported_media_type"}"#,
         ));
     }
-    let bytes: Bytes = axum::body::to_bytes(request.into_body(), MAX_JSON_BYTES)
+    axum::body::to_bytes(request.into_body(), limit)
         .await
         .map_err(|_| {
             http::json(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 r#"{"error":"payload_too_large"}"#,
             )
-        })?;
-    // Derived structs also deserialize from arrays; only objects are valid.
-    if !bytes.trim_ascii_start().starts_with(b"{") {
-        return Err(http::fault(Fault::Invalid));
-    }
-    serde_json::from_slice(&bytes).map_err(|_| http::fault(Fault::Invalid))
+        })
 }
 
 pub(crate) fn respond(status: StatusCode, body: &impl Serialize) -> Response {

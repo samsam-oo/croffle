@@ -259,10 +259,22 @@ fn changed(actor: i64) -> v1::Event {
         text: "telemetry".to_owned(),
         approval_id: 0,
         actor_id: actor,
+        created_at_ms: 0,
     }
 }
 
-/// Every event in the log, with cursors cleared for comparison.
+/// `event` with its cursor and stored time cleared for comparison, after
+/// checking that it has a time.
+fn comparable(event: v1::Event) -> v1::Event {
+    assert!(event.created_at_ms > 0, "{event:?}");
+    v1::Event {
+        cursor: 0,
+        created_at_ms: 0,
+        ..event
+    }
+}
+
+/// Every event in the log, with cursors and times cleared for comparison.
 async fn logged(pool: &PgPool) -> Vec<v1::Event> {
     let events = Events::new(pool.clone());
     let mut all = Vec::new();
@@ -272,10 +284,7 @@ async fn logged(pool: &PgPool) -> Vec<v1::Event> {
             .await
             .expect("read the event log");
         if page.is_empty() {
-            return all
-                .into_iter()
-                .map(|event| v1::Event { cursor: 0, ..event })
-                .collect();
+            return all.into_iter().map(comparable).collect();
         }
         all.extend(page);
     }
@@ -340,10 +349,10 @@ async fn next(ws: &mut Ws) -> Payload {
     }
 }
 
-/// The next live event, with its cursor cleared.
+/// The next live event, with its cursor and time cleared.
 async fn next_event(ws: &mut Ws) -> v1::Event {
     match next(ws).await {
-        Payload::Event(event) => v1::Event { cursor: 0, ..event },
+        Payload::Event(event) => comparable(event),
         other => panic!("expected an event, got {other:?}"),
     }
 }
@@ -530,6 +539,7 @@ async fn every_device_sees_an_answer_live_without_its_value() {
         text: text.to_owned(),
         approval_id: 0,
         actor_id: watching_id,
+        created_at_ms: 0,
     };
     assert_eq!(
         logged(&engine.pool).await,
