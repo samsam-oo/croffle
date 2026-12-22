@@ -1,0 +1,482 @@
+import { Square, SquareCheck } from "lucide-react";
+import type { Definition, Nodes, Parents, RootContent, Table } from "mdast";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { cjkFriendlyExtension } from "micromark-extension-cjk-friendly";
+import { gfmStrikethroughCjkFriendly } from "micromark-extension-cjk-friendly-gfm-strikethrough";
+import { gfm } from "micromark-extension-gfm";
+import {
+  Fragment,
+  memo,
+  useMemo,
+  type ReactElement,
+  type ReactNode,
+} from "react";
+
+import { cn } from "../../ui";
+import { PlainText } from "./PlainText";
+import { reveal } from "./text";
+
+/**
+ * A mention in a message, as UTF-16 offsets from its start, end exclusive,
+ * and what shows there: who it names, not the ID it may be written with.
+ */
+interface Mention {
+  readonly start: number;
+  readonly end: number;
+  readonly label: string;
+}
+
+/** What rendering one message needs besides the tree. */
+interface Context {
+  /** The message as written, for nodes that are shown as their source. */
+  readonly source: string;
+  /** Link definitions by their normalized label. */
+  readonly definitions: ReadonlyMap<string, Definition>;
+  /** The leading mentions, in order, each parsed as `PLACEHOLDER`s. */
+  readonly mentions: readonly Mention[];
+}
+
+/**
+ * What a mention is parsed as, one per UTF-16 code unit: a letter, so no
+ * character of a name, `*`, `_`, `|`, or `<` among them, reads as Markdown,
+ * and the mention stays one run of text that marks around it cannot enter.
+ */
+const PLACEHOLDER = "a";
+
+const NO_MENTIONS: readonly Mention[] = [];
+
+/**
+ * A leaf's text with the leading mentions it holds by their labels: each
+ * highlighted, or plain where `highlight` is off. Only white space precedes
+ * and separates the mentions in the message, so each one's placeholders are
+ * the next run of them in the value.
+ */
+function leaf(
+  value: string,
+  node: Nodes,
+  context: Context,
+  highlight: boolean,
+): ReactNode {
+  const start = node.position?.start.offset;
+  const end = node.position?.end.offset;
+  const held =
+    start === undefined || end === undefined
+      ? []
+      : context.mentions.filter(
+          (mention) => mention.start >= start && mention.end <= end,
+        );
+  if (held.length === 0) {
+    return <PlainText text={value} />;
+  }
+  const parts: ReactNode[] = [];
+  let from = 0;
+  for (const mention of held) {
+    const length = mention.end - mention.start;
+    const at = value.indexOf(PLACEHOLDER.repeat(length), from);
+    if (at === -1) {
+      break;
+    }
+    const written = <PlainText text={mention.label} />;
+    parts.push(
+      <PlainText key={`text-${at.toString()}`} text={value.slice(from, at)} />,
+      highlight ? (
+        <span key={at} className="mention-highlight">
+          {written}
+        </span>
+      ) : (
+        <Fragment key={at}>{written}</Fragment>
+      ),
+    );
+    from = at + length;
+  }
+  parts.push(<PlainText key="rest" text={value.slice(from)} />);
+  return parts;
+}
+
+/**
+ * The href of a link that may be followed: an absolute http(s) URL without
+ * user information or hidden characters, normalized; null for anything else.
+ */
+function safeHref(url: string): string | null {
+  if (
+    !/^https?:\/\//iu.test(url) ||
+    reveal(url, true).some((segment) => segment.hidden)
+  ) {
+    return null;
+  }
+  const parsed = URL.parse(url);
+  if (
+    parsed === null ||
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.username !== "" ||
+    parsed.password !== ""
+  ) {
+    return null;
+  }
+  return parsed.href;
+}
+
+/** The text `node` was parsed from, exactly as written. */
+function sourceOf(node: Nodes, context: Context): string | null {
+  const start = node.position?.start.offset;
+  const end = node.position?.end.offset;
+  return start === undefined || end === undefined
+    ? null
+    : context.source.slice(start, end);
+}
+
+/** `node` shown as the Markdown it was written as, as plain text. */
+function literal(node: Nodes, context: Context): ReactNode {
+  const source = sourceOf(node, context);
+  if (source !== null) {
+    return <PlainText text={source} />;
+  }
+  return "children" in node ? children(node, context, true) : null;
+}
+
+function link(href: string, content: ReactNode): ReactNode {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="underline underline-offset-2"
+    >
+      {content}
+    </a>
+  );
+}
+
+function table(node: Table, context: Context): ReactNode {
+  const [head, ...body] = node.children;
+  const cells = (row: Table["children"][number], header: boolean) =>
+    row.children.map((cell, index) => {
+      const align = node.align?.[index];
+      const content = children(cell, context, true);
+      return header ? (
+        // Cells never move; the position is their identity.
+        <th
+          key={index}
+          scope="col"
+          className={cn(
+            "bg-current/10 px-2 py-1 align-top markdown-strong",
+            align === "center" && "text-center",
+            align === "right" && "text-right",
+            align !== "center" && align !== "right" && "text-left",
+          )}
+        >
+          {content}
+        </th>
+      ) : (
+        <td
+          key={index}
+          className={cn(
+            "px-2 py-1 align-top",
+            align === "center" && "text-center",
+            align === "right" && "text-right",
+          )}
+        >
+          {content}
+        </td>
+      );
+    });
+  return (
+    // Wide tables scroll inside the bubble instead of widening it.
+    <div className="max-w-full overflow-x-auto">
+      <table className="border-collapse">
+        {head === undefined ? null : (
+          <thead>
+            <tr>{cells(head, true)}</tr>
+          </thead>
+        )}
+        {body.length === 0 ? null : (
+          <tbody>
+            {body.map((row, index) => (
+              // Alternate rows take a tint instead of rules between them.
+              <tr key={index} className="even:bg-current/5">
+                {cells(row, false)}
+              </tr>
+            ))}
+          </tbody>
+        )}
+      </table>
+    </div>
+  );
+}
+
+/**
+ * One node as React. Raw HTML, images, unsafe or relative links, footnotes,
+ * and definitions are shown as the text they were written as, so nothing
+ * loads, runs, or disappears; every text reveals its hidden characters.
+ * `inline` is whether the node sits inside a paragraph-like parent.
+ */
+function render(
+  node: RootContent,
+  context: Context,
+  inline: boolean,
+): ReactNode {
+  switch (node.type) {
+    case "text":
+      return leaf(node.value, node, context, true);
+    case "paragraph":
+      return <p>{children(node, context, true)}</p>;
+    case "heading":
+      // Styled only: a message never adds headings to the page's outline.
+      return (
+        <p
+          className={cn(
+            "markdown-strong",
+            node.depth === 1 && "text-xl",
+            node.depth === 2 && "text-lg",
+          )}
+        >
+          {children(node, context, true)}
+        </p>
+      );
+    case "emphasis":
+      return (
+        <em className="markdown-emphasis">{children(node, context, true)}</em>
+      );
+    case "strong":
+      return (
+        <strong className="markdown-strong">
+          {children(node, context, true)}
+        </strong>
+      );
+    case "delete":
+      return <del>{children(node, context, true)}</del>;
+    case "inlineCode":
+      return (
+        <code className="rounded-sm bg-current/10 px-1 font-mono">
+          <PlainText text={node.value} />
+        </code>
+      );
+    case "break":
+      return <br />;
+    case "link": {
+      const href = safeHref(node.url);
+      return href === null
+        ? literal(node, context)
+        : link(href, children(node, context, true));
+    }
+    case "linkReference": {
+      const definition = context.definitions.get(node.identifier);
+      const href = definition === undefined ? null : safeHref(definition.url);
+      return href === null
+        ? literal(node, context)
+        : link(href, children(node, context, true));
+    }
+    case "html":
+    case "image":
+    case "imageReference":
+    case "footnoteReference":
+    case "definition":
+    case "footnoteDefinition":
+    case "yaml":
+      return inline ? literal(node, context) : <p>{literal(node, context)}</p>;
+    case "code":
+      return (
+        <pre
+          className="
+            max-w-full overflow-x-auto rounded-lg bg-current/10 px-3 py-2
+            font-mono text-base whitespace-pre
+          "
+        >
+          <code>
+            {/* An indented first line makes even mentions code. */}
+            {leaf(node.value, node, context, false)}
+          </code>
+        </pre>
+      );
+    case "blockquote":
+      return (
+        <blockquote className="space-y-2 rounded-lg bg-current/5 px-3 py-1">
+          {children(node, context, false)}
+        </blockquote>
+      );
+    case "thematicBreak":
+      return <hr className="border-current/20" />;
+    case "list":
+      return node.ordered === true ? (
+        <ol
+          start={node.start ?? undefined}
+          className="list-decimal space-y-1 pl-6"
+        >
+          {children(node, context, false)}
+        </ol>
+      ) : (
+        <ul className="list-disc space-y-1 pl-6">
+          {children(node, context, false)}
+        </ul>
+      );
+    case "listItem":
+      if (node.checked === null || node.checked === undefined) {
+        return <li className="space-y-1">{children(node, context, false)}</li>;
+      }
+      return (
+        <li className="flex list-none gap-2">
+          {node.checked ? (
+            <SquareCheck aria-hidden="true" className="mt-1 size-4 shrink-0" />
+          ) : (
+            <Square aria-hidden="true" className="mt-1 size-4 shrink-0" />
+          )}
+          <span className="sr-only">{node.checked ? "Done: " : "To do: "}</span>
+          <div className="min-w-0 space-y-1">
+            {children(node, context, false)}
+          </div>
+        </li>
+      );
+    case "table":
+      return table(node, context);
+    case "tableRow":
+    case "tableCell":
+      // Only reached through `table`.
+      return literal(node, context);
+  }
+}
+
+function children(
+  parent: Parents,
+  context: Context,
+  inline: boolean,
+): ReactNode {
+  return parent.children.map((child, index) => (
+    // Parsed once per text; a node's position is its identity.
+    <Fragment key={index}>{render(child, context, inline)}</Fragment>
+  ));
+}
+
+/**
+ * CommonMark with GFM, strikethrough only as `~~`, and `*` and `_` emphasis
+ * and `~~` strikethrough that also open and close between punctuation and
+ * adjacent Korean, Japanese, or Chinese text, as in `**Codex(코덱스)**야` and
+ * `~~취소(cancel)~~했다`, which plain CommonMark and GFM leave as literal
+ * marks. A later extension's constructs are tried first, so the CJK-friendly
+ * strikethrough takes every `~~` before the one in `gfm`, and both refuse a
+ * single `~`. The extensions hold no state of their own, so every message
+ * shares them.
+ */
+const OPTIONS = {
+  extensions: [
+    gfm({ singleTilde: false }),
+    cjkFriendlyExtension(),
+    gfmStrikethroughCjkFriendly({ singleTilde: false }),
+  ],
+  mdastExtensions: [gfmFromMarkdown()],
+};
+
+/** A message parsed: its top-level blocks and what rendering them needs. */
+interface Document {
+  readonly blocks: readonly RootContent[];
+  readonly context: Context;
+}
+
+/**
+ * `source` parsed with its leading `mentions` read as plain text: the
+ * engine reads each as a name, whatever Markdown its characters spell.
+ */
+function parse(source: string, mentions: readonly Mention[]): Document {
+  let masked = "";
+  let from = 0;
+  for (const mention of mentions) {
+    masked +=
+      source.slice(from, mention.start) +
+      PLACEHOLDER.repeat(mention.end - mention.start);
+    from = mention.end;
+  }
+  const tree = fromMarkdown(masked + source.slice(from), OPTIONS);
+  const definitions = new Map<string, Definition>();
+  const collect = (node: Nodes) => {
+    if (node.type === "definition" && !definitions.has(node.identifier)) {
+      definitions.set(node.identifier, node);
+    }
+    if ("children" in node) {
+      for (const child of node.children) {
+        collect(child);
+      }
+    }
+  };
+  collect(tree);
+  return { blocks: tree.children, context: { source, definitions, mentions } };
+}
+
+/** Top-level blocks as React, keyed from `first` by their position. */
+function blocks(
+  nodes: readonly RootContent[],
+  context: Context,
+  first = 0,
+): ReactElement[] {
+  return nodes.map((node, index) => (
+    <Fragment key={first + index}>{render(node, context, false)}</Fragment>
+  ));
+}
+
+/**
+ * Untrusted chat text rendered as Markdown: CommonMark with GFM tables,
+ * task lists, `~~strikethrough~~`, and autolinks. Only absolute http(s) links
+ * become links, opening in a new tab without referrer; raw HTML, images, and
+ * other links stay visible as the text that was written. Hidden characters
+ * show as code points. Line breaks inside a paragraph stay visible where the
+ * container keeps white space (`whitespace-pre-wrap`). Memoized on the text,
+ * so a message is parsed again only when its text changes.
+ *
+ * `length` shows only the start of the text, as far as a reply has been
+ * revealed: the blocks of the whole text that end by then render once and
+ * stay as they are, and only the block being revealed is parsed again, from
+ * its own source, so revealing a long reply never parses all of it per step.
+ * At the full length it renders exactly as the whole text.
+ *
+ * `mentions`, a group message's leading mentions in order, each show their
+ * label, never as Markdown, on a highlight once all of it is revealed;
+ * inside code they show it without one. One whose label is not what was
+ * written shows whole as soon as it starts, so its source never does.
+ */
+export const Markdown = memo(function Markdown({
+  text,
+  length: revealed = text.length,
+  mentions = NO_MENTIONS,
+}: {
+  readonly text: string;
+  /** How much of the text to show, in UTF-16 code units; all when left out. */
+  readonly length?: number | undefined;
+  /** The text's leading mentions, in order; none when left out. */
+  readonly mentions?: readonly Mention[] | undefined;
+}) {
+  const length =
+    mentions.find(
+      ({ start, end, label }) =>
+        start < revealed && revealed < end && label !== text.slice(start, end),
+    )?.end ?? revealed;
+  const whole = useMemo(() => parse(text, mentions), [text, mentions]);
+  let settled = 0;
+  while (
+    settled < whole.blocks.length &&
+    (whole.blocks[settled]?.position?.end.offset ?? Infinity) <= length
+  ) {
+    settled += 1;
+  }
+  const done = useMemo(
+    () => blocks(whole.blocks.slice(0, settled), whole.context),
+    [whole, settled],
+  );
+  if (settled === whole.blocks.length) {
+    return done;
+  }
+  // From the end of the last settled block, so the next keeps its indent.
+  const from =
+    settled === 0 ? 0 : (whole.blocks[settled - 1]?.position?.end.offset ?? 0);
+  const rest = parse(
+    text.slice(from, length),
+    mentions
+      .filter((mention) => mention.start >= from && mention.end <= length)
+      .map((mention) => ({
+        label: mention.label,
+        start: mention.start - from,
+        end: mention.end - from,
+      })),
+  );
+  // One flat list keyed by position, so a block that settles keeps its
+  // elements in the page instead of being built again.
+  return done.concat(blocks(rest.blocks, rest.context, settled));
+});

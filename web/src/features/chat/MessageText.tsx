@@ -1,0 +1,91 @@
+import { useMemo, type KeyboardEvent, type MouseEvent } from "react";
+
+import { cn } from "../../ui";
+import { Markdown } from "./Markdown";
+import { mentionRanges, shownMentions, type Participant } from "./mention";
+import { PlainText } from "./PlainText";
+
+/** What may ask a message for its Quick actions, or press it ahead of them. */
+export type MessageMenuEvent =
+  MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>;
+
+/**
+ * A chat message's text bubble, as selectable Markdown, or as plain text
+ * when `literal` (a node command, shown exactly as the engine reads it but
+ * for the mentions before it, which name who they are to). It takes focus so
+ * that its Quick actions open from the keyboard (Shift+F10 or the Menu key)
+ * as well as by right click; presses go along too, so the
+ * selection a right click finds is the one from before it. Each event comes
+ * with the message's text as written, not as shown. `length` shows only the
+ * start of a Markdown text that is still being revealed; meanwhile the
+ * bubble is marked busy, so assistive technology waits for the whole piece.
+ * In a group, each mention that starts the text and names one of
+ * `participants`, or all of them, shows by name, highlighted. The message a
+ * link just opened (`linked`) has a ring around its bubble.
+ */
+export function MessageText({
+  text,
+  literal = false,
+  length,
+  participants,
+  linked = false,
+  className,
+  onQuickActions,
+}: {
+  readonly text: string;
+  readonly literal?: boolean;
+  /** How much of the text shows, in UTF-16 code units; all when left out. */
+  readonly length?: number;
+  /** The group's bots; left out in a direct chat, which has no mentions. */
+  readonly participants?: readonly Participant[] | undefined;
+  /** Marks the message a link just opened. */
+  readonly linked?: boolean;
+  readonly className?: string;
+  readonly onQuickActions: (event: MessageMenuEvent, text: string) => void;
+}) {
+  const open = (event: MessageMenuEvent) => {
+    onQuickActions(event, text);
+  };
+  // Kept while the text stays, so revealing more never parses it again.
+  const mentions = useMemo(
+    () =>
+      literal || participants === undefined
+        ? undefined
+        : mentionRanges(text, participants),
+    [literal, participants, text],
+  );
+  const revealing = length !== undefined && length < text.length;
+  return (
+    <div
+      tabIndex={0}
+      aria-keyshortcuts="Shift+F10"
+      aria-current={linked || undefined}
+      aria-busy={revealing || undefined}
+      data-revealing={revealing || undefined}
+      onPointerDown={open}
+      onContextMenu={open}
+      onKeyDown={open}
+      className={cn(
+        `
+          transition-shadow duration-300
+          focus-visible:outline-2 focus-visible:outline-offset-2
+          focus-visible:outline-ring
+        `,
+        // Focus moves here with the link; its outline sits on the ring.
+        linked &&
+          `
+            ring-2 ring-primary ring-offset-2 ring-offset-background
+            focus-visible:outline-primary
+          `,
+        literal ? null : "flex flex-col gap-2",
+        className,
+      )}
+    >
+      {literal ? (
+        <PlainText text={shownMentions(text, participants)} />
+      ) : (
+        <Markdown text={text} length={length} mentions={mentions} />
+      )}
+    </div>
+  );
+}

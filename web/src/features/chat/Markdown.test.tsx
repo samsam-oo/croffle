@@ -1,0 +1,180 @@
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+
+import { Markdown } from "./Markdown";
+
+/** One of each kind of block, as written, by name. */
+const BLOCKS: readonly (readonly [string, string])[] = [
+  ["paragraph", "First **para** here."],
+  ["list", "- one\n- two"],
+  ["code block", "```\n  indented code\n```"],
+  ["table", "| a | b |\n| - | - |\n| 1 | 2 |"],
+  ["closing paragraph", "Last [link](https://example.com/) and `code`."],
+];
+const TEXT = BLOCKS.map(([, source]) => source).join("\n\n");
+
+/**
+ * Each block with the revealed lengths that end in it: from just past the
+ * previous block (from nothing, for the first) through its own end, so the
+ * cases together cover every length up to the whole text.
+ */
+let end = -1;
+const REVEALS = BLOCKS.map(([name, source]) => {
+  const from = end + 1;
+  // Past the blank line that separates it from the previous block.
+  const start = end < 0 ? 0 : end + 2;
+  end = start + source.length;
+  return [name, from, end] as const;
+});
+
+describe("Markdown while revealed", () => {
+  it.each(REVEALS)(
+    "renders each start that ends in the %s as that start alone",
+    (_name, from, to) => {
+      const { container, rerender } = render(<div />);
+      for (let length = from; length <= to; length += 1) {
+        // One instance throughout, so the whole text is parsed only once.
+        rerender(
+          <>
+            <div>
+              <Markdown text={TEXT} length={length} />
+            </div>
+            <div>
+              <Markdown text={TEXT.slice(0, length)} />
+            </div>
+          </>,
+        );
+        const [revealed, alone] = container.children;
+        expect(revealed?.innerHTML).toBe(alone?.innerHTML);
+      }
+    },
+  );
+
+  it("keeps revealed blocks in place while the rest comes in", () => {
+    // Up to the end of "- one", then into "- two".
+    const { rerender } = render(<Markdown text={TEXT} length={27} />);
+    const first = screen.getByText("para").closest("p");
+    expect(first).not.toBeNull();
+    const list = screen.getByText("one").closest("ul");
+
+    rerender(<Markdown text={TEXT} length={32} />);
+    expect(screen.getByText("tw")).toBeInTheDocument();
+    expect(screen.getByText("para").closest("p")).toBe(first);
+    expect(screen.getByText("one").closest("ul")).toBe(list);
+
+    rerender(<Markdown text={TEXT} />);
+    expect(screen.getByText("para").closest("p")).toBe(first);
+    expect(screen.getByText("one").closest("ul")).toBe(list);
+    expect(screen.getByRole("link", { name: "link" })).toHaveAttribute(
+      "href",
+      "https://example.com/",
+    );
+  });
+
+  it("keeps the revealed part inactive and unfinished marks as typed", () => {
+    const text = "Intro.\n\n[click](javascript:alert(1)) and **more** text";
+    const { container } = render(
+      <Markdown text={text} length={text.indexOf("ore")} />,
+    );
+    expect(container.querySelector("a, strong")).toBeNull();
+    expect(container).toHaveTextContent(
+      /^Intro\.\s*\[click\]\(javascript:alert\(1\)\) and \*\*m$/u,
+    );
+  });
+});
+
+describe("Markdown with a leading mention", () => {
+  it.each([
+    ["Markdown in the name", "@**Bo**_ hi", 0, 8, "@**Bo**_ hi"],
+    ["leading white space", "\n  @Bo hi", 3, 6, "@Bo hi"],
+    ["a pipe in the name over a table row", "@a|b c\n| - |", 0, 4, "@a|b c"],
+  ])("shows it as written with %s", (_name, text, start, end, shown) => {
+    const label = text.slice(start, end);
+    const { container } = render(
+      <Markdown text={text} mentions={[{ start, end, label }]} />,
+    );
+    const marks = container.querySelectorAll(".mention-highlight");
+    expect(marks).toHaveLength(1);
+    expect(marks[0]?.textContent).toBe(label);
+    expect(container.querySelector("strong")).toBeNull();
+    expect(container.textContent).toBe(shown);
+  });
+
+  it("keeps the rest of the message as Markdown", () => {
+    const { container } = render(
+      <Markdown
+        text="@Bo **hi** at a@example.com"
+        mentions={[{ start: 0, end: 3, label: "@Bo" }]}
+      />,
+    );
+    expect(container.querySelector(".mention-highlight")?.textContent).toBe(
+      "@Bo",
+    );
+    expect(container.querySelector("strong")).toHaveTextContent(/^hi$/u);
+    expect(container.textContent).toBe("@Bo hi at a@example.com");
+  });
+
+  it("highlights each of several leading mentions by its label, also across lines", () => {
+    const text = "@Bo @**Al**  @all\n@#12 *hi* @Bo";
+    const { container } = render(
+      <Markdown
+        text={text}
+        mentions={[
+          { start: 0, end: 3, label: "@Bo" },
+          { start: 4, end: 11, label: "@**Al**" },
+          { start: 13, end: 17, label: "@all" },
+          { start: 18, end: 22, label: "@_Cy_ (2)" },
+        ]}
+      />,
+    );
+    const marks = [...container.querySelectorAll(".mention-highlight")];
+    expect(marks.map((mark) => mark.textContent)).toEqual([
+      "@Bo",
+      "@**Al**",
+      "@all",
+      "@_Cy_ (2)",
+    ]);
+    expect(container.querySelector("strong")).toBeNull();
+    expect(container.querySelector("em")).toHaveTextContent(/^hi$/u);
+    expect(container.textContent).toBe("@Bo @**Al**  @all\n@_Cy_ (2) hi @Bo");
+  });
+
+  it("shows it as written but plain in indented code", () => {
+    const { container } = render(
+      <Markdown
+        text="    @Bo hi"
+        mentions={[{ start: 4, end: 7, label: "@Bo" }]}
+      />,
+    );
+    expect(container.querySelector(".mention-highlight")).toBeNull();
+    expect(container.querySelector("code")?.textContent).toBe("@Bo hi");
+  });
+
+  it("highlights it only once all of it is revealed", () => {
+    const text = "@Bo*x* hi\n\nmore";
+    const mentions = [{ start: 0, end: 6, label: "@Bo*x*" }];
+    const { container, rerender } = render(
+      <Markdown text={text} length={4} mentions={mentions} />,
+    );
+    expect(container.querySelector(".mention-highlight")).toBeNull();
+    expect(container.textContent).toBe("@Bo*");
+
+    rerender(<Markdown text={text} length={8} mentions={mentions} />);
+    expect(container.querySelector(".mention-highlight")?.textContent).toBe(
+      "@Bo*x*",
+    );
+    expect(container.querySelector("em")).toBeNull();
+    expect(container.textContent).toBe("@Bo*x* h");
+  });
+
+  it("never shows part of an ID while it is revealed", () => {
+    const text = "@#12 hi\n\nmore";
+    const mentions = [{ start: 0, end: 4, label: "@Bo" }];
+    const { container, rerender } = render(
+      <Markdown text={text} length={2} mentions={mentions} />,
+    );
+    expect(container.textContent).toBe("@Bo");
+    rerender(<Markdown text={text} length={6} mentions={mentions} />);
+    expect(container.textContent).toBe("@Bo h");
+  });
+});
