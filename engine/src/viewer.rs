@@ -33,7 +33,7 @@ use croffle_proto::{MAX_ENVELOPE_BYTES, decode_envelope, encode_envelope};
 use tokio::time::{self, MissedTickBehavior};
 
 use crate::Fault;
-use crate::auth::Kind;
+use crate::auth::{Auth, Kind};
 use crate::http::{self, AppState};
 use crate::node_wire::{MAX_DATA, SCREEN};
 use crate::nodes::Stream;
@@ -78,24 +78,24 @@ pub async fn upgrade(
             let outcome = match viewer.open().await {
                 Ok((device, stream)) => viewer.relay(device, stream).await,
                 Err(Stop::Close(fault)) => {
-                    viewer.refuse(fault).await;
+                    refuse(&mut viewer.socket, fault).await;
                     return;
                 }
                 Err(Stop::Gone) => return,
             };
             match outcome {
-                Ok(()) => viewer.close(close_code::NORMAL).await,
+                Ok(()) => close(&mut viewer.socket, close_code::NORMAL).await,
                 Err(Stop::Close(fault)) => {
                     tracing::debug!(fault = fault.code(), "screen stream closed");
-                    viewer.close(code(fault)).await;
+                    close(&mut viewer.socket, code(fault)).await;
                 }
                 Err(Stop::Gone) => {}
             }
         })
 }
 
-/// Why a connection ends early.
-enum Stop {
+/// Why a viewer's connection ends early.
+pub(crate) enum Stop {
     /// The browser closed, vanished, or broke the transport.
     Gone,
     /// The engine ends the connection for this reason.
@@ -118,23 +118,10 @@ impl Viewer {
     /// Authenticates the device and opens the node stream; returns the
     /// device id and the stream once [`READY`] was sent.
     async fn open(&mut self) -> Result<(i64, Stream), Stop> {
-        let key = match time::timeout(AUTH_TIMEOUT, self.receive()).await {
-            Err(_) => return Err(Fault::Unauthorized.into()),
-            Ok(Ok(bytes)) => match decode_envelope(&bytes) {
-                Ok(Envelope {
-                    payload: Some(Payload::Authenticate(auth)),
-                }) if auth.cursor == 0 => auth.key,
-                _ => return Err(Fault::Invalid.into()),
-            },
-            Ok(Err(stop)) => return Err(stop),
-        };
-        let principal = self.state.auth.verify(&key).await?;
-        if principal.kind != Kind::Device {
-            return Err(Fault::Forbidden.into());
-        }
+        let device = authenticate(&mut self.socket, &self.state.auth).await?;
         let stream = self.state.nodes.open(&self.state.pool, self.node).await?;
-        self.send(READY.to_vec()).await?;
-        Ok((principal.id, stream))
+        send(&mut self.socket, Message::Binary(READY.into())).await?;
+        Ok((device, stream))
     }
 
     /// Copies RFB bytes both ways until either side ends or a periodic
@@ -145,9 +132,9 @@ impl Viewer {
         poll.reset();
         loop {
             tokio::select! {
-                bytes = self.receive() => stream.send(bytes?).await?,
+                bytes = receive(&mut self.socket) => stream.send(bytes?).await?,
                 bytes = stream.recv() => match bytes {
-                    Some(bytes) => self.send(bytes).await?,
+                    Some(bytes) => send(&mut self.socket, Message::Binary(bytes.into())).await?,
                     None => return Ok(()),
                 },
                 _ = poll.tick() => {
@@ -157,60 +144,75 @@ impl Viewer {
             }
         }
     }
+}
 
-    /// Next non-empty binary message. Text is `Invalid`; a close, a
-    /// transport error (including an oversized message), or the end of the
-    /// stream is `Gone`.
-    async fn receive(&mut self) -> Result<Vec<u8>, Stop> {
-        loop {
-            match self.socket.recv().await {
-                Some(Ok(Message::Binary(bytes))) if bytes.is_empty() => {}
-                Some(Ok(Message::Binary(bytes))) => return Ok(bytes.into()),
-                Some(Ok(Message::Text(_))) => return Err(Fault::Invalid.into()),
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(Stop::Gone),
-            }
-        }
+/// The active device that authenticates as the first message of `socket`;
+/// a node's key is `Forbidden`.
+pub(crate) async fn authenticate(socket: &mut WebSocket, auth: &Auth) -> Result<i64, Stop> {
+    let key = match time::timeout(AUTH_TIMEOUT, receive(socket)).await {
+        Err(_) => return Err(Fault::Unauthorized.into()),
+        Ok(Ok(bytes)) => match decode_envelope(&bytes) {
+            Ok(Envelope {
+                payload: Some(Payload::Authenticate(auth)),
+            }) if auth.cursor == 0 => auth.key,
+            _ => return Err(Fault::Invalid.into()),
+        },
+        Ok(Err(stop)) => return Err(stop),
+    };
+    let principal = auth.verify(&key).await?;
+    if principal.kind != Kind::Device {
+        return Err(Fault::Forbidden.into());
     }
+    Ok(principal.id)
+}
 
-    async fn send(&mut self, bytes: Vec<u8>) -> Result<(), Stop> {
-        match time::timeout(
-            SEND_TIMEOUT,
-            self.socket.send(Message::Binary(bytes.into())),
-        )
-        .await
-        {
-            Ok(Ok(())) => Ok(()),
-            _ => Err(Stop::Gone),
+/// Next non-empty binary message. Text is `Invalid`; a close, a transport
+/// error (including an oversized message), or the end of the stream is
+/// `Gone`.
+async fn receive(socket: &mut WebSocket) -> Result<Vec<u8>, Stop> {
+    loop {
+        match socket.recv().await {
+            Some(Ok(Message::Binary(bytes))) if bytes.is_empty() => {}
+            Some(Ok(Message::Binary(bytes))) => return Ok(bytes.into()),
+            Some(Ok(Message::Text(_))) => return Err(Fault::Invalid.into()),
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(Stop::Gone),
         }
-    }
-
-    /// Before [`READY`]: reports `fault` as an `Error` envelope and closes.
-    async fn refuse(&mut self, fault: Fault) {
-        let error = Envelope {
-            payload: Some(Payload::Error(v1::Error {
-                code: fault.code().to_owned(),
-            })),
-        };
-        let Ok(bytes) = encode_envelope(&error) else {
-            return;
-        };
-        if self.send(bytes).await.is_ok() {
-            self.close(code(fault)).await;
-        }
-    }
-
-    async fn close(&mut self, code: u16) {
-        let frame = Message::Close(Some(CloseFrame {
-            code,
-            reason: Utf8Bytes::default(),
-        }));
-        let _ = time::timeout(SEND_TIMEOUT, self.socket.send(frame)).await;
     }
 }
 
+pub(crate) async fn send(socket: &mut WebSocket, message: Message) -> Result<(), Stop> {
+    match time::timeout(SEND_TIMEOUT, socket.send(message)).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(Stop::Gone),
+    }
+}
+
+/// Before [`READY`]: reports `fault` as an `Error` envelope and closes.
+pub(crate) async fn refuse(socket: &mut WebSocket, fault: Fault) {
+    let error = Envelope {
+        payload: Some(Payload::Error(v1::Error {
+            code: fault.code().to_owned(),
+        })),
+    };
+    let Ok(bytes) = encode_envelope(&error) else {
+        return;
+    };
+    if send(socket, Message::Binary(bytes.into())).await.is_ok() {
+        close(socket, code(fault)).await;
+    }
+}
+
+pub(crate) async fn close(socket: &mut WebSocket, code: u16) {
+    let frame = Message::Close(Some(CloseFrame {
+        code,
+        reason: Utf8Bytes::default(),
+    }));
+    let _ = send(socket, frame).await;
+}
+
 /// Close code for `fault`, as on [`crate::socket`].
-fn code(fault: Fault) -> u16 {
+pub(crate) fn code(fault: Fault) -> u16 {
     match fault {
         Fault::Invalid => close_code::INVALID,
         Fault::Limited => close_code::AGAIN,
