@@ -1,10 +1,12 @@
 //! Connecting AI from the chat over the real HTTP API with fake vendor
 //! CLIs: the first sign-in ever, started for a bot that follows an
-//! untouched `echo` default, switches the default to its provider once
-//! (one `settings_changed` event); explicit choices, choices made while
-//! signing in, sign-ins without a bot, later sign-ins, status checks, and
-//! upgraded engines never switch it, while failed or cancelled logins keep
-//! the chance. Renaming an account follows the rules of creating one. A
+//! untouched default without a provider, switches the default to its
+//! provider once (one `settings_changed` event); explicit choices, choices
+//! made while signing in, sign-ins without a bot, later sign-ins, status
+//! checks, and upgraded engines never switch it, while failed or cancelled
+//! logins keep the chance. An upgrade turns stored `echo` choices into no
+//! provider without changing who made them, so only an untouched seed is
+//! still switched. Renaming an account follows the rules of creating one. A
 //! real engine process shows none of the login values in its tables,
 //! events, or logs. No real CLI, login, or credential is ever used.
 
@@ -16,7 +18,7 @@ use croffle_engine::ai::data;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::db;
 use croffle_engine::events::Events;
-use croffle_engine::settings::{self, EVENT_KIND};
+use croffle_engine::settings::{self, EVENT_KIND, bot_key};
 use croffle_proto::v1;
 use serde_json::{Value, json};
 
@@ -29,6 +31,8 @@ use crate::support::{self, TestDb};
 const JSON: &str = "Content-Type: application/json";
 /// Last migration before sign-ins were tracked.
 const BEFORE_FIRST_SIGN_IN: i64 = 11;
+/// Last migration while `echo` was a provider.
+const BEFORE_NO_ECHO: i64 = 12;
 const WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(50);
 
@@ -69,7 +73,14 @@ fn default_changes(events: &[v1::Event]) -> Vec<(i64, i64, String)> {
         .collect()
 }
 
-/// The provider `bot` answers with.
+/// The listed steps of a bot that follows `provider` automatically, or of
+/// a bot without a provider when `provider` is `None`: the one unbound
+/// Auto step, never an empty order.
+fn automatic(provider: Option<&str>) -> Value {
+    json!([{ "provider": provider, "account_id": null, "model": "" }])
+}
+
+/// The steps `bot` answers with.
 async fn effective(harness: &Harness, key: &str, bot: i64) -> Value {
     let bearer = format!("Authorization: Bearer {key}");
     let response = support::request(harness.addr(), "GET", "/api/ai", &[&bearer]).await;
@@ -79,27 +90,27 @@ async fn effective(harness: &Harness, key: &str, bot: i64) -> Value {
         .expect("bot list")
         .iter()
         .find(|choice| choice["bot_id"] == bot)
-        .map(|choice| choice["provider"].clone())
+        .map(|choice| choice["steps"].clone())
         .expect("the bot is listed")
 }
 
-/// Gives `bot` its own choice of `provider` through the API.
-async fn choose(harness: &Harness, key: &str, bot: i64, provider: &str) {
+/// Gives `bot` its own `steps` through the API.
+async fn choose(harness: &Harness, key: &str, bot: i64, steps: Value) {
     let response = harness
         .post(
             key,
             "/api/ai/settings",
-            &json!({ "bot_id": bot, "provider": provider, "model": "", "accounts": [] })
-                .to_string(),
+            &json!({ "bot_id": bot, "steps": steps }).to_string(),
         )
         .await;
     assert_eq!(response.status, 200, "{}", response.body);
 }
 
-/// Stores `provider` as the default on behalf of `device`.
-async fn set_default(harness: &Harness, device: i64, provider: &str) {
+/// Stores `provider` (a name, or null for none) as the default on behalf
+/// of `device`.
+async fn set_default(harness: &Harness, device: i64, provider: Value) {
     let mut tx = harness.pool.begin().await.expect("begin");
-    let written = settings::put(&mut tx, device, "ai.default", &json!(provider), false)
+    let written = settings::put(&mut tx, device, "ai.default", &provider, false)
         .await
         .expect("store the default");
     tx.commit().await.expect("commit");
@@ -118,18 +129,31 @@ async fn signed_in_on_disk(harness: &Harness, account: i64, token: &str) {
         .expect("write the fake login");
 }
 
+/// Stores a value of the release with `echo` the way that release did.
+async fn store_legacy(pool: &sqlx::PgPool, key: &str, value: Value, writer: Option<i64>) {
+    sqlx::query("INSERT INTO croffle.settings (key, value, updated_by) VALUES ($1, $2::jsonb, $3)")
+        .bind(key)
+        .bind(value.to_string())
+        .bind(writer)
+        .execute(pool)
+        .await
+        .expect("store a legacy value");
+}
+
 #[tokio::test]
-async fn the_first_sign_in_switches_an_untouched_echo_default() {
-    for (seed, provider) in [(None, "codex"), (Some("echo"), "claude")] {
+async fn the_first_sign_in_switches_an_untouched_default_without_a_provider() {
+    // Unseeded, and seeded from an empty or missing `CROFFLE_AI`.
+    for (seed, provider) in [(None, "codex"), (Some(""), "claude")] {
         let harness = Harness::start().await;
         if let Some(seed) = seed {
             data::seed(&harness.pool, seed).await.expect("seed");
+            assert_eq!(harness.default_ai().await, Some((Value::Null, None)));
         }
         let key = harness.pair(Kind::Device).await;
         let device = harness.device_id(&key).await;
         let bot = harness.bot(&key).await;
         let other = harness.add_bot(&key, "Other").await;
-        assert_eq!(effective(&harness, &key, bot).await, "echo");
+        assert_eq!(effective(&harness, &key, bot).await, automatic(None));
 
         let account = sign_in(&harness, &key, provider, Some(bot)).await;
         assert_eq!(
@@ -143,7 +167,10 @@ async fn the_first_sign_in_switches_an_untouched_echo_default() {
             "one change everyone sees"
         );
         for bot in [bot, other] {
-            assert_eq!(effective(&harness, &key, bot).await, provider);
+            assert_eq!(
+                effective(&harness, &key, bot).await,
+                automatic(Some(provider))
+            );
         }
         assert_eq!(harness.listed(&key, account).await["status"], "signed_in");
         harness.assert_nothing_stored().await;
@@ -153,12 +180,16 @@ async fn the_first_sign_in_switches_an_untouched_echo_default() {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Choice {
-    /// A device stored `echo` as the default.
-    ExplicitEcho,
-    /// The engine was seeded with another provider.
+    /// A device stored no provider as the default.
+    ExplicitNone,
+    /// A device stored a provider as the default.
+    ExplicitClaude,
+    /// The engine was seeded with a provider.
     SeededClaude,
-    /// The bot has its own choice of `echo`.
-    BotEcho,
+    /// The bot has its own choice of a provider.
+    BotClaude,
+    /// The bot was disconnected on purpose: its own unbound Auto step.
+    BotNone,
     /// The login names no bot.
     NoBot,
 }
@@ -166,9 +197,11 @@ enum Choice {
 #[tokio::test]
 async fn explicit_choices_are_never_overridden() {
     for choice in [
-        Choice::ExplicitEcho,
+        Choice::ExplicitNone,
+        Choice::ExplicitClaude,
         Choice::SeededClaude,
-        Choice::BotEcho,
+        Choice::BotClaude,
+        Choice::BotNone,
         Choice::NoBot,
     ] {
         let harness = Harness::start().await;
@@ -176,9 +209,11 @@ async fn explicit_choices_are_never_overridden() {
         let device = harness.device_id(&key).await;
         let bot = harness.bot(&key).await;
         match choice {
-            Choice::ExplicitEcho => set_default(&harness, device, "echo").await,
+            Choice::ExplicitNone => set_default(&harness, device, Value::Null).await,
+            Choice::ExplicitClaude => set_default(&harness, device, json!("claude")).await,
             Choice::SeededClaude => data::seed(&harness.pool, "claude").await.expect("seed"),
-            Choice::BotEcho => choose(&harness, &key, bot, "echo").await,
+            Choice::BotClaude => choose(&harness, &key, bot, automatic(Some("claude"))).await,
+            Choice::BotNone => choose(&harness, &key, bot, automatic(None)).await,
             Choice::NoBot => {}
         }
         let default = harness.default_ai().await;
@@ -229,7 +264,10 @@ async fn later_sign_ins_keep_the_switched_default() {
     complete(&harness, &key, first, "codex", TOKEN_B).await;
     assert_eq!(harness.default_ai().await, switched);
     assert_eq!(default_changes(&harness.events().await).len(), 1);
-    assert_eq!(effective(&harness, &key, bot).await, "codex");
+    assert_eq!(
+        effective(&harness, &key, bot).await,
+        automatic(Some("codex"))
+    );
     harness.assert_nothing_stored().await;
     harness.stop().await;
 }
@@ -270,11 +308,14 @@ async fn choices_made_while_signing_in_win() {
         let account = harness.account(&owner, "codex", "ChatGPT 1").await;
         harness.start_for(&owner, account, bot).await;
 
-        if bot_choice {
-            choose(&harness, &other, bot, "echo").await;
+        // The bot gets Claude, or the default becomes no provider on purpose.
+        let chosen = if bot_choice {
+            choose(&harness, &other, bot, automatic(Some("claude"))).await;
+            automatic(Some("claude"))
         } else {
-            set_default(&harness, harness.device_id(&other).await, "echo").await;
-        }
+            set_default(&harness, harness.device_id(&other).await, Value::Null).await;
+            automatic(None)
+        };
         let default = harness.default_ai().await;
         let changes = default_changes(&harness.events().await);
         complete(&harness, &owner, account, "codex", TOKEN_A).await;
@@ -284,7 +325,7 @@ async fn choices_made_while_signing_in_win() {
             changes,
             "bot: {bot_choice}"
         );
-        assert_eq!(effective(&harness, &owner, bot).await, "echo");
+        assert_eq!(effective(&harness, &owner, bot).await, chosen);
         harness.stop().await;
     }
 }
@@ -339,7 +380,7 @@ async fn a_status_check_never_switches_and_uses_up_the_chance() {
     sign_in(&harness, &key, "claude", Some(bot)).await;
     assert_eq!(harness.default_ai().await, None);
     assert!(default_changes(&harness.events().await).is_empty());
-    assert_eq!(effective(&harness, &key, bot).await, "echo");
+    assert_eq!(effective(&harness, &key, bot).await, automatic(None));
     harness.stop().await;
 }
 
@@ -399,6 +440,120 @@ async fn an_upgraded_engine_switches_only_without_an_earlier_sign_in() {
             default_changes(&harness.events().await),
             changes,
             "{status}"
+        );
+        harness.stop().await;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Legacy {
+    /// `echo` as seeded, never written by a device.
+    SeededDefault,
+    /// A device stored `echo` as the default.
+    ExplicitDefault,
+    /// The bot chose `echo` itself; the default is the untouched seed.
+    BotChoice,
+}
+
+#[tokio::test]
+async fn upgraded_echo_choices_keep_their_meaning_for_the_first_sign_in() {
+    for legacy in [
+        Legacy::SeededDefault,
+        Legacy::ExplicitDefault,
+        Legacy::BotChoice,
+    ] {
+        let db = TestDb::create().await;
+        let pool = db.pool().await;
+        db::migrator()
+            .run_to(BEFORE_NO_ECHO, &pool)
+            .await
+            .expect("migrate to the release with echo");
+        let old: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.devices (kind, key_hash) VALUES ('device', $1) RETURNING id",
+        )
+        .bind(vec![7_u8; 32])
+        .fetch_one(&pool)
+        .await
+        .expect("a device from before the upgrade");
+        let mut bots = Vec::with_capacity(2);
+        for name in ["Echo", "Kept"] {
+            let bot: i64 = sqlx::query_scalar(
+                "INSERT INTO croffle.bots (name, created_by) VALUES ($1, $2) RETURNING id",
+            )
+            .bind(name)
+            .bind(old)
+            .fetch_one(&pool)
+            .await
+            .expect("a bot from before the upgrade");
+            bots.push(bot);
+        }
+        let (echo_bot, kept_bot) = (bots[0], bots[1]);
+        let writer = (legacy == Legacy::ExplicitDefault).then_some(old);
+        store_legacy(&pool, "ai.default", json!("echo"), writer).await;
+        store_legacy(
+            &pool,
+            &bot_key(kept_bot),
+            json!({ "provider": "claude", "model": "", "accounts": [] }),
+            Some(old),
+        )
+        .await;
+        if legacy == Legacy::BotChoice {
+            store_legacy(
+                &pool,
+                &bot_key(echo_bot),
+                json!({ "provider": "echo", "model": "", "accounts": [] }),
+                Some(old),
+            )
+            .await;
+        }
+        let harness = Harness::serve(db, pool).await;
+        let key = harness.pair(Kind::Device).await;
+        let device = harness.device_id(&key).await;
+        assert_eq!(
+            harness.default_ai().await,
+            Some((Value::Null, writer)),
+            "{legacy:?}"
+        );
+        assert_eq!(effective(&harness, &key, echo_bot).await, automatic(None));
+        assert_eq!(
+            effective(&harness, &key, kept_bot).await,
+            automatic(Some("claude"))
+        );
+        assert!(default_changes(&harness.events().await).is_empty());
+
+        sign_in(&harness, &key, "codex", Some(echo_bot)).await;
+        if legacy == Legacy::SeededDefault {
+            assert_eq!(
+                harness.default_ai().await,
+                Some((json!("codex"), Some(device)))
+            );
+            assert_eq!(
+                default_changes(&harness.events().await),
+                [(device, 0, "ai.default".to_owned())]
+            );
+            assert_eq!(
+                effective(&harness, &key, echo_bot).await,
+                automatic(Some("codex"))
+            );
+        } else {
+            assert_eq!(
+                harness.default_ai().await,
+                Some((Value::Null, writer)),
+                "{legacy:?}"
+            );
+            assert!(
+                default_changes(&harness.events().await).is_empty(),
+                "{legacy:?}"
+            );
+            assert_eq!(
+                effective(&harness, &key, echo_bot).await,
+                automatic(None),
+                "{legacy:?}"
+            );
+        }
+        assert_eq!(
+            effective(&harness, &key, kept_bot).await,
+            automatic(Some("claude"))
         );
         harness.stop().await;
     }
@@ -497,10 +652,11 @@ async fn renaming_follows_the_rules_of_creating() {
     harness.stop().await;
 }
 
-/// The real engine process seeded with `echo`: connecting Codex for the
-/// active bot switches the default once, a cancelled Claude Code login
-/// leaves no profile behind, and renaming works; no table, event, log
-/// line, or stderr output ever holds a fake token, sign-in link, or code.
+/// The real engine process started with an empty `CROFFLE_AI`, so without
+/// a provider: connecting Codex for the active bot switches the default
+/// once, a cancelled Claude Code login leaves no profile behind, and
+/// renaming works; no table, event, log line, or stderr output ever holds
+/// a fake token, sign-in link, or code.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn connecting_over_the_engine_process_never_leaks() {
@@ -514,7 +670,7 @@ async fn connecting_over_the_engine_process_never_leaks() {
         &[
             ("PATH", path.as_str()),
             ("CROFFLE_AI_HOME", home.as_str()),
-            ("CROFFLE_AI", "echo"),
+            ("CROFFLE_AI", ""),
         ],
     )
     .await;

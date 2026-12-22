@@ -22,31 +22,38 @@
  *   role owning the database, as in deploy/compose.yaml;
  * - one engine container named `croffle-dev-ai-login-<random>`, labelled for
  *   the croffle-dev Compose project, running as the current user (so the
- *   bind-mounted AI home and socket need no ownership change), read-only,
- *   with every capability dropped, no-new-privileges, the /tmp tmpfs of
- *   deploy/compose.yaml, Docker's default bridge for outbound access, and
- *   its port published on 127.0.0.1 only. No volume, network, or other
+ *   bind-mounted AI home, key directory, and socket need no ownership
+ *   change), read-only, with every capability dropped, no-new-privileges,
+ *   the /tmp tmpfs of deploy/compose.yaml, Docker's default bridge for
+ *   outbound access, and its port published on 127.0.0.1 only. No volume,
+ *   network, or other
  *   container is created, and no existing one is touched.
  *
- * The run pairs a device, creates one Claude Code and one Codex account,
- * and for each: starts the sign-in with POST /api/ai/login (passing the
- * default bot), polls until the prompt is complete, checks the link (https,
+ * The run checks that the engine generated its encryption key as a 0600 file
+ * in a 0700 directory next to the AI home, pairs a device, creates one
+ * Claude Code and one Codex account, and for each: starts the sign-in with
+ * POST /api/ai/login (passing the default bot), polls until the prompt is
+ * complete, checks the link (https,
  * a known vendor sign-in page, no user info, port, or fragment) and, for
  * Codex, the device code shape, checks that the account's new profile
  * directory is a 0700 directory with a 32-hex name owned by the engine user,
  * that a second device can neither see nor take over the prompt, cancels,
  * and checks that the directory is cleaned before the cancel answers while
  * the account stays listed, then repeats start and cancel once to check that
- * a retry works. It then checks that the default bot still uses `echo` with
- * no `settings_changed` event, and scans the database dump, the engine's
+ * a retry works. It then checks that the default bot still has only the
+ * unbound Auto step `{"provider":null,"account_id":null,"model":""}` (the
+ * engine starts with an empty `CROFFLE_AI`) and that there is no
+ * `settings_changed` event, and scans the database dump, the engine's
  * output, the PostgreSQL log, and the AI home for every link and code that
- * was shown, the pairing token, the device keys, and credential-shaped text.
+ * was shown, the pairing token, the device keys, the generated encryption
+ * key, and credential-shaped text.
  *
  * Nothing is signed in: no link is opened and no code is submitted.
  * Links, codes, tokens, keys, and CLI output are kept in memory only and
  * never printed, logged, or put in a command line; findings are reported as
- * counts and labels only. The environment of every child excludes PG* and
- * DATABASE_URL; the engine gets only the variables it needs.
+ * counts and labels only. The environment of every child excludes PG*,
+ * DATABASE_URL, and CROFFLE_SECRET_KEY; the engine gets only the variables
+ * it needs.
  *
  * Exit status: 0 when every check passed, 1 on a failed check, 2 on a usage
  * error.
@@ -68,6 +75,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const REPO = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const LABEL = "com.docker.compose.project=croffle-dev";
@@ -77,6 +85,7 @@ const PG_ROLE = "croffle_engine";
 const PG_DATABASE = "croffle";
 /** Where the container sees the bind mounts. */
 const AI_HOME = "/var/lib/croffle/ai";
+const KEY_DIR = `${AI_HOME}.secrets`;
 const PG_SOCKET = "/run/croffle-pg";
 const HEALTH_TIMEOUT_MS = 90_000;
 const PROMPT_TIMEOUT_MS = 60_000;
@@ -91,6 +100,8 @@ const PAGES = {
   codex: [["auth.openai.com", "/codex/device"]],
 };
 const DEVICE_CODE = /^[A-Z0-9]{4,12}(?:-[A-Z0-9]{4,12})+$/;
+/** The only step of a bot without an AI account, exactly as listed. */
+const UNBOUND_STEP = { provider: null, account_id: null, model: "" };
 /** Credential-shaped text that must never be stored or logged. */
 const CREDENTIAL_PATTERNS = [
   ["Anthropic key prefix", /sk-ant-/],
@@ -141,12 +152,13 @@ function parseArgs(argv) {
   return options;
 }
 
-/** The environment for host tools: no libpq or database variables. */
+/** The environment for host tools: no libpq, database, or key variables. */
 function hostEnv(extra = {}) {
   const env = {};
   for (const [name, value] of Object.entries(process.env)) {
     if (
       name === "DATABASE_URL" ||
+      name === "CROFFLE_SECRET_KEY" ||
       (name.startsWith("PG") && name !== "PG_BINDIR")
     ) {
       continue;
@@ -418,10 +430,11 @@ async function startEngine(state, image) {
       "--security-opt=no-new-privileges:true",
       "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777",
       `--mount=type=bind,source=${state.aiHome},target=${AI_HOME}`,
+      `--mount=type=bind,source=${state.keyDir},target=${KEY_DIR}`,
       `--mount=type=bind,source=${state.pgSocket},target=${PG_SOCKET}`,
       "--publish=127.0.0.1::3000",
       "--env=DATABASE_URL",
-      "--env=CROFFLE_AI=echo",
+      "--env=CROFFLE_AI=",
       image,
     ],
     { env: hostEnv({ DATABASE_URL: databaseUrl }) },
@@ -546,6 +559,25 @@ async function checkPrivateDir(path, what) {
     fail(`${what} has mode ${(info.mode & 0o777).toString(8)}, not 700`);
   if (info.uid !== process.getuid())
     fail(`${what} is not owned by the engine user`);
+}
+
+/** Checks the key the engine generated, and has the leak scan look for it. */
+async function checkGeneratedKey(state) {
+  await checkPrivateDir(state.keyDir, "the key directory");
+  const path = join(state.keyDir, "engine.key");
+  const info = await lstat(path).catch(() =>
+    fail("the engine generated no encryption key"),
+  );
+  if (!info.isFile()) fail("the encryption key is not a plain file");
+  if ((info.mode & 0o777) !== 0o600)
+    fail(
+      `the encryption key has mode ${(info.mode & 0o777).toString(8)}, not 600`,
+    );
+  const value = await readFile(path, "utf8");
+  if (!/^[0-9a-f]{64}$/i.test(value))
+    fail("the encryption key is not exactly 64 hex characters");
+  state.secrets.push(value);
+  ok("encryption key generated next to the AI home (0600 in 0700)");
 }
 
 async function cleaned(state, name) {
@@ -780,6 +812,8 @@ async function check(state, options) {
   state.dir = await mkdtemp(join(base, "croffle-ai-login."));
   state.aiHome = join(state.dir, "ai");
   await mkdir(state.aiHome, { mode: 0o700 });
+  state.keyDir = join(state.dir, "ai.secrets");
+  await mkdir(state.keyDir, { mode: 0o700 });
 
   const image = await buildImage(state, options);
   say("starting a throwaway PostgreSQL on a private Unix socket");
@@ -787,6 +821,7 @@ async function check(state, options) {
   say("starting the engine container");
   await startEngine(state, image);
   ok("engine healthy on a loopback-only port");
+  await checkGeneratedKey(state);
 
   const key = await pairDevice(state);
   const other = await pairDevice(state);
@@ -800,8 +835,10 @@ async function check(state, options) {
 
   const ai = await expectOk(state, "/api/ai", { key }, "list AI settings");
   const bot = ai.bots?.find((entry) => entry.bot_id === botId);
-  if (bot?.provider !== "echo")
-    fail("the default bot no longer uses echo although nothing was signed in");
+  if (!isDeepStrictEqual(bot?.steps, [UNBOUND_STEP]))
+    fail(
+      "the default bot has an AI model order other than the unbound Auto step although nothing was signed in",
+    );
   const switched = (
     await psql(
       state,
@@ -820,7 +857,7 @@ async function check(state, options) {
     .split("\n")
     .filter(Boolean);
   ok(
-    `default bot still on echo, no settings_changed event (events: ${kinds.join(", ") || "none"})`,
+    `default bot still on the unbound Auto step only, no settings_changed event (events: ${kinds.join(", ") || "none"})`,
   );
 
   await leakScan(state);

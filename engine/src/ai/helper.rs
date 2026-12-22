@@ -256,7 +256,8 @@ impl Helper {
         if action.contains(PREFIX) {
             return Err(Fault::Invalid);
         }
-        turn.tool(&action).await
+        // Only channel actions come here, which never answer an image.
+        turn.tool(&action).await.map(|output| output.text)
     }
 }
 
@@ -528,7 +529,7 @@ mod tests {
                     Some(piece) = rx.recv() => match piece {
                         Piece::Tool { action, reply } => {
                             actions.push(action);
-                            let _ = reply.send(Ok("done".to_owned()));
+                            let _ = reply.send(Ok("done".to_owned().into()));
                         }
                         other => panic!("unexpected {other:?}"),
                     },

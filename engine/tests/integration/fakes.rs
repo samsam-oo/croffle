@@ -5,14 +5,79 @@
 //! Claude Code stream-json protocols to drive the engine, record what they
 //! saw into a record directory outside the database, and use fabricated
 //! tokens that match no real token format. No test ever runs a real CLI,
-//! logs in, or touches real credentials.
+//! logs in, or touches real credentials. The models, efforts, and Fast
+//! modes they report are synthetic fixtures of each test ([`Model`]).
 
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use serde_json::{Value, json};
 use sqlx::PgPool;
+
+/// One model a fake CLI reports for an account ([`Fakes::models`]): a
+/// synthetic fixture, never a real model's name or levels.
+#[derive(Clone, Copy, Debug)]
+pub struct Model<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
+    /// The efforts it takes, the first being its default.
+    pub efforts: &'a [&'a str],
+    pub fast: bool,
+    /// Whether it is the CLI's default model.
+    pub default: bool,
+}
+
+impl Model<'_> {
+    /// A Codex `model/list` entry; Fast mode as the `priority` service
+    /// tier.
+    fn codex(&self) -> Value {
+        json!({
+            "id": self.id,
+            "model": self.id,
+            "displayName": self.label,
+            "description": "",
+            "hidden": false,
+            "isDefault": self.default,
+            "supportedReasoningEfforts": self.efforts
+                .iter()
+                .map(|effort| json!({"reasoningEffort": effort, "description": ""}))
+                .collect::<Vec<_>>(),
+            "defaultReasoningEffort": self.efforts.first(),
+            "serviceTiers": if self.fast {
+                json!([{"id": "priority", "name": "Fast", "description": ""}])
+            } else {
+                json!([])
+            },
+            "additionalSpeedTiers": [],
+        })
+    }
+
+    /// A Claude Code `initialize` model.
+    fn claude(&self) -> Value {
+        json!({
+            "value": self.id,
+            "resolvedModel": self.id,
+            "displayName": self.label,
+            "description": "",
+            "supportsEffort": !self.efforts.is_empty(),
+            "supportedEffortLevels": self.efforts,
+            "supportsFastMode": self.fast,
+        })
+    }
+
+    /// What `POST /api/ai/models` lists for it.
+    pub fn listed(&self) -> Value {
+        json!({
+            "id": self.id,
+            "label": self.label,
+            "efforts": self.efforts,
+            "fast": self.fast,
+            "default": self.default,
+        })
+    }
+}
 
 /// Fabricated per-account tokens: what a fake login writes into the
 /// account's own profile directory. The fakes answer as `alpha` or `bravo`
@@ -63,10 +128,24 @@ grant() {
   [ "$value" != deny ] || exit 1
   umask 077
 }
-# Records one run: argv, environment (values of the per-run `CROFFLE_*`
-# helper variables withheld), working directory, and process ID.
+# Records one run: argv (the value of Claude Code's
+# `--append-system-prompt`, the engine's memory skill, as `<skill>` and
+# itself in `skill-<cli>-<account>` and, for this run alone, in
+# `run-<cli>-<account>-<pid>-skill`), environment (values of the per-run
+# `CROFFLE_*` helper variables withheld), working directory, and process ID.
 remember() {
-  printf '%s\n' "$@" > "$REC/argv-$NAME-$tag"
+  rm -f "$REC/skill-$NAME-$tag"
+  skill=
+  for arg in "$@"; do
+    if [ -n "$skill" ]; then
+      printf '%s' "$arg" > "$REC/skill-$NAME-$tag"
+      printf '%s' "$arg" > "$REC/run-$NAME-$tag-$$-skill"
+      arg='<skill>'
+      skill=
+    fi
+    [ "$arg" != --append-system-prompt ] || skill=1
+    printf '%s\n' "$arg"
+  done > "$REC/argv-$NAME-$tag"
   env | sed 's/^\(CROFFLE_[A-Za-z0-9_]*\)=.*/\1=<redacted>/' > "$REC/env-$NAME-$tag"
   pwd > "$REC/cwd-$NAME-$tag"
   printf '%s\n' "$$" > "$REC/pid-$NAME-$tag"
@@ -74,6 +153,27 @@ remember() {
 # Records the environment of a status probe or login as `$1`.
 noted() {
   env | sed 's/^\(CROFFLE_[A-Za-z0-9_]*\)=.*/\1=<redacted>/' > "$REC/env-$NAME-$tag-$1"
+}
+# Whether the user message line `$1` asks the engine's helper model to
+# name a new chat (`engine/src/chat/title.rs`). Such a run comes in the
+# background, at the same time as a reply, so its request is a line of
+# `title-<cli>-<account>` and it leaves every other record alone.
+naming() {
+  case "$1" in *'Name a new croffle chat from its opening message.'*) ;; *) return 1 ;; esac
+  printf '%s\n' "$1" >> "$REC/title-$NAME-$tag"
+}
+# Waits while the test holds the runs of `$1` (`review` or `title`).
+held() {
+  while [ -f "$REC/$1-hold" ]; do sleep 0.05; done
+}
+# Prints the chat title to answer, `$REC/title` as JSON string content,
+# or fails without one; each one read is a line of `titled-<cli>-<account>`.
+titled() {
+  held title
+  cat "$REC/title" 2>/dev/null
+  read=$?
+  printf 'read\n' >> "$REC/titled-$NAME-$tag"
+  return "$read"
 }
 # Runs the `croffle` helper from the CLI's own PATH once per line of
 # `$REC/helper` (arguments separated by tabs), recording stdout, stderr, and
@@ -124,7 +224,6 @@ case "${1:-} ${2:-}" in
 "app-server --listen") ;;
 *) exit 64 ;;
 esac
-remember "$@"
 # The model gets no shell of Codex's own, while code mode, which carries the
 # croffle dynamic tool, stays on (disabling it makes croffle unreachable).
 args=" $* "
@@ -140,11 +239,37 @@ need() {
     case "$line" in *"$want"*) ;; *) exit 3 ;; esac
   done
 }
+# A catalog probe: `model/list` pages from `$REC/models-codex-<tag>` (one
+# `result` per line, each later page asked for with the cursor the page
+# before named), one empty page without it, or no answer at all for
+# `fail`. It never starts a thread or a turn; every probe is a line of
+# `$REC/catalog-codex`.
+catalog() {
+  printf '%s catalog\n' "$tag" >> "$REC/catalog-codex"
+  [ "$(cat "$REC/models-codex-$tag" 2>/dev/null)" != fail ] || exit 1
+  n=0
+  while :; do
+    need '"limit":' '"includeHidden":false'
+    case "$line" in *'"cursor"'*) [ "$n" -gt 0 ] || exit 3 ;; esac
+    [ "$n" -eq 0 ] || need "\"cursor\":\"$cursor\""
+    n=$((n + 1))
+    page=$(sed -n "${n}p" "$REC/models-codex-$tag" 2>/dev/null)
+    [ -n "$page" ] || page='{"data":[],"nextCursor":null}'
+    say "{\"id\":$(rid "$line"),\"result\":$page}"
+    cursor=$(printf '%s\n' "$page" | sed -n 's/.*"nextCursor":"\([^"]*\)".*/\1/p')
+    [ -n "$cursor" ] || break
+    take
+    case "$line" in *'"method":"model/list"'*) ;; *) exit 3 ;; esac
+  done
+  cat > /dev/null
+  exit 0
+}
 expect initialize
 say "{\"id\":$(rid "$line"),\"result\":{\"userAgent\":\"fake/0.0.0\",\"codexHome\":\"$CODEX_HOME\"}}"
 expect initialized
 expect account/read
 if [ "$tag" = none ]; then
+  remember "$@"
   say "{\"id\":$(rid "$line"),\"result\":{\"account\":null,\"requiresOpenaiAuth\":true}}"
   exit 0
 fi
@@ -158,10 +283,15 @@ bearer) email="\"Bearer $token\"" ;;
 esac
 say "{\"id\":$(rid "$line"),\"result\":{\"account\":{\"type\":\"chatgpt\",\"email\":$email,\"planType\":\"plus\"},\"requiresOpenaiAuth\":true}}"
 case "$tag" in alpha) thread=@CODEX_ALPHA@ ;; *) thread=@CODEX_BRAVO@ ;; esac
+review=
 take
 model=$(printf '%s\n' "$line" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')
+# Effort and Fast mode belong to the turn, never to the thread.
+case "$line" in *'"effort"'*|*'"serviceTier'*) exit 3 ;; esac
 case "$line" in
+*'"method":"model/list"'*) remember "$@"; catalog ;;
 *'"method":"thread/resume"'*)
+  remember "$@"
   need '"sandbox":"read-only"' '"approvalPolicy":"never"' '"web_search":"disabled"' '"agents":{"enabled":false}' '"excludeTurns":true'
   # A resumed thread keeps the empty execution environments it started with.
   case "$line" in *'"environments":['[!]]*) exit 3 ;; esac
@@ -175,17 +305,62 @@ case "$line" in
   thread="$asked"
   printf '%s resume %s %s\n' "$tag" "$thread" "${model:--}" >> "$REC/threads-codex" ;;
 *'"method":"thread/start"'*)
-  need '"sandbox":"read-only"' '"approvalPolicy":"never"' '"web_search":"disabled"' '"agents":{"enabled":false}' '"environments":[]' '"name":"croffle"'
-  printf '%s start %s %s\n' "$tag" "$thread" "${model:--}" >> "$REC/threads-codex" ;;
+  case "$line" in
+  *'"dynamicTools"'*)
+    # A chat turn with the croffle tool; a group turn's thread is
+    # ephemeral too, but no review.
+    remember "$@"
+    need '"sandbox":"read-only"' '"approvalPolicy":"never"' '"web_search":"disabled"' '"agents":{"enabled":false}' '"environments":[]' '"name":"croffle"'
+    printf '%s start %s %s\n' "$tag" "$thread" "${model:--}" >> "$REC/threads-codex" ;;
+  *'"ephemeral":true'*)
+    # A one-shot review: a throwaway thread without the croffle tool. It
+    # is recorded once its request shows that it names no chat.
+    need '"sandbox":"read-only"' '"approvalPolicy":"never"' '"web_search":"disabled"' '"agents":{"enabled":false}' '"environments":[]'
+    review=1
+    plan=review ;;
+  *) exit 3 ;;
+  esac ;;
 *) exit 3 ;;
 esac
 # A forgotten session is only forgotten on resume; a fresh one answers.
 [ "$plan" != lost ] || plan=reply
+# A plan for this model wins over the account's, reviews included.
+[ ! -f "$REC/plan-codex-$tag-${model:--}" ] || plan=$(cat "$REC/plan-codex-$tag-${model:--}")
 say "{\"id\":$(rid "$line"),\"result\":{\"thread\":{\"id\":\"$thread\",\"preview\":\"\",\"cwd\":\"/\"},\"model\":\"fake\"}}"
 say "{\"method\":\"thread/started\",\"params\":{\"thread\":{\"id\":\"$thread\"}}}"
 expect turn/start
 need "\"threadId\":\"$thread\"" '"environments":[]' '"approvalPolicy":"never"'
-printf '%s\n' "$line" > "$REC/turn-codex-$tag"
+if [ -n "$review" ]; then
+  if naming "$line"; then
+    plan=title
+  else
+    remember "$@"
+    printf '%s review %s %s\n' "$tag" "$thread" "${model:--}" >> "$REC/threads-codex"
+  fi
+fi
+# Effort and Fast mode ride on turn/start only, as the pinned v2
+# `TurnStartParams.effort` (a non-empty level) and `serviceTierForTurn`
+# (`priority`); Auto and off omit them. Every run that reaches its turn is
+# a line of `$REC/tuning-codex`: account, model, effort, Fast mode.
+effort=-
+case "$line" in
+*'"effort":'*)
+  effort=$(printf '%s\n' "$line" | sed -n 's/.*"effort":"\([a-z][a-z0-9_-]*\)".*/\1/p')
+  [ -n "$effort" ] || exit 3 ;;
+esac
+fast=-
+case "$line" in
+*'"serviceTierForTurn":"priority"'*) fast=fast ;;
+*'"serviceTierForTurn"'*|*'"serviceTier"'*) exit 3 ;;
+esac
+if [ "$plan" != title ]; then
+  printf '%s %s %s %s\n' "$tag" "${model:--}" "$effort" "$fast" >> "$REC/tuning-codex"
+  if [ "$plan" = review ]; then
+    printf '%s\n' "$line" >> "$REC/review-codex-$tag"
+  else
+    printf '%s\n' "$line" > "$REC/turn-codex-$tag"
+  fi
+fi
 say "{\"id\":$(rid "$line"),\"result\":{\"turn\":{\"id\":\"u1\",\"items\":[],\"status\":\"inProgress\",\"error\":null}}}"
 say "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"$thread\",\"turn\":{\"id\":\"u1\",\"items\":[],\"status\":\"inProgress\",\"error\":null}}}"
 delta() { say "{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"itemId\":\"$1\",\"delta\":\"$2\"}}"; }
@@ -226,6 +401,40 @@ stream)
   n=0
   while [ "$n" -lt 600 ]; do delta m1 'tick '; n=$((n + 1)); sleep 0.05; done
   finish ;;
+gate)
+  # Holds the reply after its first output until the test opens the gate.
+  delta m1 'held '
+  while [ ! -f "$REC/gate" ]; do sleep 0.05; done
+  delta m1 'released'
+  finish ;;
+steer)
+  # Holds the reply after its first output until the engine steers the
+  # turn with `turn/steer` (each request a line of
+  # `$REC/steer-codex-<tag>`), then answers as `$REC/steering-codex-<tag>`
+  # says: `accept` (default; the next words follow the steered message),
+  # `reject` (a JSON-RPC error, as for a turn that can no longer take
+  # input), `garbled` (a result naming another turn: neither accepted nor
+  # refused), or `silent` (no answer; the run hangs until stopped).
+  # The reply then ends.
+  delta m1 'held 😀 '
+  take
+  case "$line" in *'"method":"turn/steer"'*) ;; *) exit 3 ;; esac
+  need "\"threadId\":\"$thread\"" '"expectedTurnId":"u1"' '"input":[{' '"type":"text"'
+  printf '%s\n' "$line" >> "$REC/steer-codex-$tag"
+  case "$(cat "$REC/steering-codex-$tag" 2>/dev/null || printf accept)" in
+  accept)
+    say "{\"id\":$(rid "$line"),\"result\":{\"turnId\":\"u1\"}}"
+    delta m1 'steered' ;;
+  reject)
+    say "{\"id\":$(rid "$line"),\"error\":{\"code\":-32600,\"message\":\"no active turn to steer\"}}"
+    delta m1 'released' ;;
+  garbled)
+    say "{\"id\":$(rid "$line"),\"result\":{\"turnId\":\"u2\"}}"
+    delta m1 'released' ;;
+  silent) exec sleep 30 ;;
+  *) exit 1 ;;
+  esac
+  finish ;;
 tool)
   action=$(cat "$REC/action")
   say "{\"id\":\"t1\",\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"callId\":\"c1\",\"tool\":\"croffle\",\"arguments\":{\"action\":\"$action\"}}}"
@@ -233,6 +442,39 @@ tool)
   printf '%s\n' "$line" > "$REC/tool-codex-$tag"
   delta m1 'tool done'
   finish ;;
+toolfail)
+  action=$(cat "$REC/action")
+  say "{\"id\":\"t1\",\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"callId\":\"c1\",\"tool\":\"croffle\",\"arguments\":{\"action\":\"$action\"}}}"
+  take
+  printf '%s\n' "$line" > "$REC/tool-codex-$tag"
+  fail '"usageLimitExceeded"' ;;
+tools)
+  # One croffle call per line of `$REC/actions`, in order, each answer
+  # appended to the record.
+  n=0
+  while IFS= read -r action <&3; do
+    n=$((n + 1))
+    say "{\"id\":\"t$n\",\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"callId\":\"c$n\",\"tool\":\"croffle\",\"arguments\":{\"action\":\"$action\"}}}"
+    take
+    printf '%s\n' "$line" >> "$REC/tool-codex-$tag"
+  done 3< "$REC/actions"
+  delta m1 'tools done'
+  finish ;;
+review)
+  # The review's answer: `$REC/review` as JSON string content, or
+  # `NO_CHANGE` without one.
+  held review
+  answer=$(cat "$REC/review" 2>/dev/null || printf NO_CHANGE)
+  delta m1 "$answer"
+  finish ;;
+title)
+  # A chat title, or a failed run without one.
+  if answer=$(titled); then
+    delta m1 "$answer"
+    finish
+  else
+    fail '"internalServerError"'
+  fi ;;
 leak)
   delta m1 'my login: {\"refresh_'
   delta m1 "token\\\":\\\"$token\\\"}"
@@ -270,14 +512,52 @@ case "${1:-} ${2:-} ${3:-}" in
   exit 0 ;;
 esac
 [ "${1:-}" = -p ] || exit 64
-remember "$@"
 resume=$(printf '%s\n' "$@" | sed -n 's/^--resume=//p')
 model=$(printf '%s\n' "$@" | sed -n 's/^--model=//p')
+# `--effort <level>` (or `--effort=<level>`) and Fast mode as the single
+# `--settings={"fastMode":true}`, as the pinned release takes them; a level
+# not shaped like one or any other settings is a usage error.
+effort=-
+fast=-
+want=
+for arg in "$@"; do
+  if [ -n "$want" ]; then effort=$arg; want=; continue; fi
+  case "$arg" in
+  --effort) want=1; effort= ;;
+  --effort=*) effort=${arg#--effort=} ;;
+  --settings=*)
+    [ "$arg" = '--settings={"fastMode":true}' ] || exit 2
+    [ "$fast" = - ] || exit 2
+    fast=fast ;;
+  --settings) exit 2 ;;
+  esac
+done
+case "$effort" in
+-) ;;
+[a-z]*[!a-z0-9_-]*|[!a-z]*|'')
+  printf "error: option '--effort <level>' argument '%s' is invalid.\n" "$effort" >&2
+  exit 1 ;;
+esac
 case "$tag" in alpha) session=@CLAUDE_ALPHA@ ;; *) session=@CLAUDE_BRAVO@ ;; esac
+# A one-shot review runs without the croffle server and keeps no session.
+args=" $* "
+case "$args" in
+*' --mcp-config='*) review=; remember "$@" ;;
+*)
+  review=1
+  case "$args" in *' --allowedTools='*) exit 3 ;; esac
+  case "$args" in *' --tools= '*) ;; *) exit 3 ;; esac
+  case "$args" in *' --no-session-persistence '*) ;; *) exit 3 ;; esac
+  [ -z "$resume" ] || exit 3 ;;
+esac
 take
 case "$line" in *'"subtype":"initialize"'*) ;; *) exit 3 ;; esac
 init=$(printf '%s\n' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
-if [ -n "$resume" ]; then
+if [ -n "$review" ]; then
+  # A review or a catalog probe: told apart by whether a user message
+  # follows the answer to `initialize`.
+  plan=review
+elif [ -n "$resume" ]; then
   if [ "$plan" = lost ]; then
     printf '%s lost %s\n' "$tag" "$resume" >> "$REC/threads-claude"
     say "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"num_turns\":0,\"session_id\":\"$resume\",\"errors\":[\"No conversation found with session ID: $resume\"]}"
@@ -289,19 +569,61 @@ else
   printf '%s start %s %s\n' "$tag" "$session" "${model:--}" >> "$REC/threads-claude"
   [ "$plan" != lost ] || plan=reply
 fi
+# A plan for this model wins over the account's, reviews included.
+[ ! -f "$REC/plan-claude-$tag-${model:--}" ] || plan=$(cat "$REC/plan-claude-$tag-${model:--}")
 # One MCP message to the engine's `croffle` server; the answer is recorded.
 mcp() {
   say "{\"type\":\"control_request\",\"request_id\":\"$1\",\"request\":{\"subtype\":\"mcp_message\",\"server_name\":\"croffle\",\"message\":$2},\"flush\":true}"
   take
   printf '%s\n' "$line" >> "$REC/mcp-claude-$tag"
 }
-mcp 0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d4b01 '{"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"0.0.0"}},"jsonrpc":"2.0","id":0}'
-mcp 0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d4b02 '{"method":"notifications/initialized","jsonrpc":"2.0"}'
-mcp 0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d4b03 '{"method":"tools/list","jsonrpc":"2.0","id":1}'
-say "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$init\",\"response\":{\"commands\":[],\"models\":[],\"account\":{}}}}"
-take
+if [ -z "$review" ]; then
+  mcp 0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d4b01 '{"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"0.0.0"}},"jsonrpc":"2.0","id":0}'
+  mcp 0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d4b02 '{"method":"notifications/initialized","jsonrpc":"2.0"}'
+  mcp 0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d4b03 '{"method":"tools/list","jsonrpc":"2.0","id":1}'
+fi
+# The models the account has: `$REC/models-claude-<tag>` (the JSON array
+# of the `initialize` answer), none without it, or no answer at all for
+# `fail`; a signed-out profile has no token source.
+models=$(cat "$REC/models-claude-$tag" 2>/dev/null)
+if [ -n "$review" ] && [ "$models" = fail ]; then
+  remember "$@"
+  printf '%s catalog\n' "$tag" >> "$REC/catalog-claude"
+  exit 1
+fi
+case "$models" in '['*) ;; *) models='[]' ;; esac
+case "$tag" in none) source=none ;; *) source=claude.ai ;; esac
+say "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$init\",\"response\":{\"commands\":[],\"models\":$models,\"account\":{\"tokenSource\":\"$source\"}}}}"
+if ! IFS= read -r line; then
+  # A catalog probe: stdin closes without a user message. Every probe is
+  # a line of `$REC/catalog-claude`.
+  [ -n "$review" ] || exit 3
+  remember "$@"
+  printf '%s catalog\n' "$tag" >> "$REC/catalog-claude"
+  exit 0
+fi
 case "$line" in *'"type":"user"'*) ;; *) exit 3 ;; esac
-printf '%s\n' "$line" > "$REC/turn-claude-$tag"
+if [ -n "$review" ]; then
+  if naming "$line"; then
+    plan=title
+  else
+    remember "$@"
+    printf '%s review %s %s\n' "$tag" "$session" "${model:--}" >> "$REC/threads-claude"
+  fi
+fi
+# Every run that reaches its turn, naming a chat aside, is a line of
+# `$REC/tuning-claude`: account, model, effort, Fast mode.
+[ "$plan" = title ] || printf '%s %s %s %s\n' "$tag" "${model:--}" "$effort" "$fast" >> "$REC/tuning-claude"
+if [ "$plan" = title ]; then
+  :
+elif [ -n "$review" ]; then
+  printf '%s\n' "$line" >> "$REC/review-claude-$tag"
+else
+  # The last turn of the account, and this run's alone, which runs of
+  # the account at the same time do not overwrite.
+  printf '%s\n' "$line" > "$REC/turn-claude-$tag"
+  printf '%s\n' "$line" > "$REC/run-claude-$tag-$$-turn"
+fi
 say "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$session\",\"tools\":[\"mcp__croffle__croffle\"],\"mcp_servers\":[{\"name\":\"croffle\",\"status\":\"connected\"}],\"model\":\"fake\"}"
 event() { say "{\"type\":\"stream_event\",\"session_id\":\"$session\",\"uuid\":\"3c1d1f2e-0000-4000-8000-000000000001\",\"parent_tool_use_id\":$1,\"event\":$2}"; }
 delta() { event null "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"$1\"}}"; }
@@ -343,12 +665,107 @@ stream)
   n=0
   while [ "$n" -lt 600 ]; do delta 'tick '; n=$((n + 1)); sleep 0.05; done
   finish done ;;
+gate)
+  # Answers `Hello from <account>`, holding the reply after its first
+  # output until the test opens the gate, unless `$REC/hold` names text
+  # that the turn's user message line does not hold: then it answers at
+  # once.
+  delta 'Hello from '
+  hold=$(cat "$REC/hold" 2>/dev/null)
+  case "$line" in
+  *"$hold"*) while [ ! -f "$REC/gate" ]; do sleep 0.05; done ;;
+  esac
+  delta "$tag"
+  finish "Hello from $tag" ;;
+steer)
+  # Holds the reply after its first output until the engine steers the
+  # turn with a user message of priority `now` (each a line of
+  # `$REC/steer-claude-<tag>`), then answers as
+  # `$REC/steering-claude-<tag>` says: `accept` (default; like the pinned
+  # release, the stream is aborted, the command starts, and the model goes
+  # on with the steered message in view), `reject` (the command is
+  # cancelled; the reply goes on), or `silent` (no answer; the run hangs
+  # until stopped). It first runs `$REC/action`, if any.
+  if [ -f "$REC/action" ]; then
+    action=$(cat "$REC/action")
+    mcp 0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d4b04 "{\"method\":\"tools/call\",\"params\":{\"name\":\"croffle\",\"arguments\":{\"action\":\"$action\"}},\"jsonrpc\":\"2.0\",\"id\":2}"
+  fi
+  delta 'held 😀 '
+  take
+  case "$line" in *'"type":"user"'*) ;; *) exit 3 ;; esac
+  case "$line" in *'"priority":"now"'*) ;; *) exit 3 ;; esac
+  uuid=$(printf '%s\n' "$line" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
+  [ -n "$uuid" ] || exit 3
+  printf '%s\n' "$line" >> "$REC/steer-claude-$tag"
+  case "$(cat "$REC/steering-claude-$tag" 2>/dev/null || printf accept)" in
+  accept)
+    say "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"terminal_reason\":\"aborted_streaming\",\"queued_turn_count\":1,\"duration_ms\":1,\"num_turns\":1,\"session_id\":\"$session\"}"
+    say "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$uuid\",\"state\":\"queued\"}"
+    say "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$uuid\",\"state\":\"started\"}"
+    delta 'steered'
+    say "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$uuid\",\"state\":\"completed\"}"
+    finish 'steered' ;;
+  reject)
+    say "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$uuid\",\"state\":\"cancelled\"}"
+    delta 'released'
+    finish 'held 😀 released' ;;
+  silent) exec sleep 30 ;;
+  *) exit 1 ;;
+  esac ;;
 tool)
   action=$(cat "$REC/action")
   mcp 0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d4b04 "{\"method\":\"tools/call\",\"params\":{\"name\":\"croffle\",\"arguments\":{\"action\":\"$action\"}},\"jsonrpc\":\"2.0\",\"id\":2}"
   cp "$REC/mcp-claude-$tag" "$REC/tool-claude-$tag"
   delta 'tool done'
   finish 'tool done' ;;
+toolfail)
+  action=$(cat "$REC/action")
+  mcp 0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d4b04 "{\"method\":\"tools/call\",\"params\":{\"name\":\"croffle\",\"arguments\":{\"action\":\"$action\"}},\"jsonrpc\":\"2.0\",\"id\":2}"
+  cp "$REC/mcp-claude-$tag" "$REC/tool-claude-$tag"
+  fail 429 ;;
+tools)
+  # One croffle call per line of `$REC/actions`, in order, each answer
+  # appended to the record.
+  n=0
+  while IFS= read -r action <&3; do
+    n=$((n + 1))
+    mcp "0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d5$(printf '%03d' "$n")" "{\"method\":\"tools/call\",\"params\":{\"name\":\"croffle\",\"arguments\":{\"action\":\"$action\"}},\"jsonrpc\":\"2.0\",\"id\":$((n + 1))}"
+    printf '%s\n' "$line" >> "$REC/tool-claude-$tag"
+  done 3< "$REC/actions"
+  delta 'tools done'
+  finish 'tools done' ;;
+review)
+  # The review's answer: `$REC/review` as JSON string content, or
+  # `NO_CHANGE` without one.
+  held review
+  answer=$(cat "$REC/review" 2>/dev/null || printf NO_CHANGE)
+  delta "$answer"
+  finish "$answer" ;;
+title)
+  # A chat title, or a failed run without one.
+  if answer=$(titled); then
+    delta "$answer"
+    finish "$answer"
+  else
+    fail 500
+  fi ;;
+deltas)
+  # One text delta per line of `$REC/deltas-<tag>`, or else `$REC/deltas`
+  # (JSON string content), or a croffle call for a line starting with `/`,
+  # its answer appended to the record.
+  pieces="$REC/deltas-$tag"
+  [ -f "$pieces" ] || pieces="$REC/deltas"
+  n=0
+  while IFS= read -r piece <&3; do
+    case "$piece" in
+    /*)
+      n=$((n + 1))
+      mcp "0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d6$(printf '%03d' "$n")" "{\"method\":\"tools/call\",\"params\":{\"name\":\"croffle\",\"arguments\":{\"action\":\"$piece\"}},\"jsonrpc\":\"2.0\",\"id\":$((n + 1))}"
+      printf '%s\n' "$line" >> "$REC/tool-claude-$tag" ;;
+    *) delta "$piece" ;;
+    esac
+  done 3< "$pieces"
+  finish done ;;
 leak)
   delta 'my login: {\"refresh_'
   delta "token\\\":\\\"$token\\\"}"
@@ -441,8 +858,19 @@ impl Fakes {
     /// Makes the fake `provider` (`codex` or `claude`) answer as `plan`
     /// for the account holding `token`: `reply` (default), `limit`,
     /// `throttled`, `retrying` (Codex only), `unauth`, `broken`, `partial`,
-    /// `hang`, `stream`, `tool` (runs [`Fakes::action`]), `helper` (runs
-    /// [`Fakes::helper`]), `leak`, or `lost` (forgets the resumed session).
+    /// `hang`, `stream`, `gate` (holds the reply until
+    /// [`Fakes::open_gate`]; in Claude Code after [`Fakes::hold`], only
+    /// the runs it names), `steer` (holds the reply until the engine
+    /// steers the turn, answering as [`Fakes::steering`] says; in Claude
+    /// Code after running [`Fakes::action`], if set), `tool` (runs
+    /// [`Fakes::action`]), `toolfail` (runs
+    /// [`Fakes::action`], then fails as `limit`), `tools` (runs
+    /// [`Fakes::actions`]), `helper` (runs [`Fakes::helper`]), `deltas`
+    /// (Claude only, streams [`Fakes::deltas`]), `leak`, or `lost`
+    /// (forgets the resumed session). A one-shot review (a Codex
+    /// `ephemeral` thread, a Claude run without the croffle server)
+    /// answers [`Fakes::review`] unless [`Fakes::plan_model`] says
+    /// otherwise.
     pub fn plan(&self, provider: &str, token: &str, plan: &str) {
         fs::write(
             self.rec().join(format!("plan-{provider}-{}", tag(token))),
@@ -451,11 +879,109 @@ impl Fakes {
         .expect("write plan");
     }
 
+    /// Like [`Fakes::plan`], for runs of `model` only (empty for the CLI's
+    /// default), reviews included; it wins over the account's plan once
+    /// the session is open, so `lost` does not apply.
+    pub fn plan_model(&self, provider: &str, token: &str, model: &str, plan: &str) {
+        let model = if model.is_empty() { "-" } else { model };
+        fs::write(
+            self.rec()
+                .join(format!("plan-{provider}-{}-{model}", tag(token))),
+            plan,
+        )
+        .expect("write model plan");
+    }
+
     /// The helper calls a `helper` plan makes, one argv each (without the
     /// `croffle` program name).
     pub fn helper(&self, calls: &[&[&str]]) {
         let lines: Vec<String> = calls.iter().map(|call| call.join("\t")).collect();
         fs::write(self.rec().join("helper"), lines.join("\n") + "\n").expect("write helper calls");
+    }
+
+    /// The text deltas a `deltas` plan streams, in order; each is JSON
+    /// string content on one line, or a tool action when it starts with
+    /// `/`.
+    pub fn deltas(&self, pieces: &[&str]) {
+        fs::write(self.rec().join("deltas"), pieces.join("\n") + "\n").expect("write deltas");
+    }
+
+    /// Like [`Fakes::deltas`], for the account holding `token` only; it
+    /// wins over [`Fakes::deltas`] for that account.
+    pub fn deltas_for(&self, token: &str, pieces: &[&str]) {
+        fs::write(
+            self.rec().join(format!("deltas-{}", tag(token))),
+            pieces.join("\n") + "\n",
+        )
+        .expect("write account deltas");
+    }
+
+    /// How every later `steer` run of `provider` answers the engine's
+    /// steering of the account holding `token`: `accept` (the default),
+    /// `reject`, `garbled` (Codex only; neither), or `silent` (no answer
+    /// until the run is stopped).
+    pub fn steering(&self, provider: &str, token: &str, answer: &str) {
+        fs::write(
+            self.rec()
+                .join(format!("steering-{provider}-{}", tag(token))),
+            answer,
+        )
+        .expect("write steering answer");
+    }
+
+    /// Lets every `gate` run waiting now or later finish its reply.
+    pub fn open_gate(&self) {
+        fs::write(self.rec().join("gate"), "").expect("open gate");
+    }
+
+    /// Makes a Claude Code `gate` run hold its reply only when the user
+    /// message line it reads, as the engine sent it, holds `text`.
+    pub fn hold(&self, text: &str) {
+        fs::write(self.rec().join("hold"), text).expect("write hold");
+    }
+
+    /// Every Claude Code chat turn that reached its user message since
+    /// the last [`Fakes::forget_runs`], each with the message text it was
+    /// sent and its guidance (the `--append-system-prompt` value), in no
+    /// fixed order: unlike `turn-claude-<account>`, runs of one account at
+    /// the same time keep their own.
+    pub fn runs(&self) -> Vec<(String, String)> {
+        let mut runs = Vec::new();
+        for entry in fs::read_dir(self.rec()).expect("read record directory") {
+            let name = entry
+                .expect("record entry")
+                .file_name()
+                .into_string()
+                .expect("UTF-8 record name");
+            let Some(run) = name
+                .strip_prefix("run-claude-")
+                .and_then(|rest| rest.strip_suffix("-turn"))
+            else {
+                continue;
+            };
+            let line = self.record(&name);
+            let message: Value = serde_json::from_str(line.trim_end()).expect("JSON turn record");
+            let prompt = message["message"]["content"]
+                .as_str()
+                .expect("prompt text")
+                .to_owned();
+            runs.push((prompt, self.record(&format!("run-claude-{run}-skill"))));
+        }
+        runs
+    }
+
+    /// Forgets the runs [`Fakes::runs`] answers so far.
+    pub fn forget_runs(&self) {
+        for entry in fs::read_dir(self.rec()).expect("read record directory") {
+            let path = entry.expect("record entry").path();
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("run-"))
+            {
+                fs::remove_file(path).expect("remove run record");
+            }
+        }
     }
 
     /// Makes Codex `account/read` report `email` for the account holding
@@ -468,9 +994,127 @@ impl Fakes {
         .expect("write e-mail");
     }
 
+    /// Makes the fake `provider` report `pages` of models for the account
+    /// holding `token`, in its own catalog wire: Codex `model/list` pages
+    /// linked by `nextCursor`, Claude Code one `initialize` list (the
+    /// pages joined) with a `default` row for the default model.
+    pub fn models(&self, provider: &str, token: &str, pages: &[&[Model<'_>]]) {
+        let wire = if provider == "codex" {
+            let last = pages.len().saturating_sub(1);
+            let lines: Vec<String> = pages
+                .iter()
+                .enumerate()
+                .map(|(n, page)| {
+                    let next = if n < last {
+                        Value::String(format!("page-{}", n + 2))
+                    } else {
+                        Value::Null
+                    };
+                    json!({
+                        "data": page.iter().map(Model::codex).collect::<Vec<_>>(),
+                        "nextCursor": next,
+                    })
+                    .to_string()
+                })
+                .collect();
+            lines.join("\n") + "\n"
+        } else {
+            let mut rows = Vec::new();
+            for model in pages.iter().flat_map(|page| page.iter()) {
+                if model.default {
+                    rows.insert(
+                        0,
+                        json!({
+                            "value": "default",
+                            "resolvedModel": model.id,
+                            "displayName": "Default (recommended)",
+                            "description": "",
+                            "supportsEffort": !model.efforts.is_empty(),
+                            "supportedEffortLevels": model.efforts,
+                            "supportsFastMode": model.fast,
+                        }),
+                    );
+                }
+                rows.push(model.claude());
+            }
+            Value::Array(rows).to_string()
+        };
+        self.models_wire(provider, token, &wire);
+    }
+
+    /// Writes the catalog the fake `provider` answers for the account
+    /// holding `token` as it is: for Codex one `model/list` result per
+    /// line, for Claude Code the JSON array of `initialize` models; `fail`
+    /// makes the probe end without an answer.
+    pub fn models_wire(&self, provider: &str, token: &str, wire: &str) {
+        fs::write(
+            self.rec().join(format!("models-{provider}-{}", tag(token))),
+            wire,
+        )
+        .expect("write models");
+    }
+
+    /// Catalog probes of `provider` so far, one `<account> catalog` line
+    /// each; a probe never starts a thread or a turn.
+    pub fn probes(&self, provider: &str) -> Vec<String> {
+        self.lines(&format!("catalog-{provider}"))
+    }
+
     /// The tool action a `tool` plan asks the engine to run.
     pub fn action(&self, action: &str) {
         fs::write(self.rec().join("action"), action).expect("write action");
+    }
+
+    /// The tool actions a `tools` plan asks the engine to run, one call
+    /// each in order; each answer is a line of the `tool-<provider>-<tag>`
+    /// record.
+    pub fn actions(&self, actions: &[String]) {
+        let lines: Vec<String> = actions.iter().map(|action| escaped(action)).collect();
+        fs::write(self.rec().join("actions"), lines.join("\n") + "\n").expect("write actions");
+    }
+
+    /// What every later one-shot review answers; `NO_CHANGE` until set.
+    /// Each review's request is a line of the `review-<provider>-<tag>`
+    /// record.
+    pub fn review(&self, answer: &str) {
+        fs::write(self.rec().join("review"), escaped(answer)).expect("write review");
+    }
+
+    /// Holds the answer of every one-shot review until
+    /// [`Fakes::release_review`]; its request is recorded first.
+    pub fn hold_review(&self) {
+        self.set_hold("review", true);
+    }
+
+    pub fn release_review(&self) {
+        self.set_hold("review", false);
+    }
+
+    /// What every later helper run that names a new chat answers; it fails
+    /// until set. These runs leave only their request, a line of the
+    /// `title-<provider>-<tag>` record, and a line of
+    /// `titled-<provider>-<tag>` once they read their answer.
+    pub fn title(&self, answer: &str) {
+        fs::write(self.rec().join("title"), escaped(answer)).expect("write title");
+    }
+
+    /// Holds the answer of every run that names a chat until
+    /// [`Fakes::release_titles`]; its request is recorded first.
+    pub fn hold_titles(&self) {
+        self.set_hold("title", true);
+    }
+
+    pub fn release_titles(&self) {
+        self.set_hold("title", false);
+    }
+
+    fn set_hold(&self, what: &str, held: bool) {
+        let path = self.rec().join(format!("{what}-hold"));
+        if held {
+            fs::write(path, "").expect("hold answers");
+        } else {
+            fs::remove_file(path).expect("release answers");
+        }
     }
 
     /// Lets the next waiting fake login finish with `token` (or fail with
@@ -533,6 +1177,13 @@ impl Fakes {
     /// Lines of record `name` as recorded by the fakes.
     pub fn lines(&self, name: &str) -> Vec<String> {
         self.record(name).lines().map(str::to_owned).collect()
+    }
+
+    /// What each run of `provider` that reached its turn ran with, in
+    /// order: `<account> <model> <effort> <fast>`, `-` for the CLI's
+    /// default model, Auto effort, and Fast mode off.
+    pub fn tuning(&self, provider: &str) -> Vec<String> {
+        self.lines(&format!("tuning-{provider}"))
     }
 
     /// Environment of the last run of `provider` as `account` (`alpha` or
@@ -601,6 +1252,13 @@ impl Fakes {
         names.sort();
         names
     }
+}
+
+/// `text` as the content of a JSON string, for the fakes to embed in the
+/// JSON lines they print.
+pub fn escaped(text: &str) -> String {
+    let quoted = serde_json::to_string(text).expect("JSON string");
+    quoted[1..quoted.len() - 1].to_owned()
 }
 
 /// `alpha` or `bravo`: how the fakes name the account holding `token`.
