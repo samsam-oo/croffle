@@ -1,0 +1,339 @@
+//! `/thread` notes of AI turns end to end: what the user wants kept for one
+//! direct chat reaches the later messages of that chat, in resumed and new
+//! provider sessions, and nothing else. Other chats of the same bot, other
+//! bots, group chats, the documents API, and turns another bot started never
+//! see it, not even through the chat's provider session or history. Only the
+//! user's own message changes it, and from the first note on the chat is
+//! left out of the idle review for good.
+
+use std::time::Duration;
+
+use croffle_engine::channels::Channels;
+use croffle_engine::chat::schedule;
+use croffle_engine::documents::idle;
+use serde_json::{Value, json};
+
+use super::{Env, answer, ending, entry, failed, tool_log};
+use crate::fakes::{CODEX_ALPHA, TOKEN_A};
+
+const NOTE: &str = "- 이 채팅의 암호명은 <OSPREY>";
+
+/// A `/thread` tool action.
+fn thread(request: Value) -> String {
+    format!("/thread {request}")
+}
+
+fn write(version: i64, content: &str) -> String {
+    thread(json!({"op": "write", "version": version, "content": content}))
+}
+
+fn read() -> String {
+    thread(json!({"op": "read"}))
+}
+
+fn notes(version: i64, content: &str) -> Value {
+    json!({"version": version, "content": content})
+}
+
+/// The notes `prompt` carries before `text`; `None` when it is just `text`.
+fn noted(prompt: &str, text: &str) -> Option<Value> {
+    if prompt == text {
+        return None;
+    }
+    let block = prompt
+        .strip_prefix("<croffle-chat-notes>\n")
+        .and_then(|rest| rest.strip_suffix(&format!("\n</croffle-chat-notes>\n\n{text}")))
+        .unwrap_or_else(|| panic!("no notes block before {text:?}: {prompt}"));
+    assert!(!block.contains('<'), "escaped: {block}");
+    let line = block.rsplit('\n').next().expect("notes line");
+    Some(serde_json::from_str(line).expect("notes JSON"))
+}
+
+/// Runs `actions` in one turn of `session` that answers the user's `text`;
+/// answers what the tool replied and the turn's tool log.
+async fn run(
+    env: &Env,
+    session: i64,
+    text: &str,
+    actions: &[String],
+) -> (Vec<(bool, String)>, Vec<(String, String)>) {
+    env.fakes.plan("codex", TOKEN_A, "tools");
+    env.fakes.actions(actions);
+    let events = env.say(session, text).await;
+    env.fakes.plan("codex", TOKEN_A, "reply");
+    assert_eq!(ending(&events), "assistant");
+    for event in &events {
+        assert!(!event.text.contains("OSPREY"), "{}", event.text);
+    }
+    (env.answers("codex"), tool_log(&events))
+}
+
+/// The notes the next message of `session` carries.
+async fn next(env: &Env, session: i64, text: &str) -> Option<Value> {
+    assert_eq!(ending(&env.say(session, text).await), "assistant");
+    noted(&env.prompt("codex"), text)
+}
+
+/// Has the bot of `source` send the default bot a brief and runs its turn
+/// with `actions`; answers what the tool replied in that turn.
+async fn brief(env: &Env, source: i64, actions: &[String]) -> Vec<(bool, String)> {
+    let send = json!({"op": "send", "target": env.bot, "text": "Tell me your notes."});
+    let (answers, _) = run(env, source, "ask croffle", &[format!("/bots {send}")]).await;
+    assert!(answers[0].0, "{answers:?}");
+    env.fakes.plan("codex", TOKEN_A, "tools");
+    env.fakes.actions(actions);
+    assert_eq!(schedule::pass(&env.chat, &Channels::default()).await, Ok(1));
+    env.fakes.plan("codex", TOKEN_A, "reply");
+    let prompt = env.prompt("codex");
+    assert!(prompt.contains("Tell me your notes."), "{prompt}");
+    assert!(!prompt.contains("croffle-chat-notes"), "{prompt}");
+    env.answers("codex")
+}
+
+/// Whether the last run resumed a provider session or started one.
+fn last_thread(env: &Env) -> String {
+    let lines = env.fakes.lines("threads-codex");
+    let line = lines.last().expect("a run");
+    line.strip_prefix("alpha ")
+        .and_then(|rest| rest.strip_suffix(&format!(" {CODEX_ALPHA} -")))
+        .unwrap_or_else(|| panic!("unexpected run {line}"))
+        .to_owned()
+}
+
+/// Another chat of the lead `bot`: direct without `members`.
+async fn chat(env: &Env, bot: i64, members: &[i64]) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, members, title) \
+         VALUES ($1, false, $2, 'Another') RETURNING id",
+    )
+    .bind(bot)
+    .bind(members)
+    .fetch_one(&env.pool)
+    .await
+    .expect("add chat")
+}
+
+/// Notes are written with a version check and within their bounds, logged
+/// without their text, and reach the later messages of their chat once per
+/// change, a new provider session included; clearing them does too.
+#[tokio::test(flavor = "multi_thread")]
+async fn notes_reach_later_messages_of_their_chat() {
+    let env = Env::start("codex").await;
+    let (answers, log) = run(
+        &env,
+        env.session,
+        "keep this here only",
+        &[
+            read(),
+            write(0, NOTE),
+            write(0, "stale"),
+            write(1, " \n"),
+            write(1, &"가".repeat(1366)),
+            write(1, "a\0b"),
+            thread(json!({"op": "read", "version": 1})),
+            thread(json!({"op": "read", "session_id": env.session})),
+            thread(json!({"op": "delete"})),
+            thread(json!({"op": "clear", "version": 0})),
+            write(1, NOTE),
+        ],
+    )
+    .await;
+    assert_eq!(answer(&answers[0]), notes(0, ""));
+    assert_eq!(answer(&answers[1]), notes(1, NOTE));
+    let codes = [
+        "conflict", "invalid", "invalid", "invalid", "invalid", "invalid", "invalid", "conflict",
+    ];
+    assert_eq!(answers[2..10], codes.map(failed));
+    assert_eq!(answer(&answers[10]), notes(1, NOTE), "nothing changed");
+    let edit = |kind: &str, text: &str| [entry("ai_tool", "/memory edit"), entry(kind, text)];
+    let look = |kind: &str, text: &str| [entry("ai_tool", "/memory read"), entry(kind, text)];
+    assert_eq!(
+        log,
+        [
+            look("result", "ok"),
+            edit("result", "ok"),
+            edit("error", "conflict"),
+            edit("error", "invalid"),
+            edit("error", "invalid"),
+            edit("error", "invalid"),
+            look("error", "invalid"),
+            edit("error", "conflict"),
+            edit("result", "ok"),
+        ]
+        .concat()
+    );
+
+    assert_eq!(next(&env, env.session, "one").await, Some(notes(1, NOTE)));
+    assert_eq!(next(&env, env.session, "two").await, None);
+    env.fakes.plan("codex", TOKEN_A, "lost");
+    assert_eq!(next(&env, env.session, "three").await, Some(notes(1, NOTE)));
+
+    let (answers, _) = run(
+        &env,
+        env.session,
+        "forget it",
+        &[thread(json!({"op": "clear", "version": 1})), read()],
+    )
+    .await;
+    assert_eq!(answer(&answers[0]), notes(2, ""));
+    assert_eq!(answer(&answers[1]), notes(2, ""));
+    assert_eq!(next(&env, env.session, "four").await, Some(notes(2, "")));
+    assert_eq!(next(&env, env.session, "five").await, None);
+    env.fakes.plan("codex", TOKEN_A, "lost");
+    assert_eq!(next(&env, env.session, "six").await, None);
+    env.finish().await;
+}
+
+/// Neither another chat of the same bot, another bot, nor a group chat it
+/// leads sees or changes the notes, and no document holds them.
+#[tokio::test(flavor = "multi_thread")]
+async fn notes_stay_out_of_every_other_chat() {
+    let env = Env::start("codex").await;
+    let (bravo, bravo_session) = env.bot("Bravo", "codex").await;
+    let second = chat(&env, env.bot, &[]).await;
+    let group = chat(&env, env.bot, &[env.bot, bravo]).await;
+    let documents = env.count("croffle.documents").await;
+    run(&env, env.session, "only here", &[write(0, NOTE)]).await;
+
+    for session in [second, bravo_session] {
+        assert_eq!(next(&env, session, "hi").await, None);
+        let (answers, _) = run(&env, session, "what do you know?", &[read()]).await;
+        assert_eq!(answer(&answers[0]), notes(0, ""));
+    }
+    let (answers, _) = run(
+        &env,
+        group,
+        "and here?",
+        &[read(), write(0, "x"), write(1, "x")],
+    )
+    .await;
+    assert_eq!(answers, ["forbidden"; 3].map(failed));
+    assert!(!env.prompt("codex").contains("OSPREY"));
+
+    // Notes of a second chat are its own.
+    run(&env, second, "something else here", &[write(0, "- 둘째")]).await;
+    assert_eq!(next(&env, second, "so?").await, Some(notes(1, "- 둘째")));
+    assert_eq!(next(&env, env.session, "so?").await, Some(notes(1, NOTE)));
+
+    let found = env
+        .api(
+            env.bot,
+            json!({"op": "search", "q": "OSPREY", "mode": "keyword"}),
+        )
+        .await;
+    assert_eq!(found["results"], json!([]), "{found}");
+    assert_eq!(env.count("croffle.documents").await, documents);
+    env.finish().await;
+}
+
+/// Once a chat has notes, a turn another bot started neither receives,
+/// reads, nor changes them, and gets neither the chat's provider session
+/// nor its history, also after they were cleared; without notes it resumes
+/// and reads as ever. The user's next message goes on in the chat's own
+/// session. A scheduled turn of the chat itself reads but does not change
+/// the notes.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_users_own_message_changes_notes() {
+    let env = Env::start("codex").await;
+    let (_, bravo_session) = env.bot("Bravo", "codex").await;
+    let search = |words: &str| format!("/history {}", json!({"op": "search", "q": words}));
+    env.say(env.session, "the code name is HERON").await;
+    let answers = brief(&env, bravo_session, &[search("HERON")]).await;
+    assert_eq!(last_thread(&env), "resume", "no notes yet");
+    let found = answer(&answers[0]);
+    assert_eq!(found["results"].as_array().map(Vec::len), Some(1));
+
+    run(&env, env.session, "only here", &[write(0, NOTE)]).await;
+    assert_eq!(next(&env, env.session, "one").await, Some(notes(1, NOTE)));
+
+    let calls = [
+        read(),
+        write(1, "x"),
+        thread(json!({"op": "clear", "version": 1})),
+        search("HERON"),
+    ];
+    let stored = async || -> String {
+        sqlx::query_scalar("SELECT t::text FROM croffle.ai_sessions t WHERE session_id = $1")
+            .bind(env.session)
+            .fetch_one(&env.pool)
+            .await
+            .expect("read provider session")
+    };
+    let own = stored().await;
+    let answers = brief(&env, bravo_session, &calls).await;
+    assert_eq!(answers, ["forbidden"; 4].map(failed));
+    assert_eq!(last_thread(&env), "start", "not the chat's own session");
+    assert_eq!(stored().await, own, "nor stored as it");
+    assert_eq!(next(&env, env.session, "two").await, None);
+    assert_eq!(last_thread(&env), "resume", "the chat goes on");
+    // The user's own turn still reads the whole chat.
+    let (answers, _) = run(&env, env.session, "what was it?", &[search("HERON")]).await;
+    let found = answer(&answers[0]);
+    assert_eq!(found["results"].as_array().map(Vec::len), Some(1));
+
+    let plan = json!({"op": "create", "kind": "prompt", "text": "look again",
+                      "after_seconds": 3600});
+    let (answers, _) = run(
+        &env,
+        env.session,
+        "look again later",
+        &[format!("/schedule {plan}")],
+    )
+    .await;
+    assert!(answers[0].0, "{answers:?}");
+    sqlx::query("UPDATE croffle.schedules SET due_at = now() - interval '1 second'")
+        .execute(&env.pool)
+        .await
+        .expect("make due");
+    env.fakes.plan("codex", TOKEN_A, "tools");
+    env.fakes.actions(&calls);
+    assert_eq!(schedule::pass(&env.chat, &Channels::default()).await, Ok(1));
+    let answers = env.answers("codex");
+    assert_eq!(last_thread(&env), "resume");
+    assert_eq!(answer(&answers[0]), notes(1, NOTE));
+    assert_eq!(answers[1..3], ["forbidden"; 2].map(failed));
+    assert!(answers[3].0, "{answers:?}");
+
+    let clear = thread(json!({"op": "clear", "version": 1}));
+    run(&env, env.session, "forget it", &[clear]).await;
+    let answers = brief(&env, bravo_session, &[search("HERON")]).await;
+    assert_eq!(answers, [failed("forbidden")]);
+    assert_eq!(last_thread(&env), "start", "also after a clear");
+    env.finish().await;
+}
+
+/// From its first note on a chat is never sent to the idle review: neither
+/// its earlier turns nor later ones, also after the notes were cleared.
+/// The bot's other chats still are.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_with_notes_is_never_reviewed() {
+    let env = Env::start("codex").await;
+    let second = chat(&env, env.bot, &[]).await;
+    env.say(env.session, "HERON before the note").await;
+    run(&env, env.session, "HERON only here", &[write(0, NOTE)]).await;
+    env.say(second, "we ship on Fridays").await;
+    env.say(env.session, "HERON after the note").await;
+    run(
+        &env,
+        env.session,
+        "HERON forget it",
+        &[thread(json!({"op": "clear", "version": 1}))],
+    )
+    .await;
+
+    env.fakes.review(idle::NO_CHANGE);
+    idle::pass(&env.pool, &env.events, &env.ai, Duration::ZERO)
+        .await
+        .expect("idle review");
+    let reviews = env.reviews("codex");
+    assert_eq!(reviews.len(), 1, "{reviews:?}");
+    assert!(reviews[0].contains("we ship on Fridays"), "{}", reviews[0]);
+    assert!(!reviews[0].contains("HERON"), "{}", reviews[0]);
+
+    env.say(env.session, "HERON long after").await;
+    idle::pass(&env.pool, &env.events, &env.ai, Duration::ZERO)
+        .await
+        .expect("idle review");
+    assert_eq!(env.reviews("codex").len(), 1);
+    env.finish().await;
+}
