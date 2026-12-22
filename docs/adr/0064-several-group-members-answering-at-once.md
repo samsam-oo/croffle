@@ -25,6 +25,19 @@
   [0063](0063-group-chat-bots-with-direct-chat-tools.md) items 3 and 4
   (a typed command or a model choice needs exactly one addressed bot).
   Their texts are not rewritten. Direct chats are unchanged.
+- Amended in part by:
+  [0085](0085-lead-answers-and-may-bring-in-others.md) (proposed; the
+  owner asked on 2026-12-22 that the lead answer at once and be able to
+  bring in others without a mention), only items 7 and 8: the reply's
+  turn may also call members with `/room call`, they join those its
+  leading mentions name in the one follow-up wave, and the guidance
+  prefers a call. The rest of this ADR stands.
+- Note (2026-12-22): the user asked that only the account and model
+  choice stand under the message field, in existing and new chats. The
+  "To …" line and "Each bot answers with its own saved model." of item
+  11 are gone; with several addressees nothing stands there. The hint
+  for a typed command shows above the field. Who answers, and with which
+  model, does not change; item 11 otherwise stands.
 
 ## Context
 

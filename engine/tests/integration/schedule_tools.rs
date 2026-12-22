@@ -1,0 +1,1432 @@
+//! `/schedule` calls of an AI turn and the devices' `POST /api/schedules`:
+//! a schedule exists only as a device approved its exact kind, text, time,
+//! zone, and rule; a denial, an ended turn, a time already past at the
+//! approval, an automatic turn, and malformed or foreign requests store
+//! nothing and cancel nothing. Active schedules are listed soonest first,
+//! at most 64 per chat, and leave with their approving device. A device
+//! may list and cancel them without the AI, and a cancelled one never
+//! fires. In auto mode the requesting device's call stands for the
+//! approval, with the same binding and no pending request. A new reminder
+//! wakes its chat's AI when due and remembers the turn that asked for it;
+//! a legacy reminder, stored before reminders woke the AI, stays plain
+//! text until a device approves its upgrade, which keeps its timing and
+//! rule and changes nothing on a denial or a race. A bot's saved approval
+//! policy decides its next creation over the fallback and releases no
+//! waiting one. Nested in [`super`] for its [`Setup`].
+
+use super::*;
+use crate::support::{RawResponse, request_with_body};
+
+const JSON: &str = "Content-Type: application/json";
+/// Multi-line text that tries to fake a rule line of the approval.
+const TEXT: &str = "물 마시기\nrepeat: daily";
+/// Postgres format of a local `at`.
+const LOCAL: &str = "YYYY-MM-DD\"T\"HH24:MI:SS";
+
+/// A chat's bot, session, and running turn.
+#[derive(Clone, Copy)]
+struct Thread {
+    bot: i64,
+    session: i64,
+    turn: i64,
+}
+
+impl Thread {
+    fn main(setup: &Setup) -> Self {
+        Self {
+            bot: setup.bot,
+            session: setup.session,
+            turn: setup.turn,
+        }
+    }
+
+    /// The chat of a second bot with its own running turn for `device`.
+    async fn second(setup: &Setup) -> Self {
+        let (bot, session): (i64, i64) = sqlx::query_as(
+            "WITH bot AS (INSERT INTO croffle.bots (name, created_by) \
+             VALUES ('second', $1) RETURNING id) \
+             INSERT INTO croffle.sessions (bot_id) SELECT id FROM bot \
+             RETURNING bot_id, id",
+        )
+        .bind(setup.device.id)
+        .fetch_one(setup.pool())
+        .await
+        .expect("add chat");
+        let turn = appended(setup, bot, session, "ai_started", "").await;
+        sqlx::query(
+            "UPDATE croffle.sessions SET ai_turn = $2, \
+             lease = nextval('croffle.session_leases'), \
+             lease_expires = now() + interval '1 hour' WHERE id = $1",
+        )
+        .bind(session)
+        .bind(turn)
+        .execute(setup.pool())
+        .await
+        .expect("lease session");
+        Self { bot, session, turn }
+    }
+}
+
+/// Appends a `kind` event with `text` to `session` of `bot` for the
+/// turn's device; answers its cursor.
+async fn appended(setup: &Setup, bot: i64, session: i64, kind: &str, text: &str) -> i64 {
+    let event = v1::Event {
+        kind: kind.to_owned(),
+        bot_id: bot,
+        session_id: session,
+        text: text.to_owned(),
+        ..v1::Event::default()
+    };
+    setup
+        .events
+        .append(setup.device.id, event)
+        .await
+        .expect("append event")
+        .cursor
+}
+
+fn call(request: &Value) -> String {
+    format!("/schedule {request}")
+}
+
+fn parsed(outcome: Result<String, Fault>) -> Result<Value, Fault> {
+    outcome.map(|text| serde_json::from_str(&text).expect("JSON schedule answer"))
+}
+
+/// Runs one `/schedule` call of the main turn that asks nothing.
+async fn schedule(setup: &Setup, request: Value) -> Result<Value, Fault> {
+    parsed(setup.execute(&call(&request)).await)
+}
+
+/// Runs `request` in `thread` in the background.
+fn spawn_in(setup: &Setup, thread: Thread, request: &Value) -> JoinHandle<Result<String, Fault>> {
+    let (pool, events, hub) = (
+        setup.pool().clone(),
+        setup.events.clone(),
+        setup.hub.clone(),
+    );
+    let channels = setup.channels.clone();
+    let (device, approval_mode) = (setup.device.id, setup.mode);
+    let action = call(request);
+    tokio::spawn(async move {
+        let context = Context {
+            pool: &pool,
+            events: &events,
+            nodes: &hub,
+            channels: &channels,
+            device,
+            session: thread.session,
+            bot: thread.bot,
+            turn: thread.turn,
+            approval_mode,
+            calls: None,
+        };
+        tools::execute(&context, &Focus::default(), &action)
+            .await
+            .map(|output| output.text)
+    })
+}
+
+/// Runs a call of `thread` that must end without asking anyone.
+async fn unasked(setup: &Setup, thread: Thread, request: &Value) -> Result<Value, Fault> {
+    parsed(finished(spawn_in(setup, thread, request)).await)
+}
+
+/// Starts `request` in `thread`; answers the call and its pending approval.
+async fn asking(
+    setup: &Setup,
+    thread: Thread,
+    request: &Value,
+) -> (JoinHandle<Result<String, Fault>>, i64) {
+    let task = spawn_in(setup, thread, request);
+    (task, setup.pending(thread.turn, 0).await)
+}
+
+/// Creates `request` in `thread` as approved by `decider`; answers the
+/// schedule's ID and the approval.
+async fn approved(setup: &Setup, thread: Thread, request: &Value, decider: i64) -> (i64, i64) {
+    let (task, approval) = asking(setup, thread, request).await;
+    assert_eq!(setup.chat.decide(decider, approval, true).await, Ok(None));
+    let created = parsed(finished(task).await).expect("created");
+    (created["id"].as_i64().expect("schedule ID"), approval)
+}
+
+fn reminder(text: &str, after: i64) -> Value {
+    json!({"op": "create", "kind": "reminder", "text": text, "after_seconds": after})
+}
+
+async fn requested(setup: &Setup, approval: i64) -> String {
+    sqlx::query_scalar("SELECT action FROM croffle.approvals WHERE id = $1")
+        .bind(approval)
+        .fetch_one(setup.pool())
+        .await
+        .expect("read approval")
+}
+
+/// The session's events of `approval`: kind, approval, actor, and text.
+async fn of(setup: &Setup, approval: i64) -> Vec<(String, i64, i64, String)> {
+    setup
+        .log()
+        .await
+        .into_iter()
+        .filter(|(_, id, _, _)| *id == approval)
+        .collect()
+}
+
+/// Session, approving device, approval, kind, body, zone, recurrence,
+/// every_seconds, and the due time as wall time in its zone.
+type Row = (
+    i64,
+    i64,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    Option<i32>,
+    String,
+);
+
+async fn stored(setup: &Setup, id: i64) -> Option<Row> {
+    sqlx::query_as(
+        "SELECT session_id, device_id, approval_id, kind, body, zone, recurrence, \
+                every_seconds, to_char(due_at AT TIME ZONE zone, $2) \
+         FROM croffle.schedules WHERE id = $1",
+    )
+    .bind(id)
+    .bind(LOCAL)
+    .fetch_optional(setup.pool())
+    .await
+    .expect("read schedule")
+}
+
+/// Whether schedule `id` wakes the AI, and the turn whose request it
+/// remembers.
+async fn woken(setup: &Setup, id: i64) -> Option<(bool, Option<i64>)> {
+    sqlx::query_as("SELECT wake, original_turn FROM croffle.schedules WHERE id = $1")
+        .bind(id)
+        .fetch_optional(setup.pool())
+        .await
+        .expect("read schedule")
+}
+
+/// A schedule of the main chat as stored before reminders woke the AI:
+/// no `wake` or `original_turn` given, approved by `sponsor` in `turn`
+/// when that is known. Due `offset` seconds from now, to the second,
+/// once or every `every` seconds.
+async fn legacy(
+    setup: &Setup,
+    sponsor: i64,
+    turn: Option<i64>,
+    kind: &str,
+    body: &str,
+    offset: i64,
+    every: Option<i32>,
+) -> i64 {
+    sqlx::query_scalar(
+        "WITH a AS (INSERT INTO croffle.approvals \
+             (session_id, requested_by, action, ai_turn, state, decided_by, decided_at) \
+         VALUES ($1, $2, 'fixture', $3, 'approved', $2, now()) RETURNING id) \
+         INSERT INTO croffle.schedules \
+             (session_id, device_id, approval_id, kind, body, due_at, zone, recurrence, \
+              every_seconds) \
+         SELECT $1, $2, a.id, $4, $5, \
+             date_trunc('second', now()) + make_interval(secs => $6), 'UTC', \
+             CASE WHEN $7::int IS NULL THEN 'once' ELSE 'interval' END, $7 \
+         FROM a RETURNING id",
+    )
+    .bind(setup.session)
+    .bind(sponsor)
+    .bind(turn)
+    .bind(kind)
+    .bind(body)
+    .bind(offset as f64)
+    .bind(every)
+    .fetch_one(setup.pool())
+    .await
+    .expect("store legacy schedule")
+}
+
+/// The approving device and approval of schedule `id`.
+async fn sponsor(setup: &Setup, id: i64) -> Option<(i64, i64)> {
+    sqlx::query_as("SELECT device_id, approval_id FROM croffle.schedules WHERE id = $1")
+        .bind(id)
+        .fetch_optional(setup.pool())
+        .await
+        .expect("read schedule")
+}
+
+fn upgrade(id: i64) -> Value {
+    json!({"op": "upgrade", "id": id})
+}
+
+async fn schedules(setup: &Setup) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM croffle.schedules")
+        .fetch_one(setup.pool())
+        .await
+        .expect("count schedules")
+}
+
+async fn approvals(setup: &Setup) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM croffle.approvals")
+        .fetch_one(setup.pool())
+        .await
+        .expect("count approvals")
+}
+
+/// Wall time in `zone` at `offset` (a Postgres interval) after today's
+/// midnight there, as `at` takes it.
+async fn day(setup: &Setup, zone: &str, offset: &str) -> String {
+    sqlx::query_scalar(
+        "SELECT to_char(date_trunc('day', now() AT TIME ZONE $1) + $2::interval, $3)",
+    )
+    .bind(zone)
+    .bind(offset)
+    .bind(LOCAL)
+    .fetch_one(setup.pool())
+    .await
+    .expect("local day")
+}
+
+/// Wall time in `zone` `offset` from now, to the second.
+async fn from_now(setup: &Setup, zone: &str, offset: &str) -> String {
+    sqlx::query_scalar("SELECT to_char((now() AT TIME ZONE $1) + $2::interval, $3)")
+        .bind(zone)
+        .bind(offset)
+        .bind(LOCAL)
+        .fetch_one(setup.pool())
+        .await
+        .expect("local time")
+}
+
+/// 09:00 in `zone` on the first day after today with ISO weekday `iso`
+/// (1 Monday to 7 Sunday).
+async fn next_weekday(setup: &Setup, zone: &str, iso: i32) -> String {
+    sqlx::query_scalar(
+        "SELECT to_char(d + ((($2 - extract(isodow FROM d)::int) + 7) % 7) * interval '1 day' \
+                + interval '9 hours', $3) \
+         FROM (SELECT date_trunc('day', now() AT TIME ZONE $1) + interval '1 day' AS d) t",
+    )
+    .bind(zone)
+    .bind(iso)
+    .bind(LOCAL)
+    .fetch_one(setup.pool())
+    .await
+    .expect("next weekday")
+}
+
+/// Seconds between a `now` answer and the database's clock in its zone.
+async fn skew(setup: &Setup, now: &Value) -> f64 {
+    sqlx::query_scalar(
+        "SELECT abs(extract(epoch FROM $1::timestamp - (now() AT TIME ZONE $2)))::float8",
+    )
+    .bind(now["now"].as_str().expect("now"))
+    .bind(now["zone"].as_str().expect("zone"))
+    .fetch_one(setup.pool())
+    .await
+    .expect("compare clocks")
+}
+
+/// Asserts that approval text `text` shows each of `parts`.
+fn shows(text: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(text.contains(part), "{part:?} in {text}");
+    }
+}
+
+fn ids(listed: &Value) -> Vec<i64> {
+    listed["schedules"]
+        .as_array()
+        .expect("schedules")
+        .iter()
+        .map(|schedule| schedule["id"].as_i64().expect("schedule ID"))
+        .collect()
+}
+
+async fn post(setup: &Setup, key: Option<&str>, body: &Value) -> RawResponse {
+    let bearer = key.map(|key| format!("Authorization: Bearer {key}"));
+    let mut headers = vec![JSON];
+    headers.extend(bearer.as_deref());
+    request_with_body(
+        setup.harness.addr(),
+        "POST",
+        "/api/schedules",
+        &headers,
+        &body.to_string(),
+    )
+    .await
+}
+
+fn body(response: &RawResponse) -> Value {
+    assert_eq!(response.status, 200, "{response:?}");
+    serde_json::from_str(&response.body).expect("JSON schedules answer")
+}
+
+#[tokio::test]
+async fn schedules_hold_exactly_what_was_approved() {
+    let setup = Setup::start().await;
+    let (device, other) = (setup.device.id, setup.other.id);
+    let main = Thread::main(&setup);
+
+    // The clock answers local wall time, UTC unless a zone is named.
+    let now = schedule(&setup, json!({"op": "now"})).await.expect("now");
+    assert_eq!(now["zone"], "UTC");
+    assert!(skew(&setup, &now).await < 5.0, "{now}");
+    let seoul = schedule(&setup, json!({"op": "now", "zone": "Asia/Seoul"}))
+        .await
+        .expect("now in Seoul");
+    assert_eq!(seoul["zone"], "Asia/Seoul");
+    assert!(skew(&setup, &seoul).await < 5.0, "{seoul}");
+
+    // The user sees the exact schedule; a denial stores nothing.
+    let at = day(&setup, "Asia/Seoul", "2 days 09:00").await;
+    let request = json!({"op": "create", "kind": "reminder", "text": TEXT,
+                         "at": at, "zone": "Asia/Seoul"});
+    let (task, denied) = asking(&setup, main, &request).await;
+    let text = requested(&setup, denied).await;
+    shows(
+        &text,
+        &[
+            "\nkind: reminder\n",
+            &format!("\nat: {at}\n"),
+            "\nzone: Asia/Seoul\n",
+            "\nrepeat: once\n",
+        ],
+    );
+    assert!(
+        text.ends_with(&format!("\ntext ({} bytes):\n{TEXT}", TEXT.len())),
+        "the whole text comes last: {text}"
+    );
+    assert_eq!(setup.chat.decide(other, denied, false).await, Ok(None));
+    assert_eq!(parsed(finished(task).await), Err(Fault::Forbidden));
+    assert_eq!(schedules(&setup).await, 0);
+    assert_eq!(
+        of(&setup, denied).await,
+        [
+            entry("approval_requested", denied, device, &text),
+            entry("approval_denied", denied, other, ""),
+        ]
+    );
+
+    // Approved, it is stored as shown for the approving device.
+    let (task, approval) = asking(&setup, main, &request).await;
+    assert_eq!(requested(&setup, approval).await, text);
+    assert_eq!(setup.chat.decide(other, approval, true).await, Ok(None));
+    let created = parsed(finished(task).await).expect("created");
+    let id = created["id"].as_i64().expect("schedule ID");
+    assert_eq!(
+        created,
+        json!({"id": id, "kind": "reminder", "text": TEXT, "at": at, "zone": "Asia/Seoul",
+               "repeat": "once", "every_seconds": null, "wake": true})
+    );
+    assert_eq!(
+        woken(&setup, id).await,
+        Some((true, Some(setup.turn))),
+        "a new reminder wakes the AI and remembers the turn that asked"
+    );
+    assert_eq!(
+        stored(&setup, id).await,
+        Some((
+            setup.session,
+            other,
+            approval,
+            "reminder".to_owned(),
+            TEXT.to_owned(),
+            "Asia/Seoul".to_owned(),
+            "once".to_owned(),
+            None,
+            at.clone(),
+        ))
+    );
+    assert_eq!(
+        of(&setup, approval).await[1..],
+        [
+            entry("approval_approved", approval, other, ""),
+            entry("result", approval, other, &format!("schedule {id} created")),
+        ]
+    );
+
+    // A relative reminder counts from the approval, in UTC.
+    let request = reminder("stretch", 3600);
+    let (task, relative) = asking(&setup, main, &request).await;
+    shows(
+        &requested(&setup, relative).await,
+        &[
+            "\nafter: 3600 seconds from approval\n",
+            "\nzone: UTC\n",
+            "\nrepeat: once\n",
+            "\ntext (7 bytes):\nstretch",
+        ],
+    );
+    assert_eq!(setup.chat.decide(device, relative, true).await, Ok(None));
+    let created = parsed(finished(task).await).expect("created");
+    let later = created["id"].as_i64().expect("schedule ID");
+    assert_eq!(
+        (&created["kind"], &created["zone"], &created["repeat"]),
+        (&json!("reminder"), &json!("UTC"), &json!("once"))
+    );
+    let due: bool = sqlx::query_scalar(
+        "SELECT due_at > now() + interval '3500 seconds' \
+            AND due_at <= now() + interval '3601 seconds' \
+            AND to_char(due_at AT TIME ZONE 'UTC', $3) = $2 \
+         FROM croffle.schedules WHERE id = $1",
+    )
+    .bind(later)
+    .bind(created["at"].as_str().expect("at"))
+    .bind(LOCAL)
+    .fetch_one(setup.pool())
+    .await
+    .expect("read due time");
+    assert!(due, "{created}");
+
+    // Recurring prompts keep their rule.
+    let start = day(&setup, "America/New_York", "1 day 07:30").await;
+    let request = json!({"op": "create", "kind": "prompt", "text": "Summarize the build failures.",
+                         "at": start, "zone": "America/New_York",
+                         "repeat": "interval", "every_seconds": 900});
+    let (task, every) = asking(&setup, main, &request).await;
+    shows(
+        &requested(&setup, every).await,
+        &[
+            "\nkind: prompt\n",
+            &format!("\nat: {start}\n"),
+            "\nzone: America/New_York\n",
+            "\nrepeat: interval every 900 seconds\n",
+        ],
+    );
+    assert_eq!(setup.chat.decide(device, every, true).await, Ok(None));
+    let created = parsed(finished(task).await).expect("created");
+    let interval = created["id"].as_i64().expect("schedule ID");
+    assert_eq!(
+        created,
+        json!({"id": interval, "kind": "prompt", "text": "Summarize the build failures.",
+               "at": start, "zone": "America/New_York", "repeat": "interval",
+               "every_seconds": 900, "wake": true})
+    );
+    assert_eq!(woken(&setup, interval).await, Some((true, None)));
+    assert_eq!(
+        stored(&setup, interval)
+            .await
+            .map(|row| (row.2, row.6, row.7)),
+        Some((every, "interval".to_owned(), Some(900)))
+    );
+
+    let monday = next_weekday(&setup, "Europe/Berlin", 1).await;
+    let request = json!({"op": "create", "kind": "prompt", "text": "Plan the week.",
+                         "at": monday, "zone": "Europe/Berlin", "repeat": "weekdays"});
+    let (weekdays, _) = approved(&setup, main, &request, device).await;
+    assert_eq!(
+        stored(&setup, weekdays)
+            .await
+            .map(|row| (row.6, row.7, row.8)),
+        Some(("weekdays".to_owned(), None, monday.clone()))
+    );
+    let listed = schedule(&setup, json!({"op": "list"})).await.expect("list");
+    let mut expected = ids(&listed);
+    expected.sort_unstable();
+    let mut created = vec![id, later, interval, weekdays];
+    created.sort_unstable();
+    assert_eq!(expected, created);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn ended_turns_past_times_and_revoked_sponsors_keep_nothing() {
+    let setup = Setup::start().await;
+    let (device, other) = (setup.device.id, setup.other.id);
+    let main = Thread::main(&setup);
+
+    // A turn that ends while the approval waits stores nothing.
+    let (task, expired) = asking(&setup, main, &reminder("stretch", 600)).await;
+    setup.update(setup.turn, true, HOUR).await;
+    assert_eq!(parsed(finished(task).await), Err(Fault::Conflict));
+    setup.expire(setup.turn).await;
+    assert_eq!(setup.approval(expired).await.0, "denied");
+    assert_eq!(schedules(&setup).await, 0);
+    setup.update(setup.turn, false, HOUR).await;
+
+    // A turn that no longer runs asks nothing and changes nothing.
+    let (kept, _) = approved(&setup, main, &reminder("kept", 600), device).await;
+    let asked = approvals(&setup).await;
+    let stale = Thread {
+        turn: setup.turn + 1000,
+        ..main
+    };
+    for request in [
+        reminder("stale", 600),
+        json!({"op": "list"}),
+        json!({"op": "cancel", "id": kept}),
+    ] {
+        assert_eq!(
+            unasked(&setup, stale, &request).await,
+            Err(Fault::Conflict),
+            "{request}"
+        );
+    }
+    setup.update(setup.turn, false, -1.0).await;
+    assert_eq!(
+        unasked(&setup, main, &reminder("lapsed", 600)).await,
+        Err(Fault::Conflict),
+        "an expired lease"
+    );
+    setup.update(setup.turn, false, HOUR).await;
+    assert_eq!(approvals(&setup).await, asked);
+    assert!(stored(&setup, kept).await.is_some());
+
+    // A time already past is refused, also when it passed by the approval.
+    let past = from_now(&setup, "UTC", "-1 hour").await;
+    assert_eq!(
+        unasked(
+            &setup,
+            main,
+            &json!({"op": "create", "kind": "reminder", "text": "late", "at": past}),
+        )
+        .await,
+        Err(Fault::Invalid)
+    );
+    assert_eq!(approvals(&setup).await, asked);
+    let soon = from_now(&setup, "UTC", "1 hour").await;
+    let request = json!({"op": "create", "kind": "reminder", "text": "soon", "at": soon});
+    let (task, late) = asking(&setup, main, &request).await;
+    // Decided a day later, as if the user approved it after the time.
+    sqlx::query(
+        "UPDATE croffle.approvals SET state = 'approved', decided_by = $2, \
+         decided_at = now() + interval '1 day' WHERE id = $1",
+    )
+    .bind(late)
+    .bind(device)
+    .execute(setup.pool())
+    .await
+    .expect("decide late");
+    setup.events.notify();
+    assert_eq!(parsed(finished(task).await), Err(Fault::Invalid));
+    assert_eq!(
+        of(&setup, late).await.last(),
+        Some(&entry("error", late, device, "invalid"))
+    );
+    assert_eq!(schedules(&setup).await, 1);
+
+    // Revoking the approving device cancels only its schedules.
+    let (theirs, _) = approved(&setup, main, &reminder("theirs", 900), other).await;
+    let listed = schedule(&setup, json!({"op": "list"})).await.expect("list");
+    assert_eq!(ids(&listed), [kept, theirs]);
+    Auth::new(setup.pool().clone())
+        .revoke(other)
+        .await
+        .expect("revoke the approving device");
+    assert_eq!(stored(&setup, theirs).await, None);
+    let listed = schedule(&setup, json!({"op": "list"})).await.expect("list");
+    assert_eq!(ids(&listed), [kept]);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn schedules_page_soonest_first_up_to_the_cap() {
+    let setup = Setup::start().await;
+    let device = setup.device.id;
+    let main = Thread::main(&setup);
+
+    // 62 stored ones due in two hours and later, then two created ones due
+    // sooner, the later one soonest.
+    sqlx::query(
+        "WITH a AS (INSERT INTO croffle.approvals \
+             (session_id, requested_by, action, state, decided_by, decided_at) \
+         SELECT $1, $2, 'fixture ' || g, 'approved', $2, now() \
+         FROM generate_series(1, 62) g RETURNING id) \
+         INSERT INTO croffle.schedules \
+             (session_id, device_id, approval_id, kind, body, due_at, zone, recurrence) \
+         SELECT $1, $2, id, 'reminder', 'fixture', \
+             now() + make_interval(secs => (7200 + id * 60)::float8), 'UTC', 'once' \
+         FROM a",
+    )
+    .bind(setup.session)
+    .bind(device)
+    .execute(setup.pool())
+    .await
+    .expect("store fixtures");
+    let fixtures: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM croffle.schedules WHERE session_id = $1 ORDER BY due_at, id",
+    )
+    .bind(setup.session)
+    .fetch_all(setup.pool())
+    .await
+    .expect("read fixture order");
+    let (r0, _) = approved(&setup, main, &reminder("r0", 600), device).await;
+    let (r1, _) = approved(&setup, main, &reminder("r1", 300), device).await;
+    let soonest: Vec<i64> = [r1, r0].into_iter().chain(fixtures).collect();
+
+    let first = schedule(&setup, json!({"op": "list"})).await.expect("list");
+    assert_eq!(ids(&first), soonest[..10]);
+    assert_eq!(first["next"], 10);
+    assert_eq!(
+        first["schedules"][0],
+        json!({"id": soonest[0], "kind": "reminder", "text": "r1",
+               "at": first["schedules"][0]["at"], "zone": "UTC", "repeat": "once",
+               "every_seconds": null, "wake": true})
+    );
+    let (mut listed, mut ats) = (Vec::new(), Vec::new());
+    let mut next = json!(0);
+    while let Some(offset) = next.as_i64() {
+        let page = schedule(&setup, json!({"op": "list", "offset": offset}))
+            .await
+            .expect("list page");
+        listed.extend(ids(&page));
+        ats.extend(
+            page["schedules"]
+                .as_array()
+                .expect("schedules")
+                .iter()
+                .map(|schedule| schedule["at"].as_str().expect("at").to_owned()),
+        );
+        next = page["next"].clone();
+    }
+    assert_eq!(listed, soonest);
+    assert!(ats.is_sorted(), "{ats:?}");
+    let last = schedule(&setup, json!({"op": "list", "limit": 3, "offset": 62}))
+        .await
+        .expect("last page");
+    assert_eq!(ids(&last), soonest[62..]);
+    assert_eq!(last["next"], Value::Null);
+    assert_eq!(
+        last["schedules"][0]["wake"], false,
+        "a reminder stored before waking ones stays plain"
+    );
+
+    // The 65th asks nothing.
+    let asked = approvals(&setup).await;
+    assert_eq!(
+        unasked(&setup, main, &reminder("one too many", 600)).await,
+        Err(Fault::Limited)
+    );
+    assert_eq!(approvals(&setup).await, asked);
+
+    // A cancellation asks nothing and frees a place.
+    let cancelled = schedule(&setup, json!({"op": "cancel", "id": soonest[5]}))
+        .await
+        .expect("cancel");
+    assert_eq!(cancelled, json!({"id": soonest[5], "cancelled": true}));
+    assert_eq!(approvals(&setup).await, asked);
+    assert_eq!(stored(&setup, soonest[5]).await, None);
+    assert_eq!(
+        schedule(&setup, json!({"op": "cancel", "id": soonest[5]})).await,
+        Err(Fault::Invalid)
+    );
+    let page = schedule(&setup, json!({"op": "list", "limit": 2, "offset": 4}))
+        .await
+        .expect("list");
+    assert_eq!(ids(&page), [soonest[4], soonest[6]]);
+    assert_eq!(page["next"], 6);
+    let (replaced, _) = approved(&setup, main, &reminder("replaced", 60), device).await;
+    let first = schedule(&setup, json!({"op": "list", "limit": 1}))
+        .await
+        .expect("list");
+    assert_eq!(ids(&first), [replaced]);
+    assert_eq!(schedules(&setup).await, 64);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn foreign_and_malformed_requests_change_nothing() {
+    let setup = Setup::start().await;
+    let device = setup.device.id;
+    let main = Thread::main(&setup);
+
+    // Another chat's schedule is neither listed nor cancelled here.
+    let second = Thread::second(&setup).await;
+    let (foreign, _) = approved(&setup, second, &reminder("elsewhere", 600), device).await;
+    let listed = schedule(&setup, json!({"op": "list"})).await.expect("list");
+    assert_eq!(listed, json!({"schedules": [], "next": null}));
+    for id in [foreign, foreign + 1000] {
+        assert_eq!(
+            schedule(&setup, json!({"op": "cancel", "id": id})).await,
+            Err(Fault::Invalid),
+            "{id}"
+        );
+    }
+    assert!(stored(&setup, foreign).await.is_some());
+    let theirs = parsed(finished(spawn_in(&setup, second, &json!({"op": "list"}))).await)
+        .expect("list there");
+    assert_eq!(ids(&theirs), [foreign]);
+
+    // Only a legacy reminder of this chat is upgraded.
+    let plain = legacy(&setup, device, None, "reminder", "plain", 600, None).await;
+    let prompt = legacy(&setup, device, None, "prompt", "Report.", 600, None).await;
+    let (waking, _) = approved(&setup, main, &reminder("awake", 600), device).await;
+
+    let (asked, kept) = (approvals(&setup).await, schedules(&setup).await);
+    let at = day(&setup, "Asia/Seoul", "2 days 09:00").await;
+    let saturday = next_weekday(&setup, "Asia/Seoul", 6).await;
+    let create = |extra: Value| {
+        let mut request = json!({"op": "create", "kind": "reminder", "text": "x"});
+        request
+            .as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("object").clone());
+        request
+    };
+    for request in [
+        json!({"op": "now", "zone": "Mars/Olympus"}),
+        json!({"op": "now", "zone": "+09:00"}),
+        json!({"op": "now", "verbose": true}),
+        json!({"op": "update", "id": foreign}),
+        json!({"kind": "reminder", "text": "x", "after_seconds": 60}),
+        json!({"op": "create", "kind": "alarm", "text": "x", "after_seconds": 60}),
+        json!({"op": "create", "text": "x", "after_seconds": 60}),
+        json!({"op": "create", "kind": "reminder", "after_seconds": 60}),
+        json!({"op": "create", "kind": "reminder", "text": "", "after_seconds": 60}),
+        json!({"op": "create", "kind": "reminder", "text": "  \n", "after_seconds": 60}),
+        json!({"op": "create", "kind": "reminder", "text": "x".repeat(2049), "after_seconds": 60}),
+        json!({"op": "create", "kind": "reminder", "text": "가".repeat(683), "after_seconds": 60}),
+        create(json!({})),
+        create(json!({"at": at, "after_seconds": 60})),
+        create(json!({"at": format!("{at}+09:00"), "zone": "Asia/Seoul"})),
+        create(json!({"at": format!("{at}Z")})),
+        create(json!({"at": at.replace('T', " ")})),
+        create(json!({"at": &at[..16]})),
+        create(json!({"at": "2030-02-30T09:00:00"})),
+        create(json!({"at": at, "zone": "Mars/Olympus"})),
+        create(json!({"after_seconds": 0})),
+        create(json!({"after_seconds": -5})),
+        create(json!({"after_seconds": 31_536_001})),
+        create(json!({"after_seconds": 1.5})),
+        create(json!({"after_seconds": "60"})),
+        create(json!({"after_seconds": 60, "repeat": "monthly"})),
+        create(json!({"at": at, "zone": "Asia/Seoul", "repeat": "interval"})),
+        create(json!({"at": at, "zone": "Asia/Seoul", "repeat": "interval", "every_seconds": 899})),
+        create(
+            json!({"at": at, "zone": "Asia/Seoul", "repeat": "interval", "every_seconds": 31_536_001}),
+        ),
+        create(json!({"at": at, "zone": "Asia/Seoul", "repeat": "daily", "every_seconds": 900})),
+        create(json!({"at": at, "zone": "Asia/Seoul", "every_seconds": 900})),
+        create(json!({"at": saturday, "zone": "Asia/Seoul", "repeat": "weekdays"})),
+        create(json!({"after_seconds": 60, "approved": true})),
+        json!({"op": "list", "limit": 0}),
+        json!({"op": "list", "limit": 11}),
+        json!({"op": "list", "offset": -1}),
+        json!({"op": "list", "session": second.session}),
+        json!({"op": "list", "session_id": second.session}),
+        json!({"op": "list", "bot_id": setup.bot}),
+        json!({"op": "cancel"}),
+        json!({"op": "cancel", "id": foreign.to_string()}),
+        json!({"op": "cancel", "id": foreign, "session_id": second.session}),
+        json!({"op": "upgrade"}),
+        json!({"op": "upgrade", "id": plain.to_string()}),
+        json!({"op": "upgrade", "id": plain, "after_seconds": 60}),
+        json!({"op": "upgrade", "id": plain, "text": "changed"}),
+        json!({"op": "upgrade", "id": plain, "wake": true}),
+        upgrade(foreign),
+        upgrade(foreign + 1000),
+        upgrade(prompt),
+        upgrade(waking),
+    ] {
+        assert_eq!(
+            unasked(&setup, main, &request).await,
+            Err(Fault::Invalid),
+            "{request}"
+        );
+    }
+    assert_eq!(
+        parsed(
+            setup
+                .execute(r#"/schedule {"op":"cancel","id":1,"id":2}"#)
+                .await
+        ),
+        Err(Fault::Invalid),
+        "duplicate fields"
+    );
+    assert_eq!(
+        (approvals(&setup).await, schedules(&setup).await),
+        (asked, kept),
+        "malformed requests ask and store nothing"
+    );
+    assert!(stored(&setup, foreign).await.is_some());
+    assert_eq!(woken(&setup, plain).await, Some((false, None)));
+    assert_eq!(woken(&setup, prompt).await, Some((false, None)));
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn automatic_turns_cannot_create_or_cancel() {
+    let setup = Setup::start().await;
+    let device = setup.device.id;
+    let (id, _) = approved(&setup, Thread::main(&setup), &reminder("kept", 600), device).await;
+    let plain = legacy(&setup, device, None, "reminder", "plain", 700, None).await;
+
+    // A scheduled prompt's turn may read the clock and the list only.
+    let (bot, session) = (setup.bot, setup.session);
+    let scheduled = appended(&setup, bot, session, "scheduled", "Check the deploy.").await;
+    let turn = appended(&setup, bot, session, "ai_started", &scheduled.to_string()).await;
+    setup.update(turn, false, HOUR).await;
+    let automatic = Thread {
+        turn,
+        ..Thread::main(&setup)
+    };
+    let asked = approvals(&setup).await;
+    let before = setup.log().await.len();
+    assert_eq!(
+        unasked(&setup, automatic, &reminder("again", 600)).await,
+        Err(Fault::Forbidden)
+    );
+    assert_eq!(
+        unasked(&setup, automatic, &json!({"op": "cancel", "id": id})).await,
+        Err(Fault::Forbidden)
+    );
+    assert_eq!(
+        unasked(&setup, automatic, &upgrade(plain)).await,
+        Err(Fault::Forbidden)
+    );
+    assert_eq!(
+        setup.log().await[before..],
+        [
+            entry("error", 0, device, "forbidden"),
+            entry("ai_tool", 0, device, "/schedule cancel"),
+            entry("error", 0, device, "forbidden"),
+            entry("error", 0, device, "forbidden"),
+        ]
+    );
+    assert_eq!(approvals(&setup).await, asked);
+    assert!(stored(&setup, id).await.is_some());
+    assert_eq!(woken(&setup, plain).await, Some((false, None)));
+    let listed = unasked(&setup, automatic, &json!({"op": "list"}))
+        .await
+        .expect("list");
+    assert_eq!(ids(&listed), [id, plain]);
+    let now = unasked(&setup, automatic, &json!({"op": "now"}))
+        .await
+        .expect("now");
+    assert_eq!(now["zone"], "UTC");
+
+    // So may a reminder's check-back turn: it quotes the user, it is
+    // not the user.
+    let check_back = appended(&setup, bot, session, "check_back", "kept").await;
+    let turn = appended(&setup, bot, session, "ai_started", &check_back.to_string()).await;
+    setup.update(turn, false, HOUR).await;
+    let woken_turn = Thread {
+        turn,
+        ..Thread::main(&setup)
+    };
+    for request in [
+        reminder("again", 600),
+        json!({"op": "cancel", "id": id}),
+        upgrade(plain),
+    ] {
+        assert_eq!(
+            unasked(&setup, woken_turn, &request).await,
+            Err(Fault::Forbidden),
+            "{request}"
+        );
+    }
+    assert_eq!(approvals(&setup).await, asked);
+    assert_eq!(schedules(&setup).await, 2);
+    assert_eq!(woken(&setup, plain).await, Some((false, None)));
+
+    // A turn the user started again may.
+    let user = appended(&setup, bot, session, "user", "Cancel it.").await;
+    let turn = appended(&setup, bot, session, "ai_started", &user.to_string()).await;
+    setup.update(turn, false, HOUR).await;
+    let answered = unasked(
+        &setup,
+        Thread {
+            turn,
+            ..Thread::main(&setup)
+        },
+        &json!({"op": "cancel", "id": id}),
+    )
+    .await;
+    assert_eq!(answered, Ok(json!({"id": id, "cancelled": true})));
+    assert_eq!(schedules(&setup).await, 1);
+    setup.harness.finish().await;
+}
+
+/// In auto mode a creation asks no one: the exact schedule is stored with
+/// an approved row bound to the requesting device, the turn, and the time
+/// of the call, and logged as an ordinary tool call. Automatic turns still
+/// neither create nor cancel.
+#[tokio::test]
+async fn auto_mode_binds_schedules_to_the_requesting_device() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let device = setup.device.id;
+    let before = setup.log().await.len();
+    let created = schedule(&setup, reminder("물 마시기", 60))
+        .await
+        .expect("created");
+    let id = created["id"].as_i64().expect("schedule ID");
+    assert_eq!(
+        (&created["kind"], &created["text"], &created["repeat"]),
+        (&json!("reminder"), &json!("물 마시기"), &json!("once"))
+    );
+    assert_eq!(
+        setup.log().await[before..],
+        [
+            entry("ai_tool", 0, device, "/schedule create"),
+            entry("result", 0, device, "ok"),
+        ],
+        "no approval events"
+    );
+    let row = stored(&setup, id).await.expect("stored");
+    assert_eq!((row.0, row.1), (setup.session, device));
+    assert_eq!(created["wake"], true);
+    assert_eq!(woken(&setup, id).await, Some((true, Some(setup.turn))));
+    let (state, requested_by, decided_by, ai_turn, delay): (
+        String,
+        i64,
+        Option<i64>,
+        Option<i64>,
+        f64,
+    ) = sqlx::query_as(
+        "SELECT a.state, a.requested_by, a.decided_by, a.ai_turn, \
+                extract(epoch FROM s.due_at - a.decided_at)::float8 \
+         FROM croffle.schedules s JOIN croffle.approvals a ON a.id = s.approval_id \
+         WHERE s.id = $1",
+    )
+    .bind(id)
+    .fetch_one(setup.pool())
+    .await
+    .expect("read binding");
+    assert_eq!(
+        (state.as_str(), requested_by, decided_by, ai_turn),
+        ("approved", device, Some(device), Some(setup.turn))
+    );
+    assert!(
+        (60.0..=61.0).contains(&delay),
+        "due {delay}s after the call"
+    );
+    shows(
+        &requested(&setup, row.2).await,
+        &[
+            "\nafter: 60 seconds from approval\n",
+            "\nrepeat: once\n",
+            &format!("\ntext ({} bytes):\n물 마시기", "물 마시기".len()),
+        ],
+    );
+    let pending: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM croffle.approvals WHERE state = 'pending'")
+            .fetch_one(setup.pool())
+            .await
+            .expect("count pending");
+    assert_eq!(pending, 0);
+
+    // A refused creation stores no approval.
+    let asked = approvals(&setup).await;
+    let past = from_now(&setup, "UTC", "-1 hour").await;
+    assert_eq!(
+        schedule(
+            &setup,
+            json!({"op": "create", "kind": "reminder", "text": "late", "at": past})
+        )
+        .await,
+        Err(Fault::Invalid)
+    );
+    assert_eq!(approvals(&setup).await, asked);
+
+    // A legacy reminder still needs its own upgrade call, which the
+    // requesting device's call grants; it keeps the original request.
+    let (bot, session) = (setup.bot, setup.session);
+    let user = appended(&setup, bot, session, "user", "Remind me to stretch.").await;
+    let earlier = appended(&setup, bot, session, "ai_started", &user.to_string()).await;
+    let stretch = legacy(
+        &setup,
+        device,
+        Some(earlier),
+        "reminder",
+        "stretch",
+        600,
+        None,
+    )
+    .await;
+    let (_, original) = sponsor(&setup, stretch).await.expect("legacy reminder");
+    let before = setup.log().await.len();
+    let upgraded = schedule(&setup, upgrade(stretch)).await.expect("upgraded");
+    assert_eq!(
+        (&upgraded["id"], &upgraded["text"], &upgraded["wake"]),
+        (&json!(stretch), &json!("stretch"), &json!(true))
+    );
+    assert_eq!(
+        setup.log().await[before..],
+        [
+            entry("ai_tool", 0, device, "/schedule upgrade"),
+            entry("result", 0, device, "ok"),
+        ]
+    );
+    assert_eq!(woken(&setup, stretch).await, Some((true, Some(earlier))));
+    let (sponsored, approval) = sponsor(&setup, stretch).await.expect("upgraded");
+    assert_eq!(sponsored, device);
+    assert_ne!(approval, original, "bound to its own approved row");
+    assert_eq!(
+        sqlx::query_as::<_, (String, Option<i64>, Option<i64>)>(
+            "SELECT state, decided_by, ai_turn FROM croffle.approvals WHERE id = $1"
+        )
+        .bind(approval)
+        .fetch_one(setup.pool())
+        .await
+        .expect("read binding"),
+        ("approved".to_owned(), Some(device), Some(setup.turn))
+    );
+
+    // Neither a scheduled prompt's nor a reminder's check-back turn
+    // creates, cancels, or upgrades.
+    let plain = legacy(&setup, device, None, "reminder", "plain", 600, None).await;
+    let asked = approvals(&setup).await;
+    let scheduled = appended(&setup, bot, session, "scheduled", "Check the deploy.").await;
+    let check_back = appended(&setup, bot, session, "check_back", "물 마시기").await;
+    for cause in [scheduled, check_back] {
+        let turn = appended(&setup, bot, session, "ai_started", &cause.to_string()).await;
+        setup.update(turn, false, HOUR).await;
+        let automatic = Thread {
+            turn,
+            ..Thread::main(&setup)
+        };
+        for request in [
+            reminder("again", 600),
+            json!({"op": "cancel", "id": id}),
+            upgrade(plain),
+        ] {
+            assert_eq!(
+                unasked(&setup, automatic, &request).await,
+                Err(Fault::Forbidden),
+                "{request}"
+            );
+        }
+    }
+    assert_eq!(approvals(&setup).await, asked);
+    assert_eq!(schedules(&setup).await, 3);
+    assert_eq!(woken(&setup, plain).await, Some((false, None)));
+    assert!(
+        setup
+            .log()
+            .await
+            .iter()
+            .all(|(kind, ..)| !kind.starts_with("approval_")),
+        "nothing asked"
+    );
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn devices_list_and_cancel_without_the_ai() {
+    let setup = Setup::start().await;
+    let device = setup.device.id;
+    let main = Thread::main(&setup);
+    let (fired, _) = approved(&setup, main, &reminder("stand up", 600), device).await;
+    let (dropped, _) = approved(&setup, main, &reminder("skipped", 600), device).await;
+    let at = day(&setup, "UTC", "2 days 09:00").await;
+    let daily = json!({"op": "create", "kind": "prompt", "text": "Report the costs.",
+                       "at": at, "repeat": "daily"});
+    let (recurring, _) = approved(&setup, main, &daily, device).await;
+    let second = Thread::second(&setup).await;
+    let (foreign, _) = approved(&setup, second, &reminder("elsewhere", 600), device).await;
+    let session = setup.session;
+
+    // Any active device lists a chat's schedules as the tool does.
+    let listed = schedule(&setup, json!({"op": "list"})).await.expect("list");
+    assert_eq!(ids(&listed).len(), 3);
+    let key = setup.other.key.as_str();
+    let response = post(
+        &setup,
+        Some(key),
+        &json!({"session_id": session, "op": "list"}),
+    )
+    .await;
+    assert_eq!(body(&response), listed);
+    let page = schedule(&setup, json!({"op": "list", "limit": 1, "offset": 1}))
+        .await
+        .expect("list page");
+    let response = post(
+        &setup,
+        Some(key),
+        &json!({"session_id": session, "op": "list", "limit": 1, "offset": 1}),
+    )
+    .await;
+    assert_eq!(body(&response), page);
+
+    // Nodes, unauthenticated callers, creations, and other chats' IDs
+    // change nothing.
+    let cancel = json!({"session_id": session, "op": "cancel", "id": recurring});
+    for request in [json!({"session_id": session, "op": "list"}), cancel] {
+        post(&setup, Some(setup.node.key.as_str()), &request)
+            .await
+            .assert_json(403, r#"{"error":"forbidden"}"#);
+        post(&setup, None, &request)
+            .await
+            .assert_json(401, r#"{"error":"unauthorized"}"#);
+    }
+    let asked = approvals(&setup).await;
+    for request in [
+        json!({"session_id": session, "op": "create", "kind": "reminder", "text": "x",
+               "after_seconds": 60}),
+        json!({"session_id": session, "op": "cancel", "id": foreign}),
+        json!({"session_id": session, "op": "list", "limit": 11}),
+        json!({"session_id": session, "op": "upgrade", "id": fired}),
+        json!({"op": "list"}),
+    ] {
+        post(&setup, Some(key), &request)
+            .await
+            .assert_json(400, r#"{"error":"invalid"}"#);
+    }
+    assert_eq!(approvals(&setup).await, asked);
+    assert_eq!(schedules(&setup).await, 4);
+
+    // A cancelled recurring prompt and reminder are gone at once.
+    for id in [recurring, dropped] {
+        let request = json!({"session_id": session, "op": "cancel", "id": id});
+        let response = post(&setup, Some(key), &request).await;
+        assert_eq!(body(&response), json!({"id": id, "cancelled": true}));
+        post(&setup, Some(key), &request)
+            .await
+            .assert_json(400, r#"{"error":"invalid"}"#);
+        assert_eq!(stored(&setup, id).await, None);
+    }
+    assert!(stored(&setup, foreign).await.is_some());
+
+    // Once due, only the reminder still active fires: as the check-back
+    // turn it wakes, once the chat is free. Without an AI that turn fails,
+    // and the note itself stays in the chat.
+    sqlx::query("UPDATE croffle.schedules SET due_at = now() - interval '1 second' WHERE id = $1")
+        .bind(fired)
+        .execute(setup.pool())
+        .await
+        .expect("make due");
+    assert_eq!(
+        croffle_engine::chat::schedule::pass(&setup.chat, &setup.channels).await,
+        Ok(0),
+        "the chat's turn still runs"
+    );
+    assert!(stored(&setup, fired).await.is_some());
+    setup.update(setup.turn, false, -1.0).await;
+    let delivered = croffle_engine::chat::schedule::pass(&setup.chat, &setup.channels)
+        .await
+        .expect("deliver due schedules");
+    assert_eq!(delivered, 1);
+    let log = setup.log().await;
+    let reminders: Vec<String> = log
+        .iter()
+        .filter(|(kind, ..)| ["reminder", "scheduled", "check_back"].contains(&kind.as_str()))
+        .map(|(kind, approval, actor, text)| format!("{kind} {approval} {actor} {text}"))
+        .collect();
+    assert_eq!(reminders, [format!("check_back 0 {device} stand up")]);
+    let at = log
+        .iter()
+        .position(|(kind, ..)| kind == "check_back")
+        .expect("check-back");
+    let check_back: i64 = sqlx::query_scalar(
+        "SELECT max(cursor) FROM croffle.events WHERE session_id = $1 AND kind = 'check_back'",
+    )
+    .bind(session)
+    .fetch_one(setup.pool())
+    .await
+    .expect("read check-back cursor");
+    assert_eq!(
+        log[at + 1],
+        entry("ai_started", 0, device, &check_back.to_string())
+    );
+    assert_eq!(
+        log.last().map(|(kind, ..)| kind.as_str()),
+        Some("ai_failed"),
+        "{log:?}"
+    );
+    assert!(!log[at..].iter().any(|(kind, ..)| kind == "user"));
+    assert_eq!(stored(&setup, fired).await, None);
+    assert_eq!(
+        croffle_engine::chat::schedule::pass(&setup.chat, &setup.channels).await,
+        Ok(0)
+    );
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn legacy_reminders_upgrade_only_as_approved() {
+    let setup = Setup::start().await;
+    let (device, other) = (setup.device.id, setup.other.id);
+    let main = Thread::main(&setup);
+    let (bot, session) = (setup.bot, setup.session);
+    let pass = || croffle_engine::chat::schedule::pass(&setup.chat, &setup.channels);
+
+    // Approved in an earlier turn, before reminders woke the AI.
+    let user = appended(&setup, bot, session, "user", "Remind me hourly to drink.").await;
+    let earlier = appended(&setup, bot, session, "ai_started", &user.to_string()).await;
+    let hourly = legacy(
+        &setup,
+        device,
+        Some(earlier),
+        "reminder",
+        TEXT,
+        600,
+        Some(3600),
+    )
+    .await;
+    let (_, original) = sponsor(&setup, hourly).await.expect("legacy reminder");
+    let listed = schedule(&setup, json!({"op": "list"})).await.expect("list");
+    let view = listed["schedules"][0].clone();
+    assert_eq!(
+        (
+            &view["id"],
+            &view["wake"],
+            &view["repeat"],
+            &view["every_seconds"]
+        ),
+        (
+            &json!(hourly),
+            &json!(false),
+            &json!("interval"),
+            &json!(3600)
+        )
+    );
+    let at = view["at"].as_str().expect("at").to_owned();
+
+    // The device sees which reminder wakes the AI from now on, with its
+    // unchanged time and text; a denial keeps it plain.
+    let (task, denied) = asking(&setup, main, &upgrade(hourly)).await;
+    let text = requested(&setup, denied).await;
+    assert!(
+        text.starts_with(&format!(
+            "/schedule upgrade reminder {hourly} in this chat."
+        )),
+        "{text}"
+    );
+    shows(
+        &text,
+        &[
+            &format!("\nat: {at}\n"),
+            "\nzone: UTC\n",
+            "\nrepeat: interval every 3600 seconds\n",
+        ],
+    );
+    assert!(
+        text.ends_with(&format!("\ntext ({} bytes):\n{TEXT}", TEXT.len())),
+        "the whole text comes last: {text}"
+    );
+    assert_eq!(setup.chat.decide(other, denied, false).await, Ok(None));
+    assert_eq!(parsed(finished(task).await), Err(Fault::Forbidden));
+    assert_eq!(woken(&setup, hourly).await, Some((false, None)));
+    assert_eq!(sponsor(&setup, hourly).await, Some((device, original)));
+
+    // An occurrence delivered while the upgrade waits is plain text, and
+    // the approval comes too late: the reminder stays as it was.
+    let (task, raced) = asking(&setup, main, &upgrade(hourly)).await;
+    sqlx::query(
+        "UPDATE croffle.schedules SET due_at = due_at - interval '601 seconds' WHERE id = $1",
+    )
+    .bind(hourly)
+    .execute(setup.pool())
+    .await
+    .expect("make due");
+    assert_eq!(pass().await, Ok(1));
+    assert_eq!(setup.chat.decide(other, raced, true).await, Ok(None));
+    assert_eq!(parsed(finished(task).await), Err(Fault::Conflict));
+    assert_eq!(
+        of(&setup, raced).await.last(),
+        Some(&entry("error", raced, other, "conflict"))
+    );
+    assert_eq!(woken(&setup, hourly).await, Some((false, None)));
+    assert_eq!(sponsor(&setup, hourly).await, Some((device, original)));
+    let plain: Vec<(String, i64, i64, String)> = setup
+        .log()
+        .await
+        .into_iter()
+        .filter(|(kind, ..)| kind == "reminder" || kind == "check_back")
+        .collect();
+    assert_eq!(plain, [entry("reminder", 0, device, TEXT)]);
+
+    // So is one cancelled while its upgrade waits.
+    let once = legacy(&setup, device, Some(earlier), "reminder", "once", 600, None).await;
+    let (task, gone) = asking(&setup, main, &upgrade(once)).await;
+    let cancel = json!({"session_id": session, "op": "cancel", "id": once});
+    assert_eq!(
+        body(&post(&setup, Some(setup.other.key.as_str()), &cancel).await),
+        json!({"id": once, "cancelled": true})
+    );
+    assert_eq!(setup.chat.decide(other, gone, true).await, Ok(None));
+    assert_eq!(parsed(finished(task).await), Err(Fault::Conflict));
+    assert_eq!(stored(&setup, once).await, None);
+
+    // Approved again, it wakes the AI on its unchanged timing. The new
+    // decider sponsors it, and it still remembers the request it was
+    // first approved for.
+    let listed = schedule(&setup, json!({"op": "list"})).await.expect("list");
+    let mut view = listed["schedules"][0].clone();
+    assert_eq!(view["id"], hourly);
+    let due = stored(&setup, hourly).await.expect("hourly").8;
+    let (task, approval) = asking(&setup, main, &upgrade(hourly)).await;
+    assert_eq!(setup.chat.decide(other, approval, true).await, Ok(None));
+    let upgraded = parsed(finished(task).await).expect("upgraded");
+    view["wake"] = json!(true);
+    assert_eq!(upgraded, view);
+    assert_eq!(
+        of(&setup, approval).await.last(),
+        Some(&entry(
+            "result",
+            approval,
+            other,
+            &format!("schedule {hourly} upgraded")
+        ))
+    );
+    assert_eq!(woken(&setup, hourly).await, Some((true, Some(earlier))));
+    assert_eq!(sponsor(&setup, hourly).await, Some((other, approval)));
+    assert_eq!(stored(&setup, hourly).await.expect("hourly").8, due);
+    let listed = schedule(&setup, json!({"op": "list"})).await.expect("list");
+    assert_eq!(listed["schedules"][0], view);
+
+    // Once is enough, and it leaves with its new sponsor.
+    let asked = approvals(&setup).await;
+    assert_eq!(
+        unasked(&setup, main, &upgrade(hourly)).await,
+        Err(Fault::Invalid)
+    );
+    assert_eq!(approvals(&setup).await, asked);
+    Auth::new(setup.pool().clone())
+        .revoke(other)
+        .await
+        .expect("revoke the new sponsor");
+    assert_eq!(stored(&setup, hourly).await, None);
+    setup.harness.finish().await;
+}
+
+/// Over the automatic fallback, a reminder waits while its bot's saved
+/// policy keeps schedules manual; a policy saved meanwhile decides the next
+/// creation of the same turn and approves nothing. The turn the reminder
+/// wakes still creates nothing and asks for its risky commands under the
+/// bot's policy.
+#[tokio::test]
+async fn reminders_follow_their_bots_saved_policy() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (device, other) = (setup.device.id, setup.other.id);
+    let main = Thread::main(&setup);
+    setup.store_approvals(setup.bot, &["schedules"]).await;
+    let (held_task, held) = asking(&setup, main, &reminder("stretch", 600)).await;
+
+    setup.store_approvals(setup.bot, &[]).await;
+    let created = unasked(&setup, main, &reminder("drink water", 600))
+        .await
+        .expect("created");
+    let id = created["id"].as_i64().expect("schedule ID");
+    assert_eq!(sponsor(&setup, id).await.map(|(by, _)| by), Some(device));
+    assert_eq!(woken(&setup, id).await, Some((true, Some(setup.turn))));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!held_task.is_finished(), "a saved policy approves nothing");
+    assert_eq!(setup.approval(held).await, ("pending".to_owned(), None));
+    assert_eq!(setup.chat.decide(other, held, true).await, Ok(None));
+    let stretch = parsed(finished(held_task).await).expect("created")["id"]
+        .as_i64()
+        .expect("schedule ID");
+    assert_eq!(sponsor(&setup, stretch).await, Some((other, held)));
+
+    // The turn the reminder wakes.
+    let (bot, session) = (setup.bot, setup.session);
+    let check_back = appended(&setup, bot, session, "check_back", "stretch").await;
+    let turn = appended(&setup, bot, session, "ai_started", &check_back.to_string()).await;
+    setup.update(turn, false, HOUR).await;
+    let asked = approvals(&setup).await;
+    assert_eq!(
+        unasked(&setup, Thread { turn, ..main }, &reminder("again", 600)).await,
+        Err(Fault::Forbidden)
+    );
+    assert_eq!(approvals(&setup).await, asked);
+    setup.store_approvals(bot, &["commands"]).await;
+    let task = setup.spawn(turn, RISKY);
+    let denied = setup.pending(turn, held).await;
+    assert_eq!(requested(&setup, denied).await, RISKY);
+    assert_eq!(setup.chat.decide(device, denied, false).await, Ok(None));
+    assert_eq!(finished(task).await, Err(Fault::Forbidden));
+    assert_eq!(schedules(&setup).await, 2);
+    setup.harness.finish().await;
+}

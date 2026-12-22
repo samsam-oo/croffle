@@ -15,9 +15,23 @@
   delivery destination, op names, fields, limits, approval, delivery,
   and missed-occurrence rules) is drafted for this change and not
   approved by the owner.
+- Amended in part by: [0046](0046-automatic-approval-by-default.md)
+  (proposed), only where item 4 makes every `create` wait for a live
+  approval and item 7 and Consequences have a scheduled turn's risky
+  actions wait for one: both hold with `CROFFLE_APPROVAL_MODE=manual`.
+  In the default `auto` mode a `create` is stored at once, still bound
+  to an approved row naming the turn's device, and a scheduled turn's
+  risky actions run unattended. Item 6 (no create or cancel in a
+  scheduled turn) stands, as does the rest of this ADR.
 - Amended in part by: [0047](0047-chat-explorer-and-group-chats.md)
   (proposed): `/schedule` is refused in group chats, so schedules belong
   to direct chats only. The rest of this ADR stands.
+- Amended in part by:
+  [0063](0063-group-chat-bots-with-direct-chat-tools.md) (proposed;
+  the owner directed on 2026-12-20 that a bot in a group chat has the
+  same permissions as in a direct chat): `/schedule` works in group
+  chats as in direct chats; a schedule is delivered in its group and
+  runs as the bot that created it.
 
 ## Context
 

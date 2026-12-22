@@ -45,6 +45,16 @@
   `bot_id` no longer marks an asked member's turn, since the members
   of a batch share one `user` event; the engine decides a question
   while running the first turn, not from stored events.
+- Amended in part by:
+  [0085](0085-lead-answers-and-may-bring-in-others.md) (proposed; the
+  owner asked on 2026-12-22 that the lead answer at once and be able to
+  bring in others without a mention): in items 1 to 3 the turn that
+  alone answers the user's message may also call members with the
+  agent's `/room call`, which the guidance prefers to a leading mention;
+  called and mentioned members answer once each in the same single wave
+  after the reply. In item 5 a called member is told that it was brought
+  in to add its own part, not that it was asked a question. The rest
+  stands, and a leading mention with a question works as before.
 
 ## Context
 
