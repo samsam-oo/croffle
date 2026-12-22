@@ -21,22 +21,23 @@ export function TelemetryNotice({
   if (state === null || state.asked) {
     return null;
   }
+  // The question stays while the engine cannot be asked; the answer waits.
+  const disabled = telemetry.saving || telemetry.stale !== undefined;
   return (
     <Notice
-      tone="neutral"
-      role="region"
       label="Share usage and crash reports?"
+      lead="Share anonymous usage and crash reports?"
       actions={
         <>
           <Checkbox
             label="Send usage and crash reports"
             checked={share}
             onCheckedChange={setShare}
-            disabled={telemetry.saving}
+            disabled={disabled}
           />
           <Button
             size="sm"
-            disabled={telemetry.saving}
+            disabled={disabled}
             onClick={() => {
               telemetry.answer(share);
             }}
@@ -46,11 +47,10 @@ export function TelemetryNotice({
         </>
       }
     >
-      Help improve croffle with anonymous usage and crash reports?{" "}
       {REPORT_CONTENTS}{" "}
       {state.configured
-        ? "Change it any time in Settings."
-        : "This engine has no report endpoint, so nothing is sent until its operator sets one. Change it any time in Settings."}
+        ? "Change it later in Settings."
+        : "This engine has no report endpoint, so nothing is sent until its operator sets one."}
       {telemetry.failed ? " Could not save the choice. Try again." : null}
     </Notice>
   );

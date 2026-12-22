@@ -1,247 +1,539 @@
-import { Settings } from "lucide-react";
 import {
-  useEffect,
-  useId,
-  useState,
-  type ReactNode,
-  type SubmitEvent,
-} from "react";
+  Archive,
+  Bot as BotIcon,
+  BellRing,
+  Blocks,
+  KeyRound,
+  MessagesSquare,
+  Monitor,
+  MonitorSmartphone,
+  Palette,
+  Server,
+  Settings,
+  ShieldCheck,
+  Sparkles,
+  type LucideIcon,
+} from "lucide-react";
+import { useEffect, useMemo, useState, type ComponentProps } from "react";
 
 import {
+  Badge,
   Button,
-  Checkbox,
   Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
   DialogTrigger,
-  Input,
+  SettingsPage,
+  SettingsShell,
+  type SettingsShellItem,
+  type SettingsShellPlace,
+  type SettingsShellSection,
 } from "../../ui";
 import { AiSection } from "../ai/AiSection";
-import type { Bot } from "../connection";
-import * as api from "./api";
-import { REPORT_CONTENTS } from "./TelemetryNotice";
+import { AiSettings } from "../ai/aiSettings";
+import { HELPER_ID } from "../ai/HelperPage";
+import { BotAvatar } from "../bots/BotAvatar";
+import type { Bot, ChatTree, TreeChange } from "../connection";
+import { botLabels } from "../labels";
+import { DEVICES_DESCRIPTION, DevicesList } from "../shell/DevicesList";
+import { navigate, parseRouteId, useRouteParam } from "../shell/navigation";
+import type { Theme } from "../theme/useTheme";
+import { AppearancePage } from "./AppearancePage";
+import { ARCHIVE_ID, ArchivePage } from "./ArchivePage";
+import { BotIntegrations } from "./BotIntegrations";
+import { CHANNELS_ID } from "./ChannelDetail";
+import { ChannelsPage } from "./ChannelsPage";
+import {
+  APP_SHARING_ID,
+  CONNECTED_APPS_ID,
+  ConnectedApps,
+} from "./ConnectedApps";
+import { INTEGRATIONS_TARGET, IntegrationsPage } from "./IntegrationsPage";
+import { MCP_TARGET, McpPage } from "./McpPage";
+import {
+  NODES_ID,
+  NodesPage,
+  pendingNodes,
+  type NodesEngine,
+} from "./NodesPage";
+import { OlloPage } from "./OlloPage";
+import { PrivacyPage } from "./PrivacyPage";
 import type { Telemetry } from "./useTelemetry";
 
-/** One-use OLLO code shape the engine accepts. */
-const CODE = /^[A-Za-z0-9_-]{1,128}$/u;
-
-function hostedMessage(error: unknown): string {
-  switch (error instanceof api.ServiceError ? error.code : "") {
-    case "forbidden":
-      return "The code was rejected. Get a new code and try again.";
-    case "invalid":
-      return "Enter the code exactly as shown: letters, digits, - and _.";
-    case "conflict":
-      return "Already logged in.";
-    case "limited":
-      return "Too many attempts. Wait a moment and try again.";
-    default:
-      return "OLLO is unavailable right now. Everything else keeps working.";
-  }
-}
-
-function Section({
-  id,
-  title,
-  children,
-}: {
-  readonly id: string;
-  readonly title: string;
-  readonly children: ReactNode;
-}) {
-  return (
-    <section aria-labelledby={id} className="flex flex-col gap-2">
-      <h3 id={id} className="text-sm font-semibold text-foreground">
-        {title}
-      </h3>
-      {children}
-    </section>
-  );
-}
-
-function Problem({ children }: { readonly children: string | null }) {
-  return children === null ? null : (
-    <p role="alert" className="text-sm text-destructive">
-      {children}
-    </p>
-  );
-}
-
-function TelemetrySection({ telemetry }: { readonly telemetry: Telemetry }) {
-  const { state } = telemetry;
-  return (
-    <Section id="settings-telemetry" title="Usage and crash reports">
-      {state === null ? (
-        <p className="text-sm text-foreground">
-          Not available from this engine. Nothing is sent.
-        </p>
-      ) : (
-        <>
-          <Checkbox
-            label="Send usage and crash reports"
-            checked={state.asked && state.enabled}
-            disabled={telemetry.saving}
-            onCheckedChange={telemetry.choose}
-          />
-          <p className="text-sm text-foreground">
-            {REPORT_CONTENTS} The choice applies to every paired device.
-            {state.configured
-              ? ""
-              : " This engine has no report endpoint, so nothing is sent."}
-          </p>
-        </>
-      )}
-      <Problem>
-        {telemetry.failed ? "Could not save the choice. Try again." : null}
-      </Problem>
-    </Section>
-  );
-}
-
 /**
- * Optional OLLO login. The code is typed into a masked field, sent once,
- * and cleared at once; it is never stored or shown again.
+ * Every Settings page, in rail order. The rail, the search, and the mobile
+ * list all read this one list; each item ID is the element a search result
+ * scrolls to and highlights. Bot settings has a page per bot, listed under
+ * it in the menu; its items are those of a bot's page (see BOT_ITEMS).
  */
-function HostedSection({ engineKey }: { readonly engineKey: string }) {
-  const fieldId = useId();
-  const [state, setState] = useState<api.HostedState | null>(null);
-  const [missing, setMissing] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [code, setCode] = useState("");
+const PAGES: readonly {
+  id: string;
+  title: string;
+  group: string;
+  icon: LucideIcon;
+  items: readonly { id: string; title: string; keywords?: string }[];
+}[] = [
+  {
+    id: "appearance",
+    title: "Appearance",
+    group: "General",
+    icon: Palette,
+    items: [
+      {
+        id: "theme",
+        title: "Theme",
+        keywords: "light dark mode color colour night appearance look",
+      },
+    ],
+  },
+  {
+    id: "privacy",
+    title: "Privacy",
+    group: "General",
+    icon: ShieldCheck,
+    items: [
+      {
+        id: "reports",
+        title: "Usage and crash reports",
+        keywords: "telemetry analytics diagnostics statistics crash usage",
+      },
+    ],
+  },
+  {
+    id: "bot-settings",
+    title: "Bot settings",
+    group: "Intelligence",
+    icon: BotIcon,
+    items: [],
+  },
+  {
+    id: "ai-accounts",
+    title: "AI Accounts",
+    group: "Intelligence",
+    icon: KeyRound,
+    items: [
+      {
+        id: "accounts",
+        title: "AI accounts",
+        keywords:
+          "sign in login add rename remove check claude codex chatgpt cli",
+      },
+    ],
+  },
+  {
+    id: NODES_ID,
+    title: "Nodes",
+    group: "Connections",
+    icon: Monitor,
+    items: [
+      {
+        id: NODES_ID,
+        title: "Nodes",
+        keywords:
+          "add pair computer approve approval pending grant scopes shell files screen browser withdraw revoke offline status name rename",
+      },
+    ],
+  },
+  {
+    id: "devices",
+    title: "Devices",
+    group: "Connections",
+    icon: MonitorSmartphone,
+    items: [
+      {
+        id: "devices",
+        title: "Paired devices",
+        keywords: "revoke pairing phone browser node computer name rename",
+      },
+    ],
+  },
+  {
+    id: "mcp",
+    title: "MCP servers",
+    group: "Connections",
+    icon: Server,
+    items: [
+      {
+        id: MCP_TARGET,
+        title: "MCP servers",
+        keywords:
+          "mcp model context protocol remote tools server endpoint url streamable http add assign bots access remove oauth sign in login token client id scope connect reconnect disconnect",
+      },
+    ],
+  },
+  {
+    id: "integrations",
+    title: "Integrations",
+    group: "Connections",
+    icon: Blocks,
+    items: [
+      {
+        id: INTEGRATIONS_TARGET,
+        title: "Integrations",
+        keywords:
+          "composio api key project profile apps gmail google calendar github slack notion connected accounts label bots access connect reconnect disconnect revoke",
+      },
+    ],
+  },
+  {
+    id: CHANNELS_ID,
+    title: "Channels",
+    group: "Connections",
+    icon: MessagesSquare,
+    items: [
+      {
+        id: CHANNELS_ID,
+        title: "Channels",
+        keywords:
+          "discord slack bot token server room webhook hook incoming outgoing github signing secret mention keyword trigger thread reply direct message dm allow users roles typing reaction messenger answering bot memory profile",
+      },
+    ],
+  },
+  {
+    id: "ollo",
+    title: "OLLO",
+    group: "Connections",
+    icon: BellRing,
+    items: [
+      {
+        id: "ollo",
+        title: "OLLO login",
+        keywords: "push notifications one-time code hosted account log out",
+      },
+    ],
+  },
+  {
+    id: HELPER_ID,
+    title: "Helper model",
+    group: "Other",
+    icon: Sparkles,
+    items: [
+      {
+        id: HELPER_ID,
+        title: "Helper model",
+        keywords:
+          "ai account automatic luna name chats titles naming organize folders background",
+      },
+    ],
+  },
+  {
+    id: ARCHIVE_ID,
+    title: "Archived chats",
+    group: "Other",
+    icon: Archive,
+    items: [
+      {
+        id: ARCHIVE_ID,
+        title: "Archived chats",
+        keywords:
+          "archive restore unarchive hidden closed close group chats folders",
+      },
+    ],
+  },
+];
 
-  useEffect(() => {
-    let current = true;
-    api.getHosted(engineKey).then(
-      (fresh) => {
-        if (current) setState(fresh);
-      },
-      () => {
-        if (current) setMissing(true);
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [engineKey]);
+/**
+ * The settings of a bot's page, which a search opens on the chat's bot, else
+ * the first; listed only while there is a bot.
+ */
+const BOT_ITEMS: readonly SettingsShellItem[] = [
+  {
+    id: "order",
+    title: "Model order",
+    keywords:
+      "ai provider engine default model version auto custom account fallback priority order claude codex chatgpt connect effort reasoning thinking fast mode speed",
+  },
+  {
+    id: "approvals",
+    title: "Approvals",
+    keywords:
+      "approval mode auto manual allow ask permission permissions confirm risky commands files computer use channel messages soul skills schedules bot handoffs delegate",
+  },
+  {
+    id: CONNECTED_APPS_ID,
+    title: "Connected apps",
+    keywords:
+      "mcp url oauth external agents claude chatgpt permissions inbox tasks disconnect",
+  },
+  {
+    id: APP_SHARING_ID,
+    title: "Shared with apps",
+    keywords: "external profile description capabilities notes knowledge mcp",
+  },
+];
 
-  const run = (call: Promise<api.HostedState>) => {
-    setBusy(true);
-    setProblem(null);
-    call.then(
-      (fresh) => {
-        setState(fresh);
-        setBusy(false);
-      },
-      (error: unknown) => {
-        setProblem(hostedMessage(error));
-        setBusy(false);
-      },
-    );
-  };
-  const submit = (event: SubmitEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const entered = code.trim();
-    setCode("");
-    if (!CODE.test(entered)) {
-      setProblem(hostedMessage(new api.ServiceError("invalid")));
-      return;
-    }
-    run(api.login(engineKey, entered));
-  };
+/** The `settings` route of the list, `/settings`; a page's is its ID. */
+const LIST = "list";
+const BOT_SETTINGS = "bot-settings";
 
-  let body: ReactNode;
-  if (missing) {
-    body = "Not available from this engine.";
-  } else if (state === null) {
-    body = "Checking…";
-  } else if (!state.configured) {
-    body = "Not set up on this engine. croffle works fully without it.";
+/**
+ * The place a `settings` route names: a page's ID, `bot-settings/<bot ID>`,
+ * or null for the list. Undefined for anything else, which opens nothing.
+ */
+function parsePlace(value: string): SettingsShellPlace | null | undefined {
+  if (value === LIST) {
+    return null;
   }
+  if (PAGES.some(({ id }) => id === value)) {
+    return { section: value, subpage: null };
+  }
+  const prefix = `${BOT_SETTINGS}/`;
+  const subpage = value.startsWith(prefix)
+    ? parseRouteId(value.slice(prefix.length))
+    : null;
+  return subpage === null ? undefined : { section: BOT_SETTINGS, subpage };
+}
+
+function showPlace(
+  place: SettingsShellPlace | null,
+  mode: "push" | "replace",
+): void {
+  let value = place?.section ?? LIST;
+  if (place !== null && place.subpage !== null) {
+    value += `/${String(place.subpage)}`;
+  }
+  navigate("settings", value, mode);
+}
+
+function DevicesPage(props: ComponentProps<typeof DevicesList>) {
   return (
-    <Section id="settings-hosted" title="OLLO account (optional)">
-      {body !== undefined || state === null ? (
-        <p className="text-sm text-foreground">{body}</p>
-      ) : state.loggedIn ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="mr-auto text-sm text-foreground">
-            Logged in. Approval requests send a generic push notification.
-          </p>
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={() => {
-              run(api.logout(engineKey));
-            }}
-          >
-            Log out
-          </Button>
-        </div>
-      ) : (
-        <form noValidate onSubmit={submit} className="flex flex-col gap-2">
-          <label htmlFor={fieldId} className="text-sm text-foreground">
-            One-time code
-          </label>
-          <div className="flex gap-2">
-            <Input
-              id={fieldId}
-              type="password"
-              value={code}
-              autoComplete="off"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              disabled={busy}
-              onChange={(event) => {
-                setCode(event.target.value);
-              }}
-            />
-            <Button type="submit" disabled={busy}>
-              Log in
-            </Button>
-          </div>
-          <p className="text-xs text-foreground">
-            Optional. Logging in only sends a generic push notice when an
-            approval is waiting; no messages, devices, or keys.
-          </p>
-        </form>
-      )}
-      <Problem>{problem}</Problem>
-    </Section>
+    <SettingsPage title="Devices" description={DEVICES_DESCRIPTION}>
+      <DevicesList {...props} id="devices" />
+    </SettingsPage>
   );
 }
 
 /**
- * Engine-wide choices: usage and crash reports, the AI of each bot and the
- * engine's AI accounts, and the optional OLLO login.
+ * The engine's settings and this browser's appearance, one page at a time
+ * beside a searchable rail. Every change applies on its own; only removing
+ * or revoking something asks first. While nodes wait for approval, their
+ * count beside the Settings button opens Settings on the Nodes page.
+ * The address says whether it is open and on which page, such as
+ * `/settings/appearance`, so a link or a reload opens it there, once this
+ * device's key is known; a bot's page waits for the bots. Closing it returns
+ * to the chat it was opened over, or to `/` after a link.
  */
 export function SettingsDialog({
   telemetry,
   engineKey,
   bots,
   aiRevision,
+  approvalsRevision,
+  mcpRevision,
+  integrationsRevision,
+  channelsRevision,
   botId,
   onAccountsChanged,
+  theme,
+  onToggleTheme,
+  nodesEngine,
+  deviceProps,
+  tree,
+  changeTree,
+  online,
 }: {
   readonly telemetry: Telemetry;
   readonly engineKey: string;
   readonly bots: readonly Bot[];
   /** Cursor of the newest AI setting change seen; a change reloads them. */
   readonly aiRevision: bigint;
-  /** The bot the chat shows: chosen first, and the bot a sign-in is for. */
+  /** Cursor of the newest approval policy change seen; a change reloads. */
+  readonly approvalsRevision: bigint;
+  /** Cursor of the newest MCP server change seen; a change reloads them. */
+  readonly mcpRevision: bigint;
+  /** Cursor of the newest integrations change seen; a change reloads them. */
+  readonly integrationsRevision: bigint;
+  /** Cursor of the newest channel change seen; a change reloads them. */
+  readonly channelsRevision: bigint;
+  /**
+   * The bot the chat shows: the one a search for a bot's setting opens, and
+   * the bot a sign-in is for.
+   */
   readonly botId?: number | undefined;
   /** Called after the accounts changed here, so other views reload. */
   readonly onAccountsChanged?: (() => void) | undefined;
+  readonly theme: Theme;
+  readonly onToggleTheme: () => void;
+  readonly nodesEngine: NodesEngine;
+  readonly deviceProps: ComponentProps<typeof DevicesList>;
+  /** The engine's chat tree, for Archived chats; undefined until loaded. */
+  readonly tree: ChatTree | undefined;
+  readonly changeTree: ((change: TreeChange) => Promise<number>) | undefined;
+  /** Whether the engine is reachable, so an archived chat can be restored. */
+  readonly online: boolean;
 }) {
+  const route = useRouteParam("settings");
+  const place = useMemo(
+    () => (route === null ? undefined : parsePlace(route)),
+    [route],
+  );
+  const open = place !== undefined && engineKey !== "";
+  const [wasOpen, setWasOpen] = useState(open);
+  /**
+   * What the AI pages of this opening loaded, so moving between pages does
+   * not load them from nothing again; every opening starts over.
+   */
+  const [aiSettings, setAiSettings] = useState(() => new AiSettings(engineKey));
+  if (open !== wasOpen) {
+    setWasOpen(open);
+  }
+  if (aiSettings.engineKey !== engineKey || (open && !wasOpen)) {
+    setAiSettings(new AiSettings(engineKey));
+  }
+  const count = deviceProps.devices.length;
+  const nodeCount = nodesEngine.nodes.length;
+  const pending = pendingNodes(nodesEngine.nodes);
+  // Until the engine's bots and chats loaded, a bot may still turn up, and
+  // the chat's bot is unknown. Without `changeTree` there is no tree to wait
+  // for.
+  const loading = changeTree !== undefined && tree === undefined;
+
+  // Show the engine's current choice, which any device may change.
+  const { refresh } = telemetry;
+  useEffect(() => {
+    if (open) {
+      refresh();
+    }
+  }, [open, refresh]);
+
+  // A route that names no page leaves the address too.
+  const unknown = route !== null && place === undefined;
+  useEffect(() => {
+    if (unknown) {
+      navigate("settings", null, "replace");
+    }
+  }, [unknown]);
+
+  // The dialog renders while closed too; the menu is rebuilt only when
+  // the bots, the chat's bot, or the node or device count change.
+  const botEntries = useMemo(() => {
+    const labels = botLabels(bots);
+    return bots.map((bot) => ({
+      id: bot.id,
+      title: labels.get(bot.id) ?? bot.name,
+      icon: <BotAvatar name={bot.name} size="sm" />,
+    }));
+  }, [bots]);
+  const sections = useMemo<readonly SettingsShellSection[]>(
+    () =>
+      PAGES.map((page) =>
+        page.id === "devices" && count > 0
+          ? { ...page, count }
+          : page.id === NODES_ID && nodeCount > 0
+            ? { ...page, count: nodeCount }
+            : page.id === BOT_SETTINGS
+              ? {
+                  ...page,
+                  items: botEntries.length === 0 ? [] : BOT_ITEMS,
+                  subpages: {
+                    label: "Bots",
+                    empty: "No bots yet.",
+                    preferredId: botId,
+                    loading,
+                    entries: botEntries,
+                  },
+                }
+              : page,
+      ),
+    [botEntries, botId, count, loading, nodeCount],
+  );
+
+  const pageFor = (id: string, subpageId?: number) => {
+    switch (id) {
+      case "appearance":
+        return <AppearancePage theme={theme} onToggleTheme={onToggleTheme} />;
+      case "privacy":
+        return <PrivacyPage telemetry={telemetry} />;
+      case "bot-settings":
+        return (
+          <AiSection
+            page={id}
+            settings={aiSettings}
+            bots={bots}
+            revision={aiRevision}
+            approvalsRevision={approvalsRevision}
+            botId={subpageId}
+            onAccountsChanged={onAccountsChanged}
+          >
+            {subpageId === undefined ? null : (
+              <>
+                <BotIntegrations
+                  engineKey={engineKey}
+                  revision={integrationsRevision}
+                  botId={subpageId}
+                />
+                <ConnectedApps
+                  key={subpageId}
+                  engineKey={engineKey}
+                  botId={subpageId}
+                />
+              </>
+            )}
+          </AiSection>
+        );
+      case "ai-accounts":
+      case HELPER_ID:
+        return (
+          <AiSection
+            page={id}
+            settings={aiSettings}
+            bots={bots}
+            revision={aiRevision}
+            approvalsRevision={approvalsRevision}
+            botId={botId}
+            onAccountsChanged={onAccountsChanged}
+          />
+        );
+      case NODES_ID:
+        return <NodesPage engine={nodesEngine} />;
+      case "devices":
+        return <DevicesPage {...deviceProps} />;
+      case "mcp":
+        return (
+          <McpPage
+            engineKey={engineKey}
+            bots={bots}
+            revision={mcpRevision}
+            botId={botId}
+          />
+        );
+      case "integrations":
+        return (
+          <IntegrationsPage
+            engineKey={engineKey}
+            bots={bots}
+            revision={integrationsRevision}
+            botId={botId}
+          />
+        );
+      case CHANNELS_ID:
+        return (
+          <ChannelsPage
+            engineKey={engineKey}
+            bots={bots}
+            revision={channelsRevision}
+            botId={botId}
+          />
+        );
+      case "ollo":
+        return <OlloPage engineKey={engineKey} />;
+      case ARCHIVE_ID:
+        return (
+          <ArchivePage
+            bots={bots}
+            tree={tree}
+            changeTree={changeTree}
+            online={online}
+          />
+        );
+      default:
+        return null;
+    }
+  };
+
   return (
     <Dialog
-      onOpenChange={(open) => {
-        // Show the engine's current choice, which any device may change.
-        if (open) telemetry.refresh();
+      open={open}
+      onOpenChange={(next) => {
+        navigate("settings", next ? LIST : null);
       }}
     >
       <DialogTrigger asChild>
@@ -249,33 +541,32 @@ export function SettingsDialog({
           <Settings aria-hidden="true" className="size-4" />
         </Button>
       </DialogTrigger>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Settings</DialogTitle>
-          <DialogDescription>
-            Choices for this engine. croffle works the same with every option
-            off.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="flex flex-col gap-5">
-          <TelemetrySection telemetry={telemetry} />
-          <Section id="settings-ai" title="AI engines">
-            <AiSection
-              engineKey={engineKey}
-              bots={bots}
-              revision={aiRevision}
-              botId={botId}
-              onAccountsChanged={onAccountsChanged}
-            />
-          </Section>
-          <HostedSection engineKey={engineKey} />
-        </div>
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="secondary">Done</Button>
-          </DialogClose>
-        </DialogFooter>
-      </DialogContent>
+      {pending === 0 ? null : (
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label={`${String(pending)} pending ${pending === 1 ? "node" : "nodes"}`}
+          className="px-1"
+          onClick={() => {
+            navigate("settings", NODES_ID);
+          }}
+        >
+          <Badge variant="warning">
+            <Monitor aria-hidden="true" className="size-4" />
+            {pending}
+          </Badge>
+        </Button>
+      )}
+      {/* Gone at once when closed, so it never names a page after that. */}
+      {open ? (
+        <SettingsShell
+          sections={sections}
+          place={place}
+          onPlaceChange={showPlace}
+        >
+          {pageFor}
+        </SettingsShell>
+      ) : null}
     </Dialog>
   );
 }

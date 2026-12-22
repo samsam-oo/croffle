@@ -7,7 +7,9 @@ import { clearSealed, loadSealed, saveSealed } from "./vault";
 
 /**
  * Persistence of this device's key across restarts (ADR 0007 owner
- * clarification). Only the device key is stored, never chat or metadata.
+ * clarification). This module stores only the device key, never chat or
+ * metadata. The local theme preference is kept separately, outside this
+ * module (proposed ADR 0033).
  *
  * - Native shell: the OS keychain only.
  * - Browser with WebCrypto and IndexedDB (secure contexts, including
