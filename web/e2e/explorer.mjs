@@ -1,0 +1,1826 @@
+/**
+ * The chat explorer journey of the end-to-end demo (web/e2e/demo.mjs),
+ * against its disposable engine with the fake Claude Code of
+ * web/e2e/fakes.mjs signed in and `ai.default` on Claude Code, so every bot
+ * without its own AI choice answers by echoing what it was sent, and the
+ * helper model, on Automatic, names a new chat `fakeTitle` of its first
+ * message and organizes the chats about invoices.
+ *
+ * On a wide screen: New chat opens a draft to the bot used last; nothing
+ * is made until its first message, which makes the chat, sends, and leaves
+ * the focus in its empty message field. The draft keeps its text while
+ * another chat is open or another bot is picked. A second bot "Scout" is
+ * created with New bot, which opens the draft to it, ready to write in,
+ * without a chat in the list, since its unused General stays out of it; it
+ * gets one from the draft. A chat renamed by hand ("Trip plans") keeps its
+ * name.
+ *
+ * Chats is one list of every bot's chats and folders, new ones first, in
+ * one order: a row dragged with the mouse lands above or below the row it
+ * is held over, with a line on that edge meanwhile, and Alt+ArrowUp or
+ * Alt+ArrowDown moves a focused row, or says it is already first. A
+ * folder ("Travel", "Ideas") takes chats of any bot by dragging, which
+ * reorder in it and are dragged out again; collapsing it removes its
+ * contents. F2 renames a chat; a pinned chat shows under Pinned alone and
+ * goes back to its folder unpinned. Archive on a row closes the open chat
+ * and Undo brings it back; until an archived chat or folder is restored
+ * nothing of it shows: no row or search result. Settings → Archived chats
+ * lists both by title with Restore and no way to open them; Restore puts
+ * them back in place with their messages and pins. Search then finds chats
+ * by title and bot and says when nothing matches. Organize files the
+ * related loose chats into a folder "Invoices" by their titles, leaving
+ * unrelated chats and one moved by hand where they are; Undo takes it
+ * back, and a second run on the rest says it found no related chats.
+ *
+ * A chat with croffle and Scout is made from the draft too, by adding
+ * Scout under To, with no name to give: it goes by its own title, with
+ * croffle as the lead, which answers a message without a mention. A
+ * message starting with "@Scout " (the mention chooser writes it; typing
+ * "@sc" suggests Scout alone and Enter completes it; the sent message
+ * marks it) is answered by Scout
+ * alone, and a leading unknown mention, which matches no suggestion and
+ * shows no error, by nobody. The fake echoes what each bot was sent, so the
+ * replies prove that the group turn saw the room's own messages with their
+ * speakers and that neither bot's direct chats were included on their own,
+ * and the direct chats never show group messages. Asked to ask Scout (the
+ * fake's scripted `RELAY`), croffle replies exactly "@Scout …" and Scout
+ * answers the same message in the room as itself with "@croffle …", which
+ * starts no third turn. A draft to one named participant has a direct
+ * chat's controls for that bot: its account and model button, where a
+ * model picked while the draft starts with "@Scout " answers Scout's turns
+ * and not the lead's, and commands, so
+ * "@Scout /run …" is a node command on Scout's own approvals (Auto, while
+ * the full demo has set croffle's to Manual) that asks for no approval,
+ * reaches no AI, and brings back the node's output (or, without a node,
+ * the unavailable error). "@all" asks every participant at once, lead
+ * first: the draft offers no model of its own, a node command to several
+ * cannot be sent, and each bot answers the one
+ * message as itself on its own saved AI (neither on the model picked for
+ * Scout in this chat), once, short (the fake's `ROLL_CALL`); a reply
+ * starting with a mention in such a batch asks no one; and while the batch
+ * replies (the fake's `HOLD`), "Stop all replies" stops every reply of it
+ * while another message to everyone, queued behind it, is still answered
+ * by each. To offers only bots, never that chat or a group of its bots:
+ * choosing croffle and Scout again makes another chat, on its own from the
+ * first. Neither sees the other's messages, and renaming one ("Team
+ * notes") leaves the other's name alone.
+ *
+ * On a 390px screen: the list fits without sideways scrolling, a group
+ * chat opens with focus on Back to chats, its account and model button and
+ * participant suggestions stay on screen, a second leading mention is
+ * suggested and completed after the first, "@Scout @croffle @all …" goes
+ * "To Scout, croffle" and each answers once, Back to chats returns focus to
+ * its row,
+ * and a row's quick actions open from the keyboard and close back onto
+ * it. The keyboard moves a chat: Ctrl+X cuts the focused row, Escape lets
+ * go, and Ctrl+V takes it out of its folder, puts it below a chat, or into
+ * another folder. A
+ * finger, through Chrome's own touch input: a quick swipe over a row moves
+ * nothing (and scrolls the list when it overflows), and a long press lifts
+ * a chat that a drag carries onto a folder, with no chat opened and no
+ * quick actions shown by the touch. Every move is announced. New chat
+ * shows the draft whole on the screen, its recipients too.
+ *
+ * A reload on the wide screen then opens the chat used last and shows
+ * every move as the engine saved it, and the run ends there with a chat of
+ * croffle open.
+ * Screenshots (with CROFFLE_E2E_SCREENSHOTS): explorer, explorer-search,
+ * explorer-organized, explorer-draft, explorer-recipients, explorer-group,
+ * explorer-group-all, explorer-chats, explorer-narrow,
+ * explorer-group-narrow, explorer-group-all-narrow, explorer-drag-narrow,
+ * explorer-draft-narrow, explorer-recipients-narrow, settings-archived.
+ */
+import {
+  CLAUDE_CODE,
+  CLAUDE_MODELS,
+  HOLD,
+  INVOICES,
+  RELAY,
+  ROLL_CALL,
+  fakeTitle,
+} from "./fakes.mjs";
+
+const STEP_TIMEOUT_MS = 30_000;
+const DESKTOP = { width: 1280, height: 800 };
+const NARROW = { width: 390, height: 844 };
+const LEAD = "croffle";
+const OTHER = "Scout";
+/** Who a chat with both bots is with, the lead first. */
+const BOTH = `${LEAD}, ${OTHER}`;
+/** The fake Claude Code's model picked for Scout in the group. */
+const SWIFT = CLAUDE_MODELS.find((entry) => entry.id === "e2e-swift");
+
+function check(condition, message) {
+  if (!condition) {
+    throw new Error(message);
+  }
+}
+
+async function until(description, probe, timeout = STEP_TIMEOUT_MS) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    if (await probe()) {
+      return;
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`explorer: timed out waiting for ${description}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}
+
+async function visible(locator) {
+  await locator.waitFor({ state: "visible", timeout: STEP_TIMEOUT_MS });
+  return locator;
+}
+
+async function gone(locator) {
+  await locator.waitFor({ state: "detached", timeout: STEP_TIMEOUT_MS });
+}
+
+async function none(description, locator) {
+  await until(`no ${description}`, async () => (await locator.count()) === 0);
+}
+
+function pause(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function focused(locator) {
+  return locator.evaluate(
+    (element) => element === element.ownerDocument.activeElement,
+  );
+}
+
+function escaped(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** An accessible name or text starting with `text`. */
+function startsWith(text) {
+  return new RegExp(`^${escaped(text)}`);
+}
+
+function explorer(page) {
+  return page.getByRole("navigation", { name: "Chats", exact: true });
+}
+
+/** The chats in the expanded folder `folder`. */
+function contents(page, folder) {
+  return explorer(page).getByRole("group", {
+    name: `${folder} contents`,
+    exact: true,
+  });
+}
+
+/** The pinned chats, which show in no other list. */
+function pinnedChats(page) {
+  return explorer(page).getByRole("list", {
+    name: "Pinned chats",
+    exact: true,
+  });
+}
+
+/** The rows of every chat and folder shown in `scope`. */
+function rowsIn(scope) {
+  return scope.locator("[data-tree-row]");
+}
+
+/** A row (folder or chat) whose name starts with `title`. */
+function row(scope, title) {
+  return scope.getByRole("button", { name: startsWith(title) });
+}
+
+function selectedRow(page) {
+  return explorer(page).locator('[aria-current="true"]');
+}
+
+/**
+ * Whether a row carries a drag mark: `source` while it is dragged, `drop`
+ * while it, a folder, would take the drop.
+ */
+async function marked(locator, mark) {
+  return (await locator.getAttribute(`data-${mark}`)) === "true";
+}
+
+/** One of the explorer's status lines, such as for a move, says `text`. */
+async function announced(page, text) {
+  const statuses = explorer(page).getByRole("status");
+  await until(`the announcement "${text}"`, async () =>
+    (await statuses.allTextContents()).some((said) => said.trim() === text),
+  );
+}
+
+function expanded(locator) {
+  return locator
+    .getAttribute("aria-expanded")
+    .then((value) => value === "true");
+}
+
+/** Collapses an expanded tree row by clicking it. */
+async function collapse(toggle) {
+  if (await expanded(toggle)) {
+    await toggle.click();
+  }
+  await until("a row to collapse", async () => !(await expanded(toggle)));
+}
+
+/**
+ * The middle of `locator`, or with `edge`, a point near its top ("before")
+ * or bottom ("after"), where a dragged row lands above or below it.
+ */
+async function center(locator, edge) {
+  const box = await boxOf(locator, "a row to drag to");
+  const share = edge === "before" ? 0.15 : edge === "after" ? 0.85 : 0.5;
+  return { x: box.x + box.width / 2, y: box.y + box.height * share };
+}
+
+/**
+ * Holds a mouse drag over `target` (at its `edge`, if given), nudging the
+ * pointer the way a hand does so the page keeps getting drag events, until
+ * `probe` holds.
+ */
+async function hoverDrag(page, target, description, probe, edge) {
+  const { x, y } = await center(target, edge);
+  await page.mouse.move(x, y, { steps: 6 });
+  let nudge = 1;
+  await until(description, async () => {
+    if (await probe()) {
+      return true;
+    }
+    nudge = -nudge;
+    await page.mouse.move(x + nudge * 2, y);
+    return false;
+  });
+}
+
+/**
+ * Drags the row `source` with the mouse above ("before") or below
+ * ("after") the row `target`: while held there, a line on that edge of the
+ * target shows where it lands; then drops it.
+ */
+async function dropBeside(page, source, target, edge) {
+  const line = explorer(page).locator(`[data-edge="${edge}"]`);
+  await source.hover();
+  await page.mouse.down();
+  await hoverDrag(
+    page,
+    target,
+    `a line ${edge === "before" ? "above" : "below"} the row under a drag`,
+    async () => (await line.count()) === 1 && (await marked(source, "source")),
+    edge,
+  );
+  await page.mouse.up();
+  await none(
+    "a drop line after the drop",
+    explorer(page).locator("[data-edge]"),
+  );
+}
+
+/**
+ * Drags the chat row `source` with the mouse onto the folder row `folder`,
+ * which is marked while it is held there; then drops it.
+ */
+async function dropInto(page, source, folder) {
+  await source.hover();
+  await page.mouse.down();
+  await hoverDrag(
+    page,
+    folder,
+    "the folder to take the dragged chat",
+    async () =>
+      (await marked(folder, "drop")) && (await marked(source, "source")),
+  );
+  await page.mouse.up();
+  await none(
+    "drag marks after a drop",
+    explorer(page).locator('[data-source="true"], [data-drop="true"]'),
+  );
+}
+
+/** The rows named `names` show in that order, top to bottom. */
+async function inOrder(page, names, stage) {
+  await until(`${stage}: ${names.join(", ")} in that order`, async () => {
+    let last = -Infinity;
+    for (const name of names) {
+      const box = await row(explorer(page), name).first().boundingBox();
+      if (box === null || box.y <= last) {
+        return false;
+      }
+      last = box.y;
+    }
+    return true;
+  });
+}
+
+/** How far the list scrolled, or null when it does not overflow. */
+function listScroll(locator) {
+  return locator.evaluate((element) => {
+    for (let at = element.parentElement; at !== null; at = at.parentElement) {
+      const { overflowY } = at.ownerDocument.defaultView.getComputedStyle(at);
+      if (
+        (overflowY === "auto" || overflowY === "scroll") &&
+        at.scrollHeight > at.clientHeight + 1
+      ) {
+        return at.scrollTop;
+      }
+    }
+    return null;
+  });
+}
+
+/**
+ * A finger on the page: touch input sent through Chrome's own input
+ * pipeline with touch emulation on, so the page's touch listeners, its
+ * long press, scrolling, and taps behave as on a phone.
+ */
+async function touchscreen(page) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", {
+    enabled: true,
+    maxTouchPoints: 1,
+  });
+  const viewport = page.viewportSize() ?? NARROW;
+  let at = { x: 0, y: 0 };
+  const send = (type) =>
+    cdp.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: type === "touchEnd" ? [] : [{ x: at.x, y: at.y }],
+    });
+  return {
+    async down(locator) {
+      await locator.scrollIntoViewIfNeeded();
+      at = await center(locator);
+      await send("touchStart");
+    },
+    /** Slides to `to` in `steps` moves a frame apart. */
+    async slide(to, steps) {
+      const from = at;
+      for (let step = 1; step <= steps; step += 1) {
+        at = {
+          x: from.x + ((to.x - from.x) * step) / steps,
+          y: Math.min(
+            viewport.height - 4,
+            Math.max(4, from.y + ((to.y - from.y) * step) / steps),
+          ),
+        };
+        await send("touchMove");
+        await pause(16);
+      }
+    },
+    where: () => at,
+    up: () => send("touchEnd"),
+    async close() {
+      await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await cdp.detach();
+    },
+  };
+}
+
+/**
+ * The row state ("Replying", "Needs approval", …) a name may end with; the
+ * row's parts join with a space before each comma.
+ */
+const STATE = String.raw`(\s*,\s*[A-Z][a-z]+( [a-z]+)?)?$`;
+
+/** A chat's row or search result: its title, then who it is with. */
+function owned(scope, title, owner) {
+  return scope.getByRole("button", {
+    name: new RegExp(`^${escaped(title)}\\s*,\\s*${escaped(owner)}${STATE}`),
+  });
+}
+
+async function expand(toggle) {
+  await visible(toggle);
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") {
+    await toggle.click();
+    await until("a row to expand", async () => {
+      return (await toggle.getAttribute("aria-expanded")) === "true";
+    });
+  }
+}
+
+function message(page) {
+  return page.getByRole("textbox", { name: "Message", exact: true });
+}
+
+async function send(page, text) {
+  await message(page).fill(text);
+  await page.getByRole("button", { name: "Send message" }).click();
+}
+
+/** The chat's account and model button, under the message field. */
+function chatPicker(page) {
+  return page.getByRole("button", {
+    name: /^Account and model for this chat: /,
+  });
+}
+
+/** The box of `locator`, which must have one. */
+async function boxOf(locator, what) {
+  const box = await locator.boundingBox();
+  check(box !== null, `${what} has no box`);
+  return box;
+}
+
+function conversation(page) {
+  return page.getByRole("log", { name: /^Conversation (with|in) / });
+}
+
+/**
+ * The replies of `bot` holding `token`: a reply's item starts with the
+ * speaker's name (visible in a group, for screen readers only in a direct
+ * chat), a user message's with "You".
+ */
+function replies(page, bot, token) {
+  return conversation(page)
+    .getByRole("listitem")
+    .filter({ hasText: startsWith(bot) })
+    .filter({ hasText: token });
+}
+
+async function oneReply(page, bot, token, stage) {
+  const reply = replies(page, bot, token);
+  await visible(reply.first());
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  check((await reply.count()) === 1, `${stage}: not one reply from ${bot}`);
+  return (await reply.textContent()) ?? "";
+}
+
+/**
+ * Clicks the tool `name` of the first row named from `title`, shown only
+ * while its row is hovered or holds the focus.
+ */
+async function rowTool(page, title, name) {
+  await row(explorer(page), title).first().hover();
+  // The focused row shows its tools too; either copy does the same.
+  await explorer(page)
+    .getByRole("button", { name, exact: true })
+    .first()
+    .click();
+}
+
+/** Opens a row's quick actions from its "Actions for" button and picks one. */
+async function act(page, title, action) {
+  // A pinned chat's shortcut comes first and offers the same actions.
+  await rowTool(page, title, `Actions for ${title}`);
+  const menu = await visible(
+    page.getByRole("menu", { name: "Quick actions", exact: true }),
+  );
+  await menu.getByRole("menuitem", { name: action, exact: true }).click();
+  await gone(menu);
+}
+
+function dialog(page, name) {
+  return page.getByRole("dialog", { name, exact: true });
+}
+
+/**
+ * Opens Settings from the app controls at its page Archived chats. Returns
+ * the dialog, that page, and the archived items on it.
+ */
+async function archivedChats(page) {
+  await page
+    .getByRole("group", { name: "App controls", exact: true })
+    .getByRole("button", { name: "Settings", exact: true })
+    .click();
+  const settings = await visible(dialog(page, "Settings"));
+  await settings
+    .getByRole("navigation", { name: "Settings sections", exact: true })
+    .getByRole("button", { name: "Archived chats", exact: true })
+    .click();
+  const shown = await visible(
+    settings
+      .getByRole("region", { name: "Archived chats", exact: true })
+      .first(),
+  );
+  const items = shown
+    .getByRole("list", { name: "Archived", exact: true })
+    .getByRole("listitem");
+  return { settings, shown, items };
+}
+
+/** The button restoring the archived chat or folder `title`. */
+function restore(scope, title) {
+  return scope.getByRole("button", { name: `Restore ${title}`, exact: true });
+}
+
+/**
+ * The open direct chat: its header names it, and unless `current` is
+ * false, its row is the current one.
+ */
+async function opened(page, bot, title, stage, current = true) {
+  if (current) {
+    await visible(
+      selectedRow(page).and(
+        explorer(page).getByRole("button", { name: startsWith(title) }),
+      ),
+    ).catch((error) => {
+      throw new Error(`${stage}: ${title} is not the current row`, {
+        cause: error,
+      });
+    });
+  }
+  await visible(
+    page.getByRole("log", { name: `Conversation with ${bot}`, exact: true }),
+  );
+  await visible(
+    page
+      .getByRole("region", { name: bot, exact: true })
+      .getByText(title, { exact: true })
+      .first(),
+  );
+}
+
+/**
+ * The open chat `title` with several bots: its row is the current one, and
+ * its header, log, and message form name it by its title alone. Returns
+ * the header.
+ */
+async function inGroup(page, title, stage) {
+  await visible(
+    selectedRow(page).and(
+      explorer(page).getByRole("button", { name: startsWith(title) }),
+    ),
+  ).catch((error) => {
+    throw new Error(`${stage}: ${title} is not the current row`, {
+      cause: error,
+    });
+  });
+  await visible(
+    page.getByRole("form", { name: `Message ${title}`, exact: true }),
+  );
+  await visible(
+    page.getByRole("log", { name: `Conversation in ${title}`, exact: true }),
+  );
+  return visible(page.getByRole("region", { name: title, exact: true }));
+}
+
+/** The header `header` of a chat with both bots lists them, croffle leading. */
+async function listsBoth(header) {
+  const members = header
+    .getByRole("list", { name: "Participants" })
+    .getByRole("listitem");
+  await visible(members.filter({ hasText: `${LEAD} (lead)` }));
+  await visible(members.filter({ hasText: startsWith(OTHER) }));
+}
+
+/** The draft of a new chat, shown in place of a chat. */
+function newChatDraft(page) {
+  return page.getByRole("region", { name: "New chat", exact: true });
+}
+
+/** The draft's button naming who the new chat goes to, `names` if given. */
+function recipient(page, names) {
+  return newChatDraft(page).getByRole("button", {
+    name: names === undefined ? /^To / : `To ${names}`,
+    ...(names === undefined ? {} : { exact: true }),
+  });
+}
+
+/** Opens the draft of a new chat, to `names` if given. */
+async function openDraft(page, stage, names) {
+  await explorer(page)
+    .getByRole("button", { name: "New chat", exact: true })
+    .click();
+  await visible(newChatDraft(page));
+  await visible(recipient(page, names)).catch((error) => {
+    throw new Error(`${stage}: the draft is not to ${String(names)}`, {
+      cause: error,
+    });
+  });
+  await visible(message(page));
+}
+
+/** Opens the draft's choice of bots. */
+async function openRecipients(page) {
+  await recipient(page).click();
+  return visible(
+    newChatDraft(page).getByRole("group", { name: "Recipients", exact: true }),
+  );
+}
+
+/** Adds Scout to the draft to croffle in its open `choices`. */
+async function addOther(page, choices) {
+  await choices
+    .getByRole("button", { name: `Add ${OTHER}`, exact: true })
+    .click();
+  await visible(recipient(page, BOTH));
+  await visible(
+    choices.getByRole("button", { name: `Remove ${OTHER}`, exact: true }),
+  );
+}
+
+/** Sends the draft to the bot `name` alone. */
+async function pickRecipient(page, name) {
+  const choices = await openRecipients(page);
+  await choices.getByRole("button", { name, exact: true }).click();
+  await gone(choices);
+  await visible(recipient(page, name));
+}
+
+/**
+ * Sends `text` as the first message of the draft to the bot `bot`: the
+ * chat it makes opens, ready for the next message, and gets its name from
+ * the helper model. Returns that name.
+ */
+async function startChat(page, bot, text, stage) {
+  await send(page, text);
+  const title = fakeTitle(text);
+  await opened(page, bot, title, stage);
+  await gone(newChatDraft(page));
+  await until(`${stage}: focus on its empty message field`, async () => {
+    const field = message(page);
+    return (await focused(field)) && (await field.inputValue()) === "";
+  });
+  await oneReply(page, bot, text, stage);
+  return title;
+}
+
+/** Makes the folder `title` and returns its row. */
+async function newFolder(page, title) {
+  await explorer(page)
+    .getByRole("button", { name: "New folder", exact: true })
+    .click();
+  const form = await visible(dialog(page, "New folder"));
+  await form.getByRole("textbox", { name: "Folder name" }).fill(title);
+  await form
+    .getByRole("button", { name: "Create folder", exact: true })
+    .click();
+  await gone(form);
+  return visible(row(explorer(page), title).first());
+}
+
+/** Renames the chat `title` to `next` in the open dialog Rename chat. */
+async function renameTo(page, title, next) {
+  const form = await visible(dialog(page, "Rename chat"));
+  const field = form.getByRole("textbox", { name: "Chat name" });
+  check(
+    (await field.inputValue()) === title,
+    "Rename does not start with the chat's title",
+  );
+  await field.fill(next);
+  await form.getByRole("button", { name: "Rename", exact: true }).click();
+  await gone(form);
+}
+
+/**
+ * Signs in with the fake Claude Code from the Connect AI card of the chat
+ * or draft shown on a wide screen, the shortest way to a bot that answers.
+ */
+export async function signInClaude(page) {
+  const card = await visible(
+    page.getByRole("region", { name: "Connect AI", exact: true }),
+  );
+  await card
+    .getByRole("button", { name: "Sign in with Claude", exact: true })
+    .click();
+  const signIn = await visible(dialog(page, "Sign in with Claude"));
+  await signIn
+    .getByLabel("Code from the sign-in page", { exact: true })
+    .fill(CLAUDE_CODE);
+  await signIn
+    .getByRole("button", { name: "Submit code", exact: true })
+    .click();
+  await visible(signIn.getByText(/Claude is connected/).first());
+  await signIn.getByRole("button", { name: "Done", exact: true }).click();
+  await gone(signIn);
+  await gone(card);
+}
+
+/**
+ * The chat explorer journey; `kit` lends the demo's `log`, `axe`,
+ * `screenshot` (with its directory `shots`), `settled`,
+ * `assertNoHorizontalOverflow`, and the run's `tag`.
+ */
+export async function checkChatExplorer(page, kit) {
+  const { tag, shots, log, axe, screenshot, settled } = kit;
+  const fits = kit.assertNoHorizontalOverflow;
+  await page.setViewportSize(DESKTOP);
+  const nav = await visible(explorer(page));
+  const search = nav.getByRole("searchbox", { name: "Search chats" });
+  const chatRow = (title) => row(nav, title).first();
+
+  // A new chat is a draft until its first message, which makes the chat,
+  // sends, and names it. A private word in each bot's direct chat; neither
+  // reaches a chat with both on its own.
+  const leadPrivate = `e2eprivate${tag}`;
+  const before = await rowsIn(nav).count();
+  await openDraft(page, "a new chat", LEAD);
+  await message(page).fill(leadPrivate);
+  await pause(1_000);
+  check(
+    (await rowsIn(nav).count()) === before,
+    "a draft made a chat before its first message",
+  );
+  const leadTitle = await startChat(page, LEAD, leadPrivate, "a new chat");
+  check(
+    (await rowsIn(nav).count()) === before + 1,
+    "the first message did not make exactly one chat",
+  );
+
+  // A new bot opens the draft to it alone, ready to write in, and has no
+  // chat to list.
+  await nav.getByRole("button", { name: "New bot", exact: true }).click();
+  const newBot = await visible(dialog(page, "New bot"));
+  await newBot.getByRole("textbox", { name: "Bot name" }).fill(OTHER);
+  await newBot.getByRole("button", { name: "Create bot", exact: true }).click();
+  await gone(newBot);
+  await visible(recipient(page, OTHER)).catch((error) => {
+    throw new Error(`after New bot: the draft is not to ${OTHER}`, {
+      cause: error,
+    });
+  });
+  await until("focus on the message to the new bot", () =>
+    focused(message(page)),
+  );
+  await none("an open chat behind the new bot's draft", selectedRow(page));
+  await pause(1_000);
+  check(
+    (await rowsIn(nav).count()) === before + 1,
+    "a new bot lists a chat nobody used",
+  );
+  await none("an unused General in the list", row(nav, "General"));
+
+  // The draft goes to the bot used last until another is picked, keeping
+  // its text through both that and a look at another chat.
+  const otherPrivate = `e2escoutprivate${tag}`;
+  await chatRow(leadTitle).click();
+  await opened(page, LEAD, leadTitle, "a chat opened over an empty draft");
+  await openDraft(page, "a draft after using croffle", LEAD);
+  await message(page).fill(otherPrivate);
+  await chatRow(leadTitle).click();
+  await opened(page, LEAD, leadTitle, "a chat opened over a draft");
+  await openDraft(page, "the draft again");
+  check(
+    (await message(page).inputValue()) === otherPrivate,
+    "the draft lost its text while another chat was open",
+  );
+  await pickRecipient(page, OTHER);
+  check(
+    (await message(page).inputValue()) === otherPrivate,
+    "picking a bot dropped the draft's text",
+  );
+  const otherTitle = await startChat(
+    page,
+    OTHER,
+    otherPrivate,
+    "a new chat with Scout",
+  );
+  await visible(owned(nav, otherTitle, OTHER).first());
+  await openDraft(page, "a draft after using Scout", OTHER);
+  log("explorer: drafts make chats with either bot on their first message");
+
+  // Chats of one bot are separate; one renamed by hand keeps its name.
+  await pickRecipient(page, LEAD);
+  const ideasTitle = await startChat(page, LEAD, "Trip ideas", "another chat");
+  await none(
+    "another chat's message in a new chat",
+    conversation(page).getByText(leadPrivate),
+  );
+  await act(page, ideasTitle, "Rename");
+  await renameTo(page, ideasTitle, "Trip plans");
+  await opened(page, LEAD, "Trip plans", "a chat renamed by hand");
+  const tripWord = `e2etrip${tag}`;
+  await send(page, tripWord);
+  await oneReply(page, LEAD, tripWord, "Trip plans");
+  await opened(page, LEAD, "Trip plans", "a renamed chat after its message");
+  await openDraft(page, "a draft after using croffle again", LEAD);
+  const checklist = await startChat(
+    page,
+    LEAD,
+    "Packing checklist",
+    "a third chat with croffle",
+  );
+  await inOrder(
+    page,
+    [checklist, "Trip plans", otherTitle, leadTitle],
+    "new chats first",
+  );
+  log("explorer: the helper names chats; one renamed by hand keeps its name");
+
+  // One list in one order: a row dragged with the mouse lands above or
+  // below the row it is held over, with a line on that edge meanwhile, and
+  // Alt+ArrowUp and Alt+ArrowDown move the focused row.
+  await dropBeside(page, chatRow(leadTitle), chatRow("Trip plans"), "before");
+  await announced(page, `Moved ${leadTitle} above Trip plans.`);
+  await inOrder(
+    page,
+    [checklist, leadTitle, "Trip plans", otherTitle],
+    "a chat dragged up",
+  );
+  await chatRow(leadTitle).focus();
+  await page.keyboard.press("Alt+ArrowUp");
+  await announced(page, `Moved ${leadTitle} above ${checklist}.`);
+  check(
+    await focused(chatRow(leadTitle)),
+    "a chat moved by the keyboard lost the focus",
+  );
+  await page.keyboard.press("Alt+ArrowUp");
+  await announced(page, `${leadTitle} is already first.`);
+  await page.keyboard.press("Alt+ArrowDown");
+  await announced(page, `Moved ${leadTitle} below ${checklist}.`);
+  await inOrder(
+    page,
+    [checklist, leadTitle, "Trip plans", otherTitle],
+    "a chat moved by the keyboard",
+  );
+
+  // Folders hold chats of any bot, stand among the chats, and hold no
+  // folders. Chats are dragged in, within, and out again.
+  const travel = await newFolder(page, "Travel");
+  const travelContents = contents(page, "Travel");
+  await expand(travel);
+  await dropInto(page, chatRow(checklist), travel);
+  await announced(page, `Moved ${checklist} into Travel.`);
+  await expand(travel);
+  await visible(row(travelContents, checklist));
+  await dropInto(page, chatRow(otherTitle), travel);
+  await announced(page, `Moved ${otherTitle} into Travel.`);
+  await visible(row(travelContents, otherTitle));
+  check(
+    (await row(nav, checklist).count()) === 1 &&
+      (await row(nav, otherTitle).count()) === 1,
+    "a chat in a folder also shows outside it",
+  );
+  await dropBeside(page, chatRow(otherTitle), chatRow(checklist), "before");
+  await announced(page, `Moved ${otherTitle} above ${checklist}.`);
+  await inOrder(page, ["Travel", otherTitle, checklist], "within a folder");
+  await dropBeside(page, chatRow(otherTitle), chatRow("Trip plans"), "after");
+  await announced(page, `Moved ${otherTitle} below Trip plans.`);
+  await none(
+    "a chat still in the folder it left",
+    row(travelContents, otherTitle),
+  );
+  const ideas = await newFolder(page, "Ideas");
+  const ideasContents = contents(page, "Ideas");
+  await dropBeside(page, ideas, chatRow("Trip plans"), "after");
+  await announced(page, "Moved Ideas below Trip plans.");
+  await inOrder(
+    page,
+    ["Travel", leadTitle, "Trip plans", "Ideas", otherTitle],
+    "a folder dragged among the chats",
+  );
+  await dropInto(page, chatRow("Trip plans"), ideas);
+  await announced(page, "Moved Trip plans into Ideas.");
+  await expand(ideas);
+  await visible(row(ideasContents, "Trip plans"));
+  // A collapsed folder leaves its contents out of the list, and opens under
+  // a chat held over it, so the drag goes on to a chat inside.
+  await collapse(ideas);
+  await none("a chat of a collapsed folder", row(nav, "Trip plans"));
+  await chatRow(otherTitle).hover();
+  await page.mouse.down();
+  await hoverDrag(page, ideas, "Ideas to open under a held chat", () =>
+    expanded(ideas),
+  );
+  await hoverDrag(
+    page,
+    chatRow("Trip plans"),
+    "a line above the chat in the opened folder",
+    async () =>
+      (await nav.locator('[data-edge="before"]').count()) === 1 &&
+      !(await marked(ideas, "drop")),
+    "before",
+  );
+  await page.mouse.up();
+  await announced(page, `Moved ${otherTitle} above Trip plans.`);
+  await inOrder(
+    page,
+    ["Ideas", otherTitle, "Trip plans"],
+    "a chat dropped in the folder it opened",
+  );
+  await visible(row(ideasContents, otherTitle));
+  await dropBeside(page, chatRow(otherTitle), chatRow(leadTitle), "after");
+  await announced(page, `Moved ${otherTitle} below ${leadTitle}.`);
+  log("explorer: chats and folders reordered; chats of any bot in folders");
+
+  // F2 renames the focused chat.
+  await chatRow(checklist).focus();
+  await page.keyboard.press("F2");
+  await renameTo(page, checklist, "Packing list");
+  await visible(row(travelContents, "Packing list"));
+
+  // Pinned, a chat shows under Pinned alone; unpinned, in its folder again.
+  await act(page, "Trip plans", "Pin");
+  await visible(row(pinnedChats(page), "Trip plans"));
+  check(
+    (await row(nav, "Trip plans").count()) === 1,
+    "a pinned chat also shows in its folder",
+  );
+  await act(page, "Trip plans", "Unpin");
+  await visible(row(ideasContents, "Trip plans"));
+  await none("the Pinned chats with nothing pinned", pinnedChats(page));
+
+  // Closing a chat archives it: the open, pinned chat leaves the list and
+  // search, and another chat opens. Undo brings it back at once.
+  await chatRow("Packing list").click();
+  await opened(page, LEAD, "Packing list", "the chat to archive");
+  await act(page, "Packing list", "Pin");
+  await visible(row(pinnedChats(page), "Packing list"));
+  const archive = async () => {
+    await rowTool(page, "Packing list", "Archive Packing list");
+    await visible(nav.getByText("Archived Packing list", { exact: true }));
+    await none("an archived chat in the list", row(nav, "Packing"));
+    await none(
+      "the archived chat still open",
+      conversation(page).getByText("Packing checklist"),
+    );
+    await visible(selectedRow(page));
+  };
+  await archive();
+  await nav.getByRole("button", { name: "Undo", exact: true }).click();
+  await visible(row(pinnedChats(page), "Packing list"));
+  await chatRow("Packing list").click();
+  await opened(page, LEAD, "Packing list", "the chat brought back");
+  await archive();
+  await search.fill("packing");
+  await visible(nav.getByText("No matching chats", { exact: true }));
+  await search.fill("");
+  await none("an archived chat after a search", row(nav, "Packing"));
+
+  // A folder is archived with its chats.
+  await act(page, "Ideas", "Archive");
+  await none("an archived folder", row(nav, "Ideas"));
+  await none("a chat of an archived folder", row(nav, "Trip plans"));
+
+  // Settings lists both, by title, with Restore and nothing that opens
+  // them; restored, each is back in its place with its messages.
+  const archived = await archivedChats(page);
+  const { settings } = archived;
+  await until("the archived folder and chat", async () => {
+    return (await archived.items.count()) === 2;
+  });
+  const [folderItem, chatItem] = [archived.items.nth(0), archived.items.nth(1)];
+  await visible(folderItem.getByText("Ideas", { exact: true }));
+  await visible(folderItem.getByText("Folder · 1 chat", { exact: true }));
+  await visible(chatItem.getByText("Packing list", { exact: true }));
+  await visible(
+    chatItem.getByText(`Chat · ${LEAD} · In Travel`, { exact: true }),
+  );
+  await none("a link in the archived chats", archived.shown.getByRole("link"));
+  await none(
+    "a way to open an archived chat",
+    archived.shown.getByRole("button", { name: startsWith("Packing list") }),
+  );
+  await none(
+    "an archived chat's messages in Settings",
+    settings.getByText("Packing checklist"),
+  );
+  await settled(settings, "Settings → Archived chats");
+  await axe(page, "Settings → Archived chats");
+  await screenshot(page, shots, "settings-archived");
+  await restore(archived.shown, "Packing list").click();
+  await until("the restored chat to leave Archived chats", async () => {
+    return (await archived.items.count()) === 1;
+  });
+  await restore(archived.shown, "Ideas").click();
+  await visible(
+    archived.shown.getByText("No archived chats.", { exact: true }),
+  );
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await gone(settings);
+  await visible(row(pinnedChats(page), "Packing list"));
+  await expand(ideas);
+  await visible(row(ideasContents, "Trip plans"));
+  await chatRow("Packing list").click();
+  await opened(page, LEAD, "Packing list", "the restored chat");
+  await oneReply(page, LEAD, "Packing checklist", "the restored chat");
+  await act(page, "Packing list", "Unpin");
+  await visible(row(travelContents, "Packing list"));
+  log(
+    "explorer: archived chats and folders stay hidden until undone or " +
+      "restored from Settings, messages kept",
+  );
+
+  // Search finds chats by title and by bot, and says when nothing does.
+  await search.fill("packing");
+  await visible(owned(nav, "Packing list", LEAD).first());
+  await none("a non-matching chat in the results", row(nav, "Trip plans"));
+  await screenshot(page, shots, "explorer-search");
+  await search.fill(OTHER.toLowerCase());
+  await visible(owned(nav, otherTitle, OTHER).first());
+  await none("a chat of croffle in a search for Scout", row(nav, "Packing"));
+  await search.fill(`nothing-${tag}`);
+  await visible(nav.getByText("No matching chats", { exact: true }));
+  await search.fill("");
+  await visible(row(travelContents, "Packing list"));
+  log("explorer: search finds chats by title and bot");
+
+  // Organize files loose chats by their titles alone, on request: a chat
+  // moved by hand stays where it was put, even loose, and the rest stay
+  // loose. Undo takes it all back; a second run finds nothing more.
+  const invoices = [];
+  for (const month of ["March", "April", "May"]) {
+    await openDraft(page, `a draft for ${month}`, LEAD);
+    invoices.push(
+      await startChat(page, LEAD, `Invoice ${month}`, `the chat of ${month}`),
+    );
+  }
+  const [march, april, may] = invoices;
+  await dropInto(page, chatRow(may), travel);
+  await announced(page, `Moved ${may} into Travel.`);
+  await expand(travel);
+  await dropBeside(page, chatRow(may), chatRow(leadTitle), "after");
+  await announced(page, `Moved ${may} below ${leadTitle}.`);
+  const organize = nav.getByRole("button", { name: "Organize", exact: true });
+  const filed = contents(page, INVOICES.folder);
+  const organized = async (stage) => {
+    await organize.click();
+    await visible(nav.getByText("Organized chats", { exact: true }));
+    await expand(chatRow(INVOICES.folder));
+    for (const title of [march, april]) {
+      await visible(row(filed, title)).catch((error) => {
+        throw new Error(`${stage}: ${title} was not filed`, { cause: error });
+      });
+    }
+    await visible(chatRow(may));
+    check(
+      (await rowsIn(filed).count()) === 2 &&
+        (await row(ideasContents, "Trip plans").count()) === 1,
+      `${stage}: Organize moved a chat it should leave`,
+    );
+  };
+  await organized("Organize");
+  await axe(page, "the chat explorer after Organize");
+  await screenshot(page, shots, "explorer-organized");
+  await nav.getByRole("button", { name: "Undo", exact: true }).click();
+  await visible(nav.getByText("Organizing undone", { exact: true }));
+  await none("the undone folder", row(nav, INVOICES.folder));
+  await visible(chatRow(march));
+  await visible(chatRow(april));
+  await organized("Organize after its Undo");
+  await organize.click();
+  await visible(nav.getByText("No related chats found", { exact: true }));
+  log("explorer: Organize files related loose chats, and Undo takes it back");
+
+  // A chat with croffle and Scout, croffle first and so replying by
+  // default, made by its first message like any other, with no setup.
+  await openDraft(page, "a draft for several bots", LEAD);
+  const choices = await openRecipients(page);
+  await addOther(page, choices);
+  await axe(page, "the recipients of a new chat");
+  await screenshot(page, shots, "explorer-recipients");
+  await page.keyboard.press("Escape");
+  await gone(choices);
+  await axe(page, "the draft of a new chat");
+  await screenshot(page, shots, "explorer-draft");
+  const groupWord = `e2egroup${tag}`;
+  const hello = `Hello team ${groupWord}`;
+  await send(page, hello);
+  const groupTitle = fakeTitle(hello);
+  const header = await inGroup(page, groupTitle, "a new chat with two bots");
+  const room = conversation(page);
+  await listsBoth(header);
+  // The lead's account and model, as in its direct chat.
+  await visible(chatPicker(page));
+  await none(
+    "Connect AI in a group of signed-in bots",
+    page.getByRole("region", { name: "Connect AI", exact: true }),
+  );
+
+  // Without a mention the lead answers from the room, with neither bot's
+  // direct chats included.
+  const leadSaw = await oneReply(page, LEAD, groupWord, "the group's lead");
+  check(
+    !leadSaw.includes(leadPrivate) && !leadSaw.includes(otherPrivate),
+    "the group's lead saw a direct chat",
+  );
+  await none(
+    "a reply by Scout without a mention",
+    replies(page, OTHER, groupWord),
+  );
+
+  // A leading mention picked from the chooser asks Scout alone, who sees
+  // the room's earlier messages and neither direct chat.
+  await page
+    .getByRole("button", { name: "Mention a participant", exact: true })
+    .click();
+  const mention = await visible(
+    page.getByRole("menu", { name: "Quick actions", exact: true }),
+  );
+  await mention.getByRole("menuitem", { name: OTHER, exact: true }).click();
+  await gone(mention);
+  await until("focus back on the message field", () => focused(message(page)));
+  check(
+    (await message(page).inputValue()) === `@${OTHER} `,
+    "the mention chooser did not start the message with @Scout",
+  );
+  // Typed, a leading @ suggests the participants, filtered as it goes, and
+  // Enter completes the one picked; focus never leaves the field.
+  await message(page).fill("");
+  await message(page).pressSequentially("@sc");
+  const suggested = await visible(
+    page.getByRole("listbox", { name: "Participants", exact: true }),
+  );
+  await visible(suggested.getByRole("option", { name: OTHER, exact: true }));
+  check(
+    (await suggested.getByRole("option").count()) === 1,
+    "typing @sc did not suggest Scout alone",
+  );
+  check(await focused(message(page)), "the suggestions took the focus");
+  await message(page).press("Enter");
+  await gone(suggested);
+  check(
+    (await message(page).inputValue()) === `@${OTHER} `,
+    "Enter on a suggestion did not complete @Scout",
+  );
+  const askedWord = `e2easked${tag}`;
+  await message(page).pressSequentially(askedWord);
+  await message(page).press("Enter");
+  const otherSaw = await oneReply(page, OTHER, askedWord, "Scout in the group");
+  const highlighted = replies(page, "You", askedWord).locator(
+    ".mention-highlight",
+  );
+  check(
+    (await highlighted.allTextContents()).join("|") === `@${OTHER}`,
+    "the sent message does not mark its @Scout alone",
+  );
+  check(otherSaw.includes(groupWord), "Scout did not see the room's messages");
+  check(
+    !otherSaw.includes(leadPrivate) && !otherSaw.includes(otherPrivate),
+    "Scout saw a direct chat in the group",
+  );
+  await none("a reply by the lead to @Scout", replies(page, LEAD, askedWord));
+  await visible(room.getByText(`To ${OTHER}`, { exact: true }).first());
+
+  // A leading mention of no participant matches no suggestion and cannot
+  // be sent, without being marked as an error.
+  const field = message(page);
+  await field.fill("");
+  await field.pressSequentially("@Nobody");
+  await visible(page.getByText("No matching participants", { exact: true }));
+  await field.pressSequentially(` e2eunknown${tag}`);
+  await none(
+    "the suggestions in the message's body",
+    page.getByRole("listbox", { name: "Participants", exact: true }),
+  );
+  check(
+    (await page.getByRole("button", { name: "Send message" }).isDisabled()) &&
+      (await field.getAttribute("aria-invalid")) !== "true",
+    "a mention of no participant can be sent or shows as an error",
+  );
+  await field.press("Enter");
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  await none("a message to no participant", room.getByText(`e2eunknown${tag}`));
+  await field.fill("");
+
+  // One hop: asked to ask Scout, croffle replies with exactly "@Scout …",
+  // and Scout answers the same message in the room, starting with
+  // "@croffle", which starts no third turn.
+  const ask = RELAY.replies[LEAD];
+  const answer = RELAY.replies[OTHER];
+  check(
+    ask?.startsWith(`@${OTHER} `) && answer?.startsWith(`@${LEAD} `),
+    "the fake's scripted relay does not fit the explorer's bots",
+  );
+  const items = room.getByRole("listitem");
+  const start = await items.count();
+  await send(page, RELAY.prompt);
+  const asking = replies(page, LEAD, ask);
+  const answering = replies(page, OTHER, answer);
+  await visible(asking.getByText(ask, { exact: true }));
+  await visible(answering.getByText(answer, { exact: true }));
+  await until(
+    "the user's message and both replies",
+    async () => (await items.count()) === start + 3,
+  );
+  await pause(2_000);
+  const relayed = await items.allTextContents();
+  check(
+    relayed.length === start + 3,
+    "the back-mention of the lead started another turn",
+  );
+  const [said, asked, answered] = relayed.slice(start);
+  check(
+    said.startsWith("You") && said.includes(RELAY.prompt),
+    "the relay did not start from the user's message",
+  );
+  check(
+    asked.startsWith(LEAD) && asked.includes(ask) && !asked.includes(answer),
+    "the lead did not ask Scout in a reply of its own",
+  );
+  check(
+    answered.startsWith(OTHER) &&
+      !answered.startsWith(LEAD) &&
+      answered.includes(answer),
+    "Scout did not answer the lead's question as itself",
+  );
+  check(
+    (await asking.count()) === 1 && (await answering.count()) === 1,
+    "the relay asked or answered more than once",
+  );
+
+  // A model picked while the draft is to Scout is Scout's in this chat, as
+  // in its direct chat: Scout's turn runs on it, the lead's does not.
+  await message(page).fill(`@${OTHER} `);
+  await chatPicker(page).click();
+  const accounts = await visible(
+    page.getByRole("group", { name: "Accounts for this chat", exact: true }),
+  );
+  await accounts
+    .getByRole("button", { name: / · Claude Code$/ })
+    .first()
+    .click();
+  const models = await visible(
+    page.getByRole("group", { name: /^Models for / }),
+  );
+  await models.getByRole("button", { name: SWIFT.label, exact: true }).click();
+  await gone(models);
+  await until("focus back on the account and model button", () =>
+    focused(chatPicker(page)),
+  );
+  const swiftWord = `e2eswift${tag}`;
+  await send(page, `@${OTHER} ${swiftWord}`);
+  const onSwift = await oneReply(page, OTHER, swiftWord, "Scout's pick");
+  check(
+    onSwift.includes(`${swiftWord} (model ${SWIFT.id}`),
+    "Scout's turn did not run on the model picked for it in the group",
+  );
+  const leadWord = `e2elead${tag}`;
+  await send(page, leadWord);
+  const onLead = await oneReply(page, LEAD, leadWord, "the lead after a pick");
+  check(
+    !onLead.includes(`${leadWord} (model ${SWIFT.id}`),
+    "the model picked for Scout answered for the lead",
+  );
+
+  // A command to Scout runs as in Scout's direct chat, on Scout's own
+  // approvals: no approval card, no AI turn, and the node's output (or,
+  // with no node, the unavailable error).
+  const command = `%s group-${tag}`;
+  const output = `croffle-group-${tag}`;
+  const approvals = room.getByRole("article", {
+    name: "Approval needed",
+    exact: true,
+  });
+  const cards = await approvals.count();
+  await send(page, `@${OTHER} /run printf croffle-${command}`);
+  const ran = room.getByRole("listitem").filter({ hasText: output });
+  const unavailable = room.getByText(/no online node has the needed scope/);
+  await until(
+    "the command's output or the unavailable error",
+    async () => (await ran.count()) > 0 || (await unavailable.count()) > 0,
+  );
+  await pause(1_000);
+  if ((await ran.count()) > 0) {
+    check(
+      (await ran.first().textContent())?.includes("[exit status 0]") === true,
+      "the group's /run output has no exit status",
+    );
+  }
+  check(
+    (await approvals.count()) === cards,
+    "Scout's command on Auto asked for approval in the group",
+  );
+  check(
+    (await room.getByRole("listitem").filter({ hasText: command }).count()) ===
+      1,
+    "a command in the group reached an AI",
+  );
+  await axe(page, "a group chat");
+  await screenshot(page, shots, "explorer-group");
+  log(
+    "explorer: the lead answers a group by default, @Scout only Scout; " +
+      "the lead's @Scout gets one answer and no turn back; " +
+      "@Scout /run runs on Scout's approvals",
+  );
+
+  // Several bots at once. A draft to "@all" offers no model of its own:
+  // each bot answers on its own saved AI. A node command to several is
+  // refused before it is sent.
+  const multiCommand = `e2emulti${tag}`;
+  await message(page).fill(`@all /run printf ${multiCommand}`);
+  await visible(
+    page.getByText("A command goes to one participant. Mention only one.", {
+      exact: true,
+    }),
+  );
+  check(
+    await page.getByRole("button", { name: "Send message" }).isDisabled(),
+    "a node command to several participants can be sent",
+  );
+  await message(page).press("Enter");
+  await pause(1_000);
+  await none(
+    "a node command to several participants",
+    room.getByText(multiCommand),
+  );
+  const allWord = `${ROLL_CALL}all${tag}`;
+  await message(page).fill(`@all ${allWord}`);
+  await none("the account and model button for several bots", chatPicker(page));
+  // Each answers the one message as itself, concurrently, on its bot's
+  // saved AI: a model picked in this chat answers neither, Scout included.
+  const sent = await items.count();
+  await message(page).press("Enter");
+  const leadAll = await oneReply(page, LEAD, allWord, "the lead for @all");
+  const otherAll = await oneReply(page, OTHER, allWord, "Scout for @all");
+  check(
+    leadAll.includes(`${LEAD}: ${allWord}`) &&
+      !leadAll.includes(`${OTHER}: `) &&
+      !leadAll.includes(SWIFT.id),
+    "the lead did not answer @all as itself on its own AI",
+  );
+  check(
+    otherAll.includes(`${OTHER}: ${allWord}`) &&
+      !otherAll.includes(`${LEAD}: `) &&
+      !otherAll.includes(SWIFT.id),
+    "Scout did not answer @all as itself on its own saved AI",
+  );
+  const sentAll = replies(page, "You", allWord);
+  await visible(sentAll.getByText(`To ${LEAD}, ${OTHER}`, { exact: true }));
+  check(
+    (await sentAll.locator(".mention-highlight").allTextContents()).join(
+      "|",
+    ) === "@all",
+    "the sent message does not mark its @all",
+  );
+  check(
+    (await items.count()) === sent + 3,
+    "@all was not answered once by each participant",
+  );
+  check(
+    (await message(page).inputValue()) === "",
+    "the message to @all stayed in the field after it was sent",
+  );
+  // The draft, too, for the screenshot.
+  await message(page).fill("@all ");
+  await none("the account and model button for @all", chatPicker(page));
+  await axe(page, "a group chat answered by every participant");
+  await screenshot(page, shots, "explorer-group-all");
+  await message(page).fill("");
+
+  // A reply that starts with a mention, in a reply to several, asks no one:
+  // the lead's "@Scout …" and Scout's "@croffle …" start no further turn.
+  const known = await items.count();
+  await send(page, `@all ${RELAY.prompt}`);
+  await until(
+    "the user's message and both scripted replies",
+    async () => (await items.count()) >= known + 3,
+  );
+  await pause(2_000);
+  const fanned = (await items.allTextContents()).slice(known);
+  check(
+    fanned.length === 3,
+    "a reply to a message to several started another turn",
+  );
+  check(
+    fanned.some((text) => text.startsWith(LEAD) && text.includes(ask)) &&
+      fanned.some((text) => text.startsWith(OTHER) && text.includes(answer)),
+    "each participant did not answer the scripted message to several",
+  );
+
+  // Stop all replies ends every reply of the batch, and another message to
+  // everyone queued behind it is still answered by each.
+  const stopped = (bot) =>
+    items
+      .filter({ hasText: startsWith(bot) })
+      .filter({ hasText: "Reply stopped by" });
+  const stoppedLead = await stopped(LEAD).count();
+  const stoppedOther = await stopped(OTHER).count();
+  const holdWord = `${HOLD}${tag}`;
+  await send(page, `@all ${holdWord}`);
+  const stopAll = await visible(
+    page.getByRole("button", { name: "Stop all replies", exact: true }),
+  );
+  await none(
+    "Stop the reply while several reply",
+    page.getByRole("button", { name: "Stop the reply", exact: true }),
+  );
+  const queuedWord = `${ROLL_CALL}queued${tag}`;
+  await send(page, `@all ${queuedWord}`);
+  await stopAll.click();
+  await until(
+    "both replies of the batch to stop",
+    async () =>
+      (await stopped(LEAD).count()) === stoppedLead + 1 &&
+      (await stopped(OTHER).count()) === stoppedOther + 1,
+  );
+  await oneReply(page, LEAD, queuedWord, "the lead for the queued @all");
+  await oneReply(page, OTHER, queuedWord, "Scout for the queued @all");
+  for (const bot of [LEAD, OTHER]) {
+    await none(`${bot}'s stopped reply`, room.getByText(`${bot}: ${holdWord}`));
+  }
+  await none(
+    "Stop all replies after the batch",
+    page.getByRole("button", { name: "Stop all replies", exact: true }),
+  );
+  log(
+    "explorer: @all answered by each bot on its own AI; a reply to several " +
+      "asks no one; Stop all replies stops the batch and keeps the queue",
+  );
+
+  // No group outlives its chat: a draft opened from it goes to its lead
+  // alone, and To offers each bot to pick or add and nothing else, also by
+  // search. Choosing the same bots again makes another chat.
+  await openDraft(page, "a draft after a chat with both bots", LEAD);
+  const again = await openRecipients(page);
+  for (const bot of [LEAD, OTHER]) {
+    await visible(again.getByRole("button", { name: bot, exact: true }));
+  }
+  check(
+    (await again.getByRole("button").count()) === 4,
+    "To offers more than picking or adding each of the two bots",
+  );
+  await none("groups under To", again.getByText("Groups", { exact: true }));
+  const botSearch = again.getByRole("searchbox", { name: "Search bots" });
+  await botSearch.fill(groupTitle);
+  await visible(again.getByText("No matching bots", { exact: true }));
+  await botSearch.fill("");
+  await addOther(page, again);
+  await page.keyboard.press("Escape");
+  await gone(again);
+  const listed = await rowsIn(nav).count();
+  const notesWord = `e2enotes${tag}`;
+  await send(page, notesWord);
+  const notesTitle = fakeTitle(notesWord);
+  const second = "a second chat with the same bots";
+  await listsBoth(await inGroup(page, notesTitle, second));
+  check(
+    (await rowsIn(nav).count()) === listed + 1,
+    "choosing the same bots again did not make exactly one more chat",
+  );
+  // Neither bot sees the first chat's messages in the second one.
+  const notesAsked = `e2enotesasked${tag}`;
+  const leadNotes = await oneReply(page, LEAD, notesWord, second);
+  await send(page, `@${OTHER} ${notesAsked}`);
+  const otherNotes = await oneReply(page, OTHER, notesAsked, second);
+  for (const saw of [leadNotes, otherNotes]) {
+    check(
+      !saw.includes(groupWord) && !saw.includes(askedWord),
+      "a second chat with the same bots saw the first one's messages",
+    );
+  }
+  await none(
+    "the first chat's messages in the second",
+    conversation(page).getByText(groupWord),
+  );
+  // Each has its own name, and both say who they are with.
+  await act(page, notesTitle, "Rename");
+  await renameTo(page, notesTitle, "Team notes");
+  await inGroup(page, "Team notes", "the second chat renamed");
+  await visible(owned(nav, "Team notes", BOTH).first());
+  await visible(owned(nav, groupTitle, BOTH).first());
+  // Nor does the first chat see the second one's, shown or sent to a bot.
+  await chatRow(groupTitle).click();
+  const firstAgain = "the first chat with both bots again";
+  await listsBoth(await inGroup(page, groupTitle, firstAgain));
+  await visible(conversation(page).getByText(queuedWord).first());
+  await none(
+    "the second chat's messages in the first",
+    conversation(page).getByText(notesWord),
+  );
+  const laterWord = `e2elater${tag}`;
+  await send(page, laterWord);
+  const leadLater = await oneReply(page, LEAD, laterWord, firstAgain);
+  check(
+    !leadLater.includes(notesWord) && !leadLater.includes(notesAsked),
+    "the first chat saw the messages of a second one with the same bots",
+  );
+  await fits(page, "the chat explorer with two chats of the same bots");
+  await screenshot(page, shots, "explorer-chats");
+  log("explorer: the same bots chosen again make a chat of their own");
+
+  // The group's messages stay out of the direct chats.
+  for (const [bot, title] of [
+    [OTHER, otherTitle],
+    [LEAD, leadTitle],
+  ]) {
+    await chatRow(title).click();
+    await opened(page, bot, title, `${bot}'s chat after the group`);
+    for (const word of [groupWord, notesWord]) {
+      await none(
+        `group messages in ${bot}'s direct chat`,
+        conversation(page).getByText(word),
+      );
+    }
+  }
+  await axe(page, "the chat explorer");
+  await screenshot(page, shots, "explorer");
+  log("explorer: group messages stay in the group");
+
+  // A phone: the list, a group chat and back, keyboard quick actions, a new
+  // chat, and moves by finger. It shows the open chat in place of the list;
+  // Back to chats returns to the list with focus on the chat's row.
+  await page.setViewportSize(NARROW);
+  const back = page.getByRole("button", { name: "Back to chats", exact: true });
+  await (await visible(back)).click();
+  await visible(explorer(page));
+  await until("focus on the open chat's row", () =>
+    focused(selectedRow(page).first()),
+  );
+  await fits(page, "the chat explorer (narrow)");
+  await axe(page, "the chat explorer (narrow)");
+  await screenshot(page, shots, "explorer-narrow");
+  const groupRow = chatRow(groupTitle);
+  await groupRow.click();
+  await visible(
+    page.getByRole("log", {
+      name: `Conversation in ${groupTitle}`,
+      exact: true,
+    }),
+  );
+  await until("focus on Back to chats", () => focused(back));
+  await visible(
+    page.getByRole("button", { name: "Mention a participant", exact: true }),
+  );
+  const narrowPicker = await boxOf(
+    await visible(chatPicker(page)),
+    "the account and model button (narrow)",
+  );
+  check(
+    narrowPicker.x >= 0 && narrowPicker.x + narrowPicker.width <= NARROW.width,
+    "the account and model button leaves a phone's screen",
+  );
+  await fits(page, "a group chat (narrow)");
+  await screenshot(page, shots, "explorer-group-narrow");
+  // A phone shows every suggestion for a leading @ within the screen.
+  await message(page).pressSequentially("@");
+  const narrowSuggested = await visible(
+    page.getByRole("listbox", { name: "Participants", exact: true }),
+  );
+  const box = await narrowSuggested.boundingBox();
+  check(
+    box !== null &&
+      box.x >= 0 &&
+      box.y >= 0 &&
+      box.x + box.width <= NARROW.width &&
+      box.y + box.height <= NARROW.height,
+    "the participant suggestions leave a phone's screen",
+  );
+  // Not squeezed: at least the first option shows whole inside the list.
+  const first = await narrowSuggested.getByRole("option").first().boundingBox();
+  check(
+    box !== null &&
+      first !== null &&
+      first.height > 0 &&
+      first.x >= box.x - 1 &&
+      first.y >= box.y - 1 &&
+      first.x + first.width <= box.x + box.width + 1 &&
+      first.y + first.height <= box.y + box.height + 1,
+    "the participant suggestions do not show their first option whole",
+  );
+  await fits(page, "the participant suggestions (narrow)");
+  await axe(page, "the participant suggestions (narrow)");
+  await message(page).press("Escape");
+  await gone(narrowSuggested);
+  await message(page).fill("");
+  // Several named one after another, each completed from the suggestions,
+  // in their order; "@all" after them adds no one twice.
+  await message(page).pressSequentially(`@${OTHER} @cr`);
+  const next = await visible(
+    page.getByRole("listbox", { name: "Participants", exact: true }),
+  );
+  // The lead's suggestion says it leads.
+  check(
+    (await next.getByRole("option").allTextContents()).join("|") ===
+      `${LEAD} (lead)`,
+    "typing a second mention did not suggest croffle alone",
+  );
+  await message(page).press("Enter");
+  await gone(next);
+  check(
+    (await message(page).inputValue()) === `@${OTHER} @${LEAD} `,
+    "Enter on a second suggestion did not complete @croffle",
+  );
+  const bothWord = `${ROLL_CALL}both${tag}`;
+  await message(page).pressSequentially(`@all ${bothWord}`);
+  await gone(page.getByRole("listbox", { name: "Participants", exact: true }));
+  await fits(page, "a draft to several participants (narrow)");
+  await message(page).press("Enter");
+  const leadBoth = await oneReply(page, LEAD, bothWord, "the lead (narrow)");
+  const otherBoth = await oneReply(page, OTHER, bothWord, "Scout (narrow)");
+  check(
+    leadBoth.includes(`${LEAD}: ${bothWord}`) &&
+      otherBoth.includes(`${OTHER}: ${bothWord}`),
+    "a message to several was not answered by each as itself (narrow)",
+  );
+  const sentBoth = replies(page, "You", bothWord);
+  await visible(sentBoth.getByText(`To ${OTHER}, ${LEAD}`, { exact: true }));
+  check(
+    (await sentBoth.locator(".mention-highlight").allTextContents()).join(
+      "|",
+    ) === `@${OTHER}|@${LEAD}|@all`,
+    "the sent message does not mark each of its leading mentions",
+  );
+  await (
+    await visible(replies(page, OTHER, bothWord))
+  ).scrollIntoViewIfNeeded();
+  await fits(page, "a group chat answered by several (narrow)");
+  await screenshot(page, shots, "explorer-group-all-narrow");
+  log("explorer: several mentions answered by each (narrow)");
+  await back.click();
+  await until("focus back on the group's row", () =>
+    focused(selectedRow(page).first()),
+  );
+  await groupRow.press("Shift+F10");
+  const quick = await visible(
+    page.getByRole("menu", { name: "Quick actions", exact: true }),
+  );
+  await until("focus in the quick actions", () =>
+    quick.evaluate((menu) => menu.contains(menu.ownerDocument.activeElement)),
+  );
+  await page.keyboard.press("Escape");
+  await gone(quick);
+  await until("focus back on the row after its quick actions", () =>
+    focused(groupRow),
+  );
+  await expand(travel);
+  await expand(ideas);
+
+  // The keyboard: Ctrl+X cuts the focused chat, Ctrl+V on itself is
+  // refused and keeps it cut, and Escape lets it go. The tree keys still
+  // work meanwhile, and Ctrl+V on the folder it is in takes it out, on a
+  // chat puts it below that chat, in the same folder, and on another folder
+  // puts it in.
+  const packing = chatRow("Packing list");
+  await packing.focus();
+  await page.keyboard.press("Control+x");
+  await until("the cut chat to be marked", () => marked(packing, "source"));
+  await axe(page, "the chat explorer with a chat cut (narrow)");
+  await page.keyboard.press("Control+v");
+  await announced(page, "Can't move Packing list here.");
+  check(
+    await marked(packing, "source"),
+    "a refused paste let go of the cut chat",
+  );
+  await page.keyboard.press("Escape");
+  await announced(page, "Move canceled.");
+  await until("Escape to let go of the cut chat", async () => {
+    return !(await marked(packing, "source"));
+  });
+  await visible(explorer(page));
+  check(await focused(packing), "Escape took focus off the cut chat");
+  await page.keyboard.press("Control+x");
+  await until("the chat to be cut again", () => marked(packing, "source"));
+  await page.keyboard.press("ArrowLeft");
+  await until("focus on Travel", () => focused(travel));
+  await page.keyboard.press("Control+v");
+  await announced(page, "Moved Packing list below Travel.");
+  await none(
+    "the pasted chat still in Travel",
+    row(travelContents, "Packing list"),
+  );
+  await visible(packing);
+  await packing.focus();
+  await page.keyboard.press("Control+x");
+  await until("the loose chat to be cut", () => marked(packing, "source"));
+  await chatRow("Trip plans").focus();
+  await page.keyboard.press("Control+v");
+  await announced(page, "Moved Packing list below Trip plans.");
+  await visible(row(ideasContents, "Packing list"));
+  await packing.focus();
+  await page.keyboard.press("Control+x");
+  await until("the chat to be cut in Ideas", () => marked(packing, "source"));
+  await travel.focus();
+  await page.keyboard.press("Control+v");
+  await announced(page, "Moved Packing list into Travel.");
+  await visible(row(travelContents, "Packing list"));
+  await none("a cut mark after a paste", nav.locator('[data-source="true"]'));
+  log("explorer: Ctrl+X and Ctrl+V move a chat; Escape keeps it");
+
+  // A finger: a quick swipe over a row only scrolls, never drags, and
+  // Search chats stays pinned in place above the scrolling list, on top
+  // of the rows passing under it.
+  const tripRow = row(ideasContents, "Trip plans").first();
+  const finger = await touchscreen(page);
+  try {
+    await finger.down(tripRow);
+    const before = await listScroll(tripRow);
+    const searchBefore = await boxOf(search, "Search chats before a swipe");
+    const { x, y } = finger.where();
+    await finger.slide({ x, y: before === 0 ? y - 160 : y + 160 }, 6);
+    await finger.up();
+    await pause(500);
+    if (before !== null) {
+      check(
+        (await listScroll(tripRow)) !== before,
+        "a quick swipe over a row did not scroll the list",
+      );
+      const searchAfter = await boxOf(search, "Search chats after a swipe");
+      check(
+        Math.abs(searchAfter.y - searchBefore.y) <= 1,
+        `Search chats moved from ${searchBefore.y} to ${searchAfter.y} ` +
+          "when the list scrolled",
+      );
+      check(
+        searchAfter.y >= 0 &&
+          searchAfter.y + searchAfter.height <=
+            (page.viewportSize() ?? NARROW).height,
+        "Search chats scrolled out of view with the list",
+      );
+      check(
+        await search.evaluate((field) => {
+          const { left, top, width, height } = field.getBoundingClientRect();
+          const hit = field.ownerDocument.elementFromPoint(
+            left + width / 2,
+            top + height / 2,
+          );
+          return hit !== null && (hit === field || field.contains(hit));
+        }),
+        "the scrolled list covers Search chats",
+      );
+    }
+    await visible(explorer(page));
+    await visible(tripRow);
+    await none("drag marks after a swipe", nav.locator('[data-source="true"]'));
+
+    // A long press lifts the chat, small tremors included; a drag carries
+    // it onto Travel.
+    await finger.down(tripRow);
+    await pause(150);
+    const { x: startX, y: startY } = finger.where();
+    await finger.slide({ x: startX + 3, y: startY + 2 }, 1);
+    await pause(450);
+    await until("a long press to lift the chat", () =>
+      marked(tripRow, "source"),
+    );
+    await until("Travel to take the lifted chat", async () => {
+      if (await marked(travel, "drop")) {
+        return true;
+      }
+      await finger.slide(await center(travel), 8);
+      return false;
+    });
+    await screenshot(page, shots, "explorer-drag-narrow");
+    await finger.up();
+  } finally {
+    await finger.close();
+  }
+  await announced(page, "Moved Trip plans into Travel.");
+  await none(
+    "the dropped chat still in Ideas",
+    row(ideasContents, "Trip plans"),
+  );
+  // With Ideas closed, Trip plans shows in Travel only if it is there.
+  await collapse(ideas);
+  await visible(row(travelContents, "Trip plans"));
+  await pause(500);
+  await none(
+    "quick actions from a long press",
+    page.getByRole("menu", { name: "Quick actions", exact: true }),
+  );
+  check(
+    (await explorer(page).isVisible()) && !(await back.isVisible()),
+    "a touch drag opened a chat",
+  );
+  log(
+    "explorer: a swipe scrolls under a pinned search; a long press and drag " +
+      "moves a chat",
+  );
+
+  // A new chat on a phone: its draft takes the list's place, whole on the
+  // screen, and Back to chats leaves it; its first message makes the chat.
+  await openDraft(page, "a new chat (narrow)");
+  await visible(back);
+  await fits(page, "the draft of a new chat (narrow)");
+  const narrowField = await boxOf(message(page), "the draft's message field");
+  check(
+    narrowField.y >= 0 && narrowField.y + narrowField.height <= NARROW.height,
+    "the draft's message field leaves a phone's screen",
+  );
+  await axe(page, "the draft of a new chat (narrow)");
+  await screenshot(page, shots, "explorer-draft-narrow");
+  const narrowChoices = await openRecipients(page);
+  const list = await boxOf(narrowChoices, "the recipients (narrow)");
+  check(
+    list.x >= 0 &&
+      list.y >= 0 &&
+      list.x + list.width <= NARROW.width &&
+      list.y + list.height <= NARROW.height,
+    "the recipients of a new chat leave a phone's screen",
+  );
+  await fits(page, "the recipients of a new chat (narrow)");
+  await axe(page, "the recipients of a new chat (narrow)");
+  await screenshot(page, shots, "explorer-recipients-narrow");
+  await narrowChoices.getByRole("button", { name: LEAD, exact: true }).click();
+  await gone(narrowChoices);
+  const gear = fakeTitle("Gear list");
+  await send(page, "Gear list");
+  await opened(page, LEAD, gear, "a new chat (narrow)", false);
+  await oneReply(page, LEAD, "Gear list", "a new chat (narrow)");
+  await back.click();
+  await until("focus on the new chat's row", () => focused(chatRow(gear)));
+  log("explorer: a new chat on a phone, from its draft to its row");
+
+  // A reload shows every move as the engine saved it, opening the chat
+  // used last.
+  await page.setViewportSize(DESKTOP);
+  await page.reload();
+  await visible(explorer(page));
+  await opened(page, LEAD, gear, "after a reload");
+  await expand(travel);
+  await visible(row(travelContents, "Trip plans"));
+  await visible(row(travelContents, "Packing list"));
+  await expand(chatRow(INVOICES.folder));
+  await visible(row(filed, march));
+  await visible(row(filed, april));
+  await inOrder(
+    page,
+    [gear, "Travel", leadTitle, may, otherTitle, "Ideas"],
+    "after a reload",
+  );
+  await chatRow(leadTitle).click();
+  await opened(page, LEAD, leadTitle, "the end of the explorer journey");
+  log("explorer: every move was kept through a reload");
+}

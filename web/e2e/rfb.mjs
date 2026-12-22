@@ -29,7 +29,7 @@ const MAX_CUT_TEXT = 65536;
 
 /**
  * @typedef {{ bpp: number, bigEndian: boolean, redMax: number, greenMax: number, blueMax: number, redShift: number, greenShift: number, blueShift: number }} PixelFormat
- * @typedef {{ connections: number, frames: number, pointerEvents: number, pointerPresses: number, keyEvents: number, failure: string | null }} RfbStats
+ * @typedef {{ connections: number, open: number, frames: number, pointerEvents: number, pointerPresses: number, keyEvents: number, failure: string | null }} RfbStats
  */
 
 /** Pixel format announced in ServerInit: 32 bpp, depth 24, true colour. */
@@ -52,6 +52,7 @@ export async function startMockRfb() {
   /** @type {RfbStats} */
   const stats = {
     connections: 0,
+    open: 0,
     frames: 0,
     pointerEvents: 0,
     pointerPresses: 0,
@@ -62,7 +63,11 @@ export async function startMockRfb() {
   const sockets = new Set();
   const server = net.createServer((socket) => {
     sockets.add(socket);
-    socket.on("close", () => sockets.delete(socket));
+    stats.open = sockets.size;
+    socket.on("close", () => {
+      sockets.delete(socket);
+      stats.open = sockets.size;
+    });
     serve(socket, stats);
   });
   await new Promise((resolve, reject) => {
