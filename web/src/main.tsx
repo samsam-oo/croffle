@@ -2,10 +2,24 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./tokens.css";
 import App from "./App";
-import { takePairingFragment } from "./features/connection";
+import {
+  takeConnectFragment,
+  takePairingFragment,
+} from "./features/connection";
+import { restoreTheme } from "./features/theme/useTheme";
+import { showVisibleArea } from "./viewport";
 
 const container = document.getElementById("root");
 if (container === null) throw new Error("Missing #root element in index.html");
+
+// Before anything renders, here and in the design preview, so a saved dark
+// theme never shows a light frame first.
+restoreTheme();
+
+// Also before rendering, so the shell and dialogs hold the visible viewport
+// (the iOS keyboard, browser bars) from the first frame, for the page's
+// lifetime.
+showVisibleArea();
 
 const root = createRoot(container);
 
@@ -34,10 +48,11 @@ if (
   // Taken once, before the first render: the token leaves the address bar and
   // history immediately and is redeemed at most once, also under StrictMode.
   const pairingLink = takePairingFragment();
+  const connectRequest = takeConnectFragment();
 
   root.render(
     <StrictMode>
-      <App pairingLink={pairingLink} />
+      <App pairingLink={pairingLink} connectRequest={connectRequest} />
     </StrictMode>,
   );
 }
