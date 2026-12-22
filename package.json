@@ -7,6 +7,8 @@
     "node": ">=24"
   },
   "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:pair": "node scripts/dev.mjs pair",
     "quality": "bash scripts/quality.sh",
     "lint:design": "pnpm --dir web run lint:design",
     "test:design": "pnpm --dir web run test:design"
