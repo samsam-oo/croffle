@@ -3,6 +3,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
@@ -15,15 +16,35 @@ use crate::support::{self, FAKE_PASSWORD, TestDb, TestServer};
 pub(crate) const BIN: &str = env!("CARGO_BIN_EXE_croffle-engine");
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The engine's key variable.
+const SECRET_KEY: &str = "CROFFLE_SECRET_KEY";
+
 /// Runs the binary with exactly `env` (the inherited environment is cleared
-/// so stray `PG*` or `RUST_LOG` variables cannot change the outcome).
+/// so stray `PG*` or `RUST_LOG` variables cannot change the outcome) and,
+/// unless `env` names one, an AI home of its own: without any, the engine
+/// would keep its generated key under the working directory.
 async fn run(args: &[&str], env: &[(&str, &str)]) -> Output {
+    let home = tempfile::tempdir().expect("temporary directory");
     let mut command = Command::new(BIN);
-    command.env_clear().args(args).envs(env.iter().copied());
+    command
+        .env_clear()
+        .env(ai::HOME, home.path().join("ai"))
+        .args(args)
+        .envs(env.iter().copied());
     tokio::task::spawn_blocking(move || command.output())
         .await
         .expect("spawn_blocking joined")
         .expect("run croffle-engine")
+}
+
+/// The key an engine with AI home `root`/`ai` generated.
+fn generated_key(root: &Path) -> String {
+    let key = std::fs::read_to_string(root.join("ai.secrets/engine.key")).expect("generated key");
+    assert!(
+        key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "64 hexadecimal digits"
+    );
+    key
 }
 
 fn stdout(output: &Output) -> &str {
@@ -184,7 +205,7 @@ async fn operator_commands_pair_list_and_revoke() {
 
     // Scopes are granted to nodes only, and withdrawn with `none`.
     let node_id = paired_node.id.to_string();
-    for scopes in ["shell,files,screen", "files", "none"] {
+    for scopes in ["shell,files,screen,browser", "files", "none"] {
         let granted = run(&["grant", &node_id, scopes], &env).await;
         assert!(granted.status.success(), "{scopes}: {granted:?}");
         assert!(granted.stdout.is_empty(), "{granted:?}");
@@ -200,17 +221,26 @@ async fn operator_commands_pair_list_and_revoke() {
         "{refused:?}"
     );
 
+    // A revoked device is removed from the list; revoking it again
+    // succeeds, while an ID that was never paired is refused.
     let id = paired.id.to_string();
-    let revoked = run(&["revoke", &id], &env).await;
-    assert!(revoked.status.success(), "{revoked:?}");
+    for _ in 0..2 {
+        let revoked = run(&["revoke", &id], &env).await;
+        assert!(revoked.status.success(), "{revoked:?}");
+        assert!(revoked.stdout.is_empty(), "{revoked:?}");
+    }
     let listed = run(&["devices"], &env).await;
-    assert_eq!(
-        stdout(&listed),
-        format!("{id} device revoked\n{} node active\n", paired_node.id)
-    );
+    assert_eq!(stdout(&listed), format!("{} node active\n", paired_node.id));
     assert!(
         Auth::new(pool.clone()).verify(&paired.key).await.is_err(),
         "a revoked key no longer verifies"
+    );
+    let unknown = (paired_node.id + 1).to_string();
+    let refused = run(&["revoke", &unknown], &env).await;
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(
+        combined(&refused).contains("no device or node has that ID"),
+        "{refused:?}"
     );
 
     pool.close().await;
@@ -248,6 +278,36 @@ async fn invalid_integrations_fail_startup_without_echoing_values() {
         assert!(!text.contains(FAKE_PASSWORD), "value leaked: {text}");
         assert!(!text.contains("example.com"), "value leaked: {text}");
         assert!(!text.contains("listening"), "{text}");
+    }
+    test_db.drop_database().await;
+}
+
+/// A malformed key stops startup before the engine listens, naming the
+/// variable but never the value, and no other key is generated instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_secret_key_fails_startup_without_echoing_it() {
+    let test_db = TestDb::create().await;
+    let (url, _) = test_db.url_with_password();
+    let temp = tempfile::tempdir().expect("temporary directory");
+    let home = temp.path().join("ai");
+    let home = home.to_str().expect("UTF-8 temporary path");
+    let short = "5a".repeat(32)[1..].to_owned();
+    for value in [short.as_str(), FAKE_PASSWORD] {
+        let env = [
+            ("DATABASE_URL", url.as_str()),
+            ("BIND_ADDR", "127.0.0.1:0"),
+            (ai::HOME, home),
+            (SECRET_KEY, value),
+        ];
+        let output = tokio::time::timeout(STARTUP_TIMEOUT, run(&[], &env))
+            .await
+            .expect("startup fails promptly");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let text = combined(&output);
+        assert!(text.contains(SECRET_KEY), "{text}");
+        assert!(!text.contains(value), "value leaked: {text}");
+        assert!(!text.contains("listening"), "{text}");
+        assert!(!temp.path().join("ai.secrets").exists(), "no key generated");
     }
     test_db.drop_database().await;
 }
@@ -314,7 +374,10 @@ async fn invalid_settings_fail_without_echoing_values() {
             &[("DATABASE_URL", &good_url), (config::AI, FAKE_PASSWORD)],
             config::AI,
         ),
-        (&[("DATABASE_URL", &good_url), (config::AI, "")], config::AI),
+        (
+            &[("DATABASE_URL", &good_url), (config::AI, "echo")],
+            config::AI,
+        ),
         (
             &[
                 ("DATABASE_URL", &good_url),
@@ -433,15 +496,20 @@ pub(crate) struct EngineProcess {
     reader: std::thread::JoinHandle<()>,
     log: Vec<String>,
     pub(crate) addr: SocketAddr,
+    /// Holds the AI home of an engine started without one.
+    _home: tempfile::TempDir,
 }
 
 #[cfg(unix)]
 impl EngineProcess {
     /// Starts the engine on an ephemeral port with only `DATABASE_URL`,
-    /// `BIND_ADDR`, and `env` set, and waits for its `listening` log line.
+    /// `BIND_ADDR`, `env`, and, unless `env` names one, an AI home of its
+    /// own set, and waits for its `listening` log line.
     pub(crate) async fn start(database_url: &str, env: &[(&str, &str)]) -> Self {
+        let home = tempfile::tempdir().expect("temporary directory");
         let mut child = Command::new(BIN)
             .env_clear()
+            .env(ai::HOME, home.path().join("ai"))
             .env("DATABASE_URL", database_url)
             .env("BIND_ADDR", "127.0.0.1:0")
             .envs(env.iter().copied())
@@ -484,12 +552,50 @@ impl EngineProcess {
             reader,
             log,
             addr,
+            _home: home,
         }
     }
 
     /// Sends SIGTERM, waits for exit, and returns the exit output (stderr
     /// only; stdout is in the log) and every stdout line.
     pub(crate) async fn stop(self) -> (Output, Vec<String>) {
+        self.signal("TERM");
+        self.exited().await
+    }
+
+    /// Sends the signal `name` (as `kill` spells it, such as `USR1`).
+    pub(crate) fn signal(&self, name: &str) {
+        let signalled = Command::new("kill")
+            .args([&format!("-{name}"), &self.child.id().to_string()])
+            .status()
+            .expect("run kill");
+        assert!(signalled.success(), "SIG{name} delivered");
+    }
+
+    /// Whether the engine still runs.
+    pub(crate) fn running(&mut self) -> bool {
+        self.child.try_wait().expect("check engine").is_none()
+    }
+
+    /// Reads the log until a line contains `needle`.
+    pub(crate) async fn wait_for_log(&mut self, needle: &str) {
+        let found = tokio::time::timeout(STARTUP_TIMEOUT, async {
+            while let Some(line) = self.lines.recv().await {
+                let found = line.contains(needle);
+                self.log.push(line);
+                if found {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        assert_eq!(found, Ok(true), "{needle} logged: {:?}", self.log);
+    }
+
+    /// Waits for the engine to exit on its own, as [`EngineProcess::stop`]
+    /// does after its signal.
+    pub(crate) async fn exited(self) -> (Output, Vec<String>) {
         let Self {
             child,
             mut lines,
@@ -497,15 +603,14 @@ impl EngineProcess {
             mut log,
             ..
         } = self;
-        let signalled = Command::new("kill")
-            .args(["-TERM", &child.id().to_string()])
-            .status()
-            .expect("run kill");
-        assert!(signalled.success(), "SIGTERM delivered");
-        let output = tokio::task::spawn_blocking(move || child.wait_with_output())
-            .await
-            .expect("spawn_blocking joined")
-            .expect("collect engine output");
+        let output = tokio::time::timeout(
+            STARTUP_TIMEOUT,
+            tokio::task::spawn_blocking(move || child.wait_with_output()),
+        )
+        .await
+        .expect("engine exits in time")
+        .expect("spawn_blocking joined")
+        .expect("collect engine output");
         reader.join().expect("stdout reader finished");
         while let Ok(line) = lines.try_recv() {
             log.push(line);
@@ -537,19 +642,24 @@ fn assert_clean_run(output: &Output, log: &[String], password: &str, database: &
     );
 }
 
-/// Starts two engines at once against a fresh database (as in a rolling
-/// update), exercises them, stops them with SIGTERM, then starts a third to
-/// confirm that a repeated startup changes nothing.
+/// Starts two engines at once against a fresh database and AI home (as in a
+/// rolling update), exercises them, stops them with SIGTERM, then starts a
+/// third to confirm that a repeated startup changes nothing, the generated
+/// key included.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_and_repeated_startup_migrate_once_and_serve() {
     let test_db = TestDb::create().await;
     let (url, password) = test_db.url_with_password();
+    let temp = tempfile::tempdir().expect("temporary directory");
+    let home = temp.path().join("ai");
+    let env = [(ai::HOME, home.to_str().expect("UTF-8 temporary path"))];
 
     let (first, second) = tokio::join!(
-        EngineProcess::start(&url, &[]),
-        EngineProcess::start(&url, &[])
+        EngineProcess::start(&url, &env),
+        EngineProcess::start(&url, &env)
     );
+    let key = generated_key(temp.path());
     let check_pool = test_db.pool().await;
     support::assert_migrated(&check_pool).await;
     let settled = support::catalog_objects(&check_pool).await;
@@ -582,12 +692,13 @@ async fn concurrent_and_repeated_startup_migrate_once_and_serve() {
         "{first_text}"
     );
 
-    let third = EngineProcess::start(&url, &[]).await;
+    let third = EngineProcess::start(&url, &env).await;
     support::get(third.addr, "/healthz")
         .await
         .assert_json(200, r#"{"status":"ok"}"#);
     let (third_output, third_log) = third.stop().await;
     assert_clean_run(&third_output, &third_log, &password, test_db.name());
+    assert_eq!(generated_key(temp.path()), key);
     support::assert_migrated(&check_pool).await;
     assert_eq!(support::catalog_objects(&check_pool).await, settled);
 
@@ -596,27 +707,36 @@ async fn concurrent_and_repeated_startup_migrate_once_and_serve() {
 }
 
 /// The engine environment of `deploy/compose.yaml` with every optional
-/// value at its default: the opt-in channels, hosted push, and telemetry
-/// are present but empty, which means off, so the engine starts and serves
-/// without creating anything in the AI profile volume.
+/// value at its default: the opt-in channels, hosted push, telemetry, and
+/// the initial AI provider are present but empty, which means off, so the
+/// engine starts and serves without creating anything in the AI profile
+/// volume and stores no provider as the default. The empty secret key means
+/// a generated one, kept outside that volume and never logged.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn compose_defaults_leave_optional_integrations_off() {
+    use std::os::unix::fs::DirBuilderExt as _;
     let test_db = TestDb::create().await;
     let (url, password) = test_db.url_with_password();
     let proxy_key = "cd".repeat(32);
-    let profiles = tempfile::tempdir().expect("AI profile root");
-    let root = profiles.path().to_str().expect("UTF-8 temporary path");
+    let temp = tempfile::tempdir().expect("temporary directory");
+    let profiles = temp.path().join("ai");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&profiles)
+        .expect("AI profile root");
+    let root = profiles.to_str().expect("UTF-8 temporary path");
     let mut env = vec![
         ("CROFFLE_PROXY_KEY", proxy_key.as_str()),
         ("CROFFLE_ALLOW_PUBLIC", "0"),
-        (config::AI, "echo"),
         ("CROFFLE_PUBLIC_HOOKS", "0"),
         (ai::HOME, root),
         (config::APPROVAL_MODE, "auto"),
     ];
     env.extend(
         [
+            config::AI,
+            SECRET_KEY,
             "CROFFLE_CHANNEL_DEVICE",
             "CROFFLE_SLACK_TOKEN",
             "CROFFLE_SLACK_APP_TOKEN",
@@ -637,15 +757,25 @@ async fn compose_defaults_leave_optional_integrations_off() {
         .assert_json(200, r#"{"status":"ok"}"#);
     let (output, log) = engine.stop().await;
     assert_clean_run(&output, &log, &password, test_db.name());
+    let secret_key = generated_key(temp.path());
     for line in &log {
         assert!(!line.contains("channel enabled"), "{line}");
         assert!(!line.contains(&proxy_key), "proxy key leaked: {line}");
+        assert!(!line.contains(&secret_key), "secret key leaked: {line}");
         assert!(!line.contains(root), "profile path logged: {line}");
     }
-    let created = std::fs::read_dir(profiles.path())
+    let created = std::fs::read_dir(&profiles)
         .expect("read the AI profile root")
         .count();
     assert_eq!(created, 0, "startup creates no profile");
+    let pool = test_db.pool().await;
+    let stored: (serde_json::Value, Option<i64>) =
+        sqlx::query_as("SELECT value, updated_by FROM croffle.settings WHERE key = 'ai.default'")
+            .fetch_one(&pool)
+            .await
+            .expect("read the stored default");
+    assert_eq!(stored, (serde_json::Value::Null, None), "no provider");
+    pool.close().await;
     test_db.drop_database().await;
 }
 
@@ -656,8 +786,9 @@ async fn compose_defaults_leave_optional_integrations_off() {
 async fn initial_ai_provider_is_stored_once() {
     let test_db = TestDb::create().await;
     let (url, password) = test_db.url_with_password();
-    let profiles = tempfile::tempdir().expect("AI profile root");
-    let root = profiles.path().to_str().expect("UTF-8 temporary path");
+    let temp = tempfile::tempdir().expect("temporary directory");
+    let root = temp.path().join("ai");
+    let root = root.to_str().expect("UTF-8 temporary path");
     let pool = test_db.pool().await;
     for provider in ["claude", "codex"] {
         let engine = EngineProcess::start(&url, &[(config::AI, provider), (ai::HOME, root)]).await;

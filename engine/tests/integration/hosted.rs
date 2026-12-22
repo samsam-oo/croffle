@@ -174,7 +174,7 @@ impl Fixture {
         let bot = self.chat.list(device).await.expect("list bots").remove(0);
         let sent = self
             .chat
-            .send(device, bot.session_id, RISKY, &Channels::default())
+            .send(device, bot.session_id, RISKY, None, &Channels::default())
             .await;
         assert_eq!(sent, Ok(None), "the action waits for approval");
     }
@@ -375,6 +375,42 @@ async fn only_approvals_requested_while_logged_in_alert() {
     assert_eq!(
         fx.next_call().await,
         call("/v1/engine/logout", Some(second.as_str()), "{}")
+    );
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn automatic_approvals_never_alert() {
+    let mut fx = Fixture::start(true).await;
+    let (a, key_a) = fx.pair(Kind::Device).await;
+    fx.login(&key_a, "one-use-code-1")
+        .await
+        .assert_json(200, LOGGED_IN);
+    fx.next_call().await;
+
+    // The default mode releases the risky action at once: nobody is asked.
+    let pool = fx.pool.clone();
+    let auto = Chat::new(pool.clone(), Events::new(pool), unused_ai(), Hub::default());
+    auto.bootstrap(a).await.expect("bootstrap");
+    let bot = auto.list(a).await.expect("list bots").remove(0);
+    let sent = auto
+        .send(a, bot.session_id, RISKY, None, &Channels::default())
+        .await;
+    assert!(matches!(sent, Ok(Some(_))), "{sent:?}");
+
+    // Alerts go out in log order, so an alert for the released action
+    // would have come first.
+    fx.request_approval(a).await;
+    let first = token(1);
+    assert_eq!(
+        fx.next_call().await,
+        call("/v1/engine/push", Some(first.as_str()), ALERT)
+    );
+    // Nothing else was pushed: the next call is the logout.
+    fx.logout(&key_a).await.assert_json(200, LOGGED_OUT);
+    assert_eq!(
+        fx.next_call().await,
+        call("/v1/engine/logout", Some(first.as_str()), "{}")
     );
     fx.finish().await;
 }

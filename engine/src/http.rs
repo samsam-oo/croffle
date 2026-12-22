@@ -2,27 +2,68 @@
 //!
 //! Routes: `/healthz` (readiness), `POST /api/pair`, `GET`/`POST /api/bots`,
 //! `POST /api/nodes/pair` (see [`crate::api`]), `GET /api/nodes` and
-//! `POST /api/nodes/{id}/scopes` (see [`crate::nodes`]), `GET /ws` (see
-//! [`crate::socket`]),
-//! `GET /api/nodes/{id}/screen` (see [`crate::viewer`]), `GET /api/devices`
-//! and `POST /api/devices/{id}/revoke` (see [`crate::api`]), `GET`/`POST
-//! /api/telemetry` and `POST /api/telemetry/report` (see
+//! `POST /api/nodes/{id}/scopes` and `POST /api/nodes/{id}/name` (see
+//! [`crate::nodes`]), `GET /ws` (see [`crate::socket`]),
+//! `GET /api/nodes/{id}/screen` (see [`crate::viewer`]),
+//! `GET /api/nodes/{id}/browser/{bot}` (see [`crate::browser`]),
+//! `GET /api/devices`
+//! and `POST /api/devices/{id}/revoke`, `POST /api/chat/history` (see
+//! [`crate::api`]), `GET`/`POST /api/chat/tree` (see `chat/tree.rs`),
+//! `GET`/`POST /api/telemetry` and `POST /api/telemetry/report` (see
 //! [`crate::telemetry`]), `GET /api/hosted`, `POST /api/hosted/login`, and
 //! `POST /api/hosted/logout` (see [`crate::hosted`]), `GET /api/ai`,
 //! `POST /api/ai/accounts`, `POST /api/ai/rename`, `POST /api/ai/settings`,
-//! and `POST /api/ai/remove` (see [`crate::ai::data`]), `POST /api/ai/login`
+//! `GET`/`POST /api/ai/helper`, `GET`/`POST /api/ai/approvals`, and
+//! `POST /api/ai/remove` (see [`crate::ai::data`]), `POST /api/ai/models`
+//! (see [`crate::ai::catalog`]), `POST /api/ai/login`
 //! (see [`crate::ai::login`]), `POST /api/ai/cancel` (see
-//! [`crate::chat`]), the node link
-//! `GET /node` (see [`crate::nodes`]), and, when the web UI is loaded, `GET /`
-//! and `GET /assets/{name}` (see [`crate::web`]). Every HTTP response
+//! [`crate::chat`]), `POST /api/schedules` (see [`ai::tools::schedule`]),
+//! `POST /api/documents` (see [`crate::documents`]), `GET`/`POST /api/mcp`
+//! (see `mcp.rs`), `GET`/`POST /api/mcp/oauth` and its redirect target
+//! `GET /api/mcp/oauth/callback` with the fixed pages
+//! `GET /mcp/oauth/connected` and `GET /mcp/oauth/failed` (see
+//! `mcp/oauth.rs`), `GET`/`POST /api/integrations` (see
+//! `integrations/api.rs`), `GET`/`POST /api/integrations/choices` (see
+//! `integrations/choices.rs`), `GET`/`POST /api/channels` (see
+//! `channels/api.rs`), webhook deliveries on `POST /hooks/{id}` (see
+//! `channels/webhook.rs`), the MCP endpoint for outside apps `POST /mcp`
+//! with its `/.well-known/oauth-*` metadata, `POST /oauth/register`,
+//! `GET /oauth/authorize`, `POST /oauth/token`, `POST /api/connect`, and
+//! `POST /api/connect/consent` (see `connect.rs`), the node link
+//! `GET /node` (see [`crate::nodes`]), and, when the web UI is loaded, `GET /`,
+//! the app's page addresses under `/chats` and `/settings`, and
+//! `GET /assets/{name}` (see [`crate::web`]). Every HTTP response
 //! carries restrictive security headers and no CORS headers, so browsers
 //! keep the default same-origin policy; only the UI responses set their own
-//! `Cache-Control` and content security policy. Only the JSON `POST` routes
-//! accept a request body, bounded by [`MAX_JSON_BYTES`]. The API, socket,
-//! and UI routes take no query string (credentials never travel in URLs);
-//! the API and socket routes refuse browser requests whose `Origin` is not
-//! the engine's own; the node link refuses every request that carries an
-//! `Origin`, since nodes are never browsers.
+//! `Cache-Control` and content security policy. Only the JSON `POST` routes,
+//! webhook deliveries (bounded by `channels::webhook::MAX_BYTES`) and the
+//! form of `/oauth/token` included, accept a request body, bounded by
+//! [`MAX_JSON_BYTES`] except for `/api/documents`, bounded by
+//! [`MAX_DOCUMENT_BYTES`], `/api/ai/settings`, bounded by [`MAX_AI_SETTINGS_BYTES`],
+//! `/api/chat/tree`, bounded by [`MAX_TREE_BYTES`], `/api/mcp`,
+//! bounded by [`MAX_MCP_BYTES`], `/api/mcp/oauth`, bounded by
+//! [`MAX_MCP_OAUTH_BYTES`], `/api/integrations`, bounded by
+//! [`MAX_INTEGRATIONS_BYTES`], `/api/integrations/choices`, bounded by
+//! `integrations::choices::MAX_BYTES`, `/api/channels`, bounded by
+//! [`MAX_CHANNELS_BYTES`], `/mcp` and `/api/connect`, bounded by
+//! [`MAX_CONNECT_BYTES`], and `/oauth/register` and `/oauth/token`, bounded
+//! by [`MAX_OAUTH_BYTES`]. Routes take no query string (credentials never
+//! travel in URLs), with two exceptions that OAuth requires and that are
+//! never logged: the OAuth redirect target, whose one-time `state` and
+//! authorization code arrive in its query, and `/oauth/authorize`, whose
+//! query holds an outside app's sign-in request. The API, OAuth, MCP, and
+//! socket routes and the redirect target refuse browser requests whose
+//! `Origin` is not the engine's own; the node link and webhook deliveries
+//! refuse every request that carries an `Origin`, since neither comes from a
+//! browser. Handling is bounded by
+//! [`REQUEST_TIMEOUT`], except for the OAuth start and redirect target,
+//! which wait for an authorization server, bounded by
+//! [`MCP_OAUTH_TIMEOUT`], `POST /api/integrations`, which waits for an
+//! integration provider, bounded by [`INTEGRATIONS_TIMEOUT`],
+//! `POST /api/channels`, which waits for a chat platform, bounded by
+//! [`CHANNELS_TIMEOUT`], `POST /api/chat/tree`, whose Organize waits for
+//! the helper AI, bounded by [`TREE_TIMEOUT`], and `POST /mcp`, bounded by
+//! [`CONNECT_TIMEOUT`].
 
 use std::time::{Duration, Instant};
 
@@ -45,21 +86,66 @@ use crate::hosted::Hosted;
 use crate::ingress::{self, ClientAddr};
 use crate::nodes::Hub;
 use crate::telemetry::Telemetry;
-use crate::web::WebAssets;
-use crate::{Fault, api, chat, db, hosted, nodes, socket, telemetry, viewer};
+use crate::web::{self, WebAssets};
+use crate::{
+    Fault, api, browser, chat, connect, db, documents, hosted, integrations, mcp, nodes, socket,
+    telemetry, viewer,
+};
 
 /// Longest accepted request target (path plus query), in bytes.
 pub const MAX_URI_LEN: usize = 2048;
 /// Largest accepted JSON request body, in bytes.
 pub const MAX_JSON_BYTES: usize = 1024;
+/// Largest accepted JSON request body of `POST /api/documents`, in bytes.
+pub const MAX_DOCUMENT_BYTES: usize = 128 * 1024;
+/// Largest accepted JSON request body of `POST /api/ai/settings`, in bytes:
+/// a bot's largest AI order ([`MAX_STEPS`](crate::settings::MAX_STEPS)
+/// steps of the longest provider, account IDs, models, and efforts, all in
+/// Fast mode) fits.
+pub const MAX_AI_SETTINGS_BYTES: usize = 128 * 1024;
+/// Largest accepted JSON request body of `POST /api/chat/tree`, in bytes:
+/// a group chat of the most members with the longest IDs and title fits.
+pub const MAX_TREE_BYTES: usize = 4 * 1024;
+/// Largest accepted JSON request body of `POST /api/mcp`, in bytes: an
+/// added server with the longest name and URL, even fully escaped, and the
+/// most bots of the longest IDs fits.
+pub const MAX_MCP_BYTES: usize = 16 * 1024;
+/// Largest accepted JSON request body of `POST /api/mcp/oauth`, in bytes:
+/// a start with a long client ID and scope fits.
+pub const MAX_MCP_OAUTH_BYTES: usize = 4 * 1024;
+/// Largest accepted JSON request body of `POST /api/integrations`, in
+/// bytes: the longest label, even fully escaped, with the most bots of the
+/// longest IDs fits.
+pub const MAX_INTEGRATIONS_BYTES: usize = 8 * 1024;
 /// Largest accepted JSON request body of `POST /api/channels`, in bytes:
 /// the largest stored configuration fits twice.
 pub const MAX_CHANNELS_BYTES: usize = 128 * 1024;
+/// Largest accepted JSON request body of `POST /mcp` and `POST
+/// /api/connect`, in bytes: the longest text, even fully escaped, fits.
+pub const MAX_CONNECT_BYTES: usize = 64 * 1024;
+/// Largest accepted request body of `POST /oauth/register` and `POST
+/// /oauth/token`, in bytes.
+pub const MAX_OAUTH_BYTES: usize = 8 * 1024;
+/// Longest accepted request target of `GET /oauth/authorize`, in bytes: an
+/// app's opaque `state` can be long.
+pub const MAX_AUTHORIZE_URI_LEN: usize = 8 * 1024;
 /// Upper bound for handling one request.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Upper bound for `POST /api/mcp/oauth` and its redirect target, which
+/// contact an MCP server's authorization server.
+pub const MCP_OAUTH_TIMEOUT: Duration = Duration::from_secs(60);
+/// Upper bound for `POST /api/integrations`, which contacts an integration
+/// provider.
+pub const INTEGRATIONS_TIMEOUT: Duration = Duration::from_secs(60);
 /// Upper bound for `POST /api/channels`, which checks new secrets with the
 /// chat platform.
 pub const CHANNELS_TIMEOUT: Duration = Duration::from_secs(60);
+/// Upper bound for `POST /api/chat/tree`: Organize waits for one helper run
+/// ([`Ai::assist`]) besides its own work.
+pub const TREE_TIMEOUT: Duration = ai::assist::DEADLINE.saturating_add(REQUEST_TIMEOUT);
+/// Upper bound for `POST /mcp`, whose `ask` tool waits for one AI run
+/// besides its own work.
+pub const CONNECT_TIMEOUT: Duration = connect::ASK_TIMEOUT.saturating_add(REQUEST_TIMEOUT);
 /// Upper bound for the database round trip of a readiness check.
 pub const HEALTH_DB_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -74,7 +160,8 @@ const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
 ];
 
 /// Routes that accept a JSON body with `POST`, besides
-/// `/api/nodes/{id}/scopes` and `/api/devices/{id}/revoke`.
+/// `/api/nodes/{id}/scopes`, `/api/nodes/{id}/name`, and
+/// `/api/devices/{id}/revoke`.
 const JSON_ROUTES: &[&str] = &[
     "/api/pair",
     "/api/bots",
@@ -86,10 +173,15 @@ const JSON_ROUTES: &[&str] = &[
     "/api/ai/accounts",
     "/api/ai/rename",
     "/api/ai/settings",
+    "/api/ai/helper",
+    "/api/ai/approvals",
     "/api/ai/remove",
+    "/api/ai/models",
     "/api/ai/login",
     "/api/ai/cancel",
     "/api/chat/history",
+    "/api/schedules",
+    "/api/connect/consent",
 ];
 
 /// Shared state of the HTTP layer.
@@ -110,13 +202,19 @@ pub struct AppState {
     pub hosted: Hosted,
     /// Usage and crash reporting; never transmits unless configured.
     pub telemetry: Telemetry,
+    /// In-progress MCP OAuth flows, held in memory only.
+    pub(crate) oauth: mcp::oauth::Flows,
+    /// In-progress integration sign-ins, held in memory only.
+    pub(crate) integrations: integrations::api::Flows,
+    /// Limits of the questions outside apps ask, held in memory only.
+    pub(crate) connect: connect::Asks,
     web: Option<WebAssets>,
 }
 
 impl AppState {
-    /// State for tests: bots answer with the stored provider (implicitly
-    /// `echo`), and the AI profile root is never written unless an account
-    /// is used.
+    /// State for tests: bots answer with their stored provider (a bot
+    /// without one has no account to answer), and the AI profile root is
+    /// never written unless an account is used.
     pub fn new(pool: PgPool) -> Self {
         Self::with_ai(
             pool,
@@ -128,6 +226,21 @@ impl AppState {
     /// nodes.
     pub fn nodes(&self) -> &Hub {
         &self.nodes
+    }
+
+    /// The event log handle whose wake-ups reach this state's subscribers.
+    pub fn events(&self) -> &Events {
+        &self.events
+    }
+
+    /// The AI engine that runs the vendor CLIs of the account profiles.
+    pub fn ai(&self) -> &Ai {
+        &self.ai
+    }
+
+    /// The chat's drain gate, closed by a development reload.
+    pub fn drain(&self) -> &crate::chat::Drain {
+        self.chat.drain()
     }
 
     /// State whose AI accounts run under `ai`, for example
@@ -146,13 +259,16 @@ impl AppState {
             channels: Channels::default(),
             hosted: Hosted::default(),
             telemetry: Telemetry::default(),
+            oauth: mcp::oauth::Flows::default(),
+            integrations: integrations::api::Flows::default(),
+            connect: connect::Asks::default(),
             web: None,
             pool,
         }
     }
 
-    /// The same state, deciding new gated actions by `mode` instead of the
-    /// default [`ApprovalMode::Auto`].
+    /// The same state, deciding new gated actions of bots without stored
+    /// approvals by `mode` instead of the default [`ApprovalMode::Auto`].
     #[must_use]
     pub fn with_approval_mode(self, mode: ApprovalMode) -> Self {
         Self {
@@ -191,8 +307,16 @@ pub fn router(state: AppState) -> Router {
             post(nodes::set_scopes).fallback(method_not_allowed),
         )
         .route(
+            "/api/nodes/{id}/name",
+            post(nodes::set_name).fallback(method_not_allowed),
+        )
+        .route(
             "/api/nodes/{id}/screen",
             get(viewer::upgrade).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/nodes/{id}/browser/{bot}",
+            get(browser::upgrade).fallback(method_not_allowed),
         )
         .route(
             "/api/devices",
@@ -242,8 +366,24 @@ pub fn router(state: AppState) -> Router {
             post(ai::data::settings).fallback(method_not_allowed),
         )
         .route(
+            "/api/ai/helper",
+            get(ai::data::get_helper)
+                .post(ai::data::set_helper)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/ai/approvals",
+            get(ai::data::approvals)
+                .post(ai::data::set_approvals)
+                .fallback(method_not_allowed),
+        )
+        .route(
             "/api/ai/remove",
             post(ai::data::remove).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/ai/models",
+            post(ai::catalog::handle).fallback(method_not_allowed),
         )
         .route(
             "/api/ai/login",
@@ -254,12 +394,49 @@ pub fn router(state: AppState) -> Router {
             post(chat::cancel).fallback(method_not_allowed),
         )
         .route(
+            "/api/chat/tree",
+            get(chat::tree::get)
+                .post(chat::tree::post)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/schedules",
+            post(ai::tools::schedule::handle).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/documents",
+            post(documents::handle).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/mcp",
+            get(mcp::get).post(mcp::post).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/mcp/oauth",
+            get(mcp::oauth::get)
+                .post(mcp::oauth::post)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/integrations",
+            get(integrations::api::get)
+                .post(integrations::api::post)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/integrations/choices",
+            get(integrations::choices::get)
+                .post(integrations::choices::post)
+                .fallback(method_not_allowed),
+        )
+        .route(
             "/api/channels",
             get(channels::api::get)
                 .post(channels::api::post)
                 .fallback(method_not_allowed),
         )
         .route("/ws", get(socket::upgrade).fallback(method_not_allowed))
+        .merge(connect::routes())
         .route_layer(middleware::from_fn(guard));
     let machines = Router::new()
         .route("/node", get(nodes::upgrade).fallback(method_not_allowed))
@@ -270,21 +447,39 @@ pub fn router(state: AppState) -> Router {
         .route_layer(middleware::from_fn(machine_guard));
     let mut app = Router::new()
         .route("/healthz", get(healthz).fallback(method_not_allowed))
+        // `GET` only: axum would also send `HEAD` to a `GET` handler, and a
+        // `HEAD` must never use up a flow. The handler checks the origin.
+        .route(
+            mcp::oauth::CALLBACK_PATH,
+            get(mcp::oauth::callback)
+                .head(method_not_allowed)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            mcp::oauth::CONNECTED_PATH,
+            get(mcp::oauth::connected).fallback(method_not_allowed),
+        )
+        .route(
+            mcp::oauth::FAILED_PATH,
+            get(mcp::oauth::failed).fallback(method_not_allowed),
+        )
+        // Takes a query; the handler checks the origin.
+        .route(connect::AUTHORIZE_PATH, connect::authorize())
         .merge(guarded)
         .merge(machines);
     if let Some(web) = state.web.clone() {
-        let assets = web.clone();
-        app = app
-            .route(
-                "/",
-                get(move |uri: Uri| std::future::ready(web.index(&uri)))
-                    .fallback(method_not_allowed),
-            )
-            .route(
-                "/assets/{name}",
-                get(move |uri: Uri| std::future::ready(assets.asset(&uri)))
+        for route in web::PAGE_ROUTES {
+            let pages = web.clone();
+            app = app.route(
+                route,
+                get(move |uri: Uri| std::future::ready(pages.page(&uri)))
                     .fallback(method_not_allowed),
             );
+        }
+        app = app.route(
+            "/assets/{name}",
+            get(move |uri: Uri| std::future::ready(web.asset(&uri))).fallback(method_not_allowed),
+        );
     }
     app.fallback(not_found)
         .layer(middleware::from_fn(harden))
@@ -334,27 +529,44 @@ pub(crate) fn same_origin(headers: &HeaderMap, client: &ClientAddr) -> bool {
     if origins.next().is_some() {
         return false;
     }
-    let mut hosts = headers.get_all(header::HOST).iter();
-    let (Some(host), None) = (hosts.next(), hosts.next()) else {
+    let Ok(origin) = origin.to_str() else {
         return false;
     };
-    let (Ok(origin), Ok(host)) = (origin.to_str(), host.to_str()) else {
-        return false;
-    };
-    if host.is_empty() || host.contains(['/', '\\', '@', '?', '#']) {
-        return false;
-    }
-    let scheme = if client.https() { "https" } else { "http" };
-    let (Ok(claimed), Ok(own)) = (
-        url::Url::parse(origin),
-        url::Url::parse(&format!("{scheme}://{host}")),
-    ) else {
+    let (Ok(claimed), Some(own)) = (url::Url::parse(origin), requested(headers, client)) else {
         return false;
     };
     // Browsers send the canonical serialization; anything else (a path,
     // credentials, upper case, an explicit default port) is not an origin.
     let claimed = claimed.origin();
     claimed.is_tuple() && claimed.ascii_serialization() == origin && claimed == own.origin()
+}
+
+/// The URL of the origin a request was sent to, with the path `/`: the
+/// scheme the client used and the single `Host` authority, normalized.
+/// `None` for a missing, repeated, or malformed `Host`.
+fn requested(headers: &HeaderMap, client: &ClientAddr) -> Option<url::Url> {
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let (Some(host), None) = (hosts.next(), hosts.next()) else {
+        return None;
+    };
+    let host = host.to_str().ok()?;
+    if host.is_empty() || host.contains(['/', '\\', '@', '?', '#']) {
+        return None;
+    }
+    let scheme = if client.https() { "https" } else { "http" };
+    url::Url::parse(&format!("{scheme}://{host}")).ok()
+}
+
+/// [`requested`] when OAuth may use it: HTTPS, or plain HTTP to
+/// `localhost` or a loopback address.
+pub(crate) fn own_origin(headers: &HeaderMap, client: &ClientAddr) -> Option<url::Url> {
+    let url = requested(headers, client)?;
+    let loopback = match url.host()? {
+        url::Host::Domain(name) => name == "localhost",
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    };
+    (client.https() || loopback).then_some(url)
 }
 
 /// Readiness: 200 only when the database answers within
@@ -379,7 +591,7 @@ async fn healthz(State(state): State<AppState>, uri: Uri) -> Response {
     }
 }
 
-async fn method_not_allowed() -> Response {
+pub(crate) async fn method_not_allowed() -> Response {
     json(
         StatusCode::METHOD_NOT_ALLOWED,
         r#"{"error":"method_not_allowed"}"#,
@@ -420,13 +632,18 @@ pub(crate) fn json(status: StatusCode, body: impl Into<axum::body::Body>) -> Res
 }
 
 /// Rejects oversized targets and request bodies (except on the JSON `POST`
-/// routes, which read at most [`MAX_JSON_BYTES`]), bounds handling time,
+/// routes, which read at most their [`body_limit`]), bounds handling time,
 /// and adds the security headers to every response.
 async fn harden(request: Request, next: Next) -> Response {
+    let max_uri = if request.uri().path() == connect::AUTHORIZE_PATH {
+        MAX_AUTHORIZE_URI_LEN
+    } else {
+        MAX_URI_LEN
+    };
     let mut response = if request
         .uri()
         .path_and_query()
-        .is_some_and(|target| target.as_str().len() > MAX_URI_LEN)
+        .is_some_and(|target| target.as_str().len() > max_uri)
     {
         json(StatusCode::URI_TOO_LONG, r#"{"error":"uri_too_long"}"#)
     } else if declares_body(&request) && !accepts_body(&request) {
@@ -435,13 +652,38 @@ async fn harden(request: Request, next: Next) -> Response {
             r#"{"error":"payload_too_large"}"#,
         )
     } else {
-        match tokio::time::timeout(REQUEST_TIMEOUT, next.run(request)).await {
+        match tokio::time::timeout(time_limit(&request), next.run(request)).await {
             Ok(response) => response,
             Err(_) => json(StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"timeout"}"#),
         }
     };
     add_security_headers(&mut response);
     response
+}
+
+/// [`MCP_OAUTH_TIMEOUT`] for the routes that wait for an authorization
+/// server, [`INTEGRATIONS_TIMEOUT`] for the one that waits for an
+/// integration provider, [`CHANNELS_TIMEOUT`] for the one that waits for a
+/// chat platform, [`TREE_TIMEOUT`] for chat tree changes,
+/// [`CONNECT_TIMEOUT`] for the MCP endpoint, [`REQUEST_TIMEOUT`] for every
+/// other request.
+fn time_limit(request: &Request) -> Duration {
+    let path = request.uri().path();
+    if (request.method() == Method::POST && path == "/api/mcp/oauth")
+        || (request.method() == Method::GET && path == mcp::oauth::CALLBACK_PATH)
+    {
+        MCP_OAUTH_TIMEOUT
+    } else if request.method() == Method::POST && path == "/api/integrations" {
+        INTEGRATIONS_TIMEOUT
+    } else if request.method() == Method::POST && path == "/api/channels" {
+        CHANNELS_TIMEOUT
+    } else if request.method() == Method::POST && path == "/api/chat/tree" {
+        TREE_TIMEOUT
+    } else if request.method() == Method::POST && path == connect::MCP_PATH {
+        CONNECT_TIMEOUT
+    } else {
+        REQUEST_TIMEOUT
+    }
 }
 
 /// Adds every security header the handler did not set itself; only the web
@@ -464,34 +706,67 @@ pub(crate) fn forbidden() -> Response {
 }
 
 /// Whether `request` is a `POST` to a JSON route whose declared length, if
-/// any, fits [`MAX_JSON_BYTES`]. Chunked bodies are bounded while reading.
+/// any, fits its [`body_limit`]. Chunked bodies are bounded while reading.
 fn accepts_body(request: &Request) -> bool {
-    request.method() == Method::POST
-        && json_route(request.uri().path())
-        && request
-            .headers()
-            .get_all(header::CONTENT_LENGTH)
-            .iter()
-            .all(|value| {
-                value
-                    .to_str()
-                    .ok()
-                    .filter(|length| length.bytes().all(|b| b.is_ascii_digit()))
-                    .and_then(|length| length.parse::<usize>().ok())
-                    .is_some_and(|length| length <= MAX_JSON_BYTES)
-            })
+    if request.method() != Method::POST {
+        return false;
+    }
+    let Some(limit) = body_limit(request.uri().path()) else {
+        return false;
+    };
+    request
+        .headers()
+        .get_all(header::CONTENT_LENGTH)
+        .iter()
+        .all(|value| {
+            value
+                .to_str()
+                .ok()
+                .filter(|length| length.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|length| length.parse::<usize>().ok())
+                .is_some_and(|length| length <= limit)
+        })
 }
 
-/// Whether `path` is a route that takes a JSON body.
-fn json_route(path: &str) -> bool {
+/// Largest body the JSON route `path` takes, or `None` for a route that
+/// takes no body.
+fn body_limit(path: &str) -> Option<usize> {
     let numbered = |prefix: &str, suffix: &str| {
         path.strip_prefix(prefix)
             .and_then(|rest| rest.strip_suffix(suffix))
             .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
     };
-    JSON_ROUTES.contains(&path)
+    if path == "/api/documents" {
+        Some(MAX_DOCUMENT_BYTES)
+    } else if path == "/api/ai/settings" {
+        Some(MAX_AI_SETTINGS_BYTES)
+    } else if path == "/api/chat/tree" {
+        Some(MAX_TREE_BYTES)
+    } else if path == "/api/mcp" {
+        Some(MAX_MCP_BYTES)
+    } else if path == "/api/mcp/oauth" {
+        Some(MAX_MCP_OAUTH_BYTES)
+    } else if path == "/api/integrations" {
+        Some(MAX_INTEGRATIONS_BYTES)
+    } else if path == "/api/integrations/choices" {
+        Some(integrations::choices::MAX_BYTES)
+    } else if path == "/api/channels" {
+        Some(MAX_CHANNELS_BYTES)
+    } else if path == connect::MCP_PATH || path == "/api/connect" {
+        Some(MAX_CONNECT_BYTES)
+    } else if path == "/oauth/register" || path == "/oauth/token" {
+        Some(MAX_OAUTH_BYTES)
+    } else if ingress::is_hook(path) {
+        Some(channels::webhook::MAX_BYTES)
+    } else if JSON_ROUTES.contains(&path)
         || numbered("/api/nodes/", "/scopes")
+        || numbered("/api/nodes/", "/name")
         || numbered("/api/devices/", "/revoke")
+    {
+        Some(MAX_JSON_BYTES)
+    } else {
+        None
+    }
 }
 
 fn declares_body(request: &Request) -> bool {
@@ -687,11 +962,116 @@ mod tests {
         assert!(!accepts_body(&req(Method::GET, "/api/bots", Some("1"))));
         assert!(!accepts_body(&req(Method::POST, "/healthz", Some("1"))));
         assert!(!accepts_body(&req(Method::POST, "/api/pair/", Some("1"))));
+        let documents = MAX_DOCUMENT_BYTES.to_string();
+        let over = (MAX_DOCUMENT_BYTES + 1).to_string();
+        assert!(accepts_body(&req(
+            Method::POST,
+            "/api/documents",
+            Some(&documents)
+        )));
+        assert!(!accepts_body(&req(
+            Method::POST,
+            "/api/documents",
+            Some(&over)
+        )));
+        assert!(!accepts_body(&req(
+            Method::GET,
+            "/api/documents",
+            Some("1")
+        )));
+        assert!(!accepts_body(&req(
+            Method::POST,
+            "/api/documents/",
+            Some("1")
+        )));
+        assert!(!accepts_body(&req(Method::POST, "/api/bots", Some("1025"))));
+        let settings = MAX_AI_SETTINGS_BYTES.to_string();
+        let over = (MAX_AI_SETTINGS_BYTES + 1).to_string();
+        assert!(accepts_body(&req(
+            Method::POST,
+            "/api/ai/settings",
+            Some(&settings)
+        )));
+        assert!(!accepts_body(&req(
+            Method::POST,
+            "/api/ai/settings",
+            Some(&over)
+        )));
+        assert!(!accepts_body(&req(
+            Method::GET,
+            "/api/ai/settings",
+            Some("1")
+        )));
+        let tree = MAX_TREE_BYTES.to_string();
+        let over = (MAX_TREE_BYTES + 1).to_string();
+        assert!(accepts_body(&req(
+            Method::POST,
+            "/api/chat/tree",
+            Some(&tree)
+        )));
+        assert!(!accepts_body(&req(
+            Method::POST,
+            "/api/chat/tree",
+            Some(&over)
+        )));
+        assert!(!accepts_body(&req(
+            Method::GET,
+            "/api/chat/tree",
+            Some("1")
+        )));
+        let mcp = MAX_MCP_BYTES.to_string();
+        let over = (MAX_MCP_BYTES + 1).to_string();
+        assert!(accepts_body(&req(Method::POST, "/api/mcp", Some(&mcp))));
+        assert!(!accepts_body(&req(Method::POST, "/api/mcp", Some(&over))));
+        assert!(!accepts_body(&req(Method::GET, "/api/mcp", Some("1"))));
+        assert!(!accepts_body(&req(Method::POST, "/api/mcp/", Some("1"))));
+        let oauth = MAX_MCP_OAUTH_BYTES.to_string();
+        let over = (MAX_MCP_OAUTH_BYTES + 1).to_string();
+        assert!(accepts_body(&req(
+            Method::POST,
+            "/api/mcp/oauth",
+            Some(&oauth)
+        )));
+        assert!(!accepts_body(&req(
+            Method::POST,
+            "/api/mcp/oauth",
+            Some(&over)
+        )));
+        for (path, limit) in [
+            ("/api/integrations", MAX_INTEGRATIONS_BYTES),
+            (
+                "/api/integrations/choices",
+                integrations::choices::MAX_BYTES,
+            ),
             ("/api/channels", MAX_CHANNELS_BYTES),
+            ("/mcp", MAX_CONNECT_BYTES),
+            ("/api/connect", MAX_CONNECT_BYTES),
+            ("/oauth/register", MAX_OAUTH_BYTES),
+            ("/oauth/token", MAX_OAUTH_BYTES),
             (
                 "/hooks/0123456789abcdef0123456789abcdef",
                 channels::webhook::MAX_BYTES,
             ),
+        ] {
+            let over = (limit + 1).to_string();
+            assert!(
+                accepts_body(&req(Method::POST, path, Some(&limit.to_string()))),
+                "{path}"
+            );
+            assert!(
+                !accepts_body(&req(Method::POST, path, Some(&over))),
+                "{path}"
+            );
+            assert!(!accepts_body(&req(Method::GET, path, Some("1"))), "{path}");
+        }
+        for path in [
+            "/api/mcp/oauth/callback",
+            "/mcp/oauth/connected",
+            "/mcp/oauth/failed",
+        ] {
+            assert!(!accepts_body(&req(Method::GET, path, Some("1"))), "{path}");
+            assert!(!accepts_body(&req(Method::POST, path, Some("1"))), "{path}");
+        }
         for path in [
             "/api/telemetry",
             "/api/telemetry/report",
@@ -699,8 +1079,10 @@ mod tests {
             "/api/hosted/logout",
             "/api/ai/accounts",
             "/api/ai/rename",
-            "/api/ai/settings",
+            "/api/ai/helper",
+            "/api/ai/approvals",
             "/api/ai/remove",
+            "/api/ai/models",
             "/api/ai/login",
             "/api/ai/cancel",
         ] {
@@ -735,11 +1117,17 @@ mod tests {
             "/api/nodes/12/scopes",
             Some("1025")
         )));
+        assert!(accepts_body(&req(
+            Method::POST,
+            "/api/nodes/12/name",
+            Some("1024")
+        )));
         for path in [
             "/api/nodes//scopes",
             "/api/nodes/x/scopes",
             "/api/nodes/1/2/scopes",
             "/api/nodes/1/screen",
+            "/api/nodes/1/browser/2",
             "/api/nodes",
             "/node",
             "/hooks/0123456789abcdef",

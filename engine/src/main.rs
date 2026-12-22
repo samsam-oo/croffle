@@ -2,11 +2,21 @@
 //!
 //! - no arguments: run the engine (load the web UI from `CROFFLE_WEB_ROOT`
 //!   or `web/dist` when present, locate the AI profile root, connect to
-//!   PostgreSQL, apply migrations, store the initial AI provider from
+//!   PostgreSQL, apply migrations, load the secret key from
+//!   `CROFFLE_SECRET_KEY` or beside the AI profile root, where the first
+//!   start generates it, and bring encrypted data up to date (refusing to
+//!   start when the key is invalid, missing, or not the one of that data),
+//!   store the initial AI provider from
 //!   `CROFFLE_AI` on a fresh database, close AI turns a previous run left
 //!   open, configure the opt-in channels, hosted push, and telemetry from
-//!   the environment (refusing to start when one is set but invalid), serve
-//!   HTTP until SIGTERM or Ctrl-C);
+//!   the environment (refusing to start when one is set but invalid), start
+//!   the schedule, document embedding and idle MEMORY review workers (the review is
+//!   off with `CROFFLE_IDLE_REVIEW=0`) and, only with `CROFFLE_SKILL_REVIEW=1`,
+//!   the skill learning worker, serve HTTP until SIGTERM or Ctrl-C,
+//!   which stop it at once, or until SIGUSR1 (sent by the development
+//!   reloader) and then nothing is left to do: meanwhile it keeps serving
+//!   and answering messages and approvals, and starts no automatic turn;
+//!   a SIGTERM or Ctrl-C during that drain still stops it at once);
 //! - `healthcheck`: probe `/healthz` on the local engine and exit 0 only if
 //!   it reports ready;
 //! - operator commands, which work on the database named by `DATABASE_URL`
@@ -16,14 +26,15 @@
 //!     sits in the URL fragment, which browsers never send to a server.
 //!     Plain `http` is accepted only for `localhost` and loopback, private,
 //!     or link-local IP addresses; any other host needs `https`;
-//!   - `devices`: list paired devices and nodes as `<id> <kind>
-//!     <active|revoked>`, without key material;
-//!   - `revoke <id>`: revoke a device or node;
+//!   - `devices`: list active devices and nodes as `<id> <kind> active`,
+//!     without key material;
+//!   - `revoke <id>`: revoke a device or node, deleting it;
 //!   - `grant <id> <scopes>`: set the scopes of a paired, active node to a
-//!     comma-separated set of `shell`, `files`, and `screen`, or `none` to
-//!     withdraw them all. A connected node is disconnected and picks up the
-//!     new grant when it reconnects. Paired devices can grant in the app too;
-//!     either way the node's own configured scopes still bound what it does.
+//!     comma-separated set of `shell`, `files`, `screen`, and `browser`, or
+//!     `none` to withdraw them all. A connected node is disconnected and
+//!     picks up the new grant when it reconnects. Paired devices can grant in
+//!     the app too; either way the node's own configured scopes still bound
+//!     what it does.
 //!
 //! AI accounts are signed in through the vendor CLI's own login flow in the
 //! app; the engine never reads, imports, or stores their credentials.
@@ -38,10 +49,12 @@ use croffle_engine::Fault;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::Channels;
 use croffle_engine::config::{self, Config, ConfigError};
+use croffle_engine::documents::idle::learning;
 use croffle_engine::hosted::Hosted;
 use croffle_engine::telemetry::Telemetry;
 use croffle_engine::{
-    ai, chat, db, healthcheck, http, logging, node_wire, nodes, outbound, server, web,
+    ai, chat, db, documents, healthcheck, http, logging, node_wire, nodes, outbound, secrets,
+    server, web,
 };
 use sqlx::PgPool;
 use tokio::net::TcpListener;
@@ -55,11 +68,21 @@ usage: croffle-engine [COMMAND]
                                         the app opens at (default http://localhost:8080)
   devices                               list paired devices and nodes
   revoke <ID>                           revoke a device or node
-  grant <ID> <shell,files,screen|none>  set the scopes of a paired node
+  grant <ID> <SCOPES>                   set the scopes of a paired node: none, or a
+                                        comma-separated set of shell, files, screen,
+                                        and browser
 Operator commands use the database in DATABASE_URL. With Docker Compose, run
 them in the engine container, where it is set:
   docker compose exec engine croffle-engine pair device";
 
+/// Operator switch of the idle MEMORY review, which makes extra model calls
+/// on the bots' accounts: `0` turns it off.
+const IDLE_REVIEW: &str = "CROFFLE_IDLE_REVIEW";
+/// Operator switch of skill learning, which makes extra model calls on the
+/// bots' accounts: `1` turns it on.
+const SKILL_REVIEW: &str = "CROFFLE_SKILL_REVIEW";
+/// Successful tool steps in a chat after which skill learning reviews it.
+const SKILL_REVIEW_STEPS: &str = "CROFFLE_SKILL_REVIEW_STEPS";
 /// Origin of pairing links when `pair` gets none: where the app opens with
 /// the default Docker Compose setup.
 const DEFAULT_ORIGIN: &str = "http://localhost:8080";
@@ -131,7 +154,7 @@ fn parse(args: &[OsString]) -> Result<Command, Option<&'static str>> {
         ["grant", id, scopes] => Operation::Grant {
             node: parse_id(id).ok_or(Some(ID_HINT))?,
             scopes: parse_scopes(scopes).ok_or(Some(
-                "scopes must be `none` or a comma-separated set of shell, files, and screen",
+                "scopes must be `none` or a comma-separated set of shell, files, screen, browser",
             ))?,
         },
         ["import", ..] => {
@@ -163,6 +186,7 @@ fn parse_scopes(text: &str) -> Option<u32> {
             "shell" => node_wire::SHELL,
             "files" => node_wire::FILES,
             "screen" => node_wire::SCREEN,
+            "browser" => node_wire::BROWSER,
             _ => return None,
         };
         ((scopes & scope) == 0).then_some(scopes | scope)
@@ -305,12 +329,11 @@ async fn execute(pool: &PgPool, operation: &Operation) -> Result<(), Option<Faul
             let devices = auth.devices().await?;
             if devices.is_empty() {
                 eprintln!(
-                    "No paired devices or nodes yet; pair one with `croffle-engine pair device`."
+                    "No active devices or nodes; pair one with `croffle-engine pair device`."
                 );
             }
             for device in devices {
-                let state = if device.revoked { "revoked" } else { "active" };
-                println!("{} {} {state}", device.id, device.kind.as_str());
+                println!("{} {} active", device.id, device.kind.as_str());
             }
         }
         Operation::Revoke(id) => {
@@ -352,6 +375,29 @@ async fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let Some(review) = idle_review(std::env::var_os(IDLE_REVIEW).as_deref()) else {
+        tracing::error!(
+            config.variable = IDLE_REVIEW,
+            next = "set it to 0 to turn off the idle MEMORY review, or 1 (the default)",
+            "invalid configuration"
+        );
+        return ExitCode::FAILURE;
+    };
+    let skill_steps = match skill_review(
+        std::env::var_os(SKILL_REVIEW).as_deref(),
+        std::env::var_os(SKILL_REVIEW_STEPS).as_deref(),
+    ) {
+        Ok(steps) => steps,
+        Err(variable) => {
+            tracing::error!(
+                config.variable = variable,
+                next = "set CROFFLE_SKILL_REVIEW to 1 to turn on skill learning, or 0 (the \
+                        default), and CROFFLE_SKILL_REVIEW_STEPS to 3 to 100 (default 10)",
+                "invalid configuration"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
     // Only the profile root is located; nothing is created and no CLI is
     // needed until an account is used.
     let ai = match ai::Ai::from_env() {
@@ -382,8 +428,19 @@ async fn run() -> ExitCode {
         pool.close().await;
         return ExitCode::FAILURE;
     }
+    // The cause and the next step are logged where they are known.
+    if let Err(fault) = secrets::initialize(&pool).await {
+        tracing::error!(secrets.fault = fault.code(), "cannot set up the secret key");
+        pool.close().await;
+        return ExitCode::FAILURE;
+    }
     if let Err(fault) = prepare(&pool, config.ai()).await {
         tracing::error!(ai.fault = fault.code(), "cannot prepare the AI state");
+        pool.close().await;
+        return ExitCode::FAILURE;
+    }
+    if let Err(fault) = learning::switch(&pool, skill_steps.is_some()).await {
+        tracing::error!(skill.fault = fault.code(), "cannot prepare skill learning");
         pool.close().await;
         return ExitCode::FAILURE;
     }
@@ -405,7 +462,7 @@ async fn run() -> ExitCode {
 
     // Registered before `listening` is logged, so a stop request sent as
     // soon as the engine reports readiness is never lost.
-    let shutdown = match shutdown_signal() {
+    let shutdown = match shutdown_signal(state.drain().clone()) {
         Ok(shutdown) => shutdown,
         Err(err) => {
             tracing::error!(error = %err, "cannot handle stop signals");
@@ -436,6 +493,24 @@ async fn run() -> ExitCode {
 
     state.channels.start(state.clone());
     state.hosted.start(state.clone());
+    // Background workers stop with the runtime.
+    tokio::spawn(chat::schedule::worker(state.clone()));
+    tokio::spawn(documents::index(pool.clone()));
+    if review {
+        tokio::spawn(documents::idle::worker(
+            pool.clone(),
+            state.events().clone(),
+            state.ai().clone(),
+        ));
+    }
+    if let Some(steps) = skill_steps {
+        tokio::spawn(learning::worker(
+            pool.clone(),
+            state.events().clone(),
+            state.ai().clone(),
+            steps,
+        ));
+    }
     let app = http::router(state);
     let result = server::serve(listener, app, ingress.clone(), shutdown).await;
     pool.close().await;
@@ -451,8 +526,42 @@ async fn run() -> ExitCode {
     }
 }
 
-/// Stores `initial` as the default AI provider unless the database already
-/// has one, then closes the AI turns a previous run left open.
+/// Whether the idle MEMORY review runs, from [`IDLE_REVIEW`]: unset or
+/// empty and `1` run it, `0` turns it off, anything else is `None`.
+fn idle_review(value: Option<&std::ffi::OsStr>) -> Option<bool> {
+    match value.map(std::ffi::OsStr::to_str) {
+        None | Some(Some("" | "1")) => Some(true),
+        Some(Some("0")) => Some(false),
+        Some(_) => None,
+    }
+}
+
+/// The steps after which skill learning reviews a chat, from
+/// [`SKILL_REVIEW_STEPS`], or `None` while [`SKILL_REVIEW`] is unset, empty,
+/// or `0`. An invalid value of either, also while it is off, is an error
+/// naming the variable.
+fn skill_review(
+    switch: Option<&std::ffi::OsStr>,
+    steps: Option<&std::ffi::OsStr>,
+) -> Result<Option<i64>, &'static str> {
+    let on = match switch.map(std::ffi::OsStr::to_str) {
+        None | Some(Some("" | "0")) => false,
+        Some(Some("1")) => true,
+        Some(_) => return Err(SKILL_REVIEW),
+    };
+    let steps = match steps.map(std::ffi::OsStr::to_str) {
+        None | Some(Some("")) => learning::DEFAULT_STEPS,
+        Some(steps) => steps
+            .and_then(|steps| steps.parse::<i64>().ok())
+            .filter(|steps| learning::STEPS.contains(steps))
+            .ok_or(SKILL_REVIEW_STEPS)?,
+    };
+    Ok(on.then_some(steps))
+}
+
+/// Stores `initial` (empty for none) as the default AI provider unless the
+/// database already has a default, then closes the AI turns a previous run
+/// left open.
 async fn prepare(pool: &PgPool, initial: &str) -> Result<(), Fault> {
     ai::data::seed(pool, initial).await?;
     chat::recover(pool).await
@@ -490,17 +599,34 @@ async fn run_healthcheck() -> ExitCode {
 }
 
 /// Installs the stop handlers now and returns a future that resolves on
-/// SIGINT (Ctrl-C) or SIGTERM (sent by `docker stop`). Handlers installed
+/// SIGINT (Ctrl-C) or SIGTERM (sent by `docker stop`), or, after SIGUSR1
+/// (a development reload), once `drain` has finished: every reply,
+/// follow-up, and approved action is done, with no time limit beyond the
+/// turns' own. A
+/// stop signal during the drain still resolves at once. Handlers installed
 /// here catch signals that arrive before the future is first polled.
 #[cfg(unix)]
-fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
+fn shutdown_signal(drain: chat::Drain) -> std::io::Result<impl Future<Output = ()>> {
     use tokio::signal::unix::{SignalKind, signal};
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
+    let mut reload = signal(SignalKind::user_defined1())?;
     Ok(async move {
+        let mut stop = std::pin::pin!(async {
+            tokio::select! {
+                _ = interrupt.recv() => {}
+                _ = terminate.recv() => {}
+            }
+        });
         tokio::select! {
-            _ = interrupt.recv() => {}
-            _ = terminate.recv() => {}
+            () = &mut stop => {}
+            _ = reload.recv() => {
+                tracing::info!(drain.active = drain.active(), "reload requested; draining");
+                tokio::select! {
+                    () = &mut stop => {}
+                    () = drain.finish() => tracing::info!("drained"),
+                }
+            }
         }
         tracing::info!("shutdown requested");
     })
@@ -509,7 +635,7 @@ fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
 /// Installs the Ctrl-C handler now and returns a future that resolves on
 /// Ctrl-C.
 #[cfg(not(unix))]
-fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
+fn shutdown_signal(_drain: chat::Drain) -> std::io::Result<impl Future<Output = ()>> {
     let mut ctrl_c = tokio::signal::windows::ctrl_c()?;
     Ok(async move {
         ctrl_c.recv().await;
@@ -520,6 +646,37 @@ fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_review_is_on_unless_turned_off() {
+        let switch = |value: &str| idle_review(Some(std::ffi::OsStr::new(value)));
+        assert_eq!(idle_review(None), Some(true));
+        assert_eq!(switch(""), Some(true));
+        assert_eq!(switch("1"), Some(true));
+        assert_eq!(switch("0"), Some(false));
+        assert_eq!(switch("off"), None);
+    }
+
+    #[test]
+    fn skill_review_is_off_unless_turned_on() {
+        let read = |switch: &str, steps: &str| {
+            skill_review(
+                Some(std::ffi::OsStr::new(switch)),
+                Some(std::ffi::OsStr::new(steps)),
+            )
+        };
+        assert_eq!(skill_review(None, None), Ok(None));
+        assert_eq!(read("", ""), Ok(None));
+        assert_eq!(read("0", "20"), Ok(None));
+        assert_eq!(read("1", ""), Ok(Some(10)));
+        assert_eq!(read("1", "3"), Ok(Some(3)));
+        assert_eq!(read("1", "100"), Ok(Some(100)));
+        assert_eq!(read("yes", ""), Err(SKILL_REVIEW));
+        for steps in ["2", "101", "-5", "ten"] {
+            assert_eq!(read("1", steps), Err(SKILL_REVIEW_STEPS), "{steps}");
+            assert_eq!(read("0", steps), Err(SKILL_REVIEW_STEPS), "{steps}");
+        }
+    }
 
     #[test]
     fn pairing_links_use_trusted_bare_origins() {
@@ -609,6 +766,7 @@ mod tests {
                 "shell,files,screen",
                 node_wire::SHELL | node_wire::FILES | node_wire::SCREEN,
             ),
+            ("browser", node_wire::BROWSER),
         ] {
             assert!(
                 matches!(

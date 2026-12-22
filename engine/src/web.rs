@@ -1,5 +1,8 @@
-//! The engine-served web UI: the built `index.html` at `/` and the files
-//! directly inside its `assets/` directory at `/assets/<name>`.
+//! The engine-served web UI: the built `index.html` at `/` and at the
+//! address of each page of the app (`/chats`, `/chats/new`, `/chats/<id>`,
+//! `/chats/<id>/messages/<cursor>`, `/settings`, `/settings/<section>`, and
+//! `/settings/bot-settings/<id>`), and the files directly inside its
+//! `assets/` directory at `/assets/<name>`.
 //!
 //! The UI is read once at startup from [`WEB_ROOT`] (default
 //! [`DEFAULT_WEB_ROOT`], relative to the working directory) into memory, so
@@ -16,8 +19,9 @@
 //! and connections (HTTP and same-origin WebSocket) only from the engine's
 //! own origin, plus the Tauri v2 IPC endpoints. Hashed assets are cached as
 //! immutable; the document is never cached. Every UI response forbids
-//! cross-origin embedding. There is no fallback document: unknown paths,
-//! including unknown `/api/...` routes, stay JSON `404`s.
+//! cross-origin embedding. There is no fallback document: a page address has
+//! one exact spelling, and every other path, including unknown `/api/...`
+//! routes, stays a JSON `404`.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -54,7 +58,27 @@ pub const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 /// Most files loaded from `assets/`.
 pub const MAX_ASSETS: usize = 1024;
 
+/// Routes of the document. The app reads the page from the address, so a
+/// reload or a copied link needs the document there too. A parameter matches
+/// any segment; [`WebAssets::page`] checks its shape.
+pub(crate) const PAGE_ROUTES: [&str; 7] = [
+    "/",
+    "/chats",
+    "/chats/{chat}",
+    "/chats/{chat}/messages/{cursor}",
+    "/settings",
+    "/settings/{section}",
+    "/settings/bot-settings/{bot}",
+];
+
 const WEB_ROOT_MAX_LEN: usize = 4096;
+/// Longest section name in a Settings address, in bytes.
+const MAX_SECTION_LEN: usize = 32;
+/// Largest ID in a page address: the largest integer the app holds exactly.
+const MAX_PAGE_ID: u64 = (1 << 53) - 1;
+/// Largest message cursor in a page address: the largest signed 64-bit
+/// integer, which the app reads as a big integer.
+const MAX_MESSAGE_CURSOR: u64 = i64::MAX.unsigned_abs();
 const MAX_NAME_LEN: usize = 128;
 const INDEX: &str = "index.html";
 const ASSETS: &str = "assets";
@@ -255,10 +279,15 @@ impl fmt::Display for WebError {
 impl std::error::Error for WebError {}
 
 impl WebAssets {
-    /// `GET /`: the document, which takes no query.
-    pub(crate) fn index(&self, uri: &Uri) -> Response {
+    /// `GET` of a [`PAGE_ROUTES`] address: the document, which takes no
+    /// query. The raw path is checked as is, so an encoded or unusual
+    /// spelling is no page.
+    pub(crate) fn page(&self, uri: &Uri) -> Response {
         if uri.query().is_some() {
             return http::fault(Fault::Invalid);
+        }
+        if !is_page(uri.path()) {
+            return not_found();
         }
         let mut response = file(self.shared.index.clone(), HTML);
         let headers = response.headers_mut();
@@ -284,7 +313,7 @@ impl WebAssets {
             .strip_prefix("/assets/")
             .and_then(|name| self.shared.assets.get(name))
         else {
-            return http::json(StatusCode::NOT_FOUND, r#"{"error":"not_found"}"#);
+            return not_found();
         };
         let mut response = file(asset.body.clone(), asset.media_type);
         response
@@ -292,6 +321,47 @@ impl WebAssets {
             .insert(header::CACHE_CONTROL, HeaderValue::from_static(ASSET_CACHE));
         response
     }
+}
+
+/// Whether `path` is the address of a page of the app: the start page, the
+/// chats, one chat or a new one, a message in a chat, the settings, a
+/// section, or a bot's page. Whether the chat, message, section, or bot
+/// exists is for the app to say.
+fn is_page(path: &str) -> bool {
+    if matches!(path, "/" | "/chats" | "/chats/new" | "/settings") {
+        return true;
+    }
+    if let Some(chat) = path.strip_prefix("/chats/") {
+        return match chat.split_once("/messages/") {
+            Some((chat, cursor)) => {
+                is_decimal(chat, MAX_PAGE_ID) && is_decimal(cursor, MAX_MESSAGE_CURSOR)
+            }
+            None => is_decimal(chat, MAX_PAGE_ID),
+        };
+    }
+    if let Some(bot) = path.strip_prefix("/settings/bot-settings/") {
+        return is_decimal(bot, MAX_PAGE_ID);
+    }
+    path.strip_prefix("/settings/").is_some_and(is_section)
+}
+
+/// A positive decimal without sign or leading zeros, at most `max`.
+fn is_decimal(text: &str, max: u64) -> bool {
+    !text.starts_with('0')
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && text.parse::<u64>().is_ok_and(|value| value <= max)
+}
+
+/// Lowercase ASCII words joined by single hyphens, such as `bot-settings`.
+fn is_section(name: &str) -> bool {
+    name.len() <= MAX_SECTION_LEN
+        && name
+            .split('-')
+            .all(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
+fn not_found() -> Response {
+    http::json(StatusCode::NOT_FOUND, r#"{"error":"not_found"}"#)
 }
 
 fn file(body: Bytes, media_type: &'static str) -> Response {
@@ -441,6 +511,88 @@ mod tests {
             long.as_str(),
         ] {
             assert_eq!(servable(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn page_addresses_have_one_exact_spelling() {
+        for page in [
+            "/",
+            "/chats",
+            "/chats/new",
+            "/chats/1",
+            "/chats/16",
+            "/chats/9007199254740991",
+            "/chats/16/messages/1",
+            "/chats/16/messages/9007199254740993",
+            "/chats/9007199254740991/messages/9223372036854775807",
+            "/settings",
+            "/settings/appearance",
+            "/settings/bot-settings",
+            "/settings/bot-settings/2",
+        ] {
+            assert!(is_page(page), "{page:?}");
+        }
+        let long = format!("/settings/{}", "a".repeat(MAX_SECTION_LEN + 1));
+        for other in [
+            "",
+            "//",
+            "/chat",
+            "/chats/",
+            "/chats/0",
+            "/chats/016",
+            "/chats/+16",
+            "/chats/-1",
+            "/chats/1.0",
+            "/chats/%31",
+            "/chats/New",
+            "/chats/list",
+            "/chats/16/",
+            "/chats/16/17",
+            "/chats/9007199254740992",
+            "/chats/18446744073709551617",
+            "/chats/messages/1",
+            "/chats//messages/1",
+            "/chats/0/messages/1",
+            "/chats/016/messages/1",
+            "/chats/new/messages/1",
+            "/chats/%31/messages/1",
+            "/chats/9007199254740992/messages/1",
+            "/chats/16/messages",
+            "/chats/16/messages/",
+            "/chats/16/messages/0",
+            "/chats/16/messages/01",
+            "/chats/16/messages/+1",
+            "/chats/16/messages/-1",
+            "/chats/16/messages/1.0",
+            "/chats/16/messages/%31",
+            "/chats/16/messages/last",
+            "/chats/16/messages/1/",
+            "/chats/16/messages/1/2",
+            "/chats/16/messages/1/messages/2",
+            "/chats/16/messages/9223372036854775808",
+            "/chats/16/messages/18446744073709551617",
+            "/chats/16/Messages/1",
+            "/chats/16/message/1",
+            "/settings/bot-settings/2/messages/1",
+            "/settings/",
+            "/settings/Appearance",
+            "/settings/appearance/",
+            "/settings/appearance/2",
+            "/settings/-a",
+            "/settings/a-",
+            "/settings/a--b",
+            "/settings/a.js",
+            "/settings/..",
+            "/settings/16",
+            "/settings/bot-settings/",
+            "/settings/bot-settings/0",
+            "/settings/bot-settings/02",
+            "/settings/bot-settings/new",
+            "/settings/bot-settings/2/3",
+            long.as_str(),
+        ] {
+            assert!(!is_page(other), "{other:?}");
         }
     }
 

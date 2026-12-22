@@ -1,6 +1,7 @@
 //! JSON API: pairing over HTTP and the shared bot roster.
 
-use std::net::SocketAddr;
+use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use croffle_engine::auth::{Auth, Kind};
 use serde_json::Value;
@@ -25,14 +26,20 @@ fn parse(response: &RawResponse) -> Value {
 
 /// Issues a token directly and pairs it through `POST /api/pair`.
 async fn pair(harness: &Harness, kind: Kind) -> (i64, String) {
+    pair_with(harness, kind, &[]).await
+}
+
+/// Like [`pair`], with `extra` headers on the pairing request.
+async fn pair_with(harness: &Harness, kind: Kind, extra: &[&str]) -> (i64, String) {
     let token = Auth::new(harness.pool.clone())
         .issue(kind)
         .await
         .expect("issue a pairing token");
+    let headers: Vec<&str> = [JSON].into_iter().chain(extra.iter().copied()).collect();
     let response = post(
         harness.addr(),
         "/api/pair",
-        &[JSON],
+        &headers,
         &pair_body(&token, kind),
     )
     .await;
@@ -490,8 +497,69 @@ async fn revoke(addr: SocketAddr, key: &str, id: i64) -> RawResponse {
     .await
 }
 
-fn listed(id: i64, kind: &str, revoked: bool) -> String {
-    format!(r#"{{"id":{id},"kind":"{kind}","revoked":{revoked}}}"#)
+/// Every field of a listed device.
+const DEVICE_FIELDS: [&str; 8] = [
+    "client",
+    "hostname",
+    "id",
+    "kind",
+    "last_connected_at",
+    "last_ip",
+    "name",
+    "paired_at",
+];
+
+/// Checks the complete form of one listed device and returns its
+/// `(id, kind)`.
+fn identity(device: &Value) -> (i64, &str) {
+    let fields = device.as_object().expect("device object");
+    assert_eq!(
+        fields.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        BTreeSet::from(DEVICE_FIELDS),
+        "{device}"
+    );
+    assert!(
+        device["paired_at"].as_i64().is_some_and(|at| at > 0),
+        "{device}"
+    );
+    assert!(
+        device["last_connected_at"].is_null() || device["last_connected_at"].is_i64(),
+        "{device}"
+    );
+    for field in ["last_ip", "client", "name", "hostname"] {
+        assert!(
+            device[field].is_null() || device[field].is_string(),
+            "{device}"
+        );
+    }
+    (
+        device["id"].as_i64().expect("numeric id"),
+        device["kind"].as_str().expect("string kind"),
+    )
+}
+
+/// The `(id, kind)` of every device in a listing.
+fn identities(listing: &Value) -> Vec<(i64, &str)> {
+    listing
+        .as_array()
+        .expect("device array")
+        .iter()
+        .map(identity)
+        .collect()
+}
+
+/// `GET /api/devices` as `key`, expected to succeed.
+async fn listing(addr: SocketAddr, key: &str) -> Value {
+    let response = devices(addr, key).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    parse(&response)
+}
+
+/// Revokes `id` as `key`, expecting success answered with the ID alone.
+async fn revoked(addr: SocketAddr, key: &str, id: i64) {
+    revoke(addr, key, id)
+        .await
+        .assert_json(200, &format!(r#"{{"id":{id}}}"#));
 }
 
 #[tokio::test]
@@ -505,15 +573,13 @@ async fn devices_list_and_revoke_each_other_in_the_app() {
 
     let response = devices(addr, &first).await;
     assert_eq!(response.status, 200, "{response:?}");
-    parse(&response);
     assert_eq!(
-        response.body,
-        format!(
-            "[{},{},{}]",
-            listed(first_id, "device", false),
-            listed(second_id, "device", false),
-            listed(node_id, "node", false)
-        )
+        identities(&parse(&response)),
+        [
+            (first_id, "device"),
+            (second_id, "device"),
+            (node_id, "node")
+        ]
     );
     for key in [&first, &second, &node] {
         assert!(!response.body.contains(key.as_str()), "no key material");
@@ -528,37 +594,174 @@ async fn devices_list_and_revoke_each_other_in_the_app() {
     .await;
     assert_eq!(own.body, response.body, "{own:?}");
 
-    let revoked_node = revoke(addr, &first, node_id).await;
-    revoked_node.assert_json(200, &listed(node_id, "node", true));
-    revoke(addr, &second, node_id)
-        .await
-        .assert_json(200, &listed(node_id, "node", true));
+    // A revocation answers only the ID; repeating it succeeds alike.
+    revoked(addr, &first, node_id).await;
+    revoked(addr, &second, node_id).await;
     bots(addr, &node).await.assert_json(401, unauthorized);
 
-    revoke(addr, &first, second_id)
-        .await
-        .assert_json(200, &listed(second_id, "device", true));
+    revoked(addr, &first, second_id).await;
     devices(addr, &second).await.assert_json(401, unauthorized);
     revoke(addr, &second, first_id)
         .await
         .assert_json(401, unauthorized);
-    assert_eq!(
-        parse(&devices(addr, &first).await),
-        serde_json::from_str::<Value>(&format!(
-            "[{},{},{}]",
-            listed(first_id, "device", false),
-            listed(second_id, "device", true),
-            listed(node_id, "node", true)
-        ))
-        .expect("expected JSON")
-    );
+    // Removed devices and nodes are not listed at all.
+    let listed = listing(addr, &first).await;
+    assert_eq!(identities(&listed), [(first_id, "device")]);
+    assert_eq!(listed[0], parse(&response)[0]);
 
     // A device may remove itself; its key stops working at once.
-    revoke(addr, &first, first_id)
-        .await
-        .assert_json(200, &listed(first_id, "device", true));
+    revoked(addr, &first, first_id).await;
     devices(addr, &first).await.assert_json(401, unauthorized);
     harness.finish().await;
+}
+
+const CHROME_ON_MACOS: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
+    AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const SAFARI_ON_IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) \
+    AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+const FIREFOX_ON_LINUX: &str =
+    "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0";
+
+/// The headers of a pairing request that the trusted proxy forwards from
+/// `client` with `user_agent`.
+fn forwarded_with(client: IpAddr, user_agent: Option<&str>) -> Vec<String> {
+    support::forwarded(client)
+        .into_iter()
+        .map(|(name, value)| format!("{name}: {value}"))
+        .chain(user_agent.map(|agent| format!("User-Agent: {agent}")))
+        .collect()
+}
+
+async fn pair_from(
+    harness: &Harness,
+    kind: Kind,
+    client: IpAddr,
+    user_agent: Option<&str>,
+) -> (i64, String) {
+    let headers = forwarded_with(client, user_agent);
+    let headers: Vec<&str> = headers.iter().map(String::as_str).collect();
+    pair_with(harness, kind, &headers).await
+}
+
+#[tokio::test]
+async fn devices_list_where_and_with_what_they_paired() {
+    let owned = Harness::behind_proxy().await;
+    let (harness, addr) = (&owned, owned.addr());
+    // Documentation addresses (RFC 5737, RFC 3849).
+    let lan = IpAddr::from([198, 51, 100, 23]);
+    let v6 = IpAddr::from([0x2001, 0xdb8, 0, 7, 0, 0, 0, 5]);
+    let mapped = Ipv4Addr::new(203, 0, 113, 9);
+    let start = support::database_millis(&harness.pool).await;
+    let (chrome_id, chrome) = pair_from(harness, Kind::Device, lan, Some(CHROME_ON_MACOS)).await;
+    let (safari_id, safari) = pair_from(harness, Kind::Device, v6, Some(SAFARI_ON_IPHONE)).await;
+    let (curl_id, _) = pair_from(
+        harness,
+        Kind::Device,
+        IpAddr::from(mapped.to_ipv6_mapped()),
+        Some("curl/8.11.0"),
+    )
+    .await;
+    let (bare_id, _) = pair_from(harness, Kind::Device, lan, None).await;
+    let node_ip = IpAddr::from([203, 0, 113, 40]);
+    let (node_id, _) = pair_from(harness, Kind::Node, node_ip, Some(FIREFOX_ON_LINUX)).await;
+    let paired = support::database_millis(&harness.pool).await;
+
+    // Forwarding without the proxy's proof pairs nothing.
+    let token = Auth::new(harness.pool.clone())
+        .issue(Kind::Device)
+        .await
+        .expect("issue a pairing token");
+    let spoofed = format!("X-Forwarded-For: {lan}");
+    post(
+        addr,
+        "/api/pair",
+        &[JSON, &spoofed],
+        &pair_body(&token, Kind::Device),
+    )
+    .await
+    .assert_json(403, r#"{"error":"forbidden"}"#);
+
+    let response = devices(addr, &chrome).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    let listed = parse(&response);
+    assert_eq!(
+        identities(&listed),
+        [
+            (chrome_id, "device"),
+            (safari_id, "device"),
+            (curl_id, "device"),
+            (bare_id, "device"),
+            (node_id, "node")
+        ]
+    );
+    // The forwarded client, never the proxy, in canonical form; a coarse
+    // client for recognized browsers on devices only; no connection yet.
+    let details: Vec<(Value, Value, Value)> = listed
+        .as_array()
+        .expect("device array")
+        .iter()
+        .map(|device| {
+            let at = device["paired_at"].as_i64().expect("pairing time");
+            assert!((start..=paired).contains(&at), "{device}");
+            (
+                device["last_ip"].clone(),
+                device["client"].clone(),
+                device["last_connected_at"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        details,
+        [
+            (
+                Value::from("198.51.100.23"),
+                Value::from("Chrome on macOS"),
+                Value::Null
+            ),
+            (
+                Value::from("2001:db8:0:7::5"),
+                Value::from("Safari on iPhone"),
+                Value::Null
+            ),
+            (Value::from("203.0.113.9"), Value::Null, Value::Null),
+            (Value::from("198.51.100.23"), Value::Null, Value::Null),
+            (Value::from("203.0.113.40"), Value::Null, Value::Null),
+        ]
+    );
+    // The raw User-Agent is neither answered nor stored.
+    for raw in ["Mozilla", "AppleWebKit", "131.0", "curl", "Firefox"] {
+        assert!(!response.body.contains(raw), "{raw}: {}", response.body);
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM croffle.devices d WHERE strpos(d::text, $1) > 0",
+        )
+        .bind(raw)
+        .fetch_one(&harness.pool)
+        .await
+        .expect("scan device rows");
+        assert_eq!(stored, 0, "{raw}");
+    }
+
+    // A revocation removes the device with its details; the others stay
+    // as they were.
+    revoked(addr, &chrome, safari_id).await;
+    revoked(addr, &chrome, safari_id).await;
+    let mut remaining = listed.as_array().expect("device array").clone();
+    remaining.remove(1);
+    assert_eq!(listing(addr, &chrome).await, Value::Array(remaining));
+    let traces: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM croffle.devices d \
+         WHERE d.id = $1 OR strpos(d::text, '2001:db8:0:7::5') > 0 \
+            OR strpos(d::text, 'Safari') > 0",
+    )
+    .bind(safari_id)
+    .fetch_one(&harness.pool)
+    .await
+    .expect("scan device rows");
+    assert_eq!(traces, 0, "nothing of the removed device is kept");
+    devices(addr, &safari)
+        .await
+        .assert_json(401, r#"{"error":"unauthorized"}"#);
+    owned.finish().await;
 }
 
 #[tokio::test]
@@ -664,13 +867,9 @@ async fn device_routes_are_strict_and_refuse_nodes() {
     assert_eq!(response.header("allow"), Some("GET,HEAD"));
 
     // None of the refused requests revoked anything.
-    devices(addr, &device).await.assert_json(
-        200,
-        &format!(
-            "[{},{}]",
-            listed(device_id, "device", false),
-            listed(node_id, "node", false)
-        ),
+    assert_eq!(
+        identities(&listing(addr, &device).await),
+        [(device_id, "device"), (node_id, "node")]
     );
     harness.finish().await;
 }
@@ -761,14 +960,12 @@ async fn node_invites_need_an_active_device_and_are_bounded() {
     let target = "/api/nodes/pair";
     let (_, device) = pair(&harness, Kind::Device).await;
     let (_, node) = pair(&harness, Kind::Node).await;
-    let (revoked_id, revoked) = pair(&harness, Kind::Device).await;
-    revoke(addr, &device, revoked_id)
-        .await
-        .assert_json(200, &listed(revoked_id, "device", true));
+    let (revoked_id, revoked_key) = pair(&harness, Kind::Device).await;
+    revoked(addr, &device, revoked_id).await;
 
     // Nodes, revoked devices, and missing or unknown keys mint nothing.
     invite_node(addr, &node).await.assert_json(403, forbidden);
-    invite_node(addr, &revoked)
+    invite_node(addr, &revoked_key)
         .await
         .assert_json(401, unauthorized);
     invite_node(addr, &"0".repeat(64))

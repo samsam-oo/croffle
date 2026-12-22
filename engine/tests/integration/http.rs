@@ -5,7 +5,9 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use croffle_engine::auth::{Auth, Credentials, Kind};
+use croffle_engine::events::Events;
 use croffle_engine::{db, healthcheck};
+use croffle_proto::v1;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -208,6 +210,7 @@ async fn ai_routes_admit_only_active_devices() {
         "/api/ai/remove",
         "/api/ai/login",
         "/api/ai/cancel",
+        "/api/ai/models",
     ];
     let addr = harness.addr();
 
@@ -239,6 +242,12 @@ async fn ai_routes_admit_only_active_devices() {
         .assert_json(405, r#"{"error":"method_not_allowed"}"#);
 
     let oversized = format!(r#"{{"label":"{}"}}"#, "a".repeat(1100));
+    // A model order has a larger bound of its own, refused from the head
+    // alone so the test never writes that much.
+    let declared = format!(
+        "Content-Length: {}",
+        croffle_engine::http::MAX_AI_SETTINGS_BYTES + 1
+    );
     for path in posts {
         for key in [None, Some(&revoked)] {
             let mut headers = vec![JSON];
@@ -262,9 +271,12 @@ async fn ai_routes_admit_only_active_devices() {
         )
         .await
         .assert_json(403, r#"{"error":"forbidden"}"#);
-        support::request_with_body(addr, "POST", path, &[JSON, &device], &oversized)
-            .await
-            .assert_json(413, r#"{"error":"payload_too_large"}"#);
+        let too_large = if path == "/api/ai/settings" {
+            support::request(addr, "POST", path, &[JSON, &device, &declared]).await
+        } else {
+            support::request_with_body(addr, "POST", path, &[JSON, &device], &oversized).await
+        };
+        too_large.assert_json(413, r#"{"error":"payload_too_large"}"#);
         support::request(addr, "GET", path, &[&device])
             .await
             .assert_json(405, r#"{"error":"method_not_allowed"}"#);
@@ -433,13 +445,13 @@ async fn chat_session(pool: &PgPool, device: i64, name: &str) -> (i64, i64) {
     (bot, session)
 }
 
-/// Stores `event` as a raw event row and returns it with its cursor, as
-/// chat history answers it.
+/// Stores `event` as a raw event row and returns it with its cursor and
+/// stored time, as chat history answers it.
 async fn store(pool: &PgPool, mut event: Value) -> Value {
     let id = |field: &str| event[field].as_i64().expect("an ID field");
-    let cursor: i64 = sqlx::query_scalar(
+    let (cursor, created_at_ms): (i64, i64) = sqlx::query_as(
         "INSERT INTO croffle.events (actor_id, kind, bot_id, session_id, approval_id, text) \
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING cursor",
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING cursor, created_at_ms",
     )
     .bind(id("actor_id"))
     .bind(event["kind"].as_str().expect("a kind"))
@@ -451,7 +463,22 @@ async fn store(pool: &PgPool, mut event: Value) -> Value {
     .await
     .expect("store an event");
     event["cursor"] = json!(cursor);
+    event["created_at_ms"] = json!(created_at_ms);
     event
+}
+
+/// An event as chat history answers it.
+fn answered(event: &v1::Event) -> Value {
+    json!({
+        "cursor": event.cursor,
+        "actor_id": event.actor_id,
+        "kind": event.kind,
+        "bot_id": event.bot_id,
+        "session_id": event.session_id,
+        "approval_id": event.approval_id,
+        "text": event.text,
+        "created_at_ms": event.created_at_ms,
+    })
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -769,5 +796,90 @@ async fn chat_history_pages_one_session_each_way_without_gaps_or_overlap() {
             more: false
         }
     );
+    harness.finish().await;
+}
+
+/// Obviously fake key of a device paired before events kept their time.
+const LEGACY_KEY: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+/// Last migration before events recorded when they were stored.
+const BEFORE_EVENT_TIMES: i64 = 26;
+
+/// Chat history answers each event's stored time exactly as the replay
+/// does: the database clock at the append, whatever the caller claimed,
+/// and 0 (unknown) for an event stored before the log kept times.
+#[tokio::test]
+async fn chat_history_and_replay_agree_on_when_each_event_was_stored() {
+    let test_db = TestDb::create().await;
+    let pool = test_db.pool().await;
+    db::migrator()
+        .run_to(BEFORE_EVENT_TIMES, &pool)
+        .await
+        .expect("migrate to before event times");
+    let device: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.devices (kind, key_hash) \
+         VALUES ('device', sha256(decode($1, 'hex'))) RETURNING id",
+    )
+    .bind(LEGACY_KEY)
+    .fetch_one(&pool)
+    .await
+    .expect("insert a legacy device");
+    let (bot, session) = chat_session(&pool, device, "a").await;
+    let legacy: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.events (actor_id, kind, bot_id, session_id, approval_id, text) \
+         VALUES ($1, 'user', $2, $3, 0, 'before the upgrade') RETURNING cursor",
+    )
+    .bind(device)
+    .bind(bot)
+    .bind(session)
+    .fetch_one(&pool)
+    .await
+    .expect("insert a legacy event");
+    db::migrate(&pool).await.expect("upgrade the database");
+    support::assert_migrated(&pool).await;
+    let server = TestServer::start(pool.clone()).await;
+    let harness = Harness {
+        db: test_db,
+        pool,
+        server,
+    };
+
+    let events = Events::new(harness.pool.clone());
+    let start = support::database_millis(&harness.pool).await;
+    let mut appended = Vec::new();
+    for (kind, claimed) in [("user", 1), ("assistant", i64::MAX)] {
+        let event = v1::Event {
+            kind: kind.to_owned(),
+            bot_id: bot,
+            session_id: session,
+            text: format!("{kind} after the upgrade"),
+            created_at_ms: claimed,
+            ..v1::Event::default()
+        };
+        appended.push(events.append(device, event).await.expect("append"));
+    }
+    let end = support::database_millis(&harness.pool).await;
+    for event in &appended {
+        assert!(
+            (start..=end).contains(&event.created_at_ms),
+            "{start}..={end}: {event:?}"
+        );
+    }
+
+    let replayed = events.page(0).await.expect("replay");
+    assert_eq!(replayed.len(), 3, "{replayed:?}");
+    assert_eq!((replayed[0].cursor, replayed[0].created_at_ms), (legacy, 0));
+    assert_eq!(&replayed[1..], appended.as_slice());
+    let expected = Page {
+        events: replayed.iter().map(answered).collect(),
+        more: false,
+    };
+    let key = format!("Authorization: Bearer {LEGACY_KEY}");
+    for toward in [Toward::Before(i64::MAX), Toward::After(0)] {
+        assert_eq!(
+            history(harness.addr(), &key, &toward.body(session)).await,
+            expected,
+            "{toward:?}"
+        );
+    }
     harness.finish().await;
 }

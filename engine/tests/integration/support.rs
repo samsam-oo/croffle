@@ -2,13 +2,14 @@
 //! HTTP/1.1 client that can send malformed requests.
 
 use std::collections::BTreeSet;
-use std::net::SocketAddr;
+use std::ffi::OsString;
+use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
-use croffle_engine::ingress::IngressPolicy;
+use croffle_engine::ingress::{ALLOW_PUBLIC, IngressPolicy, PROXY_KEY};
 use croffle_engine::{db, http, server};
 use sqlx::postgres::{PgConnectOptions, PgPool};
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
@@ -22,6 +23,10 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Placeholder credential used where a test needs a password that must
 /// never show up in output.
 pub const FAKE_PASSWORD: &str = "pl4ceholder-not-a-secret";
+
+/// Obviously fake proxy key of [`Harness::behind_proxy`]; never a real
+/// credential.
+const FAKE_PROXY_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn admin_url() -> String {
     std::env::var("DATABASE_URL").expect(
@@ -380,6 +385,24 @@ pub async fn catalog_objects(pool: &PgPool) -> BTreeSet<String> {
     rows.into_iter().collect()
 }
 
+/// The database clock as Unix epoch milliseconds, rounded down like the
+/// device timestamps the engine takes from it, for bounding them.
+pub async fn database_millis(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
+        .fetch_one(pool)
+        .await
+        .expect("read the database clock")
+}
+
+/// The headers, as lower-case names and values, with which the trusted
+/// proxy of [`Harness::behind_proxy`] forwards a request of `client`.
+pub fn forwarded(client: IpAddr) -> [(&'static str, String); 2] {
+    [
+        ("x-croffle-proxy-key", FAKE_PROXY_KEY.to_owned()),
+        ("x-forwarded-for", client.to_string()),
+    ]
+}
+
 /// A migrated test database served in-process.
 pub struct Harness {
     pub db: TestDb,
@@ -409,6 +432,28 @@ impl Harness {
         assert_migrated(&pool).await;
         let app = http::router(state(pool.clone()));
         let server = TestServer::serve(app, IngressPolicy::default()).await;
+        Self { db, pool, server }
+    }
+
+    /// Like [`Harness::start`], behind a trusted proxy that may forward
+    /// public clients, so requests can name documentation addresses with
+    /// [`forwarded`].
+    pub async fn behind_proxy() -> Self {
+        let db = TestDb::create().await;
+        let pool = db.pool().await;
+        db::migrate(&pool).await.expect("migrate test database");
+        let policy = IngressPolicy::from_lookup(|name| {
+            if name == PROXY_KEY {
+                Some(OsString::from(FAKE_PROXY_KEY))
+            } else if name == ALLOW_PUBLIC {
+                Some(OsString::from("1"))
+            } else {
+                None
+            }
+        })
+        .expect("valid ingress policy");
+        let app = http::router(http::AppState::new(pool.clone()));
+        let server = TestServer::serve(app, policy).await;
         Self { db, pool, server }
     }
 
