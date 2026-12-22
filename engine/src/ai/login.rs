@@ -461,7 +461,6 @@ async fn launch(state: &AppState, profile: &Profile) -> Result<Process, Fault> {
             command.args(["auth", "login", "--claudeai"]);
             Stdio::piped()
         }
-        Provider::Echo => return Err(Fault::Invalid),
     };
     command
         .stdin(stdin)
@@ -750,7 +749,6 @@ async fn probe(ai: &Ai, profile: &Profile) -> Result<(bool, Option<String>), Fau
     match profile.provider {
         Provider::Codex => command.args(["login", "status"]),
         Provider::Claude => command.args(["auth", "status", "--json"]),
-        Provider::Echo => return Err(Fault::Invalid),
     };
     command
         .stdin(Stdio::null())
@@ -931,7 +929,6 @@ fn sign_in_url(provider: Provider, token: &str) -> Option<String> {
     let pages = match provider {
         Provider::Codex => CODEX_PAGES,
         Provider::Claude => CLAUDE_PAGES,
-        Provider::Echo => return None,
     };
     if !vendor(&url, pages) {
         return None;

@@ -1,44 +1,94 @@
-//! AI accounts and the per-bot AI choice: metadata only.
+//! AI accounts, the per-bot AI choice, and the per-bot approvals: metadata
+//! only.
 //!
 //! An account is a login profile of a vendor CLI: a private directory the
 //! CLI keeps its own credentials in. `croffle.ai_accounts` stores only its
 //! provider, label, random directory name, and last known login status, and
 //! `croffle.ai_sessions` the provider session each chat session resumes per
 //! account. The per-bot choice (`bot.<id>.ai`) and the engine default
-//! (`ai.default`) live in [`crate::settings`]; a bot without a choice uses
-//! the default provider with its default model and every account of it.
+//! (`ai.default`) live in [`crate::settings`]. A bot's choice is an ordered
+//! list of steps, each an account with a model, tried first to last (see
+//! [`choices`]), never empty. A bot without an AI account holds the sole
+//! unbound step `{"provider":null,"account_id":null,"model":""}`, which
+//! runs nothing: its chat gets no AI reply until an account is chosen. A bot
+//! without its own choice follows the default: one automatic step of the
+//! default provider with the CLI's default model, or the unbound step while
+//! the default is JSON `null`.
 //!
 //! Routes (an active paired device only; bodies as in [`crate::api`]):
 //!
 //! - `GET /api/ai` answers `{"accounts":[{"id":n,"provider":"codex"|"claude",
 //!   "label":"…","status":"unknown"|"signed_in"|"signed_out",
 //!   "last_check":<Unix seconds>|null,"account_label":"…"|null}],
-//!   "bots":[{"bot_id":n,"provider":"echo"|"codex"|"claude","model":"…",
-//!   "accounts":[n,…]}]}`, accounts by ID, every bot with its effective
-//!   choice.
+//!   "bots":[{"bot_id":n,"steps":[{"provider":"codex"|"claude"|null,
+//!   "account_id":n|null,"model":"…","effort":"…","fast":true}]}]}`,
+//!   accounts by ID, every bot with its effective steps (at least one);
+//!   `effort` is absent for the CLI's default and `fast` when off.
 //! - `POST /api/ai/accounts` `{"provider":"codex"|"claude","label":"…"}` adds
 //!   an account without a login and answers `201 {"id":n}`. A label is
 //!   trimmed, then 1 to 48 letters, digits, spaces, `.`, `_`, and `-`.
 //! - `POST /api/ai/rename` `{"account_id":n,"label":"…"}` gives an account
 //!   a new label, checked as above, and answers `{"ok":true}`. It changes
 //!   metadata only, so it is allowed while the account is in use.
-//! - `POST /api/ai/settings` `{"bot_id":n,"provider":"…","model":"…",
-//!   "accounts":[n,…]}` sets a bot's choice and answers `{"ok":true}`. An
-//!   empty model is the CLI's default; the model applies to the provider's
-//!   own accounts only. Empty `accounts` means every account of the
-//!   provider in ID order; otherwise they are tried in the given order, the
-//!   first of the chosen provider, later ones of either provider. `echo`
-//!   takes no model and no accounts.
+//! - `POST /api/ai/settings` `{"bot_id":n,"steps":[{"provider":"codex"|
+//!   "claude","account_id":n|null,"model":"…","effort":"…","fast":true}]}`
+//!   (a body of at most
+//!   [`MAX_AI_SETTINGS_BYTES`](crate::http::MAX_AI_SETTINGS_BYTES)) sets a
+//!   bot's steps and answers `{"ok":true}`. An empty model is the CLI's
+//!   default. `effort` is optional, never `null`: absent for the CLI's
+//!   default, else a level in the CLI's syntax
+//!   ([`is_effort`](croffle_proto::is_effort)). `fast` is optional, never
+//!   `null`, and `true` only with an explicit model; a step that turns it
+//!   on (one not already stored with Fast mode for the same provider,
+//!   account, and model) needs the CLI of its account to report that model
+//!   with Fast mode (as `POST /api/ai/models` lists it), for an
+//!   automatic step the CLI of the provider's first signed-in account; an
+//!   account not signed in, unreported, or undiscoverable is `invalid`. Each
+//!   step names an existing account of its provider; the same account may
+//!   appear again with another model, never twice with the same one,
+//!   whatever the efforts. `"account_id":null` means every account of the
+//!   provider in ID order with that model, and is allowed only as the sole
+//!   step; so is the unbound step, exactly as above. At least one and at
+//!   most [`MAX_STEPS`](crate::settings::MAX_STEPS) steps; anything else
+//!   is `invalid`. A concurrent change that drops a stored Fast mode this
+//!   order relies on is `conflict`.
 //! - `POST /api/ai/remove` `{"account_id":n}` erases the account's profile
-//!   directory, then its row, its provider sessions, and its place in every
-//!   bot's order, and answers `{"ok":true}`. An account in use by a run, a
+//!   directory, then its row, its provider sessions, and every step that
+//!   names it, and answers `{"ok":true}`. An account in use by a run, a
 //!   login, or a status check is `conflict`; a directory that cannot be
-//!   erased keeps the account (`unavailable`). A bot whose explicit order
-//!   becomes empty falls back to `echo` rather than to every account.
+//!   erased keeps the account (`unavailable`). A bot whose steps all named
+//!   it is left with the unbound step (no AI), never with more accounts than
+//!   it chose.
+//! - `GET /api/ai/helper` answers `{"account_id":n|null,"model":"…"}`, the
+//!   engine-wide helper that writes chat titles and organizes chats (module
+//!   `ai::assist`): `null` with an empty model is Automatic, an empty model
+//!   with an account the CLI's default. A choice is kept as it is while its
+//!   account is signed out and after it was removed (the ID then names no
+//!   listed account, and helper runs fail until another choice is saved);
+//!   it never turns into Automatic or another account by itself.
+//! - `POST /api/ai/helper` with the same body, both fields required, stores
+//!   it and answers it. An unknown account, a model without an account, or
+//!   a malformed model is `invalid`; an account whose last known status is
+//!   not signed in is `conflict`.
+//! - `GET /api/ai/approvals` answers `{"bots":[{"bot_id":n,"approvals":
+//!   {"commands":m,"computer":m,"channels":m,"soul":m,"skills":m,
+//!   "schedules":m,"bots":m}}]}`, every bot in ID order with its effective
+//!   approvals, each `m` `"auto"` or `"manual"`: its stored
+//!   `bot.<id>.approvals` (see [`settings::Approvals`]), else every kind
+//!   under `CROFFLE_APPROVAL_MODE`. A stored value that does not parse is
+//!   `unavailable`, never shown as a laxer mode.
+//! - `POST /api/ai/approvals` `{"bot_id":n,"approvals":{…}}` stores an
+//!   existing bot's approvals, all seven fields required, and answers
+//!   `{"ok":true}`; a missing, extra, or other value, or an unknown bot, is
+//!   `invalid`. It is independent of the bot's AI choice and applies from
+//!   the bot's next gated action on; pending approvals stay pending.
 //!
 //! The first sign-in of the engine (see [`login_succeeded`]) may switch an
-//! untouched `echo` default to the signed-in provider, once: every later
-//! sign-in, and a first one that did not switch, leaves the settings alone.
+//! untouched seeded default without a provider to the signed-in provider,
+//! once: every later sign-in, and a first one that did not switch, leaves
+//! the settings alone.
+
+use std::collections::HashSet;
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -46,26 +96,22 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 
-use crate::api::{device, read_json, respond};
+use crate::api::{device, read_json, read_json_within, respond};
 use crate::http::{self, AppState};
-use crate::settings::{self, BotAi};
+use crate::settings::{self, Approvals, BotAi, Helper, Step};
 use crate::{Fault, guard};
 
 /// Settings key of the engine-wide default provider.
 const DEFAULT: &str = "ai.default";
 /// Longest account label, in characters.
 const MAX_LABEL: usize = 48;
-/// Longest model name, in characters.
-const MAX_MODEL: usize = 96;
 /// Longest account name or email reported by a CLI, in characters.
 const MAX_ACCOUNT_LABEL: usize = 254;
 
 /// AI provider of a bot or an account.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
-    /// Replies with the prompt; needs no account.
-    Echo,
     /// OpenAI Codex CLI.
     Codex,
     /// Claude Code CLI.
@@ -75,7 +121,6 @@ pub enum Provider {
 impl Provider {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Echo => "echo",
             Self::Codex => "codex",
             Self::Claude => "claude",
         }
@@ -110,46 +155,99 @@ impl Profile {
     }
 }
 
-/// Stores `initial` (`echo`, `codex`, or `claude`) as the default provider
-/// unless a default exists already, so only a fresh database takes it.
+/// Stores `initial` (`codex` or `claude`, or empty for none) as the default
+/// provider unless a default exists already, so only a fresh database takes
+/// it. `Invalid` for any other name.
 pub async fn seed(pool: &PgPool, initial: &str) -> Result<(), Fault> {
     settings::seed_ai(pool, initial).await
 }
 
-/// The AI of `bot`: provider, model (empty for the CLI's default), and the
-/// accounts to try in order, whatever their login status. `echo` has none.
-pub async fn choices(pool: &PgPool, bot: i64) -> Result<(Provider, String, Vec<Profile>), Fault> {
-    let choice = match stored(pool, bot).await? {
+/// One account a turn of a bot may try, with the model, effort, and speed
+/// to ask for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attempt {
+    pub account_id: i64,
+    pub provider: Provider,
+    /// Empty for the CLI's default model.
+    pub model: String,
+    /// `None` for the CLI's default effort.
+    pub effort: Option<String>,
+    /// Fast mode as stored; a run asks for it only while the account's CLI
+    /// reports it for the model.
+    pub fast: bool,
+    /// Zero-based index of the bot's step this attempt comes from; every
+    /// account of an automatic step shares it.
+    pub step: usize,
+}
+
+/// The attempts of `bot` in order, whatever the accounts' login status: one
+/// per explicit step, and every current account of the provider in ID
+/// order for an automatic step. Empty when the bot has no AI (the unbound
+/// step runs no account). An account removed meanwhile may still appear;
+/// [`profile`] then fails for it.
+pub async fn choices(pool: &PgPool, bot: i64) -> Result<Vec<Attempt>, Fault> {
+    let choice = choice(pool, bot).await?;
+    let mut attempts = Vec::with_capacity(choice.steps.len());
+    for (
+        step,
+        Step {
+            provider,
+            account_id,
+            model,
+            effort,
+            fast,
+        },
+    ) in choice.steps.into_iter().enumerate()
+    {
+        let Some(provider) = provider else {
+            continue;
+        };
+        match account_id {
+            Some(account_id) => attempts.push(Attempt {
+                account_id,
+                provider,
+                model,
+                effort,
+                fast,
+                step,
+            }),
+            None => {
+                let ids: Vec<i64> = sqlx::query_scalar(
+                    "SELECT id FROM croffle.ai_accounts WHERE provider = $1 ORDER BY id",
+                )
+                .bind(provider.as_str())
+                .fetch_all(pool)
+                .await?;
+                attempts.extend(ids.into_iter().map(|account_id| Attempt {
+                    account_id,
+                    provider,
+                    model: model.clone(),
+                    effort: effort.clone(),
+                    fast,
+                    step,
+                }));
+            }
+        }
+    }
+    Ok(attempts)
+}
+
+/// Whether `bot` has an AI: its effective choice names a provider, so it
+/// is not left with the unbound step alone. Accounts are not looked at.
+pub async fn connected(pool: &PgPool, bot: i64) -> Result<bool, Fault> {
+    Ok(choice(pool, bot)
+        .await?
+        .steps
+        .iter()
+        .any(|step| step.provider.is_some()))
+}
+
+/// The effective choice of `bot`: its own, else the default's.
+async fn choice(pool: &PgPool, bot: i64) -> Result<BotAi, Fault> {
+    Ok(match stored(pool, bot).await? {
         Some(choice) => choice,
-        None => inherited(default(pool).await?),
-    };
-    let rows: Vec<(i64, String, String)> = match choice.provider {
-        Provider::Echo => Vec::new(),
-        provider if choice.accounts.is_empty() => {
-            sqlx::query_as(
-                "SELECT id, provider, dir FROM croffle.ai_accounts \
-                 WHERE provider = $1 ORDER BY id",
-            )
-            .bind(provider.as_str())
-            .fetch_all(pool)
-            .await?
-        }
-        _ => {
-            sqlx::query_as(
-                "SELECT a.id, a.provider, a.dir \
-                 FROM unnest($1::bigint[]) WITH ORDINALITY AS o (id, n) \
-                 JOIN croffle.ai_accounts a ON a.id = o.id ORDER BY o.n",
-            )
-            .bind(&choice.accounts)
-            .fetch_all(pool)
-            .await?
-        }
-    };
-    let profiles = rows
-        .into_iter()
-        .map(Profile::from_row)
-        .collect::<Result<_, _>>()?;
-    Ok((choice.provider, choice.model, profiles))
+        None => BotAi::automatic(default(pool).await?),
+    })
 }
 
 /// The profile of account `id`; [`Fault::Invalid`] when there is none.
@@ -160,6 +258,27 @@ pub async fn profile(pool: &PgPool, id: i64) -> Result<Profile, Fault> {
             .fetch_optional(pool)
             .await?;
     Profile::from_row(row.ok_or(Fault::Invalid)?)
+}
+
+/// The accounts last known to be signed in, in ID order.
+pub(super) async fn signed_in(pool: &PgPool) -> Result<Vec<Profile>, Fault> {
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT id, provider, dir FROM croffle.ai_accounts \
+         WHERE status = 'signed_in' ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(Profile::from_row).collect()
+}
+
+/// The engine-wide helper as chosen, Automatic until one is. Its account
+/// may be signed out or removed meanwhile. [`Fault::Unavailable`] for a
+/// stored value that does not parse.
+pub async fn helper(pool: &PgPool) -> Result<Helper, Fault> {
+    match settings::get(pool, settings::HELPER).await? {
+        Some(value) => serde_json::from_value(value).map_err(|_| Fault::Unavailable),
+        None => Ok(Helper::default()),
+    }
 }
 
 /// Records the login status of account `id` as checked now, with the
@@ -224,11 +343,12 @@ pub async fn checked(
 /// before, by a login, a check, or a run, for any account) switches
 /// `ai.default` to the profile's provider when all of these hold: `bot` is
 /// an existing bot without its own choice, `ai.default` is still the
-/// seeded `echo` that no device wrote (or absent), and `device` is still
-/// an active paired device. The switch is a [`settings::put`] by `device`,
-/// so it appends one `settings_changed` event. Whatever it decides, the
-/// first sign-in is used up: a later sign-in never switches, so an
-/// explicit choice around the first login is never overridden.
+/// seeded `null` (no provider) that no device wrote (or absent), and
+/// `device` is still an active paired device. The switch is a
+/// [`settings::put`] by `device`, so it appends one `settings_changed`
+/// event. Whatever it decides, the first sign-in is used up: a later
+/// sign-in never switches, so an explicit choice around the first login is
+/// never overridden.
 ///
 /// Concurrent first sign-ins serialize on the stored first sign-in, and
 /// the decision reads the settings under [`settings::lock_ai`], so a
@@ -241,9 +361,6 @@ pub async fn login_succeeded(
     profile: &Profile,
     label: Option<&str>,
 ) -> Result<bool, Fault> {
-    if profile.provider == Provider::Echo {
-        return Err(Fault::Invalid);
-    }
     let keep = label.is_none();
     let label = label.filter(|label| account_label(label));
     let mut tx = pool.begin().await?;
@@ -286,10 +403,17 @@ pub async fn keeps_profile(pool: &PgPool, id: i64) -> Result<bool, Fault> {
     .ok_or(Fault::Invalid)
 }
 
-/// The provider session chat session `session` last used with `account`.
-pub async fn resume(pool: &PgPool, session: i64, account: i64) -> Result<Option<String>, Fault> {
-    Ok(sqlx::query_scalar(
-        "SELECT remote FROM croffle.ai_sessions WHERE session_id = $1 AND account_id = $2",
+/// The provider session chat session `session` last used with `account`,
+/// with the context stamp it last received (see module `ai::context`);
+/// `None` when unknown.
+pub async fn resume(
+    pool: &PgPool,
+    session: i64,
+    account: i64,
+) -> Result<Option<(String, Option<Vec<i64>>)>, Fault> {
+    Ok(sqlx::query_as(
+        "SELECT remote, context FROM croffle.ai_sessions \
+         WHERE session_id = $1 AND account_id = $2",
     )
     .bind(session)
     .bind(account)
@@ -298,24 +422,29 @@ pub async fn resume(pool: &PgPool, session: i64, account: i64) -> Result<Option<
 }
 
 /// Stores `remote`, a lowercase hyphenated UUID, as the provider session of
-/// `session` with `account`, replacing the previous one.
+/// `session` with `account`, replacing the previous one, with `context` as
+/// the stamp of the SOUL, MEMORY, and USER revision, the chat's own notes,
+/// and whether a skill index was included (`None` when unknown).
 pub async fn remember(
     pool: &PgPool,
     session: i64,
     account: i64,
     remote: &str,
+    context: Option<&[i64]>,
 ) -> Result<(), Fault> {
     if !is_uuid(remote) {
         return Err(Fault::Invalid);
     }
     sqlx::query(
-        "INSERT INTO croffle.ai_sessions (session_id, account_id, remote) VALUES ($1, $2, $3) \
+        "INSERT INTO croffle.ai_sessions (session_id, account_id, remote, context) \
+         VALUES ($1, $2, $3, $4) \
          ON CONFLICT (session_id, account_id) \
-         DO UPDATE SET remote = EXCLUDED.remote, updated_at = now()",
+         DO UPDATE SET remote = EXCLUDED.remote, context = EXCLUDED.context, updated_at = now()",
     )
     .bind(session)
     .bind(account)
     .bind(remote)
+    .bind(context)
     .execute(pool)
     .await?;
     Ok(())
@@ -360,9 +489,25 @@ struct Created {
 #[serde(deny_unknown_fields)]
 struct Choose {
     bot_id: i64,
-    provider: Provider,
-    model: String,
-    accounts: Vec<i64>,
+    steps: Vec<Step>,
+}
+
+#[derive(Serialize)]
+struct BotApprovals {
+    bot_id: i64,
+    approvals: Approvals,
+}
+
+#[derive(Serialize)]
+struct ApprovalListing {
+    bots: Vec<BotApprovals>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetApprovals {
+    bot_id: i64,
+    approvals: Approvals,
 }
 
 #[derive(Deserialize)]
@@ -418,11 +563,79 @@ pub(crate) async fn settings(State(state): State<AppState>, request: Request) ->
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
     };
-    let body: Choose = match read_json(request).await {
+    let body: Choose = match read_json_within(request, http::MAX_AI_SETTINGS_BYTES).await {
         Ok(body) => body,
         Err(response) => return response,
     };
-    match choose(&state.pool, device, body).await {
+    match choose(&state, device, body).await {
+        Ok(()) => {
+            state.events.notify();
+            respond(StatusCode::OK, &DONE)
+        }
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// `GET /api/ai/helper`.
+pub(crate) async fn get_helper(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let found = async {
+        device(&state, &headers).await?;
+        helper(&state.pool).await
+    };
+    match found.await {
+        Ok(helper) => respond(StatusCode::OK, &helper),
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// `POST /api/ai/helper`.
+pub(crate) async fn set_helper(State(state): State<AppState>, request: Request) -> Response {
+    let device = match device(&state, request.headers()).await {
+        Ok(device) => device,
+        Err(fault) => return http::fault(fault),
+    };
+    let body: Helper = match read_json(request).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    match store_helper(&state.pool, device, &body).await {
+        Ok(()) => {
+            state.events.notify();
+            respond(StatusCode::OK, &body)
+        }
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// `GET /api/ai/approvals`.
+pub(crate) async fn approvals(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let listed = async {
+        device(&state, &headers).await?;
+        settings::every_approvals(&state.pool, state.chat.approval_default()).await
+    };
+    match listed.await {
+        Ok(rows) => {
+            let bots = rows
+                .into_iter()
+                .map(|(bot_id, approvals)| BotApprovals { bot_id, approvals })
+                .collect();
+            respond(StatusCode::OK, &ApprovalListing { bots })
+        }
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// `POST /api/ai/approvals`.
+pub(crate) async fn set_approvals(State(state): State<AppState>, request: Request) -> Response {
+    let device = match device(&state, request.headers()).await {
+        Ok(device) => device,
+        Err(fault) => return http::fault(fault),
+    };
+    let body: SetApprovals = match read_json(request).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    match store_approvals(&state.pool, device, body).await {
         Ok(()) => {
             state.events.notify();
             respond(StatusCode::OK, &DONE)
@@ -497,16 +710,53 @@ async fn listing(pool: &PgPool) -> Result<Listing, Fault> {
     for bot_id in ids {
         let choice = stored(pool, bot_id)
             .await?
-            .unwrap_or_else(|| inherited(default));
+            .unwrap_or_else(|| BotAi::automatic(default));
         bots.push(BotChoice { bot_id, choice });
     }
     Ok(Listing { accounts, bots })
 }
 
-async fn add(pool: &PgPool, provider: Provider, label: &str) -> Result<i64, Fault> {
-    if provider == Provider::Echo {
+async fn store_approvals(pool: &PgPool, device: i64, body: SetApprovals) -> Result<(), Fault> {
+    if body.bot_id <= 0 {
         return Err(Fault::Invalid);
     }
+    let value = serde_json::to_value(body.approvals).map_err(|_| Fault::Unavailable)?;
+    let mut tx = pool.begin().await?;
+    settings::put(
+        &mut tx,
+        device,
+        &settings::approvals_key(body.bot_id),
+        &value,
+        false,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn store_helper(pool: &PgPool, device: i64, helper: &Helper) -> Result<(), Fault> {
+    helper.validate()?;
+    let value = serde_json::to_value(helper).map_err(|_| Fault::Unavailable)?;
+    let mut tx = pool.begin().await?;
+    if let Some(id) = helper.account_id {
+        // The shared row lock keeps the account from being removed or
+        // signed out until this choice commits.
+        let signed_in: Option<bool> = sqlx::query_scalar(
+            "SELECT status = 'signed_in' FROM croffle.ai_accounts WHERE id = $1 FOR SHARE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if !signed_in.ok_or(Fault::Invalid)? {
+            return Err(Fault::Conflict);
+        }
+    }
+    settings::put(&mut tx, device, settings::HELPER, &value, false).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn add(pool: &PgPool, provider: Provider, label: &str) -> Result<i64, Fault> {
     let label = label_of(label)?;
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|_| Fault::Unavailable)?;
@@ -553,8 +803,8 @@ fn label_of(label: &str) -> Result<&str, Fault> {
 }
 
 /// Switches `ai.default` to `provider` for the first sign-in, if `bot`
-/// follows an untouched `echo` default and `device` may still write.
-/// Returns whether it did.
+/// follows an untouched seeded default without a provider and `device` may
+/// still write. Returns whether it did.
 async fn switch(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
@@ -565,13 +815,11 @@ async fn switch(
     settings::lock_ai(tx).await?;
     // A revoked device or a node changes nothing, and stays so until
     // commit.
-    let app: Option<bool> = sqlx::query_scalar(
-        "SELECT kind <> 'node' FROM croffle.devices \
-         WHERE id = $1 AND revoked_at IS NULL FOR SHARE",
-    )
-    .bind(device)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let app: Option<bool> =
+        sqlx::query_scalar("SELECT kind <> 'node' FROM croffle.devices WHERE id = $1 FOR SHARE")
+            .bind(device)
+            .fetch_optional(&mut **tx)
+            .await?;
     if app != Some(true) {
         return Ok(false);
     }
@@ -589,7 +837,7 @@ async fn switch(
     }
     let untouched = match settings::current(tx, DEFAULT).await? {
         None => true,
-        Some((value, writer)) => writer.is_none() && parse_default(value)? == Provider::Echo,
+        Some((value, writer)) => writer.is_none() && parse_default(value)?.is_none(),
     };
     if !untouched {
         return Ok(false);
@@ -598,56 +846,146 @@ async fn switch(
     settings::put(tx, device, DEFAULT, &value, false).await
 }
 
-async fn choose(pool: &PgPool, device: i64, body: Choose) -> Result<(), Fault> {
-    let Choose {
-        bot_id,
-        provider,
-        model,
-        accounts,
-    } = body;
-    let model_ok = model.is_empty()
-        || (model.len() <= MAX_MODEL
-            && model.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && model
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte)));
-    let unique = accounts
-        .iter()
-        .enumerate()
-        .all(|(i, id)| *id > 0 && !accounts[..i].contains(id));
-    if bot_id <= 0
-        || !model_ok
-        || !unique
-        || (provider == Provider::Echo && (!model.is_empty() || !accounts.is_empty()))
-    {
+/// Where a step's Fast mode applies: its provider, account, and model.
+type FastKey = (Option<Provider>, Option<i64>, String);
+
+/// The steps of `choice` with Fast mode on.
+fn fast_keys(choice: Option<&BotAi>) -> HashSet<FastKey> {
+    choice
+        .into_iter()
+        .flat_map(|choice| &choice.steps)
+        .filter(|step| step.fast)
+        .map(|step| (step.provider, step.account_id, step.model.clone()))
+        .collect()
+}
+
+/// Whether the CLI behind `step` reports its model with Fast mode: the
+/// step's account, or for an automatic step the provider's first signed-in
+/// account, as the model chooser lists them. `false` for a missing account,
+/// one of another provider, one not signed in (or signing in), or a CLI
+/// that cannot tell. The account is held from loading its profile until its
+/// CLI has answered, so a removal waits for the check.
+async fn reports_fast(state: &AppState, step: &Step) -> Result<bool, Fault> {
+    let Some(provider) = step.provider else {
+        return Ok(false);
+    };
+    let id = match step.account_id {
+        Some(id) => id,
+        None => {
+            let first: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM croffle.ai_accounts \
+                 WHERE provider = $1 AND status = 'signed_in' ORDER BY id LIMIT 1",
+            )
+            .bind(provider.as_str())
+            .fetch_optional(&state.pool)
+            .await?;
+            match first {
+                Some(id) => id,
+                None => return Ok(false),
+            }
+        }
+    };
+    let _hold = state.ai.hold(id).await;
+    if state.ai.signing_in(id) {
+        return Ok(false);
+    }
+    // Loaded under the hold: a removal or sign-out may have finished
+    // meanwhile.
+    let row: Option<(i64, String, String)> = sqlx::query_as(
+        "SELECT id, provider, dir FROM croffle.ai_accounts \
+         WHERE id = $1 AND status = 'signed_in'",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let profile = Profile::from_row(row)?;
+    if profile.provider != provider {
+        return Ok(false);
+    }
+    Ok(state.ai.supports_fast(&profile, &step.model).await)
+}
+
+async fn choose(state: &AppState, device: i64, body: Choose) -> Result<(), Fault> {
+    let Choose { bot_id, steps } = body;
+    let choice = BotAi { steps };
+    if bot_id <= 0 {
         return Err(Fault::Invalid);
     }
-    guard::check(&model)?;
+    choice.validate()?;
+    let pool = &state.pool;
+    // A Fast mode the stored choice has already is kept unchecked, so an
+    // unrelated edit never depends on the CLIs; one this order turns on is
+    // checked against the CLI first, outside the transaction (the catalog
+    // caches what it learns).
+    let stored_fast = fast_keys(stored(pool, bot_id).await?.as_ref());
+    let mut verified = HashSet::new();
+    for step in choice.steps.iter().filter(|step| step.fast) {
+        let key = (step.provider, step.account_id, step.model.clone());
+        if stored_fast.contains(&key) || verified.contains(&key) {
+            continue;
+        }
+        if !reports_fast(state, step).await? {
+            return Err(Fault::Invalid);
+        }
+        verified.insert(key);
+    }
+    let mut ids: Vec<i64> = choice
+        .steps
+        .iter()
+        .filter_map(|step| step.account_id)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
     let mut tx = pool.begin().await?;
-    if let Some(&first) = accounts.first() {
+    if !ids.is_empty() {
         // Shared row locks keep the accounts from being removed until this
         // choice commits; a removal then rewrites it.
         let rows: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT id, provider FROM croffle.ai_accounts WHERE id = ANY($1) FOR SHARE",
+            "SELECT id, provider FROM croffle.ai_accounts WHERE id = ANY($1) \
+             ORDER BY id FOR SHARE",
         )
-        .bind(&accounts)
+        .bind(&ids)
         .fetch_all(&mut *tx)
         .await?;
-        let first_provider = rows
-            .iter()
-            .find(|(id, _)| *id == first)
-            .map(|(_, provider)| provider.as_str());
-        if rows.len() != accounts.len() || first_provider != Some(provider.as_str()) {
+        let matches = rows.len() == ids.len()
+            && choice.steps.iter().all(|step| match step.account_id {
+                Some(id) => rows
+                    .binary_search_by_key(&id, |(row, _)| *row)
+                    .is_ok_and(|at| {
+                        step.provider
+                            .is_some_and(|provider| rows[at].1 == provider.as_str())
+                    }),
+                None => true,
+            });
+        if !matches {
             return Err(Fault::Invalid);
         }
     }
-    let choice = BotAi {
-        provider,
-        model,
-        accounts,
-    };
+    let key = settings::bot_key(bot_id);
+    if verified.len() < fast_keys(Some(&choice)).len() {
+        // Some Fast mode was taken from the stored choice unchecked: it
+        // must still be stored under the AI choice lock (taken after the
+        // account rows, in `settings::put`'s order), else a concurrent
+        // change dropped it and it was never checked.
+        settings::lock_ai(&mut tx).await?;
+        let current = match settings::current(&mut tx, &key).await? {
+            Some((value, _)) => Some(parse(value)?),
+            None => None,
+        };
+        let current = fast_keys(current.as_ref());
+        let kept = choice.steps.iter().filter(|step| step.fast).all(|step| {
+            let key = (step.provider, step.account_id, step.model.clone());
+            verified.contains(&key) || current.contains(&key)
+        });
+        if !kept {
+            return Err(Fault::Conflict);
+        }
+    }
     let value = serde_json::to_value(&choice).map_err(|_| Fault::Unavailable)?;
-    settings::put(&mut tx, device, &settings::bot_key(bot_id), &value, false).await?;
+    settings::put(&mut tx, device, &key, &value, false).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -670,8 +1008,9 @@ async fn erase(state: &AppState, device: i64, id: i64) -> Result<bool, Fault> {
     Ok(changed)
 }
 
-/// Deletes the row of `profile` with its provider sessions and drops it from
-/// every bot's explicit order. Returns whether a bot's choice changed.
+/// Deletes the row of `profile` with its provider sessions and drops every
+/// step naming it from every bot's choice. Returns whether a bot's choice
+/// changed.
 async fn forget(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
@@ -693,39 +1032,26 @@ async fn forget(
     // Under the AI choice lock, taken after the account row as every saved
     // choice takes it, no choice changes until this commits.
     settings::lock_ai(tx).await?;
-    let mut affected = Vec::new();
+    let mut changed = false;
     for bot in bots {
         let key = settings::bot_key(bot);
         let Some((value, _)) = settings::current(tx, &key).await? else {
             continue;
         };
-        let choice = parse(value)?;
-        if let Some(position) = choice.accounts.iter().position(|id| *id == profile.id) {
-            affected.push((key, choice, position));
+        let mut choice = parse(value)?;
+        let before = choice.steps.len();
+        choice
+            .steps
+            .retain(|step| step.account_id != Some(profile.id));
+        if choice.steps.len() == before {
+            continue;
         }
-    }
-    let changed = !affected.is_empty();
-    for (key, mut choice, position) in affected {
-        choice.accounts.remove(position);
-        match choice.accounts.first() {
-            // An emptied order would mean every account: stop instead.
-            None => choice = inherited(Provider::Echo),
-            Some(&first) if position == 0 => {
-                let provider: String =
-                    sqlx::query_scalar("SELECT provider FROM croffle.ai_accounts WHERE id = $1")
-                        .bind(first)
-                        .fetch_optional(&mut **tx)
-                        .await?
-                        .ok_or(Fault::Unavailable)?;
-                let provider = Provider::stored(&provider)?;
-                if provider != choice.provider {
-                    // The model belonged to the old provider.
-                    choice.provider = provider;
-                    choice.model.clear();
-                }
-            }
-            Some(_) => {}
+        // An emptied order keeps no AI with the unbound step: it never
+        // widens to an automatic step or another account.
+        if choice.steps.is_empty() {
+            choice.steps.push(Step::unbound());
         }
+        changed = true;
         let value = serde_json::to_value(&choice).map_err(|_| Fault::Unavailable)?;
         settings::put(tx, device, &key, &value, false).await?;
     }
@@ -744,26 +1070,17 @@ async fn stored(pool: &PgPool, bot: i64) -> Result<Option<BotAi>, Fault> {
         .transpose()
 }
 
-/// The default provider; `echo` until one is seeded.
-async fn default(pool: &PgPool) -> Result<Provider, Fault> {
+/// The default provider; none while it is JSON `null` or not seeded.
+async fn default(pool: &PgPool) -> Result<Option<Provider>, Fault> {
     match settings::get(pool, DEFAULT).await? {
         Some(value) => parse_default(value),
-        None => Ok(Provider::Echo),
+        None => Ok(None),
     }
 }
 
-fn parse_default(value: serde_json::Value) -> Result<Provider, Fault> {
+/// A stored `ai.default`: a provider name or JSON `null`.
+fn parse_default(value: serde_json::Value) -> Result<Option<Provider>, Fault> {
     serde_json::from_value(value).map_err(|_| Fault::Unavailable)
-}
-
-/// The choice of a bot without its own: `provider` with its default model
-/// and every account.
-fn inherited(provider: Provider) -> BotAi {
-    BotAi {
-        provider,
-        model: String::new(),
-        accounts: Vec::new(),
-    }
 }
 
 fn parse(value: serde_json::Value) -> Result<BotAi, Fault> {

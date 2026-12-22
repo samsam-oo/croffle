@@ -54,6 +54,21 @@
   allowlist adds the `claude.ai/oauth/authorize` form the pinned version
   prints, which this ADR's list missed, so the M6 Claude login could not
   show a link with the real CLI.
+- Note (2026-12-20, later): the proposed
+  [0029](0029-per-conversation-model-choice.md) amends item 6: the saved
+  model is the bot's default ("Auto" when empty), and a message may carry
+  a model for its own turn only. The proposed
+  [0030](0030-remove-echo-provider.md), following the owner's request to
+  remove Echo, amends items 4, 6, and 7: the providers are `codex` and
+  `claude`, a bot without one is stored as `null` ("not connected"),
+  `CROFFLE_AI` may be unset, and an emptied explicit order leaves the
+  bot not connected instead of on `echo`. The text below is unchanged.
+- Note (2026-12-20, later): the proposed
+  [0034](0034-ordered-account-and-model-steps.md), after the owner asked
+  to register models in order, amends items 4, 6, and 7: `bot.<id>.ai`
+  is `{"steps":[…]}`, an ordered list of one account and one model per
+  step, with no bot-wide provider or model, and an account removal drops
+  that account's steps. The text below is unchanged.
 - Note (2026-12-20): the proposed
   [0037](0037-send-during-a-reply-and-paged-history.md) amends item 9's
   one turn per session for messages sent over the WebSocket: a send
@@ -61,6 +76,21 @@
   instead of refused with `conflict`; and item 8's empty `ai_started`
   text, which for such a queued message is the cursor of its earlier
   `user` event. The text below is unchanged.
+- Note (2026-12-20, later): the proposed
+  [0048](0048-replies-split-at-tool-calls-and-compact-tool-steps.md)
+  amends item 8: before a tool call's events, and after the text
+  released so far is stored, a turn may append `ai_boundary`, whose text
+  is the decimal UTF-16 length of the reply before that call, so the app
+  can show the text after a tool as a new message. `assistant_part` and
+  `assistant` are unchanged. It also amends item 9: at startup a turn
+  left open by an earlier engine process fails with `interrupted`
+  instead of `unavailable`. The text below is unchanged.
+- Note (2026-12-20, later): item 12's CLI text release up to whitespace
+  now also releases, right before a tool call, a held last word that is
+  ordinary text and cannot still begin a credential (see the note in
+  [0048](0048-replies-split-at-tool-calls-and-compact-tool-steps.md));
+  a credential-shaped or ambiguous end stays held. The text below is
+  unchanged.
 - These directions do not accept this ADR as a whole. Everything not
   marked owner-directed above is an implementation default drafted for
   M6, and every statement about a real Codex or Claude Code CLI is

@@ -30,6 +30,59 @@
 - These directions do not accept this ADR as a whole. Everything not
   marked owner-directed above is an implementation default drafted for
   M7, and completing a real sign-in is unverified (see Consequences).
+- Note (2026-12-20): the proposed
+  [0026](0026-settings-window-and-autosave.md) splits Settings →
+  "AI engines" of item 5 into the pages "Bot AI" and "AI Accounts" and
+  saves the per-bot choice without a save step. The rest stands; the
+  text below is unchanged.
+- Note (2026-12-20, later): the proposed
+  [0030](0030-remove-echo-provider.md), following the owner's request to
+  remove the Echo provider, amends items 1, 4, and 5: a bot before
+  sign-in is "not connected" (`null`) instead of on Echo, the untouched
+  seed is `ai.default` `null` or absent with no writing device, and the
+  quick switch offers no Echo. The guard of item 4 is unchanged; the
+  text below keeps Echo as history.
+- Note (2026-12-20, later): the proposed
+  [0032](0032-at-a-glance-ui-and-first-view-review.md), after the owner
+  found the card unclear at a glance, amends item 1: the card leads with
+  one task (choosing a signed-in account, signing in, or signing an
+  account in again) and keeps the other choices quieter. It also amends
+  the quick switch layout of item 5: the current account is marked
+  "Current", signed-out accounts are under "Needs sign-in", and the add
+  buttons sit behind "Add account" while any account is listed. What
+  the buttons do is unchanged; the text below keeps the earlier card and
+  switch as history.
+- Note (2026-12-20, later): the proposed
+  [0034](0034-ordered-account-and-model-steps.md) amends what the quick
+  switch of item 5 saves: a chosen account's existing step moves to the
+  top, or a new first step goes in front of the others, and no
+  configured step is dropped. The text below is unchanged.
+- Note (2026-12-20, later): the proposed
+  [0036](0036-guided-sign-in-and-models-from-the-clis.md), after the
+  owner found that the sign-in jumped to "connected" with no visible
+  progress, amends item 2: the dialog shows the stages "Prepare",
+  "Sign in", "Verify", and "Done", with "Verify" visible for at least
+  about 600 ms. Its names, buttons, cleanup, and the login API are
+  unchanged; the text below is unchanged.
+- Note (2026-12-20, later): the proposed
+  [0040](0040-account-and-model-for-this-chat.md), after the owner
+  asked to remove the AI account switch from the chat header entirely,
+  amends item 5: the header no longer shows which provider and account
+  answer and opens no quick switch; the account for one chat is chosen
+  under the message field, and the quick switch dialog opens only from
+  the Connect AI card's "More accounts", where it still saves for the
+  bot. Settings stays the full manager. The text below is unchanged.
+- Note (2026-12-20, later): at the owner's request, the chat no longer
+  shows the success message of item 6 ("Claude is connected." or
+  "ChatGPT is connected." with "<Bot> now answers with <label>." or
+  "<Bot> keeps its saved AI: …", and "Dismiss") after any sign-in from
+  chat, a sign-in again included; the dialog's success step with "Done"
+  of item 2 is the confirmation, and the account and model button under
+  the message field ([0040](0040-account-and-model-for-this-chat.md))
+  names who answers. This also drops "the chat says so" from the owner
+  direction on item 4; the switch itself is unchanged. The "Getting
+  started" hint stays, and the open question about storing the success
+  message now concerns only the hint. The text below is unchanged.
 
 ## Context
 
