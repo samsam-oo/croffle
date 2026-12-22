@@ -34,6 +34,22 @@ const UI = ["src/ui/**"];
  */
 const INLINE_STYLE_ALLOWLIST = [];
 
+/** The workspace grid, the one file with its own inline style allowlist. */
+const PANE_COLUMNS = "src/features/shell/PaneColumns.tsx";
+
+/**
+ * Inline style allowlist of PANE_COLUMNS alone (ADR 0013 item 4): a dynamic
+ * numeric width passed through a CSS variable.
+ * @type {{ property: string, reason: string }[]}
+ */
+const PANE_WIDTH_STYLES = [
+  {
+    property: "--workspace-roster",
+    reason:
+      "The bot list width the user dragged to, in CSS px, read by workspace-columns.",
+  },
+];
+
 export default defineConfig([
   globalIgnores(["dist/", "coverage/", "src/generated/", "node_modules/"]),
 
@@ -134,7 +150,9 @@ export default defineConfig([
   },
 
   // Feature code (everything outside src/ui): no raw form or dialog
-  // elements, no primitive imports, no dark: overrides.
+  // elements, no primitive imports, no dark: overrides, and Settings screens
+  // built only from the Settings* primitives (keyed on their import, so it
+  // covers every settings page without a path list).
   {
     files: SOURCE,
     ignores: UI,
@@ -145,6 +163,15 @@ export default defineConfig([
       ],
       "no-restricted-syntax": ["error", ...COMMON_SYNTAX, ...FEATURE_SYNTAX],
       "no-restricted-imports": ["error", FEATURE_IMPORTS],
+      "croffle/settings-structure": "error",
+    },
+  },
+
+  // The workspace grid carries the resized bot list width as a CSS variable.
+  {
+    files: [PANE_COLUMNS],
+    rules: {
+      "croffle/no-inline-style": ["error", { allow: PANE_WIDTH_STYLES }],
     },
   },
 

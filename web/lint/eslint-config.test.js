@@ -516,8 +516,13 @@ describe("inline style, raw colors, and other restricted syntax", () => {
       expected: ["croffle/no-inline-style"],
     },
     {
-      name: "inline CSS variable (allowlist is empty)",
+      name: "inline CSS variable (allowlist is empty outside PaneColumns)",
       code: 'export function Sample({ width }: { width: number }) {\n  return <div style={{ "--screen-width": width }} />;\n}\n',
+      expected: ["croffle/no-inline-style"],
+    },
+    {
+      name: "inline pane width variable outside PaneColumns",
+      code: 'export function Sample({ width }: { width: number }) {\n  return <div style={{ "--workspace-roster": width }} />;\n}\n',
       expected: ["croffle/no-inline-style"],
     },
     {
@@ -660,6 +665,24 @@ describe("eslint-disable restrictions", () => {
     const broken = await lintSample("feature", bad);
     assert.equal(evaluateGate([broken], { cwd: WEB_DIR }).passed, false);
   });
+});
+
+describe("PaneColumns may set only the bot list width variable inline", () => {
+  const filePath = "src/features/shell/PaneColumns.tsx";
+  const sample = (/** @type {string} */ property) =>
+    `export function Sample({ width }: { width: number }) {\n  return <div style={{ "${property}": width }} />;\n}\n`;
+
+  for (const [property, expected] of /** @type {const} */ ([
+    ["--workspace-roster", []],
+    ["--workspace-screen", ["croffle/no-inline-style"]],
+    ["--screen-width", ["croffle/no-inline-style"]],
+  ])) {
+    test(`${property}: ${expected.length === 0 ? "allowed" : "rejected"}`, async () => {
+      const [result] = await eslint.lintText(sample(property), { filePath });
+      assert.ok(result);
+      assert.deepEqual(ruleIds(result), expected);
+    });
+  }
 });
 
 describe("better-tailwindcss recommended-error rules", () => {

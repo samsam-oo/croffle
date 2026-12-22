@@ -8,6 +8,29 @@
   of 0013 stands.
 - Note: the direction in Decision item 1 is owner-directed (2026-12-20);
   the token roles, radius steps, and time display are drafted defaults.
+- Superseded in part by: [0027](0027-conversation-first-workspace.md)
+  (proposed), only where item 2 has `sidebar` also cover a top bar; there
+  is no top bar, and `sidebar` is the roster rail. The rest of this ADR
+  stands.
+- Amended in part by: [0034](0034-ordered-account-and-model-steps.md)
+  (proposed), only where item 1's "generous spacing" would apply to a
+  bot's step choices and the choices under the composer: those are
+  compact (0034 item 14). The rest of this ADR stands.
+- Superseded in part by: [0050](0050-white-light-theme.md) (proposed),
+  only the warm off-white light surfaces in item 1; light is white with
+  neutral grays. Amended in part by 0050 in item 2: a `selected` role
+  for selected rows, a `bubble-self-foreground` role, and `bubble-other`
+  following `surface-raised` in light. The rest of this ADR stands.
+- Amended in part by:
+  [0048](0048-replies-split-at-tool-calls-and-compact-tool-steps.md)
+  (proposed), only where item 1 shows tool calls as compact cards: an
+  AI tool call is one closed line that opens on request, and a pending
+  approval keeps its card. The rest of this ADR stands.
+- Amended in part by: [0052](0052-date-dividers-and-event-times.md)
+  (proposed), only item 5's "The wire `Event` has no timestamp": events
+  carry the engine's append time, and chats show a date divider where
+  the day changes. Live arrival times, no time of day in replayed
+  history, and no invented times stand. The rest of this ADR stands.
 
 ## Context
 

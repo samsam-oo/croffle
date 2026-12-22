@@ -8,7 +8,12 @@ export {
   CardHeader,
   CardTitle,
 } from "./card";
-export { Checkbox, type CheckboxProps } from "./checkbox";
+export {
+  Checkbox,
+  CheckboxRow,
+  type CheckboxProps,
+  type CheckboxRowProps,
+} from "./checkbox";
 export { cn } from "./cn";
 export {
   Dialog,
@@ -22,4 +27,27 @@ export {
   type DialogContentProps,
 } from "./dialog";
 export { Input, type InputProps } from "./input";
+export { place, type Anchor } from "./place";
+export { useQuickActions, type QuickAction } from "./quick-actions";
+export {
+  SettingsGroup,
+  SettingsPage,
+  SettingsRow,
+  SettingsSection,
+} from "./settings";
+export {
+  SettingsSelect,
+  Switch,
+  ThemeScope,
+  type SettingsSelectProps,
+} from "./settings-controls";
+export {
+  SettingsShell,
+  type SettingsShellItem,
+  type SettingsShellPlace,
+  type SettingsShellSection,
+  type SettingsShellSubpage,
+  type SettingsShellSubpages,
+} from "./settings-shell";
 export { Textarea, type TextareaProps } from "./textarea";
+export { Tooltip, type TooltipTriggerProps } from "./tooltip";
