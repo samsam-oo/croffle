@@ -9,6 +9,11 @@ const CHANNEL = "croffle-telemetry";
 export interface Telemetry {
   /** The engine's choice, or null while unknown or when the engine lacks it. */
   state: TelemetryState | null;
+  /**
+   * Why `state` is only the last known choice: the engine is offline, or it
+   * could not be asked again. Nothing is reported meanwhile.
+   */
+  stale?: "offline" | "failed" | undefined;
   saving: boolean;
   failed: boolean;
   /** Settings: sets the choice. */
@@ -23,6 +28,16 @@ export interface Telemetry {
 interface Known {
   key: string;
   value: TelemetryState;
+  /** Whether the newest request for it was answered. */
+  confirmed: boolean;
+}
+
+/** Whether the engine refused this device, so nothing it said is kept. */
+function refused(error: unknown): boolean {
+  return (
+    error instanceof api.ServiceError &&
+    (error.code === "unauthorized" || error.code === "forbidden")
+  );
 }
 
 /**
@@ -32,7 +47,8 @@ interface Known {
  * the engine confirms the choice is still on. Opting out stops both at
  * once, here and in other tabs. `revision` is the cursor of the newest
  * telemetry change seen in the event log; when it moves, the choice is read
- * again, so an opt-out on another device applies here too.
+ * again, so an opt-out on another device applies here too. The last known
+ * choice stays shown, marked `stale`, while the engine cannot be asked.
  */
 export function useTelemetry(
   key: string,
@@ -45,7 +61,13 @@ export function useTelemetry(
   const channel = useRef<BroadcastChannel | null>(null);
   const sent = useRef({ key: "", open: false, crash: false });
   const ready = key !== "" && online;
-  const state = ready && known?.key === key ? known.value : null;
+  const current = known?.key === key ? known : null;
+  const state = current?.value ?? null;
+  let stale: Telemetry["stale"];
+  if (current !== null) {
+    if (!online) stale = "offline";
+    else if (!current.confirmed) stale = "failed";
+  }
 
   const refresh = useCallback(() => {
     if (key === "") {
@@ -53,19 +75,23 @@ export function useTelemetry(
     }
     api.getTelemetry(key).then(
       (value) => {
-        setKnown({ key, value });
+        setKnown({ key, value, confirmed: true });
       },
-      () => {
-        setKnown(null);
+      (error: unknown) => {
+        setKnown((last) =>
+          last?.key !== key || refused(error)
+            ? null
+            : { ...last, confirmed: false },
+        );
       },
     );
   }, [key]);
 
   const stop = useCallback(() => {
-    setKnown((current) =>
-      current === null
+    setKnown((last) =>
+      last === null
         ? null
-        : { key: current.key, value: { ...current.value, enabled: false } },
+        : { ...last, value: { ...last.value, enabled: false } },
     );
   }, []);
 
@@ -105,7 +131,11 @@ export function useTelemetry(
 
   // Only after an explicit yes, and only to an engine with a report endpoint.
   const active =
-    state !== null && state.asked && state.enabled && state.configured;
+    stale === undefined &&
+    state !== null &&
+    state.asked &&
+    state.enabled &&
+    state.configured;
 
   useEffect(() => {
     if (!active) {
@@ -126,7 +156,7 @@ export function useTelemetry(
       // Another device may have opted out since this page read the choice.
       api.getTelemetry(key).then(
         (value) => {
-          setKnown({ key, value });
+          setKnown({ key, value, confirmed: true });
           if (value.asked && value.enabled && value.configured) {
             api.report(key, "app_crash").catch(() => undefined);
           }
@@ -152,7 +182,7 @@ export function useTelemetry(
       setFailed(false);
       api.setTelemetry(key, enabled, first).then(
         (value) => {
-          setKnown({ key, value });
+          setKnown({ key, value, confirmed: true });
           setSaving(false);
           channel.current?.postMessage(value.enabled);
         },
@@ -178,5 +208,5 @@ export function useTelemetry(
     [save],
   );
 
-  return { state, saving, failed, choose, answer, refresh };
+  return { state, stale, saving, failed, choose, answer, refresh };
 }

@@ -5,11 +5,19 @@ export interface Revisions {
   telemetry: bigint;
   /** The default AI and per-bot AI choices (`ai.*`, `bot.<id>.ai`). */
   ai: bigint;
+  /** The per-bot approval policies (`bot.<id>.approvals`). */
+  approvals: bigint;
   /**
    * The newest `ai_fallback` or `ai_failed`: the engine checked an account
    * during a reply and may have changed its sign-in status.
    */
   aiRuns: bigint;
+  /** The MCP servers and which bots may use them (`mcp`). */
+  mcp: bigint;
+  /** The provider profiles and connected accounts (`integrations`). */
+  integrations: bigint;
+  /** The Discord, Slack, and webhook connections (`channel_connections`). */
+  channels: bigint;
 }
 
 /**
@@ -17,7 +25,15 @@ export interface Revisions {
  * any device changes a setting; open views reload when these cursors move.
  */
 export function settingsRevisions(events: readonly ChatEvent[]): Revisions {
-  const found: Revisions = { telemetry: 0n, ai: 0n, aiRuns: 0n };
+  const found: Revisions = {
+    telemetry: 0n,
+    ai: 0n,
+    approvals: 0n,
+    aiRuns: 0n,
+    mcp: 0n,
+    integrations: 0n,
+    channels: 0n,
+  };
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
     if (event === undefined) {
@@ -34,13 +50,32 @@ export function settingsRevisions(events: readonly ChatEvent[]): Revisions {
     }
     if (event.text === "telemetry" && found.telemetry === 0n) {
       found.telemetry = event.cursor;
+    } else if (event.text === "mcp" && found.mcp === 0n) {
+      found.mcp = event.cursor;
+    } else if (event.text === "integrations" && found.integrations === 0n) {
+      found.integrations = event.cursor;
+    } else if (event.text === "channel_connections" && found.channels === 0n) {
+      found.channels = event.cursor;
     } else if (
       found.ai === 0n &&
       (event.text.startsWith("ai.") || /^bot\.\d+\.ai$/u.test(event.text))
     ) {
       found.ai = event.cursor;
+    } else if (
+      found.approvals === 0n &&
+      /^bot\.\d+\.approvals$/u.test(event.text)
+    ) {
+      found.approvals = event.cursor;
     }
-    if (found.telemetry !== 0n && found.ai !== 0n && found.aiRuns !== 0n) {
+    if (
+      found.telemetry !== 0n &&
+      found.ai !== 0n &&
+      found.approvals !== 0n &&
+      found.aiRuns !== 0n &&
+      found.mcp !== 0n &&
+      found.integrations !== 0n &&
+      found.channels !== 0n
+    ) {
       break;
     }
   }
