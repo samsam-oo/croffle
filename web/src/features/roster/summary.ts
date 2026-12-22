@@ -1,5 +1,11 @@
-import type { Bot, ChatEvent, Engine } from "../connection";
+import type { Bot, ChatEvent, ChatRoom, Engine } from "../connection";
 import { actorName } from "../chat/actors";
+import {
+  participantsOf,
+  shownMentions,
+  unmentioned,
+  type Participant,
+} from "../chat/mention";
 import {
   actionLabels,
   channelLabels,
@@ -12,27 +18,22 @@ import {
   type Activity,
   type Item,
 } from "../chat/timeline";
+import { botLabels } from "../labels";
+import type { ChatState } from "./explorer";
 
 /** Longest preview kept, in UTF-16 code units; the row truncates it visually. */
 const PREVIEW_UNITS = 120;
 
-/**
- * A bot's state for the roster dot: what it is doing now, or else whether
- * its last turn failed or its last node action completed.
- */
-export type BotState =
-  "idle" | "thinking" | "working" | "waiting" | "blocked" | "done";
-
-const busyStates: Readonly<Record<Exclude<Activity, "idle">, BotState>> = {
+const busyStates: Readonly<Record<Exclude<Activity, "idle">, ChatState>> = {
   replying: "thinking",
   running: "working",
   waiting: "waiting",
 };
 
-/** What the roster shows about a bot's session besides its name. */
-export interface BotSummary {
-  readonly state: BotState;
-  /** One line about the latest message, or null before there is one. */
+/** What the explorer tells about one chat besides its title. */
+export interface ChatSummary {
+  readonly state: ChatState;
+  /** One line about the chat's latest message, or null before there is one. */
   readonly preview: string | null;
 }
 
@@ -48,7 +49,7 @@ function oneLine(text: string): string {
 
 /**
  * Labels a command instead of quoting it, so file contents or arguments
- * typed for a node never show in the roster.
+ * typed for a node never show in the explorer.
  */
 function commandLabel(text: string): string | null {
   const action = parseAction(text);
@@ -59,21 +60,28 @@ function commandLabel(text: string): string | null {
   return command === null ? null : channelLabels[command.verb];
 }
 
-function stateOf(items: readonly Item[]): BotState {
+function stateOf(items: readonly Item[]): ChatState {
   const activity = activityOf(items);
   if (activity !== "idle") {
     return busyStates[activity];
   }
-  // The same last item activityOf looks at: channel messages never end a turn.
-  const last = items.findLast((item) => item.type !== "channel");
+  const last = items.at(-1);
   const outcome =
     last?.type === "outcome"
       ? last
       : last?.type === "tool" || last?.type === "approval"
         ? last.outcome
         : null;
-  if (last?.type === "reply" && last.state === "failed") {
-    return "blocked";
+  // Members addressed together answer at once: any of their replies to the
+  // latest message failing blocks the chat, whichever ended last.
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item?.type === "user" || item?.type === "automation") {
+      break;
+    }
+    if (item?.type === "reply" && item.state === "failed") {
+      return "blocked";
+    }
   }
   if (outcome === null) {
     return "idle";
@@ -82,19 +90,26 @@ function stateOf(items: readonly Item[]): BotState {
 }
 
 /**
- * The latest chat message or reply; the state tells what the bot is
- * doing. Tool calls, approvals, outcomes, notes, and incoming channel
- * messages are not previewed.
+ * The latest chat message or reply of one chat; the state tells what its
+ * bot is doing. Tool calls, approvals, outcomes, and notes are not
+ * previewed. A group's replies are led by `names` of the bot that spoke;
+ * null for a direct chat. A group's commands are read after the leading
+ * mentions of its `participants`, so a message to several members never
+ * quotes a command's arguments either; a mention by ID shows the bot's name.
  */
 function previewOf(
   items: readonly Item[],
-  who: Pick<Engine, "deviceId" | "devices">,
+  who: Pick<Engine, "deviceId">,
+  names: ReadonlyMap<number, string> | null,
+  participants: readonly Participant[] | undefined,
 ): string | null {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
     switch (item?.type) {
       case "user": {
-        const text = commandLabel(item.text) ?? oneLine(item.text);
+        const text =
+          commandLabel(unmentioned(item.text, participants)) ??
+          oneLine(shownMentions(item.text, participants));
         if (text !== "") {
           const actor = actorName(item.actorId, who);
           return `${actor.charAt(0).toLocaleUpperCase()}${actor.slice(1)}: ${text}`;
@@ -104,7 +119,10 @@ function previewOf(
       case "reply": {
         const text = oneLine(item.text);
         if (item.state === "failed") return "Reply failed";
-        if (text !== "") return text;
+        if (text !== "") {
+          const name = names?.get(Number(item.botId));
+          return name === undefined ? text : `${name}: ${text}`;
+        }
         if (item.state === "stopped") return "Reply stopped";
         break;
       }
@@ -116,31 +134,46 @@ function previewOf(
 }
 
 /**
- * Summaries of every bot's session, keyed by bot ID, from one pass over the
- * shared log: events are grouped by session first, so each session's
- * timeline is built from its own events only.
+ * Summaries of every chat, keyed by chat (session) ID, from one pass over
+ * the shared log: events are grouped by session first, so each chat's
+ * timeline, state, and preview come from its own events only, never from
+ * another chat of the same bot.
  */
 export function summarize(
   events: readonly ChatEvent[],
+  chats: readonly ChatRoom[],
   bots: readonly Bot[],
-  who: Pick<Engine, "deviceId" | "devices">,
-): ReadonlyMap<number, BotSummary> {
+  who: Pick<Engine, "deviceId">,
+): ReadonlyMap<number, ChatSummary> {
   const sessions = new Map<bigint, ChatEvent[]>();
-  for (const bot of bots) {
-    sessions.set(bot.sessionId, []);
+  for (const chat of chats) {
+    sessions.set(BigInt(chat.id), []);
   }
   for (const event of events) {
     sessions.get(event.sessionId)?.push(event);
   }
+  const names = botLabels(bots);
   return new Map(
-    bots.map((bot) => {
+    chats.map((chat) => {
+      const sessionId = BigInt(chat.id);
+      const participants = participantsOf(chat.botId, chat.members, bots);
       const items = buildTimeline(
-        sessions.get(bot.sessionId) ?? [],
-        bot.sessionId,
+        sessions.get(sessionId) ?? [],
+        sessionId,
+        participants,
       );
       return [
-        bot.id,
-        { state: stateOf(items), preview: previewOf(items, who) },
+        chat.id,
+        {
+          state: stateOf(items),
+          // In a group several bots answer; a reply names the one that spoke.
+          preview: previewOf(
+            items,
+            who,
+            participants === undefined ? null : names,
+            participants,
+          ),
+        },
       ];
     }),
   );
