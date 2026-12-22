@@ -2,12 +2,20 @@
 // Byte-level interop test against the vectors shared with the Rust crate
 // (proto/tests/interop.rs).
 import { readFileSync } from "node:fs";
-import { create, equals, fromBinary, toBinary } from "@bufbuild/protobuf";
+import {
+  create,
+  equals,
+  fromBinary,
+  type MessageInitShape,
+  toBinary,
+} from "@bufbuild/protobuf";
 import { describe, expect, it } from "vitest";
 import {
+  type ChatModelSchema,
   type Envelope,
   EnvelopeSchema,
 } from "./generated/croffle/v1/envelope_pb";
+import { decode, isModelOverride } from "./features/connection/protocol";
 
 interface Vector {
   kind: string;
@@ -61,6 +69,35 @@ function turnEvent(cursor: bigint, kind: string, text: string): Envelope {
   });
 }
 
+// A "user" event "hi" at cursor 308 in bot 1, session 2, by device 9,
+// appended at `createdAtMs`.
+function timedEvent(createdAtMs: bigint): Envelope {
+  return create(EnvelopeSchema, {
+    payload: {
+      case: "event",
+      value: {
+        cursor: 308n,
+        kind: "user",
+        botId: 1n,
+        sessionId: 2n,
+        text: "hi",
+        actorId: 9n,
+        createdAtMs,
+      },
+    },
+  });
+}
+
+// A SendChat of "hi" in session 7 with `modelOverride` as its model override.
+function sendHi(modelOverride: MessageInitShape<typeof ChatModelSchema>) {
+  return create(EnvelopeSchema, {
+    payload: {
+      case: "sendChat",
+      value: { sessionId: 7n, text: "hi", modelOverride },
+    },
+  });
+}
+
 const expected: Record<string, Envelope> = {
   hello: create(EnvelopeSchema, {
     payload: { case: "hello", value: { protocolVersion: 1 } },
@@ -88,6 +125,61 @@ const expected: Record<string, Envelope> = {
   }),
   "send-chat": create(EnvelopeSchema, {
     payload: { case: "sendChat", value: { sessionId: 7n, text: "hi \u2615" } },
+  }),
+  "send-chat-model": create(EnvelopeSchema, {
+    payload: {
+      case: "sendChat",
+      value: {
+        sessionId: 7n,
+        text: "hi \u2615",
+        modelOverride: { provider: "claude", model: "sonnet" },
+      },
+    },
+  }),
+  "send-chat-model-auto": create(EnvelopeSchema, {
+    payload: {
+      case: "sendChat",
+      value: {
+        sessionId: 7n,
+        text: "hi",
+        modelOverride: { provider: "codex", model: "" },
+      },
+    },
+  }),
+  "send-chat-model-effort": sendHi({
+    provider: "codex",
+    model: "gpt-5.5",
+    effort: "xhigh",
+    fast: true,
+  }),
+  "send-chat-effort-auto": sendHi({
+    provider: "claude",
+    model: "opus",
+    effort: "",
+  }),
+  "send-chat-saved-model": sendHi({
+    provider: "claude",
+    model: "",
+    effort: "low",
+    useSavedModel: true,
+  }),
+  "send-chat-saved-model-fast": sendHi({
+    provider: "codex",
+    model: "",
+    useSavedModel: true,
+    fast: false,
+  }),
+  "send-chat-account": sendHi({
+    provider: "codex",
+    model: "gpt-5.5",
+    effort: "high",
+    fast: false,
+    accountId: 12n,
+  }),
+  "send-chat-account-max": sendHi({
+    provider: "claude",
+    model: "",
+    accountId: 9007199254740991n,
   }),
   "decide-approve": create(EnvelopeSchema, {
     payload: { case: "decide", value: { approvalId: 3n, approve: true } },
@@ -143,6 +235,9 @@ const expected: Record<string, Envelope> = {
       },
     },
   }),
+  // 2026-12-20T09:30:00Z.
+  "event-created-at": timedEvent(1797759000000n),
+  "event-created-at-max": timedEvent(8640000000000000n),
   error: create(EnvelopeSchema, {
     payload: { case: "error", value: { code: "unauthorized" } },
   }),
@@ -151,6 +246,12 @@ const expected: Record<string, Envelope> = {
   }),
   "ready-empty-log": create(EnvelopeSchema, {
     payload: { case: "ready", value: { deviceId: 5n, cursor: 0n } },
+  }),
+  "ready-chat-account": create(EnvelopeSchema, {
+    payload: {
+      case: "ready",
+      value: { deviceId: 5n, cursor: 300n, chatAccountOverride: true },
+    },
   }),
 };
 
@@ -166,6 +267,7 @@ const valid = vectors.filter((vector) => vector.kind === "valid");
 const malformed = vectors.filter((vector) => vector.kind === "malformed");
 const noncanonical = vectors.filter((vector) => vector.kind === "noncanonical");
 const retired = vectors.filter((vector) => vector.kind === "retired");
+const invalid = vectors.filter((vector) => vector.kind === "invalid");
 
 describe("croffle.v1.Envelope wire interop", () => {
   it("covers every expected message and only known vector kinds", () => {
@@ -175,8 +277,13 @@ describe("croffle.v1.Envelope wire interop", () => {
     expect(malformed).toHaveLength(2);
     expect(noncanonical).toHaveLength(2);
     expect(retired).toHaveLength(1);
+    expect(invalid).toHaveLength(12);
     expect(
-      valid.length + malformed.length + noncanonical.length + retired.length,
+      valid.length +
+        malformed.length +
+        noncanonical.length +
+        retired.length +
+        invalid.length,
     ).toBe(vectors.length);
   });
 
@@ -206,6 +313,32 @@ describe("croffle.v1.Envelope wire interop", () => {
       expect(reencoded).not.toEqual(bytes);
     },
   );
+
+  // The engine rejects these by field; the client refuses to send the
+  // client frames and drops the engine frames.
+  it.each(invalid)("refuses invalid $name", ({ bytes }) => {
+    const decoded = fromBinary(EnvelopeSchema, bytes);
+    expect(toBinary(EnvelopeSchema, decoded)).toEqual(bytes);
+    if (decoded.payload.case === "event") {
+      expect(decode(bytes)).toBeNull();
+      return;
+    }
+    const override =
+      decoded.payload.case === "sendChat"
+        ? decoded.payload.value.modelOverride
+        : undefined;
+    expect(override).toBeDefined();
+    expect(
+      override !== undefined &&
+        isModelOverride({
+          ...override,
+          accountId:
+            override.accountId === undefined
+              ? undefined
+              : Number(override.accountId),
+        }),
+    ).toBe(false);
+  });
 
   // The engine rejects these as unknown payloads; a client sees no payload.
   it.each(retired)("decodes retired $name without a payload", ({ bytes }) => {

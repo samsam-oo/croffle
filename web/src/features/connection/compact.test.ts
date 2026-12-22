@@ -5,13 +5,22 @@ import {
   EventSchema,
   type Event,
 } from "../../generated/croffle/v1/envelope_pb";
-import { compactReply } from "./compact";
+import { compactReply, compactTurn } from "./compact";
 
-function event(cursor: number, kind: string, text = "", sessionId = 1n) {
+/** The bot answering in session 1. */
+const SPEAKER = { sessionId: 1n, botId: 4n };
+
+function event(
+  cursor: number,
+  kind: string,
+  text = "",
+  sessionId = 1n,
+  botId = 4n,
+) {
   return create(EventSchema, {
     cursor: BigInt(cursor),
     kind,
-    botId: 4n,
+    botId,
     sessionId,
     actorId: 5n,
     text,
@@ -38,7 +47,7 @@ describe("compactReply", () => {
         event(10, "ai_delta", " bye"),
         event(11, "assistant_part", "Let me check 😀 Done"),
       ],
-      1n,
+      SPEAKER,
       true,
     );
     expect(rows(kept)).toEqual([
@@ -53,7 +62,7 @@ describe("compactReply", () => {
     ]);
     expect(kept[0]).toMatchObject({ botId: 4n, sessionId: 1n, actorId: 5n });
     // Compacting again changes nothing.
-    expect(rows(compactReply(kept, 1n, true))).toEqual(rows(kept));
+    expect(rows(compactReply(kept, SPEAKER, true))).toEqual(rows(kept));
   });
 
   it("trusts the engine's own marks over the pieces from its first one on", () => {
@@ -66,7 +75,7 @@ describe("compactReply", () => {
         event(5, "ai_delta", " there"),
         event(6, "ai_tool", "/schedule list"),
       ],
-      1n,
+      SPEAKER,
       true,
     );
     expect(rows(kept)).toEqual([
@@ -86,7 +95,7 @@ describe("compactReply", () => {
         event(6, "ai_boundary", "7"),
         event(7, "ai_tool", "/b"),
       ],
-      1n,
+      SPEAKER,
       true,
     );
     expect(rows(kept)).toEqual([
@@ -103,12 +112,93 @@ describe("compactReply", () => {
       event(3, "ai_tool", "/a"),
       event(4, "ai_delta", "cd"),
     ];
-    expect(rows(compactReply(events, 1n, false))).toEqual(rows(events));
+    expect(rows(compactReply(events, SPEAKER, false))).toEqual(rows(events));
     // Nothing to mark: the pieces go as usual.
     expect(
       rows(
-        compactReply([event(3, "ai_tool"), event(4, "ai_delta")], 1n, false),
+        compactReply(
+          [event(3, "ai_tool"), event(4, "ai_delta")],
+          SPEAKER,
+          false,
+        ),
       ),
     ).toEqual([[3, "ai_tool", ""]]);
+  });
+
+  it("compacts one bot's turn and leaves the turns other bots run alongside it whole", () => {
+    // Bots 4 and 6 answer the same message in session 1 at once.
+    const events = [
+      event(1, "user", "@all hi"),
+      event(2, "ai_started"),
+      event(3, "ai_started", "", 1n, 6n),
+      event(4, "ai_delta", "Hel", 1n, 6n),
+      event(5, "ai_delta", "Hi"),
+      event(6, "ai_tool", "/time", 1n, 6n),
+      event(7, "ai_delta", "lo", 1n, 6n),
+      event(8, "ai_tool", "/time"),
+    ];
+    const ended = event(9, "assistant", "Hi");
+    compactTurn(events, ended);
+    events.push(ended);
+    expect(rows(events)).toEqual([
+      [1, "user", "@all hi"],
+      [2, "ai_started", ""],
+      [3, "ai_started", ""],
+      [4, "ai_delta", "Hel"],
+      [5, "ai_boundary", "2"],
+      [6, "ai_tool", "/time"],
+      [7, "ai_delta", "lo"],
+      [8, "ai_tool", "/time"],
+      [9, "assistant", "Hi"],
+    ]);
+    // The other bot's turn compacts from its own start once it ends, its
+    // break placed by its own pieces only.
+    const other = event(10, "assistant", "Hello", 1n, 6n);
+    compactTurn(events, other);
+    events.push(other);
+    expect(rows(events)).toEqual([
+      [1, "user", "@all hi"],
+      [2, "ai_started", ""],
+      [3, "ai_started", ""],
+      [4, "ai_boundary", "3"],
+      [5, "ai_boundary", "2"],
+      [6, "ai_tool", "/time"],
+      [8, "ai_tool", "/time"],
+      [9, "assistant", "Hi"],
+      [10, "assistant", "Hello"],
+    ]);
+    expect(events.map((item) => item.botId)).toEqual([
+      4n,
+      4n,
+      6n,
+      6n,
+      4n,
+      6n,
+      4n,
+      4n,
+      6n,
+    ]);
+  });
+
+  it("keeps a steered message and its mark while dropping the pieces", () => {
+    const kept = compactReply(
+      [
+        event(2, "ai_delta", "Hel"),
+        event(3, "user", "shorter please"),
+        // The guard still held "lo" when the message went in.
+        event(4, "ai_steered", "3:5"),
+        event(5, "ai_delta", "lo. Ok"),
+        event(6, "ai_boundary", "11"),
+        event(7, "ai_tool", "/time"),
+      ],
+      { sessionId: 1n, botId: 4n },
+      true,
+    );
+    expect(rows(kept)).toEqual([
+      [3, "user", "shorter please"],
+      [4, "ai_steered", "3:5"],
+      [6, "ai_boundary", "11"],
+      [7, "ai_tool", "/time"],
+    ]);
   });
 });
