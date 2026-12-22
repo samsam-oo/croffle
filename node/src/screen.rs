@@ -1,19 +1,42 @@
-//! Screen link: relays one RFB (VNC) byte stream between the engine and a
-//! VNC server on this machine.
+//! Screen link: carries one RFB (VNC) byte stream between the engine and
+//! this machine's screen.
 //!
-//! The operator chooses the server with `CROFFLE_VNC_PORT`; the node only
-//! ever connects to that port on the IPv4 loopback address, so the engine
-//! cannot select a target. Without the variable, or without the `screen`
-//! scope, every `open` is answered with `close`.
+//! The operator picks the source; the engine never can:
+//!
+//! - `CROFFLE_VNC_PORT` set to a valid port: the node relays to a VNC server
+//!   on that port of the IPv4 loopback address, on every platform.
+//! - `CROFFLE_VNC_PORT` set to anything else: every `open` is answered with
+//!   `close`; there is no fallback.
+//! - Unset on macOS: the node serves the primary display itself, capturing
+//!   it with ScreenCaptureKit and replaying the viewer's pointer and keys as
+//!   CoreGraphics events. The system asks for the Screen Recording
+//!   permission on the first authorized `open` and for the Accessibility
+//!   permission on the viewer's first input; while either is missing, the
+//!   stream is closed.
+//! - Unset elsewhere: every `open` is answered with `close`.
+//!
+//! Without the `screen` scope every `open` is answered with `close` too.
 //!
 //! Protocol (frames from [`crate::wire`]): the engine sends `open` with a
-//! stream id, the node answers `opened` once the local TCP connection is
-//! established or `close` if it fails. Then `rfb` frames carry raw bytes
-//! both ways under that id until either side sends `close`. One stream
-//! exists at a time; a second `open` is refused with `close`. Dropping a
-//! [`Screen`] cancels its stream and closes the local connection. Nothing
-//! here logs: RFB bytes may contain screen contents and keystrokes.
+//! stream id, the node answers `opened` once the screen is reachable (the
+//! local TCP connection is established, or capture started) or `close` if
+//! it is not. Then `rfb` frames carry raw bytes both ways under that id
+//! until either side sends `close`. One stream exists at a time; a second
+//! `open` is refused with `close`. Dropping a [`Screen`] cancels its stream,
+//! which closes the local connection or stops capture and releases held
+//! keys and buttons. Nothing here logs: RFB bytes may contain screen
+//! contents and keystrokes.
 
+#[cfg(any(target_os = "macos", test))]
+mod input;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod pixels;
+#[cfg(any(target_os = "macos", test))]
+mod rfb;
+
+use std::ffi::OsStr;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -32,15 +55,27 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Engine-to-server chunks buffered before the stream is closed as stalled.
 const INPUT_QUEUE: usize = 64;
 
-/// Relays at most one RFB stream; see the module documentation.
+/// Serves at most one RFB stream; see the module documentation.
 pub struct Screen {
     tx: mpsc::Sender<Frame>,
-    port: Option<u16>,
+    backend: Backend,
     link: Option<Link>,
 }
 
-/// The running stream: its id, the queue towards the VNC server, and the
-/// task that owns the TCP connection.
+/// Where screen streams come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    /// The operator's VNC server on this loopback port.
+    Vnc(u16),
+    /// The node's own screen through ScreenCaptureKit and CoreGraphics.
+    #[cfg(target_os = "macos")]
+    Native,
+    /// No screen: every `open` is refused.
+    Off,
+}
+
+/// The running stream: its id, the queue towards the screen, and the task
+/// that owns the TCP connection or the capture.
 struct Link {
     id: u64,
     input: mpsc::Sender<Vec<u8>>,
@@ -54,19 +89,16 @@ impl Drop for Link {
 }
 
 impl Screen {
-    /// Screen link that sends its frames to `tx` and relays to the port in
-    /// [`VNC_PORT_ENV`], if the operator set a valid one.
+    /// Screen link that sends its frames to `tx`, serving the source chosen
+    /// by [`VNC_PORT_ENV`] and the platform (see the module documentation).
     pub fn new(tx: mpsc::Sender<Frame>) -> Self {
-        let port = std::env::var(VNC_PORT_ENV)
-            .ok()
-            .and_then(|value| parse_port(&value));
-        Self::with_port(tx, port)
+        Self::with_backend(tx, backend(std::env::var_os(VNC_PORT_ENV).as_deref()))
     }
 
-    fn with_port(tx: mpsc::Sender<Frame>, port: Option<u16>) -> Self {
+    fn with_backend(tx: mpsc::Sender<Frame>, backend: Backend) -> Self {
         Self {
             tx,
-            port,
+            backend,
             link: None,
         }
     }
@@ -101,17 +133,25 @@ impl Screen {
     }
 
     async fn open(&mut self, id: u64) {
-        let Some(port) = self.port.filter(|_| id != 0 && self.link.is_none()) else {
+        if id == 0 || self.link.is_some() {
             self.refuse(id).await;
             return;
-        };
+        }
         let (input, queue) = mpsc::channel(INPUT_QUEUE);
-        let task = tokio::spawn(relay(id, port, queue, self.tx.clone()));
+        let task = match self.backend {
+            Backend::Vnc(port) => tokio::spawn(relay(id, port, queue, self.tx.clone())),
+            #[cfg(target_os = "macos")]
+            Backend::Native => tokio::spawn(native(id, queue, self.tx.clone())),
+            Backend::Off => {
+                self.refuse(id).await;
+                return;
+            }
+        };
         self.link = Some(Link { id, input, task });
     }
 
-    /// Queues bytes for the VNC server. A stream that cannot keep up is
-    /// closed rather than blocking the node's other work.
+    /// Queues bytes for the screen. A stream that cannot keep up is closed
+    /// rather than blocking the node's other work.
     async fn forward(&mut self, id: u64, data: Vec<u8>) {
         let Some(link) = self.link.as_ref().filter(|link| link.id == id) else {
             return;
@@ -123,7 +163,7 @@ impl Screen {
         match link.input.try_send(data) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => self.shut().await,
-            // The relay task ended and sent `close` itself.
+            // The stream's task ended and sent `close` itself.
             Err(TrySendError::Closed(_)) => self.link = None,
         }
     }
@@ -190,6 +230,16 @@ async fn relay(id: u64, port: u16, mut input: mpsc::Receiver<Vec<u8>>, tx: mpsc:
     end(id, &mut input, &tx).await;
 }
 
+/// Serves the node's own screen until the viewer, the capture, or the link
+/// ends; then reports `close`. Cancelled by aborting its task.
+#[cfg(target_os = "macos")]
+async fn native(id: u64, mut input: mpsc::Receiver<Vec<u8>>, tx: mpsc::Sender<Frame>) {
+    // The reason stays local: the engine only needs `close`, and nothing
+    // here logs.
+    let _ = macos::serve(id, &mut input, &tx).await;
+    end(id, &mut input, &tx).await;
+}
+
 /// Marks the stream ended before reporting `close`, so that by the time the
 /// engine can answer with a new `open`, the slot is free.
 async fn end(id: u64, input: &mut mpsc::Receiver<Vec<u8>>, tx: &mpsc::Sender<Frame>) {
@@ -202,6 +252,21 @@ fn control(kind: &str, id: u64) -> Frame {
         kind: kind.to_owned(),
         id,
         ..Frame::default()
+    }
+}
+
+/// The source for `CROFFLE_VNC_PORT` set to `value`, or unset (`None`). A
+/// set but invalid port turns the screen off instead of falling back.
+fn backend(value: Option<&OsStr>) -> Backend {
+    match value {
+        Some(value) => value
+            .to_str()
+            .and_then(parse_port)
+            .map_or(Backend::Off, Backend::Vnc),
+        #[cfg(target_os = "macos")]
+        None => Backend::Native,
+        #[cfg(not(target_os = "macos"))]
+        None => Backend::Off,
     }
 }
 
@@ -245,7 +310,7 @@ mod tests {
             .expect("bind loopback");
         let port = listener.local_addr().expect("address").port();
         let (tx, rx) = mpsc::channel(16);
-        (listener, Screen::with_port(tx, Some(port)), rx)
+        (listener, Screen::with_backend(tx, Backend::Vnc(port)), rx)
     }
 
     async fn accept(listener: &TcpListener) -> TcpStream {
@@ -374,7 +439,7 @@ mod tests {
     #[tokio::test]
     async fn unconfigured_or_unreachable_servers_are_refused() {
         let (tx, mut rx) = mpsc::channel(4);
-        let mut screen = Screen::with_port(tx, None);
+        let mut screen = Screen::with_backend(tx, Backend::Off);
         screen.receive(frame("open", 5, &[]), SCREEN).await;
         assert_eq!(next(&mut rx).await, control("close", 5));
 
@@ -391,5 +456,24 @@ mod tests {
         for bad in ["", "0", "+5900", " 5900", "65536", "5900x", "-1"] {
             assert_eq!(parse_port(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn an_explicit_port_overrides_and_an_invalid_one_fails_closed() {
+        assert_eq!(backend(Some(OsStr::new("5900"))), Backend::Vnc(5900));
+        for bad in ["", "0", "65536", "vnc", " 5900"] {
+            assert_eq!(backend(Some(OsStr::new(bad))), Backend::Off, "{bad:?}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let invalid = OsStr::from_bytes(b"59\xff0");
+            assert_eq!(backend(Some(invalid)), Backend::Off);
+        }
+        // Only macOS has a screen of its own; checked without touching it.
+        #[cfg(target_os = "macos")]
+        assert_eq!(backend(None), Backend::Native);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(backend(None), Backend::Off);
     }
 }

@@ -3,6 +3,14 @@
 - Status: accepted
 - Date: 2026-12-19
 - Deciders: project owner
+- Superseded in part by: [0051](0051-built-in-screen-on-macos-nodes.md)
+  (proposed; direction owner-approved 2026-12-20), for macOS nodes only:
+  the node captures the screen with ScreenCaptureKit and posts the user's
+  takeover input with `CGEvent` itself, without a VNC server, which
+  answers the open question on macOS viewing and lifts the rejected
+  alternative of native capture and input there. Cua Driver for the
+  agent's actions, VNC for the OLLO Linux VM image, and the rest of this
+  ADR stand.
 
 ## Context
 
