@@ -1,26 +1,60 @@
-import type { Bot, ChatFolder, ChatRoom, ChatTree } from "../connection";
-import { chatScope, folderDepth, MAX_FOLDER_DEPTH } from "./TreeDialogModel";
+import type {
+  Bot,
+  ChatFolder,
+  ChatRoom,
+  ChatRoot,
+  ChatTree,
+  TreeChange,
+} from "../connection";
+import { PRIMARY_TITLE } from "../connection/tree";
+import { searchKey } from "./TreeDialogModel";
 
-/**
- * Row keys of the explorer, unique among its rows: `s:` a section, `b:` a
- * bot, `f:` a folder, `c:` a chat at its place in the tree, `p:` a chat's
- * pinned shortcut.
- */
+/** Row keys of the explorer, unique among its rows: `c:` a chat, `f:` a folder. */
 export type RowKey = string;
 
-export const SECTION = {
-  pinned: "s:pinned",
-  groups: "s:groups",
-  bots: "s:bots",
-  archive: "s:archive",
-} as const;
-
-export const botKey = (id: number): RowKey => `b:${String(id)}`;
 export const folderKey = (id: number): RowKey => `f:${String(id)}`;
 export const chatKey = (id: number): RowKey => `c:${String(id)}`;
+export const itemKey = (item: ChatRoot): RowKey =>
+  item.kind === "folder" ? folderKey(item.id) : chatKey(item.id);
 
-/** The folder scope of a chat or folder: its bot, or null for group chats. */
-export type Scope = number | null;
+/** The chat or folder `itemKey` made `key` from, if one. */
+export function keyItem(key: string | undefined): ChatRoot | null {
+  const match = /^([cf]):(\d+)$/u.exec(key ?? "");
+  return match === null
+    ? null
+    : { kind: match[1] === "f" ? "folder" : "chat", id: Number(match[2]) };
+}
+
+const sameItem = (a: ChatRoot, b: ChatRoot) =>
+  a.kind === b.kind && a.id === b.id;
+
+/** The names of the bots a chat talks to, its lead first. */
+export function recipients(
+  chat: ChatRoom,
+  names: ReadonlyMap<number, string>,
+): string[] {
+  return [
+    chat.botId,
+    ...chat.members.filter((member) => member !== chat.botId),
+  ].map((id) => names.get(id) ?? "Unknown bot");
+}
+
+/**
+ * Whether `chat` is a bot's automatic primary chat that nobody used or
+ * changed: still titled "General", loose, unpinned, and without any
+ * activity, from people or other bots. The app leaves it out of its lists,
+ * archived or not.
+ */
+export function isUnusedPrimary(chat: ChatRoom, bots: readonly Bot[]): boolean {
+  return (
+    chat.activity === 0 &&
+    chat.title === PRIMARY_TITLE &&
+    chat.members.length === 0 &&
+    !chat.pinned &&
+    chat.folderId === null &&
+    bots.some((bot) => Number(bot.sessionId) === chat.id)
+  );
+}
 
 /**
  * A chat's state for the explorer: what its bot is doing now, or else
@@ -29,282 +63,222 @@ export type Scope = number | null;
 export type ChatState =
   "idle" | "thinking" | "working" | "waiting" | "blocked" | "done";
 
-/** A busy state, the ones aggregated to every ancestor row. */
+/** A busy state, the ones a collapsed folder shows for its chats. */
 export type Busy = Extract<ChatState, "thinking" | "working" | "waiting">;
 
-/** Which busy state an ancestor shows when several descendants are busy. */
+/** Which busy state a folder shows when several of its chats are busy. */
 const busyRank: Readonly<Record<Busy, number>> = {
   thinking: 1,
   working: 2,
   waiting: 3,
 };
 
-/** Where a chat or folder may be dropped: a folder, or a scope's top level. */
-export interface Target {
-  readonly scope: Scope;
-  readonly folderId: number | null;
+/**
+ * What archiving hides: an archived folder hides itself and the chats in
+ * it, an archived chat itself. Hidden items stay out of the explorer until
+ * restored from Settings.
+ */
+export interface ArchiveIndex {
+  /** Whether a folder is archived. */
+  readonly hiddenFolder: (id: number | null) => boolean;
+  /** Whether a chat is archived or lies in an archived folder. */
+  readonly hiddenChat: (chat: ChatRoom) => boolean;
 }
 
-/** The chat or folder being dragged. */
-export interface Dragged {
-  readonly kind: "chat" | "folder";
-  readonly id: number;
+/** What archiving hides among `folders` and the chats in them. */
+export function archiveIndex(folders: readonly ChatFolder[]): ArchiveIndex {
+  const archived = new Set<number>();
+  for (const folder of folders) if (folder.archived) archived.add(folder.id);
+  const hiddenFolder = (id: number | null) => id !== null && archived.has(id);
+  return {
+    hiddenFolder,
+    hiddenChat: (chat) => chat.archived || hiddenFolder(chat.folderId),
+  };
 }
 
 /**
- * The explorer's view of one tree: children by place, archive state, and
- * the busy state every ancestor shows.
+ * Where a row shows: among the pinned chats, among the loose chats and the
+ * folders, or in the folder of this ID. A pinned chat shows only as pinned,
+ * and returns to its folder once unpinned.
  */
+export type Section = "pinned" | "loose" | number;
+
+/** The explorer's view of one tree: what it shows, each item in one place. */
 export interface Explorer {
   readonly folders: ReadonlyMap<number, ChatFolder>;
-  /** Primary direct chats, one per bot: the bot's own session. */
-  readonly primary: ReadonlySet<number>;
-  /** Folders under a folder or a scope's top level, sorted by title. */
-  readonly folderChildren: (target: Target) => readonly ChatFolder[];
-  /** Chats in a folder or a scope's top level, primary first, then recent. */
-  readonly chatChildren: (target: Target) => readonly ChatRoom[];
-  /** Whether a folder or any folder above it is archived. */
-  readonly hiddenFolder: (id: number | null) => boolean;
-  /** Archived chats and folders not under another archived folder. */
-  readonly archive: {
-    readonly folders: readonly ChatFolder[];
-    readonly chats: readonly ChatRoom[];
-  };
-  /** Pinned chats still in the tree, most recent first. */
-  readonly pinned: readonly ChatRoom[];
-  /** Ancestor rows of a chat's tree row, outermost first. */
-  readonly ancestors: (chat: ChatRoom) => readonly RowKey[];
-  /** The busy state each ancestor row shows, if any. */
-  readonly busy: ReadonlyMap<RowKey, Busy>;
-  /** Folder titles from the top level down to a chat's folder. */
-  readonly path: (folderId: number | null) => readonly string[];
+  readonly chats: ReadonlyMap<number, ChatRoom>;
+  /** The items of a section in the shared order. */
+  readonly items: (section: Section) => readonly ChatRoot[];
+  /** Where an item shows; null when it does not. */
+  readonly sectionOf: (item: ChatRoot) => Section | null;
+  /** The busy state of each folder with a busy chat, by folder ID. */
+  readonly busy: ReadonlyMap<number, Busy>;
 }
 
-function placeKey(target: Target): string {
-  if (target.folderId !== null) return folderKey(target.folderId);
-  return target.scope === null ? "g" : botKey(target.scope);
-}
+const NONE: readonly ChatRoot[] = [];
 
-/** Orders chats: each bot's primary chat first, then the most recent. */
-function chatOrder(primary: ReadonlySet<number>) {
-  return (a: ChatRoom, b: ChatRoom) =>
-    Number(primary.has(b.id)) - Number(primary.has(a.id)) ||
-    b.activity - a.activity ||
-    b.id - a.id;
-}
-
+/**
+ * Archived items and untouched primary chats are left out. Items follow the
+ * tree's order; those it misses come first, newest first.
+ */
 export function explore(
   tree: ChatTree,
   bots: readonly Bot[],
   states: ReadonlyMap<number, ChatState | undefined>,
 ): Explorer {
-  const folders = new Map(tree.folders.map((folder) => [folder.id, folder]));
-  const primary = new Set(bots.map((bot) => Number(bot.sessionId)));
-  const folderLists = new Map<string, ChatFolder[]>();
-  const chatLists = new Map<string, ChatRoom[]>();
-  const push = <T>(lists: Map<string, T[]>, key: string, item: T) => {
-    const list = lists.get(key);
-    if (list === undefined) lists.set(key, [item]);
-    else list.push(item);
-  };
-  /** A folder of another scope or a missing one counts as the top level. */
-  const placeOf = (scope: Scope, folderId: number | null): Target => {
-    const folder = folderId === null ? undefined : folders.get(folderId);
-    return {
-      scope,
-      folderId: folder?.botId === scope ? folderId : null,
-    };
+  const { hiddenChat } = archiveIndex(tree.folders);
+  const folders = new Map<number, ChatFolder>();
+  const chats = new Map<number, ChatRoom>();
+  const place = new Map<RowKey, number>();
+  tree.order?.forEach((item, at) => {
+    place.set(itemKey(item), at);
+  });
+  const shown: { readonly item: ChatRoot; readonly at: number }[] = [];
+  const add = (item: ChatRoot) => {
+    shown.push({ item, at: place.get(itemKey(item)) ?? -1 });
   };
   for (const folder of tree.folders) {
-    push(folderLists, placeKey(placeOf(folder.botId, folder.parentId)), folder);
+    if (folder.archived) continue;
+    folders.set(folder.id, folder);
+    add({ kind: "folder", id: folder.id });
   }
   for (const chat of tree.chats) {
-    push(chatLists, placeKey(placeOf(chatScope(chat), chat.folderId)), chat);
+    if (hiddenChat(chat) || isUnusedPrimary(chat, bots)) continue;
+    chats.set(chat.id, chat);
+    add({ kind: "chat", id: chat.id });
   }
-  for (const list of folderLists.values()) {
-    list.sort((a, b) => a.title.localeCompare(b.title) || a.id - b.id);
-  }
-  const order = chatOrder(primary);
-  for (const list of chatLists.values()) list.sort(order);
+  shown.sort((a, b) => a.at - b.at || b.item.id - a.item.id);
 
-  /** Folder IDs from `id` up to the top level, cycles cut. */
-  const chain = (id: number | null): number[] => {
-    const ids: number[] = [];
-    for (
-      let at = id === null ? undefined : folders.get(id);
-      at !== undefined && !ids.includes(at.id);
-      at = at.parentId === null ? undefined : folders.get(at.parentId)
-    ) {
-      ids.push(at.id);
-    }
-    return ids;
+  const sectionOf = (item: ChatRoot): Section | null => {
+    if (item.kind === "folder") return folders.has(item.id) ? "loose" : null;
+    const chat = chats.get(item.id);
+    if (chat === undefined) return null;
+    if (chat.pinned) return "pinned";
+    return folderOf(folders, chat) ?? "loose";
   };
-  const hiddenFolder = (id: number | null) =>
-    chain(id).some((at) => folders.get(at)?.archived === true);
-  const parentOf = (folder: ChatFolder) =>
-    placeOf(folder.botId, folder.parentId).folderId;
-  const chatFolder = (chat: ChatRoom) =>
-    placeOf(chatScope(chat), chat.folderId).folderId;
-
-  const archive = {
-    folders: tree.folders
-      .filter((folder) => folder.archived && !hiddenFolder(parentOf(folder)))
-      .sort((a, b) => a.title.localeCompare(b.title) || a.id - b.id),
-    chats: tree.chats
-      .filter((chat) => chat.archived && !hiddenFolder(chatFolder(chat)))
-      .sort(order),
-  };
-  const inTree = (chat: ChatRoom) =>
-    !chat.archived && !hiddenFolder(chatFolder(chat));
-
-  /** Rows above a chat's row, outermost first. */
-  const ancestors = (chat: ChatRoom): RowKey[] => {
-    const folderIds = chain(chatFolder(chat)).reverse();
-    const scope = chatScope(chat);
-    if (!inTree(chat)) {
-      // Under Archive: from the outermost archived folder down.
-      const first = folderIds.findIndex(
-        (id) => folders.get(id)?.archived === true,
-      );
-      return [
-        SECTION.archive,
-        ...(first < 0 ? [] : folderIds.slice(first)).map(folderKey),
-      ];
-    }
-    return [
-      scope === null ? SECTION.groups : SECTION.bots,
-      ...(scope === null ? [] : [botKey(scope)]),
-      ...folderIds.map(folderKey),
-    ];
-  };
-
-  const busy = new Map<RowKey, Busy>();
-  for (const chat of tree.chats) {
-    const state = states.get(chat.id);
+  const sections = new Map<Section, ChatRoot[]>();
+  const busy = new Map<number, Busy>();
+  for (const { item } of shown) {
+    const section = sectionOf(item);
+    if (section === null) continue;
+    const list = sections.get(section);
+    if (list === undefined) sections.set(section, [item]);
+    else list.push(item);
+    if (typeof section !== "number") continue;
+    const state = states.get(item.id);
     if (state !== "thinking" && state !== "working" && state !== "waiting") {
       continue;
     }
-    const keys = ancestors(chat);
-    if (chat.pinned && inTree(chat)) keys.push(SECTION.pinned);
-    for (const key of keys) {
-      const shown = busy.get(key);
-      if (shown === undefined || busyRank[state] > busyRank[shown]) {
-        busy.set(key, state);
-      }
+    const known = busy.get(section);
+    if (known === undefined || busyRank[state] > busyRank[known]) {
+      busy.set(section, state);
     }
   }
-
   return {
     folders,
-    primary,
-    folderChildren: (target) => folderLists.get(placeKey(target)) ?? [],
-    chatChildren: (target) => chatLists.get(placeKey(target)) ?? [],
-    hiddenFolder,
-    archive,
-    pinned: tree.chats
-      .filter((chat) => chat.pinned && inTree(chat))
-      .sort(order),
-    ancestors,
+    chats,
+    items: (section) => sections.get(section) ?? NONE,
+    sectionOf,
     busy,
-    path: (folderId) =>
-      chain(folderId)
-        .reverse()
-        .map((id) => folders.get(id)?.title ?? ""),
   };
 }
 
-/** Levels a folder takes with everything under it: 1 for an empty folder. */
-function height(explorer: Explorer, folder: ChatFolder): number {
-  return (
-    1 +
-    Math.max(
-      0,
-      ...explorer
-        .folderChildren({ scope: folder.botId, folderId: folder.id })
-        .map((child) => height(explorer, child)),
-    )
-  );
+/** The folder a chat lies in, pinned or not; one that is gone is none. */
+function folderOf(
+  folders: ReadonlyMap<number, ChatFolder>,
+  chat: ChatRoom,
+): number | null {
+  return chat.folderId !== null && folders.has(chat.folderId)
+    ? chat.folderId
+    : null;
+}
+
+/** Where an item lands: in `section`, next to `beside` or anywhere in it. */
+export interface Landing {
+  readonly section: Section;
+  readonly beside: ChatRoot | null;
+  readonly after: boolean;
 }
 
 /**
- * Whether `dragged` may be dropped on `target`: both still in the tree and
- * outside the archive, the same scope, a place it is not already in, never
- * a folder into itself or below itself, and no deeper than folders may
- * nest. The engine checks again.
+ * The changes that land `item` as asked, to apply one after another: it is
+ * pinned or unpinned and changes folder as its new section needs, then
+ * takes its place there. Empty when it is there already or may not go
+ * there: folders stay among the loose chats. The engine checks again.
  */
-export function canDrop(
+export function landingChanges(
   explorer: Explorer,
-  tree: ChatTree,
-  dragged: Dragged,
-  target: Target,
-): boolean {
-  if (target.folderId !== null) {
-    const into = explorer.folders.get(target.folderId);
-    if (into?.botId !== target.scope || explorer.hiddenFolder(into.id)) {
-      return false;
+  item: ChatRoot,
+  { section, beside, after }: Landing,
+): readonly TreeChange[] {
+  const from = explorer.sectionOf(item);
+  if (
+    from === null ||
+    (item.kind === "folder" && section !== "loose") ||
+    (typeof section === "number" && !explorer.folders.has(section)) ||
+    (beside !== null &&
+      (sameItem(beside, item) || explorer.sectionOf(beside) !== section))
+  ) {
+    return [];
+  }
+  const changes: TreeChange[] = [];
+  const chat = item.kind === "chat" ? explorer.chats.get(item.id) : undefined;
+  if (chat !== undefined && from !== section) {
+    const pinned = section === "pinned";
+    if (chat.pinned !== pinned) {
+      changes.push({ op: "pin", id: chat.id, pinned });
+    }
+    const folder = typeof section === "number" ? section : null;
+    if (!pinned && folderOf(explorer.folders, chat) !== folder) {
+      changes.push({
+        op: "move",
+        kind: "chat",
+        id: chat.id,
+        folder_id: folder,
+      });
     }
   }
-  /** Where an item of the target's scope shows: a missing folder or one of another scope is the top level. */
-  const shownIn = (folderId: number | null) =>
-    folderId !== null && explorer.folders.get(folderId)?.botId === target.scope
-      ? folderId
-      : null;
-  if (dragged.kind === "chat") {
-    const chat = tree.chats.find((item) => item.id === dragged.id);
-    return (
-      chat !== undefined &&
-      !chat.archived &&
-      !explorer.hiddenFolder(chat.folderId) &&
-      chatScope(chat) === target.scope &&
-      shownIn(chat.folderId) !== target.folderId
-    );
+  if (beside !== null) {
+    const items = explorer.items(section);
+    const at = items.findIndex((each) => sameItem(each, item));
+    const to = items.findIndex((each) => sameItem(each, beside));
+    if (at < 0 || to - (at < to ? 1 : 0) + (after ? 1 : 0) !== at) {
+      changes.push({
+        op: "reorder",
+        kind: item.kind,
+        id: item.id,
+        target_kind: beside.kind,
+        target_id: beside.id,
+        after,
+      });
+    }
   }
-  const folder = explorer.folders.get(dragged.id);
-  if (
-    folder?.botId !== target.scope ||
-    explorer.hiddenFolder(folder.id) ||
-    shownIn(folder.parentId) === target.folderId
-  ) {
-    return false;
-  }
-  for (
-    let at =
-      target.folderId === null
-        ? undefined
-        : explorer.folders.get(target.folderId);
-    at !== undefined;
-    at = at.parentId === null ? undefined : explorer.folders.get(at.parentId)
-  ) {
-    if (at.id === folder.id) return false;
-  }
-  const below =
-    target.folderId === null ? 0 : folderDepth(tree, target.folderId);
-  return below + height(explorer, folder) <= MAX_FOLDER_DEPTH;
+  return changes;
 }
 
 /**
- * Chats matching every word of `query`, by title, bot or participant name,
- * or folder path; archived ones included. Most recent first.
+ * Shown chats matching every word of `query`, by title, bot or participant
+ * name, or folder; the most recent first.
  */
 export function search(
   explorer: Explorer,
-  tree: ChatTree,
   names: ReadonlyMap<number, string>,
   query: string,
 ): readonly ChatRoom[] {
-  const words = query.toLocaleLowerCase().split(/\s+/u).filter(Boolean);
+  const words = searchKey(query).split(/\s+/u).filter(Boolean);
   if (words.length === 0) return [];
-  return tree.chats
+  return Array.from(explorer.chats.values())
     .filter((chat) => {
-      const owners = chat.members.length === 0 ? [chat.botId] : chat.members;
-      const text = [
-        chat.title,
-        ...owners.map((id) => names.get(id) ?? ""),
-        ...explorer.path(chat.folderId),
-      ]
-        .join("\n")
-        .toLocaleLowerCase();
+      const folder =
+        chat.folderId === null
+          ? undefined
+          : explorer.folders.get(chat.folderId);
+      const text = searchKey(
+        [chat.title, ...recipients(chat, names), folder?.title ?? ""].join(
+          "\n",
+        ),
+      );
       return words.every((word) => text.includes(word));
     })
-    .sort(chatOrder(explorer.primary));
+    .sort((a, b) => b.activity - a.activity || b.id - a.id);
 }

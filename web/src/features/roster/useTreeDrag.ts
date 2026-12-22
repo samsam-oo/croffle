@@ -8,96 +8,138 @@ import {
   type TouchEvent,
 } from "react";
 
-import type { ChatTree } from "../connection";
+import type { ChatRoot, TreeChange } from "../connection";
 import {
-  canDrop,
-  type Dragged,
+  itemKey,
+  keyItem,
+  landingChanges,
   type Explorer,
+  type Landing,
   type RowKey,
-  type Target,
+  type Section,
 } from "./explorer";
-import { chatScope } from "./TreeDialogModel";
 
 /** How long a finger rests on a row before it picks the row up. */
 const LONG_PRESS_MS = 400;
 /** How far a finger may wander before the press counts as a scroll. */
 const SLOP_PX = 8;
-/** How long a dragged item rests on a collapsed row before it opens. */
+/** How long a dragged chat rests on a collapsed folder before it opens. */
 const HOVER_OPEN_MS = 600;
 /** A touch drag this close to the list's top or bottom edge scrolls it. */
 const EDGE_PX = 48;
 /** Pixels scrolled each frame while a touch drag rests at an edge. */
 const EDGE_STEP_PX = 8;
+/** How much of a folder row's height, at either end, is beside the folder. */
+const BESIDE_FOLDER = 0.25;
 
 const PASTE = /Mac|iPhone|iPad/u.test(navigator.userAgent)
   ? "Command+V"
   : "Ctrl+V";
 
+/** Where on a row a dragged item would land. */
+export type Mark = "before" | "after" | "into";
+
 /**
  * Props `bind` gives a row button: native drag and drop for mice, a long
- * press for touch, and cut and paste keys. Target rows also carry their
- * place, for touch drags to find under the finger.
+ * press for touch, and cut, paste, and reorder keys. The key is there for touch drags to
+ * find the row under the finger.
  */
 export interface TreeDragProps {
   readonly draggable?: boolean;
   readonly onDragStart?: (event: DragEvent<HTMLElement>) => void;
   readonly onDragEnd?: () => void;
-  readonly onDragEnter?: (event: DragEvent<HTMLElement>) => void;
-  readonly onDragOver?: (event: DragEvent<HTMLElement>) => void;
-  readonly onDragLeave?: (event: DragEvent<HTMLElement>) => void;
-  readonly onDrop?: (event: DragEvent<HTMLElement>) => void;
+  readonly onDragEnter: (event: DragEvent<HTMLElement>) => void;
+  readonly onDragOver: (event: DragEvent<HTMLElement>) => void;
+  readonly onDragLeave: (event: DragEvent<HTMLElement>) => void;
+  readonly onDrop: (event: DragEvent<HTMLElement>) => void;
   readonly onTouchStart?: (event: TouchEvent<HTMLElement>) => void;
   readonly onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
-  readonly "data-drop-key"?: RowKey;
-  readonly "data-drop-scope"?: string;
-  readonly "data-drop-folder"?: string;
+  readonly "data-drop-key": RowKey;
+}
+
+/** The row a drag rests on and where on it the drop lands. */
+interface Over {
+  readonly key: RowKey;
+  readonly mark: Mark;
 }
 
 export interface TreeDrag {
-  /** The valid target row a drag rests on. */
-  readonly over: RowKey | null;
+  /** The valid target a drag rests on. */
+  readonly over: Over | null;
   /** The row being dragged, or cut for pasting. */
   readonly source: RowKey | null;
-  /** Props of a row: `drag` its own item, `target` where it takes drops. */
-  readonly bind: (
-    key: RowKey,
-    drag?: Dragged,
-    target?: Target,
-  ) => TreeDragProps;
+  /** Props of an item's row, which drags it and takes drops. */
+  readonly bind: (item: ChatRoot) => TreeDragProps;
   /** What happened last, for a polite live region. */
   readonly announcement: string;
 }
 
-interface Moving {
-  readonly dragged: Dragged;
-  readonly source: RowKey;
-  readonly by: "mouse" | "touch" | "keys";
+/** The title of an item the explorer shows, else null. */
+function titleOf(explorer: Explorer, item: ChatRoot): string | null {
+  const shown = item.kind === "folder" ? explorer.folders : explorer.chats;
+  return shown.get(item.id)?.title ?? null;
 }
 
-/** The title of what `dragged` names while it can still move, else null. */
-function titleOf(
-  explorer: Explorer,
-  tree: ChatTree,
-  dragged: Dragged,
-): string | null {
-  if (dragged.kind === "folder") {
-    const folder = explorer.folders.get(dragged.id);
-    return folder === undefined || explorer.hiddenFolder(folder.id)
-      ? null
-      : folder.title;
+/** Where `held` would land with the pointer at `y` over the row of `item`. */
+function markAt(
+  row: Element,
+  y: number,
+  held: ChatRoot,
+  item: ChatRoot,
+  open: boolean,
+): Mark {
+  const rect = row.getBoundingClientRect();
+  const at = (y - rect.top) / rect.height;
+  if (held.kind === "folder" || item.kind === "chat") {
+    return at < 0.5 ? "before" : "after";
   }
-  const chat = tree.chats.find((item) => item.id === dragged.id);
-  return chat === undefined ||
-    chat.archived ||
-    explorer.hiddenFolder(chat.folderId)
+  if (at < BESIDE_FOLDER) return "before";
+  // Below an open folder's row its own chats begin.
+  return at >= 1 - BESIDE_FOLDER && !open ? "after" : "into";
+}
+
+/**
+ * Where a paste on the row of `item` lands `held`: a chat in a folder, or,
+ * on the folder it is in already, out of it, just below; else below the row.
+ */
+function pasteMark(explorer: Explorer, held: ChatRoot, item: ChatRoot): Mark {
+  return held.kind === "chat" &&
+    item.kind === "folder" &&
+    explorer.sectionOf(held) !== item.id
+    ? "into"
+    : "after";
+}
+
+/** The place `mark` on the row of `item` stands for; null when not shown. */
+function landingOn(
+  explorer: Explorer,
+  item: ChatRoot,
+  mark: Mark,
+): Landing | null {
+  if (mark === "into") {
+    return { section: item.id, beside: null, after: false };
+  }
+  const section = explorer.sectionOf(item);
+  return section === null
     ? null
-    : chat.title;
+    : { section, beside: item, after: mark === "after" };
+}
+
+/** What landing `held` at `mark` on the row of `item` changes, if anything. */
+function changesOn(
+  explorer: Explorer,
+  held: ChatRoot,
+  item: ChatRoot,
+  mark: Mark,
+): readonly TreeChange[] {
+  const landing = landingOn(explorer, item, mark);
+  return landing === null ? [] : landingChanges(explorer, held, landing);
 }
 
 interface Pending {
   /** Ends the touch session, if one runs. */
   stopTouch: (() => void) | null;
-  /** The row a drag rests on, and its pending open. */
+  /** The folder a drag rests on, and its pending open. */
   hover: { readonly key: RowKey; readonly timer: number } | null;
 }
 
@@ -120,60 +162,108 @@ function scrollParent(node: HTMLElement): HTMLElement | null {
   return null;
 }
 
+/** The row button of `key`, as `bind` marks it. */
+function rowOf(key: RowKey): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[data-drop-key="${key}"]`);
+}
+
+/** Where `item` stands in its section, or -1. */
+function placeOf(explorer: Explorer, section: Section, item: ChatRoot): number {
+  return explorer
+    .items(section)
+    .findIndex((each) => each.kind === item.kind && each.id === item.id);
+}
+
 /**
  * Moves chats and folders by dragging their rows: a mouse drags natively, a
- * finger after a long press (a quick swipe still scrolls), and the keyboard
- * cuts the focused row with Ctrl/Cmd+X and pastes it on a target row with
- * Ctrl/Cmd+V; Escape cancels. Resting on a row opens it after a moment; a
- * drop opens its target. Every move is checked against the latest tree.
+ * finger after a long press (a quick swipe still scrolls). A drop lands
+ * above or below the row it rests on, and so in that row's section, or, for
+ * a chat on the middle of a folder's row, in the folder. A chat resting on a
+ * collapsed folder opens it after a moment. The keyboard cuts the focused
+ * row with Ctrl/Cmd+X and pastes it on another with Ctrl/Cmd+V (see
+ * `pasteMark`), and moves it up or down within its section with Alt+ArrowUp
+ * and Alt+ArrowDown. Escape cancels. Every move is checked against the
+ * latest explorer, and `apply` gets its changes to make one after another.
  */
 export function useTreeDrag({
   explorer,
-  tree,
   canChange,
-  move,
+  isOpen,
   expand,
+  apply,
 }: {
   readonly explorer: Explorer;
-  readonly tree: ChatTree;
   readonly canChange: boolean;
-  readonly move: (dragged: Dragged, target: Target) => void;
-  readonly expand: (key: RowKey) => void;
+  /** Whether a folder shows its chats. */
+  readonly isOpen: (folderId: number) => boolean;
+  readonly expand: (folderId: number) => void;
+  readonly apply: (changes: readonly TreeChange[]) => void;
 }): TreeDrag {
-  const [moving, setMoving] = useState<Moving | null>(null);
-  const [over, setOver] = useState<RowKey | null>(null);
+  const [moving, setMoving] = useState<{
+    readonly held: ChatRoot;
+    readonly by: "mouse" | "touch" | "keys";
+  } | null>(null);
+  const [over, setOver] = useState<Over | null>(null);
   const [announcement, setAnnouncement] = useState("");
-  const latest = useRef({ explorer, tree, canChange, move, expand });
+  const current = { explorer, canChange, isOpen, expand, apply };
+  const latest = useRef(current);
   useLayoutEffect(() => {
-    latest.current = { explorer, tree, canChange, move, expand };
+    latest.current = current;
   });
   const pending = useRef<Pending>({ stopTouch: null, hover: null });
+  /**
+   * A row moved by keys, to focus again once the list shows it moved:
+   * moving a focused row in the page drops its focus.
+   */
+  const refocus = useRef<{
+    readonly item: ChatRoot;
+    readonly section: Section;
+    readonly at: number;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const wanted = refocus.current;
+    if (
+      wanted === null ||
+      placeOf(explorer, wanted.section, wanted.item) === wanted.at
+    ) {
+      return;
+    }
+    refocus.current = null;
+    const focused = document.activeElement;
+    if (focused === null || focused === document.body) {
+      rowOf(itemKey(wanted.item))?.focus();
+    }
+  }, [explorer]);
 
   // An item gone or archived elsewhere stops moving.
   const live =
-    moving !== null && titleOf(explorer, tree, moving.dragged) !== null
-      ? moving
-      : null;
+    moving !== null && explorer.sectionOf(moving.held) !== null ? moving : null;
 
-  /** Opens `key` after a rest when it holds places of the item's scope. */
-  const hoverOn = (key: RowKey | null, dragged: Dragged, target?: Target) => {
+  /** Rests a drag on a spot; the same spot again changes nothing. */
+  const restOn = (next: Over | null) => {
+    setOver((now) =>
+      now?.key === next?.key && now?.mark === next?.mark ? now : next,
+    );
+  };
+
+  /** Opens the collapsed folder a chat rests on after a moment. */
+  const hoverOn = (item: ChatRoot | null, held: ChatRoot) => {
     const box = pending.current;
+    const key = item === null ? null : itemKey(item);
     if (box.hover?.key === key) return;
     clearHover(box);
-    if (key === null || target === undefined) return;
-    const { explorer: view, tree: now } = latest.current;
-    let scope: number | null | undefined;
-    if (dragged.kind === "folder") {
-      scope = view.folders.get(dragged.id)?.botId;
-    } else {
-      const chat = now.chats.find((item) => item.id === dragged.id);
-      scope = chat === undefined ? undefined : chatScope(chat);
+    if (
+      item?.kind !== "folder" ||
+      key === null ||
+      held.kind === "folder" ||
+      latest.current.isOpen(item.id)
+    ) {
+      return;
     }
-    if (scope !== target.scope) return;
     box.hover = {
       key,
       timer: window.setTimeout(() => {
-        latest.current.expand(key);
+        latest.current.expand(item.id);
       }, HOVER_OPEN_MS),
     };
   };
@@ -184,34 +274,30 @@ export function useTreeDrag({
     setOver(null);
   };
 
-  /** Moves `dragged` to `target`, row `key`, if it still may; says so. */
-  const finish = (dragged: Dragged, target: Target, key: RowKey): boolean => {
-    const { explorer: view, tree: now, canChange: may } = latest.current;
-    const title = titleOf(view, now, dragged) ?? "This item";
-    if (!may || !canDrop(view, now, dragged, target)) {
+  /** Lands `held` on the row of `item` if it still may; says so. */
+  const land = (held: ChatRoot, item: ChatRoot, mark: Mark): boolean => {
+    const now = latest.current;
+    const title = titleOf(now.explorer, held) ?? "This item";
+    const changes = now.canChange
+      ? changesOn(now.explorer, held, item, mark)
+      : [];
+    if (changes.length === 0) {
       setAnnouncement(`Can't move ${title} here.`);
       return false;
     }
-    latest.current.move(dragged, target);
-    latest.current.expand(key);
-    const into =
-      target.folderId === null ? undefined : view.folders.get(target.folderId);
+    now.apply(changes);
+    if (mark === "into") now.expand(item.id);
+    const place = titleOf(now.explorer, item) ?? "";
     setAnnouncement(
-      into !== undefined
-        ? `Moved ${title} into ${into.title}.`
-        : target.scope === null
-          ? `Moved ${title} to Group chats.`
-          : `Moved ${title} to the top level.`,
+      mark === "into"
+        ? `Moved ${title} into ${place}.`
+        : `Moved ${title} ${mark === "after" ? "below" : "above"} ${place}.`,
     );
     return true;
   };
 
-  /** Follows one finger from a long press on row `key` to its release. */
-  const startTouch = (
-    event: TouchEvent<HTMLElement>,
-    key: RowKey,
-    dragged: Dragged,
-  ) => {
+  /** Follows one finger from a long press on a row to its release. */
+  const startTouch = (event: TouchEvent<HTMLElement>, held: ChatRoot) => {
     const box = pending.current;
     box.stopTouch?.();
     const finger = event.touches[0];
@@ -222,34 +308,27 @@ export function useTreeDrag({
     let y = startY;
     let active = false;
     let frame = 0;
-    let at: { readonly key: RowKey; readonly target: Target } | null = null;
+    let at: { readonly item: ChatRoot; readonly mark: Mark } | null = null;
     const row = event.currentTarget;
     let scroller: HTMLElement | null = null;
 
     const hitTest = () => {
-      const under = document
-        .elementFromPoint(x, y)
-        ?.closest<HTMLElement>("[data-drop-key]");
-      const rowKey = under?.dataset["dropKey"];
-      const scope = under?.dataset["dropScope"];
-      const folder = under?.dataset["dropFolder"];
-      const found =
-        rowKey === undefined || scope === undefined || folder === undefined
-          ? null
-          : {
-              key: rowKey,
-              target: {
-                scope: scope === "" ? null : Number(scope),
-                folderId: folder === "" ? null : Number(folder),
-              },
-            };
-      hoverOn(found?.key ?? null, dragged, found?.target);
-      const { explorer: view, tree: now } = latest.current;
-      at =
-        found !== null && canDrop(view, now, dragged, found.target)
-          ? found
-          : null;
-      setOver(at?.key ?? null);
+      const now = latest.current;
+      const under =
+        document
+          .elementFromPoint(x, y)
+          ?.closest<HTMLElement>("[data-drop-key]") ?? null;
+      const item = keyItem(under?.dataset["dropKey"]);
+      hoverOn(item, held);
+      at = null;
+      if (under !== null && item !== null) {
+        const open = item.kind === "folder" && now.isOpen(item.id);
+        const mark = markAt(under, y, held, item, open);
+        if (changesOn(now.explorer, held, item, mark).length > 0) {
+          at = { item, mark };
+        }
+      }
+      restOn(at === null ? null : { key: itemKey(at.item), mark: at.mark });
     };
     const edgeScroll = () => {
       if (scroller !== null) {
@@ -288,7 +367,7 @@ export function useTreeDrag({
       if (active) {
         // No click on the row under the finger.
         if (ended.cancelable) ended.preventDefault();
-        if (at !== null) finish(dragged, at.target, at.key);
+        if (at !== null) land(held, at.item, at.mark);
       }
       stop();
     };
@@ -300,7 +379,7 @@ export function useTreeDrag({
     const timer = window.setTimeout(() => {
       active = true;
       scroller = scrollParent(row);
-      setMoving({ dragged, source: key, by: "touch" });
+      setMoving({ held, by: "touch" });
       setOver(null);
       if ("vibrate" in navigator) navigator.vibrate(10);
       frame = requestAnimationFrame(edgeScroll);
@@ -349,26 +428,53 @@ export function useTreeDrag({
     };
   }, []);
 
-  const bind = (
-    key: RowKey,
-    drag?: Dragged,
-    target?: Target,
-  ): TreeDragProps => {
+  /** Moves the row of `item` one place up or down in its section. */
+  const step = (item: ChatRoot, down: boolean) => {
+    const section = explorer.sectionOf(item);
+    if (!canChange || section === null) return;
+    const at = placeOf(explorer, section, item);
+    const next = explorer.items(section)[at + (down ? 1 : -1)];
+    if (next === undefined) {
+      setAnnouncement(
+        `${titleOf(explorer, item) ?? "This item"} is already ${down ? "last" : "first"}.`,
+      );
+    } else if (land(item, next, down ? "after" : "before")) {
+      refocus.current = { item, section, at };
+    }
+  };
+
+  const bind = (item: ChatRoot): TreeDragProps => {
+    const key = itemKey(item);
+    /** Where a mouse drag over this row would land, if it may. */
+    const markOf = (event: DragEvent<HTMLElement>): Mark | null => {
+      if (live?.by !== "mouse") return null;
+      const open = item.kind === "folder" && isOpen(item.id);
+      const mark = markAt(
+        event.currentTarget,
+        event.clientY,
+        live.held,
+        item,
+        open,
+      );
+      return changesOn(explorer, live.held, item, mark).length > 0
+        ? mark
+        : null;
+    };
     const onDragOver = (event: DragEvent<HTMLElement>) => {
-      if (live?.by !== "mouse" || target === undefined) return;
-      hoverOn(key, live.dragged, target);
-      if (!canDrop(explorer, tree, live.dragged, target)) {
-        if (over === key) setOver(null);
+      if (live?.by !== "mouse") return;
+      hoverOn(item, live.held);
+      const mark = markOf(event);
+      if (mark === null) {
+        if (over?.key === key) setOver(null);
         return;
       }
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
-      if (over !== key) setOver(key);
+      restOn({ key, mark });
     };
     return {
-      ...(drag === undefined || !canChange
-        ? {}
-        : {
+      ...(canChange
+        ? {
             draggable: true,
             onDragStart: (event: DragEvent<HTMLElement>) => {
               // A finger already drags it with a long press.
@@ -379,80 +485,69 @@ export function useTreeDrag({
               event.dataTransfer.effectAllowed = "move";
               event.dataTransfer.setData(
                 "text/plain",
-                titleOf(explorer, tree, drag) ?? "",
+                titleOf(explorer, item) ?? "",
               );
-              setMoving({ dragged: drag, source: key, by: "mouse" });
+              setMoving({ held: item, by: "mouse" });
               setOver(null);
             },
             onDragEnd: end,
             onTouchStart: (event: TouchEvent<HTMLElement>) => {
-              startTouch(event, key, drag);
+              startTouch(event, item);
             },
-          }),
-      ...(target === undefined
-        ? {}
-        : {
-            onDragEnter: onDragOver,
-            onDragOver,
-            onDragLeave: (event: DragEvent<HTMLElement>) => {
-              // Entering the row's own icon or title is no leave.
-              if (
-                event.relatedTarget instanceof Node &&
-                event.currentTarget.contains(event.relatedTarget)
-              ) {
-                return;
-              }
-              if (over === key) setOver(null);
-              if (pending.current.hover?.key === key) {
-                clearHover(pending.current);
-              }
-            },
-            onDrop: (event: DragEvent<HTMLElement>) => {
-              event.preventDefault();
-              if (live?.by === "mouse") finish(live.dragged, target, key);
-              end();
-            },
-            "data-drop-key": key,
-            "data-drop-scope":
-              target.scope === null ? "" : String(target.scope),
-            "data-drop-folder":
-              target.folderId === null ? "" : String(target.folderId),
-          }),
-      onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+          }
+        : {}),
+      onDragEnter: onDragOver,
+      onDragOver,
+      onDragLeave: (event: DragEvent<HTMLElement>) => {
+        // Entering the row's own icon or title is no leave.
         if (
-          !(event.ctrlKey || event.metaKey) ||
-          event.altKey ||
-          event.shiftKey
+          event.relatedTarget instanceof Node &&
+          event.currentTarget.contains(event.relatedTarget)
         ) {
           return;
         }
-        const letter = event.key.toLowerCase();
-        if (letter === "x" && drag !== undefined && canChange) {
+        if (over?.key === key) setOver(null);
+        if (pending.current.hover?.key === key) clearHover(pending.current);
+      },
+      onDrop: (event: DragEvent<HTMLElement>) => {
+        event.preventDefault();
+        const mark = markOf(event);
+        if (live?.by === "mouse" && mark !== null) land(live.held, item, mark);
+        end();
+      },
+      onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+        const command = event.ctrlKey || event.metaKey;
+        if (event.shiftKey || event.altKey === command) return;
+        if (event.altKey) {
+          if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+          // Not the tree's own focus move.
           event.preventDefault();
-          const title = titleOf(explorer, tree, drag);
-          if (title === null) return;
-          setMoving({ dragged: drag, source: key, by: "keys" });
+          event.stopPropagation();
+          step(item, event.key === "ArrowDown");
+          return;
+        }
+        const letter = event.key.toLowerCase();
+        if (letter === "x" && canChange) {
+          event.preventDefault();
+          setMoving({ held: item, by: "keys" });
           setOver(null);
           setAnnouncement(
-            `Cut ${title}. Choose a folder and press ${PASTE} to move it there, or Escape to cancel.`,
+            `Cut ${titleOf(explorer, item) ?? "this item"}. Press ${PASTE} on a folder to move it there, on the folder it is in to take it out, or on another row to move it below, or Escape to cancel.`,
           );
         } else if (letter === "v" && live?.by === "keys") {
           event.preventDefault();
-          if (target === undefined) {
-            setAnnouncement(
-              `Can't move ${titleOf(explorer, tree, live.dragged) ?? "This item"} here.`,
-            );
-          } else if (finish(live.dragged, target, key)) {
+          if (land(live.held, item, pasteMark(explorer, live.held, item))) {
             end();
           }
         }
       },
+      "data-drop-key": key,
     };
   };
 
   return {
     over: live === null ? null : over,
-    source: live?.source ?? null,
+    source: live === null ? null : itemKey(live.held),
     bind,
     announcement,
   };

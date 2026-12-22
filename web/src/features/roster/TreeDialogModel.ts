@@ -1,13 +1,5 @@
-import {
-  MAX_TITLE_CHARS,
-  type Bot,
-  type ChatRoom,
-  type ChatTree,
-} from "../connection";
+import { MAX_TITLE_CHARS } from "../connection";
 import { RequestError } from "../connection/http";
-
-/** Folders nest at most this many levels deep. */
-export const MAX_FOLDER_DEPTH = 8;
 
 /** Control characters are refused by the engine; refuse them here first. */
 const CONTROL = /\p{Cc}/u;
@@ -21,48 +13,12 @@ export function titleProblem(title: string): string | null {
   return null;
 }
 
-/** Cuts a title to the engine limit, marking the cut with an ellipsis. */
-export function clipTitle(title: string): string {
-  const chars = Array.from(title);
-  return chars.length <= MAX_TITLE_CHARS
-    ? title
-    : `${chars
-        .slice(0, MAX_TITLE_CHARS - 1)
-        .join("")
-        .trimEnd()}…`;
-}
-
 /**
- * Each bot's name as people pick it: the bare name, or the name with its
- * ID where another bot shares the name.
+ * Text as a search compares it: trimmed, composed (so Hangul typed or
+ * stored as separate jamo still meets), and lowercase.
  */
-export function botLabels(bots: readonly Bot[]): ReadonlyMap<number, string> {
-  const counts = new Map<string, number>();
-  for (const bot of bots) counts.set(bot.name, (counts.get(bot.name) ?? 0) + 1);
-  return new Map(
-    bots.map((bot) => [
-      bot.id,
-      (counts.get(bot.name) ?? 0) > 1
-        ? `${bot.name} (#${String(bot.id)})`
-        : bot.name,
-    ]),
-  );
-}
-
-/** The folder scope a chat lives in: its bot, or null for a group chat. */
-export function chatScope(chat: ChatRoom): number | null {
-  return chat.members.length === 0 ? chat.botId : null;
-}
-
-/** How deep a folder lies: 1 for a top-level folder. */
-export function folderDepth(tree: ChatTree, id: number): number {
-  const parents = new Map(
-    tree.folders.map((folder) => [folder.id, folder.parentId]),
-  );
-  let depth = 0;
-  for (let at: number | null = id; at !== null; at = parents.get(at) ?? null)
-    depth += 1;
-  return depth;
+export function searchKey(text: string): string {
+  return text.normalize("NFC").trim().toLocaleLowerCase();
 }
 
 /** A short reason for a refused or failed tree change. */
@@ -83,4 +39,24 @@ export function changeProblem(error: unknown): string {
     }
   }
   return "Could not save the change. Check the connection and try again.";
+}
+
+/** A short reason why Organize filed nothing. */
+export function organizeProblem(error: unknown): string {
+  if (error instanceof RequestError) {
+    switch (error.status) {
+      case 409:
+        return "Organizing needs a connected AI account. Check Helper model in Settings > Other and try again.";
+      case 503:
+        return "The helper model could not organize the chats. Nothing was changed; try again later.";
+    }
+  }
+  return changeProblem(error);
+}
+
+/** A short reason why an Organize was not undone. */
+export function undoProblem(error: unknown): string {
+  return error instanceof RequestError && error.status === 409
+    ? "This can no longer be undone. The chats changed since, or it was too long ago."
+    : changeProblem(error);
 }
