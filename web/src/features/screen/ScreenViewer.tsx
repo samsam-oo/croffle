@@ -1,33 +1,42 @@
-import { Hand, LogOut, RotateCw, Square } from "lucide-react";
+import { Hand, LogOut, RotateCw } from "lucide-react";
 import {
   lazy,
   type SubmitEvent,
   Suspense,
   useEffect,
+  useEffectEvent,
   useId,
   useRef,
   useState,
 } from "react";
 
-import { Badge, type BadgeProps, Button, Input } from "../../ui";
+import { Button, cn, Input } from "../../ui";
+import type { Step } from "./lifecycle";
+import { MonitorFrame, Moire } from "./Monitor";
 import {
   type Credential,
   openScreen,
   type ScreenPhase,
   type ScreenSession,
 } from "./screen";
+import {
+  ViewerFrame,
+  type ViewerProps,
+  type ViewerStatus,
+} from "./ViewerFrame";
 
-const STATUS: Record<
-  ScreenPhase["kind"],
-  { label: string; variant: BadgeProps["variant"] }
-> = {
-  loading: { label: "Loading viewer", variant: "secondary" },
-  connecting: { label: "Connecting", variant: "secondary" },
-  handshake: { label: "Starting screen", variant: "secondary" },
-  credentials: { label: "Login needed", variant: "warning" },
-  live: { label: "Live", variant: "success" },
-  ended: { label: "Stream ended", variant: "outline" },
-  failed: { label: "Stream failed", variant: "destructive" },
+/** How long the screen gets to show what a step led to, in ms. */
+const SETTLE_MS = 500;
+
+const STATUS: Record<ScreenPhase["kind"], ViewerStatus> = {
+  loading: { label: "Loading viewer", tone: "pending" },
+  connecting: { label: "Connecting", tone: "pending" },
+  handshake: { label: "Starting screen", tone: "pending" },
+  credentials: { label: "Login needed", tone: "attention" },
+  live: { label: "Live", tone: "live" },
+  ended: { label: "Stream ended", tone: "ended" },
+  busy: { label: "In use", tone: "ended" },
+  failed: { label: "Stream failed", tone: "failed" },
 };
 
 /**
@@ -65,15 +74,15 @@ function CredentialsForm({
     setValues({});
   };
   return (
-    <form className="flex flex-col gap-2" onSubmit={submit}>
+    <form className="flex w-full flex-col items-start gap-3" onSubmit={submit}>
       <p className="text-xs text-muted-foreground">
         The screen asks for its own login. croffle does not keep it.
       </p>
       {fields.map((field) => (
-        <div key={field} className="flex flex-col gap-1">
+        <div key={field} className="flex w-full flex-col gap-1">
           <label
             htmlFor={`${id}-${field}`}
-            className="text-sm font-medium text-foreground"
+            className="text-xs font-medium text-foreground"
           >
             {CREDENTIAL_LABELS[field]}
           </label>
@@ -90,38 +99,41 @@ function CredentialsForm({
           />
         </div>
       ))}
-      <Button type="submit">Unlock screen</Button>
+      <Button type="submit" size="sm">
+        Unlock screen
+      </Button>
     </form>
   );
 }
 
 /**
- * One screen session of a node: view-only until the user takes over. The
- * parent remounts it (through `key`) for a new session.
+ * One screen session of a node in the shared window of `ViewerFrame`. It is
+ * view-only until the user takes over in the large view, and again once that
+ * is left; while view-only the picture is inert, so no key or pointer input
+ * reaches it. The parent remounts it (through `key`) for a new session.
  */
-export function ScreenViewer({
-  nodeId,
-  deviceKey,
-  onStop,
-  onRetry,
-}: {
-  readonly nodeId: number;
-  readonly deviceKey: string;
-  readonly onStop: () => void;
-  readonly onRetry: () => void;
-}) {
+export function ScreenViewer(viewer: ViewerProps) {
+  const { node, title, deviceKey, expanded, onRetry, step } = viewer;
+  const box = useRef<HTMLDivElement>(null);
   const target = useRef<HTMLDivElement>(null);
-  const session = useRef<ScreenSession | null>(null);
   const toggle = useRef<HTMLButtonElement>(null);
+  const session = useRef<ScreenSession | null>(null);
   const [phase, setPhase] = useState<ScreenPhase>(
     SampleScreen === null ? { kind: "loading" } : { kind: "live" },
   );
   const [takeover, setTakeover] = useState(false);
+
+  const nodeId = node.id;
   const live = phase.kind === "live";
-  const interactive = takeover && live;
-  const over = phase.kind === "ended" || phase.kind === "failed";
-  const status = STATUS[phase.kind];
-  const name = `node ${String(nodeId)}`;
+  const interactive = takeover && live && expanded;
+  const over =
+    phase.kind === "ended" || phase.kind === "busy" || phase.kind === "failed";
+
+  // Control ends with the large view or the stream, however either ended,
+  // and never comes back by itself.
+  if (takeover && !interactive) {
+    setTakeover(false);
+  }
 
   useEffect(() => {
     const element = target.current;
@@ -143,103 +155,143 @@ export function ScreenViewer({
     }
   }, [interactive]);
 
+  const settle = useEffectEvent(
+    (ended: Step, picture: HTMLCanvasElement | null) => {
+      viewer.onStep(ended, picture);
+    },
+  );
+  // Under the user's hands, or without a stream, no picture is the bot's.
+  const blocked = interactive || over || phase.kind === "credentials";
+  useEffect(() => {
+    if (step === null) {
+      return;
+    }
+    if (blocked) {
+      settle(step, null);
+      return;
+    }
+    if (!live) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      // noVNC draws the whole screen on the one canvas it adds.
+      settle(step, target.current?.querySelector("canvas") ?? null);
+    }, SETTLE_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [step, live, blocked]);
+
   const exit = () => {
     setTakeover(false);
     toggle.current?.focus();
   };
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex min-w-0 items-center gap-2">
-        <p role="status">
-          <Badge variant={status.variant} dot>
-            {status.label}
-          </Badge>
-        </p>
-        <span className="truncate text-xs text-muted-foreground">
-          {interactive ? "You have control" : "View only"}
-        </span>
-      </div>
-
-      <div
+    <ViewerFrame
+      viewer={viewer}
+      status={STATUS[phase.kind]}
+      interactive={interactive}
+      onExit={exit}
+      box={box}
+      footer={
+        expanded || over || phase.kind === "credentials" ? (
+          <>
+            {phase.kind === "credentials" ? (
+              <CredentialsForm
+                fields={phase.fields}
+                onSubmit={(credentials) => {
+                  session.current?.sendCredentials(credentials);
+                  // The form goes away with the focus.
+                  box.current?.focus({ preventScroll: true });
+                }}
+              />
+            ) : null}
+            {phase.kind === "failed" ? (
+              <p role="alert" className="text-xs text-destructive">
+                {phase.reason}
+              </p>
+            ) : null}
+            {phase.kind === "busy" ? (
+              <p className="text-xs text-muted-foreground">{phase.reason}</p>
+            ) : null}
+            {expanded && live ? (
+              <div className="flex min-w-0 flex-1 flex-col text-xs">
+                <p
+                  className={cn(
+                    interactive
+                      ? "font-medium text-warning"
+                      : "text-muted-foreground",
+                  )}
+                >
+                  {interactive ? "You have control" : "View only"}
+                </p>
+                {interactive ? (
+                  <p className="text-muted-foreground">
+                    The bot can still act. Press Shift+Esc to exit.
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            {over ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="ml-auto"
+                onClick={onRetry}
+              >
+                <RotateCw aria-hidden="true" className="size-4" />
+                Reconnect
+              </Button>
+            ) : expanded ? (
+              <Button
+                ref={toggle}
+                variant={interactive ? "default" : "secondary"}
+                size="sm"
+                className="ml-auto"
+                disabled={!live}
+                onClick={() => {
+                  if (interactive) {
+                    exit();
+                  } else {
+                    setTakeover(true);
+                  }
+                }}
+              >
+                {interactive ? (
+                  <LogOut aria-hidden="true" className="size-4" />
+                ) : (
+                  <Hand aria-hidden="true" className="size-4" />
+                )}
+                {interactive ? "Exit takeover" : "Take over"}
+              </Button>
+            ) : null}
+          </>
+        ) : null
+      }
+    >
+      <MonitorFrame
         role="region"
-        aria-label={`Screen of ${name}`}
+        aria-label={`Screen of ${title}`}
         aria-busy={!live && !over}
-        className="
-          relative aspect-video w-full overflow-hidden rounded-xl
-          bg-surface-sunken
-        "
-        onKeyDownCapture={(event) => {
-          if (interactive && event.key === "Escape" && event.shiftKey) {
-            event.preventDefault();
-            event.stopPropagation();
-            exit();
-          }
-        }}
+        className={cn(
+          "aspect-auto min-h-0 flex-1 rounded-lg",
+          interactive && "outline-2 outline-offset-2 outline-warning",
+        )}
       >
+        {live ? null : <Moire />}
         {SampleScreen === null ? (
-          <div ref={target} className="h-full w-full" />
+          <div
+            ref={target}
+            inert={!interactive}
+            className="relative h-full w-full"
+          />
         ) : (
           <Suspense fallback={null}>
             <SampleScreen />
           </Suspense>
         )}
-      </div>
-
-      {phase.kind === "failed" ? (
-        <p role="alert" className="text-sm text-destructive">
-          {phase.reason}
-        </p>
-      ) : null}
-
-      {phase.kind === "credentials" ? (
-        <CredentialsForm
-          fields={phase.fields}
-          onSubmit={(credentials) => {
-            session.current?.sendCredentials(credentials);
-          }}
-        />
-      ) : null}
-
-      {interactive ? (
-        <p className="text-xs text-muted-foreground">
-          Your keyboard and mouse go to {name}. The bot can still act. Press
-          Shift+Esc to exit.
-        </p>
-      ) : null}
-
-      <div className="flex flex-wrap gap-2">
-        {over ? (
-          <Button variant="outline" onClick={onRetry}>
-            <RotateCw aria-hidden="true" className="size-4" />
-            Reconnect
-          </Button>
-        ) : (
-          <Button
-            ref={toggle}
-            variant={interactive ? "default" : "outline"}
-            disabled={!live}
-            onClick={() => {
-              if (interactive) {
-                exit();
-              } else {
-                setTakeover(true);
-              }
-            }}
-          >
-            {interactive ? (
-              <LogOut aria-hidden="true" className="size-4" />
-            ) : (
-              <Hand aria-hidden="true" className="size-4" />
-            )}
-            {interactive ? "Exit takeover" : "Take over"}
-          </Button>
-        )}
-        <Button variant="ghost" onClick={onStop}>
-          <Square aria-hidden="true" className="size-4" />
-          Stop preview
-        </Button>
-      </div>
-    </div>
+      </MonitorFrame>
+    </ViewerFrame>
   );
 }

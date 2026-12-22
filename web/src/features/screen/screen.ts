@@ -19,6 +19,13 @@ import { PROTOCOL, authenticateFrame } from "../connection";
 const READY = new TextEncoder().encode("ready");
 /** Largest refusal decoded before `ready`; an `Error` envelope is tiny. */
 const MAX_REFUSAL = 1024;
+/** Desktop name the macOS node's built-in screen sends in `ServerInit`. */
+const BUILT_IN_DESKTOP = "croffle macOS";
+/**
+ * X11 `VoidSymbol`. Released on the built-in screen, it lets go of every
+ * key and button still held there.
+ */
+const RELEASE_ALL = 0x00ff_ffff;
 
 export type Credential = "username" | "password";
 
@@ -29,6 +36,8 @@ export type ScreenPhase =
   | { readonly kind: "credentials"; readonly fields: readonly Credential[] }
   | { readonly kind: "live" }
   | { readonly kind: "ended" }
+  /** Another device views the screen; nothing is wrong. */
+  | { readonly kind: "busy"; readonly reason: string }
   | { readonly kind: "failed"; readonly reason: string };
 
 export interface ScreenSession {
@@ -77,8 +86,6 @@ function refusalReason(code: string): string {
       return "This device is no longer paired.";
     case "forbidden":
       return "This node does not allow screen viewing.";
-    case "conflict":
-      return "Another device is viewing this screen.";
     case "unavailable":
       return "The node is offline or does not offer its screen.";
     case "limited":
@@ -90,19 +97,24 @@ function refusalReason(code: string): string {
 
 const UNEXPECTED = "The engine sent an unexpected reply.";
 
-function refusal(data: unknown): string {
+function refusal(data: unknown): ScreenPhase {
+  const unexpected: ScreenPhase = { kind: "failed", reason: UNEXPECTED };
   if (!(data instanceof ArrayBuffer) || data.byteLength > MAX_REFUSAL) {
-    return UNEXPECTED;
+    return unexpected;
   }
   let envelope: Envelope;
   try {
     envelope = fromBinary(EnvelopeSchema, new Uint8Array(data));
   } catch {
-    return UNEXPECTED;
+    return unexpected;
   }
-  return envelope.payload.case === "error"
-    ? refusalReason(envelope.payload.value.code)
-    : UNEXPECTED;
+  if (envelope.payload.case !== "error") {
+    return unexpected;
+  }
+  const { code } = envelope.payload.value;
+  return code === "conflict"
+    ? { kind: "busy", reason: "Another device is viewing this screen." }
+    : { kind: "failed", reason: refusalReason(code) };
 }
 
 function detach(socket: WebSocket) {
@@ -137,6 +149,7 @@ export function openScreen({
   let socket: WebSocket | null = null;
   let client: RFB | null = null;
   let interactive = false;
+  let builtIn = false;
   let failure: string | null = null;
 
   const report = (phase: ScreenPhase) => {
@@ -157,9 +170,13 @@ export function openScreen({
     socket = null;
   };
 
-  const fail = (reason: string) => {
-    report({ kind: "failed", reason });
+  const end = (phase: ScreenPhase) => {
+    report(phase);
     stop();
+  };
+
+  const fail = (reason: string) => {
+    end({ kind: "failed", reason });
   };
 
   /** Ends after noVNC disconnected on its own; the socket is closed. */
@@ -182,6 +199,11 @@ export function openScreen({
     client = rfb;
     rfb.viewOnly = !interactive;
     rfb.scaleViewport = true;
+    // The monitor behind shows around a picture of another shape.
+    rfb.background = "transparent";
+    rfb.addEventListener("desktopname", (event) => {
+      builtIn = event.detail.name === BUILT_IN_DESKTOP;
+    });
     rfb.addEventListener("connect", () => {
       report({ kind: "live" });
     });
@@ -225,7 +247,7 @@ export function openScreen({
         if (isReady(data)) {
           handOff(Rfb, ws);
         } else {
-          fail(refusal(data));
+          end(refusal(data));
         }
       };
       ws.onclose = () => {
@@ -239,10 +261,17 @@ export function openScreen({
 
   return {
     setInteractive(value) {
-      interactive = value;
       if (client !== null) {
+        if (interactive && !value && builtIn) {
+          // Once view-only, noVNC drops the key releases of its own
+          // ungrab, so a key held while handing back (Shift of Shift+Esc)
+          // would stay down. Release everything first, while input still
+          // goes through.
+          client.sendKey(RELEASE_ALL, "Unidentified", false);
+        }
         client.viewOnly = !value;
       }
+      interactive = value;
     },
     focus() {
       client?.focus({ preventScroll: true });

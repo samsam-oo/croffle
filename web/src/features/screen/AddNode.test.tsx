@@ -149,13 +149,32 @@ describe("Add node", () => {
       name: "Install and pair",
     });
     expect(install).toHaveTextContent(
-      "cargo install --locked --path node && pbpaste | croffle-node pair",
+      "MACOSX_DEPLOYMENT_TARGET=14.0 cargo install --locked --path node && pbpaste | croffle-node pair",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Terminal prompt" }),
+    );
+    expect(install).toHaveTextContent(
+      "MACOSX_DEPLOYMENT_TARGET=14.0 cargo install --locked --path node && croffle-node pair",
     );
 
+    // Only macOS builds get the deployment target.
+    await user.click(within(dialog).getByRole("button", { name: "Linux" }));
+    expect(
+      within(install).getByText(
+        "cargo install --locked --path node && croffle-node pair",
+        { selector: "code" },
+      ),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Clipboard" }));
+
     await user.click(within(dialog).getByRole("button", { name: "Windows" }));
-    expect(install).toHaveTextContent(
-      "cargo install --locked --path node; if ($?) { Get-Clipboard | croffle-node pair }",
-    );
+    expect(
+      within(install).getByText(
+        "cargo install --locked --path node; if ($?) { Get-Clipboard | croffle-node pair }",
+        { selector: "code" },
+      ),
+    ).toBeInTheDocument();
     await user.click(
       within(dialog).getByRole("button", { name: "Terminal prompt" }),
     );
@@ -169,6 +188,145 @@ describe("Add node", () => {
         }),
       ).getByText("croffle-node pair", { selector: "code" }),
     ).toBeInTheDocument();
+  });
+
+  it("keeps AI screen control off unless chosen, and only offers it on macOS", async () => {
+    const user = userEvent.setup();
+    render(<AddNode engine={fakeEngine()} />);
+    const dialog = await openDialog(user);
+
+    await user.click(within(dialog).getByRole("button", { name: "macOS" }));
+    const choice = within(dialog).getByRole("group", {
+      name: "AI screen control",
+    });
+    expect(within(choice).getByRole("button", { name: "Off" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    // A driver path left in the shell cannot turn AI control on.
+    expect(
+      within(dialog).getByRole("group", { name: "Start the node" }),
+    ).toHaveTextContent(
+      'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" CROFFLE_CUA_DRIVER= croffle-node run',
+    );
+    expect(dialog).not.toHaveTextContent(/send them to its provider/);
+    expect(dialog).not.toHaveTextContent(/Cua ?Driver|--computer-use/);
+
+    await user.click(within(dialog).getByRole("button", { name: "Linux" }));
+    expect(
+      within(dialog).queryByRole("group", { name: "AI screen control" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(
+        within(dialog).getByRole("group", { name: "Start the node" }),
+      ).getByText(
+        'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle-node run',
+        { selector: "code" },
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Windows" }));
+    expect(
+      within(dialog).queryByRole("group", { name: "AI screen control" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(
+        within(dialog).getByRole("group", { name: "Start the node" }),
+      ).getByText(
+        'mkdir $HOME\\croffle-work -Force; $env:CROFFLE_NODE_ROOT="$HOME\\croffle-work"; croffle-node run',
+        { selector: "code" },
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("pairs and starts the expanded Mac bundle from its own folder when AI control is chosen", async () => {
+    const user = userEvent.setup();
+    render(<AddNode engine={fakeEngine()} />);
+    const dialog = await openDialog(user);
+
+    await user.click(within(dialog).getByRole("button", { name: "macOS" }));
+    await user.click(within(dialog).getByRole("button", { name: "Clipboard" }));
+    const choice = within(dialog).getByRole("group", {
+      name: "AI screen control",
+    });
+    const on = within(choice).getByRole("button", {
+      name: "Let AI see and control this Mac",
+    });
+    await user.click(on);
+    expect(on).toHaveAttribute("aria-pressed", "true");
+    const pair = within(dialog).getByRole("group", {
+      name: "Pair (first time only)",
+    });
+    // The choice comes first because it changes the pairing line.
+    expect(
+      choice.compareDocumentPosition(pair) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      within(pair).getByText("pbpaste | ./croffle-node pair", {
+        selector: "code",
+      }),
+    ).toBeInTheDocument();
+    await user.click(
+      within(dialog).getByRole("button", { name: "Terminal prompt" }),
+    );
+    expect(
+      within(pair).getByText("./croffle-node pair", { selector: "code" }),
+    ).toBeInTheDocument();
+    // Nothing to install or build, and no app or node outside the bundle.
+    for (const name of ["Install and pair", "Pair only (already installed)"]) {
+      expect(
+        within(dialog).queryByRole("group", { name }),
+      ).not.toBeInTheDocument();
+    }
+    // Upstream's `permissions grant` opens the app in /Applications.
+    expect(dialog).not.toHaveTextContent(
+      /cargo|install-macos|\/Applications|checkout|permissions grant/,
+    );
+    expect(
+      within(dialog).queryByRole("group", { name: "Start the node" }),
+    ).not.toBeInTheDocument();
+    expect(dialog).toHaveTextContent(
+      /screenshots of everything on this Mac’s screen.*send them to its provider.*beyond the working folder/,
+    );
+    expect(dialog).toHaveTextContent(/Already paired this Mac\? Skip the link/);
+    expect(dialog).toHaveTextContent(
+      /grant this node Screen.*Start the node.*after the node starts, allow Accessibility and Screen & System Audio Recording for Cua Driver/,
+    );
+    expect(within(dialog).queryAllByRole("link")).toEqual([]);
+    for (const command of commands(dialog)) {
+      expect(command).not.toContain("://");
+      expect(command).not.toContain("pair=");
+      expect(command).not.toContain("CROFFLE_CUA_DRIVER");
+      expect(command).not.toContain("command -v");
+    }
+
+    const start = within(dialog).getByRole("group", {
+      name: "Start the node with AI screen control",
+    });
+    await user.click(
+      within(start).getByRole("button", { name: "Copy command" }),
+    );
+    await expect(navigator.clipboard.readText()).resolves.toBe(
+      'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" ./croffle-node run --computer-use',
+    );
+    expect(within(dialog).getByRole("status")).toHaveTextContent(
+      "Command copied. Paste it into the terminal and press Enter.",
+    );
+
+    // Turning it off restores the plain install line.
+    await user.click(within(choice).getByRole("button", { name: "Off" }));
+    expect(
+      within(dialog).getByRole("group", { name: "Install and pair" }),
+    ).toHaveTextContent(
+      "MACOSX_DEPLOYMENT_TARGET=14.0 cargo install --locked --path node && croffle-node pair",
+    );
+
+    // Other systems never get the driver.
+    await user.click(on);
+    await user.click(within(dialog).getByRole("button", { name: "Linux" }));
+    expect(dialog).not.toHaveTextContent(
+      /CROFFLE_CUA_DRIVER|cua-driver|Cua ?Driver|\.\/croffle-node|--computer-use/,
+    );
   });
 
   it("drops an expired link and issues a new one on request", async () => {
@@ -236,8 +394,9 @@ describe("Add node", () => {
       />,
     );
     expect(
-      within(dialog).getByText(/Node 9 is paired and waits for approval/),
+      within(dialog).getByText(/node is paired and waits for approval/i),
     ).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent(/node 9/i);
     expect(
       within(dialog).getByRole("button", { name: "Copy link" }),
     ).toBeDisabled();

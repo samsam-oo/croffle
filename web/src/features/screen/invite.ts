@@ -28,6 +28,12 @@ export const OPERATING_SYSTEMS: readonly { value: Os; label: string }[] = [
 
 /** Builds the node from a croffle checkout; no published binaries exist. */
 const INSTALL = "cargo install --locked --path node";
+/**
+ * macOS builds target macOS 14, the oldest system with every
+ * ScreenCaptureKit call the node's built-in screen uses, so the Swift
+ * libraries it links load at run time.
+ */
+const MACOS_INSTALL = `MACOSX_DEPLOYMENT_TARGET=14.0 ${INSTALL}`;
 
 const CLIPBOARD_PAIR: Readonly<Record<Os, string>> = {
   linux:
@@ -39,13 +45,36 @@ const CLIPBOARD_PAIR: Readonly<Record<Os, string>> = {
 const POSIX_RUN =
   'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle-node run';
 
-/** Starts the paired node in a working folder its tools act in. */
+/**
+ * Starts the paired node in a working folder its tools act in. AI screen
+ * control on a Mac is opt-in, so the plain macOS line empties
+ * `CROFFLE_CUA_DRIVER`: a value left in the shell cannot turn it on.
+ */
 export const RUN_COMMAND: Readonly<Record<Os, string>> = {
   linux: POSIX_RUN,
-  macos: POSIX_RUN,
+  macos:
+    'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" CROFFLE_CUA_DRIVER= croffle-node run',
   windows:
     'mkdir $HOME\\croffle-work -Force; $env:CROFFLE_NODE_ROOT="$HOME\\croffle-work"; croffle-node run',
 };
+
+/**
+ * AI screen control on a Mac runs from the expanded croffle bundle, a folder
+ * with a built croffle-node next to the signed CuaDriver.app. These lines
+ * run in that folder; `./` keeps a croffle-node on `PATH` out of it.
+ */
+export const MACOS_BUNDLE_PAIR: Readonly<Record<Method, string>> = {
+  clipboard: "pbpaste | ./croffle-node pair",
+  prompt: "./croffle-node pair",
+};
+
+/**
+ * Starts the bundled node with AI screen control: the same working folder as
+ * {@link RUN_COMMAND}, and `--computer-use` to opt in to the CuaDriver.app
+ * next to it, which asks for its own macOS permissions.
+ */
+export const MACOS_BUNDLE_RUN =
+  'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" ./croffle-node run --computer-use';
 
 /** The pairing step alone, for a node that is already installed. */
 export function pairCommand(os: Os, method: Method): string {
@@ -58,9 +87,14 @@ export function pairCommand(os: Os, method: Method): string {
  */
 export function installAndPairCommand(os: Os, method: Method): string {
   const pair = pairCommand(os, method);
-  return os === "windows"
-    ? `${INSTALL}; if ($?) { ${pair} }`
-    : `${INSTALL} && ${pair}`;
+  switch (os) {
+    case "windows":
+      return `${INSTALL}; if ($?) { ${pair} }`;
+    case "macos":
+      return `${MACOS_INSTALL} && ${pair}`;
+    case "linux":
+      return `${INSTALL} && ${pair}`;
+  }
 }
 
 /** Best guess of the visitor's system; the dialog lets them change it. */
