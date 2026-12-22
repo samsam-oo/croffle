@@ -311,7 +311,7 @@ impl Setup {
     fn send(&self, text: &str) -> JoinHandle<Result<Option<Action>, Fault>> {
         let (chat, channels) = (self.chat.clone(), self.channels.clone());
         let (device, session, text) = (self.device, self.session, text.to_owned());
-        tokio::spawn(async move { chat.send(device, session, &text, &channels).await })
+        tokio::spawn(async move { chat.send(device, session, &text, None, &channels).await })
     }
 
     async fn last_cursor(&self) -> i64 {

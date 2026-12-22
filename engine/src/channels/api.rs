@@ -2,12 +2,11 @@
 //! records and sealed secrets are [`registry`]'s, the trigger rules
 //! [`policy`]'s, and the live status [`runtime`]'s.
 //!
-//! - `GET /api/channels` answers `{"enabled":bool,"secure":bool,
+//! - `GET /api/channels` answers `{"enabled":bool,
 //!   "connections":[{"id":"…","revision":n,"sponsor":n,"identity":"…",
 //!   "config":{…},"status":"connecting"|"connected"|"disconnected"|
 //!   "disabled"|"error"}]}`. `enabled` is whether secrets can be sealed
-//!   ([`registry::enabled`]); `secure` whether this origin may be sent one:
-//!   HTTPS or loopback, as for integrations ([`secure`]).
+//!   ([`registry::enabled`]).
 //! - `POST /api/channels` (JSON of at most [`MAX_CHANNELS_BYTES`]) takes one
 //!   of:
 //!   - `{"op":"save","id"?:"…","revision"?:n,"config":{…},"secrets"?:{…}}`:
@@ -20,11 +19,10 @@
 //!     or stored.
 //!
 //! Both routes need `Authorization: Bearer <key>` of an active device.
-//! Secrets are `forbidden` unless `secure`, and never answered or logged.
-//! `conflict` is a revision that is no longer the current one, or a name or
-//! platform bot another connection has ([`registry::save`]). A secret the
-//! platform refuses is `invalid`, never `unauthorized`, which only ever
-//! means the device key.
+//! Secrets are never answered or logged. `conflict` is a revision that is
+//! no longer the current one, or a name or platform bot another connection
+//! has ([`registry::save`]). A secret the platform refuses is `invalid`,
+//! never `unauthorized`, which only ever means the device key.
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
@@ -38,12 +36,10 @@ use super::runtime;
 use crate::Fault;
 use crate::api::{device, read_json_within, respond};
 use crate::http::{self, AppState, MAX_CHANNELS_BYTES};
-use crate::integrations::api::secure;
 
 #[derive(Serialize)]
 struct Overview {
     enabled: bool,
-    secure: bool,
     connections: Vec<Listed>,
 }
 
@@ -85,7 +81,7 @@ pub(crate) async fn get(State(state): State<AppState>, request: Request) -> Resp
     let (parts, _) = request.into_parts();
     let read = async {
         device(&state, &parts.headers).await?;
-        overview(&state, secure(&parts)).await
+        overview(&state).await
     };
     match read.await {
         Ok(overview) => respond(StatusCode::OK, &overview),
@@ -100,20 +96,19 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
     };
-    let secure = secure(&parts);
     let op: Op = match read_json_within(Request::from_parts(parts, body), MAX_CHANNELS_BYTES).await
     {
         Ok(op) => op,
         Err(response) => return response,
     };
     // On its own task, so a dropped request never leaves a change half done.
-    let applied = tokio::spawn(async move { apply(&state, device, secure, op).await }).await;
+    let applied = tokio::spawn(async move { apply(&state, device, op).await }).await;
     applied
         .unwrap_or(Err(Fault::Unavailable))
         .unwrap_or_else(http::fault)
 }
 
-async fn apply(state: &AppState, device: i64, secure: bool, op: Op) -> Result<Response, Fault> {
+async fn apply(state: &AppState, device: i64, op: Op) -> Result<Response, Fault> {
     let pool = &state.pool;
     match op {
         Op::Test {
@@ -131,9 +126,6 @@ async fn apply(state: &AppState, device: i64, secure: bool, op: Op) -> Result<Re
             secrets,
         } => {
             let entered = secrets.is_some();
-            if entered && !secure {
-                return Err(Fault::Forbidden);
-            }
             registry::save(pool, device, id.as_deref(), revision, *config, secrets)
                 .await
                 .map_err(|fault| match fault {
@@ -145,7 +137,7 @@ async fn apply(state: &AppState, device: i64, secure: bool, op: Op) -> Result<Re
         Op::Remove { id, revision } => registry::remove(pool, device, &id, revision).await?,
     }
     state.events.notify();
-    Ok(respond(StatusCode::OK, &overview(state, secure).await?))
+    Ok(respond(StatusCode::OK, &overview(state).await?))
 }
 
 /// What connection `id` at `revision` does with `message`, without sending
@@ -164,7 +156,7 @@ async fn preview(
     policy::decide(pool, &connection, message, true).await
 }
 
-async fn overview(state: &AppState, secure: bool) -> Result<Overview, Fault> {
+async fn overview(state: &AppState) -> Result<Overview, Fault> {
     let connections = registry::list(&state.pool)
         .await?
         .into_iter()
@@ -175,7 +167,6 @@ async fn overview(state: &AppState, secure: bool) -> Result<Overview, Fault> {
         .collect();
     Ok(Overview {
         enabled: registry::enabled(),
-        secure,
         connections,
     })
 }

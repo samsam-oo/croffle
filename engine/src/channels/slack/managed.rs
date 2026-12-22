@@ -9,7 +9,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Api, Link, channel, object, plain, reaction, say, timestamp, token};
+use super::{Api, Link, channel, object, plain, reaction, say, timestamp, token, update};
 use crate::Fault;
 use crate::channels::commands::Operation;
 use crate::channels::policy::Incoming;
@@ -19,6 +19,9 @@ use crate::http::AppState;
 
 /// The built-in Slackbot; its messages carry no `bot_id`.
 const SLACKBOT: &str = "USLACKBOT";
+/// Shown while an answer is written: after the app's name as the status of
+/// a thread, elsewhere as a message of its own, the draft.
+const TYPING: &str = "입력 중…";
 
 #[cfg(not(test))]
 fn api() -> Result<Api, Fault> {
@@ -182,10 +185,15 @@ fn mentions(raw: &str, identity: &str) -> (bool, bool) {
     (me, other)
 }
 
-/// Performs `op` once: the message ID for `send` and `reply`, else a fixed
-/// text. A channel the connection does not list, or a direct message while
-/// those are off, is `Forbidden`; a malformed or unknown operation is
-/// `Invalid`. Neither sends anything.
+/// Performs `op` once: the message ID for `send`, `reply`, and the draft it
+/// posts or finishes, else a fixed text. A channel the connection does not
+/// list, or a direct message while those are off, is `Forbidden`; a
+/// malformed or unknown operation is `Invalid`. Neither sends anything.
+///
+/// Only `Unavailable` and `Limited` leave open whether Slack did it.
+/// `finish_draft` is also `Invalid`, with the draft unchanged, for an answer
+/// only a new message can show: one to broadcast from its thread, or text
+/// [`update`] refuses. `discard_draft` succeeds only once the draft is gone.
 pub(crate) async fn execute(c: &Connection, s: &Secrets, op: &Operation) -> Result<String, Fault> {
     let room = op.channel.as_str();
     let rules = c.config.rules_for(room);
@@ -200,13 +208,15 @@ pub(crate) async fn execute(c: &Connection, s: &Secrets, op: &Operation) -> Resu
     if op.thread.as_deref().is_some_and(|ts| !timestamp(ts)) {
         return Err(Fault::Invalid);
     }
-    let (method, done) = match op.op.as_str() {
-        "send" | "reply" => {
+    let names_message = matches!(op.op.as_str(), "reply" | "finish_draft" | "discard_draft");
+    if names_message && !timestamp(&op.message) {
+        return Err(Fault::Invalid);
+    }
+    let (method, body, done) = match op.op.as_str() {
+        "send" | "reply" | "draft" => {
             let reply = op.op == "reply";
-            if reply && !timestamp(&op.message) {
-                return Err(Fault::Invalid);
-            }
-            let mut body = say(room, &op.text)?;
+            let text = if op.op == "draft" { TYPING } else { &op.text };
+            let mut body = say(room, text)?;
             if let Some(thread) = &op.thread {
                 body["thread_ts"] = json!(thread);
                 if reply && rules.broadcast {
@@ -223,14 +233,42 @@ pub(crate) async fn execute(c: &Connection, s: &Secrets, op: &Operation) -> Resu
                 .map(str::to_owned)
                 .ok_or(Fault::Unavailable);
         }
-        "react" => ("reactions.add", "reacted"),
-        "unreact" => ("reactions.remove", "unreacted"),
+        "finish_draft" => {
+            if op.thread.is_some() && rules.broadcast {
+                return Err(Fault::Invalid);
+            }
+            let body = update(room, &op.message, &op.text)?;
+            ("chat.update", body, op.message.as_str())
+        }
+        "discard_draft" => {
+            let body = json!({ "channel": room, "ts": op.message });
+            ("chat.delete", body, "discarded")
+        }
+        "typing" | "stop_typing" => {
+            let thread = op.thread.as_deref().ok_or(Fault::Invalid)?;
+            let (status, done) = if op.op == "typing" {
+                (TYPING, "typing")
+            } else {
+                ("", "stopped")
+            };
+            let body = json!({ "channel_id": room, "thread_ts": thread, "status": status });
+            ("assistant.threads.setStatus", body, done)
+        }
+        "react" | "unreact" => {
+            let body = reaction(room, &op.message, &op.emoji)?;
+            if op.op == "react" {
+                ("reactions.add", body, "reacted")
+            } else {
+                ("reactions.remove", body, "unreacted")
+            }
+        }
         _ => return Err(Fault::Invalid),
     };
-    let body = reaction(room, &op.message, &op.emoji)?;
     match api()?.call(&s.token, method, Some(&body)).await {
         // Already there, or already gone.
         Ok(_) | Err(Fault::Conflict) => Ok(done.to_owned()),
+        // The request itself is valid, so there is no such message any more.
+        Err(Fault::Invalid) if op.op == "discard_draft" => Ok(done.to_owned()),
         Err(fault) => Err(fault),
     }
 }
@@ -648,11 +686,157 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_status_shows_and_clears_in_its_thread() {
+        let (mock, slack) = serve(opened(), json!({ "ok": true }), Vec::new()).await;
+        for (op, status, done) in [("typing", TYPING, "typing"), ("stop_typing", "", "stopped")] {
+            let op = Operation {
+                op: op.into(),
+                channel: ROOM.into(),
+                thread: Some(PARENT.into()),
+                ..Default::default()
+            };
+            assert_eq!(run(&slack, &op, &connection()).await.as_deref(), Ok(done));
+            let (method, auth, body) = mock.calls().pop().expect("a call");
+            assert_eq!(method, "assistant.threads.setStatus");
+            assert_eq!(auth, "Bearer xoxb-fake");
+            assert_eq!(
+                body,
+                json!({ "channel_id": ROOM, "thread_ts": PARENT, "status": status })
+            );
+        }
+        assert_eq!(mock.calls().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_draft_becomes_the_answer_or_goes() {
+        let posted = json!({ "ok": true, "channel": ROOM, "ts": TS });
+        let (mock, slack) = serve(opened(), posted, Vec::new()).await;
+        let mut c = connection();
+        // A draft is never shown outside its thread.
+        c.config.rules.broadcast = true;
+        let draft = |thread: Option<&str>| Operation {
+            op: "draft".into(),
+            channel: ROOM.into(),
+            thread: thread.map(str::to_owned),
+            ..Default::default()
+        };
+        for thread in [None, Some(PARENT)] {
+            assert_eq!(run(&slack, &draft(thread), &c).await.as_deref(), Ok(TS));
+            let (method, _, body) = mock.calls().pop().expect("a call");
+            assert_eq!(method, "chat.postMessage");
+            assert_eq!(body["text"], TYPING);
+            assert_eq!(body["thread_ts"].as_str(), thread);
+            assert!(body["reply_broadcast"].is_null());
+        }
+
+        let mut finish = operation("finish_draft", ROOM);
+        finish.text = "<!channel> *hi* & bye".into();
+        assert_eq!(run(&slack, &finish, &c).await.as_deref(), Ok(TS));
+        let (method, _, body) = mock.calls().pop().expect("a call");
+        assert_eq!(method, "chat.update");
+        assert_eq!(
+            body,
+            json!({
+                "channel": ROOM,
+                "ts": TS,
+                "text": "&lt;!channel&gt; *hi* &amp; bye",
+                "parse": "none",
+                "blocks": [{
+                    "type": "rich_text",
+                    "elements": [{
+                        "type": "rich_text_section",
+                        "elements": [{ "type": "text", "text": "<!channel> *hi* & bye" }],
+                    }],
+                }],
+            })
+        );
+
+        let discard = operation("discard_draft", ROOM);
+        assert_eq!(run(&slack, &discard, &c).await.as_deref(), Ok("discarded"));
+        let (method, _, body) = mock.calls().pop().expect("a call");
+        assert_eq!(method, "chat.delete");
+        assert_eq!(body, json!({ "channel": ROOM, "ts": TS }));
+        assert_eq!(mock.calls().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn an_answer_an_update_cannot_show_leaves_the_draft() {
+        let (mock, slack) = serve(opened(), json!({ "ok": true }), Vec::new()).await;
+        let mut c = connection();
+        c.config.rules.broadcast = true;
+        let finish = |text: String, thread: Option<&str>| Operation {
+            text,
+            thread: thread.map(str::to_owned),
+            ..operation("finish_draft", ROOM)
+        };
+        for op in [
+            finish("hi".into(), Some(PARENT)),
+            finish("see https://example.com".into(), None),
+            // Within the limit only until it is escaped.
+            finish("&".repeat(MAX_SAY_CHARS), None),
+        ] {
+            assert_eq!(run(&slack, &op, &c).await, Err(Fault::Invalid));
+        }
+        assert!(mock.calls().is_empty());
+        let full = finish("\u{ac00}".repeat(MAX_SAY_CHARS), None);
+        assert_eq!(run(&slack, &full, &c).await.as_deref(), Ok(TS));
+    }
+
+    #[tokio::test]
+    async fn status_and_draft_refusals_differ_from_outages() {
+        for (op, error, expected) in [
+            ("typing", "missing_scope", Err(Fault::Forbidden)),
+            (
+                "typing",
+                "method_not_supported_for_channel_type",
+                Err(Fault::Forbidden),
+            ),
+            ("typing", "invalid_thread_ts", Err(Fault::Invalid)),
+            ("typing", "internal_error", Err(Fault::Unavailable)),
+            ("finish_draft", "message_not_found", Err(Fault::Invalid)),
+            ("finish_draft", "cant_update_message", Err(Fault::Forbidden)),
+            ("finish_draft", "update_failed", Err(Fault::Unavailable)),
+            ("discard_draft", "message_not_found", Ok("discarded")),
+            (
+                "discard_draft",
+                "cant_delete_message",
+                Err(Fault::Forbidden),
+            ),
+            ("discard_draft", "fatal_error", Err(Fault::Unavailable)),
+        ] {
+            let reply = json!({ "ok": false, "error": error });
+            let (mock, slack) = serve(opened(), reply, Vec::new()).await;
+            let op = Operation {
+                thread: Some(PARENT.into()),
+                ..operation(op, ROOM)
+            };
+            let result = run(&slack, &op, &connection()).await;
+            assert_eq!(
+                result.as_deref().map_err(|fault| *fault),
+                expected,
+                "{} {error}",
+                op.op
+            );
+            assert_eq!(mock.calls().len(), 1, "{} {error}", op.op);
+        }
+    }
+
+    #[tokio::test]
     async fn refused_operations_send_nothing() {
         let (mock, slack) = serve(opened(), json!({ "ok": true, "ts": TS }), Vec::new()).await;
         let mut c = connection();
         for room in ["C0OTHERROOM", DM, USER, "#general", ""] {
-            for op in ["send", "reply", "react", "unreact"] {
+            for op in [
+                "send",
+                "reply",
+                "react",
+                "unreact",
+                "typing",
+                "stop_typing",
+                "draft",
+                "finish_draft",
+                "discard_draft",
+            ] {
                 let result = run(&slack, &operation(op, room), &c).await;
                 assert_eq!(result, Err(Fault::Forbidden), "{op} {room}");
             }
@@ -675,6 +859,11 @@ mod tests {
             invalid("react", |op| op.emoji = "\u{1f440}".into()),
             invalid("unreact", |op| op.message = "../x".into()),
             operation("typing", ROOM),
+            operation("stop_typing", ROOM),
+            invalid("draft", |op| op.thread = Some("then".into())),
+            invalid("finish_draft", |op| op.message = "../x".into()),
+            invalid("discard_draft", |op| op.message = String::new()),
+            operation("delete", ROOM),
         ] {
             assert_eq!(run(&slack, &op, &c).await, Err(Fault::Invalid), "{}", op.op);
         }

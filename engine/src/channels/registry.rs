@@ -7,22 +7,31 @@
 //! [`policy::Rules`] only choose among messages the lists admit. An empty
 //! list admits nothing.
 //!
-//! The owner, the provider, and the platform bot's identity never change, so
-//! what was recorded for a connection stays with the bot it was recorded
-//! for; another owner or platform bot is a new connection. The sponsor is
-//! the active device that created the connection, and nothing passes through
-//! the connection once that device is no longer paired. Changes from other
-//! devices keep it. Only when it is gone does a change that enters the
-//! secrets again make its device the new sponsor.
+//! The provider and the platform bot's identity never change; another
+//! platform bot is a new connection. The owner may change, except of an
+//! outgoing webhook, and the secrets and grants stay as they are: being the
+//! owner grants nothing. The new owner gets nothing of the previous one. The
+//! same transaction turns [`memory`](policy::Rules::memory) and
+//! [`user_profile`](policy::Rules::user_profile) off in every rule, releases
+//! the followed conversations, deletes the quotable messages, and drops the
+//! waiting ones. What recognizes a message delivered again stays, and so do
+//! the previous owner's conversations with their events, under that bot.
+//!
+//! The sponsor is the active device that created the connection, and nothing
+//! passes through the connection once that device is no longer paired.
+//! Changes from other devices keep it. Only when it is gone does a change
+//! that enters the secrets again make its device the new sponsor.
 //!
 //! Every change runs in one transaction that takes the registry lock first,
 //! raises the revision, and commits with a `settings_changed` event whose
 //! text is `channel_connections`; the caller wakes subscribers
 //! ([`Events::notify`](crate::events::Events::notify)) after it. A change
 //! based on another revision than the stored one is a [`Fault::Conflict`].
-//! Lock order: the registry lock, the device's row, the registry's rows, the
-//! event log. Work that was prepared earlier calls [`current`] right before
-//! it acts.
+//! Lock order: the registry lock, the device's row, the registry's rows, what
+//! is recorded under them, the event log. Work that was prepared earlier
+//! calls [`current`] right before it acts, and records anything under a
+//! connection in a transaction of [`pin`], so that nothing late follows a
+//! change.
 //!
 //! [`Secrets`] are never in PostgreSQL or an answer. They are one file
 //! `<AI home>/channels/<generation>` in the format and with the permissions
@@ -98,7 +107,7 @@ pub(crate) struct Config {
     pub(crate) name: String,
     /// `discord`, `slack`, `incoming`, or `outgoing`; never changes.
     pub(crate) provider: String,
-    /// The bot that answers; never changes.
+    /// The bot that answers; never changes for `outgoing`.
     pub(crate) owner: i64,
     pub(crate) enabled: bool,
     /// Channel IDs messages are taken from and sent to. Direct messages
@@ -269,7 +278,7 @@ pub(crate) fn secrets(connection: &Connection) -> Result<Secrets, Fault> {
 /// Confirms, right before something passes through `connection`, that it is
 /// still stored as it was read (`Conflict`), enabled, and sponsored by an
 /// active device (`Forbidden`).
-pub(crate) async fn current(pool: &PgPool, connection: &Connection) -> Result<(), Fault> {
+pub(crate) async fn current(db: impl PgExecutor<'_>, connection: &Connection) -> Result<(), Fault> {
     let usable: bool = sqlx::query_scalar(
         "SELECT (c.config -> 'enabled') = 'true'::jsonb AND EXISTS ( \
              SELECT 1 FROM croffle.devices d WHERE d.id = c.sponsor AND d.kind <> 'node') \
@@ -277,7 +286,7 @@ pub(crate) async fn current(pool: &PgPool, connection: &Connection) -> Result<()
     )
     .bind(&connection.id)
     .bind(connection.revision)
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await?
     .ok_or(Fault::Conflict)?;
     if usable {
@@ -287,15 +296,32 @@ pub(crate) async fn current(pool: &PgPool, connection: &Connection) -> Result<()
     }
 }
 
+/// A transaction that holds off every change and the removal of `connection`
+/// until it ends, to record something under it. Fails as [`current`] does.
+pub(crate) async fn pin(
+    pool: &PgPool,
+    connection: &Connection,
+) -> Result<Transaction<'static, Postgres>, Fault> {
+    let mut tx = pool.begin().await?;
+    // A weaker lock would let a change pass.
+    sqlx::query("SELECT 1 FROM croffle.channel_connections WHERE id = $1 FOR SHARE")
+        .bind(&connection.id)
+        .execute(&mut *tx)
+        .await?;
+    current(&mut *tx, connection).await?;
+    Ok(tx)
+}
+
 /// Adds a connection (no `id` and `revision`, but `secrets`), or changes the
 /// connection `id` last read at `revision`, for `device`.
 ///
 /// Secrets are first proven at the provider; without new ones, a changed
-/// connection keeps its own. `Conflict` when the connection was changed or
-/// removed meanwhile, for another owner, provider, or platform bot than it
-/// has, and for a name or platform bot another connection of the provider
-/// has. `Limited` past [`MAX_CONNECTIONS`]; `Unavailable` for new secrets
-/// that cannot be sealed.
+/// connection keeps its own. Another owner starts afresh, see the module.
+/// `Conflict` when the connection was changed or removed meanwhile, for
+/// another provider or platform bot than it has, for another owner of an
+/// outgoing webhook, and for a name or platform bot another connection of
+/// the provider has. `Limited` past [`MAX_CONNECTIONS`]; `Unavailable` for
+/// new secrets that cannot be sealed.
 pub(crate) async fn save(
     pool: &PgPool,
     device: i64,
@@ -316,7 +342,9 @@ pub(crate) async fn save(
                 .await?
                 .filter(|stored| stored.revision == revision)
                 .ok_or(Fault::Conflict)?;
-            if stored.config.provider != config.provider || stored.config.owner != config.owner {
+            if stored.config.provider != config.provider
+                || (config.provider == "outgoing" && stored.config.owner != config.owner)
+            {
                 return Err(Fault::Conflict);
             }
             if let Some(secrets) = &secrets
@@ -450,8 +478,9 @@ async fn change(
     changed.map(|()| next)
 }
 
-/// Replaces the revision before `next` by it. With `resealed` secrets,
-/// `device` takes over from a sponsor that is no longer active.
+/// Replaces the revision before `next` by it, without anything of a previous
+/// owner. With `resealed` secrets, `device` takes over from a sponsor that is
+/// no longer active.
 async fn update_row(
     pool: &PgPool,
     device: i64,
@@ -459,8 +488,21 @@ async fn update_row(
     resealed: bool,
 ) -> Result<(), Fault> {
     let mut tx = begin(pool, device).await?;
-    distinct(&rows(&mut *tx).await?, next)?;
+    let stored = rows(&mut *tx).await?;
+    distinct(&stored, next)?;
     bots(&mut tx, &next.config).await?;
+    let handed_over = stored
+        .iter()
+        .any(|before| before.id == next.id && before.config.owner != next.config.owner);
+    if handed_over {
+        let Config {
+            rules, overrides, ..
+        } = &mut next.config;
+        for rules in std::iter::once(rules).chain(overrides.values_mut()) {
+            rules.memory = false;
+            rules.user_profile = false;
+        }
+    }
     let sponsored: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.devices WHERE id = $1 AND kind <> 'node')",
     )
@@ -486,7 +528,25 @@ async fn update_row(
     if updated == 0 {
         return Err(Fault::Conflict);
     }
+    if handed_over {
+        forget(&mut tx, &next.id).await?;
+    }
     commit(tx, device).await
+}
+
+/// Drops what the previous owner of the connection `id`, whose row `tx` has
+/// locked, would leave to the next.
+async fn forget(tx: &mut Transaction<'_, Postgres>, id: &str) -> Result<(), Fault> {
+    for statement in [
+        "DELETE FROM croffle.channel_follows WHERE connection_id = $1",
+        "DELETE FROM croffle.channel_history WHERE connection_id = $1",
+        // The rows stay, to recognize a message delivered again.
+        "UPDATE croffle.channel_inbox SET message = NULL \
+         WHERE connection_id = $1 AND message IS NOT NULL",
+    ] {
+        sqlx::query(statement).bind(id).execute(&mut **tx).await?;
+    }
+    Ok(())
 }
 
 /// `Conflict` when another connection of the provider has the name or the
@@ -504,11 +564,11 @@ fn distinct(stored: &[Connection], connection: &Connection) -> Result<(), Fault>
 /// `Invalid` unless the owner and every granted bot exist and no bot has two
 /// grants.
 async fn bots(tx: &mut Transaction<'_, Postgres>, config: &Config) -> Result<(), Fault> {
-    let mut bots: Vec<i64> = config.grants.iter().map(|grant| grant.bot).collect();
-    if !bots.contains(&config.owner) {
-        bots.push(config.owner);
+    let granted = config.grants.iter().map(|grant| grant.bot).collect();
+    // Apart, so that a new owner never counts against the most grants.
+    for bots in [granted, vec![config.owner]] {
+        mcp::bots(tx, Some(bots)).await?;
     }
-    mcp::bots(tx, Some(bots)).await?;
     Ok(())
 }
 
@@ -684,6 +744,8 @@ pub(crate) async fn insert(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use serde_json::json;
 
     use super::*;
@@ -863,8 +925,187 @@ mod tests {
         .expect("add a bot")
     }
 
+    /// Puts something of every kind under `c`: a followed thread, a
+    /// conversation of its owner with a quotable message, and one waiting and
+    /// one processed message. `room` keeps the follows of connections apart.
+    async fn record(pool: &PgPool, c: &Connection, room: &str) {
+        for statement in [
+            "INSERT INTO croffle.channel_follows \
+                 (provider, room, thread, connection_id, initiator, mentioned, message) \
+             VALUES ('discord', $2, '50', $1, '7', true, 50)",
+            "WITH chat AS (INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
+                 SELECT (config ->> 'owner')::bigint, false, 'x', true \
+                 FROM croffle.channel_connections WHERE id = $1 RETURNING id, bot_id) \
+             INSERT INTO croffle.channel_conversations (connection_id, bot_id, key, session_id) \
+             SELECT $1, bot_id, 'thread ' || $2, id FROM chat",
+            "INSERT INTO croffle.channel_history \
+                 (connection_id, conversation_id, room, message_id, author, text, expires_at) \
+             SELECT $1, id, $2, '51', '7', 'private', now() + interval '1 day' \
+             FROM croffle.channel_conversations WHERE connection_id = $1",
+            "INSERT INTO croffle.channel_inbox (connection_id, room, message_id, message) \
+             VALUES ($1, $2, '51', NULL), ($1, $2, '52', '{\"text\": \"private\"}')",
+        ] {
+            sqlx::query(statement)
+                .bind(&c.id)
+                .bind(room)
+                .execute(pool)
+                .await
+                .expect("record");
+        }
+    }
+
+    /// How many follows, quotable messages, waiting messages, known
+    /// messages, and conversations `c` has.
+    async fn recorded(pool: &PgPool, c: &Connection) -> [i64; 5] {
+        let (follows, quotable, waiting, known, conversations) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM croffle.channel_follows WHERE connection_id = $1), \
+                 (SELECT count(*) FROM croffle.channel_history WHERE connection_id = $1), \
+                 (SELECT count(message) FROM croffle.channel_inbox WHERE connection_id = $1), \
+                 (SELECT count(*) FROM croffle.channel_inbox WHERE connection_id = $1), \
+                 (SELECT count(*) FROM croffle.channel_conversations WHERE connection_id = $1)",
+        )
+        .bind(&c.id)
+        .fetch_one(pool)
+        .await
+        .expect("count what is recorded");
+        [follows, quotable, waiting, known, conversations]
+    }
+
     #[tokio::test]
-    async fn a_change_needs_the_stored_revision_and_keeps_owner_and_provider() {
+    async fn another_owner_gets_the_connection_without_what_the_last_one_had() {
+        const ALL: [i64; 5] = [1, 1, 1, 2, 1];
+        let database = Database::create().await;
+        let pool = &database.pool;
+        let (sponsor, device) = (database.pair().await, database.pair().await);
+        let (owner, next) = (bot(pool, sponsor).await, bot(pool, sponsor).await);
+        let home = |answering: i64, private: bool| {
+            let rules = json!({ "context": 3, "memory": private, "user_profile": private });
+            config(json!({
+                "name": "Home", "provider": "discord", "owner": answering, "enabled": true,
+                "rooms": [ROOM, OTHER_ROOM], "users": ["7"], "rules": rules,
+                "overrides": { ROOM: rules },
+                // Stays with the first owner; the next one is granted nothing.
+                "grants": [{ "bot": owner, "send": true, "react": false, "read": true }],
+            }))
+        };
+        let first = insert(pool, sponsor, home(owner, true), token("one"), "10")
+            .await
+            .expect("add");
+        // The next owner has a connection of its own already.
+        let own = insert(pool, sponsor, discord("Work", next), token("two"), "11")
+            .await
+            .expect("add");
+        record(pool, &first, ROOM).await;
+        record(pool, &own, OTHER_ROOM).await;
+
+        let edit =
+            |revision, config| save(pool, device, Some(&first.id), Some(revision), config, None);
+        let mut taken = home(next, false);
+        taken.name = "WORK".to_owned();
+        for (revision, config, fault) in [
+            (1, home(next + 1, false), Fault::Invalid),
+            (1, taken, Fault::Conflict),
+            (2, home(next, false), Fault::Conflict),
+        ] {
+            assert_eq!(edit(revision, config).await.err(), Some(fault));
+        }
+        let kept = get(pool, &first.id).await.expect("get");
+        assert_eq!((kept.revision, kept.config.owner), (1, owner));
+        assert!(kept.config.rules.memory && kept.config.rules_for(ROOM).user_profile);
+        assert_eq!(recorded(pool, &first).await, ALL, "nothing was changed");
+
+        // What the request says about the private notes does not count.
+        let second = edit(1, home(next, true)).await.expect("hand over");
+        let stored = get(pool, &first.id).await.expect("get");
+        let expected = serde_json::to_value(home(next, false)).expect("serialize");
+        for c in [&second, &stored] {
+            assert_eq!(
+                (c.revision, c.sponsor, c.identity.as_str()),
+                (2, sponsor, "10")
+            );
+            let config = serde_json::to_value(&c.config).expect("serialize");
+            assert_eq!(config, expected);
+        }
+        assert_eq!(secrets(&stored).expect("kept").token, "one");
+        assert_eq!(recorded(pool, &first).await, [0, 0, 0, 2, 1]);
+        assert_eq!(recorded(pool, &own).await, ALL, "another connection");
+        assert_eq!(current(pool, &first).await, Err(Fault::Conflict));
+
+        // The new owner may turn them on, which forgets nothing.
+        sqlx::query("DELETE FROM croffle.channel_inbox WHERE connection_id = $1")
+            .bind(&first.id)
+            .execute(pool)
+            .await
+            .expect("clear");
+        sqlx::query("DELETE FROM croffle.channel_conversations WHERE connection_id = $1")
+            .bind(&first.id)
+            .execute(pool)
+            .await
+            .expect("clear");
+        record(pool, &second, ROOM).await;
+        let third = edit(2, home(next, true)).await.expect("change");
+        assert!(third.config.rules.memory && third.config.rules_for(ROOM).user_profile);
+        assert_eq!(recorded(pool, &first).await, ALL);
+        database.drop().await;
+    }
+
+    #[tokio::test]
+    async fn an_incoming_webhook_changes_its_owner_and_an_outgoing_one_never() {
+        let database = Database::create().await;
+        let pool = &database.pool;
+        let device = database.pair().await;
+        let (owner, next) = (bot(pool, device).await, bot(pool, device).await);
+        for (provider, expected) in [("incoming", None), ("outgoing", Some(Fault::Conflict))] {
+            let hook = |owner: i64| {
+                config(json!({ "name": "Hook", "provider": provider, "owner": owner }))
+            };
+            let first = insert(pool, device, hook(owner), token("one"), "")
+                .await
+                .expect("add");
+            let moved = save(pool, device, Some(&first.id), Some(1), hook(next), None).await;
+            assert_eq!(moved.err(), expected, "{provider}");
+            let stored = get(pool, &first.id).await.expect("get");
+            let holder = if expected.is_none() { next } else { owner };
+            assert_eq!(stored.config.owner, holder, "{provider}");
+            assert_eq!(secrets(&stored).expect("kept").token, "one", "{provider}");
+        }
+        database.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_change_waits_for_what_is_being_recorded_and_then_bars_it() {
+        let database = Database::create().await;
+        let pool = &database.pool;
+        let device = database.pair().await;
+        let (owner, next) = (bot(pool, device).await, bot(pool, device).await);
+        let first = insert(pool, device, discord("Home", owner), token("one"), "10")
+            .await
+            .expect("add");
+        let mut late = pin(pool, &first).await.expect("pin");
+        let moved = discord("Home", next);
+        let change = save(pool, device, Some(&first.id), Some(1), moved, None);
+        let mut change = Box::pin(change);
+        let waited = tokio::time::timeout(Duration::from_millis(300), &mut change).await;
+        assert!(waited.is_err(), "the change did not wait");
+        sqlx::query(
+            "INSERT INTO croffle.channel_history \
+                 (connection_id, room, message_id, author, text, expires_at) \
+             VALUES ($1, $2, '51', '7', 'private', now() + interval '1 day')",
+        )
+        .bind(&first.id)
+        .bind(ROOM)
+        .execute(&mut *late)
+        .await
+        .expect("record");
+        late.commit().await.expect("commit");
+        change.await.expect("hand over");
+        assert_eq!(recorded(pool, &first).await, [0; 5]);
+        assert_eq!(pin(pool, &first).await.err(), Some(Fault::Conflict));
+        database.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_change_needs_the_stored_revision_and_keeps_the_provider() {
         let database = Database::create().await;
         let pool = &database.pool;
         let device = database.pair().await;
@@ -885,8 +1126,6 @@ mod tests {
         assert_eq!(current(pool, &second).await, Err(Fault::Forbidden));
 
         assert_eq!(edit(1, paused.clone()).await.err(), Some(Fault::Conflict));
-        let moved = discord("Home", other);
-        assert_eq!(edit(2, moved).await.err(), Some(Fault::Conflict), "owner");
         let mut hook = paused.clone();
         (hook.provider, hook.rooms) = ("incoming".to_owned(), Vec::new());
         assert_eq!(edit(2, hook).await.err(), Some(Fault::Conflict), "provider");

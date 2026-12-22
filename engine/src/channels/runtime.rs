@@ -14,8 +14,8 @@
 //! never stored. The worker takes a message out of its row before it
 //! processes it, so a failure, a stop, or a crash can lose a reply but never
 //! repeat one. A message still waiting after [`EXPIRY`], or when its
-//! connection is disabled or changed so that it no longer allows the
-//! message, is dropped.
+//! connection is disabled, given to another bot, or changed so that it no
+//! longer allows the message, is dropped.
 //!
 //! Logs carry connection IDs and fault codes only. Run a single engine
 //! instance with connections enabled, as for the linked rooms.
@@ -300,7 +300,7 @@ async fn session(state: &AppState, c: &Connection) -> Result<(), Fault> {
 /// For webhooks a sender that is not one is `Forbidden`, a bad ID or a text
 /// over [`MAX_HOOK_BYTES`] `Invalid`, and one past [`MAX_WAITING`] or the
 /// connection's rate `Limited`. A connection that changed or stopped fails
-/// as [`registry::current`] does. Credential-shaped text is stored as
+/// as [`registry::pin`] does. Credential-shaped text is stored as
 /// [`guard::WITHHELD`], and chat text is cut to [`MAX_CHAT_TEXT_BYTES`].
 pub(crate) async fn accept(state: &AppState, c: &Connection, mut m: Incoming) -> Result<(), Fault> {
     let hook = c.config.provider == "incoming";
@@ -333,8 +333,7 @@ pub(crate) async fn accept(state: &AppState, c: &Connection, mut m: Incoming) ->
     }
     m.roles.retain(|role| c.config.roles.contains(role));
 
-    registry::current(&state.pool, c).await?;
-    let mut tx = state.pool.begin().await?;
+    let mut tx = registry::pin(&state.pool, c).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('channel_inbox ' || $1, 0))")
         .bind(&c.id)
         .execute(&mut *tx)
@@ -479,13 +478,17 @@ async fn next(state: &AppState, c: &Connection) -> Result<bool, Fault> {
             message = None;
         }
     }
+    // A message accepted since a change is for the worker that follows.
     let claimed = sqlx::query(
         "UPDATE croffle.channel_inbox \
          SET message = NULL, counted_at = CASE WHEN $2 THEN now() ELSE counted_at END \
-         WHERE position = $1 AND message IS NOT NULL",
+         WHERE position = $1 AND message IS NOT NULL AND EXISTS ( \
+             SELECT 1 FROM croffle.channel_connections WHERE id = $3 AND revision = $4)",
     )
     .bind(position)
     .bind(counted)
+    .bind(&c.id)
+    .bind(c.revision)
     .execute(&state.pool)
     .await?
     .rows_affected()
@@ -640,6 +643,28 @@ mod tests {
         update(&db, &mut c).await;
         assert!(accept(&state, &stale, message("5", "late")).await.is_err());
         assert_eq!(rows(&db).await.len(), 3);
+        db.drop().await;
+    }
+
+    /// A message that arrives while the connection is being changed must not
+    /// wait for the next owner.
+    #[tokio::test]
+    async fn a_message_during_a_change_is_not_stored() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = slack('9');
+        store(&db, &mut c).await;
+        let mut change = db.pool.begin().await.expect("begin");
+        sqlx::query("UPDATE croffle.channel_connections SET revision = revision + 1")
+            .execute(&mut *change)
+            .await
+            .expect("change the connection");
+        let mut late = Box::pin(accept(&state, &c, message("1", "hello")));
+        let waited = time::timeout(Duration::from_millis(300), &mut late).await;
+        assert!(waited.is_err(), "it did not wait for the change");
+        change.commit().await.expect("commit");
+        assert_eq!(late.await, Err(Fault::Conflict));
+        assert!(rows(&db).await.is_empty());
         db.drop().await;
     }
 

@@ -1,10 +1,10 @@
 -- Conversations of managed channel connections
 -- (engine/src/channels/conversation.rs).
 --
--- Each thread, each sender in a channel or direct message, and each incoming
--- webhook as a whole is one conversation, shown to the owner in a chat of its
--- own as `channel` events. `key` names its place within the connection. A
--- chat never passes to another conversation; past a bound, none is added.
+-- Each thread, each sender in a channel or direct message, and each webhook
+-- event is one conversation, shown to the owner in a chat of its own as
+-- `channel` events. `key` names its place within the connection. Beyond a
+-- bound, a new conversation takes over the chat of the longest unused one.
 CREATE TABLE croffle.channel_conversations (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     connection_id text NOT NULL
@@ -14,14 +14,17 @@ CREATE TABLE croffle.channel_conversations (
     key text NOT NULL CHECK (octet_length(key) BETWEEN 1 AND 512),
     session_id bigint NOT NULL UNIQUE REFERENCES croffle.sessions (id),
     created_at timestamptz NOT NULL DEFAULT now(),
+    used_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (connection_id, bot_id, key)
 );
+
+CREATE INDEX channel_conversations_unused ON croffle.channel_conversations (bot_id, used_at);
 
 -- The recent messages an isolated turn may quote, apart from the event log
 -- because they expire: a conversation's own, the connection's posts outside
 -- any conversation, and, only while the connection's rules retain them,
--- messages nobody answered. Of a webhook event only the ID is kept, with no
--- text. Credential-shaped text is withheld before it gets here.
+-- messages nobody answered. Credential-shaped text is withheld before it
+-- gets here.
 CREATE TABLE croffle.channel_history (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     connection_id text NOT NULL

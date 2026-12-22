@@ -967,6 +967,29 @@ mod tests {
         let typing = json!({"op": "typing", "channel": ROOM});
         assert_eq!(run(&api, typing).await, Ok("typing".to_owned()));
         mock.take();
+
+        // Typing shows in the thread or direct message asked in, nowhere else.
+        for (target, place) in [
+            (json!({"channel": ROOM, "thread": "300"}), "300"),
+            (json!({"channel": FORUM, "thread": "350"}), "350"),
+            (json!({"channel": "500"}), "500"),
+        ] {
+            let call = format!("POST /channels/{place}/typing");
+            mock.answer(&call, 204, Value::Null);
+            let mut typing = target;
+            typing["op"] = json!("typing");
+            assert_eq!(run(&api, typing).await, Ok("typing".to_owned()));
+            assert_eq!(mock.names(), [format!("GET /channels/{place}"), call]);
+        }
+        for target in [
+            json!({"channel": ROOM, "thread": "301"}),
+            json!({"channel": "501"}),
+        ] {
+            let mut typing = target;
+            typing["op"] = json!("typing");
+            assert_eq!(run(&api, typing).await, Err(Fault::Forbidden));
+        }
+        assert!(mock.names().iter().all(|call| call.starts_with("GET ")));
         for (message, emoji) in [("201", "a/b"), ("201", ""), ("../1", "a")] {
             let react = json!({"op": "react", "channel": ROOM, "message": message, "emoji": emoji});
             assert_eq!(run(&api, react).await, Err(Fault::Invalid));

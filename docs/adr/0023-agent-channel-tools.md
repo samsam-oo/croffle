@@ -44,15 +44,28 @@
   and the handling of the vendors' disabled shells, is an implementation
   default drafted for M6 and recorded in `croffle-questions.md` item 33
   outside the repository; it is not accepted.
+- Amended in part by: [0046](0046-automatic-approval-by-default.md)
+  (proposed), only where item 4 makes a sensitive-looking post wait for
+  an `approval_requested` decision: that holds with
+  `CROFFLE_APPROVAL_MODE=manual`; in the default `auto` mode it is
+  recorded and sent like an ordinary post. The rest of this ADR stands.
 - Amended in part by: [0047](0047-chat-explorer-and-group-chats.md)
   (proposed), only in that a group chat's turns get no channel tools
   and no helper; channel messages still arrive in the default bot's
   primary chat. The rest of this ADR stands.
+- Amended in part by:
+  [0063](0063-group-chat-bots-with-direct-chat-tools.md) (proposed;
+  the owner directed on 2026-12-20 that a bot in a group chat has the
+  same permissions as in a direct chat): a group chat's turns get the
+  channel tools and the helper again, under the acting bot's approval
+  policy. Channel intake is unchanged.
 - Superseded in part by:
   [0076](0076-channel-connections-owned-by-one-bot.md) (proposed), only
   for the channel connections it adds: `/say`, `/react`, and `/recent`
   (items 2 and 5) do not reach them, and `/discord`, `/slack`, and
-  `/webhook` do. The rooms set through the environment are unchanged.
+  `/webhook` do. The rooms set through the environment are unchanged,
+  except that the three are refused in a room that a connection, even one
+  that is off, also names.
 
 ## Context
 
