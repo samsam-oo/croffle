@@ -79,6 +79,48 @@ message SendChat {
   int64 session_id = 1;
   // Message text. Must be non-empty and at most 16384 bytes of UTF-8.
   string text = 2;
+  // AI model, effort, and fast mode for this message only, chosen by the
+  // sending device. Absent uses the bot's saved AI choice. Without
+  // model_override.account_id it applies only to the first step of the
+  // bot's order, and only while that step's provider equals
+  // model_override.provider; otherwise the saved choice is used unchanged.
+  // With account_id the message runs on that account alone, as described
+  // there. Never changes settings and never affects fallback steps.
+  ChatModel model_override = 3;
+}
+
+// An AI provider, model, effort, fast mode, and optionally the account.
+message ChatModel {
+  // "codex" or "claude".
+  string provider = 1;
+  // Empty for the provider CLI's default model, or 1 to 96 ASCII
+  // characters: a letter or digit, then letters, digits, and "._:-".
+  // Must be empty when use_saved_model is true.
+  string model = 2;
+  // Reasoning effort. Absent follows the saved effort, or is Auto with
+  // account_id; empty is Auto (the CLI's default); otherwise a level as the
+  // account's CLI names it: 1 to 32 lowercase ASCII letters, digits, "_",
+  // and "-", starting with a letter. Which levels a model takes only the
+  // CLI knows.
+  optional string effort = 3;
+  // True keeps the saved model and overrides only effort or fast mode.
+  // Allowed only with an empty model, effort or fast present, and no
+  // account_id.
+  bool use_saved_model = 4;
+  // Fast mode. Absent follows the saved choice while the saved model stays,
+  // or is off with account_id; false turns it off. True needs a non-empty
+  // model, or use_saved_model. The engine runs fast mode only where the
+  // account's CLI reports it for the turn's model, and otherwise runs at
+  // standard speed.
+  optional bool fast = 5;
+  // The AI account to answer with, pinned for this message: 1 to
+  // 9007199254740991 (2^53 - 1, so JavaScript numbers hold it exactly).
+  // Absent keeps the bot's saved order. Present, the message runs only on
+  // that account with exactly this provider, model, effort, and fast mode,
+  // never on the bot's saved steps or their fallbacks; when the account is
+  // missing, of another provider, or signed out, the message fails without
+  // reaching any other account.
+  optional int64 account_id = 6;
 }
 
 // Answers a pending approval.
@@ -111,6 +153,12 @@ message Event {
   // of its session: its text is "<user cursor>:<offset>", both decimal, the
   // offset counted like "ai_boundary"'s. The turn goes on without a second
   // "ai_started", and a client shows that message at the offset.
+  // "ai_screen" follows right after a running turn's Computer Use action,
+  // input or observation, or browser action was sent to a node: its text is
+  // "<ai_started cursor>:<node id>", both decimal, for the node's desktop,
+  // and "<ai_started cursor>:<node id>:browser" for the browser of the
+  // event's bot on that node. A client may show that screen live and ignores
+  // a replayed one.
   // "ai_fallback" names the next account as "<provider>:<account id>".
   // "settings_changed" carries the changed setting key as its text.
   string kind = 2;
@@ -124,6 +172,11 @@ message Event {
   int64 approval_id = 6;
   // Device that caused the event, set by the engine. Must be positive.
   int64 actor_id = 7;
+  // When the engine appended the event, in Unix milliseconds, set by the
+  // engine: 0 to 8640000000000000 (the latest time a JavaScript Date
+  // holds). Zero means unknown: events logged before the engine recorded
+  // times carry it, and engines that predate this field never send it.
+  int64 created_at_ms = 8;
 }
 
 // Reports a failed request.
@@ -140,4 +193,8 @@ message Ready {
   // Log position the client is caught up to, or zero for an empty log. Must
   // not be negative.
   int64 cursor = 2;
+  // True when this engine honors ChatModel.account_id. An engine that does
+  // not would ignore the pinned account and answer with another one, so
+  // clients send account_id only after a Ready with this set.
+  bool chat_account_override = 3;
 }

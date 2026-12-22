@@ -3,9 +3,12 @@
 
 use croffle_proto::v1::envelope::Payload;
 use croffle_proto::v1::{
-    Authenticate, ChatMessage, Decide, Envelope, Error, Event, Hello, Ping, Ready, SendChat,
+    Authenticate, ChatMessage, ChatModel, Decide, Envelope, Error, Event, Hello, Ping, Ready,
+    SendChat,
 };
-use croffle_proto::{WireError, decode_envelope, encode_envelope};
+use croffle_proto::{
+    MAX_ACCOUNT_ID, MAX_CREATED_AT_MS, WireError, decode_envelope, encode_envelope,
+};
 
 const VECTORS: &str = include_str!("../testdata/envelope-vectors.txt");
 
@@ -47,7 +50,8 @@ fn decode_hex(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-/// An event of the streamed AI turn in bot 1, session 2, caused by device 9.
+/// An event of the streamed AI turn in bot 1, session 2, caused by device 9,
+/// logged at an unknown time, as engines before event times send it.
 fn turn_event(cursor: i64, kind: &str, text: &str) -> Payload {
     Payload::Event(Event {
         cursor,
@@ -57,6 +61,42 @@ fn turn_event(cursor: i64, kind: &str, text: &str) -> Payload {
         text: text.to_owned(),
         approval_id: 0,
         actor_id: 9,
+        created_at_ms: 0,
+    })
+}
+
+/// A "user" event "hi" at cursor 308 in bot 1, session 2, by device 9,
+/// appended at `created_at_ms`.
+fn timed_event(created_at_ms: i64) -> Payload {
+    Payload::Event(Event {
+        cursor: 308,
+        kind: "user".to_owned(),
+        bot_id: 1,
+        session_id: 2,
+        text: "hi".to_owned(),
+        approval_id: 0,
+        actor_id: 9,
+        created_at_ms,
+    })
+}
+
+fn chat_model(provider: &str, model: &str) -> ChatModel {
+    ChatModel {
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+        effort: None,
+        use_saved_model: false,
+        fast: None,
+        account_id: None,
+    }
+}
+
+/// A `SendChat` of "hi" in session 7 with `choice` as its model override.
+fn send_hi(choice: ChatModel) -> Payload {
+    Payload::SendChat(SendChat {
+        session_id: 7,
+        text: "hi".to_owned(),
+        model_override: Some(choice),
     })
 }
 
@@ -85,6 +125,42 @@ fn expected(name: &str) -> Envelope {
         "send-chat" => Payload::SendChat(SendChat {
             session_id: 7,
             text: "hi \u{2615}".to_owned(),
+            model_override: None,
+        }),
+        "send-chat-model" => Payload::SendChat(SendChat {
+            session_id: 7,
+            text: "hi \u{2615}".to_owned(),
+            model_override: Some(chat_model("claude", "sonnet")),
+        }),
+        "send-chat-model-auto" => send_hi(chat_model("codex", "")),
+        "send-chat-model-effort" => send_hi(ChatModel {
+            effort: Some("xhigh".to_owned()),
+            fast: Some(true),
+            ..chat_model("codex", "gpt-5.5")
+        }),
+        "send-chat-effort-auto" => send_hi(ChatModel {
+            effort: Some(String::new()),
+            ..chat_model("claude", "opus")
+        }),
+        "send-chat-saved-model" => send_hi(ChatModel {
+            effort: Some("low".to_owned()),
+            use_saved_model: true,
+            ..chat_model("claude", "")
+        }),
+        "send-chat-saved-model-fast" => send_hi(ChatModel {
+            use_saved_model: true,
+            fast: Some(false),
+            ..chat_model("codex", "")
+        }),
+        "send-chat-account" => send_hi(ChatModel {
+            effort: Some("high".to_owned()),
+            fast: Some(false),
+            account_id: Some(12),
+            ..chat_model("codex", "gpt-5.5")
+        }),
+        "send-chat-account-max" => send_hi(ChatModel {
+            account_id: Some(MAX_ACCOUNT_ID),
+            ..chat_model("claude", "")
         }),
         "decide-approve" => Payload::Decide(Decide {
             approval_id: 3,
@@ -102,6 +178,7 @@ fn expected(name: &str) -> Envelope {
             text: "hello".to_owned(),
             approval_id: 0,
             actor_id: 9,
+            created_at_ms: 0,
         }),
         "event-max-ids" => Payload::Event(Event {
             cursor: i64::MAX,
@@ -111,6 +188,7 @@ fn expected(name: &str) -> Envelope {
             text: "/run ls".to_owned(),
             approval_id: i64::MAX,
             actor_id: i64::MAX,
+            created_at_ms: 0,
         }),
         "event-ai-started" => turn_event(301, "ai_started", ""),
         "event-ai-delta" => turn_event(302, "ai_delta", "hel"),
@@ -126,17 +204,29 @@ fn expected(name: &str) -> Envelope {
             text: "bot.1.ai".to_owned(),
             approval_id: 0,
             actor_id: 9,
+            created_at_ms: 0,
         }),
+        // 2026-12-20T09:30:00Z.
+        "event-created-at" => timed_event(1_797_759_000_000),
+        "event-created-at-max" => timed_event(MAX_CREATED_AT_MS),
         "error" => Payload::Error(Error {
             code: "unauthorized".to_owned(),
         }),
+        // Engines before chat account overrides send Ready without field 3.
         "ready" => Payload::Ready(Ready {
             device_id: 5,
             cursor: 300,
+            chat_account_override: false,
         }),
         "ready-empty-log" => Payload::Ready(Ready {
             device_id: 5,
             cursor: 0,
+            chat_account_override: false,
+        }),
+        "ready-chat-account" => Payload::Ready(Ready {
+            device_id: 5,
+            cursor: 300,
+            chat_account_override: true,
         }),
         other => panic!("no expected message for vector {other:?}"),
     };
@@ -151,7 +241,7 @@ fn valid_vectors_round_trip_byte_for_byte() {
         .into_iter()
         .filter(|v| v.kind == "valid")
         .collect();
-    assert_eq!(valid.len(), 23, "every expected message has a vector");
+    assert_eq!(valid.len(), 34, "every expected message has a vector");
     for vector in valid {
         let message = expected(vector.name);
         assert_eq!(
@@ -220,12 +310,43 @@ fn retired_vectors_are_rejected() {
 }
 
 #[test]
+fn invalid_vectors_are_rejected_by_field() {
+    let invalid: Vec<_> = vectors()
+        .into_iter()
+        .filter(|v| v.kind == "invalid")
+        .collect();
+    assert_eq!(invalid.len(), 12);
+    for vector in invalid {
+        let field = match vector.name {
+            "send-chat-model-provider" => "provider",
+            "send-chat-model-name" => "model",
+            "send-chat-effort-name" => "effort",
+            "send-chat-saved-model-name"
+            | "send-chat-saved-model-empty"
+            | "send-chat-account-saved-model" => "use_saved_model",
+            "send-chat-fast-model" => "fast",
+            "send-chat-account-zero"
+            | "send-chat-account-negative"
+            | "send-chat-account-unsafe" => "account_id",
+            "event-created-at-negative" | "event-created-at-late" => "created_at_ms",
+            other => panic!("no expected field for invalid vector {other:?}"),
+        };
+        assert_eq!(
+            decode_envelope(&vector.bytes),
+            Err(WireError::InvalidField(field)),
+            "{} must be rejected by its {field}",
+            vector.name
+        );
+    }
+}
+
+#[test]
 fn vector_kinds_are_known() {
     for vector in vectors() {
         assert!(
             matches!(
                 vector.kind,
-                "valid" | "malformed" | "noncanonical" | "retired"
+                "valid" | "malformed" | "noncanonical" | "retired" | "invalid"
             ),
             "unknown kind {:?} for {}",
             vector.kind,
