@@ -16,6 +16,7 @@ name = "croffle-node"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22.1"
 cap-fs-ext = "4.0.3"
 cap-std = "4.0.3"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
@@ -33,8 +34,20 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 url = "2.5.9"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["std", "system"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = { version = "0.25.0", features = ["catalina", "highsierra"] }
+flate2 = "1.1.11"
+macos-accessibility-client = "0.0.2"
+screencapturekit = { version = "12.0.2", features = ["macos_14_0"] }
+xkeysym = "0.2.1"
+
 [dev-dependencies]
+flate2 = "1.1.11"
 tempfile = "3.27.0"
+xkeysym = "0.2.1"
 
 [lints]
 workspace = true
