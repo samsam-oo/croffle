@@ -1,29 +1,48 @@
-//! Discord adapter. [`Adapter::receive`] runs one Gateway WebSocket session
-//! (identify, or resume after a reconnect), heartbeats with ACK checks and
-//! delivers `MESSAGE_CREATE` events from the one configured channel. Replies
-//! and reactions go to that channel through the REST API.
+//! Discord adapter. [`Link`] runs one Gateway WebSocket session (identify, or
+//! resume after a reconnect), heartbeats with ACK checks and hands
+//! `MESSAGE_CREATE` events to a [`Handler`]; replies and reactions go through
+//! the REST API. [`Discord`] is the one channel configured by the
+//! environment, `managed` the connections stored in the database.
 //!
 //! The bot token is sent only to the configured Gateway or a reported resume
 //! URL on a `*.discord.gg` `wss` host, and to the configured REST API.
 //! Provider frames, URLs, and texts are never logged.
+
+mod managed;
 
 use std::ffi::OsString;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use reqwest::header::AUTHORIZATION;
+use reqwest::Method;
+use reqwest::header::{AUTHORIZATION, USER_AGENT};
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use url::Url;
+use zeroize::Zeroizing;
+
+pub(crate) use managed::{execute, listen, validate};
 
 use super::{Adapter, Command, Incoming, Sink};
 use crate::Fault;
 use crate::outbound::{self, Ws};
 
+#[cfg(test)]
+tokio::task_local! {
+    /// REST API base that [`validate`] and [`execute`] use instead of [`API`].
+    pub(crate) static TEST_API: Url;
+}
+
 const API: &str = "https://discord.com/api/v10";
+/// Discord may block requests without a `DiscordBot (url, version)` agent.
+const AGENT: &str = concat!(
+    "DiscordBot (https://github.com/samsam-oo/croffle, ",
+    env!("CARGO_PKG_VERSION"),
+    ")"
+);
 const GATEWAY: &str = "wss://gateway.discord.gg";
 const GATEWAY_QUERY: &str = "/?v=10&encoding=json";
 /// `GUILD_MESSAGES | DIRECT_MESSAGES | MESSAGE_CONTENT`; the last one is a
@@ -86,29 +105,40 @@ struct Session {
     user: String,
 }
 
-struct Discord {
+/// Receives what one Gateway session delivers, in order.
+#[async_trait::async_trait]
+trait Handler: Send + Sync {
+    /// The Gateway accepted the identify or resume of the bot `user`. An
+    /// error ends the session.
+    fn ready(&self, user: &str) -> Result<(), Fault>;
+    /// One `MESSAGE_CREATE` event from anyone, this bot (`user`) included.
+    /// After an error the session ends, and a resume replays the event.
+    async fn message(&self, data: &Value, user: Option<&str>) -> Result<(), Fault>;
+}
+
+/// One bot token and the only origins it is sent to.
+struct Link {
     client: reqwest::Client,
-    token: String,
-    room: String,
+    token: Zeroizing<String>,
     api: Url,
     /// Origin of the Gateway used to identify.
     gateway: String,
     handshake: Duration,
-    session: Mutex<Option<Session>>,
 }
 
-impl Discord {
+impl Link {
     fn new(
         client: reqwest::Client,
         token: String,
-        room: String,
         api: &str,
         gateway: &str,
         handshake: Duration,
     ) -> Result<Self, Fault> {
-        let token_ok =
-            token.len() <= MAX_TOKEN_BYTES && token.bytes().all(|b| b.is_ascii_graphic());
-        if !token_ok || !snowflake(&room) {
+        let token = Zeroizing::new(token);
+        if token.is_empty()
+            || token.len() > MAX_TOKEN_BYTES
+            || !token.bytes().all(|b| b.is_ascii_graphic())
+        {
             return Err(Fault::Invalid);
         }
         let api = Url::parse(api).map_err(|_| Fault::Invalid)?;
@@ -116,16 +146,33 @@ impl Discord {
         Ok(Self {
             client,
             token,
-            room,
             api,
             gateway: gateway.origin().ascii_serialization(),
             handshake,
-            session: Mutex::new(None),
         })
     }
 
-    fn saved(&self) -> std::sync::MutexGuard<'_, Option<Session>> {
-        self.session.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Sends one REST request. Callers validate every segment.
+    async fn call(
+        &self,
+        method: Method,
+        segments: &[&str],
+        body: Option<&Value>,
+    ) -> Result<Value, Fault> {
+        let mut url = self.api.clone();
+        url.path_segments_mut()
+            .map_err(|()| Fault::Invalid)?
+            .pop_if_empty()
+            .extend(segments);
+        let mut request = self
+            .client
+            .request(method, url)
+            .header(USER_AGENT, AGENT)
+            .header(AUTHORIZATION, format!("Bot {}", self.token.as_str()));
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        outbound::json(request).await
     }
 
     /// Origin of `raw` if it may receive the token: a `wss` host directly
@@ -154,7 +201,7 @@ impl Discord {
 
     /// Runs one Gateway session. `Ok` when Discord asks for a reconnect;
     /// `session` is cleared whenever it can no longer be resumed.
-    async fn run(&self, sink: &dyn Sink, session: &mut Option<Session>) -> Result<(), Fault> {
+    async fn run(&self, handler: &dyn Handler, session: &mut Option<Session>) -> Result<(), Fault> {
         let origin = session
             .as_ref()
             .map_or(self.gateway.as_str(), |saved| saved.url.as_str());
@@ -177,10 +224,10 @@ impl Discord {
 
         let start = match session {
             Some(saved) => json!({"op": 6, "d": {
-                "token": self.token, "session_id": saved.id, "seq": saved.seq,
+                "token": self.token.as_str(), "session_id": saved.id, "seq": saved.seq,
             }}),
             None => json!({"op": 2, "d": {
-                "token": self.token,
+                "token": self.token.as_str(),
                 "intents": INTENTS,
                 "large_threshold": 50,
                 "properties": {"os": std::env::consts::OS, "browser": "croffle", "device": "croffle"},
@@ -252,6 +299,7 @@ impl Discord {
                     let (Some(id), Some(me)) = (id, me) else {
                         return Err(Fault::Invalid);
                     };
+                    handler.ready(me)?;
                     let url = data["resume_gateway_url"]
                         .as_str()
                         .and_then(|raw| self.trusted(raw));
@@ -267,16 +315,17 @@ impl Discord {
                     });
                     ready_by = None;
                 }
-                Some("RESUMED") => ready_by = None,
-                Some("MESSAGE_CREATE") => {
-                    if let Some(message) = self.incoming(data, user.as_deref()) {
-                        sink.accept(Some(message), None).await?;
+                Some("RESUMED") => {
+                    if let Some(me) = user.as_deref() {
+                        handler.ready(me)?;
                     }
+                    ready_by = None;
                 }
+                Some("MESSAGE_CREATE") => handler.message(data, user.as_deref()).await?,
                 _ => {}
             }
             // Advanced only after the event is durably handled, so a resume
-            // replays anything the sink did not accept.
+            // replays anything the handler did not accept.
             if let Some(next) = payload["s"].as_u64() {
                 seq = Some(next);
                 if let Some(saved) = session.as_mut() {
@@ -285,38 +334,89 @@ impl Discord {
             }
         }
     }
+}
 
-    /// A conversation message in the configured channel from someone other
-    /// than a bot, a webhook, or this bot itself.
-    fn incoming(&self, data: &Value, user: Option<&str>) -> Option<Incoming> {
-        let author = &data["author"];
-        let author_id = author["id"].as_str()?;
-        let conversation = data["channel_id"].as_str() == Some(self.room.as_str())
-            && data["webhook_id"].is_null()
-            && author["bot"] != true
-            && author["system"] != true
-            && Some(author_id) != user
-            && data["type"]
-                .as_u64()
-                .is_some_and(|kind| TEXT_TYPES.contains(&kind));
-        let id = data["id"].as_str().filter(|id| snowflake(id))?;
-        let text = data["content"].as_str()?;
-        let bounded = !text.trim().is_empty() && text.chars().count() <= MAX_INCOMING_CHARS;
-        (conversation && bounded).then(|| Incoming {
-            id: id.to_owned(),
-            text: text.to_owned(),
+/// The one channel configured by the environment.
+struct Discord {
+    link: Link,
+    room: String,
+    session: Mutex<Option<Session>>,
+}
+
+impl Discord {
+    fn new(
+        client: reqwest::Client,
+        token: String,
+        room: String,
+        api: &str,
+        gateway: &str,
+        handshake: Duration,
+    ) -> Result<Self, Fault> {
+        if !snowflake(&room) {
+            return Err(Fault::Invalid);
+        }
+        Ok(Self {
+            link: Link::new(client, token, api, gateway, handshake)?,
+            room,
+            session: Mutex::new(None),
         })
     }
 
-    fn endpoint(&self, segments: &[&str]) -> Result<Url, Fault> {
-        let mut url = self.api.clone();
-        url.path_segments_mut()
-            .map_err(|_| Fault::Invalid)?
-            .pop_if_empty()
-            .extend(["channels", self.room.as_str()])
-            .extend(segments);
-        Ok(url)
+    fn saved(&self) -> std::sync::MutexGuard<'_, Option<Session>> {
+        self.session.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Hands the messages of one room to a [`Sink`].
+struct Room<'a> {
+    room: &'a str,
+    sink: &'a dyn Sink,
+}
+
+#[async_trait::async_trait]
+impl Handler for Room<'_> {
+    fn ready(&self, _user: &str) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    async fn message(&self, data: &Value, user: Option<&str>) -> Result<(), Fault> {
+        if data["channel_id"].as_str() != Some(self.room) {
+            return Ok(());
+        }
+        let Some(said) = said(data, user) else {
+            return Ok(());
+        };
+        let message = Incoming {
+            id: said.id.to_owned(),
+            text: said.text.to_owned(),
+        };
+        self.sink.accept(Some(message), None).await
+    }
+}
+
+/// What a person wrote in one `MESSAGE_CREATE` event.
+struct Said<'a> {
+    id: &'a str,
+    author: &'a str,
+    text: &'a str,
+}
+
+/// The bounded conversation message in `data`, or `None` when it comes from
+/// a bot, a webhook, or this bot itself (`user`).
+fn said<'a>(data: &'a Value, user: Option<&str>) -> Option<Said<'a>> {
+    let from = &data["author"];
+    let author = from["id"].as_str().filter(|id| snowflake(id))?;
+    let id = data["id"].as_str().filter(|id| snowflake(id))?;
+    let text = data["content"].as_str()?;
+    let conversation = data["webhook_id"].is_null()
+        && from["bot"] != true
+        && from["system"] != true
+        && Some(author) != user
+        && data["type"]
+            .as_u64()
+            .is_some_and(|kind| TEXT_TYPES.contains(&kind));
+    let bounded = !text.trim().is_empty() && text.chars().count() <= MAX_INCOMING_CHARS;
+    (conversation && bounded).then_some(Said { id, author, text })
 }
 
 #[async_trait::async_trait]
@@ -331,31 +431,45 @@ impl Adapter for Discord {
 
     async fn receive(&self, sink: &dyn Sink) -> Result<(), Fault> {
         let mut session = self.saved().clone();
-        let result = self.run(sink, &mut session).await;
+        let room = Room {
+            room: &self.room,
+            sink,
+        };
+        let result = self.link.run(&room, &mut session).await;
         *self.saved() = session;
         result
     }
 
     async fn send(&self, command: Command<'_>) -> Result<(), Fault> {
-        let request = match command {
+        let room = self.room.as_str();
+        let sent = match command {
             Command::Say(text) => {
                 if text.trim().is_empty() || text.chars().count() > MAX_SAY_CHARS {
                     return Err(Fault::Invalid);
                 }
                 // No mention of any user, role, or everyone is resolved.
                 let body = json!({"content": text, "allowed_mentions": {"parse": []}});
-                self.client.post(self.endpoint(&["messages"])?).json(&body)
+                self.link
+                    .call(Method::POST, &["channels", room, "messages"], Some(&body))
+                    .await
             }
             Command::React { message, emoji } => {
                 if !snowflake(message) || !reaction(emoji) {
                     return Err(Fault::Invalid);
                 }
-                let url = self.endpoint(&["messages", message, "reactions", emoji, "@me"])?;
-                self.client.put(url)
+                let path = [
+                    "channels",
+                    room,
+                    "messages",
+                    message,
+                    "reactions",
+                    emoji,
+                    "@me",
+                ];
+                self.link.call(Method::PUT, &path, None).await
             }
         };
-        let request = request.header(AUTHORIZATION, format!("Bot {}", self.token));
-        outbound::json(request).await.map(drop)
+        sent.map(drop)
     }
 }
 
@@ -710,7 +824,7 @@ mod tests {
     #[test]
     fn only_discord_or_configured_gateways_are_trusted() {
         let discord = adapter(GATEWAY, API);
-        let origin = |raw| discord.trusted(raw);
+        let origin = |raw| discord.link.trusted(raw);
         assert_eq!(
             origin("wss://gateway-us-east1-b.discord.gg").as_deref(),
             Some("wss://gateway-us-east1-b.discord.gg")

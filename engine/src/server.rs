@@ -198,17 +198,18 @@ fn admitting(
     Error = std::convert::Infallible,
     Future: Send + 'static,
 > {
-    service_fn(move |mut request: Request<Incoming>| {
-        let admitted = match ingress.admit(peer, request.headers_mut()) {
+    service_fn(move |request: Request<Incoming>| {
+        let (mut parts, body) = request.into_parts();
+        let admitted = match ingress.admit(peer, &parts.method, &parts.uri, &mut parts.headers) {
             Ok(client) => {
-                request.extensions_mut().insert(client);
-                Ok(inner.call(request))
+                parts.extensions.insert(client);
+                Ok(inner.call(Request::from_parts(parts, body)))
             }
             Err(denial) => {
                 // Same fields as the access log, plus the reason category;
                 // never addresses or header values.
                 tracing::info!(
-                    http.method = http::method_label(request.method()),
+                    http.method = http::method_label(&parts.method),
                     http.route = "<denied>",
                     http.status = 403_u16,
                     ingress.denial = denial.as_str(),

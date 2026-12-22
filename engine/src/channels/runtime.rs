@@ -1,0 +1,870 @@
+//! Runs the managed connections ([`registry`]): one background task per
+//! enabled connection, which keeps its provider session open and answers its
+//! messages one at a time.
+//!
+//! The supervisor compares the running tasks with the stored connections
+//! when a `settings_changed` event names them and every [`REFRESH`], which
+//! also notices a revoked sponsor. A changed, disabled, or deleted
+//! connection's task, a reply in progress included, has ended before a new
+//! one starts.
+//!
+//! [`accept`] stores a message (`croffle.channel_inbox`, migration `0044`)
+//! before the provider is told that it arrived, once however often it is
+//! delivered. Text of a sender or room the connection does not allow is
+//! never stored. The worker takes a message out of its row before it
+//! processes it, so a failure, a stop, or a crash can lose a reply but never
+//! repeat one. A message still waiting after [`EXPIRY`], or when its
+//! connection is disabled or changed so that it no longer allows the
+//! message, is dropped.
+//!
+//! Logs carry connection IDs and fault codes only. Run a single engine
+//! instance with connections enabled, as for the linked rooms.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use croffle_proto::MAX_CHAT_TEXT_BYTES;
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use sqlx::types::Json;
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+use tokio::time::{self, Instant, MissedTickBehavior};
+
+use super::policy::{self, Incoming};
+use super::registry::{self, Connection};
+use super::{MAX_BACKOFF, MIN_BACKOFF, STABLE, conversation, discord, slack};
+use crate::http::AppState;
+use crate::{Fault, guard};
+
+/// Longest webhook payload, in bytes; a longer one is refused, never cut.
+const MAX_HOOK_BYTES: usize = 64 * 1024;
+/// Most messages of one connection waiting at once.
+const MAX_WAITING: i64 = 100;
+/// How long a message may wait for its turn, in seconds.
+const EXPIRY: f64 = 30.0 * 60.0;
+/// How long a chat message is recognized as delivered before, in days. A
+/// webhook payload is for as long as its connection exists.
+const REMEMBERED: i32 = 30;
+/// Longest time between looks at the stored connections, and at a
+/// connection's waiting messages, when nothing wakes them.
+const REFRESH: Duration = Duration::from_secs(30);
+
+const CONNECTING: &str = "connecting";
+const CONNECTED: &str = "connected";
+const DISCONNECTED: &str = "disconnected";
+const DISABLED: &str = "disabled";
+const ERROR: &str = "error";
+
+/// What the rest of the engine sees of a running connection.
+struct Live {
+    status: &'static str,
+    /// Wakes the worker after a message was stored.
+    wake: Arc<Notify>,
+}
+
+/// The running connections by ID; IDs are random and never reused.
+static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Mutex::default);
+
+fn live() -> MutexGuard<'static, HashMap<String, Live>> {
+    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn set(id: &str, status: &'static str) {
+    if let Some(live) = live().get_mut(id) {
+        live.status = status;
+    }
+}
+
+/// `connecting`, `connected`, `disconnected` (will retry), `error` (will
+/// retry, but the provider or the stored secrets refused), or `disabled`,
+/// also for a connection whose sponsor was revoked or that does not exist.
+pub(crate) fn status(id: &str) -> String {
+    live()
+        .get(id)
+        .map_or(DISABLED, |live| live.status)
+        .to_owned()
+}
+
+/// Marks the provider session of `id` as established.
+pub(crate) fn connected(id: &str) {
+    set(id, CONNECTED);
+}
+
+/// Starts the supervisor, which runs until the engine stops. Call once.
+pub(crate) fn start(state: AppState) {
+    tokio::spawn(supervise(state));
+}
+
+async fn supervise(state: AppState) {
+    let mut wake = state.events.subscribe();
+    let mut tick = time::interval(REFRESH);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut running = HashMap::new();
+    let mut seen = state.events.latest().await.unwrap_or_default();
+    loop {
+        let due = tokio::select! {
+            _ = tick.tick() => Ok(true),
+            _ = wake.recv() => {
+                // One look covers every wake-up so far.
+                wake = wake.resubscribe();
+                changed(&state.pool, &mut seen).await
+            }
+        };
+        let done = match due {
+            // Each runs whether or not the other fails.
+            Ok(true) => {
+                let refreshed = refresh(&state, &mut running).await;
+                refreshed.and(sweep(&state.pool).await)
+            }
+            Ok(false) => Ok(()),
+            Err(fault) => Err(fault),
+        };
+        if let Err(fault) = done {
+            tracing::warn!(fault = %fault, "channel connections not refreshed");
+        }
+    }
+}
+
+/// Whether the connections changed after event `seen`, which moves to the
+/// newest event.
+async fn changed(pool: &PgPool, seen: &mut i64) -> Result<bool, Fault> {
+    let (newest, changed): (Option<i64>, Option<bool>) = sqlx::query_as(
+        "SELECT max(cursor), bool_or(kind = 'settings_changed' AND text = 'channel_connections') \
+         FROM croffle.events WHERE cursor > $1",
+    )
+    .bind(*seen)
+    .fetch_one(pool)
+    .await?;
+    *seen = newest.unwrap_or(*seen);
+    Ok(changed.unwrap_or(false))
+}
+
+struct Running {
+    revision: i64,
+    task: JoinHandle<()>,
+}
+
+/// Makes `running` match the stored connections. While the database does
+/// not answer, everything keeps running: each write checks again.
+async fn refresh(state: &AppState, running: &mut HashMap<String, Running>) -> Result<(), Fault> {
+    let mut wanted = HashMap::new();
+    let mut stopped = Vec::new();
+    for c in registry::list(&state.pool).await? {
+        let usable = if c.config.enabled {
+            registry::current(&state.pool, &c).await
+        } else {
+            Err(Fault::Forbidden)
+        };
+        match usable {
+            Ok(()) => {
+                wanted.insert(c.id.clone(), c);
+            }
+            Err(Fault::Unavailable) => return Err(Fault::Unavailable),
+            // Changed since the list was read; the event of that change
+            // brings the next refresh, and its messages still count.
+            Err(Fault::Conflict) => {}
+            Err(_) => stopped.push(c.id),
+        }
+    }
+    let ended: Vec<_> = running
+        .extract_if(|id, run| {
+            run.task.is_finished() || wanted.get(id).is_none_or(|c| c.revision != run.revision)
+        })
+        .collect();
+    for (id, run) in ended {
+        run.task.abort();
+        if run.task.await.is_err_and(|error| error.is_panic()) {
+            // The payload may quote message text.
+            tracing::error!(connection = id, "channel connection panicked");
+        }
+        if !wanted.contains_key(&id) {
+            live().remove(&id);
+        }
+    }
+    for (id, c) in wanted {
+        if let Entry::Vacant(entry) = running.entry(id) {
+            let revision = c.revision;
+            let wake = open(&c);
+            let task = tokio::spawn(run(state.clone(), c, wake));
+            entry.insert(Running { revision, task });
+        }
+    }
+    sqlx::query(
+        "UPDATE croffle.channel_inbox SET message = NULL \
+         WHERE message IS NOT NULL AND connection_id = ANY ($1)",
+    )
+    .bind(&stopped)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+/// Lists `c` as running; answers the signal that wakes its worker.
+fn open(c: &Connection) -> Arc<Notify> {
+    let mut live = live();
+    let live = live.entry(c.id.clone()).or_insert_with(|| Live {
+        status: CONNECTING,
+        wake: Arc::default(),
+    });
+    // A webhook has no session that could be down.
+    live.status = match c.config.provider.as_str() {
+        "discord" | "slack" => CONNECTING,
+        _ => CONNECTED,
+    };
+    Arc::clone(&live.wake)
+}
+
+/// Drops messages that waited too long and conversation text past its
+/// retention, and forgets chat messages no provider delivers again.
+async fn sweep(pool: &PgPool) -> Result<(), Fault> {
+    sqlx::query(
+        "UPDATE croffle.channel_inbox SET message = NULL \
+         WHERE message IS NOT NULL AND accepted_at <= now() - make_interval(secs => $1)",
+    )
+    .bind(EXPIRY)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "DELETE FROM croffle.channel_inbox \
+         WHERE digest IS NULL AND accepted_at <= now() - make_interval(days => $1)",
+    )
+    .bind(REMEMBERED)
+    .execute(pool)
+    .await?;
+    conversation::expire(pool).await
+}
+
+/// Everything one connection does, in one task, so ending it ends all.
+async fn run(state: AppState, c: Connection, wake: Arc<Notify>) {
+    match c.config.provider.as_str() {
+        "discord" | "slack" => {
+            tokio::join!(listen(&state, &c), work(&state, &c, &wake));
+        }
+        "incoming" => work(&state, &c, &wake).await,
+        // An outgoing webhook only sends, on request.
+        _ => std::future::pending().await,
+    }
+}
+
+/// Keeps the provider session of `c` open.
+async fn listen(state: &AppState, c: &Connection) {
+    let mut delay = MIN_BACKOFF;
+    loop {
+        set(&c.id, CONNECTING);
+        let started = Instant::now();
+        let ended = session(state, c).await;
+        set(&c.id, after(ended));
+        match ended {
+            Ok(()) => tracing::info!(connection = c.id, "channel session ended"),
+            Err(fault) => {
+                tracing::warn!(connection = c.id, fault = %fault, "channel session failed");
+            }
+        }
+        if started.elapsed() >= STABLE {
+            delay = MIN_BACKOFF;
+        }
+        time::sleep(delay).await;
+        delay = (delay * 2).min(MAX_BACKOFF);
+    }
+}
+
+/// The status between a session that ended like this and the next one.
+fn after(ended: Result<(), Fault>) -> &'static str {
+    match ended {
+        Ok(()) | Err(Fault::Unavailable | Fault::Limited) => DISCONNECTED,
+        Err(_) => ERROR,
+    }
+}
+
+async fn session(state: &AppState, c: &Connection) -> Result<(), Fault> {
+    registry::current(&state.pool, c).await?;
+    let secrets = registry::secrets(c)?;
+    if c.config.provider == "discord" {
+        discord::listen(state, c, &secrets).await
+    } else {
+        slack::listen(state, c, &secrets).await
+    }
+}
+
+/// Stores `m` for the worker of `c`. After `Ok` the provider may be told
+/// that it arrived; that is also the answer for a message stored before and
+/// for a chat message that is ignored: refused by [`policy::refusal`],
+/// without a usable ID, or past [`MAX_WAITING`]. After an error nothing is stored.
+///
+/// A webhook payload counts as the same when its text is, whatever its ID.
+/// For webhooks a sender that is not one is `Forbidden`, a bad ID or a text
+/// over [`MAX_HOOK_BYTES`] `Invalid`, and one past [`MAX_WAITING`] or the
+/// connection's rate `Limited`. A connection that changed or stopped fails
+/// as [`registry::current`] does. Credential-shaped text is stored as
+/// [`guard::WITHHELD`], and chat text is cut to [`MAX_CHAT_TEXT_BYTES`].
+pub(crate) async fn accept(state: &AppState, c: &Connection, mut m: Incoming) -> Result<(), Fault> {
+    let hook = c.config.provider == "incoming";
+    match policy::refusal(c, &m) {
+        None => {}
+        Some("invalid") if hook => return Err(Fault::Invalid),
+        Some(_) if hook => return Err(Fault::Forbidden),
+        Some(_) => return Ok(()),
+    }
+    let named = [Some(&m.id), Some(&m.room), m.thread.as_ref()]
+        .into_iter()
+        .flatten()
+        .all(|id| super::valid_id(id));
+    if hook && (!named || m.text.len() > MAX_HOOK_BYTES) {
+        return Err(Fault::Invalid);
+    }
+    if !named {
+        // Skipped rather than failed, so it cannot stall the session.
+        tracing::warn!(connection = c.id, "channel message without a usable id");
+        return Ok(());
+    }
+    // Of the text as sent: withheld texts are all alike.
+    let digest = hook.then(|| Sha256::digest(m.text.as_bytes()).to_vec());
+    if m.text.contains('\0') {
+        m.text = m.text.replace('\0', "\u{FFFD}");
+    }
+    m.text = guard::withhold(m.text);
+    if !hook && m.text.len() > MAX_CHAT_TEXT_BYTES {
+        m.text = super::fit(&m.text, MAX_CHAT_TEXT_BYTES).to_owned();
+    }
+    m.roles.retain(|role| c.config.roles.contains(role));
+
+    registry::current(&state.pool, c).await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('channel_inbox ' || $1, 0))")
+        .bind(&c.id)
+        .execute(&mut *tx)
+        .await?;
+    let (known, waiting): (bool, i64) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM croffle.channel_inbox \
+                        WHERE connection_id = $1 AND room = $2 AND message_id = $3) \
+             OR EXISTS (SELECT 1 FROM croffle.channel_inbox \
+                        WHERE connection_id = $1 AND digest = $4), \
+                (SELECT count(*) FROM croffle.channel_inbox \
+                 WHERE connection_id = $1 AND message IS NOT NULL)",
+    )
+    .bind(&c.id)
+    .bind(&m.room)
+    .bind(&m.id)
+    .bind(digest.as_deref())
+    .fetch_one(&mut *tx)
+    .await?;
+    if known {
+        return Ok(());
+    }
+    if waiting >= MAX_WAITING || hook && !within_rate(&mut *tx, c).await? {
+        tracing::warn!(connection = c.id, "channel message over the limit");
+        return if hook { Err(Fault::Limited) } else { Ok(()) };
+    }
+    sqlx::query(
+        "INSERT INTO croffle.channel_inbox \
+             (connection_id, room, message_id, digest, message, counted_at) \
+         VALUES ($1, $2, $3, $4, $5, CASE WHEN $6 THEN now() END)",
+    )
+    .bind(&c.id)
+    .bind(&m.room)
+    .bind(&m.id)
+    .bind(digest.as_deref())
+    .bind(Json(&m))
+    .bind(hook)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if let Some(live) = live().get(&c.id) {
+        live.wake.notify_one();
+    }
+    Ok(())
+}
+
+/// Whether `c` may answer another message this minute.
+async fn within_rate(db: impl sqlx::PgExecutor<'_>, c: &Connection) -> Result<bool, Fault> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) < $2 FROM croffle.channel_inbox \
+         WHERE connection_id = $1 AND counted_at > now() - interval '1 minute'",
+    )
+    .bind(&c.id)
+    .bind(i64::from(c.config.rate))
+    .fetch_one(db)
+    .await?)
+}
+
+/// Processes the waiting messages of `c`, oldest first, one at a time.
+async fn work(state: &AppState, c: &Connection, wake: &Notify) {
+    // Not left to `next`, which may first answer others for a long time.
+    if let Err(fault) = prune(&state.pool, c).await {
+        tracing::warn!(connection = c.id, fault = %fault, "channel inbox not pruned");
+    }
+    loop {
+        match next(state, c).await {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(fault) => {
+                tracing::warn!(connection = c.id, fault = %fault, "channel inbox not read");
+            }
+        }
+        // A message stored since the look above left a permit, so the wait
+        // ends at once; the timeout covers a failed look and expired waits.
+        let _ = time::timeout(REFRESH, wake.notified()).await;
+    }
+}
+
+/// Drops the waiting messages that `c`, as it is now, no longer allows.
+async fn prune(pool: &PgPool, c: &Connection) -> Result<(), Fault> {
+    let waiting: Vec<(i64, Json<Value>)> = sqlx::query_as(
+        "SELECT position, message - 'text' FROM croffle.channel_inbox \
+         WHERE connection_id = $1 AND message IS NOT NULL",
+    )
+    .bind(&c.id)
+    .fetch_all(pool)
+    .await?;
+    let refused: Vec<i64> = waiting
+        .into_iter()
+        .filter(|(_, Json(message))| {
+            Incoming::deserialize(message).map_or(true, |m| policy::refusal(c, &m).is_some())
+        })
+        .map(|(position, _)| position)
+        .collect();
+    if !refused.is_empty() {
+        sqlx::query("UPDATE croffle.channel_inbox SET message = NULL WHERE position = ANY ($1)")
+            .bind(&refused)
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Takes the oldest waiting message of `c` and processes it to its end;
+/// `false` when none may be taken now.
+async fn next(state: &AppState, c: &Connection) -> Result<bool, Fault> {
+    // A draining engine leaves its messages to the one that replaces it.
+    let Ok(_pass) = state.drain().automatic() else {
+        return Ok(false);
+    };
+    registry::current(&state.pool, c).await?;
+    let waiting: Option<(i64, Json<Value>)> = sqlx::query_as(
+        "SELECT position, message FROM croffle.channel_inbox \
+         WHERE connection_id = $1 AND message IS NOT NULL \
+           AND accepted_at > now() - make_interval(secs => $2) \
+         ORDER BY position LIMIT 1",
+    )
+    .bind(&c.id)
+    .bind(EXPIRY)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((position, Json(message))) = waiting else {
+        return Ok(false);
+    };
+    // The connection may have changed since the message was accepted.
+    let mut message = serde_json::from_value::<Incoming>(message)
+        .ok()
+        .filter(|m| policy::refusal(c, m).is_none());
+    let mut counted = false;
+    // Only what would be answered counts, so talk in a busy room does not
+    // use up the rate. A webhook was counted when it was accepted.
+    if c.config.provider != "incoming"
+        && let Some(m) = &message
+    {
+        counted = match policy::decide(&state.pool, c, m, true).await {
+            Ok(decision) => decision.action == "respond",
+            Err(Fault::Unavailable) => return Err(Fault::Unavailable),
+            Err(_) => false,
+        };
+        if counted && !within_rate(&state.pool, c).await? {
+            tracing::warn!(connection = c.id, "channel message over the limit");
+            counted = false;
+            message = None;
+        }
+    }
+    let claimed = sqlx::query(
+        "UPDATE croffle.channel_inbox \
+         SET message = NULL, counted_at = CASE WHEN $2 THEN now() ELSE counted_at END \
+         WHERE position = $1 AND message IS NOT NULL",
+    )
+    .bind(position)
+    .bind(counted)
+    .execute(&state.pool)
+    .await?
+    .rows_affected()
+        == 1;
+    if claimed
+        && let Some(m) = &message
+        && let Err(fault) = conversation::process(state, c, m).await
+    {
+        tracing::warn!(connection = c.id, fault = %fault, "channel message not processed");
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::testing::Database;
+    use super::*;
+
+    const ROOM: &str = "C0ROOM";
+    const USER: &str = "U0USER";
+    const SELF: &str = "U0SELF";
+
+    fn connection(id: char, mut config: Value) -> Connection {
+        config["name"] = "Test".into();
+        config["owner"] = 1.into();
+        config["enabled"] = true.into();
+        let webhook = matches!(config["provider"].as_str(), Some("incoming" | "outgoing"));
+        Connection {
+            id: id.to_string().repeat(32),
+            revision: 1,
+            sponsor: 1,
+            identity: if webhook { "" } else { SELF }.to_owned(),
+            generation: id.to_string().repeat(64),
+            config: serde_json::from_value(config).expect("config"),
+        }
+    }
+
+    fn slack(id: char) -> Connection {
+        let rules = json!({ "receive_only": false });
+        connection(
+            id,
+            json!({ "provider": "slack", "rooms": [ROOM], "users": [USER], "rules": rules }),
+        )
+    }
+
+    fn message(id: &str, text: &str) -> Incoming {
+        Incoming {
+            id: id.to_owned(),
+            room: ROOM.to_owned(),
+            sender: USER.to_owned(),
+            text: text.to_owned(),
+            ..Incoming::default()
+        }
+    }
+
+    fn delivery(id: &str, text: &str) -> Incoming {
+        Incoming {
+            room: "hook".to_owned(),
+            sender: "webhook".to_owned(),
+            ..message(id, text)
+        }
+    }
+
+    /// Stores `c` past the registry, which would ask the provider about it.
+    async fn store(db: &Database, c: &mut Connection) {
+        c.sponsor = db.pair().await;
+        sqlx::query(
+            "INSERT INTO croffle.channel_connections \
+                 (id, revision, sponsor, identity, generation, config) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(&c.id)
+        .bind(c.revision)
+        .bind(c.sponsor)
+        .bind(&c.identity)
+        .bind(&c.generation)
+        .bind(Json(&c.config))
+        .execute(&db.pool)
+        .await
+        .expect("store the connection");
+    }
+
+    async fn update(db: &Database, c: &mut Connection) {
+        c.revision += 1;
+        sqlx::query(
+            "UPDATE croffle.channel_connections SET revision = $2, config = $3 WHERE id = $1",
+        )
+        .bind(&c.id)
+        .bind(c.revision)
+        .bind(Json(&c.config))
+        .execute(&db.pool)
+        .await
+        .expect("update the connection");
+    }
+
+    /// The ID and waiting text of every row, in order.
+    async fn rows(db: &Database) -> Vec<(String, Option<String>)> {
+        sqlx::query_as(
+            "SELECT message_id, message ->> 'text' FROM croffle.channel_inbox ORDER BY position",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .expect("inbox")
+    }
+
+    fn row(id: &str, text: Option<&str>) -> (String, Option<String>) {
+        (id.to_owned(), text.map(str::to_owned))
+    }
+
+    #[test]
+    fn only_refusals_are_errors() {
+        assert_eq!(after(Ok(())), DISCONNECTED);
+        assert_eq!(after(Err(Fault::Unavailable)), DISCONNECTED);
+        assert_eq!(after(Err(Fault::Unauthorized)), ERROR);
+    }
+
+    #[tokio::test]
+    async fn a_message_is_stored_once_and_without_refused_text() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = slack('1');
+        store(&db, &mut c).await;
+
+        let secret = format!("Authorization: Bearer {}", "Ab1".repeat(8));
+        let stranger = Incoming {
+            sender: "U0OTHER".to_owned(),
+            ..message("4", "private")
+        };
+        for m in [
+            message("1", "first"),
+            message("1", "again"),
+            message("2", "nul \0"),
+            message("3", &secret),
+            stranger,
+            message("not an id", "skipped"),
+        ] {
+            assert_eq!(accept(&state, &c, m).await, Ok(()));
+        }
+        assert_eq!(
+            rows(&db).await,
+            [
+                row("1", Some("first")),
+                row("2", Some("nul \u{FFFD}")),
+                row("3", Some(guard::WITHHELD)),
+            ]
+        );
+
+        // A session of an earlier revision must not acknowledge anything.
+        let stale = c.clone();
+        update(&db, &mut c).await;
+        assert!(accept(&state, &stale, message("5", "late")).await.is_err());
+        assert_eq!(rows(&db).await.len(), 3);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_replayed_payload_and_one_over_the_rate_are_refused() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = connection('2', json!({ "provider": "incoming", "rate": 2 }));
+        store(&db, &mut c).await;
+
+        assert_eq!(
+            accept(&state, &c, delivery("a", r#"{"n":1}"#)).await,
+            Ok(())
+        );
+        // Neither the ID nor the payload runs twice, also once processed.
+        sqlx::query("UPDATE croffle.channel_inbox SET message = NULL")
+            .execute(&db.pool)
+            .await
+            .expect("claim");
+        for replay in [delivery("a", r#"{"n":2}"#), delivery("b", r#"{"n":1}"#)] {
+            assert_eq!(accept(&state, &c, replay).await, Ok(()));
+        }
+        assert_eq!(rows(&db).await, [row("a", None)]);
+
+        assert_eq!(
+            accept(&state, &c, delivery("c", r#"{"n":3}"#)).await,
+            Ok(())
+        );
+        let over = delivery("d", r#"{"n":4}"#);
+        assert_eq!(accept(&state, &c, over.clone()).await, Err(Fault::Limited));
+        sqlx::query("UPDATE croffle.channel_inbox SET counted_at = now() - interval '2 minutes'")
+            .execute(&db.pool)
+            .await
+            .expect("a minute later");
+        assert_eq!(
+            accept(&state, &c, over).await,
+            Ok(()),
+            "a refused one may come again"
+        );
+
+        let long = delivery("e", &"x".repeat(MAX_HOOK_BYTES + 1));
+        assert_eq!(accept(&state, &c, long).await, Err(Fault::Invalid));
+        let posing = message("f", "{}");
+        assert_eq!(accept(&state, &c, posing).await, Err(Fault::Forbidden));
+
+        // Payloads stay known for good, chat messages do not.
+        sqlx::query("UPDATE croffle.channel_inbox SET accepted_at = now() - interval '1 year'")
+            .execute(&db.pool)
+            .await
+            .expect("a year later");
+        sweep(&db.pool).await.expect("sweep");
+        assert_eq!(
+            rows(&db).await,
+            [row("a", None), row("c", None), row("d", None)]
+        );
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn waiting_messages_are_dropped_when_late_or_no_longer_allowed() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = slack('3');
+        store(&db, &mut c).await;
+
+        for id in ["1", "2"] {
+            let m = message(id, "hello");
+            accept(&state, &c, m).await.expect("accept");
+        }
+        sqlx::query(
+            "UPDATE croffle.channel_inbox SET accepted_at = now() - interval '1 hour' \
+             WHERE message_id = '1'",
+        )
+        .execute(&db.pool)
+        .await
+        .expect("an hour later");
+        c.config.users.clear();
+        update(&db, &mut c).await;
+        assert_eq!(
+            next(&state, &c).await,
+            Ok(true),
+            "the second is taken and dropped"
+        );
+        assert_eq!(rows(&db).await, [row("1", Some("hello")), row("2", None)]);
+        assert_eq!(
+            next(&state, &c).await,
+            Ok(false),
+            "the first is too old to take"
+        );
+        sweep(&db.pool).await.expect("sweep");
+        assert_eq!(rows(&db).await, [row("1", None), row("2", None)]);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_change_drops_only_what_it_no_longer_allows() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = slack('8');
+        c.config.users.push("U0GONE".to_owned());
+        store(&db, &mut c).await;
+        let gone = Incoming {
+            sender: "U0GONE".to_owned(),
+            ..message("2", "private")
+        };
+        for m in [message("1", "hello"), gone] {
+            accept(&state, &c, m).await.expect("accept");
+        }
+        c.config.users.pop();
+        update(&db, &mut c).await;
+        prune(&db.pool, &c).await.expect("prune");
+        assert_eq!(rows(&db).await, [row("1", Some("hello")), row("2", None)]);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_mention_over_the_rate_is_dropped_uncounted() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = slack('4');
+        c.config.rate = 1;
+        store(&db, &mut c).await;
+        for id in ["1", "2"] {
+            let m = Incoming {
+                mentioned: true,
+                ..message(id, "hello")
+            };
+            accept(&state, &c, m).await.expect("accept");
+        }
+        sqlx::query(
+            "UPDATE croffle.channel_inbox SET message = NULL, counted_at = now() \
+             WHERE message_id = '1'",
+        )
+        .execute(&db.pool)
+        .await
+        .expect("answer the first");
+        assert_eq!(next(&state, &c).await, Ok(true));
+        assert_eq!(rows(&db).await, [row("1", None), row("2", None)]);
+        let counted: i64 =
+            sqlx::query_scalar("SELECT count(counted_at) FROM croffle.channel_inbox")
+                .fetch_one(&db.pool)
+                .await
+                .expect("count");
+        assert_eq!(counted, 1);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_draining_engine_leaves_messages_waiting() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = slack('5');
+        store(&db, &mut c).await;
+        accept(&state, &c, message("1", "hello"))
+            .await
+            .expect("accept");
+        state.drain().finish().await;
+        assert_eq!(next(&state, &c).await, Ok(false));
+        assert_eq!(rows(&db).await, [row("1", Some("hello"))]);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn tasks_follow_the_stored_connections() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = connection('6', json!({ "provider": "outgoing" }));
+        store(&db, &mut c).await;
+        let mut running = HashMap::new();
+        assert_eq!(status(&c.id), DISABLED);
+
+        refresh(&state, &mut running).await.expect("start");
+        assert_eq!(status(&c.id), CONNECTED);
+        let first = running[&c.id].task.id();
+        refresh(&state, &mut running).await.expect("no change");
+        assert_eq!(running[&c.id].task.id(), first, "started once");
+
+        update(&db, &mut c).await;
+        refresh(&state, &mut running).await.expect("change");
+        assert_eq!(running.len(), 1);
+        assert_ne!(running[&c.id].task.id(), first, "restarted");
+        assert_eq!(status(&c.id), CONNECTED);
+
+        // Revoking the sponsor changes no connection, but stops this one.
+        state.auth.revoke(c.sponsor).await.expect("revoke");
+        refresh(&state, &mut running).await.expect("revoked");
+        assert!(running.is_empty());
+        assert_eq!(status(&c.id), DISABLED);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn disabling_drops_the_waiting_messages() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = slack('7');
+        store(&db, &mut c).await;
+        accept(&state, &c, message("1", "hello"))
+            .await
+            .expect("accept");
+        c.config.enabled = false;
+        update(&db, &mut c).await;
+        let mut running = HashMap::new();
+        refresh(&state, &mut running).await.expect("refresh");
+        assert!(running.is_empty());
+        assert_eq!(rows(&db).await, [row("1", None)]);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn only_events_about_connections_count_as_a_change() {
+        let db = Database::create().await;
+        let device = db.pair().await;
+        let events = crate::events::Events::new(db.pool.clone());
+        let mut seen = 0;
+        for (text, expected) in [("mcp.servers", false), ("channel_connections", true)] {
+            let event = croffle_proto::v1::Event {
+                kind: "settings_changed".to_owned(),
+                text: text.to_owned(),
+                ..croffle_proto::v1::Event::default()
+            };
+            events.append(device, event).await.expect("append");
+            assert_eq!(changed(&db.pool, &mut seen).await, Ok(expected), "{text}");
+        }
+        assert_eq!(changed(&db.pool, &mut seen).await, Ok(false), "seen before");
+        db.drop().await;
+    }
+}

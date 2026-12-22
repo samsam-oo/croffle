@@ -7,6 +7,13 @@
 //! Replies use `chat.postMessage` and `reactions.add` (bot token) for the
 //! configured room only. URLs, tokens, frames, and provider error text are
 //! never logged.
+//!
+//! The `managed` module serves the connections kept in the database with the
+//! same Web API calls and Socket Mode session.
+
+mod managed;
+
+pub(crate) use managed::{execute, listen, validate};
 
 use std::ffi::OsString;
 use std::sync::Arc;
@@ -21,8 +28,8 @@ use url::{Host, Url};
 use zeroize::Zeroizing;
 
 use super::{Adapter, Command, Incoming, Sink};
-use crate::Fault;
 use crate::outbound::{self, Ws};
+use crate::{Fault, guard};
 
 const API: &str = "https://slack.com/api/";
 const SOCKET_DOMAIN: &str = ".slack.com";
@@ -35,12 +42,30 @@ const MAX_SAY_CHARS: usize = 4000;
 const MAX_TOKEN_BYTES: usize = 256;
 const MAX_ENVELOPE_ID_BYTES: usize = 128;
 
+#[cfg(test)]
+tokio::task_local! {
+    /// Web API base of a loopback mock; managed connections reach no other
+    /// API in tests.
+    pub(crate) static TEST_API: Url;
+}
+
 pub struct Slack {
-    client: reqwest::Client,
+    api: Api,
     bot: Zeroizing<String>,
     app: Zeroizing<String>,
     room: String,
-    api: Url,
+}
+
+/// The Web API; callers name the token of each call.
+struct Api {
+    client: reqwest::Client,
+    url: Url,
+    idle: Duration,
+}
+
+/// One open Socket Mode session.
+struct Link {
+    ws: Ws,
     idle: Duration,
 }
 
@@ -90,12 +115,10 @@ fn from_lookup(
         return Err(Fault::Invalid);
     }
     Ok(Some(Slack {
-        client,
+        api: Api::new(client)?,
         bot,
         app,
         room: room.to_owned(),
-        api: Url::parse(API).map_err(|_| Fault::Invalid)?,
-        idle: IDLE,
     }))
 }
 
@@ -105,8 +128,13 @@ fn token(value: &str) -> bool {
 
 /// Public (`C…`) or private (`G…`) channel ID.
 fn channel(value: &str) -> bool {
+    object(value, b"CG")
+}
+
+/// Slack object ID whose first letter is one of `kinds`.
+fn object(value: &str, kinds: &[u8]) -> bool {
     let mut bytes = value.bytes();
-    matches!(bytes.next(), Some(b'C' | b'G'))
+    bytes.next().is_some_and(|kind| kinds.contains(&kind))
         && (9..=24).contains(&value.len())
         && bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
@@ -151,10 +179,47 @@ fn unescape(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// Message text as people typed it, bounded; `None` when blank. Withheld
+/// before a cut could hide a credential from later checks.
+fn plain(raw: &str) -> Option<String> {
+    let mut text = unescape(raw).replace('\0', "");
+    if text.trim().is_empty() {
+        return None;
+    }
+    if text.len() > MAX_CHAT_TEXT_BYTES {
+        text = guard::withhold(text);
+        text.truncate(text.floor_char_boundary(MAX_CHAT_TEXT_BYTES));
+    }
+    Some(text)
+}
+
+/// `chat.postMessage` body posting `text` literally.
+fn say(room: &str, text: &str) -> Result<Value, Fault> {
+    if text.trim().is_empty() || text.chars().count() > MAX_SAY_CHARS {
+        return Err(Fault::Invalid);
+    }
+    Ok(json!({
+        "channel": room,
+        "text": escape(text),
+        "mrkdwn": false,
+        "unfurl_links": false,
+        "unfurl_media": false,
+    }))
+}
+
+/// `reactions.add` and `reactions.remove` body.
+fn reaction(room: &str, message: &str, emoji: &str) -> Result<Value, Fault> {
+    let name = emoji_name(emoji).ok_or(Fault::Invalid)?;
+    if !timestamp(message) {
+        return Err(Fault::Invalid);
+    }
+    Ok(json!({ "channel": room, "timestamp": message, "name": name }))
+}
+
 /// Checks a Web API reply; provider error text maps to a category only.
-fn ok(reply: &Value) -> Result<&Value, Fault> {
+fn ok(reply: &Value) -> Result<(), Fault> {
     if reply.get("ok") == Some(&Value::Bool(true)) {
-        return Ok(reply);
+        return Ok(());
     }
     Err(match reply.get("error").and_then(Value::as_str) {
         Some(
@@ -166,12 +231,18 @@ fn ok(reply: &Value) -> Result<&Value, Fault> {
             | "is_archived"
             | "missing_scope"
             | "restricted_action"
+            | "messages_tab_disabled"
             | "not_allowed_token_type",
         ) => Fault::Forbidden,
         Some("ratelimited") => Fault::Limited,
-        Some("already_reacted") => Fault::Conflict,
+        Some("already_reacted" | "no_reaction") => Fault::Conflict,
         Some(
-            "message_not_found" | "invalid_name" | "msg_too_long" | "no_text"
+            "message_not_found"
+            | "thread_not_found"
+            | "cannot_reply_to_message"
+            | "invalid_name"
+            | "msg_too_long"
+            | "no_text"
             | "too_many_reactions",
         ) => Fault::Invalid,
         _ => Fault::Unavailable,
@@ -193,20 +264,49 @@ fn incoming(payload: &Value, room: &str) -> Option<Incoming> {
         return None;
     }
     let id = field("ts").filter(|ts| timestamp(ts))?;
-    let mut text = unescape(field("text")?).replace('\0', "");
-    if text.trim().is_empty() {
-        return None;
-    }
-    text.truncate(text.floor_char_boundary(MAX_CHAT_TEXT_BYTES));
     Some(Incoming {
         id: id.to_owned(),
-        text,
+        text: plain(field("text")?)?,
     })
 }
 
-impl Slack {
-    fn method(&self, name: &str) -> Result<Url, Fault> {
-        self.api.join(name).map_err(|_| Fault::Invalid)
+impl Api {
+    fn new(client: reqwest::Client) -> Result<Self, Fault> {
+        Ok(Self {
+            client,
+            url: Url::parse(API).map_err(|_| Fault::Invalid)?,
+            idle: IDLE,
+        })
+    }
+
+    /// Calls Web API method `name` once and returns its successful reply.
+    async fn call(&self, token: &str, name: &str, body: Option<&Value>) -> Result<Value, Fault> {
+        let url = self.url.join(name).map_err(|_| Fault::Invalid)?;
+        let mut request = self.client.post(url).bearer_auth(token);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let reply = outbound::json(request).await?;
+        ok(&reply)?;
+        Ok(reply)
+    }
+
+    /// Asks for a one-use socket URL with the app-level token.
+    async fn ticket(&self, app: &str) -> Result<Zeroizing<String>, Fault> {
+        let reply = self.call(app, "apps.connections.open", None).await?;
+        let url = reply
+            .get("url")
+            .and_then(Value::as_str)
+            .ok_or(Fault::Unavailable)?;
+        self.socket_url(url).map(Zeroizing::new)
+    }
+
+    async fn open(&self, app: &str) -> Result<Link, Fault> {
+        let url = self.ticket(app).await?;
+        Ok(Link {
+            ws: outbound::connect(&url).await?,
+            idle: self.idle,
+        })
     }
 
     /// Accepts only the provider's WebSocket hosts: `wss` on a `slack.com`
@@ -214,13 +314,13 @@ impl Slack {
     /// point back at their own loopback host and port.
     fn socket_url(&self, raw: &str) -> Result<String, Fault> {
         let url = Url::parse(raw).map_err(|_| Fault::Unavailable)?;
-        let trusted = if self.api.scheme() == "https" {
+        let trusted = if self.url.scheme() == "https" {
             url.scheme() == "wss"
                 && url.port().is_none()
                 && matches!(url.host(), Some(Host::Domain(host))
                     if host.strip_suffix(SOCKET_DOMAIN).is_some_and(|sub| !sub.is_empty()))
         } else {
-            url.scheme() == "ws" && url.host() == self.api.host() && url.port() == self.api.port()
+            url.scheme() == "ws" && url.host() == self.url.host() && url.port() == self.url.port()
         };
         if !trusted
             || !url.username().is_empty()
@@ -231,62 +331,97 @@ impl Slack {
         }
         Ok(url.into())
     }
+}
 
-    /// One connected session: returns `Ok` when Slack asks to reconnect.
-    async fn session(&self, ws: &mut Ws, sink: &dyn Sink) -> Result<(), Fault> {
-        let mut hello = false;
+impl Link {
+    /// Waits for the frame that starts every session.
+    async fn hello(&mut self) -> Result<(), Fault> {
+        match self.frame(false).await?.get("type").and_then(Value::as_str) {
+            Some("hello") => Ok(()),
+            _ => Err(Fault::Unavailable),
+        }
+    }
+
+    /// The next envelope to [`Link::ack`], or `None` when Slack asks to
+    /// reconnect.
+    async fn next(&mut self) -> Result<Option<Value>, Fault> {
+        loop {
+            let envelope = self.frame(true).await?;
+            let field = |name: &str| envelope.get(name).and_then(Value::as_str);
+            if field("type") == Some("disconnect") {
+                return match field("reason") {
+                    Some("refresh_requested" | "warning") => Ok(None),
+                    _ => Err(Fault::Unavailable),
+                };
+            }
+            match field("envelope_id") {
+                None => {}
+                Some(id) if id.is_empty() || id.len() > MAX_ENVELOPE_ID_BYTES => {
+                    return Err(Fault::Unavailable);
+                }
+                Some(_) => return Ok(Some(envelope)),
+            }
+        }
+    }
+
+    async fn ack(&mut self, envelope: &Value) -> Result<(), Fault> {
+        let ack = json!({ "envelope_id": envelope.get("envelope_id") }).to_string();
+        self.write(Message::Text(ack.into())).await
+    }
+
+    /// The next JSON frame. With `probe`, a silent period pings once before
+    /// giving up.
+    async fn frame(&mut self, probe: bool) -> Result<Value, Fault> {
         let mut probing = false;
         loop {
-            let frame = match timeout(self.idle, ws.next()).await {
-                Err(_) if hello && !probing => {
+            let frame = match timeout(self.idle, self.ws.next()).await {
+                Err(_) if probe && !probing => {
                     probing = true;
-                    write(ws, Message::Ping(Default::default())).await?;
+                    self.write(Message::Ping(Default::default())).await?;
                     continue;
                 }
                 Ok(Some(Ok(frame))) => frame,
                 Err(_) | Ok(None | Some(Err(_))) => return Err(Fault::Unavailable),
             };
             probing = false;
-            let text = match frame {
-                Message::Text(text) => text,
-                Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
+            match frame {
+                Message::Text(text) => {
+                    return serde_json::from_str(&text).map_err(|_| Fault::Unavailable);
+                }
+                Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
                 Message::Binary(_) | Message::Close(_) => return Err(Fault::Unavailable),
-            };
-            let envelope: Value = serde_json::from_str(&text).map_err(|_| Fault::Unavailable)?;
-            match envelope.get("type").and_then(Value::as_str) {
-                Some("hello") => hello = true,
-                Some("disconnect") => {
-                    return match envelope.get("reason").and_then(Value::as_str) {
-                        Some("refresh_requested" | "warning") if hello => Ok(()),
-                        _ => Err(Fault::Unavailable),
-                    };
-                }
-                _ if !hello => return Err(Fault::Unavailable),
-                _ => {
-                    let Some(id) = envelope.get("envelope_id").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    if id.is_empty() || id.len() > MAX_ENVELOPE_ID_BYTES {
-                        return Err(Fault::Unavailable);
-                    }
-                    if let Some(message) = envelope
-                        .get("payload")
-                        .and_then(|payload| incoming(payload, &self.room))
-                    {
-                        sink.accept(Some(message), None).await?;
-                    }
-                    let ack = json!({ "envelope_id": id }).to_string();
-                    write(ws, Message::Text(ack.into())).await?;
-                }
             }
         }
     }
+
+    async fn write(&mut self, message: Message) -> Result<(), Fault> {
+        match timeout(WRITE, self.ws.send(message)).await {
+            Ok(Ok(())) => Ok(()),
+            Err(_) | Ok(Err(_)) => Err(Fault::Unavailable),
+        }
+    }
+
+    /// Best effort: the session result stands whether or not the peer takes
+    /// the close frame.
+    async fn close(mut self) {
+        let _ = timeout(WRITE, self.ws.close(None)).await;
+    }
 }
 
-async fn write(ws: &mut Ws, message: Message) -> Result<(), Fault> {
-    match timeout(WRITE, ws.send(message)).await {
-        Ok(Ok(())) => Ok(()),
-        Err(_) | Ok(Err(_)) => Err(Fault::Unavailable),
+impl Slack {
+    /// One connected session: returns `Ok` when Slack asks to reconnect.
+    async fn session(&self, link: &mut Link, sink: &dyn Sink) -> Result<(), Fault> {
+        link.hello().await?;
+        while let Some(envelope) = link.next().await? {
+            if let Some(message) = envelope
+                .get("payload")
+                .and_then(|payload| incoming(payload, &self.room))
+            {
+                sink.accept(Some(message), None).await?;
+            }
+            link.ack(&envelope).await?;
+        }
+        Ok(())
     }
 }
 
@@ -301,54 +436,20 @@ impl Adapter for Slack {
     }
 
     async fn receive(&self, sink: &dyn Sink) -> Result<(), Fault> {
-        let request = self
-            .client
-            .post(self.method("apps.connections.open")?)
-            .bearer_auth(self.app.as_str());
-        let reply = outbound::json(request).await?;
-        let url = ok(&reply)?
-            .get("url")
-            .and_then(Value::as_str)
-            .ok_or(Fault::Unavailable)?;
-        let url = Zeroizing::new(self.socket_url(url)?);
-        let mut ws = outbound::connect(&url).await?;
-        let result = self.session(&mut ws, sink).await;
-        // Best effort: the session result stands whether or not the peer
-        // takes the close frame.
-        let _ = timeout(WRITE, ws.close(None)).await;
+        let mut link = self.api.open(&self.app).await?;
+        let result = self.session(&mut link, sink).await;
+        link.close().await;
         result
     }
 
     async fn send(&self, command: Command<'_>) -> Result<(), Fault> {
         let (method, body) = match command {
-            Command::Say(text) => {
-                if text.trim().is_empty() || text.chars().count() > MAX_SAY_CHARS {
-                    return Err(Fault::Invalid);
-                }
-                let body = json!({
-                    "channel": self.room,
-                    "text": escape(text),
-                    "mrkdwn": false,
-                    "unfurl_links": false,
-                    "unfurl_media": false,
-                });
-                ("chat.postMessage", body)
-            }
+            Command::Say(text) => ("chat.postMessage", say(&self.room, text)?),
             Command::React { message, emoji } => {
-                let name = emoji_name(emoji).ok_or(Fault::Invalid)?;
-                if !timestamp(message) {
-                    return Err(Fault::Invalid);
-                }
-                let body = json!({ "channel": self.room, "timestamp": message, "name": name });
-                ("reactions.add", body)
+                ("reactions.add", reaction(&self.room, message, emoji)?)
             }
         };
-        let request = self
-            .client
-            .post(self.method(method)?)
-            .bearer_auth(self.bot.as_str())
-            .json(&body);
-        match ok(&outbound::json(request).await?) {
+        match self.api.call(&self.bot, method, Some(&body)).await {
             Ok(_) => Ok(()),
             // Reacting twice leaves the reaction in place.
             Err(Fault::Conflict) => Ok(()),
@@ -374,13 +475,13 @@ mod tests {
     use super::*;
     use crate::ingress::IngressPolicy;
 
-    const ROOM: &str = "C0TESTROOM";
+    pub(super) const ROOM: &str = "C0TESTROOM";
     const BOT: &str = "test-bot-credential";
     const APP: &str = "test-app-credential";
-    const HELLO: &str = r#"{"type":"hello","num_connections":1}"#;
-    const REFRESH: &str = r#"{"type":"disconnect","reason":"refresh_requested"}"#;
+    pub(super) const HELLO: &str = r#"{"type":"hello","num_connections":1}"#;
+    pub(super) const REFRESH: &str = r#"{"type":"disconnect","reason":"refresh_requested"}"#;
 
-    enum Step {
+    pub(super) enum Step {
         /// Sends a frame; an envelope also waits for the client's ACK.
         Send(String),
         /// Reads (answering pings) for a while.
@@ -389,7 +490,7 @@ mod tests {
         Silent(Duration),
     }
 
-    struct Mock {
+    pub(super) struct Mock {
         /// `connect`, `ack:<envelope>`, and `accept:<ts>:<text>`, in order.
         log: Mutex<Vec<String>>,
         /// Web API calls: method, Authorization header, JSON body.
@@ -400,15 +501,15 @@ mod tests {
     }
 
     impl Mock {
-        fn record(&self, entry: String) {
+        pub(super) fn record(&self, entry: String) {
             self.log.lock().expect("log lock").push(entry);
         }
 
-        fn log(&self) -> Vec<String> {
+        pub(super) fn log(&self) -> Vec<String> {
             self.log.lock().expect("log lock").clone()
         }
 
-        fn calls(&self) -> Vec<(String, String, Value)> {
+        pub(super) fn calls(&self) -> Vec<(String, String, Value)> {
             self.calls.lock().expect("calls lock").clone()
         }
     }
@@ -484,7 +585,7 @@ mod tests {
 
     /// Serves the mock Web API under `/api/` and the socket at `/link/`;
     /// `open` gets `{socket}` replaced with the mock's own socket URL.
-    async fn serve(open: Value, reply: Value, steps: Vec<Step>) -> (Arc<Mock>, Slack) {
+    pub(super) async fn serve(open: Value, reply: Value, steps: Vec<Step>) -> (Arc<Mock>, Slack) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
         let addr: SocketAddr = listener.local_addr().expect("mock address");
         let open = serde_json::from_str(
@@ -511,12 +612,14 @@ mod tests {
             std::future::pending(),
         ));
         let slack = Slack {
-            client: outbound::client().expect("client"),
+            api: Api {
+                client: outbound::client().expect("client"),
+                url: Url::parse(&format!("http://{addr}/api/")).expect("mock API URL"),
+                idle: Duration::from_millis(200),
+            },
             bot: Zeroizing::new(BOT.into()),
             app: Zeroizing::new(APP.into()),
             room: ROOM.into(),
-            api: Url::parse(&format!("http://{addr}/api/")).expect("mock API URL"),
-            idle: Duration::from_millis(200),
         };
         (mock, slack)
     }
@@ -545,7 +648,7 @@ mod tests {
         }
     }
 
-    fn opened() -> Value {
+    pub(super) fn opened() -> Value {
         json!({ "ok": true, "url": "{socket}" })
     }
 
@@ -614,7 +717,7 @@ mod tests {
             .expect("valid")
             .expect("enabled");
         assert_eq!((slack.platform(), slack.room()), ("slack", ROOM));
-        assert_eq!(slack.api.as_str(), API);
+        assert_eq!(slack.api.url.as_str(), API);
         let saved = from_lookup(client(), lookup(&full[..2]), Some("C0STOREDROOM"))
             .expect("valid")
             .expect("enabled");
@@ -662,7 +765,7 @@ mod tests {
             "wss://wss-primary.slack.com/link/?ticket=fake",
             "wss://wss-backup.slack.com:443/link/?ticket=fake",
         ] {
-            assert!(slack.socket_url(good).is_ok(), "{good}");
+            assert!(slack.api.socket_url(good).is_ok(), "{good}");
         }
         for bad in [
             "ws://wss-primary.slack.com/link/",
@@ -677,7 +780,7 @@ mod tests {
             "ws://127.0.0.1/link/",
             "not a url",
         ] {
-            assert_eq!(slack.socket_url(bad), Err(Fault::Unavailable), "{bad}");
+            assert_eq!(slack.api.socket_url(bad), Err(Fault::Unavailable), "{bad}");
         }
     }
 

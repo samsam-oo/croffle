@@ -9,15 +9,20 @@
 //!   public addresses. IPv4-mapped IPv6 addresses are classified as the IPv4
 //!   address they carry.
 //!   Unspecified, multicast, and broadcast addresses are never allowed.
+//! - **Public hooks.** `CROFFLE_PUBLIC_HOOKS=1`, which needs trusted proxy
+//!   mode, also allows a public client for one kind of request: a `POST` of
+//!   exactly `/hooks/<32 lowercase hex digits>` without a query that the
+//!   proxy states the client sent over HTTPS. The proxy itself, and every
+//!   other request, stay under the address policy.
 //! - **Direct mode** (no `CROFFLE_PROXY_KEY`): the TCP peer is the client.
 //!   Forwarding headers are never trusted; a request carrying one is denied.
 //! - **Trusted proxy mode** (`CROFFLE_PROXY_KEY` set): a request from the
 //!   proxy proves itself with exactly one `X-Croffle-Proxy-Key` header equal
 //!   to the key and names the client in exactly one `X-Forwarded-For` header
 //!   holding one bare IP address. Both the proxy (TCP peer) and the client
-//!   must pass the address policy. Without the proof only a loopback peer
-//!   without forwarding headers is admitted, so the local health check keeps
-//!   working and nothing else bypasses the proxy.
+//!   must pass the address policy, public hooks aside. Without the proof only
+//!   a loopback peer without forwarding headers is admitted, so the local
+//!   health check keeps working and nothing else bypasses the proxy.
 //!
 //! `Forwarded` and `X-Real-IP` are always denied. Every denial looks the
 //! same to the client. Admitted requests carry a [`ClientAddr`] extension and
@@ -28,14 +33,17 @@ use std::ffi::OsString;
 use std::fmt;
 use std::net::IpAddr;
 
-use axum::http::HeaderMap;
 use axum::http::header::{self, HeaderName, HeaderValue};
+use axum::http::{HeaderMap, Method, Uri};
 use subtle::ConstantTimeEq;
 
 use crate::config::{ConfigError, read_var};
 
 /// Variable that allows public client and peer addresses when set to `1`.
 pub const ALLOW_PUBLIC: &str = "CROFFLE_ALLOW_PUBLIC";
+/// Variable that allows public clients to deliver webhooks over HTTPS
+/// through the trusted proxy when set to `1`; needs [`PROXY_KEY`].
+pub const PUBLIC_HOOKS: &str = "CROFFLE_PUBLIC_HOOKS";
 /// Variable holding the shared proxy key: 64 hexadecimal characters.
 pub const PROXY_KEY: &str = "CROFFLE_PROXY_KEY";
 /// Header in which the trusted proxy presents [`PROXY_KEY`].
@@ -43,7 +51,8 @@ pub const PROXY_KEY_HEADER: HeaderName = HeaderName::from_static("x-croffle-prox
 /// Header in which the trusted proxy names the client address.
 pub const FORWARDED_FOR_HEADER: HeaderName = HeaderName::from_static("x-forwarded-for");
 
-const ALLOW_PUBLIC_MAX_LEN: usize = 8;
+const FLAG_MAX_LEN: usize = 8;
+const HOOK_ID_DIGITS: usize = 32;
 const PROXY_KEY_BYTES: usize = 32;
 const PROXY_KEY_HEX_LEN: usize = PROXY_KEY_BYTES * 2;
 const X_REAL_IP: HeaderName = HeaderName::from_static("x-real-ip");
@@ -54,23 +63,18 @@ const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto
 #[derive(Clone, Default)]
 pub struct IngressPolicy {
     allow_public: bool,
+    public_hooks: bool,
     proxy_key: Option<ProxyKey>,
 }
 
 impl IngressPolicy {
-    /// Reads [`ALLOW_PUBLIC`] and [`PROXY_KEY`] through `lookup`. Unset
-    /// variables mean private addresses only and direct mode.
+    /// Reads [`ALLOW_PUBLIC`], [`PUBLIC_HOOKS`], and [`PROXY_KEY`] through
+    /// `lookup`. Unset variables mean private addresses only and direct
+    /// mode. Public hooks without a proxy key are refused: no request could
+    /// prove HTTPS.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<OsString>) -> Result<Self, ConfigError> {
-        let allow_public = match read_var(&lookup, ALLOW_PUBLIC, ALLOW_PUBLIC_MAX_LEN)?.as_deref() {
-            None | Some("0") => false,
-            Some("1") => true,
-            Some(_) => {
-                return Err(ConfigError::Invalid {
-                    name: ALLOW_PUBLIC,
-                    reason: "expected 0 or 1",
-                });
-            }
-        };
+        let allow_public = flag(&lookup, ALLOW_PUBLIC)?;
+        let public_hooks = flag(&lookup, PUBLIC_HOOKS)?;
         let proxy_key = read_var(&lookup, PROXY_KEY, PROXY_KEY_HEX_LEN)?
             .map(|raw| {
                 ProxyKey::from_hex(raw.as_bytes()).ok_or(ConfigError::Invalid {
@@ -79,8 +83,15 @@ impl IngressPolicy {
                 })
             })
             .transpose()?;
+        if public_hooks && proxy_key.is_none() {
+            return Err(ConfigError::Invalid {
+                name: PUBLIC_HOOKS,
+                reason: "needs CROFFLE_PROXY_KEY",
+            });
+        }
         Ok(Self {
             allow_public,
+            public_hooks,
             proxy_key,
         })
     }
@@ -95,10 +106,17 @@ impl IngressPolicy {
         self.proxy_key.is_some()
     }
 
-    /// Decides whether a request from TCP peer `peer` with `headers` is
-    /// admitted. On success the proof and forwarding headers are removed
-    /// from `headers` and the client the request acts for is returned.
-    pub fn admit(&self, peer: IpAddr, headers: &mut HeaderMap) -> Result<ClientAddr, Denial> {
+    /// Decides whether a `method` request for `uri` from TCP peer `peer`
+    /// with `headers` is admitted. On success the proof and forwarding
+    /// headers are removed from `headers` and the client the request acts
+    /// for is returned.
+    pub fn admit(
+        &self,
+        peer: IpAddr,
+        method: &Method,
+        uri: &Uri,
+        headers: &mut HeaderMap,
+    ) -> Result<ClientAddr, Denial> {
         let peer = peer.to_canonical();
         if !self.allows(peer) {
             return Err(Denial::PeerNotAllowed);
@@ -132,7 +150,13 @@ impl IngressPolicy {
                     .and_then(parse_ip)
                     .ok_or(Denial::ForwardedInvalid)?
                     .to_canonical();
-                if !self.allows(ip) {
+                let allowed = self.allows(ip);
+                let hook = self.public_hooks
+                    && usable(ip)
+                    && method == Method::POST
+                    && uri.query().is_none()
+                    && is_hook(uri.path());
+                if !allowed && !hook {
                     return Err(Denial::ClientNotAllowed);
                 }
                 let https = match single(headers, &X_FORWARDED_PROTO) {
@@ -141,6 +165,9 @@ impl IngressPolicy {
                     Ok(Some(value)) if value == "https" => true,
                     _ => return Err(Denial::ForwardedInvalid),
                 };
+                if !allowed && !https {
+                    return Err(Denial::ClientNotAllowed);
+                }
                 ClientAddr {
                     ip,
                     via_proxy: true,
@@ -161,11 +188,7 @@ impl IngressPolicy {
 
     /// Address policy for an already canonical address.
     fn allows(&self, ip: IpAddr) -> bool {
-        let never = match ip {
-            IpAddr::V4(v4) => v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast(),
-            IpAddr::V6(v6) => v6.is_unspecified() || v6.is_multicast(),
-        };
-        !never && (self.allow_public || is_private(ip))
+        usable(ip) && (self.allow_public || is_private(ip))
     }
 }
 
@@ -173,8 +196,44 @@ impl fmt::Debug for IngressPolicy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IngressPolicy")
             .field("allow_public", &self.allow_public)
+            .field("public_hooks", &self.public_hooks)
             .field("proxy_key", &self.proxy_key.as_ref().map(|_| "<redacted>"))
             .finish()
+    }
+}
+
+/// The strict `0` or `1` of variable `name`; unset is `0`.
+fn flag(
+    lookup: &impl Fn(&str) -> Option<OsString>,
+    name: &'static str,
+) -> Result<bool, ConfigError> {
+    match read_var(lookup, name, FLAG_MAX_LEN)?.as_deref() {
+        None | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(_) => Err(ConfigError::Invalid {
+            name,
+            reason: "expected 0 or 1",
+        }),
+    }
+}
+
+/// Whether `path` is exactly `/hooks/<connection ID>`, an ID being 32
+/// lowercase hex digits.
+pub(crate) fn is_hook(path: &str) -> bool {
+    path.strip_prefix("/hooks/").is_some_and(|id| {
+        id.len() == HOOK_ID_DIGITS
+            && id
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// Whether a canonical address can be a client's at all: not unspecified,
+/// multicast, or broadcast.
+fn usable(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => !(v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast()),
+        IpAddr::V6(v6) => !(v6.is_unspecified() || v6.is_multicast()),
     }
 }
 
@@ -362,7 +421,12 @@ mod tests {
         peer: IpAddr,
         pairs: &[(&HeaderName, &str)],
     ) -> Result<ClientAddr, Denial> {
-        policy.admit(peer, &mut headers(pairs))
+        policy.admit(
+            peer,
+            &Method::GET,
+            &Uri::from_static("/"),
+            &mut headers(pairs),
+        )
     }
 
     fn loopback() -> IpAddr {
@@ -401,7 +465,7 @@ mod tests {
             policy(&[(ALLOW_PUBLIC, "000000001")]).map(|_| ()),
             Err(ConfigError::TooLong {
                 name: ALLOW_PUBLIC,
-                max_len: ALLOW_PUBLIC_MAX_LEN
+                max_len: FLAG_MAX_LEN
             })
         );
         assert_eq!(
@@ -411,6 +475,100 @@ mod tests {
 
         assert!(proxied().trusts_proxy());
         assert!(policy(&[(PROXY_KEY, &KEY.to_ascii_uppercase())]).is_ok());
+
+        assert!(policy(&[(PUBLIC_HOOKS, "0")]).is_ok());
+        assert!(policy(&[(PROXY_KEY, KEY), (PUBLIC_HOOKS, "1")]).is_ok());
+        for (vars, reason) in [
+            (&[(PUBLIC_HOOKS, "1")][..], "needs CROFFLE_PROXY_KEY"),
+            (
+                &[(PROXY_KEY, KEY), (PUBLIC_HOOKS, "true")][..],
+                "expected 0 or 1",
+            ),
+        ] {
+            assert_eq!(
+                policy(vars).map(|_| ()),
+                Err(ConfigError::Invalid {
+                    name: PUBLIC_HOOKS,
+                    reason
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn public_hooks_open_only_https_deliveries_through_the_proxy() {
+        let hooks = policy(&[(PROXY_KEY, KEY), (PUBLIC_HOOKS, "1")]).expect("valid policy");
+        let public = "203.0.113.7";
+        let path = format!("/hooks/{}", "0a".repeat(16));
+        let send = |policy: &IngressPolicy, peer, method: Method, target: &str, client, proto| {
+            policy.admit(
+                peer,
+                &method,
+                &target.parse().expect("valid target"),
+                &mut headers(&[
+                    (&PROXY_KEY_HEADER, KEY),
+                    (&FORWARDED_FOR_HEADER, client),
+                    (&X_FORWARDED_PROTO, proto),
+                ]),
+            )
+        };
+        let deliver = |target: &str, client, proto| {
+            send(&hooks, proxy_peer(), Method::POST, target, client, proto)
+        };
+        assert_eq!(
+            deliver(&path, public, "https"),
+            Ok(ClientAddr {
+                ip: v4(203, 0, 113, 7),
+                via_proxy: true,
+                https: true,
+            })
+        );
+        let denied = Err(Denial::ClientNotAllowed);
+        assert_eq!(deliver(&path, public, "http"), denied);
+        assert_eq!(deliver(&path, "0.0.0.0", "https"), denied);
+        for target in [
+            "/".to_owned(),
+            "/api/pair".to_owned(),
+            "/hooks/".to_owned(),
+            path.to_ascii_uppercase(),
+            path.replace('a', "A"),
+            path[..path.len() - 1].to_owned(),
+            format!("{path}0"),
+            format!("{path}/"),
+            format!("{path}?x=1"),
+            format!("/{path}"),
+            format!("/hooks/../{path}"),
+            path.replacen("0a", "%30a", 1),
+        ] {
+            assert_eq!(deliver(&target, public, "https"), denied, "{target}");
+        }
+        for method in [Method::GET, Method::HEAD, Method::PUT, Method::OPTIONS] {
+            assert_eq!(
+                send(&hooks, proxy_peer(), method, &path, public, "https"),
+                denied
+            );
+        }
+        // The flag is off by default, never opens the listener to a public
+        // peer, and leaves private clients as they are.
+        let post = Method::POST;
+        assert_eq!(
+            send(
+                &proxied(),
+                proxy_peer(),
+                post.clone(),
+                &path,
+                public,
+                "https"
+            ),
+            denied
+        );
+        assert_eq!(
+            send(&hooks, v4(198, 51, 100, 4), post, &path, public, "https"),
+            Err(Denial::PeerNotAllowed)
+        );
+        let lan = private_v4(0, 1).to_string();
+        assert!(deliver(&path, &lan, "http").is_ok());
+        assert!(deliver("/api/pair", &lan, "http").is_ok());
     }
 
     #[test]
@@ -807,12 +965,17 @@ mod tests {
             (&X_FORWARDED_PROTO, "https"),
             (&header::USER_AGENT, "probe"),
         ]);
-        proxied().admit(proxy_peer(), &mut map).expect("admitted");
+        let (method, uri) = (Method::GET, Uri::from_static("/"));
+        proxied()
+            .admit(proxy_peer(), &method, &uri, &mut map)
+            .expect("admitted");
         assert_eq!(map.len(), 1, "{map:?}");
         assert!(map.contains_key(header::USER_AGENT));
 
         let mut map = headers(&[(&X_FORWARDED_PROTO, "https")]);
-        let client = direct().admit(loopback(), &mut map).expect("admitted");
+        let client = direct()
+            .admit(loopback(), &method, &uri, &mut map)
+            .expect("admitted");
         assert!(map.is_empty(), "{map:?}");
         assert!(!client.https(), "direct mode never trusts the scheme");
     }

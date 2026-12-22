@@ -46,6 +46,12 @@
 //! that look like one: shorter hex or numeric secrets, encoded or split
 //! secrets, and confidential prose pass.
 //!
+//! The operations of managed channel connections ([`Operation`]) are JSON
+//! requests, not text of this grammar, but their text, emoji, and IDs are
+//! read the same way ([`operation_requires_approval`]). Sending a JSON
+//! payload to an outgoing webhook always needs approval: it can start
+//! anything at the receiver.
+//!
 //! Every `/computer` action needs approval: each one (click, move, scroll,
 //! type, key, hotkey) is input to the node's screen, which can do anything
 //! the logged-in user can. Other actions run without approval unless they
@@ -92,6 +98,7 @@ use std::mem::take;
 use sqlx::PgPool;
 
 use crate::Fault;
+use crate::channels::commands::Operation;
 use crate::config::ApprovalMode;
 use crate::settings::{self, Approvals};
 
@@ -236,6 +243,16 @@ fn channel_op<'a>(verb: &str, body: &'a str) -> Option<Op<'a>> {
 /// before it runs. Plain text and malformed channel commands never do.
 pub fn requires_approval(text: &str) -> bool {
     parse(text).is_ok_and(|request| request.is_some_and(|request| request.requires_approval()))
+}
+
+/// Whether `op`, on a managed channel connection, needs approval before it
+/// runs: any payload, and text or an argument that may carry a secret.
+pub(crate) fn operation_requires_approval(op: &Operation) -> bool {
+    op.payload.is_some()
+        || [&op.text, &op.message, &op.emoji]
+            .into_iter()
+            .chain(&op.thread)
+            .any(|field| text_sensitive(field))
 }
 
 impl<'a> Request<'a> {
