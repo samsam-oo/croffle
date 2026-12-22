@@ -1,0 +1,376 @@
+import {
+  Ellipsis,
+  LogIn,
+  Pencil,
+  RefreshCw,
+  Trash2,
+  UserRound,
+} from "lucide-react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
+
+import { Button, Input, cn } from "../../ui";
+import type * as api from "./api";
+import type { Step } from "./login";
+import { STATUS_NAMES } from "./names";
+
+/** What a row shows besides itself: its actions, the rename, the removal. */
+export type RowView = "actions" | "rename" | "confirm" | null;
+
+/** A failed action of the account, and how to run it again. */
+interface Failure {
+  text: string;
+  /** Repeats the failed request; null when only new input can help. */
+  retry: (() => void) | null;
+}
+
+const PENDING: Partial<Readonly<Record<Step, string>>> = {
+  check: "Checking…",
+  rename: "Renaming…",
+  remove: "Removing…",
+};
+
+function statusLine(account: api.Account): string {
+  const status = STATUS_NAMES[account.status];
+  return account.accountLabel === null
+    ? status
+    : `${status} · ${account.accountLabel}`;
+}
+
+/**
+ * The account's name as a field. Enter or leaving the field saves it,
+ * Escape keeps the old name; nothing is saved after an Escape.
+ */
+function RenameField({
+  account,
+  busy,
+  problemId,
+  onCommit,
+  onCancel,
+}: {
+  readonly account: api.Account;
+  readonly busy: boolean;
+  /** The shown problem of the name, if any. */
+  readonly problemId: string | undefined;
+  readonly onCommit: (name: string, viaKeyboard: boolean) => void;
+  readonly onCancel: () => void;
+}) {
+  const field = useRef<HTMLInputElement>(null);
+  const cancelled = useRef(false);
+  const [name, setName] = useState(account.label);
+
+  useEffect(() => {
+    field.current?.select();
+  }, []);
+
+  return (
+    <Input
+      ref={field}
+      aria-label="New name"
+      aria-invalid={problemId !== undefined}
+      aria-describedby={problemId}
+      aria-busy={busy}
+      value={name}
+      maxLength={48}
+      autoComplete="off"
+      enterKeyHint="done"
+      readOnly={busy}
+      autoFocus
+      onChange={(event) => {
+        setName(event.target.value);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          onCommit(name.trim(), true);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          cancelled.current = true;
+          onCancel();
+        }
+      }}
+      onBlur={() => {
+        if (!cancelled.current) {
+          onCommit(name.trim(), false);
+        }
+      }}
+    />
+  );
+}
+
+/** Asks before removing; Keep has the focus, so Enter keeps the account. */
+function Confirm({
+  account,
+  busy,
+  onRemove,
+  onKeep,
+}: {
+  readonly account: api.Account;
+  readonly busy: boolean;
+  readonly onRemove: () => void;
+  readonly onKeep: () => void;
+}) {
+  const questionId = useId();
+  const keep = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    keep.current?.focus();
+  }, []);
+  return (
+    <div
+      role="group"
+      aria-labelledby={questionId}
+      className="mx-3 mb-2 flex flex-col gap-2 rounded-lg bg-surface-sunken p-3"
+    >
+      <p id={questionId} className="text-sm wrap-break-word text-foreground">
+        Remove {account.label}? Its sign-in files are deleted from the engine.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          variant="destructive"
+          size="sm"
+          disabled={busy}
+          onClick={onRemove}
+        >
+          Remove account
+        </Button>
+        <Button ref={keep} variant="outline" size="sm" onClick={onKeep}>
+          Keep
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * One account: its name and status, a sign-in button while it is signed
+ * out, and the rest of its actions behind "Actions for <label>". Escape
+ * closes whatever the row opened and returns to that button.
+ */
+export function AccountRow({
+  account,
+  view,
+  locked,
+  pending,
+  failure,
+  onView,
+  onSignIn,
+  onCheck,
+  onRename,
+  onRemove,
+}: {
+  readonly account: api.Account;
+  readonly view: RowView;
+  /** Another request or a sign-in runs: no new actions. */
+  readonly locked: boolean;
+  /** The request of this account that runs, if any. */
+  readonly pending: Step | null;
+  readonly failure: Failure | null;
+  readonly onView: (view: RowView) => void;
+  readonly onSignIn: () => void;
+  readonly onCheck: () => void;
+  readonly onRename: (name: string) => void;
+  readonly onRemove: () => void;
+}) {
+  const panelId = useId();
+  const problemId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  /** The row closed on the user's request: the focus returns to the trigger. */
+  const refocus = useRef(false);
+  const { label } = account;
+  const signedOut = account.status === "signed_out";
+
+  useLayoutEffect(() => {
+    if (view === null && refocus.current) {
+      refocus.current = false;
+      trigger.current?.focus();
+    }
+  }, [view]);
+
+  const close = () => {
+    refocus.current = true;
+    onView(null);
+  };
+
+  const escape = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape" && view !== null) {
+      event.preventDefault();
+      close();
+    }
+  };
+
+  const pendingText = pending === null ? undefined : PENDING[pending];
+  let dot = "bg-muted-foreground";
+  if (account.status === "signed_in") dot = "bg-success";
+  else if (signedOut) dot = "bg-warning";
+
+  return (
+    <div
+      role="group"
+      aria-label={`Account ${label}`}
+      aria-busy={pending !== null}
+      data-settings-escape={view === null ? undefined : ""}
+      onKeyDown={escape}
+      className="flex flex-col"
+    >
+      <div className="flex settings-row items-center gap-2 px-3 py-1">
+        <span
+          aria-hidden="true"
+          className="
+            flex h-8 w-8 shrink-0 items-center justify-center rounded-full
+            bg-secondary text-secondary-foreground
+          "
+        >
+          <UserRound className="size-4" />
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          {view === "rename" ? (
+            <RenameField
+              account={account}
+              busy={pending === "rename"}
+              problemId={failure === null ? undefined : problemId}
+              onCommit={(name, viaKeyboard) => {
+                refocus.current = viaKeyboard;
+                onRename(name);
+              }}
+              onCancel={close}
+            />
+          ) : (
+            <span className="truncate text-base font-medium text-foreground">
+              {label}
+            </span>
+          )}
+          <span
+            className="
+              flex min-w-0 items-center gap-2 text-sm text-muted-foreground
+            "
+          >
+            <span
+              aria-hidden="true"
+              className={cn("h-2 w-2 shrink-0 rounded-full", dot)}
+            />
+            <span className="truncate">
+              {pendingText ?? statusLine(account)}
+            </span>
+          </span>
+        </div>
+        {signedOut ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            aria-label={`Sign in ${label}`}
+            disabled={locked}
+            onClick={onSignIn}
+          >
+            <LogIn aria-hidden="true" className="size-4" />
+            Sign in
+          </Button>
+        ) : null}
+        <Button
+          ref={trigger}
+          variant="ghost"
+          size="icon"
+          aria-label={`Actions for ${label}`}
+          aria-expanded={view === "actions"}
+          aria-controls={view === "actions" ? panelId : undefined}
+          onClick={() => {
+            onView(view === "actions" ? null : "actions");
+          }}
+        >
+          <Ellipsis aria-hidden="true" className="size-4" />
+        </Button>
+      </div>
+      {view === "actions" ? (
+        <div id={panelId} className="flex flex-wrap gap-2 px-3 pb-2">
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label={`Check ${label}`}
+            disabled={locked}
+            onClick={() => {
+              close();
+              onCheck();
+            }}
+          >
+            <RefreshCw aria-hidden="true" className="size-4" />
+            Check status
+          </Button>
+          {signedOut ? null : (
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label={`Sign in ${label}`}
+              disabled={locked}
+              onClick={() => {
+                close();
+                onSignIn();
+              }}
+            >
+              <LogIn aria-hidden="true" className="size-4" />
+              Sign in again
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label={`Rename ${label}`}
+            disabled={locked}
+            onClick={() => {
+              onView("rename");
+            }}
+          >
+            <Pencil aria-hidden="true" className="size-4" />
+            Rename
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label={`Remove ${label}`}
+            disabled={locked}
+            onClick={() => {
+              onView("confirm");
+            }}
+          >
+            <Trash2 aria-hidden="true" className="size-4" />
+            Remove
+          </Button>
+        </div>
+      ) : null}
+      {view === "confirm" ? (
+        <Confirm
+          account={account}
+          busy={locked}
+          onKeep={close}
+          onRemove={onRemove}
+        />
+      ) : null}
+      {failure === null ? null : (
+        <div className="flex flex-wrap items-center gap-2 px-3 pb-2">
+          <p
+            id={problemId}
+            role="alert"
+            className="min-w-0 flex-1 text-sm wrap-break-word text-destructive"
+          >
+            {failure.text}
+          </p>
+          {failure.retry === null ? null : (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={locked}
+              onClick={failure.retry}
+            >
+              Try again
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

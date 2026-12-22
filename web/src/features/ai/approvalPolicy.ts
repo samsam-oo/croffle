@@ -165,7 +165,11 @@ export interface ApprovalEdit {
 export interface ApprovalsSnapshot {
   /** The engine's policies by bot, or null until the first load. */
   readonly stored: ReadonlyMap<number, ApprovalPolicy> | null;
-  /** The newest load: running, done, or failed (`stored` is then older). */
+  /**
+   * The newest load that finished: done, or failed (`stored` is then
+   * older). "loading" only while there is nothing to show yet, so a refresh
+   * changes nothing until its outcome.
+   */
   readonly load: "loading" | "loaded" | "failed";
   readonly edits: ReadonlyMap<number, ApprovalEdit>;
 }
@@ -231,7 +235,7 @@ export class ApprovalAutosave {
   readonly load = (): void => {
     this.#loads += 1;
     const mine = this.#loads;
-    if (this.#snapshot.load !== "loading") {
+    if (this.#snapshot.stored === null && this.#snapshot.load === "failed") {
       this.#snapshot = { ...this.#snapshot, load: "loading" };
       this.#emit();
     }

@@ -1,0 +1,61 @@
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+
+import type { Engine } from "../connection";
+
+/** One use of `create`, for the engine paired then. */
+interface Request {
+  readonly key: string;
+}
+
+/** Creates bots, and tells which one to open. */
+export interface CreateBot {
+  readonly create: (name: string) => void;
+  /** Leaves the bot being created alone, as the user went elsewhere. */
+  readonly forget: () => void;
+}
+
+/**
+ * Creates bots through the engine and calls `onListed` once with the ID of
+ * the bot created last from here, as soon as the engine created it, `bots`
+ * holds it, and `ready` is true, in whatever order that happens. A bot is
+ * told by its primary session, so none added elsewhere is taken for it, nor
+ * is one of an engine paired before.
+ */
+export function useCreateBot(
+  engine: Pick<Engine, "key" | "bots" | "createBot">,
+  ready: boolean,
+  onListed: (botId: number) => void,
+): CreateBot {
+  const { key, bots, createBot } = engine;
+  const wanted = useRef<Request | null>(null);
+  const [created, setCreated] = useState<{
+    readonly request: Request;
+    readonly sessionId: bigint;
+  } | null>(null);
+  const listedId =
+    ready && created?.request.key === key
+      ? bots.find((bot) => bot.sessionId === created.sessionId)?.id
+      : undefined;
+  const open = useEffectEvent(onListed);
+
+  useEffect(() => {
+    if (listedId === undefined || wanted.current !== created?.request) {
+      return;
+    }
+    wanted.current = null;
+    open(listedId);
+  }, [created, listedId]);
+
+  return {
+    create(name) {
+      const request = { key };
+      wanted.current = request;
+      createBot(name, (sessionId) => {
+        setCreated({ request, sessionId });
+      });
+    },
+    forget() {
+      wanted.current = null;
+    },
+  };
+}
