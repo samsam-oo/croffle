@@ -24,6 +24,8 @@ import {
 } from "../../ui";
 import {
   INVITE_LIFETIME_MS,
+  MACOS_BUNDLE_PAIR,
+  MACOS_BUNDLE_RUN,
   type Method,
   OPERATING_SYSTEMS,
   type Os,
@@ -36,6 +38,9 @@ import {
   pairCommand,
   RUN_COMMAND,
 } from "./invite";
+
+/** What adding a node needs of the engine. */
+type AddNodeEngine = Pick<Engine, "status" | "key" | "nodes">;
 
 /**
  * The one-time link of an open dialog. The token lives only here, in memory:
@@ -52,6 +57,14 @@ type Invite =
 const METHODS: readonly { value: Method; label: string }[] = [
   { value: "clipboard", label: "Clipboard" },
   { value: "prompt", label: "Terminal prompt" },
+];
+
+/** Whether a Mac node starts with Cua Driver; off unless the user picks it. */
+type AiControl = "off" | "on";
+
+const AI_CONTROLS: readonly { value: AiControl; label: string }[] = [
+  { value: "off", label: "Off" },
+  { value: "on", label: "Let AI see and control this Mac" },
 ];
 
 function remaining(ms: number): string {
@@ -130,16 +143,26 @@ function Command({
   );
 }
 
-function Steps({ method }: { readonly method: Method }) {
+function Steps({
+  method,
+  bundle,
+}: {
+  readonly method: Method;
+  /** Pairs from the expanded Mac bundle instead of building a checkout. */
+  readonly bundle: boolean;
+}) {
+  const open = bundle
+    ? "On the Mac, open Terminal in the expanded croffle bundle folder, the one with croffle-node and CuaDriver.app in it. It needs macOS 14 or later and nothing else to install or build."
+    : "Open a terminal in the folder of a croffle checkout you trust. It needs Rust’s cargo; there are no published binaries.";
   const items =
     method === "clipboard"
       ? [
-          "Open a terminal in the folder of a croffle checkout you trust. It needs Rust’s cargo; there are no published binaries.",
+          open,
           "Copy the command and paste it into the terminal. Do not press Enter yet.",
           "Click Copy link, then press Enter. The command reads the link from the clipboard when pairing starts, so copy nothing else until it finishes.",
         ]
       : [
-          "Open a terminal in the folder of a croffle checkout you trust. It needs Rust’s cargo; there are no published binaries.",
+          open,
           "Copy the command, paste it into the terminal, and press Enter.",
           "When it asks for the link, click Copy link, paste the link at the prompt, and press Enter. The link shows on screen but stays out of the shell history.",
         ];
@@ -161,14 +184,57 @@ function Caution({ children }: { readonly children: ReactNode }) {
   );
 }
 
+/** What AI screen control risks and what its bundle holds. */
+function AiControlRisk() {
+  return (
+    <>
+      <Caution>
+        The AI can take screenshots of everything on this Mac’s screen,
+        passwords and messages included, and send them to its provider
+        (Anthropic or OpenAI). It can click and type anywhere on the desktop,
+        beyond the working folder, by default without asking.
+      </Caution>
+      <p className="text-xs text-muted-foreground">
+        This uses the croffle bundle for Mac: a ready-to-run croffle-node and
+        Cua Driver (MIT, by Cua) as CuaDriver.app, signed by Cua. Keep both in
+        the same folder; croffle-node checks the signature of the app next to it
+        before using it.
+      </p>
+    </>
+  );
+}
+
+/** The steps AI screen control needs after pairing. */
+function AiControlSetup() {
+  return (
+    <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm">
+      <li>
+        Under Nodes, grant this node Screen. To approve each screenshot and
+        click, set the bot’s Computer use approval to Manual.
+      </li>
+      <li>
+        Start the node with the line below in Terminal on this Mac, in the same
+        folder and not over SSH.
+      </li>
+      <li>
+        The first time, after the node starts, allow Accessibility and{" "}
+        {"Screen & System Audio Recording"} for Cua Driver when it asks. Both
+        are in System Settings.
+      </li>
+    </ol>
+  );
+}
+
 /**
  * The dialog body. It is mounted only while the dialog is open, so closing
  * the dialog drops the link, and opening it again asks for a new one.
  */
-function AddNodeContent({ engine }: { readonly engine: Engine }) {
+function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
   const deviceKey = engine.key;
   const [os, setOs] = useState<Os>(() => guessOs(navigator.userAgent));
   const [method, setMethod] = useState<Method>("clipboard");
+  const [ai, setAi] = useState<AiControl>("off");
+  const aiControl = os === "macos" && ai === "on";
   const [invite, setInvite] = useState<Invite>({ phase: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [known, setKnown] = useState<ReadonlySet<number>>(
@@ -260,14 +326,25 @@ function AddNodeContent({ engine }: { readonly engine: Engine }) {
     );
   };
 
-  const copyCommand = canCopy
+  const refusedCommand =
+    "The browser refused to copy. Select the command and copy it yourself.";
+  const copyPairCommand = canCopy
     ? (command: string) => {
         copy(
           command,
           method === "clipboard"
             ? "Command copied. Paste it into the terminal, but do not press Enter yet."
             : "Command copied. Paste it into the terminal and press Enter.",
-          "The browser refused to copy. Select the command and copy it yourself.",
+          refusedCommand,
+        );
+      }
+    : null;
+  const copyRunCommand = canCopy
+    ? (command: string) => {
+        copy(
+          command,
+          "Command copied. Paste it into the terminal and press Enter.",
+          refusedCommand,
         );
       }
     : null;
@@ -289,7 +366,7 @@ function AddNodeContent({ engine }: { readonly engine: Engine }) {
     case "ready":
       linkStatus = (
         <p className="text-sm text-muted-foreground">
-          {`Link works once and expires in ${remaining(invite.expires - invite.now)}. If the install takes longer, get a new link and run the pairing line alone.`}
+          {`Link works once and expires in ${remaining(invite.expires - invite.now)}.${aiControl ? "" : " If the install takes longer, get a new link and run the pairing line alone."}`}
         </p>
       );
       break;
@@ -306,8 +383,8 @@ function AddNodeContent({ engine }: { readonly engine: Engine }) {
         <p className="flex items-start gap-2 text-sm text-foreground">
           <Check aria-hidden="true" className="size-4 shrink-0 text-success" />
           <span>
-            Node {invite.nodeId} is paired and waits for approval. Approve what
-            it may do under Status, then start it with the line below.
+            The node is paired and waits for approval. Approve what it may do
+            under Nodes, then start it with the line below.
           </span>
         </p>
       );
@@ -319,8 +396,9 @@ function AddNodeContent({ engine }: { readonly engine: Engine }) {
       <DialogHeader>
         <DialogTitle>Add node</DialogTitle>
         <DialogDescription>
-          Install croffle-node on the computer it should control and pair it
-          with a one-time link. The commands never contain the link.
+          {aiControl
+            ? "Pair the croffle bundle on the Mac it should control with a one-time link. The commands never contain the link."
+            : "Install croffle-node on the computer it should control and pair it with a one-time link. The commands never contain the link."}
         </DialogDescription>
       </DialogHeader>
       <div className="flex flex-col gap-3">
@@ -337,29 +415,60 @@ function AddNodeContent({ engine }: { readonly engine: Engine }) {
           value={os}
           onChange={setOs}
         />
+        {os === "macos" ? (
+          <div className="flex flex-col gap-1">
+            <p className="text-xs font-medium text-foreground">
+              AI screen control (off unless you turn it on)
+            </p>
+            <Choices
+              label="AI screen control"
+              options={AI_CONTROLS}
+              value={ai}
+              onChange={setAi}
+            />
+          </div>
+        ) : null}
+        {aiControl ? <AiControlRisk /> : null}
         <Choices
           label="How the node reads the link"
           options={METHODS}
           value={method}
           onChange={setMethod}
         />
-        <Steps method={method} />
+        <Steps method={method} bundle={aiControl} />
         {method === "clipboard" && os === "linux" ? (
           <p className="text-xs text-muted-foreground">
             Needs wl-paste, xclip, or xsel in bash or zsh. Over SSH or without a
             desktop, use Terminal prompt.
           </p>
         ) : null}
-        <Command
-          label="Install and pair"
-          command={installAndPairCommand(os, method)}
-          onCopy={copyCommand}
-        />
-        <Command
-          label="Pair only (already installed)"
-          command={pairCommand(os, method)}
-          onCopy={copyCommand}
-        />
+        {aiControl ? (
+          <>
+            <Command
+              label="Pair (first time only)"
+              command={MACOS_BUNDLE_PAIR[method]}
+              onCopy={copyPairCommand}
+            />
+            <p className="text-xs text-muted-foreground">
+              Already paired this Mac? Skip the link and this command: the
+              bundle uses the pairing saved on this Mac. Stop the node if it is
+              running, then continue with the steps below.
+            </p>
+          </>
+        ) : (
+          <>
+            <Command
+              label="Install and pair"
+              command={installAndPairCommand(os, method)}
+              onCopy={copyPairCommand}
+            />
+            <Command
+              label="Pair only (already installed)"
+              command={pairCommand(os, method)}
+              onCopy={copyPairCommand}
+            />
+          </>
+        )}
         {canCopy ? null : (
           <p className="text-xs text-muted-foreground">
             This page is not on HTTPS or localhost, so the browser does not let
@@ -424,14 +533,19 @@ function AddNodeContent({ engine }: { readonly engine: Engine }) {
           {notice}
         </p>
         <p className="text-xs text-muted-foreground">
-          After pairing, the node shows under Status as pending approval and
-          does nothing until you approve it. Then start it; it works only inside
-          the folder it is given:
+          {aiControl
+            ? "After pairing, the node shows under Nodes as pending approval and does nothing until you approve it. Its commands and files stay inside the folder it is given; AI screen control does not."
+            : "After pairing, the node shows under Nodes as pending approval and does nothing until you approve it. Then start it; it works only inside the folder it is given."}
         </p>
+        {aiControl ? <AiControlSetup /> : null}
         <Command
-          label="Start the node"
-          command={RUN_COMMAND[os]}
-          onCopy={copyCommand}
+          label={
+            aiControl
+              ? "Start the node with AI screen control"
+              : "Start the node"
+          }
+          command={aiControl ? MACOS_BUNDLE_RUN : RUN_COMMAND[os]}
+          onCopy={copyRunCommand}
         />
       </div>
     </>
@@ -439,16 +553,12 @@ function AddNodeContent({ engine }: { readonly engine: Engine }) {
 }
 
 /** The "Add node" button and its dialog. */
-export function AddNode({ engine }: { readonly engine: Engine }) {
+export function AddNode({ engine }: { readonly engine: AddNodeEngine }) {
   const [open, setOpen] = useState(false);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={engine.status !== "online"}
-        >
+        <Button size="sm" disabled={engine.status !== "online"}>
           <Plus aria-hidden="true" className="size-4" />
           Add node
         </Button>

@@ -1,0 +1,671 @@
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  EnvelopeSchema,
+  ErrorSchema,
+} from "../../generated/croffle/v1/envelope_pb";
+import type { Step } from "../screen/lifecycle";
+import type { ViewerProps } from "../screen/ViewerFrame";
+import { Input } from "../../ui";
+import { BrowserViewer } from "./BrowserViewer";
+import {
+  MAX_ADDRESS,
+  MAX_TYPE_BYTES,
+  byteLength,
+  pageKey,
+  pagePoint,
+  typedParts,
+  webAddress,
+} from "./input";
+import {
+  CONNECT_TIMEOUT_MS,
+  FRAME_MS,
+  FRAME_RETRY_MS,
+  MAX_FRAME_FAILURES,
+  REPLY_TIMEOUT_MS,
+} from "./session";
+
+/** Not a real key; only used to prove it stays out of URLs. */
+const KEY = "0123456789abcdef".repeat(4);
+const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const PAGE = {
+  url: "https://example.com/",
+  tabs: [
+    { index: 0, title: "Example", active: true },
+    { index: 1, title: "Other", active: false },
+  ],
+};
+
+/** A WebSocket the test drives by hand. */
+class FakeSocket {
+  static instances: FakeSocket[] = [];
+
+  binaryType = "blob";
+  onopen: ((event: Event) => void) | null = null;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+  readonly sent: (string | Uint8Array)[] = [];
+  closed = false;
+  readonly url: string;
+  readonly protocols: string | string[] | undefined;
+
+  constructor(url: string, protocols?: string | string[]) {
+    this.url = url;
+    this.protocols = protocols;
+    FakeSocket.instances.push(this);
+  }
+
+  send(data: string | Uint8Array) {
+    this.sent.push(data);
+  }
+
+  close() {
+    this.closed = true;
+  }
+
+  binary(data: ArrayLike<number>) {
+    const buffer = new ArrayBuffer(data.length);
+    new Uint8Array(buffer).set(data);
+    this.onmessage?.(new MessageEvent("message", { data: buffer }));
+  }
+
+  json(value: unknown) {
+    this.onmessage?.(
+      new MessageEvent("message", { data: JSON.stringify(value) }),
+    );
+  }
+
+  /** The JSON requests sent so far; the view always gives them a `type`. */
+  requests(): { type: string }[] {
+    return this.sent.flatMap((data) =>
+      typeof data === "string" ? [JSON.parse(data) as { type: string }] : [],
+    );
+  }
+}
+
+const NODE = { id: 4, scopes: 8, online: true, name: "Studio" };
+
+/** The parent of the view: keeps its size and remounts it to reconnect. */
+function Host({
+  botId = 7,
+  large = true,
+  step = null,
+  onStep = () => undefined,
+}: {
+  readonly botId?: number;
+  readonly large?: boolean;
+  readonly step?: Step | null;
+  readonly onStep?: ViewerProps["onStep"];
+}) {
+  const [expanded, setExpanded] = useState(large);
+  const [attempt, setAttempt] = useState(0);
+  return (
+    <BrowserViewer
+      key={`${String(botId)}:${String(attempt)}`}
+      bot={{ id: botId, name: "Ada", sessionId: 1n }}
+      node={NODE}
+      title="Ada · Studio"
+      deviceKey={KEY}
+      pinned={false}
+      onPin={() => undefined}
+      expanded={expanded}
+      onExpand={setExpanded}
+      onStop={() => undefined}
+      onRetry={() => {
+        setAttempt((current) => current + 1);
+      }}
+      switcher={null}
+      stepsChoice={null}
+      step={step}
+      onStep={onStep}
+    />
+  );
+}
+
+function lastSocket(): FakeSocket {
+  const socket = FakeSocket.instances.at(-1);
+  if (socket === undefined) throw new Error("no socket");
+  return socket;
+}
+
+const button = (name: string) => screen.getByRole("button", { name });
+const surface = () => screen.getByRole("img", { name: /^Picture of the page/ });
+const field = () =>
+  screen.getByLabelText<HTMLTextAreaElement>("Type on the page");
+const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+/** Answers the outstanding request, then lets a picture be drawn. */
+async function reply(socket: FakeSocket, value: unknown) {
+  await act(async () => {
+    socket.json(value);
+    await Promise.resolve();
+  });
+}
+
+/** Answers an outstanding picture request. */
+async function frame(socket: FakeSocket, page: typeof PAGE = PAGE) {
+  expect(socket.requests().at(-1)).toEqual({ type: "frame" });
+  await act(async () => {
+    socket.json({ type: "frame", ...page });
+    socket.binary(PNG);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
+
+/** Opens the view, large unless told otherwise, and shows its first picture. */
+async function open(large = true) {
+  const view = render(<Host large={large} />);
+  const socket = lastSocket();
+  act(() => {
+    socket.onopen?.(new Event("open"));
+    socket.binary(new TextEncoder().encode("ready"));
+  });
+  await frame(socket);
+  return { socket, view };
+}
+
+/** Opens the view, takes control, and shows the picture after it. */
+async function control() {
+  const { socket, view } = await open();
+  fireEvent.click(button("Take control"));
+  expect(socket.requests().at(-1)).toEqual({ type: "take" });
+  await reply(socket, { type: "ok" });
+  await wait(FRAME_MS);
+  await frame(socket);
+  const from = socket.requests().length;
+  return {
+    socket,
+    view,
+    /** The requests sent since control began, without pictures. */
+    actions: () =>
+      socket
+        .requests()
+        .slice(from)
+        .filter((request) => request.type !== "frame"),
+  };
+}
+
+function click(clientX: number, clientY: number) {
+  const at = { pointerId: 1, isPrimary: true, button: 0, clientX, clientY };
+  fireEvent.pointerDown(surface(), at);
+  fireEvent.pointerUp(surface(), at);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  FakeSocket.instances = [];
+  vi.stubGlobal("WebSocket", FakeSocket);
+  vi.stubGlobal(
+    "createImageBitmap",
+    vi.fn(() =>
+      Promise.resolve({ width: 1000, height: 500, close: () => undefined }),
+    ),
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    drawImage: () => undefined,
+  } as unknown as null);
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 500, 500),
+  );
+  HTMLElement.prototype.setPointerCapture = () => undefined;
+});
+
+afterEach(() => {
+  // Unmounts while the socket and the clock are still the fake ones.
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe("connection", () => {
+  it("authenticates in the first frame, never in the URL", async () => {
+    const { socket } = await open();
+    expect(socket.url).toBe("ws://localhost:3000/api/nodes/4/browser/7");
+    expect(socket.protocols).toBe("croffle.v1");
+    const [first] = socket.sent;
+    if (!(first instanceof Uint8Array)) throw new Error("no frame");
+    const { payload } = fromBinary(EnvelopeSchema, first);
+    expect(payload.case === "authenticate" && payload.value.key).toBe(KEY);
+    expect(screen.getByLabelText("Address")).toHaveValue(PAGE.url);
+    expect(screen.getByRole("status")).toHaveTextContent("Live");
+    expect(screen.getByText("View only")).toBeInTheDocument();
+    expect(screen.getByText("Ada · Studio")).toBeInTheDocument();
+  });
+
+  it("asks for one picture at a time, and none while the page is hidden", async () => {
+    const { socket } = await open();
+    await wait(FRAME_MS * 5);
+    expect(socket.requests()).toHaveLength(2);
+
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    visibility.mockReturnValue("hidden");
+    await frame(socket);
+    await wait(FRAME_MS * 5);
+    expect(socket.requests()).toHaveLength(2);
+    visibility.mockReturnValue("visible");
+    fireEvent(document, new Event("visibilitychange"));
+    expect(socket.requests()).toHaveLength(3);
+  });
+
+  it("explains a refusal and reconnects only on request, view only", async () => {
+    render(<Host />);
+    const socket = lastSocket();
+    act(() => {
+      socket.binary(
+        toBinary(
+          EnvelopeSchema,
+          create(EnvelopeSchema, {
+            payload: {
+              case: "error",
+              value: create(ErrorSchema, { code: "forbidden" }),
+            },
+          }),
+        ),
+      );
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("does not allow");
+    expect(socket.closed).toBe(true);
+    await wait(60_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+    fireEvent.click(button("Reconnect"));
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(button("Take control")).toBeDisabled();
+  });
+
+  it("gives up on an engine that does not answer", async () => {
+    render(<Host />);
+    await wait(CONNECT_TIMEOUT_MS);
+    expect(lastSocket().closed).toBe(true);
+    expect(screen.getByRole("alert")).toHaveTextContent("did not answer");
+  });
+
+  it("keeps trying while the node is busy but not while the browser fails", async () => {
+    const { socket } = await open();
+    await wait(FRAME_MS);
+    for (let turn = 0; turn < MAX_FRAME_FAILURES + 2; turn += 1) {
+      await reply(socket, { type: "error", code: "limited" });
+      await wait(FRAME_RETRY_MS);
+    }
+    expect(socket.closed).toBe(false);
+    await frame(socket);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await wait(FRAME_MS);
+    for (let turn = 0; turn < MAX_FRAME_FAILURES; turn += 1) {
+      await reply(socket, { type: "error", code: "unavailable" });
+      await wait(FRAME_RETRY_MS);
+    }
+    expect(socket.closed).toBe(true);
+  });
+
+  it("closes on unmount and for another bot", async () => {
+    const { socket, view } = await control();
+    view.rerender(<Host botId={8} />);
+    expect(socket.closed).toBe(true);
+    expect(lastSocket().url).toContain("/browser/8");
+    expect(
+      screen.queryByRole("button", { name: "Return control" }),
+    ).not.toBeInTheDocument();
+    view.unmount();
+    expect(lastSocket().closed).toBe(true);
+  });
+});
+
+describe("the picture of a step", () => {
+  const step = (cursor: bigint): Step => ({
+    cursor,
+    turn: 1n,
+    botId: 7n,
+    target: { nodeId: 4, botId: 7 },
+    last: false,
+  });
+
+  it("is the first one asked for after the step", async () => {
+    const { socket, view } = await open();
+    const onStep = vi.fn();
+    // Asked for before the step ended, so it may show the page before it.
+    await wait(FRAME_MS);
+    const ended = step(5n);
+    view.rerender(<Host step={ended} onStep={onStep} />);
+    await frame(socket);
+    expect(onStep).not.toHaveBeenCalled();
+
+    await wait(FRAME_MS);
+    await frame(socket);
+    await wait(FRAME_MS);
+    await frame(socket);
+    expect(onStep.mock.calls).toEqual([[ended, surface()]]);
+  });
+
+  it("is none from asking for control until it is back", async () => {
+    const { socket, view } = await open();
+    const onStep = vi.fn();
+    const before = step(5n);
+    const during = step(6n);
+    view.rerender(<Host step={before} onStep={onStep} />);
+    fireEvent.click(button("Take control"));
+    await reply(socket, { type: "ok" });
+    view.rerender(<Host step={during} onStep={onStep} />);
+    await wait(FRAME_MS);
+    await frame(socket);
+    await wait(FRAME_MS);
+    await frame(socket);
+    expect(onStep.mock.calls).toEqual([
+      [before, null],
+      [during, null],
+    ]);
+  });
+});
+
+describe("size", () => {
+  it("shows only the picture while small and keeps it when expanded", async () => {
+    const { socket } = await open(false);
+    const picture = surface();
+    expect(screen.queryByLabelText("Address")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Take control" }),
+    ).not.toBeInTheDocument();
+    click(100, 200);
+
+    fireEvent.click(button("Expand screen"));
+    expect(surface()).toBe(picture);
+    expect(screen.getByLabelText("Address")).toHaveValue(PAGE.url);
+    expect(button("Take control")).toBeEnabled();
+    fireEvent.click(button("Minimize screen"));
+    expect(surface()).toBe(picture);
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(socket.closed).toBe(false);
+    expect(socket.requests()).toEqual([{ type: "frame" }]);
+  });
+
+  it("gives control back when minimized, without the text being composed", async () => {
+    const { socket, actions } = await control();
+    fireEvent.compositionStart(field());
+    fireEvent.input(field(), { target: { value: "한" } });
+    fireEvent.click(button("Minimize screen"));
+    expect(actions()).toEqual([{ type: "release" }]);
+    fireEvent.keyDown(field(), { key: "Enter" });
+    await reply(socket, { type: "ok" });
+
+    fireEvent.click(button("Expand screen"));
+    expect(button("Take control")).toBeEnabled();
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(field()).toHaveValue("");
+    expect(actions()).toEqual([{ type: "release" }]);
+  });
+
+  it("takes back a request for control when minimized", async () => {
+    const { socket } = await open();
+    fireEvent.click(button("Take control"));
+    fireEvent.click(button("Minimize screen"));
+    await reply(socket, { type: "ok" });
+    expect(socket.requests().slice(1)).toEqual([
+      { type: "take" },
+      { type: "release" },
+    ]);
+  });
+
+  it("leaves the focus and Escape to the chat while small, also when it fails", async () => {
+    render(<Input aria-label="Chat" />);
+    const chat = screen.getByLabelText("Chat");
+    chat.focus();
+    const outer = vi.fn();
+    document.addEventListener("keydown", outer, true);
+    try {
+      const { socket } = await open(false);
+      fireEvent.keyDown(chat, { key: "Escape" });
+      expect(outer).toHaveBeenCalledOnce();
+      act(() => {
+        socket.onclose?.(new CloseEvent("close"));
+      });
+      expect(screen.getByRole("alert")).toHaveTextContent("was lost");
+      expect(chat).toHaveFocus();
+      fireEvent.click(button("Reconnect"));
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(button("Expand screen")).toBeInTheDocument();
+    } finally {
+      document.removeEventListener("keydown", outer, true);
+    }
+  });
+});
+
+describe("control", () => {
+  it("sends no input before control is confirmed and the page shown again", async () => {
+    const { socket } = await open();
+    click(100, 200);
+    fireEvent.click(button("Take control"));
+    click(100, 200);
+    await reply(socket, { type: "ok" });
+    // The picture is still the one from before the bot stopped.
+    click(100, 200);
+    await wait(FRAME_MS);
+    await frame(socket);
+    click(100, 200);
+    expect(socket.requests()).toEqual([
+      { type: "frame" },
+      { type: "take" },
+      { type: "frame" },
+      { type: "pointer", x: 200, y: 150 },
+    ]);
+  });
+
+  it("drops waiting input when control is returned with Shift+Esc", async () => {
+    const { socket, actions } = await control();
+    fireEvent.keyDown(field(), { key: "Tab" });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    fireEvent.keyDown(field(), { key: "Escape", shiftKey: true });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(actions()).toEqual([{ type: "press", key: "Tab" }]);
+    await reply(socket, { type: "ok" });
+    await reply(socket, { type: "ok" });
+    expect(actions()).toEqual([
+      { type: "press", key: "Tab" },
+      { type: "release" },
+    ]);
+    expect(button("Take control")).toHaveFocus();
+  });
+
+  it("keeps Escape from the dialog around while in control", async () => {
+    const outer = vi.fn();
+    document.addEventListener("keydown", outer, true);
+    try {
+      const { actions } = await control();
+      fireEvent.keyDown(field(), { key: "Escape" });
+      fireEvent.keyDown(field(), { key: "Escape", shiftKey: true });
+      // Still held down after control ended.
+      fireEvent.keyDown(document.body, {
+        key: "Escape",
+        shiftKey: true,
+        repeat: true,
+      });
+      expect(outer).not.toHaveBeenCalled();
+      expect(actions()).toEqual([{ type: "press", key: "Escape" }]);
+
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(outer).toHaveBeenCalledOnce();
+    } finally {
+      document.removeEventListener("keydown", outer, true);
+    }
+  });
+
+  it("gives control back when it was cancelled while waiting for the bot", async () => {
+    const { socket } = await open();
+    fireEvent.click(button("Take control"));
+    fireEvent.click(button("Cancel takeover"));
+    await reply(socket, { type: "ok" });
+    expect(socket.requests().slice(1)).toEqual([
+      { type: "take" },
+      { type: "release" },
+    ]);
+  });
+
+  it("drops the rest and says so when an action fails or control is lost", async () => {
+    const { socket, actions } = await control();
+    fireEvent.keyDown(field(), { key: "Tab" });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    await reply(socket, { type: "error", code: "unavailable" });
+    expect(screen.getByRole("alert")).toHaveTextContent("could not do that");
+    expect(button("Return control")).toBeInTheDocument();
+    await wait(FRAME_MS);
+    await frame(socket);
+
+    fireEvent.keyDown(field(), { key: "Home" });
+    await reply(socket, { type: "error", code: "conflict" });
+    expect(screen.getByRole("alert")).toHaveTextContent("no longer have");
+    expect(button("Take control")).toBeEnabled();
+    expect(actions()).toEqual([
+      { type: "press", key: "Tab" },
+      { type: "press", key: "Home" },
+    ]);
+  });
+
+  it("closes the connection, which returns control, when no reply comes", async () => {
+    const { socket } = await control();
+    fireEvent.keyDown(field(), { key: "Tab" });
+    await wait(REPLY_TIMEOUT_MS);
+    expect(socket.closed).toBe(true);
+    expect(button("Reconnect")).toBeEnabled();
+  });
+});
+
+describe("input", () => {
+  it("does not click a picture that another tab is replacing", async () => {
+    const { socket, actions } = await control();
+    fireEvent.click(button("Other"));
+    click(100, 200);
+    await reply(socket, { type: "ok" });
+    click(100, 200);
+    expect(actions()).toEqual([{ type: "tab", index: 1 }]);
+    await wait(FRAME_MS);
+    await frame(socket);
+    click(100, 200);
+    expect(actions()).toHaveLength(2);
+  });
+
+  it("types composed text once, before the click that ended it", async () => {
+    const { socket, actions } = await control();
+    fireEvent.compositionStart(field());
+    fireEvent.compositionUpdate(field(), { data: "한" });
+    fireEvent.input(field(), { target: { value: "한" } });
+    fireEvent.keyDown(field(), { key: "Enter", isComposing: true });
+    expect(actions()).toEqual([]);
+
+    click(100, 200);
+    fireEvent.compositionEnd(field(), { data: "한" });
+    await reply(socket, { type: "ok" });
+    expect(actions()).toEqual([
+      { type: "type", text: "한" },
+      { type: "pointer", x: 200, y: 150 },
+    ]);
+    expect(field()).toHaveValue("");
+  });
+
+  it("joins what is typed and scrolled while a reply is awaited", async () => {
+    const { socket, actions } = await control();
+    fireEvent.keyDown(field(), { key: "Tab" });
+    for (const value of ["a", "b", "c"]) {
+      fireEvent.input(field(), { target: { value } });
+    }
+    fireEvent.wheel(surface(), { deltaY: 10 });
+    fireEvent.wheel(surface(), { deltaY: 15 });
+    for (let turn = 0; turn < 3; turn += 1) {
+      await reply(socket, { type: "ok" });
+    }
+    expect(actions()).toEqual([
+      { type: "press", key: "Tab" },
+      { type: "type", text: "abc" },
+      { type: "scroll", delta: 50 },
+    ]);
+  });
+
+  it("refuses an address with a login and opens a plain one in a new tab", async () => {
+    const { actions } = await control();
+    fireEvent.click(button("New tab"));
+    const address = screen.getByLabelText("Address for a new tab");
+    expect(address).toHaveFocus();
+    fireEvent.change(address, {
+      target: { value: "https://user:pass@example.com" },
+    });
+    fireEvent.click(button("Go"));
+    expect(screen.getByRole("alert")).toHaveTextContent("without a login");
+    fireEvent.change(address, { target: { value: "example.com/a" } });
+    fireEvent.click(button("Go"));
+    expect(actions()).toEqual([
+      { type: "new_tab", url: "https://example.com/a" },
+    ]);
+  });
+});
+
+describe("input values", () => {
+  it.each([
+    ["localhost:3000", "https://localhost:3000/"],
+    ["http://example.com", "http://example.com/"],
+    ["javascript:alert(1)", null],
+    ["file:///etc/passwd", null],
+    ["me@example.com", null],
+    ["two words", null],
+    ["", null],
+  ])("reads the address %j as %j", (input, url) => {
+    expect(webAddress(input)).toBe(url);
+  });
+
+  it("measures the longest address as it is sent", () => {
+    const start = "https://example.com/";
+    const longest = start + "a".repeat(MAX_ADDRESS - start.length);
+    expect(webAddress(longest)).toBe(longest);
+    expect(webAddress(`${longest}a`)).toBeNull();
+    // Each of these characters is sent as nine bytes.
+    expect(webAddress(start + "가".repeat(MAX_ADDRESS / 8))).toBeNull();
+  });
+
+  it.each<[string, KeyboardEventInit, string | null]>([
+    ["Tab", { key: "Tab", shiftKey: true }, "Shift+Tab"],
+    ["Command as Control", { key: "a", metaKey: true }, "Control+a"],
+    [
+      "a Korean layout",
+      { key: "ㅁ", code: "KeyA", ctrlKey: true },
+      "Control+a",
+    ],
+    ["paste", { key: "v", ctrlKey: true }, null],
+    ["AltGr", { key: "q", ctrlKey: true, altKey: true }, null],
+    ["a letter", { key: "a" }, null],
+  ])("maps %s", (_name, init, key) => {
+    expect(pageKey(new KeyboardEvent("keydown", init))).toBe(key);
+  });
+
+  it("finds the page pixel of a letterboxed picture and nothing beside it", () => {
+    const box = { left: 10, top: 20, width: 500, height: 500 };
+    const picture = { width: 1000, height: 500 };
+    expect(pagePoint(box, picture, 10, 145)).toEqual({ x: 0, y: 0 });
+    expect(pagePoint(box, picture, 509.9, 394.9)).toEqual({ x: 999, y: 499 });
+    expect(pagePoint(box, picture, 100, 100)).toBeNull();
+    expect(pagePoint(box, picture, 510, 200)).toBeNull();
+  });
+
+  it("cuts long text within the limit without splitting a character", () => {
+    const text = "a😀\r\n".repeat(2000);
+    const parts = typedParts(text);
+    expect(parts.join("")).toBe("a😀\n".repeat(2000));
+    for (const part of parts) {
+      expect(byteLength(part)).toBeLessThanOrEqual(MAX_TYPE_BYTES);
+      // Refuses half a character.
+      expect(() => encodeURIComponent(part)).not.toThrow();
+    }
+  });
+
+  it("keeps text that needs escaping within one engine message", () => {
+    for (const text of typedParts('"\\\n\t'.repeat(3000))) {
+      expect(
+        byteLength(JSON.stringify({ type: "type", text })),
+      ).toBeLessThanOrEqual(16 * 1024);
+    }
+  });
+});
