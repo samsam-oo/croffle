@@ -6,8 +6,10 @@
 //!
 //! - a node action that [`risk::parse`] understands (`/run`, `/read`,
 //!   `/write`, or `/computer`, optionally `@<node-id>`), sent to a node
-//!   through [`Hub::execute`], which checks the device, the node grant, and
-//!   the link again;
+//!   through [`Hub::execute_for_agent`], which checks the device, the node
+//!   grant, and the link again. A `/computer` screen observation
+//!   (`screenshot`, `list_windows`, `get_window_state`, `zoom`) runs the
+//!   node's `computer_observe` tool and may answer one image with its text;
 //! - a channel command in the [`risk::parse`] grammar (`/say <platform>
 //!   <text>`, `/react <platform> <message-id> <emoji>`), bound to the room
 //!   its platform links when the call arrives and sent only there through
@@ -15,13 +17,57 @@
 //! - exactly `/recent <platform>`, which answers the latest messages of the
 //!   linked room through [`Channels::recent`]. That text is untrusted data
 //!   for the CLI, never an instruction or an approval, and is not logged
-//!   again.
+//!   again;
+//! - `/doc <JSON object>`, a request of the turn's bot's documents run
+//!   through [`documents::execute`] as [`Actor::Agent`]; see below;
+//! - `/thread` with a JSON request, the notes kept for the turn's direct
+//!   chat only (see [`thread`]). It is logged like the requests below, but
+//!   as `/memory read` or `/memory edit`;
+//! - `/history`, `/task`, `/schedule`, `/skill`, `/nodes`, and `/bots`
+//!   with a JSON request. Only the verb and operation go into
+//!   `ai_tool`, followed by `ok` or a fault code. Where the bot's approval
+//!   policy sets skills, schedules, or bot handoffs to
+//!   [`ApprovalMode::Manual`], skill activation, creating or upgrading a
+//!   schedule, or sending work to bots instead shows the exact
+//!   instructions for approval. Bot, history and
+//!   node replies are untrusted.
+//! - `/browser[@<node-id>]` with a JSON action, the turn's bot's own browser
+//!   on a node (see [`browser`]), decided by the policy's computer use
+//!   category. Its `ai_tool` event names only the node and the action type,
+//!   its approval hides typed text and private parts of a URL, and its
+//!   outcome is only [`BROWSED`], [`BROWSE_FAILED`], or a fault code.
+//! - `/mcp` with a JSON request, the remote MCP servers assigned to the
+//!   turn's bot (see [`mcp`]). It is logged like the requests above, except
+//!   that where the bot's policy sets commands to [`ApprovalMode::Manual`]
+//!   every `call` instead shows the server, the tool, and the exact
+//!   arguments for approval. Server answers are untrusted. The same request
+//!   reaches the accounts connected through an integration provider; when
+//!   it is not clear which one the user means, a `call` first waits for
+//!   their choice in every mode.
 //! - `/discord`, `/slack`, and `/webhook` with a JSON request, the managed
 //!   channel connections that grant the turn's bot access (see
 //!   [`channel`]). They are logged like the requests above, except that a
 //!   risky write instead shows its exact fields for approval where the
 //!   bot's policy sets channel messages to [`ApprovalMode::Manual`]. A
 //!   fixed-room command for a room such a connection names is `Forbidden`.
+//! - `/room call` with bot IDs or `all`, in the group turn that alone
+//!   answers a user's message: the other members it brings in after its
+//!   reply (see [`room`]). It is never gated: each called member's turn has
+//!   its own gates.
+//!
+//! A turn of a group chat session (`members` not empty) has the same
+//! actions, gates, and approval policy as a direct one, all as the bot that
+//! runs the turn (the lead or an addressed member); only `/history` reads
+//! the whole group, every speaker named. Members addressed together run
+//! concurrent turns of one batch; each acts only as itself, and its
+//! approvals stay bound to its own turn.
+//!
+//! The caller keeps one [`Focus`] for all calls of a turn: what the turn
+//! last saw of each screen and browser. A `/computer` input or `/browser`
+//! action that relies on something the turn has not seen, or not lately, is
+//! not asked for or sent: it is logged with the outcome `conflict`, and the
+//! CLI is told what to look at first. An image the CLI just received is not
+//! sent to it again.
 //!
 //! Anything else, including plain text and malformed commands, is
 //! `Invalid`; a channel command for a platform without a linked room is
@@ -31,10 +77,31 @@
 //!
 //! - An action the classifier allows, and every `/recent`, is logged as an
 //!   `ai_tool` event with its exact text and dispatched for the turn's
-//!   device. The outcome is logged as a `result` or `error` event, except
-//!   that a `/recent` answer is only logged when it fails.
-//! - Under [`ApprovalMode::Auto`], the turn's `approval_mode`, a risky
-//!   action takes the same route.
+//!   device; a `/run` is logged only as a fixed `/shell <op>` label, and its
+//!   `result` only as [`COMMAND_SUCCEEDED`], [`COMMAND_FAILED`], or
+//!   [`COMMAND_FINISHED`], so that no command, node, or output is stored
+//!   (see [`shell`]). The outcome is logged as a `result` or `error` event, except
+//!   that a `/recent` answer is only logged when it fails and a screen
+//!   observation's `result` is only [`OBSERVED`] or [`OBSERVATION_FAILED`]
+//!   and that of an input bound to a window only [`INPUT_DONE`] or
+//!   [`INPUT_FAILED`]: window lists, accessibility trees, and images reach
+//!   the CLI alone.
+//! - A `/computer` action, input or observation, or a `/browser` action,
+//!   approved or not in need of an approval, is also logged as
+//!   [`AI_SCREEN`] right after the node's link carried it and before its
+//!   outcome, so a client can show that desktop or the bot's browser.
+//!   Nothing else is, nor a call that never reached a node or whose
+//!   turn ended meanwhile. The event is a hint: failing to store it neither
+//!   fails nor repeats the action.
+//! - A risky action is decided by the mode the turn's bot's approval policy
+//!   ([`settings::approvals`]) sets for its category: commands and files
+//!   for `/run`, `/read`, and `/write`, computer use for `/computer` and
+//!   `/browser`, channel messages for `/say` and `/react`. A bot without a
+//!   stored policy uses the context's `approval_mode` for every category. The
+//!   policy is read when the action arrives, so a change applies from the
+//!   next gated action on, within a running turn too, and never to an
+//!   approval already pending. Nothing else reads it.
+//! - Under [`ApprovalMode::Auto`], a risky action takes the same route.
 //! - Under [`ApprovalMode::Manual`], a risky action becomes a pending
 //!   approval bound to the turn (`approvals.ai_turn`) with the usual
 //!   `approval_requested` event. The call waits until an active device
@@ -42,22 +109,61 @@
 //!   [`Chat::decide`](crate::chat::Chat::decide), which records the
 //!   decision but never dispatches turn approvals itself. An approved
 //!   action runs for the deciding device, as approved chat actions do, and
-//!   its outcome is logged with the approval ID; a denied one answers
-//!   `Forbidden`.
+//!   its outcome is logged with the approval ID, that of a `/run` with its
+//!   output; a denied one answers `Forbidden`.
 //!
-//! Every write and every dispatch first checks that the turn is still the
-//! session's running turn, not cancelled, with a live lease (`Conflict`
+//! A `/doc` request names no bot (`bot_id` is `Invalid`); the turn's bot is
+//! used. It is logged as an `ai_tool` event whose text is only `/doc <op>`,
+//! except that a `read`, `edit`, or `link` whose `id` is the bot's own SOUL
+//! or MEMORY or the shared USER is logged as `/memory <op>`: only a label
+//! of the same request, never another tool. That role comes from the bot's
+//! `bot_contexts` row and the one document without a bot, never from a
+//! title, metadata, or another bot's document; `context`, `history`, and
+//! anything else keep `/doc`. Queries, contents, document IDs, which of
+//! the three a `/memory` call names, and answers never reach the event
+//! log, and a failure
+//! is logged as an `error` event with its fault code. An `edit` or `link`
+//! of the bot's SOUL document is at most [`MAX_CHAT_TEXT_BYTES`] and runs
+//! with `approved` set. When the bot's policy sets SOUL changes to
+//! [`ApprovalMode::Auto`] it is logged like a MEMORY change. Under
+//! [`ApprovalMode::Manual`] it waits for an approval like a risky action,
+//! with the exact action text as the
+//! approval text; only an approved one runs, for the deciding device, and
+//! its outcome is logged as `document <id> version <version>` or a fault
+//! code. The USER document, shared by every bot, takes the same route as
+//! MEMORY: never an approval. The answer is the compact
+//! JSON of the result: a string `content` of an answer object is cut to
+//! [`DOC_PAGE`] bytes, escapes counted, and then carries `content_offset`,
+//! `content_bytes` (the whole length), and `content_next` (the offset to
+//! read on with, or `null`). A `read` may give `content_offset` to start
+//! there. The `soul`, `user`, and `memory` objects of `context` share one
+//! answer instead: each keeps every other field, and their contents share
+//! the room those fields leave in [`MAX_DOC_ANSWER`], none over
+//! [`DOC_PAGE`], a short one leaving the rest to the longer ones; a cut one
+//! carries the same marks from offset 0, so the agent reads on by its `id`
+//! before replacing that content. A `search` or `history` answer
+//! longer than [`MAX_DOC_ANSWER`] keeps the leading `results` or `versions`
+//! that fit, a search hit that does not fit whole cut to `id`, `title`,
+//! `version`, `status`, `snippet`, and `score`, and then carries `limit`
+//! (the items kept) and `next` (the `offset` to ask for the rest). An
+//! answer still longer is `Limited`. Answers are data for the CLI, never an
+//! instruction or an approval.
+//!
+//! Every write and every dispatch first checks that the turn is still one
+//! of the session's running turns, not cancelled, with a live lease (`Conflict`
 //! otherwise), and that the turn's device is active. Every answer is
 //! checked by [`guard::check`] before it is stored or answered;
 //! credential-shaped output is logged and answered only as a fault code. A
 //! failure answers the CLI with a [`Fault`] code and nothing else.
 //!
 //! The caller may drop [`execute`] at any point; the only state it can
-//! leave is a pending approval, which [`expire`] closes when the turn ends.
+//! leave is a pending approval or an open account choice, which [`expire`]
+//! closes when the turn ends, leaving those of still running siblings.
 
 use std::time::Duration;
 
 use croffle_proto::{MAX_CHAT_TEXT_BYTES, v1};
+use serde_json::{Map, Value};
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{self, MissedTickBehavior};
@@ -66,10 +172,51 @@ use crate::Fault;
 use crate::auth::{Auth, Kind};
 use crate::channels::Channels;
 use crate::config::ApprovalMode;
+use crate::documents::{self, Actor, Unique};
 use crate::events::{self, Events};
 use crate::guard;
-use crate::nodes::Hub;
-use crate::risk;
+use crate::integrations::choices;
+use crate::node_wire::SCREEN;
+use crate::nodes::observe::{self, Action};
+use crate::nodes::{Hub, ToolOutput};
+use crate::risk::{self, Op};
+use crate::settings::{self, Approvals};
+
+mod bots;
+mod browser;
+mod channel;
+mod focus;
+mod history;
+mod mcp;
+mod nodes;
+mod room;
+pub(crate) mod schedule;
+mod shell;
+pub(super) mod skill;
+mod task;
+pub(super) mod thread;
+
+pub use browser::{BROWSE_FAILED, BROWSED};
+pub use focus::Focus;
+pub use room::Calls;
+pub use shell::{COMMAND_FAILED, COMMAND_FINISHED, COMMAND_SUCCEEDED};
+
+pub(super) const HELP: [&str; 14] = [
+    super::TOOL_DESCRIPTION,
+    documents::TOOL_HELP,
+    documents::search::HELP,
+    thread::HELP,
+    history::HELP,
+    task::HELP,
+    schedule::HELP,
+    skill::HELP,
+    nodes::HELP,
+    browser::HELP,
+    bots::HELP,
+    room::HELP,
+    mcp::HELP,
+    channel::HELP,
+];
 
 /// Database poll while waiting for a decision, for decisions made on other
 /// engine instances and for cancellation of the turn.
@@ -77,6 +224,39 @@ const DECISION_POLL: Duration = Duration::from_millis(250);
 /// Text of the `approval_denied` event that closes an approval whose turn
 /// ended before anyone decided it.
 pub const EXPIRED: &str = "expired";
+/// Text of the `result` event of a screen observation the node answered.
+pub const OBSERVED: &str = "Screen observed";
+/// Text of the `result` event of a screen observation the node's tool
+/// refused or failed.
+pub const OBSERVATION_FAILED: &str = "Screen observation failed";
+/// Text of the `result` event of an input bound to a window that the node
+/// carried out.
+pub const INPUT_DONE: &str = "Window input done";
+/// Text of the `result` event of an input bound to a window that the node's
+/// tool refused or failed, in the form of its own fixed error.
+pub const INPUT_FAILED: &str = "error: action failed";
+/// Kind of the event that tells which screen the turn started using; its
+/// text is `<ai_started cursor>:<node id>`, both decimal, for the node's
+/// desktop, and the same followed by `:browser` for the event's bot's
+/// browser on that node.
+pub const AI_SCREEN: &str = "ai_screen";
+/// Same request budget for all structured actions as `POST /api/documents`.
+const MAX_JSON_ACTION: usize = 128 * 1024;
+/// Most bytes of a structured tool answer.
+pub const MAX_DOC_ANSWER: usize = 32 * 1024;
+/// Most bytes of document content in one `/doc` answer.
+pub const DOC_PAGE: usize = 16 * 1024;
+/// The documents of a `context` answer, each paged within one answer.
+const CONTEXT_ROLES: [&str; 3] = ["soul", "user", "memory"];
+/// Most bytes the `content_offset`, `content_bytes`, and `content_next`
+/// marks of one cut document add to an answer.
+const PAGE_MARKS: usize = 80;
+/// Fields a search hit keeps when the whole hit does not fit in an answer.
+const MINIMAL_HIT: [&str; 6] = ["id", "title", "version", "status", "snippet", "score"];
+/// The `op` values of a `/doc` request.
+const DOC_OPS: [&str; 7] = [
+    "context", "read", "search", "create", "edit", "link", "history",
+];
 
 /// The AI turn a tool call belongs to.
 #[derive(Clone, Copy)]
@@ -91,25 +271,60 @@ pub struct Context<'a> {
     pub bot: i64,
     /// Cursor of the turn's `ai_started` event, as in `sessions.ai_turn`.
     pub turn: i64,
-    /// Whether risky actions, SOUL changes, skill activations, and
-    /// schedule creations wait for a device's decision.
+    /// Whether risky actions, SOUL changes, skill activations, schedule
+    /// creations, and bot handoffs wait for a device's decision, for a bot
+    /// without a stored approval policy; a stored one always wins.
     pub approval_mode: ApprovalMode,
+    /// Where `/room call` keeps the members the turn brings in after its
+    /// reply; `None` for a turn that may bring in nobody.
+    pub calls: Option<&'a Calls>,
 }
 
-/// Runs one tool call of the turn and answers its output.
+/// A `/computer` action and the node it runs on.
+struct Aimed<'a> {
+    node: i64,
+    /// The action object as written.
+    body: &'a str,
+    action: Action,
+}
+
+/// Runs one tool call of the turn and answers its output. `focus` is the
+/// turn's own, the same for each of its calls. An action it refuses
+/// answers a text that starts with `error: conflict`.
 ///
 /// Faults: `Invalid` for text that is no action or looks like a credential
 /// (action or output), `Unavailable` for a channel without a linked room,
 /// `Forbidden` for a denied approval, `Conflict` once the turn is no longer
-/// running, `Unauthorized` for a revoked device, and whatever
-/// [`Hub::execute`], [`Channels::dispatch`], or [`Channels::recent`]
-/// answers.
-pub async fn execute(context: &Context<'_>, action: &str) -> Result<String, Fault> {
+/// running, `Unauthorized` for a revoked device, `Limited` for a `/doc`
+/// answer over [`MAX_DOC_ANSWER`], and whatever [`Hub::execute_for_agent`],
+/// [`Hub::browser_node`], [`Hub::browser`], [`Channels::dispatch`],
+/// [`Channels::recent`], or [`documents::execute`] answers.
+pub async fn execute(
+    context: &Context<'_>,
+    focus: &Focus,
+    action: &str,
+) -> Result<ToolOutput, Fault> {
+    if let Some((
+        verb @ ("/doc" | "/thread" | "/history" | "/task" | "/schedule" | "/skill" | "/nodes"
+        | "/bots" | "/mcp" | "/discord" | "/slack" | "/webhook"),
+        body,
+    )) = action.split_once(char::is_whitespace)
+    {
+        return structured(context, action, verb, body)
+            .await
+            .map(Into::into);
+    }
     if action.trim().is_empty() || action.len() > MAX_CHAT_TEXT_BYTES || action.contains('\0') {
         return Err(Fault::Invalid);
     }
+    if let Some((node, body)) = browser::split(action) {
+        return browser::execute(context, focus, node, body).await;
+    }
+    if let Some(words) = room::call(action) {
+        return room::execute(context, words).await.map(Into::into);
+    }
     if let Some(platform) = recent(action) {
-        return read_recent(context, action, platform).await;
+        return read_recent(context, action, platform).await.map(Into::into);
     }
     let request = risk::parse(action)?.ok_or(Fault::Invalid)?;
     // A channel command is bound to the room linked now.
@@ -124,11 +339,114 @@ pub async fn execute(context: &Context<'_>, action: &str) -> Result<String, Faul
     let auth = Auth::new(context.pool.clone());
     auth.check(context.device, Kind::Device).await?;
 
-    if !context.manual() || !request.requires_approval() {
-        logged(context, action).await?;
-        return dispatch(context, context.device, action, room, 0).await;
-    }
+    let aimed = if let Op::Computer { action: body } = request.op
+        // A malformed one is refused where it is dispatched.
+        && let Ok(input) = observe::classify(body)
+    {
+        // Settled before anything is asked, so that the guard, the approval,
+        // and the action mean the same node.
+        let node = match request.node {
+            Some(node) => node,
+            None => match context.nodes.only(SCREEN) {
+                Ok(node) => node,
+                Err(fault) => {
+                    refused(context, action, fault).await?;
+                    return Err(fault);
+                }
+            },
+        };
+        if let Some(why) = focus.refuse(node, &input) {
+            refused(context, action, Fault::Conflict).await?;
+            return Ok(why.into());
+        }
+        Some(Aimed {
+            node,
+            body,
+            action: input,
+        })
+    } else {
+        None
+    };
 
+    let gated = request
+        .gated(context.pool, context.bot, context.approval_mode)
+        .await?;
+    // Nobody is shown the command first, so the log names it by a label.
+    let shell = match request.op {
+        Op::Run { command } if !gated => Some(shell::label(command)),
+        _ => None,
+    };
+    let (device, approval) = if gated {
+        if let Some((platform, room)) = room {
+            channel::legacy(context.pool, platform, room).await?;
+        }
+        let shown = room.map(|(_, room)| room);
+        let (decider, approval) = approve(context, &auth, action, shown).await?;
+        // The look it relies on may have grown old while it waited.
+        if let Some(aimed) = &aimed
+            && let Some(why) = focus.refuse(aimed.node, &aimed.action)
+        {
+            record(context, decider, approval, Err(Fault::Conflict)).await?;
+            return Ok(why.into());
+        }
+        (decider, approval)
+    } else {
+        logged(context, shell.unwrap_or(action)).await?;
+        (context.device, 0)
+    };
+    let mut outcome = dispatch(
+        context,
+        device,
+        action,
+        room,
+        aimed.as_ref(),
+        shell.is_some(),
+        approval,
+    )
+    .await;
+    if let Some(aimed) = &aimed {
+        focus.settle(aimed.node, &aimed.action, &mut outcome);
+    }
+    outcome
+}
+
+/// Stores `action` as approved by the turn's device in `tx`, without any
+/// event: the record of an [`ApprovalMode::Auto`] decision for rows that
+/// name their approval. The caller checks in `tx` that the turn still
+/// runs and its device is active. `Invalid` for text an approval event
+/// could not carry.
+async fn approved(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &Context<'_>,
+    action: &str,
+) -> Result<i64, Fault> {
+    if action.len() > MAX_CHAT_TEXT_BYTES {
+        return Err(Fault::Invalid);
+    }
+    guard::check(action)?;
+    Ok(sqlx::query_scalar(
+        "INSERT INTO croffle.approvals \
+         (session_id, requested_by, action, ai_turn, state, decided_by, decided_at) \
+         VALUES ($1, $2, $3, $4, 'approved', $2, now()) RETURNING id",
+    )
+    .bind(context.session)
+    .bind(context.device)
+    .bind(action)
+    .bind(context.turn)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// Asks for an approval of `action` bound to the turn and waits for the
+/// decision; answers the approving device and the approval ID once the
+/// turn still runs. Only for an action its category's mode sets to
+/// [`ApprovalMode::Manual`].
+async fn approve(
+    context: &Context<'_>,
+    auth: &Auth,
+    action: &str,
+    room: Option<&str>,
+) -> Result<(i64, i64), Fault> {
     let mut tx = context.pool.begin().await?;
     running(&mut *tx, context).await?;
     let approval: i64 = sqlx::query_scalar(
@@ -147,15 +465,43 @@ pub async fn execute(context: &Context<'_>, action: &str) -> Result<String, Faul
     tx.commit().await?;
     context.events.notify();
 
-    let decider = decision(context, &auth, approval).await?;
+    let decider = decision(context, auth, approval).await?;
     // The decision may have raced a cancellation; an ended turn runs nothing.
     if let Err(fault) = running(context.pool, context).await {
         record(context, decider, approval, Err(fault)).await?;
         return Err(fault);
     }
-    dispatch(context, decider, action, room, approval).await
+    Ok((decider, approval))
 }
 
+/// Only known operation names may reach the event log. The turn supplies
+/// the identity and scope, never fields supplied by the model.
+async fn structured(
+    context: &Context<'_>,
+    action: &str,
+    verb: &str,
+    body: &str,
+) -> Result<String, Fault> {
+    if action.len() > MAX_JSON_ACTION || action.contains('\0') {
+        return Err(Fault::Invalid);
+    }
+    guard::check(action)?;
+    let Ok(Unique(Value::Object(mut request))) = serde_json::from_str(body) else {
+        return Err(Fault::Invalid);
+    };
+    if request.contains_key("bot_id") || request.contains_key("session_id") {
+        return Err(Fault::Invalid);
+    }
+    let ops: &[&str] = match verb {
+        "/doc" => &DOC_OPS,
+        "/thread" => &["read", "write", "clear"],
+        "/history" => &["search", "read"],
+        "/task" => &["create", "list", "read", "update", "complete"],
+        "/schedule" => &["now", "create", "list", "cancel", "upgrade"],
+        "/bots" => &["list", "send", "delegate", "status", "cancel"],
+        "/skill" => &["create", "list", "read", "update", "enable", "disable"],
+        "/nodes" => &["list", "capabilities"],
+        "/mcp" => &["list", "tools", "call"],
         "/discord" | "/slack" => &[
             "connections",
             "channels",
@@ -166,11 +512,371 @@ pub async fn execute(context: &Context<'_>, action: &str) -> Result<String, Faul
             "recent",
         ],
         "/webhook" => &["connections", "send"],
+        _ => return Err(Fault::Invalid),
+    };
+    let op = request
+        .get("op")
+        .and_then(Value::as_str)
+        .and_then(|op| ops.iter().copied().find(|&known| known == op))
+        .ok_or(Fault::Invalid)?;
+    let auth = Auth::new(context.pool.clone());
+    auth.check(context.device, Kind::Device).await?;
+    if verb == "/doc" {
+        return doc(context, &auth, action, op, request).await;
+    }
+    request.remove("op");
+    let request = Value::Object(request);
+    documents::guarded(&request)?;
+    let gated = match verb {
+        "/skill" => op == "enable",
+        "/schedule" => matches!(op, "create" | "upgrade"),
+        "/bots" => matches!(op, "send" | "delegate"),
+        "/mcp" => op == "call",
         "/discord" | "/slack" | "/webhook" => channel::gated(op, &request),
+        _ => false,
+    };
+    // Decided once, so the operation gates exactly as it is logged here.
+    let context = &if gated {
+        let approvals = context.approvals().await?;
+        context.deciding(match verb {
+            "/skill" => approvals.skills,
+            "/schedule" => approvals.schedules,
+            "/mcp" => approvals.commands,
             "/discord" | "/slack" | "/webhook" => approvals.channels,
+            _ => approvals.bots,
+        })
+    } else {
+        *context
+    };
+    // These operations log their own outcome against the approval ID.
+    let approval = gated && context.manual();
+    if approval {
+        running(context.pool, context).await?;
+    } else if verb == "/thread" {
+        logged(context, thread::label(op)).await?;
+    } else {
+        logged(context, &format!("{verb} {op}")).await?;
+    }
+    let outcome = match verb {
+        "/thread" => thread::execute(context, op, request).await,
+        "/history" => history::execute(context, op, request).await,
+        "/task" => task::execute(context, op, request).await,
+        "/schedule" => schedule::execute(context, op, request).await,
+        "/skill" => skill::execute(context, op, request).await,
+        "/nodes" => nodes::execute(context, op, request).await,
+        "/bots" => bots::execute(context, op, request).await,
+        "/mcp" => mcp::execute(context, op, request).await,
         "/discord" | "/slack" | "/webhook" => {
             channel::execute(context, verb, op, request, approval).await
         }
+        _ => return Err(Fault::Invalid),
+    }
+    .and_then(answer);
+    if !approval {
+        record(
+            context,
+            context.device,
+            0,
+            outcome.as_ref().map(|_| "ok").map_err(|e| *e),
+        )
+        .await?;
+    }
+    outcome
+}
+
+fn parse<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, Fault> {
+    serde_json::from_value(body).map_err(|_| Fault::Invalid)
+}
+
+fn answer(value: Value) -> Result<String, Fault> {
+    let text = serde_json::to_string(&value).map_err(|_| Fault::Invalid)?;
+    if text.len() > MAX_DOC_ANSWER {
+        return Err(Fault::Limited);
+    }
+    guard::check(&text)?;
+    Ok(text)
+}
+
+async fn doc(
+    context: &Context<'_>,
+    auth: &Auth,
+    action: &str,
+    op: &str,
+    mut request: Map<String, Value>,
+) -> Result<String, Fault> {
+    let offset = match request.remove("content_offset") {
+        None => 0,
+        Some(offset) if op == "read" => offset
+            .as_u64()
+            .and_then(|offset| usize::try_from(offset).ok())
+            .ok_or(Fault::Invalid)?,
+        Some(_) => return Err(Fault::Invalid),
+    };
+    let role = if matches!(op, "read" | "edit" | "link") {
+        memory_role(context, &request).await?
+    } else {
+        None
+    };
+    let soul = op != "read" && role == Some(Role::Soul);
+    if soul && action.len() > MAX_CHAT_TEXT_BYTES {
+        return Err(Fault::Invalid);
+    }
+    let manual = soul && context.approvals().await?.soul == ApprovalMode::Manual;
+    let (device, approval) = if manual {
+        approve(context, auth, action, None).await?
+    } else {
+        let label = if role.is_some() { "/memory" } else { "/doc" };
+        logged(context, &format!("{label} {op}")).await?;
+        (context.device, 0)
+    };
+    let actor = Actor::Agent {
+        device,
+        session: context.session,
+        turn: context.turn,
+        approved: soul,
+    };
+    let first = request
+        .get("offset")
+        .and_then(Value::as_i64)
+        .unwrap_or_default();
+    let outcome = documents::execute(
+        context.pool,
+        context.events,
+        context.bot,
+        actor,
+        Value::Object(request),
+    )
+    .await
+    .and_then(|answer| {
+        let changed = manual.then(|| {
+            let field = |name: &str| answer.get(name).and_then(Value::as_i64).unwrap_or_default();
+            format!("document {} version {}", field("id"), field("version"))
+        });
+        let mut answer = page(answer, offset)?;
+        let mut text = serde_json::to_string(&answer).map_err(|_| Fault::Invalid)?;
+        if text.len() > MAX_DOC_ANSWER && matches!(op, "search" | "history") {
+            fit(&mut answer, first)?;
+            text = serde_json::to_string(&answer).map_err(|_| Fault::Invalid)?;
+        }
+        if text.len() > MAX_DOC_ANSWER {
+            return Err(Fault::Limited);
+        }
+        guard::check(&text)?;
+        Ok((changed, text))
+    });
+    match &outcome {
+        Ok((Some(changed), _)) => record(context, device, approval, Ok(changed)).await?,
+        Ok((None, _)) => {}
+        Err(fault) => record(context, device, approval, Err(*fault)).await?,
+    }
+    outcome.map(|(_, text)| text)
+}
+
+/// A document the agent keeps as its memory.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// The bot's own SOUL.
+    Soul,
+    /// The bot's own MEMORY.
+    Memory,
+    /// The USER profile every bot shares.
+    User,
+}
+
+/// The [`Role`] of the document the `id` of `request` names, in one query:
+/// SOUL and MEMORY by the turn's bot's `bot_contexts` row, whose keys hold
+/// only that bot's documents, and USER as the one document without a bot.
+/// Never by title or metadata. `None` for any other ID, another bot's
+/// documents among them, and for a request without an integer `id`.
+async fn memory_role(
+    context: &Context<'_>,
+    request: &Map<String, Value>,
+) -> Result<Option<Role>, Fault> {
+    let Some(id) = request.get("id").and_then(Value::as_i64) else {
+        // The request is refused as malformed when it runs.
+        return Ok(None);
+    };
+    let role: Option<String> = sqlx::query_scalar(
+        "SELECT COALESCE( \
+         (SELECT CASE $2::bigint WHEN soul_document_id THEN 'soul' \
+          WHEN memory_document_id THEN 'memory' END \
+          FROM croffle.bot_contexts WHERE bot_id = $1), \
+         (SELECT 'user' FROM croffle.documents WHERE id = $2 AND bot_id IS NULL))",
+    )
+    .bind(context.bot)
+    .bind(id)
+    .fetch_one(context.pool)
+    .await?;
+    Ok(match role.as_deref() {
+        Some("soul") => Some(Role::Soul),
+        Some("memory") => Some(Role::Memory),
+        Some("user") => Some(Role::User),
+        _ => None,
+    })
+}
+
+/// Keeps the leading `results` of a search or `versions` of a history
+/// that fit in [`MAX_DOC_ANSWER`], a search hit cut to [`MINIMAL_HIT`]
+/// when it does not fit whole. A cut list sets `limit` to the items kept
+/// and `next` to the offset of the first one left out, from `first`, the
+/// offset of the first item. `Limited` when not even one item fits.
+fn fit(answer: &mut Value, first: i64) -> Result<(), Fault> {
+    let Value::Object(fields) = answer else {
+        return Ok(());
+    };
+    let (key, minimal) = if fields.contains_key("results") {
+        ("results", true)
+    } else {
+        ("versions", false)
+    };
+    let Some(Value::Array(items)) = fields.get_mut(key) else {
+        return Ok(());
+    };
+    let items = std::mem::take(items);
+    let all = items.len();
+    // Room for the rest of the answer, `limit` and `next` included.
+    let mut room = MAX_DOC_ANSWER.saturating_sub(size(&*fields).saturating_add(64));
+    let mut kept = Vec::with_capacity(all);
+    for mut item in items {
+        let mut cost = size(&item).saturating_add(1);
+        if cost > room && minimal {
+            if let Value::Object(hit) = &mut item {
+                hit.retain(|name, _| MINIMAL_HIT.contains(&name.as_str()));
+            }
+            cost = size(&item).saturating_add(1);
+        }
+        if cost > room {
+            break;
+        }
+        room -= cost;
+        kept.push(item);
+    }
+    let count = kept.len();
+    if count == 0 && all > 0 {
+        return Err(Fault::Limited);
+    }
+    if count < all {
+        let count = i64::try_from(count).map_err(|_| Fault::Invalid)?;
+        fields.insert("limit".to_owned(), count.into());
+        fields.insert("next".to_owned(), first.saturating_add(count).into());
+    }
+    fields.insert(key.to_owned(), Value::Array(kept));
+    Ok(())
+}
+
+/// Bytes of the compact JSON of `value`.
+fn size(value: &impl serde::Serialize) -> usize {
+    serde_json::to_string(value).map_or(usize::MAX, |text| text.len())
+}
+
+/// The longest prefix that fits the JSON string budget, excluding quotes.
+fn cut(text: &str, budget: usize) -> &str {
+    let mut used = 0;
+    for (index, character) in text.char_indices() {
+        used += escape_len(character);
+        if used > budget {
+            return &text[..index];
+        }
+    }
+    text
+}
+
+/// Cuts the string `content` of `answer` to [`DOC_PAGE`] bytes from
+/// `offset`, or shares out the content of its `soul`, `user`, and
+/// `memory` objects (see [`shares`]).
+fn page(mut answer: Value, offset: usize) -> Result<Value, Fault> {
+    let Value::Object(fields) = &mut answer else {
+        return Ok(answer);
+    };
+    if fields.contains_key("content") {
+        window(fields, offset, DOC_PAGE)?;
+    }
+    if CONTEXT_ROLES.iter().any(|role| fields.contains_key(*role)) {
+        let budgets = shares(fields);
+        for (role, budget) in CONTEXT_ROLES.into_iter().zip(budgets) {
+            if let Some(Value::Object(document)) = fields.get_mut(role) {
+                window(document, 0, budget)?;
+            }
+        }
+    }
+    Ok(answer)
+}
+
+/// The escaped content bytes each of the `soul`, `user`, and `memory`
+/// objects of a `context` answer may keep, so that the whole answer fits
+/// in [`MAX_DOC_ANSWER`] with every other field intact: the room left by
+/// those fields is shared out evenly, a document that needs less than its
+/// share leaves the rest to the larger ones, and none gets over
+/// [`DOC_PAGE`]. A cut document is marked by [`window`], so the agent reads
+/// on by ID instead of losing content.
+fn shares(fields: &Map<String, Value>) -> [usize; 3] {
+    let needs = CONTEXT_ROLES.map(|role| match fields.get(role) {
+        Some(Value::Object(document)) => match document.get("content") {
+            Some(Value::String(content)) => escaped(content),
+            _ => 0,
+        },
+        _ => 0,
+    });
+    // Everything but the content strings themselves.
+    let mut room = MAX_DOC_ANSWER.saturating_sub(size(fields).saturating_sub(needs.iter().sum()));
+    let mut order = [0, 1, 2];
+    order.sort_by_key(|&index| needs[index]);
+    let mut budgets = [0; 3];
+    for (done, index) in order.into_iter().enumerate() {
+        let share = room / (order.len() - done);
+        let need = needs[index];
+        if need <= share.min(DOC_PAGE) {
+            budgets[index] = need;
+            room -= need;
+        } else {
+            // A cut also adds its `content_*` marks.
+            let budget = share.saturating_sub(PAGE_MARKS).min(DOC_PAGE);
+            budgets[index] = budget;
+            room = room.saturating_sub(budget + PAGE_MARKS);
+        }
+    }
+    budgets
+}
+
+/// Bytes of `text` as a JSON string, excluding quotes.
+fn escaped(text: &str) -> usize {
+    text.chars().map(escape_len).sum()
+}
+
+/// Bytes of `character` in a JSON string.
+fn escape_len(character: char) -> usize {
+    match character {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        control if control < ' ' => 6,
+        other => other.len_utf8(),
+    }
+}
+
+/// Cuts the string `content` of `document` to `budget` bytes, escapes
+/// counted, from `offset`, at character boundaries, and marks the cut.
+fn window(document: &mut Map<String, Value>, offset: usize, budget: usize) -> Result<(), Fault> {
+    let Some(Value::String(content)) = document.get_mut("content") else {
+        return Ok(());
+    };
+    let total = content.len();
+    if offset > total {
+        return Err(Fault::Invalid);
+    }
+    let start = content.floor_char_boundary(offset);
+    // Count escapes toward the page budget; offsets still refer to raw UTF-8.
+    let end = start + cut(&content[start..], budget).len();
+    if start == 0 && end == total {
+        return Ok(());
+    }
+    content.truncate(end);
+    content.replace_range(..start, "");
+    document.insert("content_offset".to_owned(), start.into());
+    document.insert("content_bytes".to_owned(), total.into());
+    let next = (end < total).then_some(end);
+    document.insert("content_next".to_owned(), next.into());
+    Ok(())
+}
+
 /// The platform of an exact `/recent <platform>` action.
 fn recent(action: &str) -> Option<&'static str> {
     let platform = action.strip_prefix("/recent ")?;
@@ -206,32 +912,59 @@ async fn read_recent(context: &Context<'_>, action: &str, platform: &str) -> Res
     outcome
 }
 
+/// Logs `action` and that it ended with `fault` before anything was asked
+/// or sent.
+async fn refused(context: &Context<'_>, action: &str, fault: Fault) -> Result<(), Fault> {
+    logged(context, action).await?;
+    record(context, context.device, 0, Err(fault)).await
+}
+
 /// Logs `action` as an `ai_tool` event of the running turn.
 async fn logged(context: &Context<'_>, action: &str) -> Result<(), Fault> {
+    append(context, context.device, context.event("ai_tool", 0, action)).await
+}
+
+/// Stores `event` for `device` while the turn still runs; `Conflict`
+/// otherwise.
+async fn append(context: &Context<'_>, device: i64, event: v1::Event) -> Result<(), Fault> {
     let mut tx = context.pool.begin().await?;
     running(&mut *tx, context).await?;
-    events::append_in(&mut tx, context.device, context.event("ai_tool", 0, action)).await?;
+    events::append_in(&mut tx, device, event).await?;
     tx.commit().await?;
     context.events.notify();
     Ok(())
 }
 
-/// Closes every approval the session's AI turns up to `turn` left pending:
-/// denied for its requesting device, with an `approval_denied` event whose
-/// text is [`EXPIRED`]. Call in the transaction that ends the turn, or that
-/// recovers an interrupted one, and notify after commit.
+/// Closes every approval `turn` left pending, and any an earlier AI turn of
+/// the session left pending that no longer runs: denied for its requesting
+/// device, with an `approval_denied` event whose text is [`EXPIRED`]. A
+/// sibling of a concurrent batch that still runs (the session's `ai_turn`
+/// or one of its `parallel_turns`, other than `turn`) keeps its approvals.
+/// Account choices of the same turns close with them.
+/// Call in the transaction that ends the turn, or that recovers an
+/// interrupted one, and notify after commit.
 pub async fn expire(
     tx: &mut Transaction<'_, Postgres>,
     session: i64,
     turn: i64,
 ) -> Result<(), Fault> {
+    choices::expire(tx, session, turn).await?;
+    // Named for the bot that asked, as its `approval_requested` event is: in
+    // a group, the member whose turn it was.
     let closed: Vec<(i64, i64, i64)> = sqlx::query_as(
         "UPDATE croffle.approvals a \
          SET state = 'denied', decided_by = a.requested_by, decided_at = now() \
          FROM croffle.sessions s \
          WHERE a.session_id = $1 AND a.state = 'pending' \
-           AND a.ai_turn IS NOT NULL AND a.ai_turn <= $2 AND s.id = a.session_id \
-         RETURNING a.id, a.requested_by, s.bot_id",
+           AND a.ai_turn IS NOT NULL AND s.id = a.session_id \
+           AND (a.ai_turn = $2 OR (a.ai_turn < $2 \
+               AND a.ai_turn IS DISTINCT FROM s.ai_turn \
+               AND NOT a.ai_turn = ANY (s.parallel_turns))) \
+         RETURNING a.id, a.requested_by, COALESCE(( \
+             SELECT e.bot_id FROM croffle.events e \
+             WHERE e.approval_id = a.id AND e.session_id = a.session_id \
+               AND e.kind = 'approval_requested' \
+             ORDER BY e.cursor LIMIT 1), s.bot_id)",
     )
     .bind(session)
     .bind(turn)
@@ -252,9 +985,42 @@ pub async fn expire(
 }
 
 impl Context<'_> {
-    /// Whether approval-gated work waits for a device's decision.
+    /// Whether approval-gated work waits for a device's decision: inside a
+    /// gated `/skill`, `/schedule`, or `/bots` operation, as decided for it
+    /// by [`Context::deciding`].
     fn manual(&self) -> bool {
         matches!(self.approval_mode, ApprovalMode::Manual)
+    }
+
+    /// The bot's stored approval policy, or `approval_mode` for every
+    /// category of a bot without one.
+    async fn approvals(&self) -> Result<Approvals, Fault> {
+        settings::approvals(self.pool, self.bot, self.approval_mode).await
+    }
+
+    /// The same turn with one gated action's mode already decided.
+    fn deciding(&self, mode: ApprovalMode) -> Self {
+        Self {
+            approval_mode: mode,
+            ..*self
+        }
+    }
+
+    /// Task and skill documents have no authority to edit SOUL.
+    async fn document(&self, request: Value) -> Result<Value, Fault> {
+        documents::execute(
+            self.pool,
+            self.events,
+            self.bot,
+            Actor::Agent {
+                device: self.device,
+                session: self.session,
+                turn: self.turn,
+                approved: false,
+            },
+            request,
+        )
+        .await
     }
 
     fn event(&self, kind: &str, approval: i64, text: &str) -> v1::Event {
@@ -270,18 +1036,38 @@ impl Context<'_> {
 }
 
 /// `Ok` while the turn is the session's running, uncancelled turn with a
-/// live lease. Inside a transaction the session row stays share-locked, so
-/// a cancellation commits either before the check or after the writes.
+/// live lease (see [`turn_runs`]).
 async fn running<'e>(db: impl PgExecutor<'e>, context: &Context<'_>) -> Result<(), Fault> {
+    turn_runs(db, context.session, context.bot, context.turn).await
+}
+
+/// `Ok` while `turn` is a running turn of `session` (its `ai_turn` or one
+/// of its `parallel_turns`), the session's batch is not cancelled, and its
+/// lease is live; run by `bot`: in a direct chat the chat's bot; in a group
+/// chat a current member that the turn's `ai_started` event names, so no
+/// other member, nor a removed one, acts in it, also while siblings of the
+/// batch run. `Conflict` otherwise. Inside a transaction the session row
+/// stays share-locked, so a cancellation commits either before the check or
+/// after the writes.
+pub(crate) async fn turn_runs<'e>(
+    db: impl PgExecutor<'e>,
+    session: i64,
+    bot: i64,
+    turn: i64,
+) -> Result<(), Fault> {
     sqlx::query_scalar::<_, i32>(
-        "SELECT 1 FROM croffle.sessions \
-         WHERE id = $1 AND bot_id = $2 AND ai_turn = $3 AND NOT cancel_requested \
-           AND lease_expires > now() \
-         FOR SHARE",
+        "SELECT 1 FROM croffle.sessions s \
+         WHERE s.id = $1 AND (s.ai_turn = $3 OR $3 = ANY (s.parallel_turns)) \
+           AND NOT s.cancel_requested AND s.lease_expires > now() \
+           AND CASE WHEN cardinality(s.members) = 0 THEN s.bot_id = $2 \
+               ELSE $2 = ANY (s.members) AND EXISTS (SELECT 1 FROM croffle.events t \
+                   WHERE t.cursor = $3 AND t.session_id = s.id AND t.kind = 'ai_started' \
+                     AND t.bot_id = $2) END \
+         FOR SHARE OF s",
     )
-    .bind(context.session)
-    .bind(context.bot)
-    .bind(context.turn)
+    .bind(session)
+    .bind(bot)
+    .bind(turn)
     .fetch_optional(db)
     .await?
     .map(drop)
@@ -320,33 +1106,92 @@ async fn decision(context: &Context<'_>, auth: &Auth, approval: i64) -> Result<i
     }
 }
 
-/// Runs `action` for `device` on a node, or sends it to `room`, the room a
-/// channel command was bound to, and records the outcome.
+/// Runs `action` for `device` on a node, or sends it to `room`, the platform
+/// and room a channel command was bound to, unless a managed connection
+/// names that room by now, and records the outcome. A `/computer` action
+/// goes to the node it is `aimed` at. A screen observation is recorded only
+/// as [`OBSERVED`] or [`OBSERVATION_FAILED`] and an input bound to a window
+/// as [`INPUT_DONE`] or [`INPUT_FAILED`]: the text and image go to the CLI
+/// alone. So does the output of a `/run` logged as a `shell` label, recorded
+/// as [`shell::outcome`] says.
 async fn dispatch(
     context: &Context<'_>,
     device: i64,
     action: &str,
     room: Option<(&str, &str)>,
+    aimed: Option<&Aimed<'_>>,
+    shell: bool,
     approval: i64,
-) -> Result<String, Fault> {
+) -> Result<ToolOutput, Fault> {
+    let named = aimed.map(|aimed| format!("/computer@{} {}", aimed.node, aimed.body));
     let outcome = match room {
-        Some(room) => {
-            context
+        Some((platform, room)) => match channel::legacy(context.pool, platform, room).await {
+            Ok(()) => context
                 .channels
                 .dispatch(context.pool, device, action, room)
                 .await
+                .map(ToolOutput::from),
+            Err(fault) => Err(fault),
+        },
+        None => {
+            context
+                .nodes
+                .execute_for_agent(
+                    context.pool,
+                    device,
+                    named.as_deref().unwrap_or(action),
+                    |node| screen_used(context, device, node, ""),
+                )
+                .await
         }
-        None => context.nodes.execute(context.pool, device, action).await,
     }
-    .and_then(|output| guard::check(&output).map(|()| output));
-    record(
-        context,
-        device,
-        approval,
-        outcome.as_deref().map_err(|fault| *fault),
-    )
-    .await?;
+    .and_then(|output| guard::check(&output.text).map(|()| output));
+    let bound = aimed.is_some_and(|aimed| {
+        matches!(
+            aimed.action,
+            Action::Input {
+                window: Some(_),
+                ..
+            }
+        )
+    });
+    let recorded = outcome.as_ref().map_err(|fault| *fault).map(|output| {
+        if shell {
+            return shell::outcome(&output.text);
+        }
+        let failed = output.text.starts_with("error: ");
+        match (output.observation, bound) {
+            (true, _) if failed => OBSERVATION_FAILED,
+            (true, _) => OBSERVED,
+            (false, true) if failed => INPUT_FAILED,
+            (false, true) => INPUT_DONE,
+            (false, false) => output.text.as_str(),
+        }
+    });
+    record(context, device, approval, recorded).await?;
     outcome
+}
+
+/// Logs that the turn's action for `device` reached the screen of `node`
+/// that `suffix` names in the [`AI_SCREEN`] text: empty for the desktop,
+/// `:browser` for the bot's browser. The node has the action already, so a
+/// failure here is only traced and the action's own outcome stands.
+async fn screen_used(context: &Context<'_>, device: i64, node: i64, suffix: &str) {
+    let stored = async {
+        active(context, device).await?;
+        let text = format!("{}:{node}{suffix}", context.turn);
+        append(context, device, context.event(AI_SCREEN, 0, &text)).await
+    };
+    if let Err(fault) = stored.await {
+        tracing::debug!(fault = fault.code(), "screen use not logged");
+    }
+}
+
+/// `Ok` while the turn's device and `device` are both active.
+async fn active(context: &Context<'_>, device: i64) -> Result<(), Fault> {
+    let auth = Auth::new(context.pool.clone());
+    auth.check(context.device, Kind::Device).await?;
+    auth.check(device, Kind::Device).await
 }
 
 /// Stores an outcome as a `result` or `error` event for `device`, unless
@@ -364,12 +1209,132 @@ async fn record(
         ),
         Err(fault) => ("error", fault.code()),
     };
-    let auth = Auth::new(context.pool.clone());
-    auth.check(context.device, Kind::Device).await?;
-    auth.check(device, Kind::Device).await?;
+    active(context, device).await?;
     context
         .events
         .append(device, context.event(kind, approval, text))
         .await
         .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A Document of `role` as `/doc` answers it, with `content`.
+    fn document(id: i64, role: &str, content: &str) -> Value {
+        let bot = (role != "user").then_some(7);
+        json!({
+            "id": id,
+            "bot_id": bot,
+            "role": role,
+            "version": 3,
+            "title": role.to_uppercase(),
+            "summary": "",
+            "content": content,
+            "tags": [],
+            "aliases": [],
+            "status": "active",
+            "metadata": {},
+            "links": [],
+            "backlinks": [],
+            "sources": [],
+        })
+    }
+
+    fn context(soul: &str, user: &str, memory: &str) -> Value {
+        json!({
+            "soul": document(1, "soul", soul),
+            "user": document(2, "user", user),
+            "memory": document(3, "memory", memory),
+        })
+    }
+
+    /// The whole content of `document` as `/doc read` pages it on from
+    /// the `content_next` of its first page.
+    fn read_on(first: &Value, whole: &Value) -> String {
+        let mut content = first["content"].as_str().expect("content").to_owned();
+        let mut next = first["content_next"].as_u64();
+        while let Some(offset) = next {
+            let Value::Object(mut fields) = whole.clone() else {
+                panic!("document object");
+            };
+            window(
+                &mut fields,
+                usize::try_from(offset).expect("offset"),
+                DOC_PAGE,
+            )
+            .expect("page");
+            assert!(size(&fields) <= MAX_DOC_ANSWER);
+            content.push_str(fields["content"].as_str().expect("content"));
+            next = fields["content_next"].as_u64();
+        }
+        content
+    }
+
+    #[test]
+    fn small_context_documents_stay_whole_and_unmarked() {
+        let answer = context("Be kind.", "Name: Daniel.", "Likes tea.");
+        assert_eq!(page(answer.clone(), 0).expect("page"), answer);
+    }
+
+    #[test]
+    fn a_context_of_heavily_escaped_documents_fits_one_answer() {
+        // At most 8 KiB each, escaping to 2 to 6 bytes a character.
+        let soul = "\n".repeat(8 * 1024);
+        let user = "\u{1}".repeat(8 * 1024);
+        let memory = "\"\t가".repeat(1638);
+        let original = context(&soul, &user, &memory);
+        let answer = page(original.clone(), 0).expect("page");
+        assert!(size(&answer) <= MAX_DOC_ANSWER, "{}", size(&answer));
+        for (role, content) in [("soul", &soul), ("user", &user), ("memory", &memory)] {
+            let paged = &answer[role];
+            // Every other field survives the cut.
+            for (name, value) in original[role].as_object().expect("document") {
+                if name != "content" {
+                    assert_eq!(&paged[name], value, "{role} {name}");
+                }
+            }
+            assert_eq!(paged["content_offset"], 0);
+            assert_eq!(paged["content_bytes"], content.len());
+            let kept = paged["content"].as_str().expect("content");
+            assert!(content.starts_with(kept));
+            assert_eq!(paged["content_next"], kept.len());
+            assert_eq!(&read_on(paged, &original[role]), content);
+        }
+    }
+
+    #[test]
+    fn a_short_context_document_leaves_its_room_to_a_long_one() {
+        let memory = "\n".repeat(8 * 1024);
+        let answer = page(context("", "Name: Daniel.", &memory), 0).expect("page");
+        assert!(size(&answer) <= MAX_DOC_ANSWER);
+        assert_eq!(answer["user"]["content"], "Name: Daniel.");
+        assert!(answer["user"].get("content_next").is_none());
+        // 16 KiB escaped is more than a third of the answer, all of it kept.
+        assert_eq!(answer["memory"]["content"], memory);
+        assert!(answer["memory"].get("content_next").is_none());
+        // Three documents of that size share the answer instead.
+        let answer = page(context(&memory, &memory, &memory), 0).expect("page");
+        assert!(size(&answer) <= MAX_DOC_ANSWER);
+        for role in CONTEXT_ROLES {
+            let kept = answer[role]["content"].as_str().expect("content").len();
+            assert!(kept > 4 * 1024 && kept < memory.len(), "{role} {kept}");
+        }
+    }
+
+    #[test]
+    fn a_read_still_pages_one_document_from_its_offset() {
+        let content = "a".repeat(DOC_PAGE + 10);
+        let whole = document(4, "user", &content);
+        let answer = page(whole.clone(), 0).expect("page");
+        assert_eq!(answer["content"].as_str().expect("content").len(), DOC_PAGE);
+        assert_eq!(answer["content_next"], DOC_PAGE);
+        assert_eq!(read_on(&answer, &whole), content);
+        let rest = page(whole, DOC_PAGE).expect("page");
+        assert_eq!(rest["content"], "a".repeat(10));
+        assert_eq!(rest["content_next"], Value::Null);
+    }
 }

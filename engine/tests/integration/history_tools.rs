@@ -1,0 +1,565 @@
+//! `/history` calls of the `croffle` tool against a real event log: search
+//! and read see only the turn's own bot and session, only user messages
+//! and finished replies (split replies joined, no streamed pieces, tool,
+//! channel, or failed-turn ending events, and no reminders or scheduled
+//! prompts, whose replies answer no user message), and nothing at or after
+//! the current turn's message, queued messages included. Replies of group
+//! members running concurrently are paired by bot, never by session alone.
+//! Long replies are read in pages on character boundaries, and malformed
+//! requests are `Invalid`.
+
+use std::net::IpAddr;
+
+use croffle_engine::Fault;
+use croffle_engine::ai::tools::{self, Context, Focus};
+use croffle_engine::auth::{Auth, Kind};
+use croffle_engine::channels::Channels;
+use croffle_engine::config::ApprovalMode;
+use croffle_engine::events::Events;
+use croffle_engine::nodes::Hub;
+use croffle_proto::v1;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use crate::support::TestDb;
+
+/// A migrated database with a paired device and two bots with their
+/// sessions; the first bot's session gets a chat and a running turn.
+struct Setup {
+    db: TestDb,
+    pool: PgPool,
+    events: Events,
+    hub: Hub,
+    channels: Channels,
+    device: i64,
+    bot: i64,
+    session: i64,
+    other_bot: i64,
+    other_session: i64,
+    turn: i64,
+}
+
+impl Setup {
+    async fn start() -> Self {
+        let db = TestDb::create().await;
+        let pool = db.pool().await;
+        croffle_engine::db::migrate(&pool)
+            .await
+            .expect("migrate test database");
+        let auth = Auth::new(pool.clone());
+        let token = auth.issue(Kind::Device).await.expect("issue pairing token");
+        let device = auth
+            .redeem(&token, Kind::Device, IpAddr::from([127, 0, 0, 1]))
+            .await
+            .expect("redeem pairing token")
+            .id;
+        let mut bots = Vec::new();
+        for (name, default) in [("history", Some(true)), ("other", None)] {
+            let bot: i64 = sqlx::query_scalar(
+                "INSERT INTO croffle.bots (name, is_default, created_by) \
+                 VALUES ($1, $2, $3) RETURNING id",
+            )
+            .bind(name)
+            .bind(default)
+            .bind(device)
+            .fetch_one(&pool)
+            .await
+            .expect("add bot");
+            let session: i64 = sqlx::query_scalar(
+                "INSERT INTO croffle.sessions (bot_id) VALUES ($1) RETURNING id",
+            )
+            .bind(bot)
+            .fetch_one(&pool)
+            .await
+            .expect("add session");
+            bots.push((bot, session));
+        }
+        Self {
+            events: Events::new(pool.clone()),
+            db,
+            pool,
+            hub: Hub::default(),
+            channels: Channels::default(),
+            device,
+            bot: bots[0].0,
+            session: bots[0].1,
+            other_bot: bots[1].0,
+            other_session: bots[1].1,
+            turn: 0,
+        }
+    }
+
+    /// Appends an event of the first bot's session; answers its cursor.
+    async fn add(&self, kind: &str, text: &str) -> i64 {
+        self.add_to(self.bot, self.session, kind, text).await
+    }
+
+    /// Appends an event of `bot` in the current session; answers its cursor.
+    async fn say(&self, bot: i64, kind: &str, text: &str) -> i64 {
+        self.add_to(bot, self.session, kind, text).await
+    }
+
+    async fn add_to(&self, bot: i64, session: i64, kind: &str, text: &str) -> i64 {
+        let event = v1::Event {
+            kind: kind.to_owned(),
+            bot_id: bot,
+            session_id: session,
+            text: text.to_owned(),
+            ..v1::Event::default()
+        };
+        self.events
+            .append(self.device, event)
+            .await
+            .expect("append event")
+            .cursor
+    }
+
+    /// Starts the running turn whose `ai_started` carries `text`.
+    async fn run(&mut self, text: &str) {
+        self.turn = self.add("ai_started", text).await;
+        sqlx::query(
+            "UPDATE croffle.sessions SET ai_turn = $2, \
+             lease = nextval('croffle.session_leases'), \
+             lease_expires = now() + interval '1 hour' WHERE id = $1",
+        )
+        .bind(self.session)
+        .bind(self.turn)
+        .execute(&self.pool)
+        .await
+        .expect("lease session");
+    }
+
+    async fn call(&self, request: Value) -> Result<Value, Fault> {
+        self.call_as(self.bot, self.turn, request).await
+    }
+
+    /// A call of `turn`, run as `bot`, in the current session.
+    async fn call_as(&self, bot: i64, turn: i64, request: Value) -> Result<Value, Fault> {
+        let context = Context {
+            pool: &self.pool,
+            events: &self.events,
+            nodes: &self.hub,
+            channels: &self.channels,
+            device: self.device,
+            session: self.session,
+            bot,
+            turn,
+            approval_mode: ApprovalMode::default(),
+            calls: None,
+        };
+        let action = format!("/history {request}");
+        let answer = tools::execute(&context, &Focus::default(), &action).await?;
+        let answer: Value = serde_json::from_str(&answer.text).expect("answer is JSON");
+        assert!(answer["untrusted"].is_string(), "{answer}");
+        Ok(answer)
+    }
+
+    async fn search(&self, request: Value) -> Value {
+        self.call(request).await.expect("search")
+    }
+
+    async fn finish(self) {
+        self.pool.close().await;
+        self.db.drop_database().await;
+    }
+}
+
+/// `(id, role)` of each search result.
+fn hits(answer: &Value) -> Vec<(i64, String)> {
+    answer["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .map(|hit| {
+            let id = hit["id"].as_i64().expect("id");
+            (id, hit["role"].as_str().expect("role").to_owned())
+        })
+        .collect()
+}
+
+fn user(id: i64) -> (i64, String) {
+    (id, "user".to_owned())
+}
+
+fn assistant(id: i64) -> (i64, String) {
+    (id, "assistant".to_owned())
+}
+
+fn ids(list: &Value) -> Vec<i64> {
+    list.as_array()
+        .expect("list")
+        .iter()
+        .map(|item| item["id"].as_i64().expect("id"))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn history_sees_only_finished_turns_before_the_current_message() {
+    let mut setup = Setup::start().await;
+    // A successful turn with streamed pieces and a tool call.
+    let asked = setup.add("user", "회의 일정은 금요일로 할까?").await;
+    setup.add("ai_started", "").await;
+    setup.add("ai_delta", "금요일 스트림 조각").await;
+    setup.add("ai_tool", "/doc search").await;
+    setup.add("result", "금요일 도구 결과").await;
+    let answered = setup
+        .add("assistant", "네, 금요일 오후 3시로 잡을게요.")
+        .await;
+    // A failed turn keeps its message but has no reply.
+    let failed = setup.add("user", "Deploy PLAN for tomorrow?").await;
+    setup.add("ai_started", "").await;
+    setup.add("ai_failed", "unavailable").await;
+    // A channel message and another bot's chat are never history.
+    setup.add("channel", "금요일 채널 메시지").await;
+    let foreign = setup
+        .add_to(
+            setup.other_bot,
+            setup.other_session,
+            "user",
+            "금요일 다른 봇",
+        )
+        .await;
+    // Two messages queued while the first of them runs: the current turn
+    // answers the second, so it and the third stay hidden.
+    let first = setup.add("user", "first question").await;
+    setup.add("ai_started", "").await;
+    let current = setup.add("user", "queued QUESTION now").await;
+    let queued = setup.add("user", "queued question later").await;
+    let reply = setup.add("assistant", "answer to the first").await;
+    setup.run(&current.to_string()).await;
+    let future = setup.add("user", "question after the turn started").await;
+
+    let found = setup.search(json!({"op": "search", "q": "금요일"})).await;
+    assert_eq!(hits(&found), [assistant(answered), user(asked)]);
+    assert_eq!(found["next"], Value::Null);
+    let hit = &found["results"][0];
+    assert_eq!(hit["reply_to"], asked);
+    assert_eq!(hit["snippet"], "네, 금요일 오후 3시로 잡을게요.");
+    assert_eq!(hit["bytes"], "네, 금요일 오후 3시로 잡을게요.".len());
+    assert!(found["results"][1].get("reply_to").is_none());
+
+    // Case-insensitive; every word must match.
+    let found = setup
+        .search(json!({"op": "search", "q": "deploy plan"}))
+        .await;
+    assert_eq!(hits(&found), [user(failed)]);
+    let found = setup
+        .search(json!({"op": "search", "q": "deploy 금요일"}))
+        .await;
+    assert!(hits(&found).is_empty());
+    let found = setup.search(json!({"op": "search", "q": "question"})).await;
+    assert_eq!(hits(&found), [user(first)]);
+    let found = setup.search(json!({"op": "search", "q": "answer"})).await;
+    assert_eq!(hits(&found), [assistant(reply)]);
+    assert_eq!(found["results"][0]["reply_to"], first);
+    for absent in ["스트림", "도구", "채널", "다른", "unavailable", "/doc"] {
+        let found = setup.search(json!({"op": "search", "q": absent})).await;
+        assert!(hits(&found).is_empty(), "{absent}");
+    }
+
+    // Stable keyset pages, newest first.
+    let page = setup
+        .search(json!({"op": "search", "q": "금요일", "limit": 1}))
+        .await;
+    assert_eq!(
+        (hits(&page), &page["next"]),
+        (vec![assistant(answered)], &json!(answered))
+    );
+    let page = setup
+        .search(json!({"op": "search", "q": "금요일", "limit": 1, "before": answered}))
+        .await;
+    assert_eq!(
+        (hits(&page), &page["next"]),
+        (vec![user(asked)], &Value::Null)
+    );
+
+    // Neighbours stay within visible messages of the session.
+    let read = setup
+        .search(json!({"op": "read", "id": answered, "before": 1, "after": 5}))
+        .await;
+    assert_eq!(read["message"]["text"], "네, 금요일 오후 3시로 잡을게요.");
+    assert_eq!(read["message"]["reply_to"], asked);
+    assert_eq!(read["message"]["next"], Value::Null);
+    assert_eq!(ids(&read["before"]), [asked]);
+    assert_eq!(ids(&read["after"]), [failed, first, reply]);
+    assert_eq!(read["after"][2]["reply_to"], first);
+    assert_eq!(read["after"][0]["preview"], "Deploy PLAN for tomorrow?");
+    let read = setup.search(json!({"op": "read", "id": reply})).await;
+    assert_eq!(ids(&read["before"]), [failed, first]);
+    assert_eq!(ids(&read["after"]), Vec::<i64>::new());
+
+    // The current, queued, and later messages and other events are no ids.
+    for hidden in [
+        current,
+        queued,
+        future,
+        foreign,
+        setup.turn,
+        answered - 1,
+        0,
+    ] {
+        let read = setup.call(json!({"op": "read", "id": hidden})).await;
+        assert_eq!(read, Err(Fault::Invalid), "{hidden}");
+    }
+    setup.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_reply_is_not_an_answer_to_the_last_user() {
+    let mut setup = Setup::start().await;
+    setup.add("user", "earlier unrelated request").await;
+    setup.add("reminder", "weekly reminder").await;
+    let scheduled = setup.add("scheduled", "weekly prompt").await;
+    setup.add("ai_started", &scheduled.to_string()).await;
+    let reply = setup.add("assistant", "weekly report").await;
+    setup.add("user", "what happened?").await;
+    setup.run("").await;
+    let found = setup.search(json!({"op":"search","q":"weekly"})).await;
+    assert_eq!(hits(&found), [assistant(reply)]);
+    assert_eq!(found["results"][0].get("reply_to"), Some(&Value::Null));
+    assert_eq!(
+        setup.call(json!({"op":"read","id":scheduled})).await,
+        Err(Fault::Invalid)
+    );
+    setup.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn split_replies_are_joined_and_read_in_pages() {
+    let mut setup = Setup::start().await;
+    let head = format!("{}KEYW", "가".repeat(5000));
+    let tail = format!("ORD 끝 {}", "나".repeat(1000));
+    let whole = format!("{head}{tail}");
+    let asked = setup.add("user", "긴 답을 줘").await;
+    setup.add("ai_started", "").await;
+    let part = setup.add("assistant_part", &head).await;
+    let reply = setup.add("assistant", &tail).await;
+    setup.add("user", "지금 질문").await;
+    setup.run("").await;
+
+    // A word split across the parts matches the joined reply once.
+    let found = setup.search(json!({"op": "search", "q": "keyword"})).await;
+    assert_eq!(hits(&found), [assistant(reply)]);
+    assert_eq!(found["results"][0]["bytes"], whole.len());
+    let snippet = found["results"][0]["snippet"].as_str().expect("snippet");
+    assert!(
+        snippet.starts_with('…') && snippet.contains("KEYWORD 끝"),
+        "{snippet}"
+    );
+
+    // A part's cursor reads its reply; pages cut on characters.
+    let mut text = String::new();
+    let mut offset = Some(0);
+    let mut pages = 0;
+    while let Some(at) = offset {
+        let read = setup
+            .search(json!({"op": "read", "id": part, "offset": at, "before": 1, "after": 0}))
+            .await;
+        let message = &read["message"];
+        assert_eq!(
+            (&message["id"], &message["role"]),
+            (&json!(reply), &json!("assistant"))
+        );
+        assert_eq!(
+            (&message["offset"], &message["bytes"]),
+            (&json!(at), &json!(whole.len()))
+        );
+        assert_eq!(ids(&read["before"]), [asked]);
+        text.push_str(message["text"].as_str().expect("text"));
+        offset = message["next"].as_u64();
+        pages += 1;
+    }
+    assert_eq!((text == whole, pages), (true, 2));
+
+    // An offset inside a character starts at that character.
+    let read = setup
+        .search(json!({"op": "read", "id": reply, "offset": 4}))
+        .await;
+    assert_eq!(read["message"]["offset"], 3);
+    let read = setup
+        .call(json!({"op": "read", "id": reply, "offset": whole.len() + 1}))
+        .await;
+    assert_eq!(read, Err(Fault::Invalid));
+    setup.finish().await;
+}
+
+/// Members addressed together reply concurrently, so their turns' events
+/// interleave: each reply joins only its own bot's parts and answers the
+/// message its own `ai_started` names, a sibling's reply that ended after
+/// the current turn started stays hidden, and a call of a batch's turn
+/// runs only as that turn's bot, and only when that bot is a member.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_group_replies_are_paired_by_bot() {
+    let mut setup = Setup::start().await;
+    let (lead, second) = (setup.bot, setup.other_bot);
+    let mut extra = Vec::new();
+    for name in ["third", "fourth"] {
+        let bot: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.bots (name, created_by) VALUES ($1, $2) RETURNING id",
+        )
+        .bind(name)
+        .bind(setup.device)
+        .fetch_one(&setup.pool)
+        .await
+        .expect("add bot");
+        extra.push(bot);
+    }
+    let (third, fourth) = (extra[0], extra[1]);
+    setup.session = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, members, is_primary, title) \
+         VALUES ($1, $2, false, 'Room') RETURNING id",
+    )
+    .bind(lead)
+    .bind(vec![lead, second, third])
+    .fetch_one(&setup.pool)
+    .await
+    .expect("add group");
+
+    // A finished batch: the second member started after the lead and
+    // finished first, its long reply split in parts.
+    let asked = setup.say(lead, "user", "@all 계획을 알려줘").await;
+    setup.say(lead, "ai_started", &asked.to_string()).await;
+    setup.say(second, "ai_started", &asked.to_string()).await;
+    setup.say(second, "ai_delta", "bravo stream").await;
+    let bravo_part = setup.say(second, "assistant_part", "BRAVO 앞부분 ").await;
+    let bravo = setup.say(second, "assistant", "bravo 끝").await;
+    let alpha_part = setup.say(lead, "assistant_part", "ALPHA 앞부분 ").await;
+    let alpha = setup.say(lead, "assistant", "alpha 끝").await;
+    // A batch whose second member failed while the lead replied.
+    let again = setup.say(second, "user", "@other @history 다시").await;
+    setup.say(second, "ai_started", &again.to_string()).await;
+    setup.say(lead, "ai_started", &again.to_string()).await;
+    setup.say(second, "ai_failed", "unavailable").await;
+    let charlie = setup.say(lead, "assistant", "charlie 답").await;
+    // The current batch: the second member's reply ends after this turn
+    // started, and the lead's turn is promoted to `ai_turn`.
+    let current = setup.say(lead, "user", "@all 지금").await;
+    let sibling = setup.say(second, "ai_started", &current.to_string()).await;
+    setup.turn = setup.say(lead, "ai_started", &current.to_string()).await;
+    let third_turn = setup.say(third, "ai_started", &current.to_string()).await;
+    setup.say(third, "ai_delta", "bravo third stream").await;
+    // A turn whose `ai_started` names a bot outside the group.
+    let stray = setup.say(fourth, "ai_started", &current.to_string()).await;
+    let late_part = setup.say(second, "assistant_part", "BRAVO 늦은 ").await;
+    let late = setup.say(second, "assistant", "bravo late").await;
+    sqlx::query(
+        "UPDATE croffle.sessions SET ai_turn = $2, parallel_turns = $3, \
+         lease = nextval('croffle.session_leases'), \
+         lease_expires = now() + interval '1 hour' WHERE id = $1",
+    )
+    .bind(setup.session)
+    .bind(setup.turn)
+    .bind(vec![third_turn, stray])
+    .execute(&setup.pool)
+    .await
+    .expect("lease group");
+
+    // Each reply joins only its own bot's parts.
+    let found = setup.search(json!({"op": "search", "q": "bravo"})).await;
+    assert_eq!(hits(&found), [assistant(bravo)]);
+    let found = setup.search(json!({"op": "search", "q": "alpha"})).await;
+    assert_eq!(hits(&found), [assistant(alpha)]);
+    let hit = &found["results"][0];
+    assert_eq!(
+        (&hit["reply_to"], &hit["speaker"], &hit["bot_id"]),
+        (&json!(asked), &json!("history"), &json!(lead))
+    );
+    let read = setup.search(json!({"op": "read", "id": alpha_part})).await;
+    let message = &read["message"];
+    assert_eq!(
+        (&message["id"], &message["text"]),
+        (&json!(alpha), &json!("ALPHA 앞부분 alpha 끝"))
+    );
+    assert_eq!(ids(&read["before"]), [asked, bravo]);
+    assert_eq!(ids(&read["after"]), [again, charlie]);
+    assert_eq!(read["after"][1]["reply_to"], again);
+    let read = setup.search(json!({"op": "read", "id": bravo_part})).await;
+    let message = &read["message"];
+    assert_eq!(
+        (&message["id"], &message["text"], &message["reply_to"]),
+        (
+            &json!(bravo),
+            &json!("BRAVO 앞부분 bravo 끝"),
+            &json!(asked)
+        )
+    );
+    assert_eq!(
+        (&message["speaker"], &message["bot_id"]),
+        (&json!("other"), &json!(second))
+    );
+    for hidden in [late, late_part, current, sibling, setup.turn, third_turn] {
+        let read = setup.call(json!({"op": "read", "id": hidden})).await;
+        assert_eq!(read, Err(Fault::Invalid), "{hidden}");
+    }
+
+    // Every live turn of the batch runs as its own bot only.
+    let search = json!({"op": "search", "q": "charlie"});
+    let found = setup
+        .call_as(third, third_turn, search.clone())
+        .await
+        .expect("parallel turn");
+    assert_eq!(hits(&found), [assistant(charlie)]);
+    for (bot, turn) in [(second, setup.turn), (lead, third_turn), (second, sibling)] {
+        assert_eq!(
+            setup.call_as(bot, turn, search.clone()).await,
+            Err(Fault::Conflict),
+            "{bot} {turn}"
+        );
+    }
+    // A bot outside the group never acts, even in a live turn naming it.
+    assert_eq!(
+        setup.call_as(fourth, stray, search.clone()).await,
+        Err(Fault::Conflict)
+    );
+    // One cancellation stops the whole batch.
+    sqlx::query("UPDATE croffle.sessions SET cancel_requested = true WHERE id = $1")
+        .bind(setup.session)
+        .execute(&setup.pool)
+        .await
+        .expect("cancel batch");
+    assert_eq!(setup.call(search).await, Err(Fault::Conflict));
+    setup.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn malformed_history_requests_are_invalid() {
+    let mut setup = Setup::start().await;
+    let asked = setup.add("user", "hello").await;
+    setup.add("ai_started", "").await;
+    setup.add("assistant", "hi").await;
+    setup.add("user", "now").await;
+    setup.run("").await;
+    let words = ["w"; 9].join(" ");
+    let long = "x".repeat(257);
+    for request in [
+        json!({"op": "search"}),
+        json!({"op": "search", "q": "  "}),
+        json!({"op": "search", "q": words}),
+        json!({"op": "search", "q": long}),
+        json!({"op": "search", "q": "a\u{1}b"}),
+        json!({"op": "search", "q": "hi", "limit": 0}),
+        json!({"op": "search", "q": "hi", "limit": 21}),
+        json!({"op": "search", "q": "hi", "before": 0}),
+        json!({"op": "search", "q": "hi", "offset": 1}),
+        json!({"op": "search", "q": 1}),
+        json!({"op": "read"}),
+        json!({"op": "read", "id": "1"}),
+        json!({"op": "read", "id": 1.5}),
+        json!({"op": "read", "id": -1}),
+        json!({"op": "read", "id": asked, "offset": -1}),
+        json!({"op": "read", "id": asked, "before": 6}),
+        json!({"op": "read", "id": asked, "after": -1}),
+        json!({"op": "read", "id": asked, "q": "hi"}),
+        json!({"op": "list"}),
+        json!({"op": "search", "q": "hi", "session_id": setup.session}),
+    ] {
+        assert_eq!(
+            setup.call(request.clone()).await,
+            Err(Fault::Invalid),
+            "{request}"
+        );
+    }
+    let found = setup.search(json!({"op": "search", "q": "HELLO"})).await;
+    assert_eq!(hits(&found), [user(asked)]);
+    setup.finish().await;
+}

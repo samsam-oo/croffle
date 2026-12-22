@@ -1,6 +1,6 @@
-//! The shared event log: actor attribution, cursor order under concurrent
-//! writers on separate engine instances, bounded replay, validation
-//! including the credential guard, and append-only enforcement.
+//! The shared event log: actor attribution, storage time, cursor order under
+//! concurrent writers on separate engine instances, bounded replay,
+//! validation including the credential guard, and append-only enforcement.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
@@ -12,9 +12,11 @@ use croffle_engine::events::{self, Events};
 use croffle_proto::v1;
 use sqlx::PgPool;
 
-use crate::support::TestDb;
+use crate::support::{self, TestDb};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// Last migration before events recorded when they were stored.
+const BEFORE_EVENT_TIMES: i64 = 26;
 
 async fn setup() -> (TestDb, PgPool) {
     let test_db = TestDb::create().await;
@@ -84,10 +86,14 @@ async fn appends_record_the_caller_and_every_reader_sees_one_stream() {
     assert_eq!(events.latest().await, Ok(0));
     assert_eq!(events.page(0).await, Ok(Vec::new()));
 
-    // A caller-supplied cursor and actor are replaced, never stored.
+    // A caller-supplied cursor, actor, and time are replaced, never stored:
+    // the time is the database clock at the append, even when the claimed
+    // one is out of range.
+    let start = support::database_millis(&pool).await;
     let spoofed = v1::Event {
         cursor: 999,
         actor_id: second_device,
+        created_at_ms: 1,
         ..user("hello")
     };
     let first = events.append(first_device, spoofed).await.expect("append");
@@ -97,11 +103,19 @@ async fn appends_record_the_caller_and_every_reader_sees_one_stream() {
 
     let reply = v1::Event {
         kind: "assistant".to_owned(),
+        created_at_ms: i64::MAX,
         ..user("hi")
     };
     let second = events.append(second_device, reply).await.expect("append");
+    let end = support::database_millis(&pool).await;
     assert!(second.cursor > first.cursor);
     assert_eq!(second.actor_id, second_device);
+    for stored in [&first, &second] {
+        assert!(
+            (start..=end).contains(&stored.created_at_ms),
+            "{start}..={end}: {stored:?}"
+        );
+    }
 
     // Another instance reads the identical stream from the database.
     let other = Events::new(pool.clone());
@@ -199,6 +213,7 @@ async fn stored_events_cannot_be_changed_or_removed() {
 
     for (statement, refused) in [
         ("UPDATE croffle.events SET text = 'changed'", "42501"),
+        ("UPDATE croffle.events SET created_at_ms = 0", "42501"),
         ("DELETE FROM croffle.events", "42501"),
         ("DELETE FROM croffle.events WHERE false", "42501"),
         // Referenced by channel_messages.event_cursor, so a plain TRUNCATE
@@ -221,8 +236,70 @@ async fn stored_events_cannot_be_changed_or_removed() {
     .execute(&pool)
     .await;
     assert_eq!(sqlstate(explicit), Some("428C9".to_owned()));
+    // Even a direct insert cannot store a time outside the wire range.
+    for time in [-1, 8_640_000_000_000_001_i64] {
+        let outside = sqlx::query(
+            "INSERT INTO croffle.events \
+             (actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms) \
+             VALUES ($1, 'user', 0, 0, 0, 'forged', $2)",
+        )
+        .bind(actor)
+        .bind(time)
+        .execute(&pool)
+        .await;
+        assert_eq!(sqlstate(outside), Some("23514".to_owned()), "{time}");
+    }
 
     assert_eq!(events.page(0).await, Ok(vec![stored]));
+    teardown(test_db, &[&pool]).await;
+}
+
+/// Events stored before the log kept times stay unknown (0) after the
+/// upgrade; events appended after it carry the database clock.
+#[tokio::test]
+async fn events_from_before_the_upgrade_have_an_unknown_time() {
+    let test_db = TestDb::create().await;
+    let pool = test_db.pool().await;
+    db::migrator()
+        .run_to(BEFORE_EVENT_TIMES, &pool)
+        .await
+        .expect("migrate to before event times");
+    let actor: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.devices (kind, key_hash) VALUES ('device', $1) RETURNING id",
+    )
+    .bind(vec![1_u8; 32])
+    .fetch_one(&pool)
+    .await
+    .expect("insert a legacy device");
+    let legacy: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.events (actor_id, kind, bot_id, session_id, approval_id, text) \
+         VALUES ($1, 'user', 1, 1, 0, 'before') RETURNING cursor",
+    )
+    .bind(actor)
+    .fetch_one(&pool)
+    .await
+    .expect("insert a legacy event");
+    db::migrate(&pool).await.expect("upgrade the database");
+
+    let events = Events::new(pool.clone());
+    let start = support::database_millis(&pool).await;
+    let fresh = events.append(actor, user("after")).await.expect("append");
+    let end = support::database_millis(&pool).await;
+    let replayed = replay(&events, 0).await;
+    assert_eq!(
+        replayed
+            .iter()
+            .map(|event| (event.cursor, event.text.as_str()))
+            .collect::<Vec<_>>(),
+        [(legacy, "before"), (fresh.cursor, "after")]
+    );
+    assert_eq!(replayed[0].created_at_ms, 0, "{:?}", replayed[0]);
+    assert_eq!(replayed[1], fresh);
+    assert!(
+        (start..=end).contains(&fresh.created_at_ms),
+        "{start}..={end}: {fresh:?}"
+    );
+
     teardown(test_db, &[&pool]).await;
 }
 

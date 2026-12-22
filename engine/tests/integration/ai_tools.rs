@@ -5,15 +5,28 @@
 //! store and dispatch nothing, and ended turns close their pending
 //! approvals. In the default automatic approval mode risky actions run
 //! like allowed ones, without approval rows or events, and keep every
-//! other boundary.
+//! other boundary. A bot's stored approval policy outranks that fallback
+//! per category and decides each next action of a running turn, never an
+//! approval already asked for. Screen observations answer their text and
+//! image to the CLI alone and log only a fixed summary, and so does a
+//! command that ran without an approval. Every computer or
+//! browser action that reaches a node logs which screen the turn uses. An
+//! input that relies on a look the turn does not have reaches no node. A
+//! group member's turn has every tool of a direct turn as its own bot, which
+//! no other member of the group can act as.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use croffle_engine::Fault;
 use croffle_engine::ai::Ai;
-use croffle_engine::ai::tools::{self, Context, EXPIRED};
+use croffle_engine::ai::tools::{
+    self, AI_SCREEN, Context, EXPIRED, Focus, INPUT_DONE, INPUT_FAILED, OBSERVATION_FAILED,
+    OBSERVED,
+};
 use croffle_engine::auth::{Auth, Credentials, Kind};
 use croffle_engine::channels::{Adapter, Channels, Command, Sink};
 use croffle_engine::chat::Chat;
@@ -22,7 +35,7 @@ use croffle_engine::events::Events;
 use croffle_engine::http::{AppState, router};
 use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::node_wire::{FILES, Frame, SCREEN, SHELL, decode, encode};
-use croffle_engine::nodes::{self, Hub};
+use croffle_engine::nodes::{self, Hub, Image, ToolOutput};
 use croffle_proto::v1;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -33,6 +46,29 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::support::{Harness, TestDb, TestServer};
+
+#[path = "bots_tools.rs"]
+mod bots_tools;
+#[path = "browser_tools.rs"]
+mod browser_tools;
+#[path = "focus_tools.rs"]
+mod focus_tools;
+#[path = "mcp_oauth.rs"]
+mod mcp_oauth;
+#[path = "mcp_tools.rs"]
+mod mcp_tools;
+#[path = "nodes_tools.rs"]
+mod nodes_tools;
+#[path = "schedule_tools.rs"]
+mod schedule_tools;
+#[path = "screen_tools.rs"]
+mod screen_tools;
+#[path = "shell_tools.rs"]
+mod shell_tools;
+#[path = "skill_tools.rs"]
+mod skill_tools;
+#[path = "task_tools.rs"]
+mod task_tools;
 
 /// Longest wait for one frame or state change.
 const WAIT: Duration = Duration::from_secs(15);
@@ -63,6 +99,8 @@ struct Setup {
     bot: i64,
     session: i64,
     turn: i64,
+    /// What the calls of `turn` saw.
+    focus: Arc<Focus>,
     /// Last cursor before the turn's tool calls.
     start: i64,
 }
@@ -150,6 +188,7 @@ impl Setup {
             bot,
             session,
             turn,
+            focus: Arc::default(),
             start: turn,
         }
     }
@@ -169,21 +208,60 @@ impl Setup {
             bot: self.bot,
             turn: self.turn,
             approval_mode: self.mode,
+            calls: None,
         }
     }
 
     async fn execute(&self, action: &str) -> Result<String, Fault> {
-        tools::execute(&self.context(), action).await
+        tools::execute(&self.context(), &self.focus, action)
+            .await
+            .map(|output| output.text)
     }
 
     /// Runs a tool call of turn `turn` in the background.
     fn spawn(&self, turn: i64, action: &str) -> JoinHandle<Result<String, Fault>> {
+        self.spawn_in(self.bot, self.session, turn, action)
+    }
+
+    /// Runs a tool call of turn `turn` of `bot` in `session` in the
+    /// background.
+    fn spawn_in(
+        &self,
+        bot: i64,
+        session: i64,
+        turn: i64,
+        action: &str,
+    ) -> JoinHandle<Result<String, Fault>> {
+        let call = self.call(bot, session, turn, action);
+        tokio::spawn(async move { call.await.map(|output| output.text) })
+    }
+
+    /// Runs a tool call of the turn in the background and answers its
+    /// whole output, image included.
+    fn spawn_output(&self, action: &str) -> JoinHandle<Result<ToolOutput, Fault>> {
+        tokio::spawn(self.call(self.bot, self.session, self.turn, action))
+    }
+
+    /// A tool call of turn `turn` of `bot` in `session`; one of another turn
+    /// than the setup's has seen nothing before.
+    fn call(
+        &self,
+        bot: i64,
+        session: i64,
+        turn: i64,
+        action: &str,
+    ) -> impl Future<Output = Result<ToolOutput, Fault>> + Send + 'static {
         let (pool, events, hub) = (self.pool().clone(), self.events.clone(), self.hub.clone());
         let channels = self.channels.clone();
-        let (device, session, bot) = (self.device.id, self.session, self.bot);
+        let device = self.device.id;
         let approval_mode = self.mode;
+        let focus = if turn == self.turn {
+            Arc::clone(&self.focus)
+        } else {
+            Arc::default()
+        };
         let action = action.to_owned();
-        tokio::spawn(async move {
+        async move {
             let context = Context {
                 pool: &pool,
                 events: &events,
@@ -194,9 +272,10 @@ impl Setup {
                 bot,
                 turn,
                 approval_mode,
+                calls: None,
             };
-            tools::execute(&context, &action).await
-        })
+            tools::execute(&context, &focus, &action).await
+        }
     }
 
     /// Events of the session after the turn started: kind, approval ID,
@@ -243,6 +322,11 @@ impl Setup {
         .expect("approval requested in time")
     }
 
+    /// Text of the turn's [`AI_SCREEN`] event for the desktop of `node`.
+    fn screen(&self, node: i64) -> String {
+        format!("{}:{node}", self.turn)
+    }
+
     async fn approval(&self, id: i64) -> (String, Option<i64>) {
         sqlx::query_as("SELECT state, decided_by FROM croffle.approvals WHERE id = $1")
             .bind(id)
@@ -265,6 +349,53 @@ impl Setup {
         .execute(self.pool())
         .await
         .expect("update session");
+    }
+
+    /// Stores `bot`'s approval policy as the other device saves it: the
+    /// categories in `manual` wait for a decision, the rest are `auto`.
+    async fn store_approvals(&self, bot: i64, manual: &[&str]) {
+        crate::chat::store_approvals(self.pool(), self.other.id, bot, manual).await;
+        // Wakes every call that waits for a decision, as a saved setting does.
+        self.events.notify();
+    }
+
+    /// Adds bot `name` with its chat and a running turn of the device;
+    /// answers the bot, session, and turn.
+    async fn chat_of(&self, name: &str) -> (i64, i64, i64) {
+        let (bot, session): (i64, i64) = sqlx::query_as(
+            "WITH bot AS (INSERT INTO croffle.bots (name, created_by) \
+             VALUES ($1, $2) RETURNING id) \
+             INSERT INTO croffle.sessions (bot_id) SELECT id FROM bot \
+             RETURNING bot_id, id",
+        )
+        .bind(name)
+        .bind(self.device.id)
+        .fetch_one(self.pool())
+        .await
+        .expect("add chat");
+        let started = v1::Event {
+            kind: "ai_started".to_owned(),
+            bot_id: bot,
+            session_id: session,
+            ..v1::Event::default()
+        };
+        let turn = self
+            .events
+            .append(self.device.id, started)
+            .await
+            .expect("start turn")
+            .cursor;
+        sqlx::query(
+            "UPDATE croffle.sessions SET ai_turn = $2, \
+             lease = nextval('croffle.session_leases'), \
+             lease_expires = now() + interval '1 hour' WHERE id = $1",
+        )
+        .bind(session)
+        .bind(turn)
+        .execute(self.pool())
+        .await
+        .expect("lease session");
+        (bot, session, turn)
     }
 
     async fn expire(&self, turn: i64) {
@@ -297,7 +428,7 @@ async fn pair(pool: &PgPool, kind: Kind, host: u8) -> Credentials {
         .expect("redeem pairing token")
 }
 
-async fn finished(task: JoinHandle<Result<String, Fault>>) -> Result<String, Fault> {
+async fn finished<T>(task: JoinHandle<Result<T, Fault>>) -> Result<T, Fault> {
     tokio::time::timeout(WAIT, task)
         .await
         .expect("tool call ends in time")
@@ -409,6 +540,11 @@ impl Node {
     }
 
     async fn answer(&mut self, id: u64, text: &str, is_error: bool) {
+        self.answer_with(id, text, is_error, Vec::new()).await;
+    }
+
+    /// Answers task `id` with `text` and the raw image bytes `data`.
+    async fn answer_with(&mut self, id: u64, text: &str, is_error: bool, data: Vec<u8>) {
         let reply = json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -418,6 +554,7 @@ impl Node {
             kind: "result".to_owned(),
             id,
             text: reply.to_string(),
+            data,
             ..Frame::default()
         })
         .await;
@@ -456,11 +593,11 @@ async fn allowed_actions_run_on_the_node_and_are_logged() {
     assert_eq!(
         setup.log().await,
         [
-            entry("ai_tool", 0, device, "/run echo hi"),
-            entry("result", 0, device, "hi\n"),
+            entry("ai_tool", 0, device, "/shell command"),
+            entry("result", 0, device, "Command finished"),
             entry("ai_tool", 0, device, &read),
             entry("result", 0, device, "error: missing"),
-            entry("ai_tool", 0, device, &unknown),
+            entry("ai_tool", 0, device, "/shell list"),
             entry("error", 0, device, "invalid"),
         ]
     );
@@ -482,6 +619,9 @@ async fn refused_calls_store_and_dispatch_nothing() {
         ("hello there", Fault::Invalid),
         ("/run", Fault::Invalid),
         ("/run echo \0", Fault::Invalid),
+        // The logged label of a command is no action.
+        ("/shell list", Fault::Invalid),
+        ("/shell command", Fault::Invalid),
         (oversized.as_str(), Fault::Invalid),
         (credential.as_str(), Fault::Invalid),
         ("/say nowhere hi", Fault::Invalid),
@@ -493,6 +633,28 @@ async fn refused_calls_store_and_dispatch_nothing() {
         ("/recent  slack", Fault::Invalid),
         ("/recent Slack", Fault::Invalid),
         ("/recent nowhere", Fault::Invalid),
+        (
+            r#"/history {"op":"search","q":"x","q":"y"}"#,
+            Fault::Invalid,
+        ),
+        (
+            r#"/history {"op":"read","id":1,"session_id":1}"#,
+            Fault::Invalid,
+        ),
+        (r#"/skill {"op":"enable","bot_id":1}"#, Fault::Invalid),
+        (
+            r#"/task {"op":"create","title":"a","op":"list"}"#,
+            Fault::Invalid,
+        ),
+        (r#"/nodes {"op":"grant"}"#, Fault::Invalid),
+        ("/browser", Fault::Invalid),
+        (r#"/browser {"type":"frame"}"#, Fault::Invalid),
+        (r#"/browser {"type":"snapshot","bot_id":1}"#, Fault::Invalid),
+        (r#"/browser@0 {"type":"snapshot"}"#, Fault::Invalid),
+        // The linked node was granted no browser.
+        (r#"/browser {"type":"snapshot"}"#, Fault::Unavailable),
+        (r#"/schedule {"op":"list","session_id":1}"#, Fault::Invalid),
+        (r#"/schedule {"op":"now","op":"create"}"#, Fault::Invalid),
     ];
     for (action, fault) in refused {
         assert_eq!(setup.execute(action).await, Err(fault), "{action:?}");
@@ -514,9 +676,21 @@ async fn refused_calls_store_and_dispatch_nothing() {
             ..base
         },
     ] {
-        for action in ["/run ls", RISKY, "/say slack hi", "/recent slack"] {
+        for action in [
+            "/run ls",
+            RISKY,
+            "/say slack hi",
+            "/recent slack",
+            r#"/history {"op":"search","q":"hi"}"#,
+            r#"/task {"op":"list"}"#,
+            r#"/skill {"op":"enable","id":1,"version":1}"#,
+            r#"/nodes {"op":"list"}"#,
+            r#"/browser {"type":"snapshot"}"#,
+            r#"/schedule {"op":"create","kind":"reminder","text":"hello","after_seconds":5}"#,
+            r#"/schedule {"op":"cancel","id":1}"#,
+        ] {
             assert_eq!(
-                tools::execute(&context, action).await,
+                tools::execute(&context, &Focus::default(), action).await,
                 Err(Fault::Conflict),
                 "{action}"
             );
@@ -602,8 +776,9 @@ async fn risky_actions_wait_for_a_decision() {
         (name.as_str(), arguments),
         ("shell", json!({ "command": "rm -rf build" }))
     );
-    setup.link.answer(id, "removed", false).await;
-    assert_eq!(finished(task).await, Ok("removed".to_owned()));
+    let output = "removed\n[exit status 0]";
+    setup.link.answer(id, output, false).await;
+    assert_eq!(finished(task).await, Ok(output.to_owned()));
     assert_eq!(
         setup.chat.decide(device, approved, false).await,
         Err(Fault::Conflict)
@@ -623,7 +798,7 @@ async fn risky_actions_wait_for_a_decision() {
         [
             entry("approval_requested", approved, device, RISKY),
             entry("approval_approved", approved, other, ""),
-            entry("result", approved, other, "removed"),
+            entry("result", approved, other, output),
             entry("approval_requested", denied, device, click),
             entry("approval_denied", denied, other, ""),
         ]
@@ -682,9 +857,10 @@ async fn automatic_mode_runs_risky_actions_like_allowed_ones() {
     assert_eq!(
         setup.log().await,
         [
-            entry("ai_tool", 0, device, RISKY),
-            entry("result", 0, device, "removed"),
+            entry("ai_tool", 0, device, "/shell command"),
+            entry("result", 0, device, "Command finished"),
             entry("ai_tool", 0, device, click),
+            entry(AI_SCREEN, 0, device, &setup.screen(setup.node.id)),
             entry("result", 0, device, "clicked"),
             entry("ai_tool", 0, device, sensitive),
             entry("result", 0, device, "sent"),
@@ -707,8 +883,307 @@ async fn automatic_mode_runs_risky_actions_like_allowed_ones() {
             "{action}"
         );
     }
-    assert_eq!(setup.log().await.len(), 6);
+    assert_eq!(setup.log().await.len(), 7);
     assert_eq!(setup.slack.sent().len(), 1);
+    setup.harness.finish().await;
+}
+
+/// A real 1×1 transparent PNG: signature, `IHDR`, `IDAT`, and `IEND`, with
+/// valid CRCs.
+fn png() -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0".to_vec();
+    png.extend_from_slice(b"\x1f\x15\xc4\x89\0\0\0\x0dIDAT\x78\x9c\x63\0\x01\0\0\x05\0\x01");
+    png.extend_from_slice(b"\x0d\x0a\x2d\xb4\0\0\0\0IEND\xae\x42\x60\x82");
+    png
+}
+
+#[tokio::test]
+async fn screen_observations_reach_the_cli_and_only_a_fixed_summary_is_logged() {
+    let mut setup = Setup::start().await;
+    let (device, other, node) = (setup.device.id, setup.other.id, setup.node.id);
+    let image = png();
+
+    // The reported call: an approved screenshot of a named node answers the
+    // capture itself through the node's `computer_observe` tool.
+    let screenshot = format!(r#"/computer@{node} {{"action":"screenshot"}}"#);
+    let task = setup.spawn_output(&screenshot);
+    let shot = setup.pending(setup.turn, 0).await;
+    assert_eq!(setup.chat.decide(other, shot, true).await, Ok(None));
+    let (id, name, arguments) = setup.link.task().await;
+    assert_eq!(
+        (name.as_str(), arguments),
+        (
+            "computer_observe",
+            json!({ "action": { "type": "screenshot" } })
+        )
+    );
+    let desktop = r#"{"width":1280,"height":800}"#;
+    setup
+        .link
+        .answer_with(id, desktop, false, image.clone())
+        .await;
+    let output = finished(task).await.expect("screenshot");
+    assert_eq!(output.text, desktop);
+    assert!(output.observation);
+    assert_eq!(
+        output.image,
+        Some(Image {
+            mime: "image/png",
+            data: STANDARD.encode(&image),
+        })
+    );
+
+    // A window list is text only; titles never reach the event log.
+    let list = r#"/computer {"type":"list_windows"}"#;
+    let task = setup.spawn_output(list);
+    let windows = setup.pending(setup.turn, shot).await;
+    assert_eq!(setup.chat.decide(other, windows, true).await, Ok(None));
+    let (id, name, arguments) = setup.link.task().await;
+    assert_eq!(
+        (name.as_str(), arguments),
+        (
+            "computer_observe",
+            json!({ "action": { "type": "list_windows" } })
+        )
+    );
+    let titles = r#"[{"pid":42,"window_id":7,"title":"Bank statement"}]"#;
+    setup.link.answer(id, titles, false).await;
+    let output = finished(task).await.expect("list windows");
+    assert_eq!(
+        (output.text.as_str(), output.image, output.observation),
+        (titles, None, true)
+    );
+
+    // The driver's refusal reaches the CLI; the log says only that it failed.
+    let state = r#"/computer {"type":"get_window_state","pid":42,"window_id":7}"#;
+    let task = setup.spawn_output(state);
+    let failed = setup.pending(setup.turn, windows).await;
+    assert_eq!(setup.chat.decide(other, failed, true).await, Ok(None));
+    let (id, name, _) = setup.link.task().await;
+    assert_eq!(name, "computer_observe");
+    setup
+        .link
+        .answer(id, "window 7 of Bank is gone", true)
+        .await;
+    let output = finished(task).await.expect("window state");
+    assert_eq!(
+        (output.text.as_str(), output.image, output.observation),
+        ("error: window 7 of Bank is gone", None, true)
+    );
+
+    // A denied observation reaches no node.
+    let zoom = r#"/computer {"type":"zoom","pid":42,"window_id":7,"x1":0,"y1":0,"x2":10,"y2":10}"#;
+    let task = setup.spawn_output(zoom);
+    let denied = setup.pending(setup.turn, failed).await;
+    assert_eq!(setup.chat.decide(other, denied, false).await, Ok(None));
+    assert_eq!(finished(task).await, Err(Fault::Forbidden));
+
+    // A credential in the accessibility tree withholds the image too.
+    let task = setup.spawn_output(state);
+    let leaked = setup.pending(setup.turn, denied).await;
+    assert_eq!(setup.chat.decide(other, leaked, true).await, Ok(None));
+    let (id, ..) = setup.link.task().await;
+    let tree = format!("AXTextField key = {}", fake_credential());
+    setup.link.answer_with(id, &tree, false, image).await;
+    assert_eq!(finished(task).await, Err(Fault::Invalid));
+    setup.probe().await;
+
+    let screen = setup.screen(node);
+    let mut log = setup.log().await;
+    log.truncate(log.len() - 2);
+    assert_eq!(
+        log,
+        [
+            entry("approval_requested", shot, device, &screenshot),
+            entry("approval_approved", shot, other, ""),
+            entry(AI_SCREEN, 0, other, &screen),
+            entry("result", shot, other, OBSERVED),
+            entry("approval_requested", windows, device, list),
+            entry("approval_approved", windows, other, ""),
+            entry(AI_SCREEN, 0, other, &screen),
+            entry("result", windows, other, OBSERVED),
+            entry("approval_requested", failed, device, state),
+            entry("approval_approved", failed, other, ""),
+            entry(AI_SCREEN, 0, other, &screen),
+            entry("result", failed, other, OBSERVATION_FAILED),
+            entry("approval_requested", denied, device, zoom),
+            entry("approval_denied", denied, other, ""),
+            entry("approval_requested", leaked, device, state),
+            entry("approval_approved", leaked, other, ""),
+            entry(AI_SCREEN, 0, other, &screen),
+            entry("error", leaked, other, "invalid"),
+        ]
+    );
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn only_observations_carry_images_within_the_node_grant() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (device, node) = (setup.device.id, setup.node.id);
+
+    // Other tools answer text alone.
+    let click = r#"/computer {"type":"click","x":1,"y":2}"#;
+    let task = setup.spawn_output(click);
+    let (id, name, _) = setup.link.task().await;
+    assert_eq!(name, "computer");
+    setup.link.answer(id, "clicked", false).await;
+    let output = finished(task).await.expect("click");
+    assert_eq!(
+        (output.text.as_str(), output.image, output.observation),
+        ("clicked", None, false)
+    );
+
+    // A screenshot without its image is no success.
+    let screenshot = r#"/computer {"type":"screenshot"}"#;
+    let task = setup.spawn_output(screenshot);
+    let (id, name, _) = setup.link.task().await;
+    assert_eq!(name, "computer_observe");
+    setup.link.answer(id, "captured", false).await;
+    assert_eq!(finished(task).await, Err(Fault::Unavailable));
+
+    // An image with any other tool's answer is refused.
+    let task = setup.spawn_output("/run echo hi");
+    let (id, ..) = setup.link.task().await;
+    setup.link.answer_with(id, "hi\n", false, png()).await;
+    assert_eq!(finished(task).await, Err(Fault::Unavailable));
+
+    // Without the screen grant nothing is observed.
+    nodes::grant(setup.pool(), node, SHELL | FILES)
+        .await
+        .expect("grant");
+    let named = format!(r#"/computer@{node} {{"type":"screenshot"}}"#);
+    assert_eq!(setup.execute(&named).await, Err(Fault::Forbidden));
+
+    let screen = setup.screen(node);
+    assert_eq!(
+        setup.log().await,
+        [
+            entry("ai_tool", 0, device, click),
+            entry(AI_SCREEN, 0, device, &screen),
+            entry("result", 0, device, "clicked"),
+            entry("ai_tool", 0, device, screenshot),
+            entry(AI_SCREEN, 0, device, &screen),
+            entry("error", 0, device, "unavailable"),
+            entry("ai_tool", 0, device, "/shell command"),
+            entry("error", 0, device, "unavailable"),
+            entry("ai_tool", 0, device, &named),
+            entry("error", 0, device, "forbidden"),
+        ]
+    );
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn a_window_state_without_a_screenshot_answers_its_tree_alone() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let device = setup.device.id;
+    let state =
+        r#"/computer {"type":"get_window_state","pid":42,"window_id":7,"screenshot":false}"#;
+    let action = json!({
+        "action": {
+            "type": "get_window_state", "pid": 42, "window_id": 7, "screenshot": false,
+        },
+    });
+
+    let tree = "[1] AXButton \"Pay the bank\"";
+    let task = setup.spawn_output(state);
+    let (id, name, arguments) = setup.link.task().await;
+    assert_eq!(
+        (name.as_str(), &arguments),
+        ("computer_observe", &action),
+        "the node is told to take no picture"
+    );
+    setup.link.answer(id, tree, false).await;
+    let output = finished(task).await.expect("window tree");
+    assert_eq!(
+        (output.text.as_str(), output.image, output.observation),
+        (tree, None, true)
+    );
+
+    // A picture nobody asked for is refused with its tree.
+    let task = setup.spawn_output(state);
+    let (id, ..) = setup.link.task().await;
+    setup.link.answer_with(id, tree, false, png()).await;
+    assert_eq!(finished(task).await, Err(Fault::Unavailable));
+
+    // Neither the tree nor the button's name reaches the event log.
+    let screen = setup.screen(setup.node.id);
+    assert_eq!(
+        setup.log().await,
+        [
+            entry("ai_tool", 0, device, state),
+            entry(AI_SCREEN, 0, device, &screen),
+            entry("result", 0, device, OBSERVED),
+            entry("ai_tool", 0, device, state),
+            entry(AI_SCREEN, 0, device, &screen),
+            entry("error", 0, device, "unavailable"),
+        ]
+    );
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn window_inputs_are_approved_as_written_and_never_sent_without_their_window() {
+    let mut setup = Setup::start().await;
+    let (device, other) = (setup.device.id, setup.other.id);
+
+    let look = r#"/computer {"type":"get_window_state","pid":42,"window_id":7}"#;
+    let task = setup.spawn(setup.turn, look);
+    let looked = setup.pending(setup.turn, 0).await;
+    assert_eq!(setup.chat.decide(other, looked, true).await, Ok(None));
+    let (id, ..) = setup.link.task().await;
+    setup.link.answer_with(id, "tree", false, png()).await;
+    assert_eq!(finished(task).await, Ok("tree".to_owned()));
+
+    let click = r#"/computer {"type":"click","pid":42,"window_id":7,"x":1,"y":2}"#;
+    let task = setup.spawn(setup.turn, click);
+    let approved = setup.pending(setup.turn, looked).await;
+    assert_eq!(setup.chat.decide(other, approved, true).await, Ok(None));
+    let (id, name, arguments) = setup.link.task().await;
+    assert_eq!(
+        (name.as_str(), arguments),
+        (
+            "computer",
+            json!({
+                "action": { "type": "click", "pid": 42, "window_id": 7, "x": 1, "y": 2 },
+            })
+        )
+    );
+    // The node's refusal is the answer: the click is not tried elsewhere.
+    setup
+        .link
+        .answer(id, "refused by Bank statement", true)
+        .await;
+    let answer = finished(task).await.expect("click");
+    assert!(
+        answer.starts_with("error: refused by Bank statement\n\n[croffle] "),
+        "{answer}"
+    );
+
+    setup.store_approvals(setup.bot, &[]).await;
+    let half = r#"/computer {"type":"click","pid":42,"x":1,"y":2}"#;
+    assert_eq!(setup.execute(half).await, Err(Fault::Invalid));
+    // The node's next task is the probe, so neither click was sent again.
+    setup.probe().await;
+
+    let mut log = setup.log().await;
+    log.truncate(log.len() - 2);
+    assert_eq!(
+        log,
+        [
+            entry("approval_requested", looked, device, look),
+            entry("approval_approved", looked, other, ""),
+            entry(AI_SCREEN, 0, other, &setup.screen(setup.node.id)),
+            entry("result", looked, other, OBSERVED),
+            entry("approval_requested", approved, device, click),
+            entry("approval_approved", approved, other, ""),
+            entry(AI_SCREEN, 0, other, &setup.screen(setup.node.id)),
+            entry("result", approved, other, INPUT_FAILED),
+            entry("ai_tool", 0, device, half),
+            entry("error", 0, device, "invalid"),
+        ]
+    );
     setup.harness.finish().await;
 }
 
@@ -897,5 +1372,358 @@ async fn ended_turns_expire_their_approvals() {
     // The node never saw any of them.
     setup.update(setup.turn, false, HOUR).await;
     setup.probe().await;
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn bot_policies_decide_each_category_over_the_fallback() {
+    // The fallback is manual; the turn's bot keeps only computer use manual.
+    let mut setup = Setup::start().await;
+    let (device, other) = (setup.device.id, setup.other.id);
+    setup.store_approvals(setup.bot, &["computer"]).await;
+
+    let task = setup.spawn(setup.turn, RISKY);
+    let (id, name, arguments) = setup.link.task().await;
+    assert_eq!(
+        (name.as_str(), arguments),
+        ("shell", json!({ "command": "rm -rf build" }))
+    );
+    setup.link.answer(id, "removed", false).await;
+    assert_eq!(finished(task).await, Ok("removed".to_owned()));
+    let sensitive = "/say slack the password list moved";
+    let task = setup.spawn(setup.turn, sensitive);
+    assert_eq!(finished(task).await, Ok("sent".to_owned()));
+    assert_eq!(setup.slack.sent(), ["say the password list moved"]);
+
+    let click = r#"/computer {"type":"click","x":1,"y":2}"#;
+    let task = setup.spawn(setup.turn, click);
+    let denied = setup.pending(setup.turn, 0).await;
+    assert_eq!(setup.chat.decide(other, denied, false).await, Ok(None));
+    assert_eq!(finished(task).await, Err(Fault::Forbidden));
+
+    // Auto categories keep every refusal.
+    let credential = format!("/run rm -rf {}", fake_credential());
+    assert_eq!(setup.execute(&credential).await, Err(Fault::Invalid));
+    assert_eq!(
+        setup.execute("/say discord the password list moved").await,
+        Err(Fault::Unavailable)
+    );
+    assert_eq!(
+        setup.log().await,
+        [
+            entry("ai_tool", 0, device, "/shell command"),
+            entry("result", 0, device, "Command finished"),
+            entry("ai_tool", 0, device, sensitive),
+            entry("result", 0, device, "sent"),
+            entry("approval_requested", denied, device, click),
+            entry("approval_denied", denied, other, ""),
+        ]
+    );
+
+    // Another bot without a policy of its own takes the manual fallback.
+    let (bot, session, turn) = setup.chat_of("second").await;
+    let task = setup.spawn_in(bot, session, turn, RISKY);
+    let approved = setup.pending(turn, denied).await;
+    assert_eq!(setup.chat.decide(other, approved, true).await, Ok(None));
+    let (id, name, arguments) = setup.link.task().await;
+    assert_eq!(
+        (name.as_str(), arguments),
+        ("shell", json!({ "command": "rm -rf build" }))
+    );
+    setup.link.answer(id, "removed", false).await;
+    assert_eq!(finished(task).await, Ok("removed".to_owned()));
+    assert_eq!(
+        setup.approval(approved).await,
+        ("approved".to_owned(), Some(other))
+    );
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn saved_policies_decide_the_next_action_of_a_running_turn() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (device, other) = (setup.device.id, setup.other.id);
+    setup.store_approvals(setup.bot, &["commands"]).await;
+    let held_task = setup.spawn(setup.turn, RISKY);
+    let held = setup.pending(setup.turn, 0).await;
+
+    // Saved all auto, the waiting call still waits; the next one runs.
+    setup.store_approvals(setup.bot, &[]).await;
+    let next = "/run rm -rf cache";
+    let task = setup.spawn(setup.turn, next);
+    let (id, name, arguments) = setup.link.task().await;
+    assert_eq!(
+        (name.as_str(), arguments),
+        ("shell", json!({ "command": "rm -rf cache" }))
+    );
+    setup.link.answer(id, "cleared", false).await;
+    assert_eq!(finished(task).await, Ok("cleared".to_owned()));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!held_task.is_finished(), "a saved policy approves nothing");
+    assert_eq!(setup.approval(held).await, ("pending".to_owned(), None));
+
+    // Saved manual again, the next call of the same turn waits.
+    setup.store_approvals(setup.bot, &["commands"]).await;
+    let last = "/run rm -rf dist";
+    let task = setup.spawn(setup.turn, last);
+    let denied = setup.pending(setup.turn, held).await;
+    assert_eq!(setup.chat.decide(other, denied, false).await, Ok(None));
+    assert_eq!(finished(task).await, Err(Fault::Forbidden));
+
+    // Only a device's decision releases the first call.
+    assert_eq!(setup.chat.decide(other, held, true).await, Ok(None));
+    let (id, name, arguments) = setup.link.task().await;
+    assert_eq!(
+        (name.as_str(), arguments),
+        ("shell", json!({ "command": "rm -rf build" }))
+    );
+    setup.link.answer(id, "removed", false).await;
+    assert_eq!(finished(held_task).await, Ok("removed".to_owned()));
+    assert_eq!(
+        setup.log().await,
+        [
+            entry("approval_requested", held, device, RISKY),
+            entry("ai_tool", 0, device, "/shell command"),
+            entry("result", 0, device, "Command finished"),
+            entry("approval_requested", denied, device, last),
+            entry("approval_denied", denied, other, ""),
+            entry("approval_approved", held, other, ""),
+            entry("result", held, other, "removed"),
+        ]
+    );
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn a_group_member_turn_runs_every_tool_as_its_own_bot() {
+    let mut setup = Setup::start().await;
+    let (device, other, lead) = (setup.device.id, setup.other.id, setup.bot);
+    let (member, _, _) = setup.chat_of("member").await;
+    let group: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, members, is_primary, title) \
+         VALUES ($1, ARRAY[$1, $2], false, 'Room') RETURNING id",
+    )
+    .bind(lead)
+    .bind(member)
+    .fetch_one(setup.pool())
+    .await
+    .expect("add group");
+    let started = v1::Event {
+        kind: "ai_started".to_owned(),
+        bot_id: member,
+        session_id: group,
+        ..v1::Event::default()
+    };
+    let turn = setup
+        .events
+        .append(device, started)
+        .await
+        .expect("start turn")
+        .cursor;
+    sqlx::query(
+        "UPDATE croffle.sessions SET ai_turn = $2, \
+         lease = nextval('croffle.session_leases'), \
+         lease_expires = now() + interval '1 hour' WHERE id = $1",
+    )
+    .bind(group)
+    .bind(turn)
+    .execute(setup.pool())
+    .await
+    .expect("lease group");
+    // The member's turn reads its own documents and the group's history.
+    let context = finished(setup.spawn_in(member, group, turn, r#"/doc {"op":"context"}"#))
+        .await
+        .expect("context");
+    let context: Value = serde_json::from_str(&context).expect("json");
+    assert_eq!(context["soul"]["bot_id"], member);
+    let history = r#"/history {"op":"search","q":"anything"}"#;
+    assert!(
+        finished(setup.spawn_in(member, group, turn, history))
+            .await
+            .is_ok()
+    );
+
+    // Another member of the group, the lead too, never acts in that turn.
+    for action in [r#"/doc {"op":"context"}"#, history, RISKY] {
+        assert_eq!(
+            finished(setup.spawn_in(lead, group, turn, action)).await,
+            Err(Fault::Conflict),
+            "{action}"
+        );
+    }
+
+    // A risky action waits for a decision under the member's policy and
+    // runs on the node once approved.
+    let task = setup.spawn_in(member, group, turn, RISKY);
+    let approved = setup.pending(turn, 0).await;
+    assert_eq!(setup.chat.decide(other, approved, true).await, Ok(None));
+    let (id, name, arguments) = setup.link.task().await;
+    assert_eq!(
+        (name.as_str(), arguments),
+        ("shell", json!({ "command": "rm -rf build" }))
+    );
+    setup.link.answer(id, "removed", false).await;
+    assert_eq!(finished(task).await, Ok("removed".to_owned()));
+
+    // A pending approval expires named for the member, not the lead.
+    let task = setup.spawn_in(member, group, turn, RISKY);
+    let expired = setup.pending(turn, approved).await;
+    task.abort();
+    let _ = task.await;
+    let mut tx = setup.pool().begin().await.expect("begin");
+    tools::expire(&mut tx, group, turn).await.expect("expire");
+    tx.commit().await.expect("commit");
+    let approvals: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT kind, bot_id, approval_id FROM croffle.events \
+         WHERE session_id = $1 AND kind LIKE 'approval_%' ORDER BY cursor",
+    )
+    .bind(group)
+    .fetch_all(setup.pool())
+    .await
+    .expect("read approvals");
+    let named = |kind: &str, approval: i64| (kind.to_owned(), member, approval);
+    assert_eq!(
+        approvals,
+        [
+            named("approval_requested", approved),
+            named("approval_approved", approved),
+            named("approval_requested", expired),
+            named("approval_denied", expired),
+        ]
+    );
+    setup.harness.finish().await;
+}
+
+/// Two turns of one group batch run side by side: each acts only as its
+/// own bot in its own turn and is decided by its own bot's policy, the
+/// end of one leaves the other's waiting call alone, and a turn that left
+/// the batch does nothing more.
+#[tokio::test]
+async fn turns_of_one_group_batch_act_only_as_their_own_bots() {
+    let mut setup = Setup::start().await;
+    let (device, other, lead) = (setup.device.id, setup.other.id, setup.bot);
+    let (member, _, _) = setup.chat_of("member").await;
+    let group: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, members, is_primary, title) \
+         VALUES ($1, ARRAY[$1, $2], false, 'Room') RETURNING id",
+    )
+    .bind(lead)
+    .bind(member)
+    .fetch_one(setup.pool())
+    .await
+    .expect("add group");
+    let mut turns = Vec::new();
+    for bot in [lead, member] {
+        let started = v1::Event {
+            kind: "ai_started".to_owned(),
+            bot_id: bot,
+            session_id: group,
+            ..v1::Event::default()
+        };
+        turns.push(
+            setup
+                .events
+                .append(device, started)
+                .await
+                .expect("start turn")
+                .cursor,
+        );
+    }
+    sqlx::query(
+        "UPDATE croffle.sessions SET ai_turn = $2, parallel_turns = ARRAY[$3::bigint], \
+         lease = nextval('croffle.session_leases'), \
+         lease_expires = now() + interval '1 hour' WHERE id = $1",
+    )
+    .bind(group)
+    .bind(turns[0])
+    .bind(turns[1])
+    .execute(setup.pool())
+    .await
+    .expect("lease group");
+    // The lead decides everything automatically; the member keeps the
+    // manual fallback.
+    setup.store_approvals(lead, &[]).await;
+
+    // Each turn reads its own bot's documents; neither acts in the other's.
+    let context = r#"/doc {"op":"context"}"#;
+    for (bot, turn) in [(lead, turns[0]), (member, turns[1])] {
+        let answer = finished(setup.spawn_in(bot, group, turn, context))
+            .await
+            .expect("context");
+        let answer: Value = serde_json::from_str(&answer).expect("json");
+        assert_eq!(answer["soul"]["bot_id"], bot);
+    }
+    for (bot, turn) in [(lead, turns[1]), (member, turns[0])] {
+        assert_eq!(
+            finished(setup.spawn_in(bot, group, turn, context)).await,
+            Err(Fault::Conflict),
+            "bot {bot} in turn {turn}"
+        );
+    }
+
+    // The member's risky call waits for a decision while the lead's runs.
+    let waiting = setup.spawn_in(member, group, turns[1], RISKY);
+    let held = setup.pending(turns[1], 0).await;
+    let task = setup.spawn_in(lead, group, turns[0], RISKY);
+    let (id, name, arguments) = setup.link.task().await;
+    assert_eq!(
+        (name.as_str(), arguments),
+        ("shell", json!({ "command": "rm -rf build" }))
+    );
+    setup.link.answer(id, "removed", false).await;
+    assert_eq!(finished(task).await, Ok("removed".to_owned()));
+
+    // The lead's turn ends first: the member's turn takes its place, its
+    // call still waits, and the ended turn does nothing more.
+    let mut tx = setup.pool().begin().await.expect("begin");
+    sqlx::query("UPDATE croffle.sessions SET ai_turn = $2, parallel_turns = '{}' WHERE id = $1")
+        .bind(group)
+        .bind(turns[1])
+        .execute(&mut *tx)
+        .await
+        .expect("end the lead's turn");
+    tools::expire(&mut tx, group, turns[0])
+        .await
+        .expect("expire");
+    tx.commit().await.expect("commit");
+    assert_eq!(setup.approval(held).await, ("pending".to_owned(), None));
+    assert_eq!(
+        finished(setup.spawn_in(lead, group, turns[0], context)).await,
+        Err(Fault::Conflict)
+    );
+    assert_eq!(setup.chat.decide(other, held, true).await, Ok(None));
+    let (id, name, arguments) = setup.link.task().await;
+    assert_eq!(
+        (name.as_str(), arguments),
+        ("shell", json!({ "command": "rm -rf build" }))
+    );
+    setup.link.answer(id, "removed again", false).await;
+    assert_eq!(finished(waiting).await, Ok("removed again".to_owned()));
+
+    // The risky calls' events, without the document reads.
+    let logged: Vec<(String, i64, i64, String)> = sqlx::query_as(
+        "SELECT kind, bot_id, approval_id, text FROM croffle.events \
+         WHERE session_id = $1 AND (kind LIKE 'approval\\_%' \
+             OR (kind = 'ai_tool' AND text NOT LIKE '/doc %') \
+             OR (kind = 'result' AND text <> 'ok')) \
+         ORDER BY cursor",
+    )
+    .bind(group)
+    .fetch_all(setup.pool())
+    .await
+    .expect("read events");
+    let row = |kind: &str, bot: i64, approval: i64, text: &str| {
+        (kind.to_owned(), bot, approval, text.to_owned())
+    };
+    assert_eq!(
+        logged,
+        [
+            row("approval_requested", member, held, RISKY),
+            row("ai_tool", lead, 0, "/shell command"),
+            row("result", lead, 0, "Command finished"),
+            row("approval_approved", member, held, ""),
+            row("result", member, held, "removed again"),
+        ]
+    );
     setup.harness.finish().await;
 }

@@ -728,7 +728,7 @@ fn secret_variable(word: &str) -> bool {
 /// characters, credential words, key markers, URLs with credentials,
 /// secret variables, credential paths, croffle key-shaped hex runs (also
 /// inside `#pair=` links), or opaque token-like runs.
-fn text_sensitive(text: &str) -> bool {
+pub(crate) fn text_sensitive(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     has_control(text)
         || [

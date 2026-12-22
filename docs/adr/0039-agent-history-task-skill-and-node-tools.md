@@ -17,6 +17,12 @@
   storage) directed its implementation. Everything below (op names,
   fields, limits, storage shapes, skill approval, and the guidance text)
   is drafted for this change and not approved by the owner.
+- Amended in part by: [0046](0046-automatic-approval-by-default.md)
+  (proposed), only where item 5 makes `/skill enable` wait for the
+  user's approval: that holds with `CROFFLE_APPROVAL_MODE=manual`; in
+  the default `auto` mode it activates the version at once, still bound
+  to an approved row naming the turn's device. The rest of this ADR
+  stands.
 - Amended in part by: [0047](0047-chat-explorer-and-group-chats.md)
   (proposed), only for group chats: a group turn may use `/history`
   alone (items 1 and 2), over that group chat, with each message naming
@@ -24,10 +30,25 @@
   given. In a direct chat `/history` still reads only that chat. The
   rest of this ADR stands.
 - Amended in part by:
+  [0063](0063-group-chat-bots-with-direct-chat-tools.md) (proposed;
+  the owner directed on 2026-12-20 that a bot in a group chat has the
+  same permissions as in a direct chat): a group turn has every tool of
+  this ADR and the active skill index again; `/history` there reads
+  that group chat, with speakers.
+- Amended in part by: [0079](0079-browser-for-bots-on-a-node.md)
+  (proposed), only `/nodes`: the scope name `browser` and the node tool
+  `browser` are listed too.
+- Amended in part by:
   [0076](0076-channel-connections-owned-by-one-bot.md) (proposed), only
   `/skill`: `read` with the name of a channel provider returns a
   read-only guide built into the engine, which needs no activation
   (item 5).
+- Amended in part by:
+  [0090](0090-capture-consolidation-and-skill-learning.md) (proposed):
+  `/thread` joins the agent-only actions (item 1); `/history` is refused
+  to a turn that another bot started in a chat that ever had notes
+  (item 2); and with Skill Learning on, the engine adds disabled skill
+  drafts too (item 4). How a skill is enabled is unchanged.
 
 ## Context
 

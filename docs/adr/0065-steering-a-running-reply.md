@@ -18,6 +18,11 @@
   and 0048 items 1 and 2 (a turn's events gain `ai_steered`, a second
   kind of split point beside `ai_boundary`). Their texts are not
   rewritten.
+- Amended in part by:
+  [0085](0085-lead-answers-and-may-bring-in-others.md) (proposed), only
+  item 6: when the message was logged before the turn that took it in
+  started, the app moves it down to where the turn took it in. The rest
+  of this ADR stands.
 - Builds on: [0003](0003-transport-and-wire-format.md) (new event kinds
   appear without a schema change),
   [0047](0047-chat-explorer-and-group-chats.md), 0063, and 0064 (group

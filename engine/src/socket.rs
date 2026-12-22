@@ -7,23 +7,47 @@
 //! [`AUTH_TIMEOUT`]. Every frame is a validated `croffle.v1` envelope of at
 //! most [`MAX_ENVELOPE_BYTES`].
 //!
-//! After authentication the engine bootstraps the default bot, replays the
-//! shared event log after the cursor, sends `Ready`, and then streams new
-//! events, woken by [`Events::subscribe`](crate::events::Events::subscribe)
+//! After authentication the engine records the connection for the device
+//! list (the admitted client address, the coarse
+//! [`Client`] of the upgrade request, and the time; see
+//! [`Auth::connected`](crate::auth::Auth::connected)), bootstraps the
+//! default bot, and replays
+//! the shared event log: a nonzero cursor resumes after it, while cursor 0
+//! loads only the recent tail (`Events::recent`), so a long log never loads
+//! whole; older events come from `POST /api/chat/history`. Channel messages
+//! and channel-only sessions are left out of every replay and of the live
+//! stream, which only move the cursor past them. Then it
+//! sends `Ready` with the cursor reached and streams new events,
+//! woken by [`Events::subscribe`](crate::events::Events::subscribe)
 //! with a database poll every [`POLL_INTERVAL`] for other engine instances.
 //! The device is checked against the database again for every page of
 //! events and before every action, so a revoked device is disconnected
 //! within one poll and a long replay stops at the next page.
 //!
 //! Clients may send `Ping` (echoed), `SendChat`, and `Decide`. A message
-//! runs in the background, at most [`MAX_CHATS`] per connection and one per
-//! session, so replies of different bots stream side by side; its reply
-//! reaches every device only as stored events (`ai_delta` and the rest, see
-//! [`crate::chat`]), and it keeps running when the connection goes away.
-//! An AI turn is cancelled over HTTP, not here.
+//! runs in the background, at most [`MAX_CHATS`] per connection. Messages
+//! of one session, from every connection, are answered one at a time in
+//! the order they arrived, at most
+//! [`MAX_QUEUED`](crate::chat::MAX_QUEUED) waiting or running per session
+//! (further ones get `limited`), so a message sent during a reply waits
+//! for it instead of interrupting it (see [`crate::chat`]); replies
+//! of different bots stream side by side. A reply reaches every device
+//! only as stored events (`ai_delta` and the rest), and a message keeps
+//! waiting and running when the connection goes away. While a reloading
+//! engine drains ([`Drain`](crate::chat::Drain)), messages (follow-ups
+//! included), approvals, and cancelling still work and are answered before
+//! it exits; only once nothing is left and it is about to exit does a new
+//! message get `unavailable`, storing nothing.
+//! An AI turn is cancelled over HTTP, not here. A message's model, effort,
+//! and Fast mode override, or the one account it pins, applies to its turn
+//! only (see [`crate::ai`]); `Ready` says that this engine honors a pinned
+//! account (`chat_account_override`). One
+//! that [`ModelOverride::new`] refuses (for example a model that looks like
+//! a credential, an effort its provider lacks, or Fast mode on a model
+//! without it) fails the message as `invalid` before anything is stored.
 //!
 //! A node action the chat layer releases (typed by a user and allowed by
-//! the classifier or the approval mode, or approved) is sent as an MCP task
+//! the classifier or its bot's approval policy, or approved) is sent as an MCP task
 //! to a node through
 //! [`Hub::execute`](crate::nodes::Hub::execute); the engine never executes
 //! commands itself. Channel posts are the AI's tools and never released
@@ -37,9 +61,11 @@
 
 use std::time::Duration;
 
+use axum::Extension;
 use axum::extract::State;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade, close_code};
+use axum::http::HeaderMap;
 use axum::response::Response;
 use croffle_proto::v1::envelope::Payload;
 use croffle_proto::v1::{self, Envelope};
@@ -48,10 +74,13 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::time::{self, MissedTickBehavior};
 
 use crate::Fault;
-use crate::auth::Kind;
-use crate::chat::Action;
+use crate::ai::ModelOverride;
+use crate::auth::{Contact, Kind};
+use crate::chat::{Action, Pass, Ticket};
 use crate::guard;
 use crate::http::{self, AppState};
+use crate::ingress::ClientAddr;
+use crate::user_agent::Client;
 
 /// WebSocket subprotocol a client must offer: the wire package and version.
 pub const PROTOCOL: &str = "croffle.v1";
@@ -71,9 +100,17 @@ pub const MAX_CHATS: usize = 8;
 /// Outgoing bytes buffered before sending waits for the client.
 const MAX_WRITE_BUFFER: usize = 4 * MAX_ENVELOPE_BYTES;
 
+/// What a chat message or approved action running in the background hands
+/// back to its connection: its outcome, and the drain pass it held, kept
+/// until the connection has streamed what the work stored and reported
+/// the outcome.
+type Outcome = (Result<(), Fault>, Pass);
+
 /// Upgrades `GET /ws` to the event stream.
 pub async fn upgrade(
     State(state): State<AppState>,
+    Extension(address): Extension<ClientAddr>,
+    headers: HeaderMap,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
     let Ok(upgrade) = upgrade else {
@@ -83,6 +120,10 @@ pub async fn upgrade(
     if upgrade.selected_protocol().is_none() {
         return http::fault(Fault::Invalid);
     }
+    let from = Contact {
+        ip: address.ip(),
+        client: Client::from_headers(&headers),
+    };
     upgrade
         .max_message_size(MAX_ENVELOPE_BYTES)
         .max_frame_size(MAX_ENVELOPE_BYTES)
@@ -91,6 +132,7 @@ pub async fn upgrade(
             let mut connection = Connection {
                 socket,
                 state,
+                from,
                 device: 0,
                 cursor: 0,
             };
@@ -118,9 +160,11 @@ impl From<Fault> for Stop {
 struct Connection {
     socket: WebSocket,
     state: AppState,
+    /// Admitted address and coarse client of the upgrade request.
+    from: Contact,
     /// Authenticated device, zero until then.
     device: i64,
-    /// Last event cursor delivered.
+    /// Cursor through which every visible event was delivered.
     cursor: i64,
 }
 
@@ -137,19 +181,23 @@ impl Connection {
             return Err(Fault::Forbidden.into());
         }
         self.device = principal.id;
+        self.state
+            .auth
+            .connected(self.device, self.from, None)
+            .await?;
         self.state.chat.bootstrap(self.device).await?;
         // Subscribe before the replay so that no wake-up is missed.
         let mut wakes = self.state.events.subscribe();
         if auth.cursor == 0 {
             // A fresh client gets the recent tail only, in cursor order, and
             // pages back over HTTP. Cursors commit in order, so paging from
-            // the newest one sent misses nothing that commits meanwhile.
-            let recent = self.state.events.recent().await?;
+            // the one reached misses nothing that commits meanwhile.
+            let (recent, through) = self.state.events.recent().await?;
             self.state.auth.check(self.device, Kind::Device).await?;
             for event in recent {
-                self.cursor = event.cursor;
                 self.send(Payload::Event(event)).await?;
             }
+            self.cursor = through;
         } else if auth.cursor > self.state.events.latest().await? {
             // The client knows a log this engine does not have.
             return Err(Fault::Conflict.into());
@@ -160,6 +208,7 @@ impl Connection {
         self.send(Payload::Ready(v1::Ready {
             device_id: self.device,
             cursor: self.cursor,
+            chat_account_override: true,
         }))
         .await?;
         self.serve(&mut wakes).await
@@ -182,11 +231,24 @@ impl Connection {
                 payload = self.receive() => match payload? {
                     Payload::Ping(ping) => self.send(Payload::Ping(ping)).await?,
                     Payload::SendChat(send) => {
-                        if chatting < MAX_CHATS {
-                            self.start(send, &replied).await?;
-                            chatting += 1;
+                        let ticket = if chatting < MAX_CHATS {
+                            self.state.auth.check(self.device, Kind::Device).await?;
+                            // Refused only once a reloading engine is idle
+                            // and about to exit.
+                            let chat = &self.state.chat;
+                            chat.drain().interactive().and_then(|pass| {
+                                let ticket = chat.queue(send.session_id)?;
+                                Ok((pass, ticket))
+                            })
                         } else {
-                            self.report(Err(Fault::Limited)).await?;
+                            Err(Fault::Limited)
+                        };
+                        match ticket {
+                            Ok((pass, ticket)) => {
+                                self.start(send, ticket, pass, &replied);
+                                chatting += 1;
+                            }
+                            Err(fault) => self.report(Err(fault)).await?,
                         }
                     }
                     Payload::Decide(decide) => {
@@ -202,12 +264,15 @@ impl Connection {
                     }
                     _ => return Err(Fault::Invalid.into()),
                 },
-                Some(outcome) = replies.recv(), if chatting > 0 => {
+                // Each pass is held until the events its work stored are
+                // streamed and its outcome reported here, so a reloading
+                // engine never exits before this connection has them.
+                Some((outcome, _pass)) = replies.recv(), if chatting > 0 => {
                     chatting -= 1;
                     self.deliver().await?;
                     self.report(outcome).await?;
                 }
-                Some(outcome) = outcomes.recv(), if dispatching > 0 => {
+                Some((outcome, _pass)) = outcomes.recv(), if dispatching > 0 => {
                     dispatching -= 1;
                     self.deliver().await?;
                     self.report(outcome).await?;
@@ -243,47 +308,64 @@ impl Connection {
         }
     }
 
-    /// Sends every event after the cursor, page by page, re-checking the
-    /// device for each page.
+    /// Sends every visible event after the cursor, page by page, re-checking
+    /// the device for each page.
     async fn deliver(&mut self) -> Result<(), Stop> {
         loop {
-            let page = self.state.events.page(self.cursor).await?;
+            let (page, through) = self.state.events.visible(self.cursor).await?;
             self.state.auth.check(self.device, Kind::Device).await?;
-            if page.is_empty() {
+            if through == self.cursor {
                 return Ok(());
             }
             for event in page {
-                self.cursor = event.cursor;
                 self.send(Payload::Event(event)).await?;
             }
+            self.cursor = through;
         }
     }
 
-    /// Answers a chat message in the background so that the connection
-    /// keeps streaming and serving frames meanwhile; its outcome arrives on
-    /// `replied`. Detached: the reply still runs and is stored when this
-    /// connection goes away.
-    async fn start(
-        &mut self,
+    /// Answers a chat message at its place `ticket` in the background so
+    /// that the connection keeps streaming and serving frames meanwhile;
+    /// its outcome arrives on `replied` together with `pass`. Detached: the
+    /// message still waits for its turn and its reply is stored when this
+    /// connection goes away. `pass` keeps a reloading engine running until
+    /// the reply, and the node action it hands back, are done and, while
+    /// this connection lasts, streamed and reported over it.
+    fn start(
+        &self,
         send: v1::SendChat,
-        replied: &mpsc::Sender<Result<(), Fault>>,
-    ) -> Result<(), Stop> {
-        self.state.auth.check(self.device, Kind::Device).await?;
+        ticket: Ticket,
+        pass: Pass,
+        replied: &mpsc::Sender<Outcome>,
+    ) {
         let (state, device, replied) = (self.state.clone(), self.device, replied.clone());
         tokio::spawn(async move {
             let outcome = async {
+                let model = send
+                    .model_override
+                    .map(|chosen| {
+                        ModelOverride::new(
+                            &chosen.provider,
+                            &chosen.model,
+                            chosen.effort.as_deref(),
+                            chosen.use_saved_model,
+                            chosen.fast,
+                            chosen.account_id,
+                        )
+                    })
+                    .transpose()?;
                 let action = state
                     .chat
-                    .send(device, send.session_id, &send.text, &state.channels)
+                    .send_queued(ticket, device, &send.text, model.as_ref(), &state.channels)
                     .await?;
                 match action {
                     Some(action) => release(&state, device, action, 0).await,
                     None => Ok(()),
                 }
             };
-            let _ = replied.send(outcome.await).await;
+            // A connection gone meanwhile drops the pass with its outcome.
+            let _ = replied.send((outcome.await, pass)).await;
         });
-        Ok(())
     }
 
     async fn report(&mut self, outcome: Result<(), Fault>) -> Result<(), Stop> {
@@ -294,14 +376,18 @@ impl Connection {
     }
 
     /// Records a decision and, when approved, dispatches the action in the
-    /// background; its outcome arrives on `finished`. Returns whether an
+    /// background; its outcome arrives on `finished` together with the pass
+    /// that keeps a reloading engine running until then. Returns whether an
     /// action was dispatched.
     async fn decide(
         &mut self,
         decide: v1::Decide,
-        finished: &mpsc::Sender<Result<(), Fault>>,
+        finished: &mpsc::Sender<Outcome>,
     ) -> Result<bool, Fault> {
         self.state.auth.check(self.device, Kind::Device).await?;
+        // Taken before the decision is stored, so an approved action keeps
+        // a draining engine running; refused only once it is exiting.
+        let pass = self.state.chat.drain().interactive()?;
         let Some(action) = self
             .state
             .chat
@@ -315,7 +401,7 @@ impl Connection {
         // when this connection goes away.
         tokio::spawn(async move {
             let outcome = release(&state, device, action, decide.approval_id).await;
-            let _ = finished.send(outcome).await;
+            let _ = finished.send((outcome, pass)).await;
         });
         Ok(true)
     }

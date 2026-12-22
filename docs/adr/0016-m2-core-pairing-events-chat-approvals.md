@@ -50,6 +50,11 @@
   `croffle.actors` table, which outlives the device, and
   `croffle-engine devices` lists active devices and nodes only. The
   text below is unchanged.
+- Note (2026-12-20): the proposed
+  [0046](0046-automatic-approval-by-default.md) amends item 6: it
+  describes `CROFFLE_APPROVAL_MODE=manual`; in the default `auto` mode
+  an action is parsed and checked but not classified, and runs like an
+  allowed one, without a pending approval. The text below is unchanged.
 - Amended in part by: [0047](0047-chat-explorer-and-group-chats.md)
   (proposed), only where item 2 has one session per bot: a bot has any
   number of chats, one of them its primary chat listed by
