@@ -27,6 +27,14 @@
   with its own `bot_id`, also when the first turn answered at once. The
   rest of this ADR stands.
 - Amended in part by:
+  [0064](0064-several-group-members-answering-at-once.md)
+  (proposed), only in group chats: a message addressing several
+  members starts one `ai_started` per member in one transaction, all
+  naming the same `user` event, and they run at once as one batch under
+  the session's single lease (items 2 and 4); later messages queue
+  until the whole batch ends, and Stop stops every reply of the batch
+  (item 5).
+- Amended in part by:
   [0065](0065-steering-a-running-reply.md) (proposed; the user asked on
   2026-12-20 that a message sent during a reply steer it), only items 2
   to 5: a plain WebSocket chat message right behind the running turn of

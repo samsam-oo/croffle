@@ -1,13 +1,15 @@
 //! The `/ws` event stream over real TCP: handshake rules, authentication,
 //! malformed frames, revocation, AI turns stored as events and replayed
-//! across devices, replies of several bots on one connection, shared
-//! approvals, and typed channel commands treated as chat.
+//! across devices, the bounded first load of a long log, replies of
+//! several bots on one connection, shared approvals (none in the default
+//! automatic approval mode), typed channel commands treated as chat, and
+//! channel messages kept off every device.
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use croffle_engine::ai::Ai;
-use croffle_engine::auth::{Auth, Credentials, Kind};
+use croffle_engine::ai::{Ai, tools};
+use croffle_engine::auth::{Auth, Credentials, DeviceInfo, Kind};
 use croffle_engine::channels::Channels;
 use croffle_engine::chat::Chat;
 use croffle_engine::events::Events;
@@ -20,16 +22,20 @@ use croffle_proto::v1::envelope::Payload;
 use croffle_proto::v1::{self, Envelope};
 use croffle_proto::{MAX_ENVELOPE_BYTES, decode_envelope, encode_envelope};
 use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::tungstenite::http::header::{HeaderName, ORIGIN, SEC_WEBSOCKET_PROTOCOL};
+use tokio_tungstenite::tungstenite::http::header::{
+    HeaderName, ORIGIN, SEC_WEBSOCKET_PROTOCOL, USER_AGENT,
+};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::chat::{Linked, linked};
-use crate::support::{Harness, TestDb, TestServer};
+use crate::fakes::{self, Fakes, TOKEN_A, TOKEN_B};
+use crate::support::{self, Harness, TestDb, TestServer, request, request_with_body};
 
 /// Longest wait for one frame; covers the revocation poll.
 const WAIT: Duration = Duration::from_secs(15);
@@ -78,6 +84,7 @@ fn send_chat(session_id: i64, text: &str) -> Payload {
     Payload::SendChat(v1::SendChat {
         session_id,
         text: text.to_owned(),
+        model_override: None,
     })
 }
 
@@ -105,13 +112,18 @@ impl Client {
         key: &str,
         cursor: i64,
     ) -> (Self, Vec<v1::Event>, v1::Ready) {
-        let mut client = Self::open(addr).await;
-        client.send(authenticate(key, cursor)).await;
+        Self::open(addr).await.authenticated(key, cursor).await
+    }
+
+    /// Authenticates an opened connection and collects the replay up to
+    /// `Ready`.
+    async fn authenticated(mut self, key: &str, cursor: i64) -> (Self, Vec<v1::Event>, v1::Ready) {
+        self.send(authenticate(key, cursor)).await;
         let mut events = Vec::new();
         loop {
-            match client.next().await {
+            match self.next().await {
                 Payload::Event(event) => events.push(event),
-                Payload::Ready(ready) => return (client, events, ready),
+                Payload::Ready(ready) => return (self, events, ready),
                 other => panic!("unexpected frame during replay: {other:?}"),
             }
         }
@@ -214,37 +226,171 @@ fn last_event(frames: &[Payload]) -> &v1::Event {
     events(frames).pop().expect("an event arrived")
 }
 
-/// Checks one echo turn of `text` in `session_id` by `actor`: `user`,
-/// `ai_started`, streamed `ai_delta`s that start the reply, and the
-/// `assistant` reply; returns them.
-fn echo_turn(frames: &[Payload], session_id: i64, actor: i64, text: &str) -> Vec<v1::Event> {
-    let turn: Vec<v1::Event> = events(frames)
+/// The events of `session_id` among `frames`.
+fn session_events(frames: &[Payload], session_id: i64) -> Vec<v1::Event> {
+    events(frames)
         .into_iter()
         .filter(|event| event.session_id == session_id)
         .cloned()
-        .collect();
+        .collect()
+}
+
+/// Checks one AI turn of `text` in `session_id` by `actor`: `user`,
+/// `ai_started`, streamed `ai_delta`s that start the reply, and the reply
+/// `reply` as `assistant_part`s and the final `assistant`; returns them.
+fn ai_turn(
+    frames: &[Payload],
+    session_id: i64,
+    actor: i64,
+    text: &str,
+    reply: &str,
+) -> Vec<v1::Event> {
+    let turn = session_events(frames, session_id);
     let kinds: Vec<&str> = turn.iter().map(|event| event.kind.as_str()).collect();
     assert_eq!(kinds[..2], ["user", "ai_started"], "{kinds:?}");
     assert_eq!(kinds.last(), Some(&"assistant"), "{kinds:?}");
     assert!(
         kinds[2..kinds.len() - 1]
             .iter()
-            .all(|kind| *kind == "ai_delta"),
+            .all(|kind| ["ai_delta", "assistant_part"].contains(kind)),
         "{kinds:?}"
     );
-    assert_eq!((turn[0].text.as_str(), turn[1].text.as_str()), (text, ""));
-    let streamed: String = turn[2..turn.len() - 1]
-        .iter()
-        .map(|event| event.text.as_str())
-        .collect();
-    let reply = &turn[turn.len() - 1].text;
-    assert_eq!(reply, text, "echo answers with the prompt");
+    assert_eq!(turn[0].text, text);
+    assert_started(&turn[0], &turn[1]);
+    let text_of = |kinds: &[&str]| -> String {
+        turn.iter()
+            .filter(|event| kinds.contains(&event.kind.as_str()))
+            .map(|event| event.text.as_str())
+            .collect()
+    };
+    assert_eq!(text_of(&["assistant_part", "assistant"]), reply);
+    let streamed = text_of(&["ai_delta"]);
     assert!(reply.starts_with(&streamed), "deltas start the reply");
     for event in &turn {
         assert_eq!(event.actor_id, actor);
         assert_eq!(event.approval_id, 0);
     }
     turn
+}
+
+/// Checks that `started` starts the turn of the message `user`: with empty
+/// text, or naming `user` by its cursor when the message arrived before
+/// the turn ahead of it let go of the session.
+fn assert_started(user: &v1::Event, started: &v1::Event) {
+    assert_eq!(
+        (user.kind.as_str(), started.kind.as_str()),
+        ("user", "ai_started")
+    );
+    assert!(
+        started.text.is_empty() || started.text == user.cursor.to_string(),
+        "{:?} starts the turn of {}",
+        started.text,
+        user.cursor
+    );
+}
+
+/// Checks one turn of `text` in `session_id` by `actor` for a bot without
+/// an AI: `user`, its `ai_started`, and `ai_failed` with `unauthorized`;
+/// no reply.
+fn unanswered(frames: &[Payload], session_id: i64, actor: i64, text: &str) {
+    let turn = session_events(frames, session_id);
+    let seen: Vec<(&str, &str)> = turn
+        .iter()
+        .map(|event| (event.kind.as_str(), event.text.as_str()))
+        .collect();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert_started(&turn[0], &turn[1]);
+    assert_eq!(
+        seen,
+        [
+            ("user", text),
+            ("ai_started", seen[1].1),
+            ("ai_failed", "unauthorized")
+        ]
+    );
+    for event in &turn {
+        assert_eq!(event.actor_id, actor);
+        assert_eq!(event.approval_id, 0);
+    }
+}
+
+/// A migrated database served with the fake vendor CLIs of
+/// [`crate::fakes`] as its AI.
+struct AiHarness {
+    db: TestDb,
+    pool: PgPool,
+    fakes: Fakes,
+    server: TestServer,
+}
+
+impl AiHarness {
+    async fn start() -> Self {
+        let db = TestDb::create().await;
+        let pool = db.pool().await;
+        db::migrate(&pool).await.expect("migrate test database");
+        let fakes = Fakes::new();
+        fakes.install();
+        let ai = Ai::new(fakes.home()).with_bins(fakes.codex(), fakes.claude());
+        let server = TestServer::serve(
+            http::router(AppState::with_ai(pool.clone(), ai)),
+            IngressPolicy::default(),
+        )
+        .await;
+        Self {
+            db,
+            pool,
+            fakes,
+            server,
+        }
+    }
+
+    fn addr(&self) -> SocketAddr {
+        self.server.addr()
+    }
+
+    /// As the device with `key`, makes a signed-in Claude Code account
+    /// holding `token` the only AI account of `bot`.
+    async fn claude(&self, key: &str, bot: i64, token: &str) {
+        let bearer = format!("Authorization: Bearer {key}");
+        let headers = ["Content-Type: application/json", bearer.as_str()];
+        let added = request_with_body(
+            self.addr(),
+            "POST",
+            "/api/ai/accounts",
+            &headers,
+            &json!({"provider": "claude", "label": fakes::tag(token)}).to_string(),
+        )
+        .await;
+        assert_eq!(added.status, 201, "{added:?}");
+        let account = serde_json::from_str::<Value>(&added.body).expect("JSON")["id"]
+            .as_i64()
+            .expect("numeric account ID");
+        let dir: String = sqlx::query_scalar("SELECT dir FROM croffle.ai_accounts WHERE id = $1")
+            .bind(account)
+            .fetch_one(&self.pool)
+            .await
+            .expect("read account directory");
+        self.fakes.sign_in("claude", &dir, token);
+        let chosen = request_with_body(
+            self.addr(),
+            "POST",
+            "/api/ai/settings",
+            &headers,
+            &json!({
+                "bot_id": bot,
+                "steps": [{"provider": "claude", "account_id": account, "model": ""}],
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(chosen.status, 200, "{chosen:?}");
+    }
+
+    async fn finish(self) {
+        self.server.stop().await;
+        self.pool.close().await;
+        self.db.drop_database().await;
+    }
 }
 
 #[tokio::test]
@@ -349,6 +495,7 @@ async fn malformed_frames_end_the_connection() {
             encode(Payload::Ready(v1::Ready {
                 device_id: device.id,
                 cursor: 0,
+                chat_account_override: true,
             }))
             .into(),
         ),
@@ -388,9 +535,180 @@ async fn revoked_devices_are_disconnected() {
     harness.finish().await;
 }
 
+const FIREFOX_ON_LINUX: &str =
+    "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0";
+const SAFARI_ON_IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) \
+    AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+
+/// Opens `/ws` with `user_agent`, if any, through the trusted proxy of
+/// [`Harness::behind_proxy`] for `client`.
+async fn open_from(addr: SocketAddr, client: IpAddr, user_agent: Option<&str>) -> Client {
+    let forwarded = support::forwarded(client);
+    let mut headers = vec![(SEC_WEBSOCKET_PROTOCOL, PROTOCOL)];
+    headers.extend(
+        forwarded
+            .iter()
+            .map(|(name, value)| (HeaderName::from_static(name), value.as_str())),
+    );
+    headers.extend(user_agent.map(|agent| (USER_AGENT, agent)));
+    Client(
+        handshake(addr, "/ws", &headers)
+            .await
+            .expect("upgrade accepted"),
+    )
+}
+
+/// The listed device or node `id`.
+async fn listed(auth: &Auth, id: i64) -> DeviceInfo {
+    auth.devices()
+        .await
+        .expect("list devices")
+        .into_iter()
+        .find(|device| device.id == id)
+        .expect("the device is listed")
+}
+
 #[tokio::test]
+async fn connections_record_the_latest_address_and_client() {
+    let harness = Harness::behind_proxy().await;
+    let addr = harness.addr();
+    let auth = Auth::new(harness.pool.clone());
+    let device = pair(&auth, Kind::Device, 1).await;
+    let node = pair(&auth, Kind::Node, 2).await;
+    let paired = auth.devices().await.expect("list devices");
+    // Documentation addresses (RFC 5737, RFC 3849).
+    let lan = IpAddr::from([198, 51, 100, 7]);
+    let v6 = IpAddr::from([0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10]);
+
+    // Refused credentials record nothing.
+    for (key, code) in [(&node.key, "forbidden"), (&"0".repeat(64), "unauthorized")] {
+        let mut client = open_from(addr, lan, Some(FIREFOX_ON_LINUX)).await;
+        client.send(authenticate(key, 0)).await;
+        client.refused(code, POLICY).await;
+    }
+    assert_eq!(auth.devices().await.expect("list devices"), paired);
+
+    // An authenticated connection records the forwarded address, the
+    // coarse client, and when, before the engine answers `Ready`.
+    let before = support::database_millis(&harness.pool).await;
+    let (mut first, _, ready) = open_from(addr, v6, Some(FIREFOX_ON_LINUX))
+        .await
+        .authenticated(&device.key, 0)
+        .await;
+    let after = support::database_millis(&harness.pool).await;
+    let connected = listed(&auth, device.id).await;
+    let at = connected.last_connected_at.expect("connection time");
+    assert!((before..=after).contains(&at), "{connected:?}");
+    assert_eq!(
+        connected,
+        DeviceInfo {
+            last_ip: Some(v6),
+            client: Some("Firefox on Linux".to_owned()),
+            last_connected_at: Some(at),
+            ..paired[0].clone()
+        }
+    );
+    assert_eq!(listed(&auth, node.id).await, paired[1], "nodes untouched");
+
+    // Traffic on the connection records nothing more, and access is as
+    // before.
+    assert_eq!(first.settle(1).await, Vec::new());
+    assert_eq!(listed(&auth, device.id).await, connected);
+
+    // The next connection replaces both; an absent client is not kept.
+    let (second, _, _) = open_from(addr, lan, None)
+        .await
+        .authenticated(&device.key, ready.cursor)
+        .await;
+    let latest = listed(&auth, device.id).await;
+    assert!(
+        latest.last_connected_at.is_some_and(|later| later >= at),
+        "{latest:?}"
+    );
+    assert_eq!(
+        (latest.last_ip, latest.client, latest.paired_at),
+        (Some(lan), None, connected.paired_at)
+    );
+    assert_eq!(first.settle(2).await, Vec::new(), "the first stays open");
+    first.close().await;
+    second.close().await;
+    harness.finish().await;
+}
+
+/// Obviously fake key of a device paired before the upgrade.
+const LEGACY_KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+#[tokio::test]
+async fn devices_paired_before_the_upgrade_gain_details_when_they_connect() {
+    let test_db = TestDb::create().await;
+    let pool = test_db.pool().await;
+    // The last migration without device details.
+    db::migrator()
+        .run_to(21, &pool)
+        .await
+        .expect("migrate to before the device details");
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.devices (kind, key_hash, created_at) \
+         VALUES ('device', sha256(decode($1, 'hex')), timestamptz '2026-01-02 03:04:05.678+00') \
+         RETURNING id",
+    )
+    .bind(LEGACY_KEY)
+    .fetch_one(&pool)
+    .await
+    .expect("insert a legacy device");
+    db::migrate(&pool).await.expect("upgrade the database");
+    let server = TestServer::start(pool.clone()).await;
+    let harness = Harness {
+        db: test_db,
+        pool,
+        server,
+    };
+    let addr = harness.addr();
+    let bearer = format!("Authorization: Bearer {LEGACY_KEY}");
+    let listing = || async {
+        let response = request(addr, "GET", "/api/devices", &[&bearer]).await;
+        assert_eq!(response.status, 200, "{response:?}");
+        let mut devices: Vec<Value> = serde_json::from_str(&response.body).expect("JSON list");
+        assert_eq!(devices.len(), 1, "{devices:?}");
+        devices.remove(0)
+    };
+
+    // Its pairing time survives; what was never recorded is unknown.
+    let legacy = listing().await;
+    assert_eq!(legacy["id"], id, "{legacy}");
+    assert_eq!(legacy["paired_at"], 1_767_323_045_678_i64, "{legacy}");
+    for field in ["last_ip", "client", "last_connected_at"] {
+        assert_eq!(legacy[field], Value::Null, "{field}: {legacy}");
+    }
+
+    // Its key still works, and connecting fills in the details.
+    let mut client = Client(
+        handshake(
+            addr,
+            "/ws",
+            &[
+                (SEC_WEBSOCKET_PROTOCOL, PROTOCOL),
+                (USER_AGENT, SAFARI_ON_IPHONE),
+            ],
+        )
+        .await
+        .expect("upgrade accepted"),
+    );
+    let ready;
+    (client, _, ready) = client.authenticated(LEGACY_KEY, 0).await;
+    assert_eq!(ready.device_id, id);
+    let connected = listing().await;
+    assert_eq!(connected["paired_at"], legacy["paired_at"], "{connected}");
+    assert_eq!(connected["last_ip"], "127.0.0.1", "{connected}");
+    assert_eq!(connected["client"], "Safari on iPhone", "{connected}");
+    assert!(connected["last_connected_at"].is_i64(), "{connected}");
+    client.close().await;
+    harness.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn chat_streams_and_replays_across_devices() {
-    let harness = Harness::start().await;
+    let harness = AiHarness::start().await;
     let addr = harness.addr();
     let auth = Auth::new(harness.pool.clone());
     let first = pair(&auth, Kind::Device, 1).await;
@@ -398,6 +716,8 @@ async fn chat_streams_and_replays_across_devices() {
 
     let (mut a, bootstrap, ready) = Client::connect(addr, &first.key, 0).await;
     assert_eq!(ready.device_id, first.id);
+    // The engine takes a conversation's account choice; clients may offer it.
+    assert!(ready.chat_account_override, "{ready:?}");
     let kinds: Vec<&str> = bootstrap.iter().map(|event| event.kind.as_str()).collect();
     assert_eq!(kinds, ["bot", "session"]);
     assert_eq!(ready.cursor, bootstrap[1].cursor);
@@ -409,6 +729,25 @@ async fn chat_streams_and_replays_across_devices() {
     assert_eq!(replay, bootstrap);
     assert_eq!(ready_b.device_id, second.id);
 
+    // Choosing the bot's AI is one stored change, live on every device.
+    harness
+        .claude(&first.key, bootstrap[0].bot_id, TOKEN_A)
+        .await;
+    let changed = a.until(is_kind("settings_changed")).await;
+    let [Payload::Event(chosen)] = &changed[..] else {
+        panic!("only the settings change: {changed:?}");
+    };
+    let chosen = chosen.clone();
+    assert!(chosen.cursor > ready.cursor);
+    assert_eq!(
+        (chosen.bot_id, chosen.session_id, chosen.actor_id),
+        (bootstrap[0].bot_id, 0, first.id)
+    );
+    assert_eq!(
+        b.until(is_kind("settings_changed")).await,
+        [Payload::Event(chosen.clone())]
+    );
+
     a.send(send_chat(session_id, "hello there world")).await;
     let frames = a.until(is_kind("assistant")).await;
     assert!(
@@ -417,8 +756,21 @@ async fn chat_streams_and_replays_across_devices() {
             .all(|payload| matches!(payload, Payload::Event(_))),
         "only stored events reach the sender: {frames:?}"
     );
-    let chat = echo_turn(&frames, session_id, first.id, "hello there world");
-    assert!(chat.iter().all(|event| event.cursor > ready.cursor));
+    let chat = ai_turn(
+        &frames,
+        session_id,
+        first.id,
+        "hello there world",
+        "Hello from alpha",
+    );
+    assert!(chat.iter().all(|event| event.cursor > chosen.cursor));
+    assert!(
+        harness
+            .fakes
+            .record("turn-claude-alpha")
+            .contains("hello there world"),
+        "the CLI got the message"
+    );
     let turn: Option<i64> =
         sqlx::query_scalar("SELECT ai_turn FROM croffle.sessions WHERE id = $1")
             .bind(session_id)
@@ -447,12 +799,14 @@ async fn chat_streams_and_replays_across_devices() {
     // Fresh connections load the recent tail, here the whole short log, or
     // resume after a cursor.
     let (c, all, ready_c) = Client::connect(addr, &second.key, 0).await;
+    let mut since = vec![chosen];
+    since.extend(chat.iter().cloned());
     let mut expected = bootstrap.clone();
-    expected.extend(chat.iter().cloned());
+    expected.extend(since.iter().cloned());
     assert_eq!(all, expected);
     assert_eq!(ready_c.cursor, chat[chat.len() - 1].cursor);
     let (d, resumed, _) = Client::connect(addr, &first.key, ready.cursor).await;
-    assert_eq!(resumed, chat);
+    assert_eq!(resumed, since);
 
     for client in [a, b, c, d] {
         client.close().await;
@@ -592,9 +946,9 @@ async fn automatic_mode_releases_risky_actions_at_once() {
     harness.finish().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn replies_of_several_bots_share_one_connection() {
-    let harness = Harness::start().await;
+    let harness = AiHarness::start().await;
     let addr = harness.addr();
     let auth = Auth::new(harness.pool.clone());
     let device = pair(&auth, Kind::Device, 1).await;
@@ -609,7 +963,12 @@ async fn replies_of_several_bots_share_one_connection() {
     let second = roster.create(device.id, "second").await.expect("create");
     // The new bot and its session arrive first, by the database poll.
     let created = a.until(is_kind("session")).await;
-    assert_eq!(last_event(&created).session_id, second);
+    let created = last_event(&created);
+    assert_eq!(created.session_id, second);
+    harness
+        .claude(&device.key, bootstrap[0].bot_id, TOKEN_A)
+        .await;
+    harness.claude(&device.key, created.bot_id, TOKEN_B).await;
 
     // Both messages leave before either reply is read; each session gets
     // its own complete turn.
@@ -624,12 +983,109 @@ async fn replies_of_several_bots_share_one_connection() {
     {
         frames.push(a.next().await);
     }
-    echo_turn(&frames, first, device.id, "one for the first");
-    echo_turn(&frames, second, device.id, "one for the second");
+    ai_turn(
+        &frames,
+        first,
+        device.id,
+        "one for the first",
+        "Hello from alpha",
+    );
+    ai_turn(
+        &frames,
+        second,
+        device.id,
+        "one for the second",
+        "Hello from bravo",
+    );
     assert_eq!(a.settle(5).await.len(), 0, "no error frames");
 
     a.close().await;
     harness.finish().await;
+}
+
+/// A bot without an AI answers no message, whatever account, model,
+/// effort, or Fast mode the conversation picked; neither is an error frame.
+#[tokio::test]
+async fn bots_without_an_ai_fail_unanswered() {
+    let harness = Harness::start().await;
+    let auth = Auth::new(harness.pool.clone());
+    let device = pair(&auth, Kind::Device, 1).await;
+    let (mut a, bootstrap, _) = Client::connect(harness.addr(), &device.key, 0).await;
+    let session_id = bootstrap[1].session_id;
+
+    let chosen = |provider: &str, model: &str| v1::ChatModel {
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+        effort: None,
+        use_saved_model: false,
+        fast: None,
+        account_id: None,
+    };
+    for (text, model) in [
+        ("hello", None),
+        ("pick codex", Some(chosen("codex", "fake-codex-1"))),
+        ("pick auto", Some(chosen("claude", ""))),
+        (
+            "pick an effort",
+            Some(v1::ChatModel {
+                effort: Some("x2_deep-think".to_owned()),
+                use_saved_model: true,
+                ..chosen("codex", "")
+            }),
+        ),
+        (
+            "pick fast",
+            Some(v1::ChatModel {
+                effort: Some(String::new()),
+                fast: Some(true),
+                ..chosen("claude", "fake-claude-swift")
+            }),
+        ),
+        (
+            "pick an account",
+            Some(v1::ChatModel {
+                account_id: Some(1),
+                ..chosen("codex", "fake-codex-1")
+            }),
+        ),
+    ] {
+        a.send(Payload::SendChat(v1::SendChat {
+            session_id,
+            text: text.to_owned(),
+            model_override: model,
+        }))
+        .await;
+        let frames = a.until(is_kind("ai_failed")).await;
+        unanswered(&frames, session_id, device.id, text);
+        // The turn frees the session just after its ending is delivered;
+        // waiting for that keeps each message a turn of its own.
+        released(&harness.pool, session_id).await;
+    }
+    assert_eq!(a.settle(4).await.len(), 0, "no error frames");
+
+    a.close().await;
+    harness.finish().await;
+}
+
+/// Waits until no turn holds the lease of `session`.
+async fn released(pool: &PgPool, session: i64) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let leased: bool =
+            sqlx::query_scalar("SELECT lease IS NOT NULL FROM croffle.sessions WHERE id = $1")
+                .bind(session)
+                .fetch_one(pool)
+                .await
+                .expect("read session lease");
+        if !leased {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "session {session} still leased"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// Serves `pool` with `channels` linked, as one engine run.
@@ -639,11 +1095,13 @@ async fn serve_linked(pool: &PgPool, channels: Channels) -> TestServer {
     TestServer::serve(http::router(state), IngressPolicy::default()).await
 }
 
-/// An AI root the echo provider never touches.
+/// An AI root no test chat reaches.
 fn unused_ai_root() -> std::path::PathBuf {
     std::path::PathBuf::from("/nonexistent/croffle-ai")
 }
 
+/// Typed channel commands go to the bot as chat; this bot has no AI, so
+/// each turn fails unanswered.
 #[tokio::test]
 async fn typed_channel_commands_are_chat_for_the_ai() {
     let db = TestDb::create().await;
@@ -666,8 +1124,8 @@ async fn typed_channel_commands_are_chat_for_the_ai() {
         "/say telegram hello",
     ] {
         a.send(send_chat(session_id, text)).await;
-        let frames = a.until(is_kind("assistant")).await;
-        echo_turn(&frames, session_id, device.id, text);
+        let frames = a.until(is_kind("ai_failed")).await;
+        unanswered(&frames, session_id, device.id, text);
     }
     assert_eq!(a.settle(8).await.len(), 0, "no error frames");
     assert_eq!(room.sent(), Vec::<String>::new());
@@ -710,6 +1168,7 @@ async fn fresh_connections_load_only_the_recent_tail() {
                     text,
                     approval_id: 0,
                     actor_id: 0,
+                    created_at_ms: 0,
                 },
             )
             .await
@@ -762,5 +1221,344 @@ async fn fresh_connections_load_only_the_recent_tail() {
 
     fresh.close().await;
     resumed.close().await;
+    harness.finish().await;
+}
+
+/// A fresh connection keeps the `ai_started` of every live turn of a
+/// concurrent group batch, `ai_turn` and `parallel_turns` alike, and the
+/// pending approvals of the turns still running after one sibling ended:
+/// ending a turn expires its own approvals and stale ones of ended turns,
+/// never those of a sibling that still runs.
+#[tokio::test]
+async fn fresh_connections_keep_every_running_turn_of_a_batch() {
+    let harness = Harness::start().await;
+    let pool = harness.pool.clone();
+    let auth = Auth::new(pool.clone());
+    let device = pair(&auth, Kind::Device, 1).await;
+    let (first, _, _) = Client::connect(harness.addr(), &device.key, 0).await;
+    first.close().await;
+    let actor = device.id;
+    let mut bots = Vec::new();
+    for name in ["lead", "second", "third"] {
+        let bot: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.bots (name, created_by) VALUES ($1, $2) RETURNING id",
+        )
+        .bind(name)
+        .bind(actor)
+        .fetch_one(&pool)
+        .await
+        .expect("add bot");
+        bots.push(bot);
+    }
+    let group: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, members, is_primary, title) \
+         VALUES ($1, $2, false, 'Room') RETURNING id",
+    )
+    .bind(bots[0])
+    .bind(&bots)
+    .fetch_one(&pool)
+    .await
+    .expect("add group");
+    let log = Events::new(pool.clone());
+    let append = move |kind: &str, bot: i64, approval: i64, text: String| {
+        let event = v1::Event {
+            kind: kind.to_owned(),
+            bot_id: bot,
+            session_id: group,
+            approval_id: approval,
+            text,
+            ..Default::default()
+        };
+        let log = log.clone();
+        async move { log.append(actor, event).await.expect("append event") }
+    };
+    // Asks for an approval bound to `turn` of `bot`.
+    let ask = |bot: i64, turn: i64, action: &'static str| {
+        let pool = pool.clone();
+        let append = &append;
+        async move {
+            let approval: i64 = sqlx::query_scalar(
+                "INSERT INTO croffle.approvals (session_id, requested_by, action, ai_turn) \
+                 VALUES ($1, $2, $3, $4) RETURNING id",
+            )
+            .bind(group)
+            .bind(actor)
+            .bind(action)
+            .bind(turn)
+            .fetch_one(&pool)
+            .await
+            .expect("add approval");
+            append("approval_requested", bot, approval, action.to_owned()).await
+        }
+    };
+
+    // An earlier turn that ended without closing its approval.
+    let stale = append("ai_started", bots[1], 0, String::new()).await;
+    let stale_request = ask(bots[1], stale.cursor, "/run stale").await;
+    append("ai_failed", bots[1], 0, "unavailable".to_owned()).await;
+    // One batch of three concurrent turns, each with a pending approval.
+    let asked = append("user", bots[0], 0, "@all go".to_owned()).await;
+    let mut started = Vec::new();
+    for &bot in &bots {
+        started.push(append("ai_started", bot, 0, asked.cursor.to_string()).await);
+    }
+    let mut requests = Vec::new();
+    for (bot, turn) in bots.iter().zip(&started) {
+        requests.push(ask(*bot, turn.cursor, "/run make").await);
+    }
+    sqlx::query("UPDATE croffle.sessions SET ai_turn = $2, parallel_turns = $3 WHERE id = $1")
+        .bind(group)
+        .bind(started[0].cursor)
+        .bind(vec![started[1].cursor, started[2].cursor])
+        .execute(&pool)
+        .await
+        .expect("open the batch");
+
+    // The second member ends first: it leaves the batch, then its own and
+    // the stale approval expire in the same transaction.
+    let mut tx = pool.begin().await.expect("begin");
+    sqlx::query("UPDATE croffle.sessions SET parallel_turns = $2 WHERE id = $1")
+        .bind(group)
+        .bind(vec![started[2].cursor])
+        .execute(&mut *tx)
+        .await
+        .expect("end the second turn");
+    tools::expire(&mut tx, group, started[1].cursor)
+        .await
+        .expect("expire");
+    tx.commit().await.expect("commit");
+    let states: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, state FROM croffle.approvals WHERE session_id = $1 ORDER BY id")
+            .bind(group)
+            .fetch_all(&pool)
+            .await
+            .expect("read approvals");
+    let state = |state: &str| state.to_owned();
+    assert_eq!(
+        states,
+        [
+            (stale_request.approval_id, state("denied")),
+            (requests[0].approval_id, state("pending")),
+            (requests[1].approval_id, state("denied")),
+            (requests[2].approval_id, state("pending")),
+        ]
+    );
+    let expired: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT approval_id, bot_id, text FROM croffle.events \
+         WHERE session_id = $1 AND kind = 'approval_denied' ORDER BY approval_id",
+    )
+    .bind(group)
+    .fetch_all(&pool)
+    .await
+    .expect("read expiries");
+    let denied = |approval: i64| (approval, bots[1], tools::EXPIRED.to_owned());
+    assert_eq!(
+        expired,
+        [
+            denied(stale_request.approval_id),
+            denied(requests[1].approval_id)
+        ]
+    );
+
+    // More than a window of newer events: the running turns' markers and
+    // their pending approvals stay before it, the ended sibling's do not.
+    let mut newer = Vec::new();
+    for n in 0..120 {
+        newer.push(append("user", bots[0], 0, format!("message {n}")).await);
+    }
+    let mut expected = vec![
+        started[0].clone(),
+        started[2].clone(),
+        requests[0].clone(),
+        requests[2].clone(),
+    ];
+    expected.extend(newer[newer.len() - 100..].iter().cloned());
+    let (fresh, tail, _) = Client::connect(harness.addr(), &device.key, 0).await;
+    assert_eq!(tail, expected);
+
+    fresh.close().await;
+    harness.finish().await;
+}
+
+/// The page of chat history toward `body`'s cursor, as event cursors, and
+/// whether more follow; the answer never holds [`CHANNEL_TEXT`].
+async fn history(addr: SocketAddr, key: &str, body: &Value) -> (Vec<i64>, bool) {
+    let bearer = format!("Authorization: Bearer {key}");
+    let headers = ["Content-Type: application/json", bearer.as_str()];
+    let answer = request_with_body(
+        addr,
+        "POST",
+        "/api/chat/history",
+        &headers,
+        &body.to_string(),
+    )
+    .await;
+    assert_eq!(answer.status, 200, "{body}: {answer:?}");
+    assert!(!answer.body.contains(CHANNEL_TEXT), "{body}: {answer:?}");
+    let page: Value = serde_json::from_str(&answer.body).expect("JSON");
+    let cursors = page["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .map(|event| event["cursor"].as_i64().expect("a cursor"))
+        .collect();
+    (cursors, page["more"].as_bool().expect("more"))
+}
+
+/// Text only people in a channel wrote.
+const CHANNEL_TEXT: &str = "written-in-the-channel";
+
+/// No device ever receives a channel message or anything of a chat that
+/// only a channel uses: not on a fresh load, a resume, or live, nor in chat
+/// history. Hidden events use up no window or page, and a run of them
+/// longer than a page neither stalls the cursor nor promises more history.
+/// The engine's own log keeps them.
+#[tokio::test]
+async fn channel_messages_never_reach_a_device() {
+    let harness = Harness::start().await;
+    let (addr, pool) = (harness.addr(), &harness.pool);
+    let auth = Auth::new(pool.clone());
+    let device = pair(&auth, Kind::Device, 1).await;
+    let (first, bootstrap, ready) = Client::connect(addr, &device.key, 0).await;
+    first.close().await;
+    let (bot_id, mixed) = (bootstrap[1].bot_id, bootstrap[1].session_id);
+    let private: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
+         VALUES ($1, false, 'Channel 1', true) RETURNING id",
+    )
+    .bind(bot_id)
+    .fetch_one(pool)
+    .await
+    .expect("add a channel-only chat");
+    let log = Events::new(pool.clone());
+    let append = |kind: &str, session_id: i64, text: String| {
+        let event = v1::Event {
+            kind: kind.to_owned(),
+            bot_id,
+            session_id,
+            text,
+            ..v1::Event::default()
+        };
+        let log = log.clone();
+        async move { log.append(device.id, event).await.expect("append event") }
+    };
+    // More hidden events than any page or window holds; returns the newest.
+    let flood = || async move {
+        sqlx::query_scalar::<_, i64>(
+            "WITH stored AS ( \
+                 INSERT INTO croffle.events \
+                     (actor_id, kind, bot_id, session_id, approval_id, text) \
+                 SELECT $1, 'channel', $2, CASE n % 2 WHEN 0 THEN $3 ELSE $4 END, 0, $5 \
+                 FROM generate_series(1, 250) n RETURNING cursor \
+             ) SELECT max(cursor) FROM stored",
+        )
+        .bind(device.id)
+        .bind(bot_id)
+        .bind(mixed)
+        .bind(private)
+        .bind(CHANNEL_TEXT)
+        .fetch_one(pool)
+        .await
+        .expect("store channel messages")
+    };
+
+    // A turn still running in the channel-only chat, then 119 messages of
+    // the mixed chat with channel messages before, between, and after them.
+    let turn = append("ai_started", private, String::new()).await;
+    sqlx::query("UPDATE croffle.sessions SET ai_turn = $2 WHERE id = $1")
+        .bind(private)
+        .bind(turn.cursor)
+        .execute(pool)
+        .await
+        .expect("open the turn");
+    append("user", private, CHANNEL_TEXT.to_owned()).await;
+    flood().await;
+    let mut shown = Vec::new();
+    for n in 0..119 {
+        if n % 10 == 0 {
+            append("channel", mixed, CHANNEL_TEXT.to_owned()).await;
+            append("channel", private, CHANNEL_TEXT.to_owned()).await;
+        }
+        shown.push(append("user", mixed, format!("message {n}")).await);
+    }
+    let last_shown = shown[shown.len() - 1].cursor;
+    let newest = flood().await;
+
+    // The window is 100 visible events, and `Ready` is past the hidden end.
+    let (mut fresh, tail, reached) = Client::connect(addr, &device.key, 0).await;
+    assert_eq!(tail, shown[shown.len() - 100..]);
+    assert_eq!(reached.cursor, newest);
+    // A resume from before all of it, and one from among the hidden end.
+    let (mut resumed, replay, reached) = Client::connect(addr, &device.key, ready.cursor).await;
+    assert_eq!(replay, shown);
+    assert_eq!(reached.cursor, newest);
+    let (mut late, replay, reached) = Client::connect(addr, &device.key, last_shown + 5).await;
+    assert_eq!(replay.len(), 0, "{replay:?}");
+    assert_eq!(reached.cursor, newest);
+
+    // The mixed chat is its `session` event and the messages: exactly three
+    // pages each way, with only hidden events beyond the last.
+    let mut chat = vec![bootstrap[1].cursor];
+    chat.extend(shown.iter().map(|event| event.cursor));
+    let (mut before, mut after) = (i64::MAX, 0);
+    for page in 0..3 {
+        let older = history(
+            addr,
+            &device.key,
+            &json!({"session_id": mixed, "before": before}),
+        )
+        .await;
+        let newer = history(
+            addr,
+            &device.key,
+            &json!({"session_id": mixed, "after": after}),
+        )
+        .await;
+        let end = chat.len() - 40 * page;
+        assert_eq!(older, (chat[end - 40..end].to_vec(), page < 2));
+        assert_eq!(newer, (chat[40 * page..40 * (page + 1)].to_vec(), page < 2));
+        (before, after) = (older.0[0], newer.0[39]);
+    }
+    // The channel-only chat is answered like one that does not exist.
+    let bearer = format!("Authorization: Bearer {}", device.key);
+    for body in [
+        json!({"session_id": private, "before": i64::MAX}),
+        json!({"session_id": private, "after": 0}),
+    ] {
+        request_with_body(
+            addr,
+            "POST",
+            "/api/chat/history",
+            &["Content-Type: application/json", bearer.as_str()],
+            &body.to_string(),
+        )
+        .await
+        .assert_json(400, r#"{"error":"invalid"}"#);
+    }
+
+    // Live, only what follows the channel messages arrives, on every
+    // connection.
+    flood().await;
+    append("channel", mixed, CHANNEL_TEXT.to_owned()).await;
+    append("user", private, CHANNEL_TEXT.to_owned()).await;
+    let live = append("user", mixed, "after the channel".to_owned()).await;
+    for client in [&mut fresh, &mut resumed, &mut late] {
+        assert_eq!(
+            client.until(is_kind("user")).await,
+            [Payload::Event(live.clone())]
+        );
+        assert_eq!(client.settle(1).await.len(), 0, "nothing else arrives");
+    }
+
+    let kept = log.page(last_shown).await.expect("read the log");
+    assert_eq!(kept.len(), 100);
+    assert!(
+        kept.iter()
+            .all(|event| event.kind == "channel" && event.text == CHANNEL_TEXT)
+    );
+
+    for client in [fresh, resumed, late] {
+        client.close().await;
+    }
     harness.finish().await;
 }
