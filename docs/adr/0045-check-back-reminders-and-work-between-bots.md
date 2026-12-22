@@ -24,6 +24,18 @@
   items 2 (a reminder without AI), 5 (storage), 7 (at most 4 scheduled
   turns), and 10 (events left out of `/history`). Its text is not
   rewritten.
+- Amended in part by:
+  [0063](0063-group-chat-bots-with-direct-chat-tools.md) (proposed;
+  the owner directed on 2026-12-20 that a bot in a group chat has the
+  same permissions as in a direct chat): `/bots` and check-backs work
+  from group chats as from direct chats; briefs still go to the target
+  bots' primary chats, and the report comes back to the group as the
+  bot that delegated.
+- Amended in part by:
+  [0090](0090-capture-consolidation-and-skill-learning.md) (proposed):
+  where the target's primary chat ever had notes of its own, the turn of a
+  message or job runs in a separate AI session, without the notes and
+  without `/history`.
 
 ## Context
 

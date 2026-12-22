@@ -51,11 +51,22 @@
   instead of running once per bot, and in item 4 a message addressing
   several members uses each bot's own saved steps and is refused with
   a model choice. Every turn of a batch is an ordinary turn of item 1.
+- Amended in part by:
+  [0085](0085-lead-answers-and-may-bring-in-others.md) (proposed; the
+  owner asked on 2026-12-22 that the lead answer at once and be able to
+  bring in others without a mention), only items 1 and 6: a turn that
+  alone answers the user's message may call other members with
+  `/room call`, which has no use in a direct chat, and gets short
+  excerpts of the other members' SOUL to judge whom. The rest of this
+  ADR stands.
 - Note (2026-12-20): Consequences said that other members' tool answers
   reach the answering bot as transcript. They do not: the room
   transcript holds only the users' messages and the text of finished
   replies, never tool calls, their results, or approvals; the bullet is
   corrected.
+- Note: [0074](0074-flat-chats-folders-and-a-helper-model.md)
+  (proposed) removes the `/chat` action for every chat; a helper run
+  names new group chats like direct ones. The rest of this ADR stands.
 
 ## Context
 
