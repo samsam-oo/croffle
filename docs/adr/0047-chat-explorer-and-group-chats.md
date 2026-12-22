@@ -26,6 +26,22 @@
   screen panel starts over per chat, and "Back to bots" becomes "Back
   to chats"). The rest of each stands; for direct chats nothing
   else in them changes.
+- Amended in part by:
+  [0071](0071-nodes-in-settings-and-a-floating-screen.md) (proposed),
+  only where a chat has a screen panel: the screen floats over the open
+  chat, still per chat, and in a group chat it opens for whichever
+  member uses a screen. The rest of this ADR stands.
+- Amended in part by:
+  [0085](0085-lead-answers-and-may-bring-in-others.md) (proposed; the
+  owner asked on 2026-12-22 that the lead answer at once and be able to
+  bring in others without a mention), only item 12: a turn that may
+  bring in others also gets short excerpts of the other members' SOUL.
+  The lead answers a message without a leading mention, as items 9 and
+  10 say. The rest of this ADR stands.
+- Superseded in part by: [0083](0083-names-instead-of-internal-ids.md)
+  (proposed; the owner directed on 2026-12-22 that the app show no
+  internal IDs), only in item 10: the draft shows a name, not `@#<id>`,
+  also when it is ambiguous. What the engine accepts stands.
 - Builds on: [0024](0024-tonal-chat-app-design.md) (tonal direction),
   [0037](0037-send-during-a-reply-and-paged-history.md)
   (one reply at a time per session, the follow-up queue, paged history),
@@ -56,6 +72,44 @@
   titles, mention syntax, what a group turn receives and may do, the
   layout details, keyboard and drag behavior) is drafted for this
   change and not approved by the owner.
+- Note (2026-12-20): at the owner's request, a chat row (in the tree,
+  under "Pinned", and in search results) now shows its live state as a
+  colored icon instead of words: a spinning icon while replying or
+  running, unless reduced motion is preferred, and a static icon for
+  needs approval, failed, and done. The row's accessible name and
+  tooltip still say the state in words. The summary on collapsed
+  ancestors is unchanged; item 3 otherwise stands.
+- Note (2026-12-20): the user asked that typing `@` in a group message
+  offer the participants instead of a red error, and that a valid
+  leading mention get a soft blue background. Drafted, not
+  owner-approved: while a group draft starts, after any whitespace,
+  with `@` and the caret is still in that first word, a "Participants"
+  list under the field offers the matching members, named as in the
+  "Mention" menu. Focus stays in the field; Up and Down move, Enter or
+  a click puts that member's mention (item 10) and one space in place
+  of the typed word, keeping the rest of the draft, and Escape closes
+  the list. Shift+Enter still adds a line, and an Enter that ends an
+  input method composition only ends it. A leading `@` that names no
+  member is no longer shown as an error: the field has no red state,
+  Send stays disabled and Enter sends nothing, and the list reads "No
+  matching participants" when nothing matches. A leading mention that
+  names exactly one member by the rules of item 9 has a soft blue
+  background in the field, in the sent message, and in a reply that
+  starts with one (as a question of
+  [0054](0054-one-visible-question-between-group-members.md) does); the
+  text shows as written. An `@` later in a message, in code, or naming
+  no member, and every direct chat, are unchanged, and there is no
+  completion in the middle of a message. "Mention a participant" stays.
+  The engine is unchanged and still refuses an unknown or ambiguous
+  mention (item 9); item 10 otherwise stands.
+- Note (2026-12-20): at the user's request, "New group chat" lists the
+  bots under a "Search bots" field as one list, each row with the bot's
+  avatar, name, and checkbox; choices stay when the search changes,
+  and the count of chosen participants shows. "Replies by default"
+  (the lead, at first the first chosen bot) and the optional "Chat
+  name" (left empty, the chat is named after its participants) sit
+  under "Chat options", closed at first. Nothing else in creating a
+  group changes (items 1 and 7).
 - Amended in part by:
   [0054](0054-one-visible-question-between-group-members.md)
   (proposed; the user asked on 2026-12-20 that a bot in a group can ask
@@ -63,8 +117,23 @@
   other member once, visibly in the room, by starting its finished
   reply with that member's mention and a question, and that member
   then answers as a group turn with nothing more than item 12 gives,
-  at most once per user message (items 9 and 12). The rest of this ADR
-  stands.
+  at most once per user message (items 9 and 12);
+  [0055](0055-new-chats-open-at-once-and-the-ai-names-them.md)
+  (proposed; the user asked on 2026-12-20 that "New chat" open a chat
+  at once and that the AI name it): "New chat" creates and opens a
+  direct chat without a form (item 3), its first AI reply may set the
+  title once through an agent-only `/chat` action while a rename by
+  hand always wins, and the first-message fallback stays (items 5
+  and 7); and
+  [0057](0057-archived-chats-in-settings.md)
+  (proposed; the user asked on 2026-12-20 that archived items move to
+  Settings per bot and open only after a restore): the explorer has no
+  "Archive" section, and archived chats and folders, with everything
+  below an archived folder, leave the tree, "Pinned", and search;
+  Settings → "Archived chats" lists them per bot and group chats
+  separately, with title, metadata, and "Restore" only, and a chat's
+  conversation stays hidden until it is restored (items 3 and 6). The
+  rest of this ADR stands.
 - Amended in part by:
   [0063](0063-group-chat-bots-with-direct-chat-tools.md) (proposed;
   the owner directed on 2026-12-20 that a bot in a group chat has the
@@ -102,6 +171,17 @@
   `folder`, `rename` `group`, and `reorder` changes, and migration
   `0032` splits existing group chats and folders into groups. The rest
   of this ADR stands.
+- Superseded in part by:
+  [0074](0074-flat-chats-folders-and-a-helper-model.md) (proposed; the
+  owner asked on 2026-12-22 for a flat list with optional folders):
+  item 3's tree of bots, item 4's nested folders scoped to one bot or
+  the groups, and the folder rules of items 6 and 7. All chats stand in
+  one list, folders have one level and hold any chat, a new chat is a
+  draft without a group form, and group chats are named automatically
+  too (item 5). The groups 0066 added are gone again: a group chat is
+  only a chat with several bots. Chats, group chats, pinning,
+  archiving, and moving without a Move button, menu item, or dialog
+  stand.
 
 ## Context
 
@@ -196,7 +276,9 @@ not widen that scope.
    without control characters or credential-shaped text (the secret
    guard). A new direct chat defaults to "New chat"; while its title is
    still "New chat" the tree shows the start of its first user message
-   instead. Chats and folders can be renamed; the primary chat too.
+   instead (since [0055](0055-new-chats-open-at-once-and-the-ai-names-them.md),
+   proposed, its first AI reply may name it once). Chats and folders
+   can be renamed; the primary chat too.
 6. **Pin, archive, and move (owner-directed; mechanics drafted).**
    Pinning only adds a shortcut. Archiving is organizational and only
    hides: it is a flag on one chat or folder, nothing is deleted, and

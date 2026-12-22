@@ -1,0 +1,806 @@
+//! Organize through `POST /api/chat/tree`: the helper model gets only the
+//! titles of loose chats, its answer files them into folders, chats it left
+//! out that share a topic are filed by what the chat list shows of them,
+//! whatever a person changed meanwhile or before stays as it is, and the
+//! last Organize can be undone until something it did was changed by hand.
+//! The helper is the fake Claude of [`crate::fakes`].
+
+use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr};
+use std::time::Duration;
+
+use croffle_engine::ai::{Ai, data};
+use croffle_engine::auth::{Auth, Kind};
+use croffle_engine::db;
+use croffle_engine::events::Events;
+use croffle_engine::http::{self, AppState};
+use croffle_engine::ingress::IngressPolicy;
+use croffle_proto::v1;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use crate::fakes::{self, Fakes, TOKEN_A};
+use crate::support::{self, RawResponse, TestDb, TestServer};
+
+const JSON: &str = "Content-Type: application/json";
+const TREE: &str = "/api/chat/tree";
+const CONFLICT: &str = r#"{"error":"conflict"}"#;
+const UNAVAILABLE: &str = r#"{"error":"unavailable"}"#;
+const UNCHANGED: &str = r#"{"id":0}"#;
+/// Shaped like a credential, but none.
+const FAKE_SECRET: &str = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
+/// Longest wait for a run of the fake to start.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// A migrated database, the API over the fake CLIs, one paired device, the
+/// default bot with its unused primary chat, and the fake Claude signed in
+/// as `alpha`, which the automatic helper choice uses.
+struct Env {
+    db: TestDb,
+    pool: PgPool,
+    fakes: Fakes,
+    events: Events,
+    server: TestServer,
+    device: i64,
+    key: String,
+    account: i64,
+    bot: i64,
+    primary: i64,
+}
+
+impl Env {
+    async fn start() -> Self {
+        let db = TestDb::create().await;
+        let pool = db.pool().await;
+        db::migrate(&pool).await.expect("migrate test database");
+        let fakes = Fakes::new();
+        fakes.install();
+        let ai = Ai::new(fakes.home())
+            .with_bins(fakes.codex(), fakes.claude())
+            .with_limits(Duration::from_secs(40), Duration::from_secs(60));
+        let state = AppState::with_ai(pool.clone(), ai);
+        let events = state.events().clone();
+        let server = TestServer::serve(http::router(state), IngressPolicy::default()).await;
+        let auth = Auth::new(pool.clone());
+        let token = auth.issue(Kind::Device).await.expect("issue pairing token");
+        let device = auth
+            .redeem(
+                &token,
+                Kind::Device,
+                IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+            )
+            .await
+            .expect("redeem pairing token");
+        let mut env = Self {
+            db,
+            pool,
+            fakes,
+            events,
+            server,
+            device: device.id,
+            key: device.key,
+            account: 0,
+            bot: 0,
+            primary: 0,
+        };
+        let primary = env.chats().await.into_values().next().expect("default bot");
+        env.bot = primary["bot_id"].as_i64().expect("bot ID");
+        env.primary = primary["id"].as_i64().expect("chat ID");
+        let added = env
+            .post(
+                "/api/ai/accounts",
+                &json!({"provider": "claude", "label": "Main"}),
+            )
+            .await;
+        assert_eq!(added.status, 201, "{added:?}");
+        env.account = serde_json::from_str::<Value>(&added.body).expect("JSON")["id"]
+            .as_i64()
+            .expect("account ID");
+        let dir: String = sqlx::query_scalar("SELECT dir FROM croffle.ai_accounts WHERE id = $1")
+            .bind(env.account)
+            .fetch_one(&env.pool)
+            .await
+            .expect("read account directory");
+        env.fakes.sign_in("claude", &dir, TOKEN_A);
+        env.signed_in(true).await;
+        env
+    }
+
+    /// Records whether the account was signed in at its last check.
+    async fn signed_in(&self, signed_in: bool) {
+        data::checked(&self.pool, self.account, signed_in, None)
+            .await
+            .expect("record account status");
+    }
+
+    fn bearer(&self) -> String {
+        format!("Authorization: Bearer {}", self.key)
+    }
+
+    async fn post(&self, path: &str, body: &Value) -> RawResponse {
+        support::request_with_body(
+            self.server.addr(),
+            "POST",
+            path,
+            &[JSON, &self.bearer()],
+            &body.to_string(),
+        )
+        .await
+    }
+
+    /// A tree change expected to succeed; answers the ID.
+    async fn change(&self, body: Value) -> i64 {
+        let response = self.post(TREE, &body).await;
+        assert_eq!(response.status, 200, "{body}: {response:?}");
+        serde_json::from_str::<Value>(&response.body).expect("JSON answer")["id"]
+            .as_i64()
+            .expect("numeric ID")
+    }
+
+    async fn chat(&self, title: &str, folder: Option<i64>) -> i64 {
+        self.change(json!({"op": "chat", "bot_id": self.bot, "members": [], "title": title, "folder_id": folder}))
+            .await
+    }
+
+    /// A chat without a title of its own, listed as the start of `text`.
+    async fn untitled(&self, text: &str) -> i64 {
+        let chat = self.chat("New chat", None).await;
+        self.message(chat, text).await;
+        chat
+    }
+
+    async fn folder(&self, title: &str) -> i64 {
+        self.change(json!({"op": "folder", "title": title})).await
+    }
+
+    async fn rename(&self, kind: &str, id: i64, title: &str) {
+        self.change(json!({"op": "rename", "kind": kind, "id": id, "title": title}))
+            .await;
+    }
+
+    async fn place(&self, chat: i64, folder: Option<i64>) {
+        self.change(json!({"op": "move", "kind": "chat", "id": chat, "folder_id": folder}))
+            .await;
+    }
+
+    async fn pin(&self, chat: i64) {
+        self.change(json!({"op": "pin", "id": chat, "pinned": true}))
+            .await;
+    }
+
+    async fn archive(&self, kind: &str, id: i64) {
+        self.change(json!({"op": "archive", "kind": kind, "id": id, "archived": true}))
+            .await;
+    }
+
+    async fn organize(&self) -> RawResponse {
+        self.post(TREE, &json!({"op": "organize"})).await
+    }
+
+    /// Organizes with the model answering `folders`; answers the undo ID.
+    async fn organized(&self, folders: Value) -> i64 {
+        self.fakes.review(&json!({"folders": folders}).to_string());
+        let id = self.change(json!({"op": "organize"})).await;
+        assert!(id > 0, "something was filed");
+        id
+    }
+
+    async fn undo(&self, id: i64) -> RawResponse {
+        self.post(TREE, &json!({"op": "undo_organize", "id": id}))
+            .await
+    }
+
+    /// An undo expected to be refused without changing the tree.
+    async fn undo_refused(&self, id: i64) {
+        let before = self.tree().await;
+        self.undo(id).await.assert_json(409, CONFLICT);
+        assert_eq!(self.tree().await, before);
+    }
+
+    async fn tree(&self) -> Value {
+        let response = support::request(self.server.addr(), "GET", TREE, &[&self.bearer()]).await;
+        assert_eq!(response.status, 200, "{response:?}");
+        serde_json::from_str(&response.body).expect("JSON tree")
+    }
+
+    async fn chats(&self) -> BTreeMap<i64, Value> {
+        by_id(&self.tree().await["chats"])
+    }
+
+    /// The folder each of `chats` is in.
+    async fn folders_of<const N: usize>(&self, chats: [i64; N]) -> [Option<i64>; N] {
+        let all = self.chats().await;
+        chats.map(|chat| all[&chat]["folder_id"].as_i64())
+    }
+
+    /// The titles of all folders by ID.
+    async fn titles(&self) -> BTreeMap<i64, String> {
+        by_id(&self.tree().await["folders"])
+            .into_iter()
+            .map(|(id, folder)| (id, folder["title"].as_str().expect("title").to_owned()))
+            .collect()
+    }
+
+    /// Stores a message in `chat` without a turn.
+    async fn message(&self, chat: i64, text: &str) {
+        let event = v1::Event {
+            kind: "user".to_owned(),
+            bot_id: self.bot,
+            session_id: chat,
+            text: text.to_owned(),
+            ..v1::Event::default()
+        };
+        self.events
+            .append(self.device, event)
+            .await
+            .expect("store message");
+    }
+
+    async fn tree_events(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM croffle.events WHERE kind = 'chat_tree'")
+            .fetch_one(&self.pool)
+            .await
+            .expect("count chat_tree events")
+    }
+
+    /// The numbered titles in the prompt of the last helper run.
+    fn listed(&self) -> String {
+        let prompts = self.prompts();
+        let (_, listed) = prompts
+            .last()
+            .and_then(|prompt| prompt.split_once("\nChats:\n"))
+            .expect("chat list");
+        listed.to_owned()
+    }
+
+    /// The prompt of every helper run so far.
+    fn prompts(&self) -> Vec<String> {
+        self.fakes
+            .lines("review-claude-alpha")
+            .iter()
+            .map(|line| {
+                let line: Value = serde_json::from_str(line).expect("JSON user message");
+                line["message"]["content"]
+                    .as_str()
+                    .expect("prompt text")
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    async fn finish(self) {
+        fakes::assert_no_secret(&self.pool, &[], &[TOKEN_A]).await;
+        self.server.stop().await;
+        self.pool.close().await;
+        self.db.drop_database().await;
+    }
+}
+
+fn by_id(items: &Value) -> BTreeMap<i64, Value> {
+    items
+        .as_array()
+        .expect("list")
+        .iter()
+        .map(|item| (item["id"].as_i64().expect("ID"), item.clone()))
+        .collect()
+}
+
+/// Only the titles of loose chats reach the model, the most recently active
+/// first; the chats it groups are filed with one event, everything else
+/// stays, and the undo restores all of it once.
+#[tokio::test]
+async fn organize_files_loose_chats_by_title_and_undoes_it() {
+    let env = Env::start().await;
+    env.rename("chat", env.primary, "Unused primary").await;
+    let march = env.chat("Invoice March", None).await;
+    let trip = env.chat("Trip to Jeju", None).await;
+    let april = env.chat("Invoice April", None).await;
+    let pinned = env.chat("Invoice pinned", None).await;
+    env.pin(pinned).await;
+    let archived = env.chat("Invoice archived", None).await;
+    env.archive("chat", archived).await;
+    let own = env.folder("Mine").await;
+    let filed = env.chat("Invoice filed", Some(own)).await;
+    let moved = env.chat("Invoice moved", None).await;
+    env.place(moved, Some(own)).await;
+    env.place(moved, None).await;
+    let untitled = env.chat("New chat", None).await;
+    env.message(untitled, "Invoice message text").await;
+    env.message(march, "Private words about March").await;
+    let before = env.tree().await;
+    let events = env.tree_events().await;
+
+    // March is the only one with a message; the others go by ID.
+    let id = env
+        .organized(json!([
+            {"title": "Invoices", "chats": [1, 2]},
+            {"title": "Travel", "chats": [3]},
+        ]))
+        .await;
+
+    let prompts = env.prompts();
+    assert_eq!(prompts.len(), 1, "one helper run");
+    let (_, listed) = prompts[0].split_once("\nChats:\n").expect("chat list");
+    assert_eq!(
+        listed,
+        "1: \"Invoice March\"\n2: \"Invoice April\"\n3: \"Trip to Jeju\""
+    );
+    assert_eq!(env.tree_events().await, events + 1);
+    let titles = env.titles().await;
+    assert_eq!(titles.len(), 2, "no folder for a single chat: {titles:?}");
+    let invoices = titles
+        .iter()
+        .find_map(|(id, title)| (title == "Invoices").then_some(*id));
+    assert!(invoices.is_some(), "{titles:?}");
+    assert_eq!(
+        env.folders_of([march, april, trip, pinned, archived, filed, moved, untitled])
+            .await,
+        [invoices, invoices, None, None, None, Some(own), None, None]
+    );
+
+    env.undo(id)
+        .await
+        .assert_json(200, &format!(r#"{{"id":{id}}}"#));
+    assert_eq!(env.tree().await, before);
+    env.undo_refused(id).await;
+
+    // An undone chat was not placed by hand, and a used primary chat counts.
+    env.message(env.primary, "Hello").await;
+    env.organized(json!([{"title": "Invoices", "chats": [1, 2]}]))
+        .await;
+    assert!(
+        env.prompts()[1].ends_with(
+            "1: \"Unused primary\"\n2: \"Invoice March\"\n3: \"Invoice April\"\n4: \"Trip to Jeju\""
+        ),
+        "{:?}",
+        env.prompts()
+    );
+    env.finish().await;
+}
+
+/// When the model finds nothing, chats that name the same topic are still
+/// filed, a Korean particle after it or not. Greetings, exclamations,
+/// unrelated and unnamed chats, and all a person placed stay.
+#[tokio::test]
+async fn organize_files_a_shared_topic_the_model_missed() {
+    let env = Env::start().await;
+    let own = env.folder("집안일").await;
+    let filed = env.chat("냉장고 청소", Some(own)).await;
+    let moved = env.chat("냉장고 수리", None).await;
+    env.place(moved, Some(own)).await;
+    env.place(moved, None).await;
+    let pinned = env.chat("냉장고 필터", None).await;
+    env.pin(pinned).await;
+    let archived = env.chat("냉장고 소음", None).await;
+    env.archive("chat", archived).await;
+    // The list shows only "General" for it.
+    env.message(env.primary, "냉장고 온도").await;
+    let bare = env.chat("냉장고", None).await;
+    let particle = env.chat("냉장고에 넣을 반찬", None).await;
+    let mut others = Vec::new();
+    for title in [
+        "안녕하세요",
+        "처음 뵙겠습니다",
+        "회의록 작성",
+        "세탁소 위치",
+        "오",
+        "오!",
+        "New chat",
+        "New chat",
+    ] {
+        others.push(env.chat(title, None).await);
+    }
+    let before = env.tree().await;
+
+    let id = env.organized(json!([])).await;
+    assert_eq!(
+        env.listed(),
+        "1: \"오!\"\n2: \"오\"\n3: \"세탁소 위치\"\n4: \"회의록 작성\"\n\
+         5: \"처음 뵙겠습니다\"\n6: \"안녕하세요\"\n7: \"냉장고에 넣을 반찬\"\n8: \"냉장고\""
+    );
+    let titles = env.titles().await;
+    assert_eq!(titles.len(), 2, "one new folder: {titles:?}");
+    let made = env.folders_of([bare]).await[0].expect("filed");
+    assert_ne!(made, own);
+    assert_eq!(titles[&made], "냉장고");
+    assert_eq!(
+        env.folders_of([particle, filed, moved, pinned, archived, env.primary])
+            .await,
+        [Some(made), Some(own), None, None, None, None]
+    );
+    let chats = env.chats().await;
+    for chat in others {
+        assert_eq!(chats[&chat]["folder_id"], Value::Null, "{}", chats[&chat]);
+    }
+
+    assert_eq!(env.undo(id).await.status, 200);
+    assert_eq!(env.tree().await, before);
+    env.finish().await;
+}
+
+/// The model's folders stand, and the chats it left out are matched by what
+/// the list shows, the start of the first message included, which the model
+/// never gets, nor a folder's title.
+#[tokio::test]
+async fn organize_completes_a_partial_answer_without_sending_messages() {
+    let env = Env::start().await;
+    env.folder("Existing folder").await;
+    let upgrade = env.chat("Kubernetes upgrade", None).await;
+    let march = env.chat("Invoice March", None).await;
+    let april = env.chat("Invoice April", None).await;
+    let logs = env.untitled("kubernetes에서 로그 보기").await;
+    let photos = env.untitled("제주도 사진 고르기").await;
+    let hotel = env.untitled("제주도에서 묵을 숙소").await;
+    let single = env.untitled("Sourdough starter").await;
+    let before = env.tree().await;
+
+    let id = env
+        .organized(json!([{"title": "Billing", "chats": [1, 2]}]))
+        .await;
+    assert_eq!(
+        env.listed(),
+        "1: \"Invoice April\"\n2: \"Invoice March\"\n3: \"Kubernetes upgrade\""
+    );
+    let prompt = env.prompts().concat();
+    for private in ["Existing folder", "로그", "제주도", "Sourdough"] {
+        assert!(!prompt.contains(private), "{private} sent");
+    }
+    let titles = env.titles().await;
+    assert_eq!(titles.len(), 4, "{titles:?}");
+    let [billing, cluster, trip] = env
+        .folders_of([march, upgrade, photos])
+        .await
+        .map(|folder| folder.expect("filed"));
+    assert_eq!(titles[&billing], "Billing");
+    assert_eq!(titles[&cluster].to_lowercase(), "kubernetes");
+    assert_eq!(titles[&trip], "제주도");
+    assert_eq!(
+        env.folders_of([april, logs, hotel, single]).await,
+        [Some(billing), Some(cluster), Some(trip), None]
+    );
+
+    // Naming a filed chat is no manual move.
+    env.rename("chat", logs, "Reading logs").await;
+    assert_eq!(env.undo(id).await.status, 200);
+    env.rename("chat", logs, "New chat").await;
+    assert_eq!(env.tree().await, before);
+    env.finish().await;
+}
+
+/// A chat that only holds a channel conversation is neither offered to the
+/// model nor filed by its topic, and channel messages make no other chat
+/// used or more recent.
+#[tokio::test]
+async fn organize_ignores_channel_conversations() {
+    let env = Env::start().await;
+    env.rename("chat", env.primary, "Invoice inbox").await;
+    let march = env.chat("Invoice March", None).await;
+    let april = env.chat("Invoice April", None).await;
+    let hidden: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
+         VALUES ($1, false, 'Invoice Slack', true) RETURNING id",
+    )
+    .bind(env.bot)
+    .fetch_one(&env.pool)
+    .await
+    .expect("add a channel chat");
+    for chat in [hidden, march, env.primary] {
+        let event = v1::Event {
+            kind: "channel".to_owned(),
+            bot_id: env.bot,
+            session_id: chat,
+            text: "slack 1 in U1\nInvoice".to_owned(),
+            ..v1::Event::default()
+        };
+        env.events
+            .append(env.device, event)
+            .await
+            .expect("store a channel message");
+    }
+
+    env.organized(json!([])).await;
+    assert_eq!(env.listed(), "1: \"Invoice April\"\n2: \"Invoice March\"");
+    let filed = env.folders_of([march, april, env.primary]).await;
+    assert!(filed[0].is_some() && filed[0] == filed[1], "{filed:?}");
+    assert_eq!(filed[2], None);
+    let folder: Option<i64> =
+        sqlx::query_scalar("SELECT folder_id FROM croffle.sessions WHERE id = $1")
+            .bind(hidden)
+            .fetch_one(&env.pool)
+            .await
+            .expect("read the channel chat");
+    assert_eq!(folder, None);
+    env.finish().await;
+}
+
+/// A node command or a credential in what the list would show keeps a chat
+/// out, even next to a chat of the same topic, and never reaches the model.
+#[tokio::test]
+async fn organize_ignores_commands_and_credentials() {
+    let env = Env::start().await;
+    env.chat("Nginx 설정", None).await;
+    env.chat("Grafana 대시보드", None).await;
+    env.untitled("/run nginx -t").await;
+    env.untitled("/read /etc/nginx/nginx.conf").await;
+    let added = env.post("/api/bots", &json!({"name": "Bea"})).await;
+    assert_eq!(added.status, 201, "{added:?}");
+    let session = serde_json::from_str::<Value>(&added.body).expect("JSON")["session_id"]
+        .as_i64()
+        .expect("session ID");
+    let bea = env.chats().await[&session]["bot_id"].clone();
+    let group = env
+        .change(json!({"op": "chat", "bot_id": env.bot, "members": [env.bot, bea], "title": "New chat", "folder_id": null}))
+        .await;
+    env.message(group, "@Bea /run nginx -s reload").await;
+    // Rows older than the guard: neither route stores these today.
+    let leaked = env.chat("New chat", None).await;
+    sqlx::query(
+        "INSERT INTO croffle.events (actor_id, kind, bot_id, session_id, approval_id, text) \
+         VALUES ($1, 'user', $2, $3, 0, $4)",
+    )
+    .bind(env.device)
+    .bind(env.bot)
+    .bind(leaked)
+    .bind(format!("Grafana {FAKE_SECRET}"))
+    .execute(&env.pool)
+    .await
+    .expect("store old message");
+    let titled = env.chat("Grafana", None).await;
+    sqlx::query("UPDATE croffle.sessions SET title = $2 WHERE id = $1")
+        .bind(titled)
+        .bind(format!("Grafana {FAKE_SECRET}"))
+        .execute(&env.pool)
+        .await
+        .expect("store old title");
+    let before = env.tree().await;
+
+    env.fakes.review(r#"{"folders":[]}"#);
+    env.organize().await.assert_json(200, UNCHANGED);
+    assert_eq!(
+        env.listed(),
+        "1: \"Grafana 대시보드\"\n2: \"Nginx 설정\"",
+        "only titles without a credential"
+    );
+    assert_eq!(env.tree().await, before);
+    env.finish().await;
+}
+
+/// Without two titles to send, no helper is needed; with them, its failure
+/// is reported and nothing is filed, however clear the rest is.
+#[tokio::test]
+async fn organize_matches_untitled_chats_without_a_helper_run() {
+    let env = Env::start().await;
+    env.signed_in(false).await;
+    let photos = env.untitled("제주도 사진 고르기").await;
+    let hotel = env.untitled("제주도에서 묵을 숙소").await;
+    let id = env.change(json!({"op": "organize"})).await;
+    assert!(id > 0, "something was filed");
+    assert!(env.prompts().is_empty(), "nothing to send");
+    let filed = env.folders_of([photos, hotel]).await;
+    assert!(filed[0].is_some() && filed[0] == filed[1], "{filed:?}");
+    assert_eq!(env.undo(id).await.status, 200);
+
+    env.chat("Piano practice", None).await;
+    env.chat("Tax return", None).await;
+    let before = env.tree().await;
+    env.organize().await.assert_json(409, CONFLICT);
+    env.signed_in(true).await;
+    env.fakes.review("Nothing fits.");
+    env.organize().await.assert_json(503, UNAVAILABLE);
+    assert_eq!(env.tree().await, before);
+    env.finish().await;
+}
+
+/// Newer chats that were never used take no place from older titles.
+#[tokio::test]
+async fn organize_is_not_crowded_out_by_empty_chats() {
+    let env = Env::start().await;
+    let bare = env.chat("냉장고", None).await;
+    let particle = env.chat("냉장고에 넣을 반찬", None).await;
+    sqlx::query(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, title, auto_title) \
+         SELECT $1, false, 'New chat', true FROM generate_series(1, 200)",
+    )
+    .bind(env.bot)
+    .execute(&env.pool)
+    .await
+    .expect("add empty chats");
+    env.organized(json!([])).await;
+    assert_eq!(env.listed(), "1: \"냉장고에 넣을 반찬\"\n2: \"냉장고\"");
+    let filed = env.folders_of([bare, particle]).await;
+    assert!(filed[0].is_some() && filed[0] == filed[1], "{filed:?}");
+    env.finish().await;
+}
+
+/// What a person changes while the model answers wins: those chats stay
+/// where they were put, and a folder left with one chat is not made.
+#[tokio::test]
+async fn organize_leaves_chats_changed_during_the_run() {
+    let env = Env::start().await;
+    // The model gets the newest first: 7 is A and 1 is G.
+    let a = env.chat("Invoice A", None).await;
+    let b = env.chat("Invoice B", None).await;
+    let renamed = env.chat("Invoice C", None).await;
+    let pinned = env.chat("Invoice D", None).await;
+    let placed = env.chat("Invoice E", None).await;
+    let single = env.chat("Trip F", None).await;
+    let archived = env.chat("Trip G", None).await;
+    let own = env.folder("Mine").await;
+    env.fakes.hold_review();
+    env.fakes.review(
+        &json!({"folders": [
+            {"title": "Invoices", "chats": [3, 4, 5, 6, 7]},
+            {"title": "Trips", "chats": [1, 2]},
+        ]})
+        .to_string(),
+    );
+    let (response, ()) = tokio::join!(env.organize(), async {
+        tokio::time::timeout(WAIT, async {
+            while env.prompts().is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("helper run starts");
+        env.rename("chat", renamed, "Holiday photos").await;
+        env.pin(pinned).await;
+        env.place(placed, Some(own)).await;
+        env.archive("chat", archived).await;
+        env.fakes.release_review();
+    });
+    assert_eq!(response.status, 200, "{response:?}");
+
+    let titles = env.titles().await;
+    assert_eq!(titles.len(), 2, "{titles:?}");
+    let made = env.folders_of([a]).await[0].expect("filed");
+    assert_eq!(titles[&made], "Invoices");
+    assert_eq!(
+        env.folders_of([a, b, renamed, pinned, placed, single, archived])
+            .await,
+        [Some(made), Some(made), None, None, Some(own), None, None]
+    );
+    env.finish().await;
+}
+
+/// The same holds for chats matched by their first message, whose title is
+/// still the placeholder: one named meanwhile stays, even when its new
+/// title reads the same in the list.
+#[tokio::test]
+async fn organize_leaves_untitled_chats_changed_during_the_run() {
+    let env = Env::start().await;
+    env.chat("Piano practice", None).await;
+    env.chat("Tax return", None).await;
+    let own = env.folder("Mine").await;
+    let photos = env.untitled("제주도 사진 고르기").await;
+    let hotel = env.untitled("제주도에서 묵을 숙소").await;
+    let named = env.untitled("제주도 맛집").await;
+    let same = env.untitled("제주도 축제").await;
+    let pinned = env.untitled("제주도 날씨").await;
+    let placed = env.untitled("제주도 지도").await;
+    let archived = env.untitled("제주도 렌터카").await;
+    env.fakes.hold_review();
+    env.fakes.review(r#"{"folders":[]}"#);
+    let (response, ()) = tokio::join!(env.organize(), async {
+        tokio::time::timeout(WAIT, async {
+            while env.prompts().is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("helper run starts");
+        env.rename("chat", named, "Lunch").await;
+        env.rename("chat", same, "제주도 축제").await;
+        env.pin(pinned).await;
+        env.place(placed, Some(own)).await;
+        env.archive("chat", archived).await;
+        // A later message does not change what the list shows.
+        env.message(photos, "Another message").await;
+        env.fakes.release_review();
+    });
+    assert_eq!(response.status, 200, "{response:?}");
+
+    let made = env.folders_of([photos]).await[0].expect("filed");
+    assert_eq!(env.titles().await.len(), 2);
+    assert_eq!(
+        env.folders_of([hotel, named, same, pinned, placed, archived])
+            .await,
+        [Some(made), None, None, None, Some(own), None]
+    );
+    env.finish().await;
+}
+
+/// A manual change of what Organize did makes its undo a conflict that
+/// changes nothing, as do a later Organize and an hour; pinning, archiving,
+/// or renaming a filed chat does not.
+#[tokio::test]
+async fn undo_refuses_once_the_result_was_changed() {
+    let env = Env::start().await;
+    let one = env.chat("Invoice A", None).await;
+    let two = env.chat("Invoice B", None).await;
+    let invoices = || json!([{"title": "Invoices", "chats": [1, 2]}]);
+
+    let id = env.organized(invoices()).await;
+    env.pin(one).await;
+    env.archive("chat", two).await;
+    env.rename("chat", two, "Paid").await;
+    assert_eq!(env.undo(id).await.status, 200);
+    assert_eq!(env.folders_of([one, two]).await, [None, None]);
+    assert!(env.titles().await.is_empty());
+
+    // Moved by hand, even back to where it was.
+    let one = env.chat("Invoice C", None).await;
+    let two = env.chat("Invoice D", None).await;
+    let id = env.organized(invoices()).await;
+    let made = env.folders_of([one, two]).await[0];
+    env.place(two, made).await;
+    env.undo_refused(id).await;
+
+    // A folder of the same title is used again, and only the last Organize
+    // can be undone, leaving that folder.
+    let one = env.chat("Invoice E", None).await;
+    let two = env.chat("Invoice F", None).await;
+    let last = env
+        .organized(json!([{"title": "INVOICES", "chats": [1, 2]}]))
+        .await;
+    assert_eq!(env.folders_of([one, two]).await, [made, made]);
+    env.undo_refused(id).await;
+    assert_eq!(env.undo(last).await.status, 200);
+    assert_eq!(env.folders_of([one, two]).await, [None, None]);
+    assert_eq!(env.titles().await.len(), 1);
+
+    // The folder it made was renamed, archived, or given another chat.
+    let trips = || json!([{"title": "Trips", "chats": [1, 2]}]);
+    let id = env.organized(trips()).await;
+    let made = env.folders_of([one]).await[0].expect("filed");
+    env.rename("folder", made, "Travel").await;
+    env.undo_refused(id).await;
+    env.rename("folder", made, "Trips").await;
+    env.archive("folder", made).await;
+    env.undo_refused(id).await;
+    env.change(json!({"op": "archive", "kind": "folder", "id": made, "archived": false}))
+        .await;
+    let added = env.chat("Trip to Busan", Some(made)).await;
+    env.undo_refused(id).await;
+    env.place(added, None).await;
+
+    // Everything is as Organize left it again, but too old.
+    sqlx::query("UPDATE croffle.chat_organized SET created_at = created_at - interval '1 hour'")
+        .execute(&env.pool)
+        .await
+        .expect("age the record");
+    env.undo_refused(id).await;
+    env.finish().await;
+}
+
+/// Nothing to file answers 0 without an event; a wrong answer or a missing
+/// helper account fails and changes nothing, never as `unauthorized`, which
+/// would tell the device that it was revoked.
+#[tokio::test]
+async fn organize_changes_nothing_without_a_usable_answer() {
+    let env = Env::start().await;
+    env.chat("Invoice March", None).await;
+    env.organize().await.assert_json(200, UNCHANGED);
+    assert!(env.prompts().is_empty(), "one chat needs no run");
+
+    env.chat("Trip to Jeju", None).await;
+    let before = env.tree().await;
+    let events = env.tree_events().await;
+    env.fakes.review(r#"{"folders":[]}"#);
+    env.organize().await.assert_json(200, UNCHANGED);
+    env.fakes
+        .review(r#"{"folders":[{"title":"Other","chats":[1,2]}]}"#);
+    env.organize().await.assert_json(200, UNCHANGED);
+    for wrong in [
+        "I put both into Plans.",
+        r#"{"folders":[{"title":"Plans","chats":[1,2,3]}]}"#,
+    ] {
+        env.fakes.review(wrong);
+        env.organize().await.assert_json(503, UNAVAILABLE);
+    }
+    env.signed_in(false).await;
+    env.organize().await.assert_json(409, CONFLICT);
+
+    assert_eq!(env.tree().await, before);
+    assert_eq!(env.tree_events().await, events);
+    env.finish().await;
+}

@@ -33,6 +33,13 @@
   [0064](0064-several-group-members-answering-at-once.md), and
   0065 (what a group turn gets, who
   answers, and steering, all unchanged and per chat).
+- Superseded by:
+  [0074](0074-flat-chats-folders-and-a-helper-model.md) (proposed; the
+  owner asked on 2026-12-22 for a flat list with optional folders and
+  clarified that groups do not exist outside a conversation, not even in
+  the database). Only two rules stand: every chat is its own session
+  (item 2), and `reorder` is a relative change applied under the tree's
+  lock (items 4 and 6), now over chats and folders.
 
 ## Context
 

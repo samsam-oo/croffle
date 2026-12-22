@@ -1,0 +1,620 @@
+//! The chat list: every chat room and folder, shared by all devices.
+//!
+//! All chats stand side by side in one list. A chat room is one session. A
+//! direct chat talks to one bot (`bot_id`, empty `members`); each bot has
+//! one primary direct chat, the one `GET /api/bots` lists, and may have any
+//! number of others. A group chat has 2 to 64 member bots, `bot_id` being
+//! its lead. Chats with the same members are independent of each other. The
+//! kind and bots of a chat never change.
+//!
+//! Folders hold any chats and never nest; a chat lies in at most one.
+//! `archived` marks only the item itself: clients hide what lies in an
+//! archived folder, and an archived chat stays usable. Nothing is deleted.
+//!
+//! A chat that only holds the conversation of a channel connection
+//! (`sessions.channel_only`) is internal: it is in no list below, counts
+//! towards no limit here, and is an unknown item to every change.
+//!
+//! - `GET /api/chat/tree` answers `{"folders":[{"id":n,"title":"…",
+//!   "archived":bool}],"chats":[{"id":n,"bot_id":n,"members":[n],
+//!   "title":"…","folder_id":n|null,"pinned":bool,"archived":bool,
+//!   "activity":n}],"order":[{"kind":"chat"|"folder","id":n}]}`, folders
+//!   and chats oldest first. `activity` is the cursor of the chat's newest
+//!   event other than its creation and channel messages, or 0, so an unused
+//!   primary chat has 0.
+//!   A chat still titled [`NEW_CHAT`] shows the start of its first `user`
+//!   message instead, so the title follows the first message without a
+//!   write.
+//!   `order` lists every chat and folder once, those in a folder or
+//!   archived included: the ones created since the last `reorder` first,
+//!   the newest leading, then the others as placed.
+//! - `POST /api/chat/tree` takes one change and answers `{"id":n}`, the
+//!   new or changed item:
+//!   - `{"op":"chat","bot_id":n,"members":[n],"title":"…","folder_id":n|null}`
+//!     creates a direct chat (`members` empty) or a group chat of `members`
+//!     led by `bot_id`, one of them;
+//!   - `{"op":"folder","title":"…"}` creates a folder;
+//!   - `{"op":"rename","kind":"chat"|"folder","id":n,"title":"…"}`; renaming
+//!     a chat, to any title, ends its [automatic title](#automatic-titles);
+//!   - `{"op":"move","kind":"chat","id":n,"folder_id":n|null}` moves a chat
+//!     into a folder or out of any, and marks it placed by hand, so that
+//!     `organize` leaves it where it is;
+//!   - `{"op":"reorder","kind":"chat"|"folder","id":n,"target_kind":"chat"|
+//!     "folder","target_id":n,"after":bool}` places an item just after or
+//!     before another one in `order` and keeps the whole order. It moves
+//!     nothing into or out of a folder;
+//!   - `{"op":"pin","id":n,"pinned":bool}` pins a chat;
+//!   - `{"op":"archive","kind":"chat"|"folder","id":n,"archived":bool}`;
+//!   - `{"op":"organize"}` files loose chats into folders and answers the
+//!     ID that undoes it, or 0 when it changed nothing; and
+//!     `{"op":"undo_organize","id":n}` undoes it (module `organize`).
+//!
+//!   Each change commits with a `chat_tree` event (bot, session, and
+//!   approval 0, empty text) that tells devices to read the tree again.
+//!   Titles are trimmed and must be 1 to [`MAX_TITLE_CHARS`] characters
+//!   without control characters or credentials. An unknown item or bot, or
+//!   an item placed by itself, is `invalid`; more than [`MAX_CHATS`] chats
+//!   or [`MAX_FOLDERS`] folders is `limited`.
+//!
+//! Both routes need `Authorization: Bearer <key>` of an active device. A
+//! body is JSON of at most [`MAX_TREE_BYTES`] with exactly the documented
+//! fields; nullable fields are still required.
+//!
+//! # Automatic titles
+//!
+//! A chat, direct or group, created with the title [`NEW_CHAT`] is
+//! marked `auto_title`. [`set_auto_title`] names a marked chat once; that,
+//! or any rename, clears the mark, so a chat a person titled is never
+//! renamed. Until then the chat shows the start of its first message as
+//! above.
+
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use croffle_proto::v1;
+use serde::{Deserialize, Deserializer, Serialize};
+use sqlx::{Postgres, Transaction};
+
+use crate::http::{self, AppState, MAX_TREE_BYTES};
+use crate::{Fault, api, events, guard};
+
+mod organize;
+
+/// The SQL expression of a chat's `activity`, the session being aliased
+/// `s`: the cursor of its newest event other than those of creating it and
+/// channel messages, which no device sees, or 0. A macro so that queries
+/// can `concat!` it.
+macro_rules! activity {
+    () => {
+        "coalesce((SELECT max(e.cursor) FROM croffle.events e WHERE e.session_id = s.id \
+         AND e.kind NOT IN ('bot', 'session', 'chat_tree', 'channel')), 0)"
+    };
+}
+use activity;
+
+/// The SQL expression of a chat's displayed title, the session being
+/// aliased `s`: its own, or for one titled `$1` ([`NEW_CHAT`]) the first
+/// `$2` characters of its first `user` message, if any, on one line. Reads
+/// that message by `events_session_cursor`.
+macro_rules! displayed_title {
+    () => {
+        "CASE WHEN s.title = $1 THEN coalesce(( \
+            SELECT nullif(btrim(left(btrim(regexp_replace( \
+                e.text, '[[:space:][:cntrl:]]+', ' ', 'g')), $2)), '') \
+            FROM croffle.events e \
+            WHERE e.session_id = s.id AND e.kind = 'user' \
+            ORDER BY e.cursor LIMIT 1 \
+        ), s.title) ELSE s.title END"
+    };
+}
+use displayed_title;
+
+/// Title of a new chat until it is named automatically or by a person;
+/// shown as the start of its first message meanwhile.
+pub const NEW_CHAT: &str = "New chat";
+/// Longest chat or folder title, in characters.
+pub const MAX_TITLE_CHARS: usize = 80;
+/// Fewest bots in a group chat.
+pub const MIN_MEMBERS: usize = 2;
+/// Most bots in a group chat.
+pub const MAX_MEMBERS: usize = 64;
+/// Most chats one engine lists.
+pub const MAX_CHATS: i64 = 4096;
+/// Most folders one engine holds.
+pub const MAX_FOLDERS: i64 = 1024;
+
+/// Advisory lock key of tree changes: checks and the change they allow
+/// commit together, one change at a time.
+const TREE_LOCK: i64 = i64::from_be_bytes(*b"crofltre");
+
+/// Every listed chat with its activity and displayed title, by
+/// `events_session_cursor` for both per-chat lookups.
+const CHATS: &str = concat!(
+    "SELECT s.id, s.bot_id, s.members, ",
+    displayed_title!(),
+    " AS title, s.folder_id, s.pinned, s.archived, ",
+    activity!(),
+    " AS activity FROM croffle.sessions s WHERE NOT s.channel_only ORDER BY s.id",
+);
+
+const FOLDERS: &str = "SELECT id, title, archived FROM croffle.chat_folders ORDER BY id";
+
+/// Every listed chat and folder once, as (is a folder, ID): those missing in
+/// `chat_order`, the newest first, then the others in their order.
+const ORDER: &str = "\
+    SELECT is_folder, id FROM ( \
+        SELECT o.position, s.created_at, false AS is_folder, s.id \
+        FROM croffle.sessions s LEFT JOIN croffle.chat_order o ON o.chat_id = s.id \
+        WHERE NOT s.channel_only \
+        UNION ALL \
+        SELECT o.position, f.created_at, true, f.id \
+        FROM croffle.chat_folders f LEFT JOIN croffle.chat_order o ON o.folder_id = f.id \
+    ) items ORDER BY position NULLS FIRST, created_at DESC, is_folder, id DESC";
+
+/// Replaces the order with chats `$1` and folders `$2`, one of them null at
+/// each position.
+const SET_ORDER: &str = "\
+    INSERT INTO croffle.chat_order (position, chat_id, folder_id) \
+    SELECT (n - 1)::integer, chat_id, folder_id \
+    FROM unnest($1::bigint[], $2::bigint[]) WITH ORDINALITY AS items (chat_id, folder_id, n)";
+
+#[derive(Serialize)]
+struct Tree {
+    folders: Vec<Folder>,
+    chats: Vec<Chat>,
+    order: Vec<Entry>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct Folder {
+    id: i64,
+    title: String,
+    archived: bool,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct Chat {
+    id: i64,
+    bot_id: i64,
+    members: Vec<i64>,
+    title: String,
+    folder_id: Option<i64>,
+    pinned: bool,
+    archived: bool,
+    activity: i64,
+}
+
+/// A chat or folder in the order.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+struct Entry {
+    kind: Item,
+    id: i64,
+}
+
+/// One change of `POST /api/chat/tree`.
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Change {
+    Chat {
+        bot_id: i64,
+        members: Vec<i64>,
+        title: String,
+        #[serde(deserialize_with = "required")]
+        folder_id: Option<i64>,
+    },
+    Folder {
+        title: String,
+    },
+    Rename {
+        kind: Item,
+        id: i64,
+        title: String,
+    },
+    Move {
+        kind: Item,
+        id: i64,
+        #[serde(deserialize_with = "required")]
+        folder_id: Option<i64>,
+    },
+    Reorder {
+        kind: Item,
+        id: i64,
+        target_kind: Item,
+        target_id: i64,
+        after: bool,
+    },
+    Pin {
+        id: i64,
+        pinned: bool,
+    },
+    Archive {
+        kind: Item,
+        id: i64,
+        archived: bool,
+    },
+    // Braces: serde ignores unknown fields of a unit variant.
+    Organize {},
+    UndoOrganize {
+        id: i64,
+    },
+}
+
+/// What stands in the list.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Item {
+    Chat,
+    Folder,
+}
+
+impl Item {
+    fn rename(self) -> &'static str {
+        match self {
+            Self::Chat => {
+                "UPDATE croffle.sessions SET title = $2, auto_title = false \
+                 WHERE id = $1 AND NOT channel_only"
+            }
+            Self::Folder => "UPDATE croffle.chat_folders SET title = $2 WHERE id = $1",
+        }
+    }
+
+    fn archive(self) -> &'static str {
+        match self {
+            Self::Chat => {
+                "UPDATE croffle.sessions SET archived = $2 WHERE id = $1 AND NOT channel_only"
+            }
+            Self::Folder => "UPDATE croffle.chat_folders SET archived = $2 WHERE id = $1",
+        }
+    }
+}
+
+const MOVE: &str = "UPDATE croffle.sessions SET folder_id = $2, placed_by_hand = true \
+     WHERE id = $1 AND NOT channel_only";
+const PIN: &str = "UPDATE croffle.sessions SET pinned = $2 WHERE id = $1 AND NOT channel_only";
+
+/// A nullable field that must still be present: with `deserialize_with`,
+/// serde reports a missing field instead of defaulting to `None`.
+fn required<'de, D: Deserializer<'de>>(value: D) -> Result<Option<i64>, D::Error> {
+    Option::deserialize(value)
+}
+
+#[derive(Serialize)]
+struct Changed {
+    id: i64,
+}
+
+/// `GET /api/chat/tree`.
+pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let read = async {
+        let device = api::device(&state, &headers).await?;
+        state.chat.bootstrap(device).await?;
+        load(&state).await
+    };
+    match read.await {
+        Ok(tree) => api::respond(StatusCode::OK, &tree),
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// `POST /api/chat/tree`.
+pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
+    let device = match api::device(&state, request.headers()).await {
+        Ok(device) => device,
+        Err(fault) => return http::fault(fault),
+    };
+    let change: Change = match api::read_json_within(request, MAX_TREE_BYTES).await {
+        Ok(change) => change,
+        Err(response) => return response,
+    };
+    let changed = match change {
+        // They commit on their own: no transaction or lock is held while
+        // the AI answers.
+        Change::Organize {} => organize::run(&state, device).await,
+        Change::UndoOrganize { id } => organize::undo(&state, device, id).await,
+        change => apply(&state, device, change).await,
+    };
+    match changed {
+        Ok(id) => api::respond(StatusCode::OK, &Changed { id }),
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// Folders, chats, and their order from one snapshot.
+async fn load(state: &AppState) -> Result<Tree, Fault> {
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let folders = sqlx::query_as(FOLDERS).fetch_all(&mut *tx).await?;
+    let chats = sqlx::query_as(CHATS)
+        .bind(NEW_CHAT)
+        .bind(MAX_TITLE_CHARS as i32)
+        .fetch_all(&mut *tx)
+        .await?;
+    let order = entries(&mut tx).await?;
+    tx.commit().await?;
+    Ok(Tree {
+        folders,
+        chats,
+        order,
+    })
+}
+
+/// Applies `change` for `device` with its `chat_tree` event; returns the
+/// ID of the item created or changed.
+async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fault> {
+    let mut tx = state.pool.begin().await?;
+    lock(&mut tx).await?;
+    let id = match change {
+        Change::Chat {
+            bot_id,
+            members,
+            title,
+            folder_id,
+        } => create_chat(&mut tx, bot_id, &members, checked(&title)?, folder_id).await?,
+        Change::Folder { title } => create_folder(&mut tx, checked(&title)?).await?,
+        Change::Rename { kind, id, title } => {
+            let title = checked(&title)?;
+            update(&mut tx, kind.rename(), id, title).await?
+        }
+        Change::Move {
+            kind: Item::Chat,
+            id,
+            folder_id,
+        } => {
+            check_folder(&mut tx, folder_id).await?;
+            update(&mut tx, MOVE, id, folder_id).await?
+        }
+        Change::Reorder {
+            kind,
+            id,
+            target_kind,
+            target_id,
+            after,
+        } => {
+            let target = Entry {
+                kind: target_kind,
+                id: target_id,
+            };
+            reorder(&mut tx, Entry { kind, id }, target, after).await?
+        }
+        Change::Pin { id, pinned } => update(&mut tx, PIN, id, pinned).await?,
+        Change::Archive { kind, id, archived } => {
+            update(&mut tx, kind.archive(), id, archived).await?
+        }
+        // Folders never nest, and `post` runs the last two itself.
+        Change::Move {
+            kind: Item::Folder, ..
+        }
+        | Change::Organize {}
+        | Change::UndoOrganize { .. } => return Err(Fault::Invalid),
+    };
+    events::append_in(&mut tx, device, notice()).await?;
+    tx.commit().await?;
+    state.events.notify();
+    Ok(id)
+}
+
+/// Makes `tx` the only one changing the tree until it ends.
+async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(TREE_LOCK)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Names chat `session` `title` when it still waits for an automatic
+/// title, with the `chat_tree` event stored as `device`; `Conflict` when it
+/// does not. The title is checked like a rename's, and [`NEW_CHAT`] in any
+/// letter case is `Invalid`.
+///
+/// Takes no tree lock: the one conditional update locks the session row,
+/// which a concurrent rename also updates, so whichever commits second
+/// sees the other's outcome. The caller commits and notifies.
+pub(crate) async fn set_auto_title(
+    tx: &mut Transaction<'_, Postgres>,
+    session: i64,
+    title: &str,
+    device: i64,
+) -> Result<(), Fault> {
+    let title = checked(title)?;
+    if title.eq_ignore_ascii_case(NEW_CHAT) {
+        return Err(Fault::Invalid);
+    }
+    let named = sqlx::query(
+        "UPDATE croffle.sessions SET title = $2, auto_title = false WHERE id = $1 AND auto_title",
+    )
+    .bind(session)
+    .bind(title)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if named == 0 {
+        return Err(Fault::Conflict);
+    }
+    events::append_in(tx, device, notice()).await?;
+    Ok(())
+}
+
+/// The `chat_tree` event of a change: everything but its kind empty, so it
+/// shows in no chat and carries no title.
+fn notice() -> v1::Event {
+    v1::Event {
+        kind: "chat_tree".to_owned(),
+        ..v1::Event::default()
+    }
+}
+
+/// `title` trimmed, when it is 1 to [`MAX_TITLE_CHARS`] characters without
+/// control characters or credentials.
+fn checked(title: &str) -> Result<&str, Fault> {
+    let title = title.trim();
+    let chars = title.chars().count();
+    if chars == 0 || chars > MAX_TITLE_CHARS || title.chars().any(char::is_control) {
+        return Err(Fault::Invalid);
+    }
+    guard::check(title)?;
+    Ok(title)
+}
+
+/// Creates a direct chat of `bot_id` (no `members`) or a group chat of
+/// `members` led by `bot_id`, never primary. Titled [`NEW_CHAT`], it waits
+/// for an automatic title.
+async fn create_chat(
+    tx: &mut Transaction<'_, Postgres>,
+    bot_id: i64,
+    members: &[i64],
+    title: &str,
+    folder_id: Option<i64>,
+) -> Result<i64, Fault> {
+    let known = if members.is_empty() {
+        bots_exist(tx, &[bot_id]).await?
+    } else {
+        let mut distinct = members.to_vec();
+        distinct.sort_unstable();
+        distinct.dedup();
+        (MIN_MEMBERS..=MAX_MEMBERS).contains(&members.len())
+            && distinct.len() == members.len()
+            && members.contains(&bot_id)
+            && bots_exist(tx, &distinct).await?
+    };
+    if !known {
+        return Err(Fault::Invalid);
+    }
+    check_folder(tx, folder_id).await?;
+    let chats: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM croffle.sessions WHERE NOT channel_only")
+            .fetch_one(&mut **tx)
+            .await?;
+    if chats >= MAX_CHATS {
+        return Err(Fault::Limited);
+    }
+    Ok(sqlx::query_scalar(
+        "INSERT INTO croffle.sessions \
+             (bot_id, is_primary, members, title, folder_id, auto_title) \
+         VALUES ($1, false, $2, $3, $4, $5) RETURNING id",
+    )
+    .bind(bot_id)
+    .bind(members)
+    .bind(title)
+    .bind(folder_id)
+    .bind(title == NEW_CHAT)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// Inserts a folder with the checked `title`.
+async fn create_folder(tx: &mut Transaction<'_, Postgres>, title: &str) -> Result<i64, Fault> {
+    let folders: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.chat_folders")
+        .fetch_one(&mut **tx)
+        .await?;
+    if folders >= MAX_FOLDERS {
+        return Err(Fault::Limited);
+    }
+    Ok(
+        sqlx::query_scalar("INSERT INTO croffle.chat_folders (title) VALUES ($1) RETURNING id")
+            .bind(title)
+            .fetch_one(&mut **tx)
+            .await?,
+    )
+}
+
+/// Places `item` just after or before `target` in the order and stores the
+/// whole order; returns the ID of `item`. `Invalid` when either does not
+/// exist or both are the same.
+async fn reorder(
+    tx: &mut Transaction<'_, Postgres>,
+    item: Entry,
+    target: Entry,
+    after: bool,
+) -> Result<i64, Fault> {
+    let mut order = entries(tx).await?;
+    let from = order
+        .iter()
+        .position(|entry| *entry == item)
+        .ok_or(Fault::Invalid)?;
+    order.remove(from);
+    // Gone when it is `item` itself.
+    let to = order
+        .iter()
+        .position(|entry| *entry == target)
+        .ok_or(Fault::Invalid)?;
+    order.insert(to + usize::from(after), item);
+    let (chats, folders): (Vec<Option<i64>>, Vec<Option<i64>>) = order
+        .iter()
+        .map(|entry| match entry.kind {
+            Item::Chat => (Some(entry.id), None),
+            Item::Folder => (None, Some(entry.id)),
+        })
+        .unzip();
+    sqlx::query("DELETE FROM croffle.chat_order")
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(SET_ORDER)
+        .bind(chats)
+        .bind(folders)
+        .execute(&mut **tx)
+        .await?;
+    Ok(item.id)
+}
+
+/// Every listed chat and folder once, in order (see [`ORDER`]).
+async fn entries(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Entry>, Fault> {
+    let rows: Vec<(bool, i64)> = sqlx::query_as(ORDER).fetch_all(&mut **tx).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(is_folder, id)| Entry {
+            kind: if is_folder { Item::Folder } else { Item::Chat },
+            id,
+        })
+        .collect())
+}
+
+/// Runs `statement`, which sets the item `$1` to `$2`, and returns `id`;
+/// `Invalid` when the item does not exist.
+async fn update<T>(
+    tx: &mut Transaction<'_, Postgres>,
+    statement: &'static str,
+    id: i64,
+    value: T,
+) -> Result<i64, Fault>
+where
+    T: Send + for<'t> sqlx::Encode<'t, Postgres> + sqlx::Type<Postgres>,
+{
+    let changed = sqlx::query(statement)
+        .bind(id)
+        .bind(value)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+    if changed == 0 {
+        return Err(Fault::Invalid);
+    }
+    Ok(id)
+}
+
+/// Whether every bot in `ids`, which holds no duplicates, exists.
+async fn bots_exist(tx: &mut Transaction<'_, Postgres>, ids: &[i64]) -> Result<bool, Fault> {
+    let found: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.bots WHERE id = ANY ($1)")
+        .bind(ids)
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(usize::try_from(found).is_ok_and(|found| found == ids.len()))
+}
+
+/// `Invalid` when `folder` does not exist (`None`: in no folder).
+async fn check_folder(
+    tx: &mut Transaction<'_, Postgres>,
+    folder: Option<i64>,
+) -> Result<(), Fault> {
+    let Some(folder) = folder else {
+        return Ok(());
+    };
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.chat_folders WHERE id = $1)")
+            .bind(folder)
+            .fetch_one(&mut **tx)
+            .await?;
+    if exists { Ok(()) } else { Err(Fault::Invalid) }
+}
