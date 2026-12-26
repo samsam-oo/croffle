@@ -17,8 +17,8 @@
 //!
 //! `computer` and `computer_observe` additionally need the operator to
 //! configure cua-driver through [`DRIVER_ENV`], or on macOS to start with
-//! `croffle-node run --computer-use` for the Cua-signed app beside
-//! `croffle-node`, or else at [`SIGNED_APP`]; they are disabled by default.
+//! `croffle node run --computer-use` for the Cua-signed app beside
+//! `croffle`, or else at [`SIGNED_APP`]; they are disabled by default.
 //! [`Computer`] checks the driver once when the node starts, and only a
 //! driver it accepted is advertised and run.
 //! Their `action` objects are described in the `computer` module.

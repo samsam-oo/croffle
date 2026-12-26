@@ -1,7 +1,7 @@
-//! The Cua-signed Cua Driver app of `croffle-node run --computer-use` on
+//! The Cua-signed Cua Driver app of `croffle node run --computer-use` on
 //! macOS: which copy is used, its checks, and the bundled copy's process.
 //!
-//! croffle's macOS bundle keeps `CuaDriver.app` beside `croffle-node`.
+//! croffle's macOS bundle keeps `CuaDriver.app` beside `croffle`.
 //! Whatever is at that place, next to the real executable (links to it are
 //! followed; the working directory, `PATH`, and the environment never
 //! count), is the app used: when it fails a check the node does not start
@@ -46,7 +46,7 @@ use super::cua::{DRIVER_ENV, hidden};
 
 /// The installed Cua Driver app.
 pub const SIGNED_APP: &str = "/Applications/CuaDriver.app";
-/// The bundled app's name beside `croffle-node`.
+/// The bundled app's name beside `croffle`.
 const BUNDLED_APP: &str = "CuaDriver.app";
 /// The `CFBundleExecutable` the app must declare: the node runs
 /// `<app>/Contents/MacOS/cua-driver`.
@@ -64,10 +64,10 @@ const INSTALLED_REQUIREMENT: &str = r#"=anchor apple generic and identifier "com
 /// Developer ID certificate, as croffle's packaging demands of the release.
 const BUNDLED_REQUIREMENT: &str = r#"=anchor apple generic and identifier "com.trycua.driver" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "YCK386LBJ7""#;
 
-const UNLOCATED: &str = "--computer-use could not tell where croffle-node itself is, so it \
+const UNLOCATED: &str = "--computer-use could not tell where croffle itself is, so it \
                          cannot look for the CuaDriver.app beside it";
 const INSTALLED_MISSING: &str = "--computer-use needs the CuaDriver.app of croffle's macOS \
-                                 bundle beside croffle-node, or Cua Driver at \
+                                 bundle beside croffle, or Cua Driver at \
                                  /Applications/CuaDriver.app; install that one with croffle's \
                                  install-macos.sh, then run `DO_NOT_TRACK=1 \
                                  /Applications/CuaDriver.app/Contents/MacOS/cua-driver \
@@ -78,12 +78,12 @@ const INSTALLED_UNTRUSTED: &str = "--computer-use needs /Applications/CuaDriver.
                                    install-macos.sh";
 const INSTALLED_UNCHECKED: &str = "--computer-use could not check /Applications/CuaDriver.app \
                                    with /usr/bin/codesign and /usr/bin/plutil";
-const BUNDLED_UNTRUSTED: &str = "--computer-use needs the CuaDriver.app beside croffle-node \
+const BUNDLED_UNTRUSTED: &str = "--computer-use needs the CuaDriver.app beside croffle \
                                  unmodified and signed by Cua (com.trycua.driver, team \
                                  YCK386LBJ7); unpack croffle's macOS bundle again";
 const BUNDLED_UNCHECKED: &str = "--computer-use could not check the CuaDriver.app beside \
-                                 croffle-node with /usr/bin/codesign and /usr/bin/plutil";
-const BUNDLED_OLD: &str = "--computer-use needs the CuaDriver.app beside croffle-node to be \
+                                 croffle with /usr/bin/codesign and /usr/bin/plutil";
+const BUNDLED_OLD: &str = "--computer-use needs the CuaDriver.app beside croffle to be \
                            version 0.78.0 or later; unpack croffle's macOS bundle again";
 
 /// Why the bundled app refuses tool calls until its user acts. Its own
@@ -199,7 +199,7 @@ fn private_dir(temp: &Path) -> PathBuf {
 /// Which copy of the app is checked.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
-    /// Beside `croffle-node`.
+    /// Beside `croffle`.
     Bundled,
     /// At [`SIGNED_APP`].
     Installed,
@@ -514,7 +514,7 @@ fn grant(program: &Path) -> io::Result<()> {
     command.spawn().map(drop)
 }
 
-/// The verified app beside `croffle-node` and its service process.
+/// The verified app beside `croffle` and its service process.
 #[derive(Debug)]
 pub struct App {
     bundle: PathBuf,
@@ -708,7 +708,7 @@ mod tests {
 
     const OWN: &str = r#"{"source":{"attribution":"driver-daemon"}}"#;
 
-    /// A bundle directory: `croffle-node`, a fake `CuaDriver.app`, and fake
+    /// A bundle directory: `croffle`, a fake `CuaDriver.app`, and fake
     /// `codesign` and `plutil` scripts. `codesign` logs its arguments and
     /// exits with the status in the file `codesign.status`; `plutil` logs its
     /// arguments and prints the file named by the key. The fake driver logs
@@ -751,7 +751,7 @@ case "$1" in
 esac"#,
             );
             for (name, text) in [
-                ("croffle-node", ""),
+                ("croffle", ""),
                 ("codesign.status", "0"),
                 ("CFBundleExecutable", "cua-driver\n"),
                 ("CFBundleIdentifier", "com.trycua.driver\n"),
@@ -805,7 +805,7 @@ esac"#,
         /// What a node without a bundled app says about this one, installed.
         async fn setup(&self, step: Step, custom: Option<&str>) -> DriverState {
             let node = tempfile::tempdir().expect("temporary directory");
-            let executable = node.path().join("croffle-node");
+            let executable = node.path().join("croffle");
             std::fs::write(&executable, "").expect("write");
             let custom = custom.map(OsString::from);
             examine(step, custom, executable, self.app(), self.tools()).await
@@ -842,7 +842,7 @@ exit "$(cat "$dir/answer.status")""#,
 
         fn bundled(&self) -> Arc<App> {
             let (_, app) = self
-                .choose(&self.path("croffle-node"), Path::new("/nonexistent"))
+                .choose(&self.path("croffle"), Path::new("/nonexistent"))
                 .expect("verified");
             app.expect("bundled")
         }
@@ -853,8 +853,8 @@ exit "$(cat "$dir/answer.status")""#,
         let bundle = Bundle::new();
         let elsewhere = Bundle::new();
         let link = elsewhere.path("linked-node");
-        symlink(bundle.path("croffle-node"), &link).expect("symlink");
-        for executable in [bundle.path("croffle-node"), link] {
+        symlink(bundle.path("croffle"), &link).expect("symlink");
+        for executable in [bundle.path("croffle"), link] {
             let (program, app) = bundle
                 .choose(&executable, &elsewhere.app())
                 .expect("verified");
@@ -867,7 +867,7 @@ exit "$(cat "$dir/answer.status")""#,
     fn the_installed_app_is_used_only_without_a_bundled_one() {
         let installed = Bundle::new();
         let node = tempfile::tempdir().expect("temporary directory");
-        let executable = node.path().join("croffle-node");
+        let executable = node.path().join("croffle");
         std::fs::write(&executable, "").expect("write");
         // Installed apps keep their checks: no version is asked for.
         installed.write("CFBundleShortVersionString", "0.1\n");
@@ -890,7 +890,7 @@ exit "$(cat "$dir/answer.status")""#,
         let installed = Bundle::new();
         let refused = |bundle: &Bundle| {
             bundle
-                .choose(&bundle.path("croffle-node"), &installed.app())
+                .choose(&bundle.path("croffle"), &installed.app())
                 .map(|_| ())
         };
         let bundle = Bundle::new();
@@ -1154,7 +1154,7 @@ exit "$(cat "$dir/answer.status")""#,
         let state = examine(
             Step::Driver,
             None,
-            bundle.path("croffle-node"),
+            bundle.path("croffle"),
             installed.app(),
             bundle.tools(),
         )

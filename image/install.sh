@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 #
-# Installs one croffle-node binary on a self-hosted Linux or macOS machine.
+# Installs one croffle binary on a self-hosted Linux or macOS machine.
 #
 #   sh install.sh --source <file-or-https-url> --sha256 <64-hex-digits> [--bin-dir <dir>]
 #
@@ -12,13 +12,13 @@
 #
 # What it does: copies or downloads the file into a private temporary
 # directory, checks its size, SHA-256, and executable format (ELF on Linux,
-# Mach-O on macOS), then atomically renames it to <bin-dir>/croffle-node with
+# Mach-O on macOS), then atomically renames it to <bin-dir>/croffle with
 # mode 0755. Default <bin-dir>: $HOME/.local/bin, or /usr/local/bin for root.
 #
 # What it never does: pair, start the node, install a service or autostart
 # entry, edit shell profiles or PATH, or follow plain-http, file, or
-# credential-bearing URLs. Pairing (`croffle-node pair`) and running
-# (`croffle-node run`) are separate, explicit steps for the operator.
+# credential-bearing URLs. Pairing (`croffle node pair`) and running
+# (`croffle node run`) are separate, explicit steps for the operator.
 #
 # The hash protects the binary, not this script. Read this script before
 # running it; piping a download straight into `sh` runs whatever the server
@@ -97,7 +97,7 @@ if [ -z "$bin_dir" ]; then
 		bin_dir=$HOME/.local/bin
 	fi
 fi
-target=$bin_dir/croffle-node
+target=$bin_dir/croffle
 if [ -L "$target" ]; then
 	fail "refusing to replace the symbolic link $target"
 fi
@@ -116,7 +116,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-download=$work/croffle-node
+download=$work/croffle
 
 case $source_arg in
 https://*)
@@ -162,7 +162,7 @@ macos:*) fail 'the file is not a macOS (Mach-O) executable' ;;
 esac
 
 mkdir -p "$bin_dir"
-staged=$(mktemp "$bin_dir/.croffle-node.XXXXXX")
+staged=$(mktemp "$bin_dir/.croffle.XXXXXX")
 cp "$download" "$staged"
 chmod 0755 "$staged"
 mv -f "$staged" "$target"

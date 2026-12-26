@@ -103,7 +103,7 @@ const PAIR_FAILED: &str = "pairing request failed";
 const BAD_RESPONSE: &str = "the engine sent an invalid pairing response";
 const PROTOCOL: &str = "the engine broke the node protocol";
 const ALREADY_PAIRED: &str = "this node is already paired; to pair it again, remove the node in \
-                              the app, delete the state file, and run `croffle-node pair`";
+                              the app, delete the state file, and run `croffle node pair`";
 const NOT_ABSOLUTE: &str = "CROFFLE_NODE_STATE must be an absolute file path";
 const LOST: &str = "the link to the engine was lost";
 
@@ -396,7 +396,7 @@ impl State {
         // A missing directory also means the node was never paired here.
         let metadata = fs::symlink_metadata(path).map_err(|error| {
             if error.kind() == ErrorKind::NotFound {
-                "no state file; pair first with `croffle-node pair`"
+                "no state file; pair first with `croffle node pair`"
             } else {
                 UNREADABLE
             }
@@ -532,7 +532,7 @@ enum Reports {
 impl Reports {
     fn log(&self, message: &str) {
         if let Self::Log { .. } = self {
-            eprintln!("croffle-node: {message}");
+            eprintln!("croffle node: {message}");
         }
     }
 

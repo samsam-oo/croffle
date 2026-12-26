@@ -1,4 +1,4 @@
-//! `croffle-node managed`: the node as a child of croffle's desktop app.
+//! `croffle node managed`: the node as a child of croffle's desktop app.
 //!
 //! The app starts it with private pipes for stdin and stdout and writes one
 //! JSON line of at most 16 KiB:
@@ -24,7 +24,7 @@
 //! `scopes` are the bits of [`crate::wire`] that the user chose, at least
 //! one: the node offers exactly those, and a wider grant changes nothing.
 //! Without the field it offers `files` alone, as setups from before it did.
-//! The capabilities are those of `croffle-node run` and need the same local
+//! The capabilities are those of `croffle node run` and need the same local
 //! programs and settings: a browser needs `CROFFLE_AGENT_BROWSER` and
 //! `CROFFLE_BROWSER_PROFILES`, and a screen other than the Mac's own
 //! `CROFFLE_VNC_PORT`. The AI's Computer Use needs `CROFFLE_CUA_DRIVER` or,

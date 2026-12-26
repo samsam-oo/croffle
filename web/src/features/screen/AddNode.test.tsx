@@ -150,29 +150,35 @@ describe("Add node", () => {
       name: "Install and pair",
     });
     expect(install).toHaveTextContent(
-      "MACOSX_DEPLOYMENT_TARGET=14.0 cargo install --locked --path node && pbpaste | croffle-node pair",
+      "MACOSX_DEPLOYMENT_TARGET=14.0 cargo install --locked --path node && pbpaste | croffle node pair",
     );
     await user.click(
       within(dialog).getByRole("button", { name: "Terminal prompt" }),
     );
     expect(install).toHaveTextContent(
-      "MACOSX_DEPLOYMENT_TARGET=14.0 cargo install --locked --path node && croffle-node pair",
+      "MACOSX_DEPLOYMENT_TARGET=14.0 cargo install --locked --path node && croffle node pair",
     );
 
     // Only macOS builds get the deployment target.
     await user.click(within(dialog).getByRole("button", { name: "Linux" }));
     expect(
       within(install).getByText(
-        "cargo install --locked --path node && croffle-node pair",
+        "cargo install --locked --path node && croffle node pair",
         { selector: "code" },
       ),
     ).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Clipboard" }));
+    await user.click(
+      within(install).getByRole("button", { name: "Copy command" }),
+    );
+    await expect(navigator.clipboard.readText()).resolves.toBe(
+      "cargo install --locked --path node && { wl-paste --no-newline 2>/dev/null || xclip -selection clipboard -o 2>/dev/null || xsel --clipboard --output; } | croffle node pair",
+    );
 
     await user.click(within(dialog).getByRole("button", { name: "Windows" }));
     expect(
       within(install).getByText(
-        "cargo install --locked --path node; if ($?) { Get-Clipboard | croffle-node pair }",
+        "cargo install --locked --path node; if ($?) { Get-Clipboard | croffle node pair }",
         { selector: "code" },
       ),
     ).toBeInTheDocument();
@@ -180,14 +186,14 @@ describe("Add node", () => {
       within(dialog).getByRole("button", { name: "Terminal prompt" }),
     );
     expect(install).toHaveTextContent(
-      "cargo install --locked --path node; if ($?) { croffle-node pair }",
+      "cargo install --locked --path node; if ($?) { croffle node pair }",
     );
     expect(
       within(
         within(dialog).getByRole("group", {
           name: "Pair only (already installed)",
         }),
-      ).getByText("croffle-node pair", { selector: "code" }),
+      ).getByText("croffle node pair", { selector: "code" }),
     ).toBeInTheDocument();
   });
 
@@ -208,7 +214,7 @@ describe("Add node", () => {
     expect(
       within(dialog).getByRole("group", { name: "Start the node" }),
     ).toHaveTextContent(
-      'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" CROFFLE_CUA_DRIVER= croffle-node run',
+      'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" CROFFLE_CUA_DRIVER= croffle node run',
     );
     expect(dialog).not.toHaveTextContent(/send them to its provider/);
     expect(dialog).not.toHaveTextContent(/Cua ?Driver|--computer-use/);
@@ -221,7 +227,7 @@ describe("Add node", () => {
       within(
         within(dialog).getByRole("group", { name: "Start the node" }),
       ).getByText(
-        'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle-node run',
+        'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle node run',
         { selector: "code" },
       ),
     ).toBeInTheDocument();
@@ -234,7 +240,7 @@ describe("Add node", () => {
       within(
         within(dialog).getByRole("group", { name: "Start the node" }),
       ).getByText(
-        'mkdir $HOME\\croffle-work -Force; $env:CROFFLE_NODE_ROOT="$HOME\\croffle-work"; croffle-node run',
+        'mkdir $HOME\\croffle-work -Force; $env:CROFFLE_NODE_ROOT="$HOME\\croffle-work"; croffle node run',
         { selector: "code" },
       ),
     ).toBeInTheDocument();
@@ -263,7 +269,7 @@ describe("Add node", () => {
       choice.compareDocumentPosition(pair) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      within(pair).getByText("pbpaste | ./croffle-node pair", {
+      within(pair).getByText("pbpaste | ./croffle node pair", {
         selector: "code",
       }),
     ).toBeInTheDocument();
@@ -271,7 +277,7 @@ describe("Add node", () => {
       within(dialog).getByRole("button", { name: "Terminal prompt" }),
     );
     expect(
-      within(pair).getByText("./croffle-node pair", { selector: "code" }),
+      within(pair).getByText("./croffle node pair", { selector: "code" }),
     ).toBeInTheDocument();
     // Nothing to install or build, and no app or node outside the bundle.
     for (const name of ["Install and pair", "Pair only (already installed)"]) {
@@ -308,7 +314,7 @@ describe("Add node", () => {
       within(start).getByRole("button", { name: "Copy command" }),
     );
     await expect(navigator.clipboard.readText()).resolves.toBe(
-      'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" ./croffle-node run --computer-use',
+      'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" ./croffle node run --computer-use',
     );
     expect(within(dialog).getByRole("status")).toHaveTextContent(
       "Command copied. Paste it into the terminal and press Enter.",
@@ -319,14 +325,14 @@ describe("Add node", () => {
     expect(
       within(dialog).getByRole("group", { name: "Install and pair" }),
     ).toHaveTextContent(
-      "MACOSX_DEPLOYMENT_TARGET=14.0 cargo install --locked --path node && croffle-node pair",
+      "MACOSX_DEPLOYMENT_TARGET=14.0 cargo install --locked --path node && croffle node pair",
     );
 
     // Other systems never get the driver.
     await user.click(on);
     await user.click(within(dialog).getByRole("button", { name: "Linux" }));
     expect(dialog).not.toHaveTextContent(
-      /CROFFLE_CUA_DRIVER|cua-driver|Cua ?Driver|\.\/croffle-node|--computer-use/,
+      /CROFFLE_CUA_DRIVER|cua-driver|Cua ?Driver|\.\/croffle node|--computer-use/,
     );
   });
 

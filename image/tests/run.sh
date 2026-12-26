@@ -63,7 +63,7 @@ fake_binary() {
 	Darwin) printf '\317\372\355\376' >"$1" ;;
 	*) printf '\177ELF\002\001\001\000' >"$1" ;;
 	esac
-	printf 'fake croffle-node %s\n' "$2" >>"$1"
+	printf 'fake croffle %s\n' "$2" >>"$1"
 }
 
 install_sh() {
@@ -72,7 +72,7 @@ install_sh() {
 
 # ---------------------------------------------------------------- installer
 bin=$work/bin
-target=$bin/croffle-node
+target=$bin/croffle
 fake_binary "$work/node-a" a
 fake_binary "$work/node-b" b
 hash_a=$(sha256_of "$work/node-a")
@@ -91,7 +91,7 @@ ok 'install: upper-case hash accepted and an existing binary replaced'
 expect_fail 'install: wrong SHA-256 is refused' 'SHA-256 mismatch' \
 	install_sh --source "$work/node-a" --sha256 "$hash_b" --bin-dir "$bin"
 cmp -s "$work/node-b" "$target" || die 'install: failed install changed the binary'
-[[ -z $(find "$bin" -name '.croffle-node.*') ]] || die 'install: staged file left behind'
+[[ -z $(find "$bin" -name '.croffle.*') ]] || die 'install: staged file left behind'
 ok 'install: refused install leaves the existing binary and no staged file'
 
 expect_fail 'install: SHA-256 is mandatory' '--sha256 is required' \
@@ -103,11 +103,11 @@ expect_fail 'install: non-hex hash refused' '64 hexadecimal digits' \
 expect_fail 'install: source is mandatory' '--source is required' \
 	install_sh --sha256 "$hash_a" --bin-dir "$bin"
 expect_fail 'install: plain http refused' 'only https:// URLs or local files' \
-	install_sh --source http://engine.example.com/croffle-node --sha256 "$hash_a" --bin-dir "$bin"
+	install_sh --source http://engine.example.com/croffle --sha256 "$hash_a" --bin-dir "$bin"
 expect_fail 'install: file URL refused' 'only https:// URLs or local files' \
 	install_sh --source "file://$work/node-a" --sha256 "$hash_a" --bin-dir "$bin"
 expect_fail 'install: URL credentials refused' 'credentials' \
-	install_sh --source https://user:secret@engine.example.com/croffle-node --sha256 "$hash_a" --bin-dir "$bin"
+	install_sh --source https://user:secret@engine.example.com/croffle --sha256 "$hash_a" --bin-dir "$bin"
 expect_fail 'install: directory source refused' 'not a regular file' \
 	install_sh --source "$work" --sha256 "$hash_a" --bin-dir "$bin"
 : >"$work/empty"
@@ -118,7 +118,7 @@ expect_fail 'install: non-executable format refused even with matching hash' 'ex
 	install_sh --source "$work/script" --sha256 "$(sha256_of "$work/script")" --bin-dir "$bin"
 cmp -s "$work/node-b" "$target" || die 'install: format check changed the binary'
 mkdir "$work/linkbin"
-ln -s "$work/node-a" "$work/linkbin/croffle-node"
+ln -s "$work/node-a" "$work/linkbin/croffle"
 expect_fail 'install: symlinked target refused' 'symbolic link' \
 	install_sh --source "$work/node-a" --sha256 "$hash_a" --bin-dir "$work/linkbin"
 expect_fail 'install: unknown argument refused' 'unknown argument' \
@@ -128,7 +128,7 @@ expect_fail 'install: unknown argument refused' 'unknown argument' \
 make_artifacts() {
 	local dir=$1
 	mkdir -p "$dir/images" "$dir/deploy/caddy" "$dir/deploy/postgres/initdb" "$dir/LICENSES" "$dir/source"
-	fake_binary "$dir/croffle-node" bundle
+	fake_binary "$dir/croffle" bundle
 	for name in engine postgres caddy; do
 		printf 'fake %s image archive\n' "$name" >"$dir/images/$name.tar"
 	done
@@ -176,7 +176,7 @@ seed_fails() {
 }
 
 make_artifacts "$work/a-link"
-ln -s ../croffle-node "$work/a-link/images/link.tar"
+ln -s ../croffle "$work/a-link/images/link.tar"
 seed_fails 'seed: symlink in artifacts refused' 'symbolic link' "$work/a-link"
 make_artifacts "$work/a-missing"
 rm "$work/a-missing/VERSION"
@@ -225,7 +225,7 @@ copy_bundle
 rm "$work/b/SOURCE"
 verify_fails 'verify: missing listed file refused' 'missing file: SOURCE'
 copy_bundle
-ln -s croffle-node "$work/b/images/link.tar"
+ln -s ../croffle "$work/b/images/link.tar"
 verify_fails 'verify: symlink refused' 'symbolic link'
 copy_bundle
 mkfifo "$work/b/images/pipe.tar"
@@ -248,11 +248,11 @@ rm "$work/b/VERSION"
 verify_fails 'verify: bundle without a required file refused' 'required file missing: VERSION' "$h"
 
 copy_bundle
-printf 'tampered' >>"$work/b/croffle-node"
+printf 'tampered' >>"$work/b/croffle"
 mkdir "$work/seed3"
 cp -RP "$work/b" "$work/seed3/croffle"
 cp "$work/seed1/user-data" "$work/seed1/meta-data" "$work/seed3/"
-expect_fail 'iso: tampered seed refused before packing' 'SHA-256 mismatch: croffle-node' \
+expect_fail 'iso: tampered seed refused before packing' 'SHA-256 mismatch: croffle' \
 	bash "$image/build.sh" iso --seed "$work/seed3" --out "$work/seed.iso"
 [[ ! -e $work/seed.iso ]] || die 'iso: output written for a tampered seed'
 
@@ -331,7 +331,7 @@ build)
 		shift
 	done
 	mkdir -p "\$dir/\$triple/release"
-	cp "$mac/node" "\$dir/\$triple/release/croffle-node"
+	cp "$mac/node" "\$dir/\$triple/release/croffle"
 	;;
 tree)
 	printf '%s\n' "\$*" >"$mac/tree-args"
@@ -406,7 +406,7 @@ chmod 0755 "$mac"/bin/* "$mac"/abs/*
 # make_node <arch> <minimum macOS> <Mach-O type> <library...>
 make_node() {
 	{
-		printf '#!/bin/sh\n[ "$*" = --version ] && echo "croffle-node 0.0.0"\n'
+		printf '#!/bin/sh\n[ "$*" = --version ] && echo "croffle 0.0.0"\n'
 		printf '# arch: %s\n# minos: %s\n# type: %s\n' "$1" "$2" "$3"
 		shift 3
 		printf '# lib: %s\n' "$@"
@@ -418,7 +418,8 @@ good_node() {
 		/System/Library/Frameworks/ScreenCaptureKit.framework/Versions/A/ScreenCaptureKit
 }
 good_tree() {
-	printf '%s\n' "croffle-node v0.0.0 ($repo/node)|Apache-2.0" 'dep-a v1.2.3|MIT OR Apache-2.0' \
+	printf '%s\n' "croffle-node v0.0.0 ($repo/node)|Apache-2.0" \
+		"croffle-channel v0.0.0 ($repo/node/channel)|Apache-2.0" 'dep-a v1.2.3|MIT OR Apache-2.0' \
 		'dep-b v0.1.0|Apache-2.0' 'dep-a v1.2.3|MIT OR Apache-2.0 (*)' >"$mac/tree"
 }
 # make_driver <signer> <version> <CPUs>: a release directory in $release
@@ -485,7 +486,7 @@ croffle-node-0.0.0/CuaDriver.app/Contents/Resources/AppIcon.icns
 croffle-node-0.0.0/CuaDriver.app/Contents/_CodeSignature/
 croffle-node-0.0.0/CuaDriver.app/Contents/_CodeSignature/CodeResources
 croffle-node-0.0.0/LICENSE
-croffle-node-0.0.0/croffle-node
+croffle-node-0.0.0/croffle
 croffle-node-0.0.0/licenses/
 croffle-node-0.0.0/licenses/croffle-node-third-party.txt
 croffle-node-0.0.0/licenses/cua-driver/
@@ -498,12 +499,12 @@ ok 'package: only the program, the app, and licenses; no source or installer'
 mkdir "$work/elsewhere"
 tar -xzf "$work/pkg/a.tar.gz" -C "$work/elsewhere"
 px=$work/elsewhere/croffle-node-0.0.0
-[[ $(cd "$px" && ./croffle-node --version) == 'croffle-node 0.0.0' ]] || die 'package: croffle-node does not run'
-[[ $(ls -l "$px/croffle-node" | cut -c1-10) == -rwxr-xr-x ]] || die 'package: croffle-node is not 0755'
+[[ $(cd "$px" && ./croffle --version) == 'croffle 0.0.0' ]] || die 'package: croffle does not run'
+[[ $(ls -l "$px/croffle" | cut -c1-10) == -rwxr-xr-x ]] || die 'package: croffle is not 0755'
 [[ $(ls -l "$px/CuaDriver.app/Contents/MacOS/cua-driver" | cut -c1-10) == -rwxr-xr-x ]] ||
 	die 'package: cua-driver is not 0755'
 diff -r "$work/driver-good/CuaDriver.app" "$px/CuaDriver.app" || die 'package: the app was modified'
-"$mac/abs/codesign" --verify "$px/croffle-node" || die 'package: croffle-node is not signed'
+"$mac/abs/codesign" --verify "$px/croffle" || die 'package: croffle is not signed'
 ok 'package: unpacked elsewhere, the node runs and the app is unmodified and executable'
 
 for notice in LICENSE THIRD_PARTY_NOTICES.md; do

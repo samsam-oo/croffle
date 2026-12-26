@@ -139,8 +139,8 @@ fn start(
     if !access.preflight() && !access.request() {
         report(
             "Screen Recording is not allowed; allow it for the app that runs \
-             croffle-node in System Settings > Privacy & Security, then restart \
-             croffle-node",
+             croffle node in System Settings > Privacy & Security, then restart \
+             croffle node",
         );
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -150,8 +150,8 @@ fn start(
     let content = SCShareableContent::get().map_err(|_| {
         failed(
             "the displays could not be listed for capture; check that Screen \
-             Recording is allowed for the app that runs croffle-node, then \
-             restart croffle-node",
+             Recording is allowed for the app that runs croffle node, then \
+             restart croffle node",
         )
     })?;
     let Some(target) = content
@@ -207,8 +207,8 @@ fn start(
         stream.start_capture().map_err(|_| {
             failed(
                 "screen capture could not start; check that Screen Recording is \
-                 allowed for the app that runs croffle-node, then restart \
-                 croffle-node",
+                 allowed for the app that runs croffle node, then restart \
+                 croffle node",
             )
         })?;
     }
@@ -364,5 +364,5 @@ fn failed(message: &str) -> io::Error {
 /// One line on stderr for the operator, in fixed wording; never screen
 /// contents, input, or framework error text.
 fn report(message: &str) {
-    eprintln!("croffle-node: {message}");
+    eprintln!("croffle node: {message}");
 }

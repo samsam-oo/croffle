@@ -212,10 +212,9 @@ function AiControlRisk() {
         beyond the working folder, by default without asking.
       </Caution>
       <p className="text-xs text-muted-foreground">
-        This uses the croffle bundle for Mac: a ready-to-run croffle-node and
-        Cua Driver (MIT, by Cua) as CuaDriver.app, signed by Cua. Keep both in
-        the same folder; croffle-node checks the signature of the app next to it
-        before using it.
+        The Mac bundle includes the croffle command and Cua Driver (MIT, by Cua)
+        as CuaDriver.app, signed by Cua. Keep both in the same folder. croffle
+        checks the app’s signature before using it.
       </p>
     </>
   );
@@ -486,8 +485,8 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
         <Step number={2} title="Pair in the terminal">
           <p className="text-sm text-muted-foreground">
             {aiControl
-              ? "On macOS 14 or later, open Terminal in the expanded bundle folder with croffle-node and CuaDriver.app. Nothing to build or install."
-              : "Open a terminal in a trusted croffle checkout. Building the node requires Rust’s cargo; there are no published binaries."}
+              ? "On macOS 14 or later, open Terminal in the expanded bundle folder with croffle and CuaDriver.app. Nothing to build or install."
+              : "Open a terminal in a trusted croffle checkout. Building the croffle command requires Rust’s cargo; there are no published binaries."}
           </p>
           {canCopy ? null : (
             <p className="text-sm text-muted-foreground">

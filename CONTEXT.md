@@ -29,6 +29,14 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **Node and channel CLI** (proposed
+  [0189](docs/adr/0189-one-cli-for-node-and-channel.md)): `croffle-node`
+  is the Cargo package, `croffle` the standalone executable. Use
+  [`croffle node`](README.md#self-hosted-nodes) with existing pairings
+  and [`croffle channel`](docs/ai-engines.md#channel-tools) only during
+  an authorized turn. The engine gives the AI a channel-only `croffle`.
+  The operator still uses `croffle-engine`.
+
 - **Local accounts** (proposed [0163](docs/adr/0163-local-accounts-and-friends.md),
   [0180](docs/adr/0180-member-invitations-in-settings.md) and
   [0183](docs/adr/0183-first-owner-setup.md)): one engine, up to 16 people.
@@ -116,7 +124,7 @@ tied to a single bot: one node holds separate sessions for several bots.
     so each action ended with a "node unavailable" result.
 - M3, self-hosted nodes, with defaults in the proposed
   [0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md):
-  - `croffle-node pair` (pairing link on stdin) and `croffle-node run`, a
+  - `croffle node pair` (pairing link on stdin) and `croffle node run`, a
     foreground program the operator starts; it connects outbound to
     `/node` with an independent Apache-2.0 implementation of the node
     wire format and opens no listening port;
@@ -140,7 +148,7 @@ tied to a single bot: one node holds separate sessions for several bots.
     Driver (off by default; every one needs approval; on macOS since the
     proposed
     [0069](docs/adr/0069-cua-driver-bundled-with-the-macos-node.md) also
-    the bundled, signed Cua Driver app with `run --computer-use`, since
+    the bundled, signed Cua Driver app with `croffle node run --computer-use`, since
     the proposed
     [0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md)
     from a ready-to-run Mac bundle);
@@ -301,12 +309,12 @@ tied to a single bot: one node holds separate sessions for several bots.
     with case-insensitive literal substring search and cursors) for the
     connection's current answering bot only, without a grant
     ([0128](docs/adr/0128-answering-bot-reads-stored-channel-messages.md)),
-    through its `croffle` tool or the `croffle channel` helper command,
-    which reaches the engine over a private per-attempt socket with
-    a one-attempt credential; this remains limited by storage retention and
-    trimming and does not fetch platform history; risky posts wait for approval
-    bound to the room, and channel approvals left pending from M5 are
-    expired by migration;
+    through its `croffle` tool. Stored messages are subject to retention
+    and trimming; `recent` does not fetch platform history. For rooms
+    linked through the environment, the agent can use `/say`, `/react`
+    and `/recent` on that tool or `croffle channel` over a private socket
+    with a one-attempt credential. When required, approval is bound to
+    the room; channel approvals left pending from M5 are expired by migration;
   - additional managed Discord and Slack typed and raw API actions default to
     allow for the answering bot within provider token scopes. Exact, longest
     prefix `.*`, `*`, then fallback all apply to API nodes; explicit denies
@@ -337,8 +345,8 @@ tied to a single bot: one node holds separate sessions for several bots.
     ([0133](docs/adr/0133-explicit-memory-from-channel-turns.md) and
     [0144](docs/adr/0144-discord-learning-without-account-linking.md));
   - node onboarding (owner direction, 2026-12-20; proposed
-    [0022](docs/adr/0022-node-onboarding.md)): `croffle-node pair` and
-    `run` use a per-user default state file when `CROFFLE_NODE_STATE` is
+    [0022](docs/adr/0022-node-onboarding.md)): `croffle node pair` and
+    `croffle node run` use a per-user default state file when `CROFFLE_NODE_STATE` is
     unset, the pairing link stays off the command line (stdin or a
     prompt), and the app's "Add node" dialog requests a one-time node
     link (`POST /api/nodes/pair`) and shows install-and-pair lines per
@@ -1808,7 +1816,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   stream itself for the existing relay and noVNC viewer, while the AI
   agent keeps Cua Driver and the Linux VM keeps VNC; defaults in the
   proposed [0051](docs/adr/0051-built-in-screen-on-macos-nodes.md)):
-  on macOS without `CROFFLE_VNC_PORT`, `croffle-node run` answers a
+  on macOS without `CROFFLE_VNC_PORT`, `croffle node run` answers a
   granted screen stream from the primary display, scaled within
   1280 × 800 points (RFB 3.8, security None, Raw or Zlib, no
   clipboard), and offers `screen` when `CROFFLE_NODE_SCOPES` is unset;
@@ -1849,7 +1857,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   release (SHA-256 and Cua AI's signature, identifier, and team
   checked; another or an older app is never replaced) and the node with
   `cargo install --locked --force`, from a checkout. AI control stays off
-  unless the user starts `croffle-node run --computer-use` (macOS only,
+  unless the user starts `croffle node run --computer-use` (macOS only,
   `CROFFLE_CUA_DRIVER` ignored); plain `run` keeps the old
   `CROFFLE_CUA_DRIVER` rule. The user grants the driver's macOS
   permissions; the installer changes none. Linux and Windows unchanged.
@@ -1860,9 +1868,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   and Cua's own cursor on screen; the rest drafted in the proposed
   [0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md)):
   `image/package-macos.sh`, run on a Mac, builds
-  `croffle-node-<version>/` with `croffle-node`, `CuaDriver.app`,
+  `croffle-node-<version>/` with `croffle`, `CuaDriver.app`,
   `LICENSE`, and `licenses/` for one processor type, instead of the
-  earlier source package. `./croffle-node run --computer-use` uses the
+  earlier source package. `./croffle node run --computer-use` uses the
   checked app beside it before the one in `/Applications`, runs its
   service while the node runs, and refuses actions until that service
   has its own macOS permissions. With either signed app Cua's AI cursor
@@ -1877,7 +1885,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   a node, else its full host name, else "Unnamed node". The node sends the
   host name only in the authenticated `auth` frame, and only to an engine
   that announces it takes one, so it is known from the first
-  `croffle-node run`, not from pairing. Migration `0034` keeps both; a
+  `croffle node run`, not from pairing. Migration `0034` keeps both; a
   reconnect replaces the host name and never the user's name, which
   Nodes and Devices under Settings → Connections change
   (`POST /api/nodes/{id}/name`) and an empty field clears. Commands and
@@ -1907,7 +1915,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   listed as a device, and `GET /api/nodes` says with the header
   `X-Croffle-Browser: 1` that it is available. `/browser` always means this
   browser. `/browser@<node>` means the browser of a real node with the
-  scope `browser` (bit 8, migration `0041`), which a `croffle-node` set up
+  scope `browser` (bit 8, migration `0041`), which a node set up
   by hand offers only when told to; since
   [0143](docs/adr/0143-nodes-with-everything-on-by-default.md) approving a
   node preselects it. Neither stands in for the other. The agent works on page
@@ -2596,7 +2604,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   bundled node. The node is off until someone at that computer starts it,
   and ends with the app. The engine records it as the
   device's **linked node** (migration `0077`); revoking the device removes
-  both. `croffle-node` on its own is unchanged and separate.
+  both. The app starts its private `croffle-node` copy with `node managed`.
+  A node started with `croffle node run` stays separate.
 - Node defaults and panel (owner decisions, 2026-12-24;
   [0143](docs/adr/0143-nodes-with-everything-on-by-default.md), accepted): a
   first setup in that app has Shell, Files, Screen, Browser, and MCP on, for
@@ -2618,7 +2627,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   another folder, or whose home folder changed, is reviewed once, and no
   permission the engine had denied is silently turned on; without a usable home
   folder it does not start.
-  `croffle-node` on its own keeps `CROFFLE_NODE_ROOT`. Being built; not
+  `croffle node run` keeps `CROFFLE_NODE_ROOT`. Being built; not
   verified on real macOS or Windows.
 - Friends and Node controls (proposed
   [0165](docs/adr/0165-people-and-node-controls.md) and
@@ -2655,7 +2664,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   attempt per start of the app, with the stored permissions and the checks of
   any start; a node set up before this stays off until started once. No setting
   for it, no start of the app at login, and no explanations of the single
-  permissions in setup. `croffle-node` on its own is unchanged. Being
+  permissions in setup. This does not start a standalone node. Being
   built; not verified on real macOS or Windows.
 - Screen set up together with the node on a Mac (user direction, 2026-12-24;
   details drafted in the proposed
@@ -3018,6 +3027,7 @@ These items are not decided. Do not treat any of them as a requirement.
 |---|---|---|
 | Dream across chats | proposed | Independent nightly review per bot, richer evidence, note maintenance and actions on ideas endorsed as a direction 2026-12-26 ([0160](docs/adr/0160-nightly-dream.md), [0164](docs/adr/0164-dream-evidence-and-ideas.md)); defaults, limits and approval flow drafted. |
 | First release scope | open | Ship macOS/Windows/Linux nodes first, or the OLLO Linux VM image first. |
+| Node and channel CLI | proposed | User-directed 2026-12-27 ([0189](docs/adr/0189-one-cli-for-node-and-channel.md)): combine only `croffle node` and `croffle channel`; leave `croffle-engine` separate. Drafted: share the Apache-2.0 channel client in `node/channel/` and build a channel-only `croffle-channel` helper for the engine. |
 | Native app updates | proposed | [0174](docs/adr/0174-native-app-updates.md): advisory phone checks, Google Play Immediate and a separate, user-initiated Tauri update on Mac. Installation stays with the person at the device. |
 | Explicit bot creation | proposed | Owner-directed 2026-12-27: do not automatically create a default bot. [0186](docs/adr/0186-explicit-bot-creation.md) proposes the empty workspace contract and how to route environment-linked rooms without a default bot. |
 | Local accounts and friends | proposed | User-directed 2026-12-26 ([0163](docs/adr/0163-local-accounts-and-friends.md)): several people on one engine, with an account for the owner too. Account-bound pairing, owner/admin/member roles, private databases, local handles, friendship and explicit per-friend grants drafted. Open: recovery without a device, resource limits and stronger isolation. |
@@ -3034,14 +3044,14 @@ These items are not decided. Do not treat any of them as a requirement.
 | Local network transport | proposed | Directed by the owner on 2026-12-19 ([0015](docs/adr/0015-local-network-transport-and-ingress.md)): Compose serves plain HTTP (`ws://` for clients) on `127.0.0.1:8080` or a LAN address from `CROFFLE_BIND_ADDR`, HTTPS only as the `https` profile; the engine admits only loopback, private, ULA, and link-local addresses unless `CROFFLE_ALLOW_PUBLIC=1`, and trusts `X-Forwarded-For` only with the Caddy proxy key. Not safe on a hostile LAN. Open: DNS-rebinding checks, iOS connection by IP or `.local` name. |
 | First demo target | proposed | "Chat with a bot in the app and run a command on the VM", in about two weeks. |
 | Design system | proposed | shadcn/ui on Tailwind v4 with CSS-variable tokens, enforced by real ESLint rules so a violation fails lint, the quality gate, and CI (`lint:design`, implemented in M1; see [docs/quality.md](docs/quality.md)). Decided by the owner on 2026-12-19: a light theme (main) and a dark theme as token sets over the same layout, tweakcn used once only to generate the initial tokens, and the layout structure (bot roster left, chat center, right panel for the bot's screen with status/preview/takeover, routines list whose position is not decided). The ESLint plugin (`eslint-plugin-better-tailwindcss`), the spacing scale (4px grid with a fixed step list), and the other token scales and lint rules are no longer open: owner-delegated decisions on 2026-12-19, made by the assistant on the owner's explicit delegation. On 2026-12-20 the owner replaced the thin-line visual direction ([0024](docs/adr/0024-tonal-chat-app-design.md)): a calm chat-app look with regions separated by background tone, not borders, in both themes. Drafted in 0024: tonal color roles, radius steps `xl` and `2xl`, and times shown only for live messages. Later on 2026-12-20 the owner asked for a more premium, messenger-inspired design without help pages (proposed [0027](docs/adr/0027-conversation-first-workspace.md)); its specific defaults are drafted. Implemented: the roster carries the brand and utilities in place of the full-width top bar (partially superseding 0024 item 2), and the Help dialog, command help toggle, and empty-chat tutorial are removed. Also on 2026-12-20 the owner asked to remove the redundant "Online" indicators and suggested a top loading bar while not connected (proposed [0028](docs/adr/0028-quiet-connection-and-status.md), partially superseding 0027 item 2): a connected app shows no connection badge, node rows no "Online", and an idle chat no status; a thin progress strip at the top marks connecting and reconnecting; unavailable nodes, busy bots, and errors with an action still show; the rail, message log, and screen panel scroll on their own and the page never does. Its details are drafted. Also on 2026-12-20 the owner said the light theme was not white and approved redesigning the light theme alone as pure white (proposed [0050](docs/adr/0050-white-light-theme.md), superseding the warm light tones of 0024 item 1 and 0027 item 6): white chat and Settings, neutral gray rail, panel, field, selected rows, and Settings groups, light gray bubbles for both the user and, after the owner's correction following the first preview, the bot (the `surface-raised` tone), no new borders or shadows, and an unchanged dark theme; its values and the `selected`, `bubble-self-foreground`, and `sidebar-raised` roles are drafted. Remaining: owner acceptance of [0013](docs/adr/0013-design-system.md) as a whole, of [0024](docs/adr/0024-tonal-chat-app-design.md), of [0027](docs/adr/0027-conversation-first-workspace.md), of [0028](docs/adr/0028-quiet-connection-and-status.md), and of [0050](docs/adr/0050-white-light-theme.md). |
-| M1 workspace and tooling | proposed | Defaults used by the M1 code ([0014](docs/adr/0014-m1-workspace-and-tooling.md)): one Cargo workspace plus a pnpm `web/` package; SQLx migrations; offline codegen (Prost with vendored `protoc`, local Buf with Protobuf-ES); strict wire validation; ephemeral Unix-socket PostgreSQL for tests; loopback-only Caddy with an internal CA; web shell served by Vite, not the engine; no stylelint, an empty inline `style` allowlist (since the proposed [0043](docs/adr/0043-resizable-workspace-panes.md), only `--workspace-roster` and `--workspace-screen` in `PaneColumns.tsx`), and a zero disable budget. The owner approved these as M1 defaults on 2026-12-19 and confirmed the licensing items (AGPL-3.0-or-later for the root, engine, `proto/`, and `web/`; no shared code linked into the Apache-2.0 node); the ADR itself is not accepted. |
+| M1 workspace and tooling | proposed | Defaults used by the M1 code ([0014](docs/adr/0014-m1-workspace-and-tooling.md)): one Cargo workspace plus a pnpm `web/` package; SQLx migrations; offline codegen (Prost with vendored `protoc`, local Buf with Protobuf-ES); strict wire validation; ephemeral Unix-socket PostgreSQL for tests; loopback-only Caddy with an internal CA; web shell served by Vite, not the engine; no stylelint, an empty inline `style` allowlist (since the proposed [0043](docs/adr/0043-resizable-workspace-panes.md), only `--workspace-roster` and `--workspace-screen` in `PaneColumns.tsx`), and a zero disable budget. The owner approved these as M1 defaults on 2026-12-19 and confirmed the licensing items (AGPL-3.0-or-later for the root, engine, `proto/`, and `web/`; no root-licensed code linked into the Apache-2.0 node); the ADR itself is not accepted. |
 | Routines list placement | open | Not placed in the M1 web shell ([0013](docs/adr/0013-design-system.md)). |
 | M2 engine core | proposed | Defaults used by the M2 code ([0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md)). Directed by the owner on 2026-12-19: one shared conversation (bots, sessions, events) per engine (now per local account under 0163) for all its active devices, with the acting device recorded on every event; any active device may decide a pending approval, first decision wins; only risk-classified actions need approval, not every shell command or write. The owner's 2026-12-19 approval of AI credentials sealed in PostgreSQL and of AI CLIs only through opt-in build arguments was withdrawn on 2026-12-20 and replaced by [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md). Pairing details, the socket protocol, and the rest of the AI adapters are drafted defaults; the ADR is not accepted. |
 | M3 self-hosted nodes | proposed | Defaults used by the M3 code ([0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). Approved by the owner on 2026-12-19 as defaults: nodes pair pending and are approved in the app (all scopes preselected) or by the CLI; the node offers shell and files by default and screen only when configured (on macOS amended by the proposed [0051](docs/adr/0051-built-in-screen-on-macos-nodes.md), which offers screen by default there and needs no VNC port, and everywhere by the proposed [0102](docs/adr/0102-stdio-commands-entered-in-the-app.md), which also offers MCP; the accepted [0143](docs/adr/0143-nodes-with-everything-on-by-default.md) preselects Browser and MCP too); scope checks and the rooted file API are independent of action approval, which never overrides them; shell access is the OS user's authority, not a sandbox; one outbound link with an independent Apache-2.0 codec carries MCP and RFB, with no inbound node ports; one authenticated viewer per node is relayed to a configured local VNC port; VNC credentials and screen-driver setup stay with the operator. Drafted, not approved: Cua Driver as the only Computer Use backend (no AGPL `cua-perception` or SoM package, no Cua Spaces or `cuabot`), the action set and limits, and the installer and VM image definition. The ADR is not accepted. |
 | Viewing on Windows and Linux nodes without VNC | open | Windows and Linux nodes still need a VNC server on the node's loopback for the relay; whether they get native capture like macOS ([0051](docs/adr/0051-built-in-screen-on-macos-nodes.md)) is not decided ([0008](docs/adr/0008-screen-control-and-viewing.md)). |
 | Built-in screen on macOS nodes | proposed | Approved by the owner on 2026-12-20 as a direction ([0051](docs/adr/0051-built-in-screen-on-macos-nodes.md)): no VNC server on a Mac; ScreenCaptureKit capture, `CGEvent` input for "Take over", and an RFB stream built in the node for the unchanged relay and noVNC viewer; Cua Driver stays the AI agent's input path and the Linux VM keeps VNC. Drafted: `screen` offered by default on macOS (the app grant still required), `CROFFLE_VNC_PORT` as a fail-closed override, the primary display within 1280 × 800 points, RFB 3.8 with security None, Raw or Zlib and no clipboard, permission prompts on first use, the release-all `VoidSymbol` key-up on leaving takeover, and the macOS 14 build. Open: other displays, frame rate, an indicator on the Mac, Windows and Linux, and a signed node with its own permission identity. Not run on a real Mac. |
 | AI screen observation | proposed | Directed by the owner on 2026-12-20 ([0058](docs/adr/0058-ai-screen-observation-through-cua-driver.md)): Cua Driver vision end to end, so the AI sees real images of the desktop, a window with its accessibility tree, and zoom, acts with the existing inputs, and checks the result; no new VNC; the people's macOS viewer unchanged. Drafted, not owner-approved: the separate `computer_observe` node tool and its four actions, the 1280-pixel frame shared with inputs, one PNG or JPEG of at most 4 MiB per result, the fixed "Screen observed" events, the `computer` approval category, and the refusal in typed chat. Corrects 0051 item 3: "the AI gets no screenshots" was drafted, not owner-directed. Open: its own approval category or a stricter default, masking images before they leave the node, retention in CLI transcripts, other displays. |
-| Cua Driver bundled with Mac nodes | proposed | Directed by the owner on 2026-12-20 ([0069](docs/adr/0069-cua-driver-bundled-with-the-macos-node.md)): ship Cua Driver with the Mac node if licensing allows. Checked that day for the pinned official 0.78.0 darwin-universal release only: MIT `LICENSE`, upstream's licensing overview at the `cua-driver-rs-v0.78.0` tag listing Cua Driver releases as MIT, and `THIRD_PARTY_NOTICES.md` with MPL-2.0 crates and their source links (a reading, not legal advice). Drafted, not owner-approved: macOS only, the pinned archive and SHA-256 in `node/install-macos.sh`, the Mac node package from `image/package-macos.sh` with `vendor/`, signature, identifier, team, and version checks that never replace another or older `/Applications/CuaDriver.app`, notices in `~/Library/Application Support/croffle/cua-driver-rs-0.78.0/`, and the explicit `croffle-node run --computer-use`. The source package with `vendor/` is replaced by the ready-to-run bundle of the proposed [0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md). Open: upgrading the pin, unpinned newer installed apps, Linux and Windows, and a legal review. |
+| Cua Driver bundled with Mac nodes | proposed | Directed by the owner on 2026-12-20 ([0069](docs/adr/0069-cua-driver-bundled-with-the-macos-node.md)): ship Cua Driver with the Mac node if licensing allows. Checked that day for the pinned official 0.78.0 darwin-universal release only: MIT `LICENSE`, upstream's licensing overview at the `cua-driver-rs-v0.78.0` tag listing Cua Driver releases as MIT, and `THIRD_PARTY_NOTICES.md` with MPL-2.0 crates and their source links (a reading, not legal advice). Drafted, not owner-approved: macOS only, the pinned archive and SHA-256 in `node/install-macos.sh`, the Mac node package from `image/package-macos.sh` with `vendor/`, signature, identifier, team, and version checks that never replace another or older `/Applications/CuaDriver.app`, notices in `~/Library/Application Support/croffle/cua-driver-rs-0.78.0/`, and the explicit `croffle node run --computer-use`. The source package with `vendor/` is replaced by the ready-to-run bundle of the proposed [0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md). Open: upgrading the pin, unpinned newer installed apps, Linux and Windows, and a legal review. |
 | Node key rotation | open | A node key lives in a 0600 state file until the node is revoked; there is no rotation ([0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). |
 | Risky actions | proposed | Classification in [0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md) item 6: destructive deletion, credential and key access, system path writes, external transfers, privilege elevation, and opaque execution. It is a heuristic, not a sandbox ([docs/security.md](docs/security.md#m2-risky-actions)). Completeness is open. Since the proposed [0046](docs/adr/0046-automatic-approval-by-default.md) it is used only in manual mode; the default auto mode does not classify. Since the proposed [0053](docs/adr/0053-approval-settings-per-bot.md) it runs first in both modes, and only what it gates is decided by the bot's approval settings. |
 | Approval mode | proposed | Directed by the owner on 2026-12-20 after seeing an approval card wait for a reminder ([0046](docs/adr/0046-automatic-approval-by-default.md)): keep the approval system, but allow schedules, skills, SOUL changes, Computer Use, risky node commands, and risky channel text by default without asking. Drafted, not owner-approved: the engine-wide `CROFFLE_APPROVAL_MODE` (`auto` while unset, `manual`, anything else including empty refused at startup, read once), auto decisions as ordinary tool events with approved rows for skills and schedules bound to the turn's device and time, no approval events or pushes in auto mode, pending requests left pending, and manual mode in tests of the approval flow and the end-to-end demo. Amends 0007 (accepted), 0016, 0017, 0019, 0023, 0031, 0039, and 0044 for the default. Open: whether some actions, bots, or nodes should stay manual. The engine-wide mode is amended per bot by 0053. |
@@ -3142,7 +3152,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | MCP sign-in from the app window | proposed | Owner direction, 2026-12-24 ([0134](docs/adr/0134-mcp-sign-in-from-the-app-window.md)): a better approval card than one with a bare ID, and a local server in the app that passes the sign-in on. Drafted, not owner-approved: the server's registered name and address in the card with the exact request on demand; approving and opening the provider's page in one tap; `mcp_sign_in` and `cancel_mcp_sign_in`; a one-shot listener on `127.0.0.1` with a changing port, sent as `X-Croffle-Mcp-Port`; the `POST` callback bound to the device and the flow's cookie and closed to browsers; the engine staying the OAuth client; older shells pointing to a browser. Open: whether the callback arrives on a real iPhone, also after an interruption, and what to use if not, own client IDs at providers that need a fixed port, a run on each platform, and acceptance. Amends 0068 items 3, 5, and 12, 0018 item 6, 0095, and 0104. |
 | Natural replies and quiet memory steps | proposed | Directed by the owner on 2026-12-20 ([0067](docs/adr/0067-natural-replies-and-quiet-memory-steps.md)) after replies announced saves as using croffle's memory feature or profile and then confirmed them again: introductions and a new name or character for the bot answered naturally and remembered quietly, one short confirmation only after an explicit request to remember succeeded, remembered facts used without naming their source, quick actions unannounced and long work reported in the user's terms, failures said honestly, how it works explained when asked, and routine memory actions quiet in the chat. Drafted, not owner-approved: the guidance text and its examples, no filtering or rewriting of replies, `ai_tool` `/memory read`, `edit`, and `link` for the bot's own SOUL or MEMORY or the shared USER by ID (`/doc context` and every other `/doc` label unchanged), and the app hiding those steps and `/doc context` while running or after success while failures, stopped turns, approvals, and ordinary document steps still show. Not verified with real CLIs. Superseded in part by 0096 (proposed): memory steps show again. |
 | Node names | proposed | Asked for by the owner on 2026-12-22 ([0072](docs/adr/0072-node-names.md)): the host name by default, changeable. Drafted, not owner-approved: sent only in the authenticated `auth` frame to an engine that announces it, migration `0034`, `POST /api/nodes/{id}/name`, and renaming in Settings → Nodes and Settings → Devices. Open: whether the agent should see names, and whether a node may withhold its host name. |
-| Ready-to-run Mac bundle | proposed | Directed by the owner on 2026-12-22 ([0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md)): one folder with the compiled node and the intact, signed `CuaDriver.app`, nothing to install, macOS permissions held by Cua Driver, and Cua's AI cursor visible. Drafted, not owner-approved: one bundle per processor type, the checks and the app beside the node before `/Applications`, how the driver's service runs, the shared 20-second input session, the manual workflow, and the "Add node" steps. Open: a run on a real Mac, an Apple Developer ID and notarization for `croffle-node`, where bundles are published, and acting without moving the real pointer. |
+| Ready-to-run Mac bundle | proposed | Directed by the owner on 2026-12-22 ([0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md)): one folder with the compiled node and the intact, signed `CuaDriver.app`, nothing to install, macOS permissions held by Cua Driver, and Cua's AI cursor visible. Drafted, not owner-approved: one bundle per processor type, the checks and the app beside the node before `/Applications`, how the driver's service runs, the shared 20-second input session, the manual workflow, and the "Add node" steps. Open: a run on a real Mac, an Apple Developer ID and notarization for `croffle`, where bundles are published, and acting without moving the real pointer. |
 | A browser for each bot | proposed | Approved by the owner as a direction on 2026-12-22 ([0079](docs/adr/0079-browser-for-bots-on-a-node.md)): a browser apart from the desktop, agent-browser, `/browser` in the `croffle` tool, persistent profiles per bot, take and return of control, and Docker Compose. Corrected by the owner that day: the default browser is not a node; a real node may still offer its own under the scope `browser`, with Chrome installed there. Drafted, not owner-approved: a service of its own reached over a Unix socket instead of the engine container, `/browser` for the default browser only and `/browser@<node>` for a node's, no fallback between them, action and message shapes, limits, the "Computer use" approval category, what is logged, the container's settings, and the labels. Open: an approval category of its own, blocking private addresses, clearing a profile in the app, stronger separation between bots, and the OLLO VM image. |
 | One Screen for computer and browser | proposed | Asked for by the owner on 2026-12-22 ([0082](docs/adr/0082-one-screen-for-computer-and-browser.md)): Browser Use and Computer Use in one screen in the Computer Use design, with a switch below the picture, the screen the AI is working on by default, a later moment to hide a view that opened on its own, the header's "Screen" button as a pin toggle, a small view that can be resized and is nearly full width on a phone, the same view before and after "Preview", movable before it too, a large view without a border that zooms from the small one and back, a small view that rests at any place where it is let go, taking over only in the large view (asked for in the small one too, then dropped), choosing another bot or browser from the title of a live browser, "Stop preview" back to the view before "Preview" and "Close screen" on every `×`, choosing a computer's node while connected, a better large view on a phone, and something to see in an empty browser tab. Drafted, not owner-approved: the labels, the `:browser` suffix of `ai_screen`, a browser opening on its own, following the last action sent, what the pin does in each state, what an unavailable source shows, the margins and arrow keys of a moved view, what ends control, 30 seconds instead of 5, the resize handle, its keys and limits, a chosen width lasting only while the chat is open, what the view shows before it connects, where the large view's controls sit, its layout on a phone, and the start screen of an empty tab. Open: whether 30 seconds feels right, whether a chosen width should be remembered longer, and a setting that turns opening on its own off, perhaps for the browser alone. Supersedes 0079 item 9 and parts of its item 6 and of 0071 items 4 and 8, and amends 0071 items 4 to 9. |
 | Names instead of internal IDs | proposed | Directed by the owner on 2026-12-22 ([0083](docs/adr/0083-names-instead-of-internal-ids.md)): the app need not show IDs, in every feature. Drafted, not owner-approved: which IDs still appear (those of other services that Settings asks for, custom model IDs, message text, commands, and approval requests), numbers for equal names, the words for something without a name, mentions by name, and stored titles of new channel chats without platform IDs (the app does not list these chats, per the proposed 0087); the API, wire format, agent tools, and operator commands unchanged. Open: node names in typed commands and in `croffle-engine devices`. Supersedes 0042 item 11, 0047 item 10, 0056 item 1, 0057 item 1, 0071 item 1, and 0072 items 1 and 3 in part. |
@@ -3216,8 +3226,8 @@ These items are not decided. Do not treat any of them as a requirement.
   and disclosure instructions separately for each friend.
 - **node**: A computer (physical machine or VM) that the engine controls. It
   provides screen, browser, shell, and file capabilities and connects
-  outbound to the engine. In M3 it is the `croffle-node` program, started
-  by the operator, acting as the OS user that runs it. Its **node name**
+  outbound to the engine. A standalone node starts with `croffle node run`
+  and acts as the OS user that runs it. Its **node name**
   is the one the user gave it, else its host name; the app calls it
   "Unnamed node" when it has neither, and only its number selects it.
 - **bot access** (of a node): Which bots may use a node: every bot, later
@@ -3603,12 +3613,12 @@ These items are not decided. Do not treat any of them as a requirement.
 - **channel-only chat**: A chat the engine made for a conversation of a
   **channel connection**, in which the user never wrote. It is kept for
   context but not listed in the app (0087, proposed).
-- **channel tools**: managed `/discord` and `/slack` actions such as
-  `recent`, which only the AI agent calls during a turn through its
-  `croffle` tool or the `croffle channel` helper command, never a user.
-  Managed `recent` reads stored messages for the connection's current
-  answering bot only, without a grant; platform history uses `history`.
-  The legacy `/recent` helper is unchanged
+- **channel tools**: actions the AI agent calls during a turn through its
+  `croffle` tool, not user commands. Managed `/discord` and `/slack`
+  `recent` read stored messages for the connection's current answering
+  bot only, without a grant; platform history uses `history`. Only the
+  actions for environment-linked rooms (`/say`, `/react`, `/recent`)
+  are also available through `croffle channel`
   (M6; proposed [0128](docs/adr/0128-answering-bot-reads-stored-channel-messages.md)).
 - **sponsoring device**: The active paired device named by
   `CROFFLE_CHANNEL_DEVICE` that channel events are attributed to; channels

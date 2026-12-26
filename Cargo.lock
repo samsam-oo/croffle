@@ -775,6 +775,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "croffle-channel"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "croffle-engine"
 version = "0.0.0"
 dependencies = [
@@ -784,6 +793,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "chrono-tz",
+ "croffle-channel",
  "croffle-proto",
  "croner",
  "futures-util",
@@ -855,6 +865,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "core-graphics",
+ "croffle-channel",
  "flate2",
  "futures-util",
  "http-body-util",

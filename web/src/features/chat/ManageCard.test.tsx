@@ -366,6 +366,7 @@ describe("a bot's request to change croffle", () => {
     expect(await screen.findByLabelText("Pairing link")).toHaveTextContent(
       `/#pair=${TOKEN}`,
     );
+    expect(container).toHaveTextContent("croffle node pair");
     await act(() => vi.advanceTimersByTimeAsync(5 * 60_000));
     expect(screen.getByText(/^Expired\./u)).toBeInTheDocument();
     expect(container).not.toHaveTextContent(TOKEN);

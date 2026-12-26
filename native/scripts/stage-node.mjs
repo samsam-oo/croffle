@@ -1,6 +1,6 @@
-// Builds croffle-node for the desktop app and puts it, with the license
-// notices of what is compiled into it, in native/binaries/, from where the
-// Tauri CLI bundles it:
+// Builds the croffle CLI and stages it as croffle-node so it has a distinct
+// name beside the desktop app. The Tauri CLI bundles it and its license
+// notices from native/binaries/:
 //
 //   cd native && cargo tauri build --config tauri.node.conf.json
 //
@@ -122,9 +122,8 @@ function crateNotices(targets, packages) {
     if (files.length === 0) {
       if (license !== "Apache-2.0")
         die(`${crate} (${license}) has no license file to include`);
-      parts.push(
-        "\nThe crate has no license file. The Apache License 2.0 is in LICENSE.\n",
-      );
+      // This also covers croffle-channel, which shares node/LICENSE.
+      parts.push("\nThe Apache License 2.0 is in LICENSE.\n");
     }
     for (const file of files) {
       parts.push(
@@ -185,7 +184,7 @@ run(
     "--release",
     "--locked",
     "--package=croffle-node",
-    "--bin=croffle-node",
+    "--bin=croffle",
     ...targets.map((target) => `--target=${target}`),
     `--target-dir=${targetDir}`,
   ],
@@ -201,10 +200,7 @@ run(
 mkdirSync(join(out, "licenses"), { recursive: true });
 const staged = targets.map((target) => {
   const file = stagedNode(target);
-  copyFileSync(
-    join(targetDir, target, `release/croffle-node${extension}`),
-    file,
-  );
+  copyFileSync(join(targetDir, target, `release/croffle${extension}`), file);
   return file;
 });
 if (wanted === UNIVERSAL) {

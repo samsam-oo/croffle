@@ -52,8 +52,8 @@ jobs:
           cd "$RUNNER_TEMP/package"
           shasum -a 256 "$PACKAGE" >"$PACKAGE.sha256"
 
-      # Checks the package as a user gets it. Only `croffle-node --version`
-      # runs: nothing starts Cua Driver, asks for a macOS permission, or
+      # Checks the package as a user gets it. Only version and help commands
+      # run: nothing starts Cua Driver, asks for a macOS permission, or
       # captures or controls the screen.
       - name: Check the unpacked package
         run: |
@@ -62,8 +62,11 @@ jobs:
           mkdir "$RUNNER_TEMP/unpacked"
           /usr/bin/tar -xzf "$PACKAGE" -C "$RUNNER_TEMP/unpacked"
           cd "$RUNNER_TEMP"/unpacked/croffle-node-*/
-          test "$(lipo -archs croffle-node)" = "$ARCH"
-          ./croffle-node --version
+          test "$(lipo -archs croffle)" = "$ARCH"
+          expected="croffle ${PWD##*/croffle-node-}"
+          test "$(./croffle --version)" = "$expected"
+          test "$(./croffle node --version)" = "$expected"
+          ./croffle channel --help
           lipo CuaDriver.app/Contents/MacOS/cua-driver -verify_arch "$ARCH"
           codesign --verify --deep --strict --verbose=2 \
             -R '=anchor apple generic and identifier "com.trycua.driver" and certificate leaf[subject.OU] = "YCK386LBJ7"' \

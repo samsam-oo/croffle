@@ -52,9 +52,7 @@ FROM rust:${RUST_VERSION}-slim-trixie AS build
 WORKDIR /src
 
 # Every workspace member must be present for Cargo to load the workspace;
-# only the engine package is compiled (the app shell in native/ is not): the
-# engine and `croffle`, the helper an AI CLI runs during a chat turn to use
-# the bot's channel tools.
+# build the engine and its channel-only helper, not the node CLI.
 COPY Cargo.toml Cargo.lock ./
 COPY engine engine
 COPY native native
@@ -64,7 +62,8 @@ COPY proto proto
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --locked --release --package croffle-engine --bins \
-    && install -D -m 0755 -t /out target/release/croffle-engine target/release/croffle
+    && install -D -m 0755 -t /out target/release/croffle-engine target/release/croffle-channel \
+    && ln -s croffle-channel /out/croffle
 
 # Vendor CLIs. Produces /out/bin (for /usr/local/bin) and /out/opt (for /opt),
 # plus /out/true and the empty directories under /out/state, which every image
@@ -252,7 +251,7 @@ USER 65532:65532
 # Same Debian release as the builder, so the glibc the binary links matches.
 FROM gcr.io/distroless/cc-debian13:nonroot
 
-COPY --from=build /out/croffle-engine /out/croffle /usr/local/bin/
+COPY --from=build /out/ /usr/local/bin/
 # The built web UI: root-owned and read-only for the runtime user, loaded
 # once at startup.
 COPY --from=web --chown=0:0 --chmod=u=rwX,go=rX /src/web/dist/ /usr/share/croffle/web/

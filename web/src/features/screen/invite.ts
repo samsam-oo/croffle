@@ -17,7 +17,7 @@ export const INVITE_LIFETIME_MS = 5 * 60 * 1000;
 
 export type Os = "linux" | "macos" | "windows";
 
-/** Where `croffle-node pair` gets the link from. */
+/** Where `croffle node pair` gets the link from. */
 export type Method = "clipboard" | "prompt";
 
 export const OPERATING_SYSTEMS: readonly { value: Os; label: string }[] = [
@@ -26,7 +26,7 @@ export const OPERATING_SYSTEMS: readonly { value: Os; label: string }[] = [
   { value: "windows", label: "Windows" },
 ];
 
-/** Builds the node from a croffle checkout; no published binaries exist. */
+/** Builds the croffle CLI from a checkout; no published binaries exist. */
 const INSTALL = "cargo install --locked --path node";
 /**
  * macOS builds target macOS 14, the oldest system with every
@@ -35,15 +35,16 @@ const INSTALL = "cargo install --locked --path node";
  */
 const MACOS_INSTALL = `MACOSX_DEPLOYMENT_TARGET=14.0 ${INSTALL}`;
 
+export const PAIR_COMMAND = "croffle node pair";
+
 const CLIPBOARD_PAIR: Readonly<Record<Os, string>> = {
-  linux:
-    "{ wl-paste --no-newline 2>/dev/null || xclip -selection clipboard -o 2>/dev/null || xsel --clipboard --output; } | croffle-node pair",
-  macos: "pbpaste | croffle-node pair",
-  windows: "Get-Clipboard | croffle-node pair",
+  linux: `{ wl-paste --no-newline 2>/dev/null || xclip -selection clipboard -o 2>/dev/null || xsel --clipboard --output; } | ${PAIR_COMMAND}`,
+  macos: `pbpaste | ${PAIR_COMMAND}`,
+  windows: `Get-Clipboard | ${PAIR_COMMAND}`,
 };
 
 const POSIX_RUN =
-  'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle-node run';
+  'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle node run';
 
 /**
  * Starts the paired node in a working folder its tools act in. AI screen
@@ -53,19 +54,19 @@ const POSIX_RUN =
 export const RUN_COMMAND: Readonly<Record<Os, string>> = {
   linux: POSIX_RUN,
   macos:
-    'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" CROFFLE_CUA_DRIVER= croffle-node run',
+    'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" CROFFLE_CUA_DRIVER= croffle node run',
   windows:
-    'mkdir $HOME\\croffle-work -Force; $env:CROFFLE_NODE_ROOT="$HOME\\croffle-work"; croffle-node run',
+    'mkdir $HOME\\croffle-work -Force; $env:CROFFLE_NODE_ROOT="$HOME\\croffle-work"; croffle node run',
 };
 
 /**
  * AI screen control on a Mac runs from the expanded croffle bundle, a folder
- * with a built croffle-node next to the signed CuaDriver.app. These lines
- * run in that folder; `./` keeps a croffle-node on `PATH` out of it.
+ * with the croffle CLI next to the signed CuaDriver.app. These lines run
+ * in that folder; `./` keeps a different croffle on `PATH` out of it.
  */
 export const MACOS_BUNDLE_PAIR: Readonly<Record<Method, string>> = {
-  clipboard: "pbpaste | ./croffle-node pair",
-  prompt: "./croffle-node pair",
+  clipboard: `pbpaste | ./${PAIR_COMMAND}`,
+  prompt: `./${PAIR_COMMAND}`,
 };
 
 /**
@@ -74,11 +75,11 @@ export const MACOS_BUNDLE_PAIR: Readonly<Record<Method, string>> = {
  * next to it, which asks for its own macOS permissions.
  */
 export const MACOS_BUNDLE_RUN =
-  'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" ./croffle-node run --computer-use';
+  'mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" ./croffle node run --computer-use';
 
 /** The pairing step alone, for a node that is already installed. */
 export function pairCommand(os: Os, method: Method): string {
-  return method === "clipboard" ? CLIPBOARD_PAIR[os] : "croffle-node pair";
+  return method === "clipboard" ? CLIPBOARD_PAIR[os] : PAIR_COMMAND;
 }
 
 /**

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs croffle-node and Cua Driver on a Mac, for AI screen control, from
+# Installs croffle and Cua Driver on a Mac, for AI screen control, from
 # a checkout of the croffle repository:
 #
 #   bash node/install-macos.sh
@@ -16,7 +16,7 @@
 #    deleted. With an app it installs, the release's LICENSE and
 #    THIRD_PARTY_NOTICES.md go to
 #    ~/Library/Application Support/croffle/cua-driver-rs-VERSION/.
-# 2. croffle-node: `cargo install --locked --force` of the crate next to this
+# 2. croffle: `cargo install --locked --force` of the crate next to this
 #    script, built for macOS 14 in a fresh temporary target directory.
 #
 # It never uses sudo, pairs nothing, starts or runs no Cua Driver code,
@@ -284,7 +284,7 @@ unpack_release() {
     die "the release app is version $APP_VERSION, not $VERSION; it was not used"
 }
 
-# Exits unless croffle-node can be built here for macOS $MIN_MACOS.
+# Exits unless croffle can be built here for macOS $MIN_MACOS.
 # Checks the developer tools and exports SDKROOT for this script's build only.
 # Errors of xcrun itself stay visible above the ones printed here.
 check_build_tools() {
@@ -305,7 +305,7 @@ check_build_tools() {
       "Selected developer tools: $(xcode-select -p)" \
       "Reinstall Xcode or the command line tools, then run this script again."
   version_ge "$sdk" "$MIN_MACOS" ||
-    die "croffle-node needs the macOS $MIN_MACOS SDK or later (found $sdk). Update Xcode or the command line tools, then run this script again."
+    die "croffle needs the macOS $MIN_MACOS SDK or later (found $sdk). Update Xcode or the command line tools, then run this script again."
   export SDKROOT
   command -v cargo >/dev/null 2>&1 ||
     die "cargo is not on PATH. Install Rust from https://rustup.rs, open a new terminal, and run this script again."
@@ -342,7 +342,7 @@ install_driver() {
 
 usage() {
   say "usage: bash install-macos.sh" \
-    "Installs croffle-node (cargo install) and Cua Driver $VERSION (/Applications/CuaDriver.app) on macOS."
+    "Installs croffle (cargo install) and Cua Driver $VERSION (/Applications/CuaDriver.app) on macOS."
 }
 
 main() {
@@ -361,7 +361,7 @@ main() {
 
   local macos here deploy bin
   macos=$(/usr/bin/sw_vers -productVersion)
-  version_ge "$macos" "$MIN_MACOS" || die "croffle-node needs macOS $MIN_MACOS or later; this Mac runs $macos"
+  version_ge "$macos" "$MIN_MACOS" || die "croffle needs macOS $MIN_MACOS or later; this Mac runs $macos"
 
   here=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || die "could not find this script's directory"
   grep -qx 'name = "croffle-node"' "$here/Cargo.toml" 2>/dev/null ||
@@ -389,23 +389,23 @@ main() {
     say "Building for macOS $MIN_MACOS instead of MACOSX_DEPLOYMENT_TARGET=$deploy."
     deploy=$MIN_MACOS
   fi
-  say "Building and installing croffle-node (this can take several minutes)."
+  say "Building and installing croffle (this can take several minutes)."
   # A fresh target directory: every croffle-node is version 0.0.0, so a
   # reused one could keep artifacts of other sources.
   MACOSX_DEPLOYMENT_TARGET=$deploy cargo install --locked --force \
     --path "$here" --target-dir "$WORK/target" ||
     die "cargo install failed; fix the error above and run this installer again"
 
-  if ! command -v croffle-node >/dev/null 2>&1; then
+  if ! command -v croffle >/dev/null 2>&1; then
     bin=${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin
-    say "Note: croffle-node is not on PATH; cargo installs it in $bin. Add that directory to PATH."
+    say "Note: croffle is not on PATH; cargo installs it in $bin. Add that directory to PATH."
   fi
   say "" "Done. Next steps:" \
     "  If this node is not paired yet, pair it from the app." \
     "  Allow Cua Driver's macOS permissions (Accessibility, Screen Recording):" \
     "    DO_NOT_TRACK=1 $APP/Contents/MacOS/$EXECUTABLE permissions grant" \
     "  Start the node with AI screen control:" \
-    '    CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle-node run --computer-use'
+    '    CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle node run --computer-use'
   if [ -n "${NOTICES_DIR:-}" ]; then
     say "Cua Driver's license and third-party notices: $NOTICES_DIR"
   fi

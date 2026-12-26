@@ -1,7 +1,8 @@
 [package]
 name = "croffle-node"
 version = "0.0.0"
-description = "croffle node: pairs with an engine and serves Computer Use over an outbound link"
+description = "croffle CLI: pair and run a node or call channel tools during an AI turn"
+default-run = "croffle"
 license = "Apache-2.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -12,11 +13,11 @@ name = "croffle_node"
 path = "src/lib.rs"
 
 [[bin]]
-name = "croffle-node"
+name = "croffle"
 path = "src/main.rs"
 
 # The engine's default browser service, for Unix only. Off by default, so
-# that node builds and `cargo install` keep producing `croffle-node` alone.
+# that node builds and `cargo install` produce `croffle` alone.
 [[bin]]
 name = "croffle-browser"
 path = "src/bin/croffle-browser.rs"
@@ -29,6 +30,7 @@ browser-service = []
 base64 = "0.22.1"
 cap-fs-ext = "4.0.3"
 cap-std = "4.0.3"
+croffle-channel = { path = "channel" }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 http-body-util = "0.1.5"
 hyper = { version = "1.13.1", default-features = false, features = ["client", "http1"] }

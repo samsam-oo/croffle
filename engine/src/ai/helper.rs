@@ -24,8 +24,8 @@
 //! (`forbidden` otherwise), within [`MAX_REQUEST`] bytes read in
 //! [`READ_LIMIT`], at most [`MAX_RUNNING`] at a time and [`MAX_CALLS`] per
 //! attempt (`limited` beyond). The arguments must form exactly one command
-//! ([`USAGE`]); anything else, a node action included, is `invalid` and is
-//! never dispatched. A valid command becomes the action text of the turn's
+//! ([`croffle_channel::USAGE`]); anything else, including a node action, is
+//! `invalid` and never dispatched. A valid command becomes the action text of the turn's
 //! `croffle` tool (`/say`, `/react`, `/recent`) and goes through the same
 //! gate as the CLI's own tool calls, approvals and room checks included.
 //! The answer is the tool's output or a [`Fault`] code, nothing else.
@@ -36,14 +36,12 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, Permissions};
-use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-use std::os::unix::net::UnixStream as StdStream;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use croffle_channel::{BOT, MAX_ANSWER, MAX_REQUEST, SESSION, SOCKET, TOKEN};
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use serde::Deserialize;
@@ -59,27 +57,13 @@ use crate::Fault;
 use crate::risk::{self, Op, PLATFORMS};
 
 /// Name of the helper executable, installed beside `croffle-engine`.
-pub const PROGRAM: &str = "croffle";
-/// Path of the attempt's Unix socket.
-pub const SOCKET: &str = "CROFFLE_HELPER_SOCKET";
-/// The attempt's credential.
-pub const TOKEN: &str = "CROFFLE_HELPER_TOKEN";
-/// The bot of the attempt, in decimal.
-pub const BOT: &str = "CROFFLE_HELPER_BOT";
-/// The chat session of the attempt, in decimal.
-pub const SESSION: &str = "CROFFLE_HELPER_SESSION";
-/// Largest request line, in bytes.
-pub const MAX_REQUEST: usize = 32 * 1024;
-/// Largest answer line, in bytes.
-pub const MAX_ANSWER: usize = 1024 * 1024;
+pub const PROGRAM: &str = "croffle-channel";
 /// Longest wait for a request after a connection is accepted.
 pub const READ_LIMIT: Duration = Duration::from_secs(5);
 /// Calls served at the same time; more wait to be accepted.
 pub const MAX_RUNNING: usize = 4;
 /// Connections accepted per attempt.
 pub const MAX_CALLS: usize = 256;
-/// The command grammar.
-pub const USAGE: &str = "usage: croffle channel say <platform> <text> | croffle channel react <platform> <message-id> <emoji> | croffle channel recent <platform>";
 
 const BASE: &str = "/tmp";
 const PREFIX: &str = "croffle_run_";
@@ -87,10 +71,8 @@ const SOCKET_NAME: &str = "s";
 const BIN: &str = "bin";
 /// Pause after a failed accept, such as running out of descriptors.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
-/// Longest wait to write an answer, or for the client to send a request.
+/// Longest wait to write an answer.
 const WRITE_LIMIT: Duration = Duration::from_secs(5);
-const OUTSIDE: &str = "croffle: not inside a croffle AI turn";
-const ENDED: &str = "croffle: the AI turn has ended or the engine is unreachable";
 
 /// The helper of one account attempt. Dropping it closes the socket and
 /// removes its directory.
@@ -137,7 +119,7 @@ impl Helper {
             .mode(0o700)
             .create(&bin)
             .map_err(|_| Fault::Unavailable)?;
-        std::os::unix::fs::symlink(program, bin.join(PROGRAM)).map_err(|_| Fault::Unavailable)?;
+        std::os::unix::fs::symlink(program, bin.join("croffle")).map_err(|_| Fault::Unavailable)?;
         let socket = dir.path().join(SOCKET_NAME);
         let listener = UnixListener::bind(&socket).map_err(|_| Fault::Unavailable)?;
         Ok(Self {
@@ -276,140 +258,10 @@ impl Drop for Request {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Answer {
-    ok: Option<String>,
-    error: Option<String>,
-}
-
-/// Why a helper call failed, as the `croffle` command reports it.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Failure {
-    /// The arguments are no command; nothing was sent.
-    Usage,
-    /// The helper variables are missing or malformed.
-    Outside,
-    /// The socket is gone or the engine closed the call without an answer.
-    Ended,
-    /// The engine refused the call with this fault.
-    Refused(Fault),
-}
-
-/// Runs the `croffle` command: one call with the process's arguments and
-/// environment. Prints the answer on stdout; failures go to stderr with
-/// exit code 1, usage errors with 2.
-pub fn main_cli() -> ExitCode {
-    let args: Option<Vec<String>> = std::env::args_os()
-        .skip(1)
-        .map(|arg| arg.into_string().ok())
-        .collect();
-    let result = match args {
-        Some(args) => call(&args, var),
-        None => Err(Failure::Usage),
-    };
-    let (message, code) = match result {
-        Ok(mut output) => {
-            if !output.ends_with('\n') {
-                output.push('\n');
-            }
-            let mut stdout = std::io::stdout().lock();
-            return if stdout
-                .write_all(output.as_bytes())
-                .and_then(|()| stdout.flush())
-                .is_ok()
-            {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            };
-        }
-        Err(Failure::Usage) => (USAGE.to_owned(), 2),
-        Err(Failure::Outside) => (OUTSIDE.to_owned(), 1),
-        Err(Failure::Ended) => (ENDED.to_owned(), 1),
-        Err(Failure::Refused(fault)) => (format!("croffle: refused: {}", super::told(fault)), 1),
-    };
-    let _ = writeln!(std::io::stderr(), "{message}");
-    ExitCode::from(code)
-}
-
-fn var(name: &str) -> Option<OsString> {
-    std::env::var_os(name)
-}
-
-/// One helper call with `args` (without the program name), reading the
-/// helper variables through `env`. Returns the engine's answer.
-pub fn call(args: &[String], env: impl Fn(&str) -> Option<OsString>) -> Result<String, Failure> {
-    if action(args).is_none() {
-        return Err(Failure::Usage);
-    }
-    let id = |name| {
-        env(name)
-            .and_then(|value| value.into_string().ok())
-            .and_then(|value| value.parse::<i64>().ok())
-    };
-    let (Some(socket), Some(token), Some(bot), Some(session)) = (
-        env(SOCKET),
-        env(TOKEN).and_then(|token| token.into_string().ok()),
-        id(BOT),
-        id(SESSION),
-    ) else {
-        return Err(Failure::Outside);
-    };
-    let token = Zeroizing::new(token);
-    let request = Zeroizing::new(
-        serde_json::to_vec(&json!({
-            "token": token.as_str(),
-            "bot": bot,
-            "session": session,
-            "args": args,
-        }))
-        .map_err(|_| Failure::Usage)?,
-    );
-    let mut stream = StdStream::connect(&socket).map_err(|_| Failure::Ended)?;
-    // An answer may wait for a device's approval, up to the attempt limit.
-    let sent = stream
-        .set_write_timeout(Some(WRITE_LIMIT))
-        .and_then(|()| stream.set_read_timeout(Some(super::MAX)))
-        .and_then(|()| stream.write_all(&request))
-        .and_then(|()| stream.write_all(b"\n"))
-        .and_then(|()| stream.shutdown(std::net::Shutdown::Write));
-    if sent.is_err() {
-        return Err(Failure::Ended);
-    }
-    let mut line = Vec::new();
-    // A reset after a whole answer line (the engine refused before reading
-    // everything) still delivers that answer; anything partial is refused.
-    let read = stream.take((MAX_ANSWER + 1) as u64).read_to_end(&mut line);
-    if (read.is_err() && !line.ends_with(b"\n")) || line.len() > MAX_ANSWER {
-        return Err(Failure::Ended);
-    }
-    let answer: Answer = serde_json::from_slice(&line).map_err(|_| Failure::Ended)?;
-    match (answer.ok, answer.error) {
-        (Some(output), None) => Ok(output),
-        (None, Some(code)) => Err(Failure::Refused(fault(&code))),
-        _ => Err(Failure::Ended),
-    }
-}
-
-fn fault(code: &str) -> Fault {
-    [
-        Fault::Invalid,
-        Fault::Unauthorized,
-        Fault::Forbidden,
-        Fault::Limited,
-        Fault::Conflict,
-        Fault::Runaway,
-    ]
-    .into_iter()
-    .find(|fault| fault.code() == code)
-    .unwrap_or(Fault::Unavailable)
-}
-
 /// The tool action text of a helper command, or `None` when `args` are
-/// not exactly one command of [`USAGE`]. Only channel actions can come out
-/// of here; the result is checked against [`risk::parse`] so its gate sees
-/// the same command.
+/// not exactly one command of [`croffle_channel::USAGE`]. Only channel
+/// actions can come out of here; the result is checked against
+/// [`risk::parse`] so its gate sees the same command.
 fn action(args: &[String]) -> Option<String> {
     let [scope, verb, platform, rest @ ..] = args else {
         return None;
@@ -485,6 +337,7 @@ fn program() -> Result<PathBuf, Fault> {
 mod tests {
     use std::collections::HashMap;
 
+    use croffle_channel::{Failure, call};
     use serde_json::Value;
     use tokio::sync::mpsc;
 
@@ -669,7 +522,7 @@ mod tests {
         assert!(dir.starts_with(BASE));
         // sun_path holds 104 bytes on macOS, 108 on Linux.
         assert!(helper.socket.len() < 100);
-        let link = helper.bin().join(PROGRAM);
+        let link = helper.bin().join("croffle");
         assert_eq!(
             fs::read_link(&link).expect("link"),
             std::env::current_exe().expect("exe")
@@ -744,7 +597,7 @@ mod tests {
         let mut env = env_of(&next);
         env.insert(TOKEN.to_owned(), stale[TOKEN].clone());
         let (result, actions) = run(&next, env, args(&["channel", "say", "slack", "hi"])).await;
-        assert_eq!(result, Err(Failure::Refused(Fault::Unauthorized)));
+        assert_eq!(result, Err(Failure::Refused(Fault::Unauthorized.code())));
         assert!(actions.is_empty());
     }
 
@@ -757,7 +610,7 @@ mod tests {
         let mut env = env_of(&other);
         env.insert(SOCKET.to_owned(), env_of(&mine)[SOCKET].clone());
         let (result, actions) = run(&mine, env, args(argv)).await;
-        assert_eq!(result, Err(Failure::Refused(Fault::Unauthorized)));
+        assert_eq!(result, Err(Failure::Refused(Fault::Unauthorized.code())));
         assert!(actions.is_empty());
         // This turn's credential claiming another bot or session.
         for (bot, session) in [(3, 2), (1, 4), (3, 4)] {
@@ -765,7 +618,7 @@ mod tests {
             env.insert(BOT.to_owned(), bot.to_string().into());
             env.insert(SESSION.to_owned(), session.to_string().into());
             let (result, actions) = run(&mine, env, args(argv)).await;
-            assert_eq!(result, Err(Failure::Refused(Fault::Forbidden)));
+            assert_eq!(result, Err(Failure::Refused(Fault::Forbidden.code())));
             assert!(actions.is_empty());
         }
     }

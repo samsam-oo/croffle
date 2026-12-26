@@ -1,4 +1,4 @@
-//! Runs the real `croffle-node` binary and checks its observable behavior.
+//! Runs the real `croffle` binary and checks its observable behavior.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -6,15 +6,11 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const EXIT_USAGE: i32 = 64;
-#[cfg(target_os = "macos")]
-const USAGE: &str = "usage: croffle-node [--version | pair | run [--computer-use]]\n";
-#[cfg(not(target_os = "macos"))]
-const USAGE: &str = "usage: croffle-node [--version | pair | run]\n";
 const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 const KEY: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
-fn node() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_croffle-node"));
+fn croffle() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_croffle"));
     command.env_clear();
     // Windows checks access lists with the system's PowerShell.
     #[cfg(windows)]
@@ -25,22 +21,23 @@ fn node() -> Command {
 }
 
 fn run(args: &[&str]) -> Output {
-    node()
+    croffle()
         .args(args)
         .stdin(Stdio::null())
         .output()
-        .expect("failed to spawn croffle-node")
+        .expect("failed to spawn croffle")
 }
 
 fn run_with(args: &[&str], envs: &[(&str, &Path)], stdin: &str) -> Output {
-    let mut child = node()
+    let mut child = croffle()
+        .arg("node")
         .args(args)
         .envs(envs.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("failed to spawn croffle-node");
+        .expect("failed to spawn croffle");
     // The node may exit before reading stdin; a closed pipe is fine then.
     let _ = child
         .stdin
@@ -69,31 +66,91 @@ fn text(bytes: Vec<u8>) -> String {
 
 #[test]
 fn version_prints_name_and_version_and_succeeds() {
-    let output = run(&["--version"]);
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
-        text(output.stdout),
-        concat!("croffle-node ", env!("CARGO_PKG_VERSION"), "\n"),
-    );
+    for args in [&["--version"][..], &["node", "--version"]] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(
+            text(output.stdout),
+            concat!("croffle ", env!("CARGO_PKG_VERSION"), "\n"),
+        );
+        assert!(output.stderr.is_empty());
+    }
+}
+
+fn help(args: &[&str]) -> String {
+    let output = run(args);
+    assert!(output.status.success());
     assert!(output.stderr.is_empty());
+    let usage = text(output.stdout);
+    assert!(!usage.contains("managed"));
+    assert!(!usage.contains("croffle engine"));
+    usage
+}
+
+#[test]
+fn help_lists_public_commands_only() {
+    let usage = help(&["--help"]);
+    assert!(usage.contains("croffle node"));
+    assert!(usage.contains("croffle channel"));
+    let node = help(&["node", "--help"]);
+    assert!(node.contains("pair"));
+    assert!(node.contains("run"));
+    assert_eq!(node.contains("--computer-use"), cfg!(target_os = "macos"));
+    let channel = help(&["channel", "--help"]);
+    assert!(channel.contains("say"));
+    assert!(channel.contains("react"));
+    assert!(channel.contains("recent"));
+}
+
+#[test]
+fn channel_outside_a_turn_fails_without_echoing_the_message() {
+    let output = run(&["channel", "say", "telegram", TOKEN]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let error = text(output.stderr);
+    assert!(!error.contains(TOKEN));
+    #[cfg(unix)]
+    assert!(error.contains("not inside a croffle AI turn"));
+}
+
+#[test]
+fn channel_usage_errors_keep_the_channel_exit_code_and_hide_arguments() {
+    let output = run(&["channel", "recent", "telegram", TOKEN]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let error = text(output.stderr);
+    assert!(error.contains("croffle channel"));
+    assert!(!error.contains(TOKEN));
 }
 
 #[test]
 fn other_invocations_fail_with_usage_and_no_stdout() {
+    let usage = help(&["--help"]);
+    let node_usage = help(&["node", "--help"]);
     for args in [
         &[][..],
-        &["--help"],
         &["serve"],
+        &["engine", "pair", "node"],
+        &["--help", "extra"],
         &["--version", "extra"],
-        &["pair", "https://engine.example.com/#pair=x"],
-        &["run", "--computer-use", "extra"],
-        &["managed", "extra"],
-        &["run", "--computer-use=/opt/cua-driver"],
+        &["pair"],
+        &["run"],
+        &["managed"],
+        &["node"],
+        &["node", "pair", "https://engine.example.com/#pair=x"],
+        &["node", "run", "--computer-use", "extra"],
+        &["node", "managed", "extra"],
+        &["node", "run", "--computer-use=/opt/cua-driver"],
     ] {
         let output = run(args);
         assert_eq!(output.status.code(), Some(EXIT_USAGE), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
-        assert_eq!(text(output.stderr), USAGE, "{args:?}");
+        let expected = if args.first() == Some(&"node") {
+            &node_usage
+        } else {
+            &usage
+        };
+        assert_eq!(&text(output.stderr), expected, "{args:?}");
     }
 }
 
@@ -106,13 +163,13 @@ const BASE_ENV: &str = if cfg!(windows) {
 
 #[test]
 fn commands_need_their_environment() {
-    let output = run(&["pair"]);
+    let output = run(&["node", "pair"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert_eq!(
         text(output.stderr),
         format!(
-            "croffle-node: {BASE_ENV} is not set to an absolute path, so there is no default \
+            "croffle node: {BASE_ENV} is not set to an absolute path, so there is no default \
              state file; set CROFFLE_NODE_STATE to an absolute file path\n"
         )
     );
@@ -124,7 +181,7 @@ fn commands_need_their_environment() {
     );
     assert_eq!(
         text(output.stderr),
-        "croffle-node: CROFFLE_NODE_STATE must be an absolute file path\n"
+        "croffle node: CROFFLE_NODE_STATE must be an absolute file path\n"
     );
 
     let dir = private_dir();
@@ -133,7 +190,7 @@ fn commands_need_their_environment() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         text(output.stderr),
-        "croffle-node: CROFFLE_NODE_ROOT is not set: set it to the absolute path of an existing \
+        "croffle node: CROFFLE_NODE_ROOT is not set: set it to the absolute path of an existing \
          directory the node may work in (its shell and file tools act there), for example a new \
          empty folder\n"
     );
@@ -151,7 +208,7 @@ fn commands_need_their_environment() {
     assert_eq!(
         text(output.stderr),
         format!(
-            "croffle-node: no state file; pair first with `croffle-node pair` (state file {})\n",
+            "croffle node: no state file; pair first with `croffle node pair` (state file {})\n",
             state.display()
         )
     );
@@ -162,14 +219,14 @@ fn commands_need_their_environment() {
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn computer_use_flag_is_refused_off_macos() {
-    let output = run(&["run", "--computer-use"]);
+    let output = run(&["node", "run", "--computer-use"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert_eq!(
         text(output.stderr),
-        "croffle-node: --computer-use is only available on macOS; elsewhere set \
+        "croffle node: --computer-use is only available on macOS; elsewhere set \
          CROFFLE_CUA_DRIVER to the absolute path of cua-driver and start with \
-         `croffle-node run`\n"
+         `croffle node run`\n"
     );
 }
 
@@ -202,7 +259,7 @@ fn computer_use_flag_needs_the_screen_scope_whatever_the_driver_setting() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         text(output.stderr),
-        "croffle-node: --computer-use needs the screen scope; leave CROFFLE_NODE_SCOPES unset \
+        "croffle node: --computer-use needs the screen scope; leave CROFFLE_NODE_SCOPES unset \
          or add screen to it\n"
     );
 }
@@ -215,25 +272,25 @@ fn computer_use_flag_needs_the_screen_scope_whatever_the_driver_setting() {
 fn a_broken_app_beside_the_node_fails_the_start() {
     let bundle = private_dir();
     let elsewhere = private_dir();
-    let executable = bundle.path().join("croffle-node");
-    std::fs::copy(env!("CARGO_BIN_EXE_croffle-node"), &executable).expect("copy");
+    let executable = bundle.path().join("croffle");
+    std::fs::copy(env!("CARGO_BIN_EXE_croffle"), &executable).expect("copy");
     std::fs::create_dir(bundle.path().join("CuaDriver.app")).expect("app");
-    let link = elsewhere.path().join("croffle-node");
+    let link = elsewhere.path().join("croffle");
     std::os::unix::fs::symlink(&executable, &link).expect("symlink");
     for program in [&executable, &link] {
         let output = Command::new(program)
-            .args(["run", "--computer-use"])
+            .args(["node", "run", "--computer-use"])
             .env_clear()
             .env("CROFFLE_NODE_STATE", elsewhere.path().join("node.state"))
             .env("CROFFLE_NODE_ROOT", bundle.path())
             .current_dir(elsewhere.path())
             .stdin(Stdio::null())
             .output()
-            .expect("failed to spawn croffle-node");
+            .expect("failed to spawn croffle");
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(
             text(output.stderr),
-            "croffle-node: --computer-use needs the CuaDriver.app beside croffle-node \
+            "croffle node: --computer-use needs the CuaDriver.app beside croffle \
              unmodified and signed by Cua (com.trycua.driver, team YCK386LBJ7); unpack \
              croffle's macOS bundle again\n"
         );
@@ -318,8 +375,8 @@ fn pair_reads_the_link_from_stdin_and_writes_a_private_state_file() {
     assert_eq!(
         text(output.stderr),
         format!(
-            "croffle-node: this node is already paired; to pair it again, remove the node in the \
-             app, delete the state file, and run `croffle-node pair` (state file {})\n",
+            "croffle node: this node is already paired; to pair it again, remove the node in the \
+             app, delete the state file, and run `croffle node pair` (state file {})\n",
             state.display()
         )
     );
@@ -348,7 +405,7 @@ fn run_refuses_bad_mcp_programs() {
     assert_eq!(output.status.code(), Some(1));
     let stderr = text(output.stderr);
     assert!(
-        stderr.starts_with("croffle-node: invalid CROFFLE_NODE_MCP_STDIO: "),
+        stderr.starts_with("croffle node: invalid CROFFLE_NODE_MCP_STDIO: "),
         "{stderr}"
     );
     assert!(!stderr.contains("hush"), "{stderr}");
@@ -381,7 +438,7 @@ fn pair_and_run_use_the_private_default_state_file() {
     assert_eq!(
         text(output.stderr),
         format!(
-            "croffle-node: no state file; pair first with `croffle-node pair` (state file {})\n",
+            "croffle node: no state file; pair first with `croffle node pair` (state file {})\n",
             state.display()
         )
     );
@@ -412,8 +469,8 @@ fn pair_and_run_use_the_private_default_state_file() {
     assert_eq!(
         text(output.stderr),
         format!(
-            "croffle-node: this node is already paired; to pair it again, remove the node in the \
-             app, delete the state file, and run `croffle-node pair` (state file {})\n",
+            "croffle node: this node is already paired; to pair it again, remove the node in the \
+             app, delete the state file, and run `croffle node pair` (state file {})\n",
             state.display()
         )
     );
@@ -429,7 +486,7 @@ fn pair_and_run_use_the_private_default_state_file() {
     assert_eq!(
         text(output.stderr),
         format!(
-            "croffle-node: the state file must be accessible only by its owner (chmod 600) \
+            "croffle node: the state file must be accessible only by its owner (chmod 600) \
              (state file {})\n",
             state.display()
         )
@@ -440,7 +497,7 @@ fn pair_and_run_use_the_private_default_state_file() {
     assert_eq!(
         text(output.stderr),
         format!(
-            "croffle-node: the state file's directory must not be writable by group or others \
+            "croffle node: the state file's directory must not be writable by group or others \
              (state file {})\n",
             state.display()
         )
@@ -502,8 +559,8 @@ async fn run_closes_the_link_and_exits_cleanly_on_sigterm() {
         .save(&state)
         .expect("save");
 
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_croffle-node"))
-        .arg("run")
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_croffle"))
+        .args(["node", "run"])
         .env_clear()
         .env("CROFFLE_NODE_STATE", state.as_path())
         .env("CROFFLE_NODE_ROOT", root.path())
@@ -590,11 +647,11 @@ async fn run_closes_the_link_and_exits_cleanly_on_sigterm() {
         .expect("stderr");
     seen.extend_from_slice(&rest);
     let log = String::from_utf8_lossy(&seen);
-    assert!(log.contains("croffle-node: stopped"), "{log}");
+    assert!(log.contains("croffle node: stopped"), "{log}");
     // One Computer Use summary that never echoes a relative driver value.
     assert_eq!(
         log.matches(
-            "croffle-node: computer use off: CROFFLE_CUA_DRIVER is not an absolute path; set it \
+            "croffle node: computer use off: CROFFLE_CUA_DRIVER is not an absolute path; set it \
              to the absolute path of the cua-driver executable\n"
         )
         .count(),
