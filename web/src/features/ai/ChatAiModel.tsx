@@ -1,13 +1,14 @@
 import { useState } from "react";
 
 import type { Bot, ModelOverride } from "../connection";
-import type {
-  Account,
-  AccountProvider,
-  AiState,
-  AiStep,
-  BotAi,
-  Provider,
+import {
+  getModels,
+  type Account,
+  type AccountProvider,
+  type AiState,
+  type AiStep,
+  type BotAi,
+  type Provider,
 } from "./api";
 import { ChatAccountPicker } from "./ChatAccountPicker";
 import { EffortPicker } from "./EffortPicker";
@@ -125,6 +126,84 @@ export function chatBase(
   return base === null ? null : { account: base.account, step: base.step };
 }
 
+/**
+ * How long a pick waits for its account's models, in ms: past the engine's
+ * own limit for asking the CLI, and before the engine gives up on hearing
+ * whether the page did what it was asked (15 s), so none is made after that.
+ */
+const PICK_LIMIT_MS = 12_000;
+
+/** What a chat is asked to use; what is absent follows the saved choice. */
+interface Wanted {
+  /** Empty for Auto. */
+  readonly model?: string | undefined;
+  /** Runs `model`; absent for the account that answers by default. */
+  readonly accountId?: number | undefined;
+  /** Empty for Auto. */
+  readonly effort?: string | undefined;
+  readonly fast?: boolean | undefined;
+}
+
+/**
+ * The pick that gives a chat of the bot `botId` what is `wanted`, or null
+ * when that is the saved choice. Rejects with an `Error`, in words for the
+ * user, without a signed-in account to run it, or when that account's CLI
+ * does not list what is wanted.
+ */
+export async function pickFor(
+  engineKey: string,
+  state: AiState | null,
+  botId: number,
+  { model, accountId, effort, fast }: Wanted,
+): Promise<ChatPick | null> {
+  const choice = state?.bots.find((entry) => entry.botId === botId);
+  const base =
+    state === null || choice === undefined ? null : chatBase(state, choice);
+  if (state === null || base === null) {
+    throw new Error("No signed-in account answers that bot.");
+  }
+  const account =
+    accountId === undefined
+      ? base.account
+      : state.accounts.find(
+          (entry) => entry.id === accountId && entry.status === "signed_in",
+        );
+  if (account === undefined) {
+    throw new Error("That AI account is not signed in.");
+  }
+  const named = model !== undefined && model !== "";
+  const leveled = effort !== undefined && effort !== "";
+  if (named || leveled || fast === true) {
+    const models = await getModels(engineKey, account.id, PICK_LIMIT_MS).catch(
+      (): readonly ModelOption[] => [],
+    );
+    if (models.length === 0) {
+      throw new Error("The models of that AI account are unavailable now.");
+    }
+    if (named && !models.some((option) => option.id === model)) {
+      throw new Error("That AI account does not offer this model.");
+    }
+    const used = model ?? base.step.model;
+    if (leveled && !effortOptions(models, used).includes(effort)) {
+      throw new Error("That model does not offer this effort.");
+    }
+    if (fast === true && !supportsFast(models, used)) {
+      throw new Error("That model has no Fast mode.");
+    }
+  }
+  return compose(
+    {
+      provider: account.provider,
+      accountId: account.id,
+      baseAccountId: base.account.id,
+      savedModel: base.step.model,
+    },
+    model,
+    effort,
+    fast,
+  );
+}
+
 /** What a pick resolves to with its account's models. */
 interface Resolved {
   /** The model used. */
@@ -238,8 +317,8 @@ export function chatOverride(choice: ChatPick): ModelOverride {
 }
 
 /**
- * The chat picks of this page, one per session of the engine and bot that
- * answers there (a group chat's participants each have their own). A pick holds
+ * The chat picks of this page, one per direct chat of the engine and, for the
+ * new chat not sent yet, one per bot it was to; a group has none. A pick holds
  * across sends, reconnects, and switching chats, and ends for good once
  * another account answers the bot by default, once its pinned account is
  * removed, or, without a model of its own, once the saved model changes.
@@ -298,7 +377,7 @@ export function useChatModels(
       setPicks(kept);
     }
   }
-  // A group chat holds one pick per bot it can ask.
+  // The new chat's session stands for whichever bot it is to.
   const mine = (held: Held, bot: Bot) =>
     held.engineKey === engineKey &&
     held.sessionId === bot.sessionId &&
@@ -461,7 +540,7 @@ export function ChatModelPicker({
         />
       ) : null}
       {/* Announced, never shown: text appearing here would push the
-          line apart. The filled controls mark the change instead. */}
+          line apart. The changed controls' own look marks it instead. */}
       <span role="status" className="sr-only">
         {shown === null ? "" : CHAT_ONLY}
       </span>

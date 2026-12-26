@@ -26,6 +26,22 @@ const ROOMS = [16, 14, 12, 10, 8, 6, 4];
 /** `overflow` values that clip what floats past an element's box. */
 const CLIPPING = ["auto", "scroll", "hidden", "clip"];
 
+/** Move focus through a list in response to its navigation keys. */
+export function moveInList(event: KeyboardEvent, list: HTMLElement | null) {
+  if (!MOVES.includes(event.key)) return;
+  const items = Array.from(list?.querySelectorAll<HTMLElement>("button") ?? []);
+  const index = items.findIndex((item) => item === document.activeElement);
+  const last = items.length - 1;
+  const moves: Record<string, number> = {
+    ArrowDown: index === last ? 0 : index + 1,
+    ArrowUp: index <= 0 ? last : index - 1,
+    Home: 0,
+    End: last,
+  };
+  event.preventDefault();
+  items[moves[event.key] ?? 0]?.focus();
+}
+
 /** Which side of its button a list floats on. */
 export type Side = "above" | "below";
 
@@ -226,22 +242,7 @@ export function useFloatingList<Root extends HTMLElement>(
       close();
       return;
     }
-    if (!MOVES.includes(event.key)) {
-      return;
-    }
-    const items = Array.from(
-      list.current?.querySelectorAll<HTMLElement>("button") ?? [],
-    );
-    const index = items.findIndex((item) => item === document.activeElement);
-    const last = items.length - 1;
-    const moves: Record<string, number> = {
-      ArrowDown: index === last ? 0 : index + 1,
-      ArrowUp: index <= 0 ? last : index - 1,
-      Home: 0,
-      End: last,
-    };
-    event.preventDefault();
-    items[moves[event.key] ?? 0]?.focus();
+    moveInList(event, list.current);
   };
 
   // The focus leaving the button and its list closes the list where it is.

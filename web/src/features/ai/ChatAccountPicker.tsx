@@ -37,7 +37,11 @@ const DEFAULT_SCOPE = "Default from Settings";
 
 /** The list's step: every account, or the models of one being looked at. */
 type View =
-  | { readonly step: "accounts" }
+  | {
+      readonly step: "accounts";
+      /** Back from a step of models, so the step fades in on its own. */
+      readonly returned: boolean;
+    }
   | { readonly step: "models"; readonly accountId: number };
 
 /** Where the focus goes once the step it moves to is shown. */
@@ -110,6 +114,7 @@ function AccountsStep({
   accounts,
   account,
   active,
+  returned,
   savedName,
   providers,
   onDefault,
@@ -119,6 +124,8 @@ function AccountsStep({
   readonly accounts: readonly Account[];
   readonly account: Account;
   readonly active: boolean;
+  /** Whether it takes the place of the models, in a list already open. */
+  readonly returned: boolean;
   /** The saved account and model: "Work · Opus". */
   readonly savedName: string;
   /** New sign-ins' providers, in order. */
@@ -131,7 +138,7 @@ function AccountsStep({
   const defaultHintId = useId();
   const [adding, setAdding] = useState(false);
   return (
-    <>
+    <div className={cn("flex flex-col gap-0.5", returned && "animate-fade-in")}>
       <div
         aria-hidden="true"
         className="px-2 pt-1 pb-0.5 text-xs font-medium text-muted-foreground"
@@ -219,7 +226,7 @@ function AccountsStep({
         />
       </Choice>
       {adding ? (
-        <div id={addId} className="flex flex-col gap-0.5 pl-6">
+        <div id={addId} className="flex animate-fade-in flex-col gap-0.5 pl-6">
           {providers.map((provider) => (
             <Choice
               key={provider}
@@ -234,7 +241,7 @@ function AccountsStep({
           ))}
         </div>
       ) : null}
-    </>
+    </div>
   );
 }
 
@@ -277,7 +284,7 @@ function ModelsStep({
   if (catalog === null) status = "Loading models…";
   else if (catalog.length === 0) status = "Model list unavailable";
   return (
-    <>
+    <div className="flex animate-fade-in flex-col gap-0.5">
       <div className="flex min-w-0 items-center gap-1">
         <Button
           variant="ghost"
@@ -317,7 +324,7 @@ function ModelsStep({
           {status}
         </p>
       )}
-    </>
+    </div>
   );
 }
 
@@ -395,7 +402,7 @@ export function ChatAccountPicker({
       : undefined;
   if (view?.step === "models" && looking === undefined) {
     // Gone or signed out: back to the accounts, for good.
-    setView({ step: "accounts" });
+    setView({ step: "accounts", returned: true });
   }
   const other = looking !== undefined && looking.id !== account.id;
   // Only another account's catalog loads here; the chat's own stays as is.
@@ -552,7 +559,7 @@ export function ChatAccountPicker({
           if (shown) {
             close();
           } else {
-            setView({ step: "accounts" });
+            setView({ step: "accounts", returned: false });
           }
         }}
         className={cn(
@@ -600,9 +607,9 @@ export function ChatAccountPicker({
           // Focusable, so a press on its padding keeps the focus inside.
           tabIndex={-1}
           className="
-            composer-account-popover z-overlay flex flex-col gap-0.5
-            overflow-y-auto overscroll-contain rounded-xl bg-surface-raised p-1
-            text-foreground shadow-md
+            composer-account-popover z-overlay flex origin-bottom animate-pop-in
+            flex-col overflow-y-auto overscroll-contain rounded-xl
+            bg-surface-raised p-1 text-foreground shadow-md
             focus-visible:outline-none
           "
         >
@@ -611,6 +618,7 @@ export function ChatAccountPicker({
               accounts={accounts}
               account={account}
               active={active}
+              returned={view.step === "accounts" && view.returned}
               savedName={`${savedAccount.label} · ${savedText}`}
               providers={providers}
               onDefault={() => {
@@ -634,7 +642,7 @@ export function ChatAccountPicker({
               saved={looking.id === savedAccount.id ? savedModel : undefined}
               onBack={() => {
                 target.current = { to: "account", id: looking.id };
-                setView({ step: "accounts" });
+                setView({ step: "accounts", returned: true });
               }}
               onPick={(next) => {
                 close();
