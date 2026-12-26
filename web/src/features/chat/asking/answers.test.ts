@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   answerProblem,
-  canRemember,
   tooLarge,
   visibleQuestions,
   type Draft,
@@ -117,19 +116,6 @@ describe("what keeps an answer from being sent", () => {
       /hidden characters/u,
     );
   });
-});
-
-it("never offers to remember a file or a long answer", () => {
-  expect(canRemember(question({}), value("Aisle"))).toBe(true);
-  expect(canRemember(question({}), { state: "delegated" })).toBe(false);
-  // 700 characters of 3 bytes each.
-  expect(canRemember(question({}), value("가".repeat(700)))).toBe(false);
-  expect(
-    canRemember(question({ type: "file" }), {
-      state: "answered",
-      value: { name: "a.csv", content: "a" },
-    }),
-  ).toBe(false);
 });
 
 it("measures all answers together in bytes", () => {

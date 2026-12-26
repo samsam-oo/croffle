@@ -2,8 +2,8 @@
  * How readily each bot asks the user a question while it works. Apart from
  * its approvals: a mode never lets an action run or makes it wait. The
  * engine reports every bot's effective mode, Balanced until it is changed.
- * Loaded and saved by policyAutosave.ts. The same route forgets the answers
- * the user let a bot remember.
+ * Loaded and saved by policyAutosave.ts. The same route forgets answers
+ * the bot kept for later direct chats.
  */
 import { invalid, request, type Json } from "../connection/http";
 import { expectOk, type PolicyRoute } from "./policyAutosave";

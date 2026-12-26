@@ -114,8 +114,6 @@ export interface AskRequest {
   readonly turn: string;
   readonly expires_at_ms: number;
   readonly prompt: Prompt;
-  /** Only a direct chat's answers can be remembered. */
-  readonly can_remember: boolean;
 }
 
 export type Submission =
@@ -123,7 +121,5 @@ export type Submission =
       readonly request_id: string;
       readonly status: "answered";
       readonly answers: Answers;
-      /** Questions whose answers the bot keeps for later chats. */
-      readonly remember?: readonly string[];
     }
   | { readonly request_id: string; readonly status: "cancelled" };

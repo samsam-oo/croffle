@@ -14,7 +14,7 @@ import type { Prompt, Question, Submission } from "./types";
 
 const REQUEST_ID = "0a".repeat(16);
 
-function ask(prompt: Prompt, canRemember = true) {
+function ask(prompt: Prompt) {
   const onSubmit = vi.fn<(submission: Submission) => Promise<void>>(() =>
     Promise.resolve(),
   );
@@ -27,7 +27,6 @@ function ask(prompt: Prompt, canRemember = true) {
         turn: "20",
         expires_at_ms: Date.now() + 15 * 60_000,
         prompt,
-        can_remember: canRemember,
       }}
       botName="Scout"
       deviceKey="test-key"
@@ -53,7 +52,6 @@ const color: Question = {
   ],
 };
 const note: Question = { id: "note", type: "text", title: "Any note?" };
-const REMEMBER = "Remember my answer for later chats with Scout";
 
 it("holds back an optional file until it is read, instead of skipping it", async () => {
   const { onSubmit, user } = ask({
@@ -100,26 +98,24 @@ describe("a quick reply", () => {
     questions: [{ ...color, allow_other: true, default: "red" }],
   };
 
-  it("sends with one tap, remembering only what was ticked before", async () => {
+  it("sends the selected option with one tap", async () => {
     const { onSubmit, user } = ask(prompt);
     expect(
       screen.queryByRole("button", { name: "Send answer" }),
     ).not.toBeInTheDocument();
-    await user.click(screen.getByRole("checkbox", { name: REMEMBER }));
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     await user.click(button("Blue"));
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
       request_id: REQUEST_ID,
       status: "answered",
       answers: { color: { state: "answered", option: "blue" } },
-      remember: ["color"],
     });
     expect(await screen.findByText("Answer sent")).toBeInTheDocument();
     expect(button("Blue")).toBeDisabled();
   });
 
   it("takes the user's own words, but not empty ones", async () => {
-    const { onSubmit, user } = ask(prompt, false);
-    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    const { onSubmit, user } = ask(prompt);
     await user.click(button("Something else"));
     await user.click(button("Send answer"));
     expect(onSubmit).not.toHaveBeenCalled();
@@ -189,11 +185,8 @@ describe("a form", () => {
       questions: [{ ...color, allow_delegate: true, default: "blue" }],
     });
     expect(radio("Blue")).toBeChecked();
-    await user.click(screen.getByRole("checkbox", { name: REMEMBER }));
     await user.click(button("Let Scout decide"));
     expect(screen.queryByRole("radio")).not.toBeInTheDocument();
-    // A decision of the bot is nothing to remember.
-    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     await user.click(button("Let Scout decide"));
     expect(radio("Blue")).toBeChecked();
 
@@ -206,18 +199,23 @@ describe("a form", () => {
     });
   });
 
-  it("remembers only the ticked answers", async () => {
+  it("sends both answers without asking which to remember", async () => {
     const { onSubmit, user } = ask({
       title: "Paint",
       questions: [color, note],
     });
     await user.click(radio("Red"));
     await user.type(group("Any note").getByRole("textbox"), "Matte");
-    await user.click(
-      group("Any note").getByRole("checkbox", { name: REMEMBER }),
-    );
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     await user.click(button("Send answers"));
-    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({ remember: ["note"] });
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      request_id: REQUEST_ID,
+      status: "answered",
+      answers: {
+        color: { state: "answered", option: "red" },
+        note: { state: "answered", value: "Matte" },
+      },
+    });
   });
 
   it("keeps the answers when sending fails, to try again", async () => {

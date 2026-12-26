@@ -1198,7 +1198,6 @@ describe("questions that waited for this device", () => {
         presentation: "quick_reply",
         questions: [{ id: "go", type: "boolean", title: "Go on?" }],
       },
-      can_remember: false,
     }));
     vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
       if (path !== "/api/asking") {

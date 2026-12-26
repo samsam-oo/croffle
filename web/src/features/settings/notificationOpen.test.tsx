@@ -303,7 +303,6 @@ describe("replying from a system notification", () => {
                 title: "Trip",
                 questions: [{ id: "go", type: "boolean", title: "Go on?" }],
               },
-              can_remember: false,
             },
           ],
         }),

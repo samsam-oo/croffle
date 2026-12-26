@@ -34,7 +34,6 @@ function ask(question: Question, change: Partial<AskRequest> = {}): AskRequest {
     turn: "1",
     expires_at_ms: 1,
     prompt: { title: "Trip", questions: [question] },
-    can_remember: true,
     ...change,
   };
 }
@@ -211,7 +210,7 @@ describe("answering from a notification", () => {
     [yesNo, answer({ value: false }), { value: false }],
     [place, choose("jeju"), { option: "jeju" }],
   ])(
-    "answers $type exactly, asking to remember nothing",
+    "sends only the $type answer to the original request",
     async (question, response, expected) => {
       server.requests = [ask(place, { request_id: NEWER }), ask(question)];
       await respond(response);
