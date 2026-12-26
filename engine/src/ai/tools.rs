@@ -83,9 +83,10 @@
 //!   [`ApprovalMode::Manual`], one that needs a download instead shows the
 //!   host of each picture and the caption for approval. No event holds a URL
 //!   or image data.
-//! - `/ask` with a JSON prompt, a question card for the user whose answer is
-//!   the result of the call (see [`asking`]). It is never gated, and its only
-//!   events are `ask_requested` and `ask_resolved`.
+//! - `/ask` with a JSON prompt, a question card whose answer is the result
+//!   of the call (see [`asking`]). The card's only events are `ask_requested`
+//!   and `ask_resolved`. Its `remember` op saves selected answers without
+//!   another card or event. Neither call asks for approval.
 //! - `/room call` with bot IDs or `all`, in the group turn that alone
 //!   answers a user's message: the other members it brings in after its
 //!   reply (see [`room`]). It is never gated: each called member's turn has

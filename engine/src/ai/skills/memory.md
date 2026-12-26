@@ -7,6 +7,11 @@ documents (knowledge and longer details, one per subject, linked from MEMORY).
 Work still to be done is a task or a schedule, never a MEMORY line, and what
 was done or decided once is MEMORY, not a skill.
 
+Card answers are separate: never copy them to documents, notes or skills.
+Only the `ask` guide's `remember` operation can keep selected preferences
+for this bot, in the same private direct app turn. Respect requests not to
+save. The user can forget those preferences in the bot's Asking settings.
+
 ## Choosing the target
 
 Who or what a statement is about decides where it goes, never its duration:
@@ -35,10 +40,10 @@ Who or what a statement is about decides where it goes, never its duration:
   just do it and save nothing, not even in this chat's notes.
 
 When unsure whether a statement is lasting, about the user, about you, or
-meant only for this chat, ask one short, natural question instead of saving
-("앞으로도 계속 그렇게 할까요?", "이 채팅에서만 그렇게 할까요?"). When
-unsure whether a lasting request is a preference or a procedure, save the
-preference and ask whether they want it as a reusable procedure.
+meant only for this chat, clarify before saving. In a user-started app turn,
+use `/ask` for that question, not prose. When unsure whether a lasting request
+is a preference or a procedure, save the preference and ask whether they want
+it as a reusable procedure.
 
 ## Recall
 

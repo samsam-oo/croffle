@@ -1,6 +1,8 @@
 # 0116 — The AI asks the user with `/ask`
 
 - Status: proposed
+- Amended in part by [0178](0178-question-cards-and-remembered-preferences.md)
+  (proposed): how to ask and who chooses which answers to remember.
 - Date: 2026-12-22
 - Deciders: project owner
 - Agreed by the user on 2026-12-22 as a design (summarized from Korean),

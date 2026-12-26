@@ -1047,9 +1047,9 @@ app only, not in Discord or Slack, and has not been tried with a real AI CLI
 
 #### Questions from a bot
 
-When a bot needs a decision from you, it can show a card in the chat instead of
-ending its work with a question (proposed
-[ADR 0116](docs/adr/0116-the-ai-asks-the-user-with-ask.md)). Choose or type
+In chats you start in the app, bots are told to ask on a card instead of in
+a message, even for one quick question (proposed
+[ADR 0178](docs/adr/0178-question-cards-and-remembered-preferences.md)). Choose or type
 your answer, press "Send answer", and the bot goes on where it was. On a card
 with one simple choice, a tap on an option sends it at once. You can also ask
 for a card: "Ask me before you choose the colors."
@@ -1076,12 +1076,13 @@ for a card: "Ask me before you choose the colors."
   sheets are left out, but **hidden rows and columns are sent**. Open "Text the
   bot gets" to see exactly what goes out. Old `.xls` files and files with a
   password do not work. To show a picture, attach it to a message.
-- **Remember an answer** only if you want to: in a direct chat, tick "Remember
-  my answer for later chats with …", and that bot gets it in your later
-  direct chats with it. Files cannot be
-  remembered. Answering the same question again with the tick replaces the old
-  answer. "Forget remembered answers" in the bot's "Asking" settings deletes all
-  of them; there is no list to look at and no way to delete just one.
+- **After you answer**, the chat keeps a summary that can include what you
+  typed, but not file contents. In a private direct chat, the bot may also
+  remember a lasting preference for later direct chats with it, without asking
+  you to confirm. It is told not to save sensitive or one-time answers.
+  "Forget remembered answers" in the bot's "Asking" settings clears all its
+  saved preferences, not the chat summaries. You cannot list them or delete
+  just one.
 
 How often a bot asks is set under Settings → Bots → the bot →
 "Asking": "Autonomous", "Balanced" (the default), or "Collaborative".

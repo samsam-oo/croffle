@@ -802,8 +802,12 @@ understand a screen stays unverified until people are tested with it.
   an answer that never approves or runs anything, the first of two answers
   winning and a late one refused, Stop, time running out, and a restart never
   yielding an answer, no card in automatic turns, credential-shaped text
-  refused, no file content in events, and nothing remembered without the
-  user's mark or outside direct chats. For M3 it means pending nodes, scope
+  refused and no file content in events. Check that answering alone saves no
+  preference, only the asking bot in the same active private direct app turn
+  can save selected eligible answers by ID, and saving neither opens a card
+  nor adds an event ([ADR 0178](adr/0178-question-cards-and-remembered-preferences.md),
+  proposed). Check that forgetting clears preferences, not chat summaries.
+  For M3 it means pending nodes, scope
   grants and withdrawals, bots not allowed on a node (since the proposed
   [ADR 0117](adr/0117-choose-which-bots-may-use-a-node.md)) or removed from
   it while an approval waits, revoked nodes and devices, scope intersection on

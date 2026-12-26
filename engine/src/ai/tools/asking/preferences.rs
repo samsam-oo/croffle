@@ -1,14 +1,13 @@
-//! How often a bot asks the user, and the answers the user chose to have a
-//! bot remember.
+//! How often a bot asks the user, and the answers it keeps as preferences.
 //!
 //! The mode ([`Asking`]) is the setting `bot.<id>.asking`. It only guides the
 //! model (module `ai::context`) and never decides an approval.
 //!
-//! An answer is remembered only because the user ticked it on the card: it
-//! is no automatic learning, no document, and in no search. It is kept in
+//! The bot can select answers after receiving them. This is separate from
+//! automatic learning, documents, and search. An answer is kept in
 //! words, option labels instead of the IDs of its card, in
-//! `croffle.asking_preferences`; answering the same question of the same card
-//! title again replaces it. Only an [`eligible`] chat offers this and gets the
+//! `croffle.asking_preferences`. Saving a new answer under the same card
+//! and question titles replaces the old one. Only an [`eligible`] chat gets the
 //! answers back ([`load`]): a direct chat of the app, never a group, a
 //! channel conversation, or the chat of a connected app. The caller of
 //! [`load`] makes sure that the user started the turn there.
@@ -22,8 +21,6 @@
 //!   existing bot, and `{"bot_id":n,"forget":true}` deletes every answer it
 //!   remembers. Both answer `{"ok":true}`; anything else, both at once
 //!   included, is `invalid`.
-
-use std::collections::HashSet;
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -143,7 +140,7 @@ async fn forget(pool: &PgPool, bot: i64) -> Result<(), Fault> {
 }
 
 /// Whether answers given in `session` may be remembered.
-pub(crate) async fn eligible(db: impl PgExecutor<'_>, session: i64) -> Result<bool, Fault> {
+pub(super) async fn eligible(db: impl PgExecutor<'_>, session: i64) -> Result<bool, Fault> {
     Ok(sqlx::query_scalar(concat!(
         "SELECT EXISTS (SELECT 1 FROM croffle.sessions s WHERE s.id = $1 AND ",
         private!(),
@@ -161,21 +158,17 @@ pub(crate) async fn eligible(db: impl PgExecutor<'_>, session: i64) -> Result<bo
 /// `Invalid`, and nothing may be committed, for an ID that is unknown or
 /// repeated, a question not answered (hidden, skipped, or delegated), a file,
 /// or an answer longer than [`MAX_ANSWER`].
-pub(crate) async fn remember(
+pub(super) async fn remember(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
     prompt: &Value,
     answers: &Value,
     ids: &[String],
 ) -> Result<(), Fault> {
-    if ids.is_empty() {
-        return Ok(());
-    }
     let topic = prompt["title"].as_str().ok_or(Fault::Invalid)?;
     let questions = prompt["questions"].as_array().ok_or(Fault::Invalid)?;
-    let mut seen = HashSet::new();
-    for id in ids {
-        if !seen.insert(id) {
+    for (index, id) in ids.iter().enumerate() {
+        if ids[..index].contains(id) {
             return Err(Fault::Invalid);
         }
         let question = questions

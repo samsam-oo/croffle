@@ -814,6 +814,11 @@ tools)
   # appended to the record.
   n=0
   while IFS= read -r action <&3; do
+    if [ "$action" = '@next' ]; then
+      # Let the test choose the next call from the preceding result.
+      while [ ! -f "$REC/gate" ]; do sleep 0.05; done
+      action=$(cat "$REC/action")
+    fi
     n=$((n + 1))
     mcp "0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d5$(printf '%03d' "$n")" "{\"method\":\"tools/call\",\"params\":{\"name\":\"croffle\",\"arguments\":{\"action\":\"$action\"}},\"jsonrpc\":\"2.0\",\"id\":$((n + 1))}"
     printf '%s\n' "$line" >> "$REC/tool-claude-$tag"
@@ -1210,6 +1215,8 @@ impl Fakes {
     /// The tool actions a `tools` plan asks the engine to run, one call
     /// each in order, or a `parallel` plan all at once; each answer is a
     /// line of the `tool-<provider>-<tag>` record, as it comes.
+    /// In Claude Code's `tools` plan, `@next` waits for [`Fakes::open_gate`]
+    /// and runs [`Fakes::action`] (set it with [`escaped`] after reading the result).
     pub fn actions(&self, actions: &[String]) {
         let lines: Vec<String> = actions.iter().map(|action| escaped(action)).collect();
         fs::write(self.rec().join("actions"), lines.join("\n") + "\n").expect("write actions");
