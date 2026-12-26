@@ -950,28 +950,25 @@ export function Roster({
             nothing beside it. */}
         <div
           className="
-            flex min-h-12 items-center justify-end
+            flex min-h-12 items-center pl-2
             lg:min-h-10
             sm:pointer-fine:min-h-10
             sm:max-lg:pointer-coarse:phone-stage:roster-bar-width
           "
         >
-          {/* One line high: where the name does not fit beside the opened
-              Organize, it wraps out of sight and the mark stays. */}
-          <div
+          <CroffleMark size="sm" />
+          {/* The spacer starts the line so the whole name wraps out of
+              sight when Organize leaves too little room. */}
+          <span
             className="
-              flex h-6 min-w-0 flex-1 flex-wrap content-start gap-2
-              overflow-hidden pl-2
+              flex h-6 min-w-0 flex-1 flex-wrap content-start gap-x-2
+              overflow-hidden text-lg font-semibold tracking-tight
+              before:h-6 before:w-0
             "
           >
-            <span className="flex h-6 items-center">
-              <CroffleMark size="sm" />
-            </span>
-            <span className="text-lg font-semibold tracking-tight">
-              Croffle
-            </span>
-            <h2 className="sr-only">Chats</h2>
-          </div>
+            Croffle
+          </span>
+          <h2 className="sr-only">Chats</h2>
           <div className="relative flex shrink-0 items-center">
             <OrganizeButton
               busy={organizing}
