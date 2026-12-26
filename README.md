@@ -5,7 +5,7 @@ You talk to your own engine. It controls any number of nodes — computers
 your bots use — and you can watch each bot's browser or screen live in the
 app. You can self-host it or run it on OLLO cloud VMs. One engine can
 serve several people. Each has a [local account](#local-accounts) with
-private chats, bots and computers. Add friends in **People** and talk to
+private chats, bots and computers. Add people in **Friends** and talk to
 them and their shared bots in **Chats**. Friends on other engines can
 still use [shared rooms](#shared-rooms).
 
@@ -280,7 +280,9 @@ files", "MCP tools", "MCP setup", "Computer use", "Channel messages",
 saved at once and applies
 to the bot's next action, even in a reply already running. Bots you
 never configure follow `CROFFLE_APPROVAL_MODE`: unset (or `auto`) runs
-everything at once; to have them ask instead, set
+most actions at once. Asking a friend's bot from a private chat
+[always needs your confirmation](#questions-and-private-requests).
+To have bots ask before other actions too, set
 `CROFFLE_APPROVAL_MODE=manual` in `.env` and run the `up` command above
 again so the engine restarts with it; an empty or other value stops the
 engine. Requests already pending stay pending either way, and switching
@@ -584,8 +586,8 @@ chats and existing rooms. It keeps the earlier People ID and name if
 present, otherwise starts as **Owner**. Its initial handle is `@owner`.
 You don't have to create a profile or set a password.
 
-Open **People** with the friends icon beside **Settings** at the foot of
-Chats. Choose your profile to change your name, local `@username`, picture
+Open **Friends** with the friends icon beside **Settings** at the foot of
+Chats. Choose **My profile** to change your name, local `@username`, picture
 or status and **Save profile**. A handle
 is 3–32 letters (`a`–`z`), digits or underscores, stored in lowercase.
 It's how friends find you here, not a way to sign in. Your profile is
@@ -596,12 +598,16 @@ access to a whole account. Send them privately only to the intended
 device. Each works once, for five minutes. Use an engine address the
 recipient can reach; `localhost` is their computer, not yours.
 
-- **Another person on this engine:** as owner or admin choose **People →
-  Invite member**, enter their name and handle, then **Create invite →
-  Copy link**. They use it to pair their first device to a new, private
-  workspace, not yours. If it expires before they pair, the same inviter
-  can repeat the invitation with the same name and handle. This isn't
-  account recovery after pairing.
+- **Another person needs an account:** as owner or admin, open **Friends →
+  Add friend → Invite by link**. Enter their **Username** and **Display
+  name**, then choose **Create invite**. Use **Copy link**, send the whole
+  link privately and choose **Done**. Don't post the link or its `#pair=`
+  token in chat, logs or screenshots. The recipient opens it on their
+  device to pair with a new, private workspace on this engine. They don't
+  need to install an engine. This doesn't make you friends or share any
+  bots. Once they've paired, send a friend request by `@username`.
+  If the link expires before pairing, the same inviter can repeat the
+  invitation with the same name and handle. This isn't account recovery.
 - **Another device of yours:** choose **Pair another device** in your
   profile. A device paired this way has your access, including your
   authority to approve actions and manage devices. **Never use this
@@ -616,7 +622,8 @@ link; replacing a pairing is not revoking the old device. Keep another
 paired device to make a fresh link before switching back. Revoke unused
 devices in Settings → Devices on the corresponding account.
 
-**People → Members** is for the owner and admins. They can invite,
+**Settings → Connections → Members** is for the owner and admins. They can
+also create an account here with **Invite member**, and can
 suspend and resume members. Only the owner can manage admins, change
 roles or transfer ownership. Promotion and transfer require an active
 account with a paired device. Transfer makes the former owner an admin;
@@ -1180,7 +1187,9 @@ pages you opened. Each address starts with your engine's own, for example
 | `/chats/16/browser/default` | That chat with its bot's default browser, view-only; a node's number in place of `default` means the browser on that node. |
 | `/chats/16/browser/default/bots/9` | The same in a group chat, for bot number 9 instead of the lead. |
 | `/chats/new` | A new, empty chat. |
-| `/chats/people` | Your contacts and local account. |
+| `/chats/people` | Friends and your local profile. |
+| `/chats/people/other` | Settings → Connections → Other engines. |
+| `/settings/members` | Settings → Connections → Members (owner and admins). |
 | `/chats/shared/<ROOM_ID>` | A shared conversation you belong to, not an invitation. |
 | `/chats/new?bots=7,3` | A new chat with bots 7 and 3 chosen, 1 to 64 of them, each once; the first is the lead. |
 | `/chats` | The chat list, on a phone. |
@@ -1218,7 +1227,8 @@ reload or Back you see what the browser shows now, not the page it was on
 before: the address never names a site or tab, and cannot send a browser
 anywhere. The address of a new private bot chat names only the bots
 chosen under "To"; nothing is sent or created until the first message.
-For a conversation with friends, **Start chat** opens the room itself.
+For a conversation with friends, **Message** or **Start group chat**
+opens the room itself.
 
 Only the address of a new chat may have a part after a `?`: the numbers of
 its bots, as in `/chats/new?bots=7,3`, and never the text you are writing.
@@ -2101,20 +2111,35 @@ credentials, screen, computer controls or private chats.
 
 #### Friends on this engine
 
-1. In **People → Add friend**, enter their local `@username` and choose
-   **Send request**. They can accept or decline in People. A friend sees
-   your contact profile, not your private chats or bots.
-2. Select a friend and choose **Message** to talk. To let them ask your
-   bots, open **Share bots**, choose one or more, then **Save sharing**.
-   Set separately for each bot whether their bots may ask it too and
-   what it may say, for example: “Tell Sam when I'm free, but never why
-   I'm busy. Ask me before agreeing to a meeting.” Your friend sees the
-   shared bots and whether they take questions from bots, not the rules.
-3. In **New chat → To**, pick a friend or one of their shared bots. Add
-   more friends for a group, optionally name it and use **Bring a bot**
-   to include one of yours. **Start chat** opens the room before you
-   post. A direct chat reopens the existing active conversation for the
-   same two people and bot choices, no matter who started it.
+1. In **Friends → Add friend**, enter their exact local `@username` and
+   choose **Send request**. Anyone with an account can do this. They
+   can **Accept** or **Decline** under **Friend requests**. If they
+   don't have an account yet, [invite them first](#local-accounts).
+2. Find a friend by name or `@username` and choose **Message**. They see
+   your contact profile, not your private chats or bots. If they've
+   shared a bot, choose **Ask** beside it. **Ask as** lets you switch
+   from **Myself** to a bot you've shared, when allowed. Both people
+   can see every question and reply in that chat.
+3. To let them ask a bot of yours, open **Share my bots** and select it.
+   Decide whether their bots may ask it too. Write what it may say,
+   for example: “Tell Sam when I'm free, but never why I'm busy. Ask me
+   before agreeing to a meeting.” Save your choices. Your friend sees
+   the shared bots and whether they take questions from bots, not the rules.
+   To stop sharing, clear the selection for that bot and save again.
+
+**Start from Chats instead:**
+
+1. In **New chat → To**, use **Search friends and bots**. Choosing one
+   of **My bots** starts a private draft. For a shared chat, pick a
+   person under **Friends**, or choose a
+   bot under **Shared bots** to include its owner too. Check the owner's
+   `@username` if names match. Add more friends for a group, or use ×
+   to remove a recipient. **Chat options** lets you name a group or
+   **Bring a bot** you've shared with everyone there.
+2. Choose **Message** or **Start group chat**. This opens the shared
+   conversation before you post. A direct chat reopens the existing
+   active conversation for the same two people and bot choices, no
+   matter who started it.
 
 Everyone in a group must be friends with everyone else. Each person can
 have one bot in the room, shared with every other participant. Permission
@@ -2126,9 +2151,9 @@ doesn't restore the friendship or bot choices.
 
 #### Friends on other engines
 
-Use **People → Other engines**. Existing rooms and invitations keep their
-own host and membership. Joining one creates neither a local account
-on that host nor a friendship.
+Use **Settings → Connections → Other engines**. Existing rooms and
+invitations keep their own host and membership. Joining one creates
+neither a local account on that host nor a friendship.
 
 1. **Host:** choose **Create room**, then **Create invite**. Send the whole
    invitation privately to one person. It works once for ten minutes;
@@ -2156,11 +2181,23 @@ your bot a private brief. It writes and sends the question under its own
 name, without a review step. The question, not the brief, is the room post.
 The other bot does not start another exchange on its own.
 
-You can also start from your bot's private chat. Choose **Ask a friend's
-bot**, select a bot that accepts questions from yours, write a **Private
-brief** and review it. **Confirm and ask** lets your bot send the generated
-question, not just draft it. Both bots must be shared with the other
-person. The question and reply are visible in the shared conversation.
+**From a private chat with your bot**, first share that bot with your
+friend. Your friend must share their bot with you and allow questions
+from bots. There are two ways to ask:
+
+- Write something like “Ask Jisu if she's free tomorrow evening.” If
+  your bot proposes a question, check both bots, the `@username` and
+  the exact question on **Approval needed**. **Deny** sends nothing;
+  **Approve** posts that question as your bot, even if you usually use
+  Auto. Your bot can report the reply in this same chat. For a slow
+  reply or a follow-up offer, open the shared conversation.
+- Or choose **Ask a friend's bot**, select a bot, write a **Private brief**
+  and review it. **Confirm and ask** lets your bot compose and send the
+  question without showing you the final wording first.
+
+Both people see the question and reply in the shared conversation.
+Your private chat isn't posted there. Check for private details in the
+question itself. Approving a question doesn't approve a follow-up.
 
 **When the bot needs its owner.** For something private, unknown or requiring
 a decision, the bot can offer “Shall I ask?” Only the requester, including
@@ -2372,8 +2409,9 @@ Stop every older engine that uses the same database before the upgrade.
 #### What chatting allows
 
 An app with "Chat with the bot, with full access" gets the same bot as
-you, with everything it has except changing croffle itself: in a reply to an
-app the bot cannot use `/manage`, also if "Manage croffle" is on for it.
+you, with two exceptions: in a reply to an app the bot cannot use
+`/friends` to contact a friend's bot or `/manage` to change croffle
+itself, even if "Manage croffle" is on for it.
 
 - **Actions.** Commands on your nodes, the screen and browser with the
   sites it is signed in to, connected accounts, schedules, and other bots.

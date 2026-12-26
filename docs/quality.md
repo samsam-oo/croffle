@@ -927,8 +927,9 @@ data. Report the device, Android version and which steps actually ran.
 
 ### Shared room checks
 
-For [ADR 0159](adr/0159-independent-accounts.md) and
-[ADR 0163](adr/0163-local-accounts-and-friends.md) (proposed), distinguish
+For [ADR 0159](adr/0159-independent-accounts.md),
+[ADR 0163](adr/0163-local-accounts-and-friends.md) and
+[ADR 0167](adr/0167-friends-and-asking-a-shared-bot.md) (proposed), distinguish
 protocol and storage checks from judgments about the model. Use synthetic
 identities, isolated PostgreSQL databases, loopback transport and fake AI
 output. Report which scenarios were actually exercised:
@@ -946,6 +947,17 @@ output. Report which scenarios were actually exercised:
   direction, and a group with a bot shared with only some participants.
   Check that a missing grant prevents inclusion. Withdraw a grant with
   work pending and check the old conversation cannot keep using it.
+- Check that a new account grants no friendship. As a member, request
+  by handle without seeing invitations or member management. Switch
+  from a private draft to a shared bot in New chat: verify the owner
+  is visible and no draft text crosses accounts. Try duplicate names,
+  keyboard-only selection, removal and a revoked grant.
+- From a private direct turn, propose a question on Auto. Check the
+  exact wording and both identities before approving. Deny, revoke
+  while waiting and retry separately: no unapproved or duplicate post.
+  Check the sender, room audience, return of only the public response,
+  and separate consent for an offer. Try from a group and an automated
+  turn; neither may ask through `/friends`.
 - Separately exercise a room between **independent engines**. A room
   invitation must not create a local account, device or friendship.
 

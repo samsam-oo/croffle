@@ -36,15 +36,23 @@ tied to a single bot: one node holds separate sessions for several bots.
   database. Unless stated otherwise, shared history, settings, USER,
   approvals, device management, bots and computers below are shared
   **only by the devices of one account**. See [upgrade and operation](README.md#local-accounts).
-- **People and Chats** (proposed [0159](docs/adr/0159-independent-accounts.md)
-  and [0163](docs/adr/0163-local-accounts-and-friends.md)): manage profiles,
-  friends, requests, blocking and per-friend bot sharing in People. Open
-  direct and group conversations in Chats. Each person can share several
+- **Friends and Chats** (proposed [0159](docs/adr/0159-independent-accounts.md),
+  [0163](docs/adr/0163-local-accounts-and-friends.md) and
+  [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md)): Friends is for
+  profiles, requests, blocking and per-friend bot sharing. Add friend uses
+  a local handle or, for owners and admins, a one-use invitation to create
+  an account without granting friendship. Settings → Connections has
+  Members for those managers and Other engines for independent rooms.
+  Choose people or bots in New chat. Each person can share several
   bots, with separate disclosure instructions and permission for questions
   from bots. Only one bot per person joins a room and all people see
   every post. Independent engines still use room invitations. Private
   chats with one's own bots are distinct from both kinds of shared room.
-  A shared bot reasons from private context. Only the requester's yes
+  In a private chat with one bot, a person can ask it to question a
+  friend's shared bot. It needs approval of the exact public question
+  even on Auto. Both people see the exchange; the sending bot can relay
+  the answer in private. A shared bot reasons from private context.
+  Separately, only the requester's yes
   sends a follow-up to its owner, who can preview and approve a reply
   once or with a standing rule for this room, decline, or answer in person.
   Trust the operator and host. A model can disclose too much; see the
@@ -1076,7 +1084,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0089](docs/adr/0089-change-the-answering-bot-and-opt-in-memory-in-channels.md) and
   [0097](docs/adr/0097-open-defaults-and-live-context-in-channels.md)),
   and automatic learning never sees or touches it. It is "About you"
-  in the bot profile, not the contact profile in People.
+  in the bot profile, not the contact profile in Friends.
 - Natural replies and quiet memory steps (owner direction, 2026-12-20,
   after bots announced saves through "croffle's memory feature" or
   "profile" and then confirmed them again: introductions and a new name
@@ -2297,9 +2305,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   in an ordinary direct chat of the bot, one per connection, titled
   "MCP ·" and the app's name and visible in Chats: with SOUL, USER, MEMORY,
   the conversation so far, skills, tasks, documents, automatic learning,
-  every tool, and the bot's approval settings, so actions run without
-  asking where they do for the user; only `/manage` is left out (0118,
-  proposed). That permission starts unchecked and
+  tools and the bot's approval settings, so actions run without asking
+  where they do for the user; `/manage` and `/friends` are left out
+  (0118 and 0167, proposed). That permission starts unchecked and
   is accepted only with an explicit `enable_chat`; migration `0058` turned
   it off for connections made before. `knowledge:read` is for direct
   searches only and does not limit the chat: `search_knowledge` finds the
@@ -2541,9 +2549,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   folder it does not start.
   `croffle-node` on its own keeps `CROFFLE_NODE_ROOT`. Being built; not
   verified on real macOS or Windows.
-- People and Node controls (proposed
-  [0165](docs/adr/0165-people-and-node-controls.md)): the friends icon
-  beside Settings opens People instead of a separate row above the controls.
+- Friends and Node controls (proposed
+  [0165](docs/adr/0165-people-and-node-controls.md) and
+  [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md)): the icon
+  beside Settings opens Friends at `/chats/people`.
   A separate window bundled with the desktop app handles
   local reviews, including Mac screen setup, and the still-open notice.
   The engine page cannot approve requests. macOS still controls privacy
@@ -2742,7 +2751,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   visible question between group members in the proposed
   [0054](docs/adr/0054-one-visible-question-between-group-members.md),
   with the same tools and permissions as direct chats in the proposed
-  [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md),
+  [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md)
+  except for the private-only `/friends` tool (0167, proposed),
   and several members, or all, answering one message at once in the
   proposed
   [0064](docs/adr/0064-several-group-members-answering-at-once.md),
@@ -2929,6 +2939,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Dream across chats | proposed | Independent nightly review per bot, richer evidence, note maintenance and actions on ideas endorsed as a direction 2026-12-26 ([0160](docs/adr/0160-nightly-dream.md), [0164](docs/adr/0164-dream-evidence-and-ideas.md)); defaults, limits and approval flow drafted. |
 | First release scope | open | Ship macOS/Windows/Linux nodes first, or the OLLO Linux VM image first. |
 | Local accounts and friends | proposed | User-directed 2026-12-26 ([0163](docs/adr/0163-local-accounts-and-friends.md)): several people on one engine, with an account for the owner too. Account-bound pairing, owner/admin/member roles, private databases, local handles, friendship and explicit per-friend grants drafted. Open: recovery without a device, resource limits and stronger isolation. |
+| Friends and asking a shared bot | proposed | [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md): separate invitations from friendship, choose people or bots in New chat and confirm a question to a friend's shared bot from a private chat. |
 | Independent accounts and shared rooms | proposed | Asked for by the user on 2026-12-26 ([0159](docs/adr/0159-independent-accounts.md)): people and bots can ask one another, bots reason with private memory under rules written by their owners, and ask the requester before asking the owner. One account per engine superseded by 0163; the host and polling protocol between installations remain. Open: stronger identity and delivery assurances, and limits on AI cost. |
 | Tauri spike | open | Validate chat, the noVNC viewer, and CSS glass on a real iOS device ([0005](docs/adr/0005-client-app-and-ui-stack.md)). M4 adds the shell and its mobile build definition ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)); on a real iPhone only its "New chat" screen with the iOS keyboard open has been seen, so none of the three is validated yet. |
 | Windows support in cua-driver | open | Cua Driver itself is MIT-licensed (its optional `cua-perception` extension is not and is not used), and its documentation describes Windows 10/11, macOS 14+, and 64-bit Linux (with limits); croffle has not verified any of them on a real desktop ([0008](docs/adr/0008-screen-control-and-viewing.md), [0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). |

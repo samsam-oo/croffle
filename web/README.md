@@ -8,15 +8,20 @@ the [README](../README.md#development-with-pnpm-dev)).
 chat there.
 
 [Local accounts](../README.md#local-accounts) share an origin but not
-a workspace. `pnpm dev:pair` pairs the original account. To use a second
-one, invite a member from **People** and open their link in another
-browser profile, not another tab. Use the [database upgrade](../README.md#local-accounts)
+a workspace. `pnpm dev:pair` pairs the original account. To create a second
+account as owner or admin, choose **Friends → Add friend → Invite by link**,
+enter **Username** and **Display name**, then **Create invite**. Copy the
+link before **Done**. Open it within five minutes in another browser
+profile, not another tab. It's a single-use account credential: keep it
+out of chat, screenshots and logs. Request friendship separately by
+`@username`. Use the [database upgrade](../README.md#local-accounts)
 first for a pre-existing development volume. A pairing change replaces the
 stored key for that origin; device preferences such as the theme can
 survive it. Never identify a workspace by a bot, device or session number.
 
-The friends icon beside Settings at the foot of Chats opens **People**
-(`/chats/people`) in the main pane, not a dialog.
+The friends icon beside Settings at the foot of Chats opens **Friends**
+(`/chats/people`) in the main pane. **Settings → Connections** has
+**Members** (owner and admins) and **Other engines**.
 `GET` and `POST /api/accounts` cover the current profile, pairing and
 membership; `/api/social` covers local contacts, bot sharing and opening
 a shared chat. The app talks only to its own engine. Local and independent
@@ -58,8 +63,10 @@ The chat list is `src/features/roster/`, and the new-chat draft with its
 "To" picker is in `src/features/chat/` (`NewChat.tsx`, `useNewChat.ts`,
 `RecipientPicker.tsx`). A private bot chat is created only when its first
 message is sent; until then the draft lives in page memory. For friends,
-**Start chat** opens a room before the first post and can return an
-existing direct chat. The "Helper model" page
+choose **Message** or **Start group chat** from **To** to open a room
+before the first post. A direct chat can reopen an existing room.
+[Asking a friend's bot](../README.md#questions-and-private-requests)
+from a private conversation can post a question to both people, not
 a private message to just the bot. The "Helper model" page
 is now a section of General in Settings and tells the user what the
 helper model is sent

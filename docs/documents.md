@@ -39,7 +39,10 @@
   bot's own approval for that category is Manual ("manual mode" and
   "auto mode" below mean that category of the acting bot; bots never
   configured in Settings → Bots follow
-  `CROFFLE_APPROVAL_MODE`); `/manage` alone asks whatever they say, except
+  `CROFFLE_APPROVAL_MODE`). Sending a question with
+  [`/friends`](#agent-tool-friends) always asks
+  ([ADR 0167](adr/0167-friends-and-asking-a-shared-bot.md)).
+  `/manage` asks regardless of mode, except
   for MCP setup on Auto
   ([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)),
   and only a bot
@@ -78,7 +81,7 @@ context in a reply; see [security limits](security.md#shared-rooms).
 
 - **About** shows the bot's role and personality, recent notes and any
   current [Dream ideas](#ideas). **About you** is [USER](#user). A change
-  there affects *all* your bots, not your contact details in People.
+  there affects *all* your bots, not your contact details in Friends.
 - **Memories** counts documents, not individual facts. **Core memory**
   is this bot's short [MEMORY](#soul-and-memory). Search for a word,
   use **Recent** for the latest changes or **By topic** for tags.
@@ -256,7 +259,7 @@ to read or change any document it can reach, SOUL and USER included
 ### USER
 
 Each [local account](../README.md#local-accounts) has its own USER
-document. It is not the name, avatar or status shown in People. A bot
+document. It is not the name, avatar or status shown in Friends. A bot
 shared with friends can use this private context when answering in a
 [shared room](security.md#shared-rooms); the model can reveal too much
 despite sharing instructions. The document is created empty by migration
@@ -408,7 +411,7 @@ go to the AI provider with every message. It asks by name:
 | `history` | What was said earlier in the chat, with [`/history`](#agent-tool-history) |
 | `task` | The to-do list, with [`/task`](#agent-tool-task) |
 | `schedule` | Reminders and routines, with [`/schedule`](#agent-tool-schedule) |
-| `bots` | Messages and work for other bots, with [`/bots`](#agent-tool-bots), and [`/room call`](#agent-tool-room) in a group chat |
+| `bots` | Messages and work for your bots with [`/bots`](#agent-tool-bots), asking a friend's bot with [`/friends`](#agent-tool-friends), and [`/room call`](#agent-tool-room) in a group chat |
 | `skill` | Drafting, changing, and enabling a bot's own [skills](#agent-tool-skill) |
 | `nodes` | Finding a node, with [`/nodes`](#agent-tool-nodes), and running commands or reading and writing files on it, with `/run`, `/read`, and `/write` |
 | `computer` | Seeing and controlling a node's screen, with `/computer` |
@@ -452,7 +455,7 @@ proposed). For a plain answer it reads none.
 
 - **What holds in the channel comes first.** Guides also describe things that
   only work in the app. The bot still answers only where it was asked, and
-  `/ask` stays unavailable.
+  `/ask` and `/friends` stay unavailable.
 - **`channel-setup` instead of `manage`.** From a channel a bot can only
   connect an MCP server, so that has a guide of its own.
 - **Without app tools there are no guides.** The bot then has only the few
@@ -1228,6 +1231,31 @@ shapes, `wake` included; an unknown `session_id` or field is `invalid`
 (`400`), and the other faults map to their usual status codes. There is
 no `create` or `upgrade` here. Use `/schedule create` in chat. A paired
 device can also confirm a recurring prompt from a [Dream idea](#ideas).
+
+### Agent tool `/friends`
+
+Only in a person's private app chat with one bot. Unlike `/bots`, this
+contacts a different account on the same engine. For example, when asked
+“Ask Jisu if she's free tomorrow evening,” the bot can use:
+
+```text
+/friends {"op":"list"}
+/friends {"op":"ask","target":"<TARGET_FROM_LIST>","text":"Is Jisu free tomorrow evening?"}
+```
+
+- `list` finds eligible targets, not an account directory. The sending
+  bot must be shared with the friend and the friend's bot must be shared
+  back and accept questions from bots. Use the returned `target`, not a
+  display name or a bot number.
+- `ask` proposes the exact question (up to 4096 bytes). The paired user
+  must approve it even on Auto. This isn't an `/ask` questionnaire.
+  Approval permits one post as the sending bot, not a rewrite or an
+  exchange on the person's behalf. Both people can read it.
+- A public reply or offer can return to the private turn. Check the
+  shared chat for a late response. Only the requester can accept a
+  follow-up offer. This tool cannot change sharing, contact another
+  engine or answer a private request. See
+  [questions and private requests](../README.md#questions-and-private-requests).
 
 ### Agent tool `/bots`
 
