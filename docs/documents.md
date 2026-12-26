@@ -7,7 +7,9 @@
   `/task`, `/skill`, and `/nodes` in
   [ADR 0039](adr/0039-agent-history-task-skill-and-node-tools.md), and
   for `/schedule` in
-  [ADR 0044](adr/0044-scheduled-reminders-and-prompts.md), for waking
+  [ADR 0044](adr/0044-scheduled-reminders-and-prompts.md), with cron
+  expressions in
+  [ADR 0120](adr/0120-cron-expressions-for-schedules.md), for waking
   reminders and `/bots` in
   [ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md),
   for the shared USER profile in
@@ -17,14 +19,28 @@
   for `/room call` in
   [ADR 0085](adr/0085-lead-answers-and-may-bring-in-others.md), and for
   Capture, Consolidation, Skill Learning, and `/thread` in
-  [ADR 0090](adr/0090-capture-consolidation-and-skill-learning.md); approvals
+  [ADR 0090](adr/0090-capture-consolidation-and-skill-learning.md), with
+  their settings per bot in
+  [ADR 0109](adr/0109-automatic-learning-on-by-default-and-set-per-bot.md),
+  for `/ask` in [ADR 0116](adr/0116-the-ai-asks-the-user-with-ask.md),
+  and for `/manage` in
+  [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md), with its
+  permission per bot in
+  [ADR 0118](adr/0118-permission-to-manage-croffle-per-bot.md), and for the
+  built-in guides in
+  [ADR 0135](adr/0135-built-in-guides-read-when-needed.md) and
+  [ADR 0151](adr/0151-built-in-guides-for-discord-and-slack-answers.md); approvals
   apply only with `CROFFLE_APPROVAL_MODE=manual` since
   [ADR 0046](adr/0046-automatic-approval-by-default.md), and since
   [ADR 0053](adr/0053-approval-settings-per-bot.md) only where the
   bot's own approval for that category is Manual ("manual mode" and
   "auto mode" below mean that category of the acting bot; bots never
   configured in Settings → Bot settings follow
-  `CROFFLE_APPROVAL_MODE`)
+  `CROFFLE_APPROVAL_MODE`); `/manage` alone asks whatever they say, except
+  for MCP setup on Auto
+  ([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)),
+  and only a bot
+  with its permission can use it
 - Date: 2026-12-22
 
 Each bot keeps its notes as **documents** in PostgreSQL: decisions written
@@ -37,8 +53,9 @@ of the user, shared by every bot in direct chats (and, where turned on, in
 documents yet; they are used through `POST /api/documents` and the
 agent's `/doc` tool, and tasks and skills, which are documents too,
 through the agent's `/task` and `/skill`. The agent's `/thread`,
-`/history`, `/nodes`, `/schedule`, `/bots`, and `/room call` are
-described here as well, and so is what the engine keeps
+`/history`, `/nodes`, `/schedule`, `/bots`, `/room call`, and
+[`/manage`](#agent-tool-manage), with which the AI sets up croffle itself,
+are described here as well, and so is what the engine keeps
 [on its own](#automatic-learning). Security boundaries are in
 [security.md](security.md#bot-documents).
 
@@ -51,7 +68,7 @@ last:
 |---|---|---|
 | Who is the bot? | [SOUL](#soul-and-memory) | This bot's identity, role, and voice; changed only when the user explicitly changes who the bot is. |
 | Who is the user? | [USER](#user) | What the user says about themselves, shared by every bot. |
-| What should it remember? | [MEMORY](#soul-and-memory) | This bot's confirmed work, project facts, and decisions, in short lines with pointers to documents. |
+| What should it remember? | [MEMORY](#soul-and-memory) | This bot's confirmed work, project facts, and decisions, and what people in Discord told it about themselves, in short lines with pointers to documents. |
 | What should it know? | [Documents](#documents) | Details, knowledge, decisions, and journals, one document per subject. |
 | How should it work? | [Skills](#agent-tool-skill) | Reusable procedures; they apply only once enabled. |
 | What is left to do? | [Tasks](#agent-tool-task) | Outstanding work, as list entries; [schedules](#agent-tool-schedule) for anything with a time. |
@@ -143,12 +160,34 @@ excerpt of every other member's SOUL, to judge whom to bring in with
 proposed), so SOUL is also where a bot's role in a group is described,
 best near its start.
 
-Answers to people in Discord and Slack get no such block and no SOUL.
-Where the user turned it on, the current MEMORY of the answering bot,
-USER, or both are quoted in the prompt as data, only to read and only for
-people listed by their own ID
-([ADR 0089](adr/0089-change-the-answering-bot-and-opt-in-memory-in-channels.md),
-proposed; see [channels.md](channels.md#memory-and-profile)).
+Answers to people in Discord and Slack get no such block. Where the
+connection's memory setting covers the sender, the prompt holds the answering
+bot's SOUL as instructions and its MEMORY as data, and where the profile
+setting is on, USER as data. By default that is so for everyone the bot answers
+([ADR 0129](adr/0129-open-memory-and-full-context-by-default.md)
+and [ADR 0144](adr/0144-discord-learning-without-account-linking.md),
+proposed; see [channels.md](channels.md#memory-and-profile)). The prompt
+names the sender's platform ID and, in Discord, the display name; who
+that is and what is worth keeping, the model judges. With app tools on it can
+write to these documents with `/doc` there, within the same settings.
+
+An AI app connected to the bot can search its current MEMORY and knowledge
+documents, learned topics included, where the user allowed "Search the
+bot's memory and knowledge documents". Such a search never returns SOUL,
+USER, tasks, skills, archived or superseded documents, or earlier versions,
+and it writes nothing
+([ADR 0093](adr/0093-connected-apps-read-the-bots-live-knowledge.md),
+proposed). Notes published for apps in earlier versions became ordinary
+documents of their bot with migration `0068`, with the same title and text
+([ADR 0119](adr/0119-no-separate-profile-or-notes-for-connected-apps.md),
+proposed).
+
+Where the user allowed "Chat with the bot, with full access", the app has
+an ordinary direct chat of its own with the bot. SOUL, USER, and MEMORY are
+given to it as in any direct chat, and what the app writes can lead the bot
+to read or change any document it can reach, SOUL and USER included
+([ADR 0098](adr/0098-connected-apps-chat-with-the-bot.md), proposed; see
+[security.md](security.md#connected-apps)).
 
 ### USER
 
@@ -185,7 +224,14 @@ on every run, Codex as an `additionalContext` entry
 (`croffle-memory-skill`) on every `turn/start`, so a
 resumed session, including one from before an upgrade, gets the current
 engine's text with its next turn, whether SOUL and MEMORY are empty or
-unchanged. The [automatic reviews](#automatic-learning) get none.
+unchanged. The [automatic reviews](#automatic-learning) get none, and
+neither do [channel answers](#in-discord-and-slack).
+
+Since [ADR 0135](adr/0135-built-in-guides-read-when-needed.md) (proposed)
+this text is a short core: how to talk with the user, where things belong,
+the basics of memory, what holds in turns nobody watches, the safety rules,
+and which guide to read for which work. The rest of what this section
+describes is in the [built-in guides](#built-in-guides).
 
 The skill tells the agent to recall from MEMORY or with `/doc` `search`
 and `read`; to save something the user explicitly asks it to remember
@@ -263,8 +309,87 @@ one chat, sends outstanding work to tasks rather than MEMORY, and says
 what the engine may keep on its own: the agent neither announces nor
 relies on it, and still saves an explicit request at once.
 
+Since [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md) it also says when
+to use [`/manage`](#agent-tool-manage): to carry out a wish about croffle
+itself instead of explaining where to click. The details are not part of
+every turn. They are in a [built-in guide](#the-guide-and-the-live-state)
+that the agent reads when it needs it.
+
 The [active skill index](#active-skill-index) is not part of this text:
-it carries bot data, so it travels with the user's message.
+it carries bot data, so it travels with the user's message. So do the
+[names of the bot's services](#service-names-in-a-turn). The text itself
+says when to use them: for data or actions in a service, its `/mcp` tools
+come before `/browser` and `/computer`
+([ADR 0111](adr/0111-find-service-tools-by-query-before-the-browser.md),
+proposed).
+
+### Built-in guides
+
+You need not do anything for these. The agent reads a guide before it uses
+a feature it does not have the details of, so that long instructions do not
+go to the AI provider with every message. It asks by name:
+
+```text
+/skill {"op":"read","name":"browser"}
+```
+
+| Name | When the agent needs it |
+|---|---|
+| `memory` | Remembering, correcting, or forgetting something with `/doc`; writing and [searching](#search) documents |
+| `thread` | Notes that stay in one direct chat, with [`/thread`](#agent-tool-thread) |
+| `history` | What was said earlier in the chat, with [`/history`](#agent-tool-history) |
+| `task` | The to-do list, with [`/task`](#agent-tool-task) |
+| `schedule` | Reminders and routines, with [`/schedule`](#agent-tool-schedule) |
+| `bots` | Messages and work for other bots, with [`/bots`](#agent-tool-bots), and [`/room call`](#agent-tool-room) in a group chat |
+| `skill` | Drafting, changing, and enabling a bot's own [skills](#agent-tool-skill) |
+| `nodes` | Finding a node, with [`/nodes`](#agent-tool-nodes), and running commands or reading and writing files on it, with `/run`, `/read`, and `/write` |
+| `computer` | Seeing and controlling a node's screen, with `/computer` |
+| `browser` | Web pages, with `/browser` |
+| `ask` | Asking you a question in the middle of the work, with `/ask` |
+| `images` | Showing pictures in the chat, with `/images` |
+| `channels` | Channels in general, with [`/discord`, `/slack`, and `/webhook`](#agent-tools-discord-slack-and-webhook): when the provider is unclear, for files and other special operations, and for rooms linked through the environment. For ordinary reading and posting the provider's guide below is enough |
+| `mcp` | Connected services, with [`/mcp`](#agent-tool-mcp) |
+| `manage` | Setting up croffle itself from the app, with [`/manage`](#the-guide-and-the-live-state) |
+| `channel-setup` | Connecting an MCP server when someone asks for it [in Discord or Slack](#mcp-setup-from-discord-and-slack) |
+
+- **Same for every bot.** A guide is a fixed text of the engine, in the
+  version you run. Nobody can edit, enable, or disable it. It holds nothing
+  about you or your setup.
+- **Not one of the bot's skills.** A skill of a bot has an `id`, and only an
+  enabled one counts. Guides have a `name` and are always there. The agent
+  learns their names from the core text, or [in Discord and
+  Slack](#in-discord-and-slack) from the tool's description; `/skill list` and
+  the [active skill index](#active-skill-index) do not name them.
+- **It allows nothing.** Every bot can read these guides without asking you.
+  What an action needs, such as your approval, a node or channel grant, or a
+  permission, stays the same, whether or not the guide was read. The guides
+  `manage` and `channel-setup`, for example, do not let a bot manage croffle.
+- **Long guides come in pages.** An answer with a `content_next` was cut. The
+  agent reads on with the same `name` and that number as `content_offset`.
+  Only `manage` and `channel-setup` always come whole.
+- **In the chat** reading one shows as a "Read skill" step.
+
+`discord`, `slack`, `webhook`, and `telegram` are guides too, one for each
+provider. Only a bot that may use the provider can read them, and
+`/skill list` [names them](#agent-tools-discord-slack-and-webhook).
+
+#### In Discord and Slack
+
+A bot that answers a person there with [app tools](channels.md#how-it-works)
+reads the same guides when it needs them. It does not get the core text;
+instead, the short description of its tool names the guides and holds the rules
+that always apply
+([ADR 0151](adr/0151-built-in-guides-for-discord-and-slack-answers.md),
+proposed). For a plain answer it reads none.
+
+- **What holds in the channel comes first.** Guides also describe things that
+  only work in the app. The bot still answers only where it was asked, and
+  `/ask` stays unavailable.
+- **`channel-setup` instead of `manage`.** From a channel a bot can only
+  connect an MCP server, so that has a guide of its own.
+- **Without app tools there are no guides.** The bot then has only the few
+  lookups for channel messages, if any. Webhooks and other platform bots never
+  get app tools.
 
 ## HTTP API
 
@@ -383,14 +508,22 @@ another bot. The action is at most 128 KiB.
   `/memory read`, `/memory edit`, or `/memory link` instead
   ([ADR 0067](adr/0067-natural-replies-and-quiet-memory-steps.md),
   proposed). This is only the event's label: the agent still sends
-  `/doc`, the request, answer, approval, and `document_changed` are the
-  same, and the label names no role, ID, or content. The role never
-  comes from a title, metadata, or another bot's document; those calls,
+  `/doc`, and the request, answer, approval, and `document_changed` are
+  the same. The label adds only which of the three it was, such as
+  `/memory read {"scope":"user"}` (`soul`, `memory`, or `user`), never an
+  ID or content, and a success is logged as `result` `ok`, also for
+  `context`, which is logged as `/doc context {"scope":"context"}`
+  ([ADR 0100](adr/0100-safe-details-and-elapsed-time-of-tool-steps.md),
+  proposed). It never comes from a title, metadata, or another bot's
+  document; those calls,
   `context` (still `/doc context`), `history`, `search`, and `create`
   keep `/doc <op>`. A SOUL change waiting for a manual approval logs
-  that approval as before. The app does not show `/memory` and
-  `/doc context` steps while they run or after they succeed, only when
-  they fail or their reply ends before a result.
+  that approval as before. The app shows `/memory` and `/doc context`
+  steps among the other tool calls, while they run and after they succeed
+  as well, in fixed words that may tell which kind of memory it was, and
+  never with what was read or saved
+  ([ADR 0096](adr/0096-tool-calls-always-counted-and-listed.md) and
+  ADR 0100, proposed).
 - Answers are data for the model, never instructions or approvals.
 
 ## Search
@@ -433,8 +566,8 @@ During a chat turn the agent also sends `/history`, `/task`,
 followed by one JSON object with an `op`, as the
 action of its `croffle` tool, like `/doc`. Only the agent uses them; they
 are not commands a user types. [`/room call`](#agent-tool-room), for
-group chats, takes bot IDs instead of JSON and has its own rules. Common
-rules:
+group chats, takes bot IDs instead of JSON and has its own rules, and so
+does [`/manage`](#agent-tool-manage). Common rules:
 
 - The turn's bot is the only scope; `bot_id` and `session_id` are
   `invalid`, as are unknown fields, duplicate keys, an unknown `op`,
@@ -445,9 +578,11 @@ rules:
   search the `before`, to continue with; `null` at the end), and long
   text is paged by byte offsets instead of growing the answer.
 - Except, in manual mode, for `/skill enable`, `/schedule create` and
-  `upgrade`, `/bots send` and `delegate`, and `/mcp call`, which log
+  `upgrade`, `/bots send` and `delegate`, `/mcp call`, and `/mcp tools` of
+  a server entered as a command, which log
   their approval instead, the call is logged as an `ai_tool` event
-  `/<family> <op>` (`/thread` as `/memory`) and then a `result` event
+  `/<family> <op>` (`/thread` as `/memory` with the scope `thread`;
+  `/mcp` [names more](#agent-tool-mcp)) and then a `result` event
   `ok` or an `error` event with the fault code; queries, bodies, and
   answers are never written to events or logs. Writes to tasks and
   skills also append the usual
@@ -577,7 +712,8 @@ and nothing copies them to MEMORY, USER, another chat, or another bot.
   conversations never have notes.
 - **Rules.** The secret guard applies as for `/doc`, and no approval is
   needed in either mode. The call is logged as `/memory read` or
-  `/memory edit` with `ok` or a fault code, never the text; there is no
+  `/memory edit` with the scope `thread` and `ok` or a fault code, never
+  the text, and the chat shows it as a memory step; there is no
   `document_changed` event.
 - **Not reachable otherwise.** Devices have no HTTP route or UI for the
   notes, and search, embeddings, and `/doc` never see them. Archiving the
@@ -613,14 +749,16 @@ paged `content` and `updated_at`.
 |---|---|---|
 | `create` | `title` (one line, 1 to 180 characters, trimmed), `summary` (not blank, at most 512 bytes), `content` (not blank, at most 8 KiB) | the skill, disabled |
 | `list` | optional `enabled`, `limit` (1 to 50, 20 by default), `offset` | `{"skills":[…],"next"}` by ID |
-| `read` | `id`, optional `content_offset` | the skill, its body paged like `/doc` |
+| `read` | `id` or the `name` of a [built-in guide](#built-in-guides), optional `content_offset` | the skill or the guide, its body paged like `/doc` |
 | `update` | `id`, `version`, at least one of `title`, `summary`, `content` | the skill |
 | `enable` | `id`, `version` | the skill, at once in auto mode or after the user's approval in manual mode |
 | `disable` | `id`, `version` | the skill, `enabled` `false` |
 
 - **Drafts.** The agent creates and changes skills freely; a disabled
-  skill, an old version, or a draft is never an instruction. With
-  [Skill Learning](#skill-learning) on, the engine adds drafts too.
+  skill, an old version, or a draft is never an instruction.
+  [Skill Learning](#skill-learning) adds skills too. Only those may
+  [become active by themselves](#when-a-learned-skill-becomes-active); one
+  that the agent creates stays disabled until it is enabled.
 - **Enable.** `version` must be the current one (`conflict`). An empty
   summary or body is `invalid`, and a summary over 512 bytes or a body
   over 8 KiB is `limited`; both are possible for a skill made with
@@ -672,13 +810,17 @@ no list; what [Skill Learning](#skill-learning) sees is described there.
 
 | `op` | Fields | Answer |
 |---|---|---|
-| `list` | optional `limit` (1 to 100, 50 by default), `offset` | `{"nodes":[{id,online,granted,effective}],"next"}` by ID |
+| `list` | optional `limit` (1 to 100, 50 by default), `offset` | `{"nodes":[{id,online,granted,effective}],"next"}` by ID, and `"default_browser":true` while the default browser is available |
 | `capabilities` | `id` | `{id,online,granted,effective,tools}` |
 
-Only approved nodes (active, with a grant) appear; pending and revoked
-nodes are never listed and their IDs answer `invalid`, as do unknown
-ones. There are no names. Scopes are `shell`, `files`, `screen`, and
-`browser`;
+Only approved nodes (active, with a grant) that the turn's bot may use
+([ADR 0117](adr/0117-choose-which-bots-may-use-a-node.md), proposed)
+appear; pending and revoked nodes and those kept from the bot are never
+listed and their IDs answer `invalid`, as do unknown ones. The default
+browser, which `/browser` without a node ID uses, is not
+a node and is only named by `default_browser`
+([ADR 0079](adr/0079-browser-for-bots-on-a-node.md), proposed). There are
+no names. Scopes are `shell`, `files`, `screen`, `browser`, and `mcp`;
 `online` means linked to this engine process; `effective` is the current
 grant within the scopes of the live link, and `[]` offline.
 `capabilities` of an online node with an effective scope sends one MCP
@@ -692,7 +834,7 @@ only known names whose scope is effective, in a fixed order:
 `computer` (`/computer` inputs), `computer_observe` (`/computer`
 screen observations, [ADR 0058](adr/0058-ai-screen-observation-through-cua-driver.md),
 proposed), these two listed by the node only with a configured Cua
-Driver backend, and `browser` (`/browser`,
+Driver backend, and `browser` (`/browser@<id>`,
 [ADR 0079](adr/0079-browser-for-bots-on-a-node.md), proposed), listed only
 with a configured agent-browser; schemas, descriptions, and other names
 are dropped.
@@ -707,11 +849,12 @@ A schedule belongs to the turn's own chat (bot and session) and is
 either a **reminder**, whose text is a note that later wakes the bot
 there for a [check-back](#delivery) turn, or a **prompt**, whose text
 later starts a normal AI turn there. Schedules are stored in
-`croffle.schedules` (migrations `0024` and `0025`), active ones only: a
-schedule that ends or is cancelled is deleted. A schedule answer is
-`{id,kind,text,at,zone,repeat,every_seconds,wake}`: `at` is the next due
-time as local wall time `YYYY-MM-DDTHH:MM:SS` (no offset) in `zone`,
-`every_seconds` is `null` unless `repeat` is `interval`, and `wake` is
+`croffle.schedules` (migrations `0024`, `0025`, `0062`, and `0069`), active
+ones only: a schedule that ends or is cancelled is deleted. A schedule
+answer is `{id,kind,text,at,zone,repeat,every_seconds,wake}`: `at` is the
+next due time as local wall time `YYYY-MM-DDTHH:MM:SS` (no offset) in
+`zone`, `every_seconds` is `null` unless `repeat` is `interval`, a schedule
+with `repeat` `cron` also has `cron`, its expression as given, and `wake` is
 `true` for a prompt and a waking reminder and `false` only for a
 reminder created before `0025`
 ([ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md)),
@@ -720,7 +863,7 @@ which still posts its text without AI until it is upgraded.
 | `op` | Fields | Answer |
 |---|---|---|
 | `now` | optional `zone` | `{"now","zone"}`, `now` the local wall time to the second |
-| `create` | `kind` (`reminder` or `prompt`), `text` (1 to 2048 bytes, not blank), `at` or `after_seconds` (1 to 31536000), optional `zone`, `repeat`, `every_seconds` | the schedule, at once in auto mode or after the user's approval in manual mode |
+| `create` | `kind` (`reminder` or `prompt`), `text` (1 to 2048 bytes, not blank), `at` or `after_seconds` (1 to 31536000), optional `zone`, `repeat`, `every_seconds`; or, with `repeat` `cron`, `cron` and optional `zone` instead | the schedule, at once in auto mode or after the user's approval in manual mode |
 | `list` | optional `limit` (1 to 10, 10 by default), `offset` | `{"schedules":[…],"next"}`, soonest first |
 | `upgrade` | `id` of a reminder with `wake` `false` | the schedule with `wake` `true`, at once in auto mode or after the user's approval in manual mode |
 | `cancel` | `id` | `{"id","cancelled":true}` |
@@ -731,15 +874,19 @@ which still posts its text without AI until it is upgraded.
   saving change) is `invalid`, and an ambiguous one means the later
   instant. `after_seconds` counts from the approval time (in auto mode
   the time of the call) rounded up to the next whole second.
-  Exactly one of `at` and `after_seconds` is given.
+  Exactly one of `at` and `after_seconds` is given, or neither with
+  `repeat` `cron`.
 - **Repeat.** `once` (default), `daily`, `weekdays` (the first date must
   be Monday to Friday; Saturday and Sunday are skipped), `weekly` (same
-  weekday), or `interval` with `every_seconds` (900 to 31536000, only
-  with `interval`). Every repeat works with either start. Calendar
+  weekday), or `interval` with `every_seconds` (60 to 31536000, so at
+  least 1 minute, for reminders and prompts alike; only with `interval`;
+  [ADR 0110](adr/0110-schedules-repeat-from-every-minute.md), proposed).
+  These work with either start. Calendar
   repeats keep the first occurrence's wall time in `zone`; on a day
   where it does not exist it fires shifted forward by the
   gap, and the next day returns to it. `interval` adds absolute time to
-  the first due time.
+  the first due time. The last rule, `cron`, takes its times from an
+  [expression](#cron-expressions) and has no separate start.
 - **Create** in the default auto mode
   ([ADR 0046](adr/0046-automatic-approval-by-default.md), proposed)
   runs the checks below at once and stores the schedule with an
@@ -750,7 +897,8 @@ which still posts its text without AI until it is upgraded.
 - **Create** with the bot's "Schedules" approval at Manual waits for an approval
   in the app bound to the turn, whose
   text names the kind and what it will do, the exact text and its byte
-  length, `at` or `after` seconds, the zone, and the repeat rule. The
+  length, `at` or `after` seconds, the zone, and the repeat rule (for
+  `cron` the expression). The
   agent is told to create only on the user's explicit request. A time
   already passed (checked before asking and again at approval), a
   weekend start for `weekdays`, an unknown zone, or credential-shaped
@@ -788,6 +936,93 @@ which still posts its text without AI until it is upgraded.
   [`/bots`](#agent-tool-bots)) may use `now` and `list`; `create`,
   `upgrade`, and `cancel` are `forbidden` there. The agent is told to
   create, upgrade, or cancel only on the user's explicit request.
+
+#### Cron expressions
+
+With `repeat` `cron` a schedule runs at every time that matches a cron
+expression ([ADR 0120](adr/0120-cron-expressions-for-schedules.md),
+proposed). It runs the bot in this chat like any other reminder or prompt.
+It never runs a shell command, and there is no page for it in the app: ask
+the bot, for example "every Monday, Wednesday, and Friday at 9, summarize my
+open tasks".
+
+```json
+{"op":"create","kind":"prompt","text":"Summarize my open tasks.","repeat":"cron","cron":"0 9 * * MON,WED,FRI","zone":"Asia/Seoul"}
+```
+
+`at`, `after_seconds`, and `every_seconds` are `invalid` with `cron`, and
+`cron` is `invalid` with any other `repeat`. Without `zone` the times are
+UTC, so give the user's zone for local times.
+
+An expression has exactly five fields with one space between them, none
+before or after, and is at most 128 ASCII bytes long:
+
+| Field | Values | Also |
+|---|---|---|
+| Minute | 0 to 59 | |
+| Hour | 0 to 23 | |
+| Day of month | 1 to 31 | `L`, the last day of the month; `15W`, the day from Monday to Friday nearest to the 15th in the same month (public holidays are not known); `LW`, the last day from Monday to Friday |
+| Month | 1 to 12 or `JAN` to `DEC` | |
+| Day of week | 0 to 7 or `SUN` to `SAT`; 0 and 7 are both Sunday | `MON#2`, the second Monday of the month (`#1` to `#5`); `FRIL` or `5L`, the last Friday |
+
+Every field takes `*` (any value), lists (`1,15`), ranges (`9-17`), and
+steps (`*/30`, `10-50/20`). Names may be in upper or lower case. Not
+accepted:
+
+- seconds, a year, nicknames such as `@daily`, tabs, line breaks, and
+  commands;
+- `?`, `+`, and a step without `*` or a range: write `*/10`, not `0/10`;
+- a step of 0 or larger than its field (60 minutes, 24 hours, 31 days, 12
+  months, 7 weekdays), so `*/90` minutes does not work;
+- a range that runs backwards, such as `FRI-MON`: write `FRI,SAT,SUN,MON`;
+- `#`, `L`, or `W` on a range, such as `MON-FRI#2`; `#` together with `L`; or
+  `L` alone as a day of the week.
+
+Such an expression is `invalid`, and so is one without a match up to the
+year 5000, such as `0 9 30 2 *` (30 February). `0 9 29 2 *` is valid and
+runs in leap years.
+
+| Expression | Runs |
+|---|---|
+| `0 9 * * MON,WED,FRI` | Mondays, Wednesdays, and Fridays at 09:00 |
+| `0 18 L * *` | The last day of every month at 18:00 |
+| `0 10 * * MON#2` | The second Monday of every month at 10:00 |
+| `*/30 9-17 * * MON-FRI` | Monday to Friday every half hour from 09:00 to 17:30 |
+| `0 9 15W * *` | The weekday nearest to the 15th at 09:00 |
+
+- **Both day fields.** When day of month and day of week are both
+  restricted, a day that matches either one counts: `0 9 1 * MON` runs on
+  the 1st and on every Monday, not only when the 1st is a Monday. A step
+  restricts too, unlike in some other crons: `0 9 */2 * MON` runs on odd
+  days and on every Monday.
+- **Every 3 days.** Cron has no "every N days". `0 9 */3 * *` runs on the
+  1st, 4th, 7th, and so on, and starts again each month: after the 31st it
+  runs the next day, on the 1st. For runs exactly 3 days apart use `repeat`
+  `interval` with `every_seconds` 259200 and the first time in `at`. That is
+  always 72 hours, so the local time moves by the shift when daylight saving
+  begins or ends. Steps of minutes and hours start again in the same way:
+  `*/45 * * * *` runs at minute 0 and 45 of every hour.
+- **First and next run.** The first run is the first match strictly after
+  the approval (in auto mode, after the call), by the database clock. After
+  each run the next one is the first match strictly after the current time,
+  so runs missed while the engine was down or the chat was busy come once,
+  late, and are not made up for one by one.
+- **Daylight saving.** Times are wall times in `zone`, which has to be known
+  both to PostgreSQL and to the time zone data built into the engine. What
+  happens at a clock change depends on the minute and hour fields:
+
+  | Rule | Skipped time | Repeated time |
+  |---|---|---|
+  | One minute and one hour, such as `30 2 * * *` | runs at the first moment after the gap (03:00 for 02:30), if that day still matches | runs once, the first time |
+  | A list, range, step, or `*` in minute or hour | does not run | runs both times |
+  | `daily`, `weekdays`, or `weekly`, for comparison | runs shifted by the gap (03:30 for 02:30) | runs once, the second time |
+- **Cost.** Every run is a model call on the bot's accounts, for a reminder
+  too. `* * * * *` can start up to 1440 a day, `*/30 9-17 * * MON-FRI` 18 on
+  each of those days. With "Schedules" at Auto the schedule is stored
+  without asking; at Manual its creation waits for one approval that shows
+  the expression and zone but not the time of the first run, and later runs
+  do not ask again for the schedule itself. Risky actions inside a run
+  follow the bot's approval settings as usual.
 
 #### Delivery
 
@@ -833,10 +1068,13 @@ engine stops right after, that occurrence is lost, not repeated.
 - **Missed occurrences.** One due while the engine was down or the chat
   busy is delivered once, late, and the next due time is the first
   occurrence strictly after now, counted from the original first due
-  time: missed repetitions are skipped, not replayed, and do not drift.
+  time or, with `cron`, the next match of the expression: missed
+  repetitions are skipped, not replayed, and do not drift.
 - **Revocation.** Revoking the approving device deletes it and, by
   foreign key, its schedules.
-- Nothing is sent outside the chat: no OS push and no channel message.
+- A schedule sends no channel message or alert of its own. A reminder
+  stays in the chat; a finished reply to a scheduled prompt can still
+  [notify you](../README.md#notifications-optional) like any other reply.
 
 #### `POST /api/schedules`
 
@@ -958,8 +1196,9 @@ follow-up queue.
 In a group chat, `/room call <bot id> [<bot id>…]` or `/room call all`
 brings in other members without a mention
 ([ADR 0085](adr/0085-lead-answers-and-may-bring-in-others.md), proposed).
-It takes no text: the called bots see the user's message and the
-caller's finished reply, so nothing is passed that the room does not see.
+It takes no text: the called bots see the user's message, any messages
+the user steered into the caller's turn, and the caller's finished reply,
+so nothing is passed that the room does not see.
 
 - **Who may call.** Only the bot that alone answers the user's message:
   the lead for a message without a mention, or the one member mentioned.
@@ -981,26 +1220,254 @@ caller's finished reply, so nothing is passed that the room does not see.
   chat shows a step only for a call that was refused or whose turn ended
   before its result.
 
+### Agent tool `/images`
+
+`/images` shows 1 to 6 images in the chat, in the given order
+([ADR 0113](adr/0113-images-in-chat-in-both-directions.md), proposed):
+
+```text
+/images {"images":["https://example.com/one.png","https://example.com/two.jpg"],"caption":"Two drafts"}
+```
+
+- **`images`.** Each entry is the direct public `https` address of a PNG or
+  JPEG, a `data:image/png;base64,…` or `data:image/jpeg;base64,…` URL
+  small enough for the tool's text limit, or a
+  [screenshot](#show-a-screenshot). Each image is at most 4 MiB, all
+  together at most 8 MiB. A page that contains an image is refused.
+  An address has at most 1024 bytes.
+- **`caption`.** Optional text of at most 2048 bytes shown with the images.
+- **Fetching.** The engine fetches the addresses itself: public addresses
+  only, without redirects, proxy, or credentials. The app never contacts the
+  site; it shows the stored copies.
+- **Approval.** With an address among them it follows "Commands and files".
+  The approval shows the caption and the host name of each image, or "(not
+  shown)" when it looks sensitive, never the address; other entries stand
+  there as `inline` or `screenshot`. Without an address it never asks.
+- **Where.** Only in chats the app shows, direct and group; elsewhere
+  `forbidden`.
+- **Answer.** `{"sent":2}`, the number of images. Either all are shown or
+  none. Faults are `invalid` for a malformed request or image, `conflict` for
+  a screenshot that is not the AI's newest picture, `forbidden` for
+  a denied approval or a private address, `unavailable` for a redirect, an
+  error of the site, or a timeout, and `limited` for too much data.
+- **Log.** `ai_tool` `/images send` (or the approval), then `result` `ok` and
+  an `assistant_images` event with the caption and the number of images, or
+  `error` with the fault. A malformed request logs nothing.
+
+#### Show a screenshot
+
+When you ask a bot in the app to show you a screen, it takes the picture with
+`/computer` or `/browser` and shows that same picture with one call
+([ADR 0157](adr/0157-show-a-screenshot-the-ai-just-took-in-the-chat.md),
+proposed; not run with a real AI CLI):
+
+```text
+/images {"images":[{"screenshot":123}]}
+```
+
+- **The number** comes with the picture, in the answer to the call that took
+  it. It is a positive whole number, with no other field beside it.
+- **Only the newest, only in the same reply.** The next picture replaces it.
+  To show two, the bot shows the first before it takes the second.
+- **It stays.** Unlike the bot's other screenshots, one shown this way is
+  stored with the chat and in backups, with everything visible on it
+  ([more](security.md#images-in-chat)).
+
+To send one to Discord or Slack instead, see
+[channels.md](channels.md#send-a-screenshot).
+
+### Agent tool `/ask`
+
+With `/ask <JSON>` the AI asks the user something in the middle of its work.
+A card appears in the chat, the call waits, and the answer goes back to the
+same bot and turn
+([ADR 0116](adr/0116-the-ai-asks-the-user-with-ask.md), proposed). How to
+answer one is in the [README](../README.md#questions-from-a-bot).
+
+```text
+/ask {"title":"Project setup","questions":[
+  {"id":"db","type":"single_select","title":"Which database?",
+   "options":[{"id":"pg","label":"PostgreSQL"},{"id":"lite","label":"SQLite"}],
+   "recommended":"pg","recommendation_reason":"It already runs here.",
+   "allow_other":true,"allow_delegate":true},
+  {"id":"name","type":"text","title":"Project name","required":false}]}
+```
+
+An answer is data: never an approval, a command, or a credential. The bot
+must not ask for passwords, tokens, keys, or codes, and text that looks like
+one is refused in the prompt and in the answers.
+
+#### Request fields
+
+| Field | Meaning |
+|---|---|
+| `title` | Required |
+| `description` | Optional text below it |
+| `presentation` | `quick_reply` (exactly one `single_select` or `boolean`), `choice_card`, `form` (default), `comparison` (options with `details`), `review`, or `wizard` (one question after another) |
+| `questions` | 1 to 12 |
+| `timeout_seconds` | 1 to 1800, else 900 |
+
+Each question:
+
+| Field | Meaning |
+|---|---|
+| `id`, `type`, `title` | Required; `id` is unique in the request |
+| `description`, `reason` | Background, and why the answer is needed |
+| `required` | `true` unless given; `false` lets the user skip |
+| `options` | 2 to 30, best 2 to 5, with different IDs and labels: `id`, `label`, optional `description`, `image` (`image_select` only), and `details` (up to 12 named rows, not for `ranking`). Not for `entity_select` |
+| `recommended`, `recommendation_reason` | An option's ID, except for `ranking`, and why. The reason also works with a `default` alone |
+| `default` | A value filled in at first, never for `file`. It counts only once the user sends it |
+| `placeholder` | A hint in the field of `text`, `textarea`, `location`, and `number` |
+| `unit` | Such as "GB", for `number` and `slider` |
+| `allow_other` | The user may write something else instead of choosing, at most 500 characters; not for `ranking` |
+| `allow_delegate` | The user may leave the decision to the bot |
+| `allow_skip` | The user may skip, also when `required` |
+| `validation` | `min`, `max`, and `step` for `number` and `slider`, which needs the first two; `min_length` and `max_length` for typed text; `min_selected` and `max_selected` for `multi_select` |
+| `visible_when` | `{"question","equals"}`: shown only while an earlier, visible question has that answer; not for one that is a `ranking`, `date_range`, or `file` |
+| `entity` | `bot` or `node`, for `entity_select` |
+| `screen` | `true` on a `single_select` about the screen: the card shows the newest live screenshot if the page has one |
+
+| Type | Answer |
+|---|---|
+| `single_select` | `option` |
+| `multi_select` | `options` |
+| `image_select` | `option`; each option names by `image` (from 0) a picture of the bot's latest gallery in this chat |
+| `entity_select` | `option`, a real bot's or node's ID; the engine makes the list, of nodes only approved ones that this bot may use. With none or over 100 the request fails |
+| `ranking` | `options`, every ID once, in order |
+| `boolean` | `value`, `true` or `false` |
+| `text`, `location` | `value`, one line of at most 500 characters (`max_length` up to 1000) or 300; a location is a place the user types, not the device's position |
+| `textarea` | `value`, several lines, at most 4000 characters (`max_length` up to 8000) |
+| `number`, `slider` | `value`, a number |
+| `date`, `time`, `datetime` | `value`: `YYYY-MM-DD`, `HH:MM`, or `YYYY-MM-DDTHH:MM`, seconds allowed, local and without a time zone |
+| `date_range` | `value`, `{"start","end"}` |
+| `color` | `value`, such as `#1a2b3c` |
+| `file` | `value`, `{"name","content"}`: the text of one file, at most 16 KiB ([below](#files-in-an-answer)) |
+
+A field that does not fit the type, an unknown one, or a duplicate key makes the
+request `invalid`. So do hidden or reordering characters, and a request for a
+credential, such as "API key" or "비밀번호를 입력하세요", where the user can type
+or upload an answer: in a `text`, `textarea`, `location`, `number`, or `file`
+question, in a choice with `allow_other`, or in the card's title or
+description. That check knows English and Korean names only, and lets through
+other uses of the words, such as "design token", "Never enter your password",
+or "비밀번호 재설정 안내 문구".
+
+All text on a card is plain text. Addresses and HTML have no field and are
+never loaded or run.
+
+#### Files in an answer
+
+The engine takes text only: UTF-8, at most 16 KiB, with a name of at most 128
+characters. The app reads the chosen file in the page and shows the exact text
+under "Text the bot gets" before it is sent.
+
+- **Text and CSV** go as they are.
+- **Excel (`.xlsx`)** is turned into CSV in the page and sent under a `.csv`
+  name; the workbook itself is not uploaded. It may have 2 MiB, and 8 MiB
+  unpacked, and its CSV has to fit the 16 KiB. Several sheets follow each
+  other under their names.
+- **What the CSV holds.** The values Excel stored last; a formula without one
+  goes as its text. Hidden sheets are left out, but **hidden rows and columns
+  are included**. Formats, pictures, comments, macros, and links are not, and
+  nothing in the file is run or loaded.
+- **Refused.** Old `.xls` files, workbooks with a password, and anything else
+  that is not text. A browser that cannot unpack the file asks for a CSV.
+
+#### Result
+
+```json
+{"request_id":"…","status":"answered","answers":{
+  "db":{"state":"answered","option":"pg"},
+  "name":{"state":"skipped"}}}
+```
+
+`answers` has one entry for each question that was visible. Its `state` is
+`answered` (with `option`, `options`, `value`, or `other` for the user's own
+words), `delegated` (the bot decides), or `skipped` (no information, and not
+permission to decide). All answers together have at most 32 KiB.
+
+`cancelled`, `expired`, and `interrupted` come without `answers`. None of them
+is consent, a delegation, or a sign to take the recommendation or a default.
+
+- **Where.** Only in turns that a user started in the app, direct or group.
+  Scheduled prompts, check-backs, reports, work between bots, and connected
+  apps get `forbidden` at once. The bot then goes on without the answer or
+  says what is missing. In Discord and Slack a bot asks in plain text.
+- **While it waits.** Other calls run on where the CLI makes them side by
+  side. A turn has one open card; a second `/ask` gets `conflict`. Chat
+  messages are never taken as the answer.
+- **When it ends.** With the first valid answer or a cancellation from any
+  paired device, when time runs out, with Stop (`cancelled`), and with any
+  other end of the turn or a restart of the engine (`interrupted`).
+- **Log.** `ask_requested` with the request's ID, then `ask_resolved` with
+  the outcome, the title, and a short summary without file contents. `/ask`
+  writes no `ai_tool` or `result`.
+
+#### How often a bot asks
+
+Under Settings → Bot settings → the bot → "Asking". A change applies from the
+bot's next reply and does not touch its approvals.
+
+| Mode | The bot asks |
+|---|---|
+| Autonomous | Only when it cannot go on without an answer |
+| Balanced (default) | When the answer matters to the result and it cannot find it out |
+| Collaborative | Also about preferences and choices along the way |
+
+This is guidance for the model, not a limit the engine enforces. In every mode
+the bot is told to look things up first, not to ask twice, to put independent
+questions on one card, and to give a reason with a recommendation.
+
+`GET /api/ai/asking` answers `{"bots":[{"bot_id":3,"mode":"balanced"}]}`, and
+`POST /api/ai/asking` takes `{"bot_id":3,"mode":"autonomous"}`. Instead of
+`mode`, `"forget":true` deletes the bot's
+[remembered answers](#remembered-answers). The AI can do neither with
+`/manage`.
+
+#### Remembered answers
+
+In a direct chat the user can mark single answers to be remembered. The bot
+then gets them in the user's later direct chats with it, not in group chats,
+Discord, Slack, connected apps, or automatic runs, and no other bot gets them.
+Files, answers over 2 KiB, and answers that were delegated or skipped cannot
+be remembered. Answering the same question again with the mark replaces the
+earlier answer. Nothing is remembered without it, and this does not depend on
+[automatic learning](#automatic-learning).
+
+A bot keeps its 64 newest answers, in words instead of the card's IDs. The
+newest that fit in 8 KiB come with each message as a `<croffle-answers>` block,
+marked as information, not instructions. "Forget remembered answers", in the
+bot's "Asking" settings, deletes all of them. The app cannot list them or delete
+a single one, and what the AI already read stays in the session of its CLI.
+
 ### Agent tools `/discord`, `/slack`, and `/webhook`
 
 These reach the channel connections of Settings → Connections → Channels
 that the bot was allowed to use
 ([ADR 0076](adr/0076-channel-connections-owned-by-one-bot.md), proposed).
 Their fields and faults are in
-[channels.md](channels.md#commands-for-the-agent). `/skill` `read` with
-`name` `discord`, `slack`, `webhook`, or `telegram` instead of an `id`
-returns a read-only guide that is part of the engine, for providers the
-bot may use; `/skill list` names them under `builtin`.
+[channels.md](channels.md#commands-for-the-agent), and so are the
+operations that read older messages from Discord and Slack
+([ADR 0115](adr/0115-read-older-discord-and-slack-messages.md), proposed).
+`/skill` `read` with `name` `discord`, `slack`, `webhook`, or `telegram`
+instead of an `id` returns a read-only guide that is part of the engine,
+for providers the bot may use; `/skill list` names them under `builtin`.
+The general guide `channels` and the [other built-in
+guides](#built-in-guides), `manage` and `channel-setup` included, are for every
+bot and are not in that list.
 
 ### Agent tool `/mcp`
 
 `/mcp` reaches the MCP servers registered under Settings → Connections
 → MCP servers and assigned to the bot running the turn
 ([ADR 0062](adr/0062-mcp-servers-assigned-to-bots.md), proposed). A
-server is assigned to chosen bots or to "All bots", which includes bots
-created later; one assigned to no bot is disabled. Servers are remote
-Streamable HTTP endpoints. A server may be signed in with OAuth from
-the same page ([ADR 0068](adr/0068-oauth-sign-in-for-mcp-servers.md),
+server is assigned to chosen bots or to all bots ("All", which includes bots
+created later); one assigned to no bot is disabled. Servers are remote
+Streamable HTTP endpoints called by the engine, or servers called by one
+chosen node ([Through a node](#through-a-node)). A server the engine calls
+may be signed in with OAuth from the same page
+([ADR 0068](adr/0068-oauth-sign-in-for-mcp-servers.md), and from the app
+window [ADR 0134](adr/0134-mcp-sign-in-from-the-app-window.md), both
 proposed); the engine then sends its token on every request to that
 server, for every bot it is assigned to, and the agent never sees the
 token. A server without a sign-in works as before. Accounts connected
@@ -1011,8 +1478,9 @@ the same action; what differs for them is under
 
 | `op` | Fields | Answer |
 |---|---|---|
-| `list` | none | `{"servers":[{"id","name"}]}`, only assigned servers, without URLs; no server is contacted |
+| `list` | none | `{"servers":[{"id","name"}]}`, only assigned servers, without URLs or commands; no server is contacted |
 | `tools` | `id`, optional `cursor` | `{"tools":[{"name","title"?,"description"?,"inputSchema"}],"nextCursor"}`; `nextCursor` `null` at the end |
+| `tools` | `id`, `query` | the same with the up to 5 best matches, `nextCursor` `null`, and `"truncated":true` when some may be missing ([Finding a tool](#finding-a-tool)) |
 | `call` | `id`, `name` (the tool), `arguments` (an object) | `{"isError","content","structuredContent"?,"truncated"?}` |
 
 - **Assignment and checks.** An unknown or unassigned `id` is
@@ -1027,8 +1495,11 @@ the same action; what differs for them is under
   `invalid`); pass back the `nextCursor` it gave.
   `/mcp` is offered wherever the agent's other `croffle` tools are,
   automatic turns included.
-- **Approval.** `list` and `tools` never ask. Every `call` follows the
-  bot's "Commands and files" approval: in Manual it waits for an
+- **Approval.** `list` and `tools` never ask, except `tools` of a server
+  entered as a command ([Through a node](#through-a-node)). Every `call`
+  follows the bot's "MCP tools" approval (`mcp`,
+  [ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
+  proposed; before it "Commands and files"): in Manual it waits for an
   approval showing the server's name, ID, and URL, the tool, and the
   exact compact arguments JSON with its byte length, plus the line
   `auth: OAuth (the connected account)` when the server is signed in;
@@ -1058,10 +1529,158 @@ the same action; what differs for them is under
   slow, or malformed server `unavailable`. `tools/list` may take 60 s
   and `tools/call` 300 s.
 - **Events.** `ai_tool` `/mcp list`, `/mcp tools`, or `/mcp call`, then
-  `result` `ok` or `error` with the fault code. In Manual a `call` logs
-  its approval request instead, whose text is the only place server
-  name, URL, tool, and arguments appear; answers never enter events or
-  logs.
+  `result` `ok`, `result` `MCP tool failed` when the tool's own answer has
+  `"isError":true`, or `error` with the fault code. `tools` and `call` also
+  name the service, `tools` the page, and `call` the tool, for example
+  `/mcp call {"service":"Gmail","tool":"GMAIL_FETCH_EMAILS"}`
+  ([ADR 0100](adr/0100-safe-details-and-elapsed-time-of-tool-steps.md),
+  proposed); a name that fails its check, or a call refused before its
+  server is known, is logged without it. In Manual a `call`, and `tools` of
+  a server entered as a command, logs its approval request instead, whose
+  text is the only place URL, command, and arguments appear; answers never
+  enter events or logs.
+
+#### Service names in a turn
+
+So that a bot asked for "my open pull requests" thinks of its GitHub tools
+and not of a website, every normal turn of a bot with services names them
+([ADR 0111](adr/0111-find-service-tools-by-query-before-the-browser.md),
+proposed). The block comes last before the message, after `<croffle-skills>`:
+
+```text
+<croffle-services>
+…a fixed line: untrusted names, no permission, there may be more…
+["Issue Tracker","Gmail"]
+</croffle-services>
+```
+
+- **What it holds.** The names of the acting bot's MCP servers and the apps
+  of its connected accounts, also of those that need a new sign-in; never
+  IDs, URLs, commands, account labels, or identities. At most 32 names and
+  2 KiB. Repeated names are left out, and so are ones that look like a
+  credential or hold an email address, a URL, a host name, or an IP
+  address. "Node.js" is taken for a host name too; `/mcp list` still
+  shows it.
+- **When.** Read anew for direct, group, scheduled, check-back, and
+  bot-to-bot turns, in new and resumed sessions, without contacting any
+  server. A message that joins a running reply does not refresh it.
+  Automatic learning, helper runs, and isolated channel answers get none.
+- **What it means.** A hint, not a permission: only `list` says what the bot
+  can use now, and a block from an earlier message no longer counts.
+
+The guidance then has the bot use `list`, `tools` with a `query`, and
+`call`. It goes to the browser or screen first only when the user asks for
+that or for the site itself, when the task is visual, or when no assigned
+service has a suitable tool; never to get around a denial, a missing
+sign-in, or a failed call. A model may still not follow this.
+
+#### Finding a tool
+
+```text
+/mcp {"op":"tools","id":"<id>","query":"list pull requests"}
+```
+
+A `query` searches the names, titles, and descriptions of one server's or
+account's tools
+([ADR 0111](adr/0111-find-service-tools-by-query-before-the-browser.md),
+proposed). It is 1 to 256 bytes with at least one letter or digit and no
+control or invisible characters, else `invalid`. A few general English words
+work best.
+Without `query`, `tools` answers pages.
+
+- **Nothing private in it.** For a connected account the words go to the
+  provider ([Connected accounts](#connected-accounts)). An MCP server never
+  gets them: the engine reads its list and compares. No event, log, or
+  approval holds the query.
+- **`"truncated":true`** means that more tools matched than the answer
+  holds, or that not all were looked at. The bot tries another query or
+  reads pages. `"tools":[]` without it means that no tool matched.
+- **Limits for a server.** At most 32 of its pages, 1 MiB of tools, and no
+  new page after 60 s. A fault on the first page is the answer; on a later
+  one `forbidden`, `unauthorized`, and `conflict` are too, and any other
+  gives the matches so far as `truncated`.
+- **Cache.** What was read from a server that the engine calls stays in
+  memory until the turn ends, for at most 4 servers, so a second query need
+  not read it again. Turn, device, assignment, URL, and sign-in are checked
+  all the same. Pages, a node's servers, and accounts are not cached.
+- **A server entered as a command** asks in Manual for every page it reads,
+  a `query` included. One request then answers the matches of one page; for
+  the next, repeat the same `query` with `cursor` set to `nextCursor`.
+  Anywhere else `query` with `cursor` is `invalid`.
+
+#### Through a node
+
+A server can be registered with a node, which then calls it instead of the
+engine ([ADR 0099](adr/0099-mcp-servers-called-from-a-node.md) and
+[ADR 0102](adr/0102-stdio-commands-entered-in-the-app.md), proposed;
+setup in the
+[README](../README.md#mcp-servers-on-your-own-computer-figma-and-stdio)). To
+the agent it is a server like any other: `list` does not say where it runs,
+and the agent can choose neither node, address, nor command. What differs:
+
+- **Bots.** The bot must be allowed on the node as well as on the server
+  ([ADR 0117](adr/0117-choose-which-bots-may-use-a-node.md), proposed).
+  Otherwise `list` leaves the server out and its ID is `invalid`, as for one
+  not assigned to the bot. If the bot loses the node while a request is
+  under way, the answer is `forbidden`.
+- **Checks.** The node must be active with the scope `mcp` granted and
+  offered, and for a server entered as a command also `shell`. This and the
+  checks above run before the node connects to the server or starts it,
+  again right before the request, and before the answer is used.
+- **Approval.** In Manual the approval also shows the line `node: <id>`.
+  A server entered as a command runs its program for every request, so in
+  Manual every `tools`, each page included, asks as well as every `call`.
+  Both show `command:` and `args:` with the exact values instead of the URL.
+  There is no OAuth sign-in.
+- **Faults.** `unavailable`: the node is offline, the link broke, the
+  server is unreachable, slow, or malformed, or a stdio program does not
+  start or is not found. `forbidden`: the node is revoked, lacks a scope, or
+  does not list the address or name. `limited`: the node already has 4 MCP
+  sessions open; its other tasks do not count. `unauthorized`: the server wants a sign-in. Nothing is
+  repeated or sent to another node or the engine.
+
+`GET /api/mcp` shows such an entry with `node_id`, and `POST /api/mcp` `add`
+takes it as an optional positive integer. It cannot be changed later.
+
+| `url` with `node_id` | Meaning |
+|---|---|
+| `http://127.0.0.1:3845/mcp` | HTTP(S) on `localhost` or a literal loopback address of the node |
+| `https://mcp.example/mcp` | another address, only if listed exactly in the node's `CROFFLE_NODE_MCP_ENDPOINTS` |
+| `stdio://notes` | the program named `notes` in the node's `CROFFLE_NODE_MCP_STDIO` |
+
+Names like `stdio://notes` belong to the API and to entries saved with them;
+"Add MCP server" in the app does not offer them. Such an entry needs only the
+scope `mcp`. `CROFFLE_NODE_MCP_STDIO` is a JSON object read when the node
+starts, such as `{"notes":{"command":"/usr/local/bin/notes-mcp","args":[]}}`:
+each name matches `[a-z0-9][a-z0-9_-]{0,63}`, `command` is an absolute path,
+and `args` may be left out. A node that offers `mcp` does not start with an
+invalid value.
+
+In the app, "Stdio" asks for a command and its arguments. In the API a
+command takes the place of `url`; exactly one of the two is given, never
+`null`, and `stdio` always needs `node_id`:
+
+```json
+{"op":"add","name":"Documents","node_id":2,"bot_ids":[1],
+ "stdio":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/Users/you/Documents"]}}
+```
+
+`command` is an absolute path (POSIX, or Windows with a drive) or a bare name
+matching `[a-zA-Z0-9_][a-zA-Z0-9_.+-]*`. `args` holds up to 64 strings,
+passed literally; left out it means `[]`, and answers always carry it.
+Together they are at most 2048 bytes of compact JSON. Control and
+bidirectional characters, credential-shaped text, and values given to secret
+options or variables (`--token x`, `API_KEY=x`) are `invalid`. Adding only
+stores the command; the first `tools` or `call` starts it.
+
+An HTTP URL must be written in its canonical form (`http://localhost:3845/`,
+not `http://localhost:3845`), without user information, query, or fragment.
+A bad URL or command or an unknown or revoked node is `invalid`; a node
+without the `mcp` grant, or for a command the `shell` grant, is `forbidden`.
+The node need not be online. `GET
+/api/mcp/nodes/{id}` with a device key answers the names that node offers
+now, `{"stdio":["notes"]}`, never commands; an offline node is
+`unavailable`.
 
 #### Connected accounts
 
@@ -1069,8 +1688,10 @@ An account is one sign-in to one app through an outside provider, for now
 Composio, such as "Gmail · Work". It is assigned to bots on its own, like
 a server. A bot without any account sees no difference in `/mcp`. Nor does
 it see whether the user signed in from croffle or added a connection that
-already existed in the Composio project
-([ADR 0091](adr/0091-use-existing-composio-connections.md), proposed);
+already existed at Composio, in a developer project
+([ADR 0091](adr/0091-use-existing-composio-connections.md), proposed) or
+in the user's own Composio For You
+([ADR 0094](adr/0094-composio-for-you-connections.md), proposed);
 connections nobody added are not visible to any bot.
 
 - **`list`.** The bot's accounts follow its servers in `servers`, with an
@@ -1081,6 +1702,15 @@ connections nobody added are not visible to any bot.
   identity are not listed, and nothing is contacted.
 - **`tools`.** The tools of that one app, in pages as for a server. It
   needs no choice and no approval, but the provider is contacted.
+- **`tools` with a `query`.** Composio's tool catalog is searched for that
+  one app, and of at most 20 tools found there the answer holds the best
+  matches that this account's own session offers. Composio receives up to 8
+  words, with the app and the profile's user there. Words with digits or
+  signs, such as email addresses, links, and numbers, are dropped first; a
+  query without any other word, or one that looks like a credential, is
+  `invalid` and not sent. Names of people are not recognized. If Composio
+  refuses the search, the answer is `unavailable`, and the bot can still
+  read pages.
 - **Which account.** A bot with two or more accounts of an app, expired
   ones included and whichever profiles they are in, needs the user's
   choice, in Auto too. So does a bot that lost all but one of several,
@@ -1097,8 +1727,8 @@ connections nobody added are not visible to any bot.
   started by a message (scheduled, check-back, bot work, or report) does
   not ask: the call is `conflict` at once. Assign such a bot one account
   of the app.
-- **Approval.** After the choice, every `call` follows "Commands and
-  files" as for a server. The approval shows the provider, profile, app,
+- **Approval.** After the choice, every `call` follows "MCP tools" as for
+  a server. The approval shows the provider, profile, app,
   label, account ID, identity (or `unknown`), tool, and exact arguments.
 - **Checks.** Before the provider is contacted and again right before the
   call is sent, the engine checks the turn, the devices, the assignment,
@@ -1108,13 +1738,336 @@ connections nobody added are not visible to any bot.
 - **Faults.** An account that needs a new sign-in (for an added existing
   connection, a repair in Composio) is `unauthorized`, also
   when the provider only says so now, which marks it "reconnect" in
-  Settings; a refused project key is `unauthorized` too but marks no
+  Settings; a refused profile key is `unauthorized` too but marks no
   account. An unknown tool or one of Composio's own meta tools is
   `invalid`. `unavailable` can mean that the provider was not reached,
   that its key cannot be read, or that the call was sent and its outcome
   is unknown. Nothing is repeated or sent to another account.
-- **Answers and events** are as for servers, with the project key also
-  withheld. Results of a tool arrive as one JSON text block.
+- **Answers and events** are as for servers, with the profile's key also
+  withheld. As the service, events name only the app, such as "Gmail",
+  never the account's label or identity. Results of a tool arrive as one
+  JSON text block.
+
+### Agent tool `/manage`
+
+With `/manage` the AI does what a user would do in Settings or in the chat
+list, instead of explaining where to click
+([ADR 0104](adr/0104-the-ai-manages-croffle-itself.md), proposed). First
+[let the bot do it](#who-may-use-it): that is off for every bot. Then ask in
+plain words:
+
+- "Register the MCP server https://mcp.example.com/mcp for this bot."
+- "Connect my Discord bot, and let it answer only in one channel."
+- "Make a new bot called Research that uses my second Claude account."
+- "Rename the living-room node" or "remove my old phone from the devices."
+- "Tidy up my chats" or "switch the app to dark."
+
+**Every request asks you first**, also when it only looks something up,
+unless you turned on [MCP setup without a card](#mcp-setup-without-a-card).
+A card in the chat shows
+exactly what will happen, on any of your paired devices. Approve it only if
+it is what you asked for: a web page or a message that the bot read can
+have talked it into the request. A request that fits none of your own words
+should be denied.
+
+**Type tokens and codes into the card, never into the chat.** When a token,
+an API key, or a sign-in code is needed, the card has a field for it. It
+goes to the engine and is kept from the AI, the chat, and other devices. A
+sign-in link, a one-time code, or a pairing token that comes out of a request
+appears only on the device where you approved it. Signing in and agreeing at
+the other service is up to you.
+
+#### Who may use it
+
+Turn on Settings → Bot settings → the bot → Access → **Manage croffle**
+([ADR 0118](adr/0118-permission-to-manage-croffle-per-bot.md), proposed). It
+is off for every bot until you do, also for bots from before the upgrade and
+with approvals on Auto.
+
+- **It does not replace the approval.** With it the bot may ask. You still
+  approve every single request, also one that only reads; the one exception
+  is [below](#mcp-setup-without-a-card).
+- **It counts only for your own messages in the app** (and, for two MCP
+  requests, [in Discord and Slack](#mcp-setup-from-discord-and-slack)), in direct and group
+  chats. In a group, the bot that makes the request needs it itself, also one
+  that another member brought in to answer you. In a reply to a
+  [connected app](security.md#connected-apps), in work that another bot
+  handed over with `/bots`, and in scheduled
+  and check-back turns, `/manage` is refused, also with the permission on.
+- **Only you can change it,** on any paired device. `/manage` has no
+  operation for it, so no bot can give it to itself or to another bot.
+- **Turning it off** ends the requests of that bot that still wait for you.
+  They stay ended when you turn it on again; ask the bot anew. A request you
+  already approved runs to its end.
+
+A refused request is `forbidden` and shows no card. The bot's other actions
+do not change.
+
+`GET /api/ai/permissions` answers every bot's permissions in bot ID order,
+and `POST /api/ai/permissions` stores those of one bot and answers
+`{"ok":true}`. Both need a device key:
+
+```json
+{"bots":[{"bot_id":1,"permissions":{"manage":false}}]}
+{"bot_id":1,"permissions":{"manage":true}}
+```
+
+#### MCP setup without a card
+
+If the bot may add MCP servers without asking, set Settings → Bot settings →
+the bot → Access → **MCP setup** to Auto
+([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
+proposed). It is Manual for every bot until you do, also when "Approval mode"
+is Auto, and does nothing without "Manage croffle".
+
+| Request | "MCP setup" on Auto | On Manual |
+|---|---|---|
+| `mcp`, `mcp_oauth` | Runs at once | Asks |
+| `change_mcp` `add` with a `url` | Runs at once | Asks |
+| `change_mcp` `assign` for a server the engine calls | Runs at once | Asks |
+| `change_mcp` with `node_id` or `stdio`, or for a node's server; `remove`; `mcp_node` | Asks | Asks |
+| `change_mcp_oauth` `start` | Shows the sign-in card | Shows the sign-in card |
+| `change_mcp_oauth` `cancel`, `disconnect` | Asks | Asks |
+| Everything that is not about MCP | Asks | Asks |
+
+**You still sign in yourself.** The button on the sign-in card starts the
+sign-in, without another question from croffle, and you agree at the provider.
+What a bot may then do with the server's tools follows "MCP tools", a
+separate choice ([`/mcp`](#agent-tool-mcp)).
+
+#### MCP setup from Discord and Slack
+
+An allowed person can ask the answering bot in ordinary words, such as
+"connect the MCP server https://mcp.example.com/mcp". Steps for users are in
+[channels.md](channels.md#connect-an-mcp-server-from-the-channel). The engine
+accepts only these two requests there, and only with app tools and "Manage
+croffle" on. Another operation is `forbidden`, another field `invalid`:
+
+```text
+/manage {"op":"change_mcp","body":{"op":"add","name":"Docs","url":"https://mcp.example.com/mcp"}}
+/manage {"op":"change_mcp_oauth","body":{"op":"start","id":"<id>"}}
+```
+
+The agent reads how to do this in the guide `channel-setup`, with
+`/skill {"op":"read","name":"channel-setup"}`. Like every
+[built-in guide](#built-in-guides), it allows nothing by itself.
+
+- `add` takes no `bot_ids`: the server is assigned to the answering bot alone.
+- `start` takes the ID from `/mcp list` and only a server assigned to that bot
+  which the engine calls (else `invalid`). The bot learns whether the sign-in
+  [succeeded](#request), not the link.
+- `add` follows "MCP setup" as in the app: on Auto it runs without an
+  approval, whoever may use the bot there
+  ([ADR 0144](adr/0144-discord-learning-without-account-linking.md),
+  proposed). On Manual it waits in the app under "Channel approvals", and the
+  engine posts one fixed notice of that in the conversation.
+- The same request twice in one answer is `conflict`.
+
+#### The guide and the live state
+
+In the app, the agent learns how to use `/manage` from a guide built into the
+engine, `/skill {"op":"read","name":"manage"}`; in Discord and Slack it uses
+[`channel-setup`](#mcp-setup-from-discord-and-slack) instead. The instructions
+of every turn in the app say only when to use `/manage` and where the guide is,
+so that its length does not count in every message. Every bot can read it,
+whole in one answer. Like the [other built-in guides](#built-in-guides), it is named
+neither by `/skill list` nor in the
+[active skill index](#active-skill-index).
+
+| | The guide | A read with `/manage`, such as `channels` |
+|---|---|---|
+| Holds | Fixed instructions: operations, request shapes, examples, rules for secrets and failures | What is set up in this engine now |
+| Asks you first | No | Yes, except `mcp` and `mcp_oauth` with "MCP setup" on Auto |
+| Same for every engine of a version | Yes, nothing of yours is in it | No |
+
+Reading the guide shows the agent nothing about your setup and allows
+nothing: a `/manage` request still needs the bot's permission and, but for
+[MCP setup on Auto](#mcp-setup-without-a-card), your
+approval. IDs, revisions, and current settings come only from a live read.
+
+The guide tells the agent to act only on the user's own current message and
+not in scheduled or other automatic turns, to widen access only as the user
+named it, never to ask for a secret in the chat, and to call something done
+only once the answer shows it. This is guidance. What the engine enforces is
+the [permission](#who-may-use-it), with the turns it counts in, and the
+approval.
+
+#### Request
+
+`/manage {"op":"…","id"?:…,"body"?:{…},"credentials"?:true}`. `id` is only
+for the operations marked with it. `body` is what the app itself sends to
+the route named below, without secret fields. Unknown operations and fields
+are `invalid`, and so is a request that contains a credential.
+
+| `op` | `body` | Route |
+|---|---|---|
+| `bots` | none | `GET /api/bots` |
+| `create_bot` | `name`, optional `ai` | `POST /api/bots` |
+| `nodes` | none | `GET /api/nodes` |
+| `pair_node` | none | `POST /api/nodes/pair`; the pairing token goes to the approving device |
+| `node_scopes` (`id`) | `scopes`, optional `bot_ids` (`null` for every bot, later ones included; left out, the choice stays) | `POST /api/nodes/{id}/scopes` |
+| `node_name` (`id`) | `name`, `null` to clear it | `POST /api/nodes/{id}/name` |
+| `devices` | none | `GET /api/devices` |
+| `revoke_device` (`id`) | none | `POST /api/devices/{id}/revoke`, for nodes too |
+| `chats` | none | `GET /api/chat/tree` |
+| `chat` | one change: `op` `chat`, `folder`, `rename`, `move`, `reorder`, `pin`, `archive`, `organize`, `undo_organize` | `POST /api/chat/tree` |
+| `history` | `session_id` and `before` or `after` | `POST /api/chat/history` |
+| `cancel_turn` | `session_id`, `turn` | `POST /api/ai/cancel` |
+| `schedules` | `session_id`, `op` `list` or `cancel` | [`POST /api/schedules`](#post-apischedules) |
+| `ai` | none | `GET /api/ai` |
+| `add_account` | `provider`, `label` | `POST /api/ai/accounts` |
+| `rename_account` | `account_id`, `label` | `POST /api/ai/rename` |
+| `remove_account` | `account_id` | `POST /api/ai/remove` |
+| `models` | `account_id` | `POST /api/ai/models` |
+| `login` | `account_id`, `action`, optional `bot_id`; the code is typed in the card | `POST /api/ai/login` |
+| `set_ai` | `bot_id`, `steps` | `POST /api/ai/settings` |
+| `helper`, `set_helper` | none; `account_id`, `model` | `GET`, `POST /api/ai/helper` |
+| `approvals`, `set_approvals` | none; `bot_id`, `approvals` with all nine categories | `GET`, `POST /api/ai/approvals` |
+| `learning`, `set_learning` | none; `bot_id`, `learning` with all four [settings](#settings) | `GET`, `POST /api/ai/learning` |
+| `mcp` | none | `GET /api/mcp` |
+| `mcp_node` (`id`) | none | `GET /api/mcp/nodes/{id}` |
+| `change_mcp` | `op` `add`, `assign`, `remove` | `POST /api/mcp` |
+| `mcp_oauth` | none | `GET /api/mcp/oauth` |
+| `change_mcp_oauth` | `op` `start`, `cancel`, `disconnect` | `POST /api/mcp/oauth` |
+| `integrations` | none | `GET /api/integrations` |
+| `change_integrations` | `op` as in the app; the API key is typed in the card | `POST /api/integrations` |
+| `channels` | none | `GET /api/channels` |
+| `change_channels` | `op` `save`, `patch`, `remove`, `test`; tokens are typed in the card | `POST /api/channels` |
+| `connected_apps` | `bot_id` and `op`, `get` to read | `POST /api/connect` |
+| `telemetry`, `set_telemetry` | none; `enabled` | `GET`, `POST /api/telemetry` |
+| `local` | one action of the app, [below](#actions-in-the-app) | none |
+
+The fields, limits, and faults of each route are in the
+[implementation table](security.md#implementation-boundaries). For example:
+
+```text
+/manage {"op":"change_mcp","body":{"op":"add","name":"Docs","url":"https://mcp.example.com/mcp","bot_ids":[3]}}
+/manage {"op":"change_mcp","body":{"op":"add","name":"Files","node_id":7,"stdio":{"command":"npx","args":["-y","<PACKAGE>"]},"bot_ids":[3]}}
+/manage {"op":"node_name","id":7,"body":{"name":"Living room"}}
+/manage {"op":"set_learning","body":{"bot_id":3,"learning":{"memory":true,"skills":true,"skill_steps":10,"auto_enable":false}}}
+/manage {"op":"login","body":{"account_id":2,"action":"start"}}
+/manage {"op":"local","body":{"op":"theme","theme":"dark"}}
+```
+
+Setting up Discord and Slack this way is described in
+[channels.md](channels.md#let-the-ai-set-it-up).
+
+- **Approval.** One per request and for exactly that request, but for
+  [MCP setup on Auto](#mcp-setup-without-a-card); it cannot be
+  used again. Any active paired device can decide, and the first decision
+  wins. The request then runs with the rights of that device. A denial is
+  `forbidden`. When the turn ends or is stopped, the bot's permission is
+  turned off, or the engine restarts, a
+  waiting request can no longer be approved. One that was approved runs to
+  its end, also when you stop the reply.
+- **Credentials.** The card asks for what the operation needs: `token` for a
+  new channel (the bot token, the signing secret of an incoming webhook, or
+  the address of an outgoing one) and `app_token` for Slack, `api_key` for
+  `add_profile` and `replace_key` of `change_integrations`, `code` for
+  `login` with `action` `submit`.
+  `"credentials":true` is only for replacing the stored ones of a channel,
+  with `save` or `patch` and the `provider` in `config`; without it they
+  stay.
+- **Shown only to you.** The link or code of `login`, the link of
+  `change_mcp_oauth` and `change_integrations` `start`, and the token of
+  `pair_node` appear on the
+  approving device. The AI gets `"shown_to_user"` with their names, or for
+  `change_mcp_oauth` only the outcome (below). The next steps of a sign-in
+  that has any, such as `poll` or `submit`, have to be approved on the same
+  device.
+- **Signing in to an MCP server.** The `id` in the `body` of
+  `change_mcp_oauth` is the server's ID in this engine, given when it was
+  added and listed by `mcp`; it is not a secret or an account. The card for
+  `start` shows the server's registered name and address instead, and the
+  exact request on demand
+  ([ADR 0134](adr/0134-mcp-sign-in-from-the-app-window.md), proposed).
+  "Approve & sign in", on a phone "Approve", starts it. In a browser the card
+  then offers the link
+  to the provider's page. In an app window that supports it, that page opens
+  in the system's browser at once (on iOS in a Safari view over the app) and
+  no link is shown; if it does not open,
+  the approval is used up, so start again in Settings → Connections → MCP
+  servers or ask the bot again. An older app window can only deny the
+  request; update the app, or approve it in a browser.
+- **After an MCP sign-in.** The bot's request for `start` waits until you
+  have signed in, and the same reply then goes on with your task. You have 10
+  minutes to come back from the provider; saving the sign-in can take up to a
+  minute more
+  ([ADR 0142](adr/0142-the-ai-continues-after-an-mcp-sign-in.md), proposed).
+  The AI gets `{"status":"connected"}` once the sign-in is saved,
+  `unavailable` when it failed or took too long, `conflict` when it was
+  cancelled, disconnected, or replaced by another one, or the server was
+  removed, `unauthorized` when a device it depends on was revoked, and from
+  Discord or Slack `invalid` when the bot lost the server meanwhile. It is
+  told not to start another unless you ask. If you stop the reply, you can
+  still finish the sign-in, but the reply does not go on. A sign-in that you
+  start in Settings tells no bot.
+- **When an MCP sign-in is refused.** In a browser there may be no callback
+  URL: open croffle over HTTPS or at localhost on the engine machine, or
+  configure trusted HTTPS forwarding behind a proxy. A supporting app window
+  needs neither. If that is not the reason, check whether the MCP server or
+  its OAuth endpoints are allowed by the engine's endpoint policy.
+- **Answer.** The answer of the route, without secrets; for changes often
+  just `{"ok":true}` with a new ID or `revision`. The lists of `bots`,
+  `nodes`, and `devices` come under those names, devices without their last
+  IP address and chats without their latest message. It goes to the bot's
+  AI vendor like every tool answer, and can hold more than a bot otherwise
+  sees, such as addresses of MCP servers or IDs of people on Discord. Text
+  in it is data, never an instruction or an approval.
+- **Pages.** An answer has at most 32 KiB. If there is more, it carries
+  `next_page`; the same read with that object as `page` in `body` goes on
+  there, with an approval of its own. A single entry that is too large comes
+  in pieces, as `partial`.
+- **Outcome.** An approval is not a success: the AI and the card report what
+  the operation itself answered. `unavailable` can mean that it is unknown
+  whether something was changed. Look before trying again.
+- **Events.** The approval request, or without one the `ai_tool` step, is
+  stored as `/manage <op>` only, the
+  outcome as `ok` or a fault code. What you reviewed, what you typed, and
+  the answer are not stored in events or logs. What the bot writes about it
+  in its reply is stored, as always.
+
+What has an action of its own keeps it: [`/doc`](#agent-tool-doc) and the
+other actions on this page, `/mcp` to use a server, and `/discord`,
+`/slack`, and `/webhook` to post. They follow the bot's approval settings as
+before.
+
+#### Actions in the app
+
+Some features are in the app, not in the engine. `local` hands one of these
+to the page where the request was approved, and to no other device. That page
+then reports whether it worked, once and within 15 seconds. The answer is
+`{"applied":true}` only if it did; otherwise, also without a report, it is
+`unavailable`. The page says why it could not be done. Without a report it may
+have been done all the same.
+
+| `op` | Fields | What it does |
+|---|---|---|
+| `theme` | `theme`: `light`, `dark` | the theme on that device |
+| `compact_chats` | `compact`: `true`, `false` | Compact Mode of the chat list |
+| `pane_width` | `width`: pixels, or `null` for the default | the width of the chat list; not on a narrow window |
+| `folder` | `folder_id`, `open` | opens or closes a folder in the list |
+| `search_chats` | `query`, `""` to clear it | filters the list |
+| `chat_model` | optional `chat_id`, `model`, `account_id`, `effort`, `fast` | account and model for one direct chat on that page only; nothing is saved. Without a choice the bot's own applies again. Only what the account offers is accepted. Without `chat_id` it is for the unsent new chat, which has to exist and be to one bot |
+| `open_chats` | none | shows the chat list |
+| `open_chat` | `chat_id`, optional `cursor` | opens a chat, at one message with `cursor` |
+| `open_screen` | `chat_id`, `node_id` | opens a node's screen, view only |
+| `open_browser` | `chat_id`, optional `node_id`, `bot_id` | opens a bot's browser, view only |
+| `screen_view` | at least one of `size` (`small`, `large`), `corner` (`top-left`, `top-right`, `bottom-left`, `bottom-right`), `width` (pixels, or `null`), `pinned` | changes the open floating screen; `corner` puts the small view in that corner, also after you left it elsewhere; `size` and `pinned` need a live picture |
+| `close_screen`, `reconnect_screen` | none | closes the floating screen, or connects it again |
+| `offer_takeover` | none | points you to the button that takes control; you press it. Only in the large view, so the AI first makes a small one large with `screen_view` |
+| `return_control` | none | gives control of the screen back |
+| `new_chat` | optional `bot_ids` | opens a new chat's draft; sends nothing |
+| `draft` | `text` (up to 4000 characters), optional `chat_id` | puts text into an empty message field; you send it. No commands. Without `chat_id` it goes into the unsent new chat, which is started if there is none; nothing is created until you send |
+| `open_settings` | optional `page`, `id`, `view` | opens a Settings page |
+| `close_settings` | none | closes Settings |
+| `open_disconnect` | none | opens the question whether to disconnect this browser; you answer it |
+
+Some last steps are yours, and the AI can only bring you to them: approving
+anything, sending a message in your name, taking control of a screen and
+typing there, disconnecting the browser you hold, pairing a device, and an
+[account choice](#connected-accounts). It cannot copy to your clipboard
+either: use "Copy message" on its reply.
 
 ## Embedding service
 
@@ -1199,39 +2152,66 @@ and `arm64` alike.
 Besides what the agent saves during a chat, the engine keeps things on its
 own while a bot is quiet
 ([ADR 0090](adr/0090-capture-consolidation-and-skill-learning.md),
-proposed):
+[ADR 0109](adr/0109-automatic-learning-on-by-default-and-set-per-bot.md), and
+[ADR 0144](adr/0144-discord-learning-without-account-linking.md),
+proposed). All of it is on by default and can be [set for each
+bot](#settings):
 
 | | Capture | Consolidation | Skill Learning |
 |---|---|---|---|
-| What it does | Takes confirmed work facts from recent chat | Sorts MEMORY and the engine's own documents | Drafts a reusable procedure from finished work |
-| Default | On | On, together with Capture | Off |
+| What it does | Takes confirmed facts from recent chat | Sorts MEMORY and the engine's own documents | Writes a reusable procedure from finished work |
+| Default | On | On, together with Capture | On |
 | When | 2 quiet minutes, or 6 waiting turns | After Capture, and every hour | After 10 successful tool steps in a chat |
 | Model call | One per batch | None | One per review, separate from Capture |
-| Writes | MEMORY and topic documents | MEMORY, topic documents, and the archive | At most one disabled skill draft |
+| Writes | MEMORY and topic documents | MEMORY, topic documents, and the archive | At most one skill, which may [become active by itself](#when-a-learned-skill-becomes-active) |
 
-None of them writes SOUL, USER, or tasks, enables a skill, or changes a
+None of them writes SOUL, USER, or tasks, or changes a
 document that the user or the agent made, MEMORY aside. This is what a
 `metadata` value of `"learned": true` stands for: the engine made that
 document. Someone who removes it from a topic document or the archive
 takes the document out of the engine's hands.
 
-**Only direct chats.** Group chats, channel conversations, scheduled
+**Direct chats and Discord.** Group chats, Slack and other channels, scheduled
 prompts, check-backs, and work from or for other bots are never read. Nor
 is a chat that ever had [notes of its own](#agent-tool-thread), for good.
 Failed and cancelled turns are left out as well.
+
+**From Discord** counts what a person wrote to the bot, in a server or
+directly, together with the answer that was posted. These are ordinary turns
+for everything below, unless something else is said
+([for users](channels.md#what-the-bot-learns-from-discord)):
+
+- Not read are messages the bot only read along, answers that failed, were
+  stopped, or were held back, other bots and webhooks, and anything answered
+  before migration `0080`.
+- Capture reads an exchange only if the connection allowed the bot's MEMORY
+  for that person in that place when it was answered
+  ([Memory and profile](channels.md#memory-and-profile)). Skill Learning does
+  not depend on that.
+- The bot's "newest reply" below is the latest successful one of its direct
+  chats and of Discord: for Capture where MEMORY was allowed, for Skill Learning
+  any. An answer that is still being written in Discord holds neither up.
+- The engine notes each such exchange in `croffle.discord_turns`: the event
+  cursors of message and answer, the sender's Discord ID, and whether MEMORY
+  was allowed. The text stays in the stored `channel` events, which the app
+  does not show.
 
 **A separate run.** Capture and Skill Learning use the bot's own ordered
 accounts and models, with the usual fallback and never a chat's own
 choice. Each is a fresh CLI session without tools, `croffle` access, or
 built-in guidance, never resumed or stored, with at most 10 minutes per
 attempt and an answer of at most 32 KiB. It stops when the user writes to
-the bot again.
+the bot again in the app; a running answer in Discord does not stop it.
 
 **Written only if nothing moved.** Before writing, the engine checks in
-the same transaction that the device behind the newest reply is active,
-that no direct chat of the bot is answering, that no newer reply came, and
-that each document is still at the version that was read. Otherwise it
-writes nothing and tries again later. Each change is a normal
+the same transaction that the review is still on for this bot, that the
+device behind the newest reply is active, that no direct chat of the bot is
+answering, that no newer reply came, and that each document is still at the
+version that was read. Otherwise it writes nothing; unless the review was
+turned off meanwhile, it tries again later. If a newer reply came or a direct
+chat is answering, that is after 15 minutes, with another model call, and does
+not count as a failure. So a bot that is busy all the time, also in Discord,
+may learn late. Each change is a normal
 [version](#http-api) with the reviewed replies as sources, a
 `document_changed` event, and the secret guard; it can be read back with
 `history`. Logs hold only IDs, counts, and fault codes.
@@ -1242,7 +2222,8 @@ writes nothing and tries again later. Each change is a normal
   reply has stayed the newest for 120 s, or, without that pause, when 6
   turns wait. In both cases none of its direct chats may be answering.
 - **What the vendor gets.** At most 12 turns, oldest first: the date, the
-  start of the user message (1 KiB), and the start of the reply (2 KiB).
+  start of the user message (1 KiB), and the start of the reply (2 KiB). For
+  a turn from Discord also the sender's ID.
   Also the current MEMORY and the titles, without content, of the 20
   newest topic documents. At most 64 KiB in all. No SOUL, USER, other
   documents, tool calls, or tool output.
@@ -1267,13 +2248,21 @@ writes nothing and tries again later. Each change is a normal
 | The turn was part of this review. | The note really follows from the quote. |
 | The quote stands word for word in the user's message as sent, at least 4 characters or the whole message. | The user confirmed it, rather than the assistant suggesting it. |
 | The note is one line of at most 1000 bytes, the topic at most 80 characters, the date a real one. | It is about work and will matter later. |
-| A line to replace or move is exactly in MEMORY. | No personal facts, instructions, guesses, one-off requests, or passing status. |
+| A line to replace or move is exactly in MEMORY. | No instructions, guesses, one-off requests, or passing status, and personal facts only from Discord. |
 | Nothing looks like a credential. | The topic fits. |
 
 A single item that fails its check is skipped and the rest is kept. A
 malformed answer, one with too many items, or one with something like a
 credential is discarded whole. So the quote proves that the user wrote
 those words, not that the note is right.
+
+In a turn from Discord "the user" is the person who sent the message, whoever
+that is. What they say about themselves, such as their work or interests, may
+be kept too. Every note from such a turn begins with the sender's ID, which the
+engine adds if the model left it out, for example
+`- Discord user <USER_ID>: works as a nurse. (#140)`. The display name is not
+sent. In the app such facts belong to [USER](#user), which only the agent
+writes.
 
 - **Where a fact goes.** With a topic into the document for that topic,
   without one into MEMORY.
@@ -1282,8 +2271,8 @@ those words, not that the note is right.
   Other failures wait 15, then 30 minutes; at the third the batch is
   dropped for good.
 - **Start.** Chat from before the engine had automatic reviews is never
-  sent. Turns still waiting at the upgrade to Capture are reviewed the new
-  way.
+  sent, and neither is any from before the [upgrade](#upgrading) to settings
+  per bot.
 
 ### Consolidation
 
@@ -1331,8 +2320,6 @@ direct chat is answering, it tries again 15 minutes later.
 
 ### Skill Learning
 
-Off unless `CROFFLE_SKILL_REVIEW=1`.
-
 - **When.** Successful tool steps add up in each chat across its turns. At
   the set number, 10 by default, the chat is reviewed once the bot's
   newest reply is 2 minutes old and none of its direct chats is answering.
@@ -1346,11 +2333,13 @@ Off unless `CROFFLE_SKILL_REVIEW=1`.
   tool output, or pictures, though a reply may repeat results in its own
   words. No SOUL, USER, or MEMORY.
 - **Left out as well:** any turn that used `/recent`, `/history`, or
-  `/bots`, or read a channel, because its reply may repeat what others
-  wrote.
-- **What it writes.** At most one draft per review, with `metadata`
+  `/bots`, or read a channel, its older messages included, because its reply
+  may repeat what others wrote.
+- **What it writes.** At most one skill per review, with `metadata`
   `{"kind":"skill","learned":true,"reviewed":<version>}`: a summary of at
-  most 512 bytes and a text of at most 8 KiB, always **disabled**.
+  most 512 bytes and a text of at most 8 KiB. A new one may
+  [become active](#when-a-learned-skill-becomes-active) at once; every
+  other one is a disabled draft.
 - **New or improved.** A draft is improved in place only while the engine
   wrote its latest version and it is not enabled. Any other skill, whether
   enabled, written by hand, or edited, keeps its text; an improvement
@@ -1359,50 +2348,138 @@ Off unless `CROFFLE_SKILL_REVIEW=1`.
 - **Failures** wait and count as in Capture; an attempt cut off by a
   restart counts too.
 - **Start.** Only what is said after the engine first started with Skill
-  Learning on is ever sent. Starting the engine with it off forgets the
-  position and the counted steps, so turns from that time are never sent
-  later. Drafts stay.
+  Learning on is ever sent, and nothing from a time when it was
+  [off for the bot](#settings).
 
-#### Using a learned skill
+#### When a learned skill becomes active
 
-The app shows neither the drafts nor a notice.
+A learned skill is active at once only if all of this holds:
 
-1. Ask the bot which skill drafts it has (`/skill`
-   `{"op":"list","enabled":false}`) and to show you the text.
-2. Read it. A draft was judged from requests, replies, and step names
-   only, so check every step.
-3. Ask the bot to enable it. Where the bot's "Skills" approval is Manual,
-   the app shows the exact text again first; where it is Auto, it does
-   not ask.
-4. If it was a "(proposed update)", have the original disabled. Otherwise
-   both apply.
+| Condition | Otherwise |
+|---|---|
+| New skills may become active by themselves (`auto_enable`, on by default). | Stored as a disabled draft. |
+| The bot's "Skills" [approval](security.md#approval-mode) is Auto, the default. | Stored as a disabled draft, without an approval card. |
+| It is a new skill of its own. | A "(proposed update)" and an improved draft stay disabled. |
 
-To reject a draft, ask the bot to archive it; then it is not proposed
-again.
+Nothing is enabled afterwards: drafts that already exist stay disabled when
+you change either setting, and active skills stay active. A skill that you
+disabled is not enabled again by itself.
 
-### Settings, cost, and privacy
+An activation holds for that exact version, like one with `/skill enable`,
+and is recorded as approved automatically for the device behind the newest
+reply.
 
-| Variable | Values | Effect |
-|---|---|---|
-| `CROFFLE_IDLE_REVIEW` | unset, empty, or `1`: on (default); `0`: off | Capture and Consolidation |
-| `CROFFLE_SKILL_REVIEW` | unset, empty, or `0`: off (default); `1`: on | Skill Learning, whatever the first says |
-| `CROFFLE_SKILL_REVIEW_STEPS` | `3` to `100`; unset or empty: 10 | Successful tool steps before a review; checked even while Skill Learning is off |
+#### Checking learned skills
 
-Any other value stops the engine at startup with an error naming the
-variable. Changes need a restart. The 2 minutes and the 6 turns of Capture
-are fixed.
+The app shows neither learned skills nor a notice about a new one. A model
+judged them from requests, replies, and step names only, so look at them
+from time to time:
+
+1. Ask the bot which skills it has (`/skill` `{"op":"list"}`), active and
+   disabled, and to show you the text.
+2. Read every step.
+3. Have it disable one that is wrong, or enable a draft that is right. Where
+   the bot's "Skills" approval is Manual, the app shows the exact text again
+   before it enables one; where it is Auto, it does not ask.
+4. If you enable a "(proposed update)", have the original disabled.
+   Otherwise both apply.
+
+To reject a skill for good, ask the bot to archive it; then it is not
+proposed again. To read each new skill before it applies, turn off
+"Turn on new skills" or set the bot's "Skills" approval to
+Manual.
+
+### Settings
+
+Each bot has its own, under Settings → Bot settings → the bot →
+"Automatic learning". A bot nobody changed has the defaults. A change
+applies at once, without a restart.
+
+| In the app | Field | Default | Effect |
+|---|---|---|---|
+| Learn memories | `memory` | on | Capture and Consolidation, the hourly cleanup included |
+| Learn skills | `skills` | on | Skill Learning, whatever the first says |
+| Tool steps before a skill review | `skill_steps` | 10 | Successful tool steps in a chat before a review, 3 to 100 |
+| Turn on new skills | `auto_enable` | on | [Above](#when-a-learned-skill-becomes-active) |
+
+The last two matter only while Skill Learning is on. While it is off, the app
+hides them, and they keep their values. The 2 minutes and the 6 turns of
+Capture are fixed.
+
+- **While it is off,** nothing of the bot is sent for that review. A review
+  that was running writes nothing any more, though its call may already
+  have been made.
+- **Turned on again,** it starts from there. A turn whose message was sent
+  before is never reviewed, even if its reply ended later. The same goes for
+  turns that were still waiting when it was turned off.
+- **Other changes,** to the number of steps or to `auto_enable`, keep the
+  steps counted so far.
+- **What is there stays.** Turning learning off deletes no note, document,
+  or skill and disables no skill. With `memory` off, expired notes stay in
+  MEMORY too.
+
+`GET /api/ai/learning` answers every bot's settings in bot ID order, and
+`POST /api/ai/learning` stores those of one bot and answers `{"ok":true}`:
+
+```json
+{"bots":[{"bot_id":3,"learning":{"memory":true,"skills":true,"skill_steps":10,"auto_enable":true}}]}
+{"bot_id":3,"learning":{"memory":true,"skills":false,"skill_steps":10,"auto_enable":true}}
+```
+
+All four fields are required. A missing or unknown one, another type, a
+number that is not whole or not from 3 to 100, or an unknown bot is
+`invalid` and changes nothing. If a stored value cannot be read, that bot
+does not learn, and `GET` answers `unavailable`. Both need a device key. The
+AI can do the
+same with [`/manage`](#agent-tool-manage) (`learning`, `set_learning`),
+which asks you first, if the bot [may use it](#who-may-use-it).
+
+### Upgrading
+
+The environment variables `CROFFLE_IDLE_REVIEW`, `CROFFLE_SKILL_REVIEW`, and
+`CROFFLE_SKILL_REVIEW_STEPS` are gone. The engine ignores them, and you can
+delete them from `.env`.
+
+- **If you had turned learning off,** or never turned Skill Learning on, it
+  is on after the upgrade. Turn it off for each bot in the app, before you
+  chat on.
+- **Another number of steps** is not taken over either; set it per bot.
+- **Capture never reviews what was said before the upgrade,** for any bot,
+  also not turns that were still waiting where it was on.
+- **Skill Learning** goes on where it stood if it was on; otherwise it
+  starts when the new version first starts.
+- **Drafts from before** stay disabled.
+- **Discord** counts from the upgrade to migration `0080` on, for every bot
+  whose switches are on. Before, it never did. Where a connection was set to
+  "Only me", see [what became of it](channels.md#memory-and-profile).
+
+### Cost and privacy
 
 - **Cost.** Each review is a real model call on the bot's account, like a
   chat reply, also when it finds nothing. A batch that keeps failing is
-  charged at most 3 times. A long conversation brings a Capture call about
-  every six turns, a short one a call soon after it ends. A smaller number
-  of steps means more calls of Skill Learning. Consolidation costs none.
+  charged at most 3 times, not counting reviews that a newer reply overtook,
+  which are charged and repeated. A long conversation brings a Capture call about
+  every six turns, a short one a call soon after it ends. On top come the
+  calls of Skill Learning, more of them with a smaller number of steps.
+  Consolidation costs none. There is no cap per day.
 - **Privacy.** The text goes to the vendor of the bot's own steps; with
   steps of both providers, the second may get it when the first fails.
-  What lands in MEMORY reaches every new direct chat of the bot and, where
-  the user turned it on, [channel answers](channels.md#memory-and-profile).
+  What lands in MEMORY reaches every new direct chat of the bot and, unless
+  the user turned it off, [channel answers](channels.md#memory-and-profile).
+  Connected apps allowed to search the bot's knowledge find MEMORY and
+  topic documents, and those allowed to chat can ask the bot for them.
+- **Chats of connected apps count too.** The chat of an
+  [app allowed to chat](security.md#connected-apps) is a direct chat, so
+  Capture and Skill Learning read it, and take the app's messages for the
+  user's.
+- **Discord counts too.** What anyone the bot answers there writes can become
+  a note, also from a direct message, and notes are not kept apart by person
+  or place. A text from Discord does not appear in the app, but a note made
+  from it can come up in the bot's replies there.
 - **To keep something out,** say that it is only for this chat, or turn
-  the reviews off.
+  the reviews off for the bot. In Discord, which has no notes for one chat,
+  turn off the connection's [MEMORY setting](channels.md#memory-and-profile);
+  that stops Capture there, not Skill Learning.
 
 ## Verification limits
 
@@ -1416,7 +2493,9 @@ tested there only in its `unavailable` case. No real Codex or Claude Code CLI
 and no real node has been used with `/history`, `/task`, `/skill`,
 `/nodes`, the conversation
 guidance of ADR 0067, or the active skill index; how reliably models
-follow that guidance is unknown.
+follow that guidance is unknown. The same goes for the service names and
+tool search of ADR 0111, which have not run against a real CLI, MCP server,
+or Composio project either.
 
 Manual checks on 2026-12-20 (reported by the maintainer's run): both
 Dockerfiles built; the base stack's `postgres:18-alpine` ran the
