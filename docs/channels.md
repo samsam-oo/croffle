@@ -53,8 +53,8 @@ session, and a tool call is not replayed after the first non-lookup tool
 call. A successful `/skill` `read` counts as a lookup: if a message is edited
 after it, the bot can still start the answer over once with the change, where
 [**Keep up while answering**](#what-the-bot-reads-along) is on. Once it has
-tried any other app action, it does not start over. The app-only `/ask` action
-remains unavailable to channel turns, and `/manage` too, except to
+tried any other app action, it does not start over. The app-only `/ask` and
+`/friends` actions remain unavailable to channel turns, and `/manage` too, except to
 [connect an MCP server](#connect-an-mcp-server-from-the-channel).
 Channel app tools cannot bypass a memory/profile opt-out. Platform
 bots and webhooks do not get app tools. Review the bot's tools, grants, and
