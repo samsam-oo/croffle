@@ -266,8 +266,17 @@ export interface JoinProfile {
 /** Available only when the server requests a profile for a sign-up link. */
 export interface Invitation {
   readonly busy: boolean;
-  readonly problem: "username" | "profile" | "limited" | null;
+  readonly problem:
+    "username" | "profile" | "limited" | "unavailable" | "setup" | null;
   readonly submit: (profile: JoinProfile) => void;
+  readonly cancel: () => void;
+}
+
+/** A failed attempt before the engine could tell us which link this is. */
+export interface LinkRetry {
+  readonly busy: boolean;
+  readonly message: string;
+  readonly retry: () => void;
   readonly cancel: () => void;
 }
 
@@ -280,6 +289,7 @@ export interface Engine {
    * Absent (fixtures): as null.
    */
   linkNeed?: LinkNeed | null;
+  linkRetry?: LinkRetry | null;
   invitation?: Invitation | null;
   deviceId: bigint;
   key: string;

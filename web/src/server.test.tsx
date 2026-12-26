@@ -98,7 +98,10 @@ it("shows Android pairing and disconnect for a fixed engine", async () => {
   expect(page).toHaveTextContent(
     `croffle-engine pair device ${location.origin}`,
   );
-  expect(page).toHaveTextContent("paste the printed link below");
+  expect(page).toHaveTextContent("paste the printed link above");
+  expect(
+    screen.getByRole("textbox", { name: "Pairing link or token" }),
+  ).toBeVisible();
   expect(page).toHaveTextContent("encrypted on this device");
   expect(page).not.toHaveTextContent(/browser/iu);
   expect(changeServer()).not.toBeInTheDocument();
@@ -158,12 +161,12 @@ describe("an app that can change its server", () => {
     }
     open(UNPAIRED);
     const page = screen.getByRole("main");
-    expect(page).toHaveTextContent("Connect this app to your croffle engine.");
+    expect(page).toHaveTextContent("sign in to this app");
     expect(page).toHaveTextContent(
       `This app keeps its device key ${place} until you disconnect or revoke it.`,
     );
     // A link opened on the device would pair its web browser instead.
-    expect(page).toHaveTextContent("Then paste the printed link below.");
+    expect(page).toHaveTextContent("Then paste the printed link above.");
     expect(page).not.toHaveTextContent(/browser/iu);
   });
 
@@ -382,7 +385,7 @@ describe("an app whose server setup takes the pairing link", () => {
     expect(BASE.pair).toHaveBeenCalledExactlyOnceWith(LINK);
     expectNoForm();
     show({ ...UNPAIRED, status: "pairing" });
-    expect(screen.getByText(/^Pairing with /u)).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("Opening link…");
     expectNoForm();
     show({ status: "online" });
     expect(screen.getByRole("navigation", { name: "Chats" })).toBeVisible();
@@ -406,6 +409,34 @@ describe("an app whose server setup takes the pairing link", () => {
     await settle();
     expect(BASE.pair).toHaveBeenCalledOnce();
     expect(commands()).toEqual([READY, FAILED]);
+  });
+
+  it("retries a link in place and returns to setup only on cancellation", async () => {
+    const user = userEvent.setup();
+    const { show } = open(NEEDS_LINK, { pairingLink: LINK });
+    const linkRetry = {
+      busy: false,
+      message: "Check your connection.",
+      retry: vi.fn(),
+      cancel: vi.fn(),
+    };
+    const retrying = { ...UNPAIRED, status: "pairing", linkRetry } as const;
+    show(retrying);
+    expectNoForm();
+    expect(screen.getByRole("alert")).toHaveTextContent(linkRetry.message);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(linkRetry.retry).toHaveBeenCalledOnce();
+    show({ ...retrying, linkRetry: { ...linkRetry, busy: true } });
+    expectNoForm();
+    show(retrying);
+    await settle();
+    expect(commands()).toEqual([READY]);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(linkRetry.cancel).toHaveBeenCalledOnce();
+    show(NEEDS_LINK);
+    await settle();
+    expect(commands()).toEqual([READY, REQUIRED]);
+    expect(BASE.pair).toHaveBeenCalledExactlyOnceWith(LINK);
   });
 
   it("collects a member profile without sending it or the link back to server setup", async () => {
@@ -714,22 +745,20 @@ describe("the node on this computer", () => {
   );
 });
 
-it("shows and asks nothing in browsers and older apps", () => {
+it("never opens native setup from a browser", async () => {
   document.documentElement.removeAttribute("data-croffle-server");
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const user = userEvent.setup();
   const { show } = open(UNPAIRED);
   expect(changeServer()).not.toBeInTheDocument();
   const page = screen.getByRole("main");
-  expect(page).toHaveTextContent(
-    "Connect this browser to your croffle engine.",
-  );
-  expect(page).toHaveTextContent(
-    "Then open the printed link on this device, or paste it below.",
-  );
+  expect(page).toHaveTextContent("Open your sign-up link in this browser");
+  expect(screen.queryByRole("textbox")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Paste a link" }));
   expect(page).toHaveTextContent(
     "This browser keeps its device key until you disconnect or revoke it.",
   );
 
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   show({ status: "offline" });
   act(() => {
     vi.advanceTimersByTime(60_000);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { takePairingFragment, type Engine } from "../connection";
 
 interface Offer {
@@ -40,10 +40,20 @@ export function usePairingOffer(
 
   // Opening an invitation on the same path can change only the fragment;
   // the bootstrap code does not run again in that case.
+  const onOpen = useEffectEvent(() => {
+    const next = takePairingFragment();
+    // Never queue a second redemption behind a retry, cancellation or signup.
+    if (next === null || status === "pairing" || status === "replaced") return;
+    if (status === "unpaired") {
+      // A refusal on screen belongs to the previous link, not this one.
+      pair(next);
+    } else {
+      setOffer({ link: next, stage: "waiting" });
+    }
+  });
   useEffect(() => {
     const opened = () => {
-      const next = takePairingFragment();
-      if (next !== null) setOffer({ link: next, stage: "waiting" });
+      onOpen();
     };
     window.addEventListener("hashchange", opened);
     return () => {
@@ -72,7 +82,11 @@ export function usePairingOffer(
   }
 
   useEffect(() => {
-    if (offer?.stage !== "auto" || redeemed.current === offer) return;
+    if (offer?.stage !== "auto") {
+      redeemed.current = null;
+      return;
+    }
+    if (redeemed.current === offer) return;
     redeemed.current = offer;
     pair(offer.link);
   }, [offer, pair]);

@@ -644,8 +644,8 @@ recipient can reach; `localhost` is their computer, not yours.
 **Joining by invitation?** Check the engine address with the person who
 invited you. Open the link in the browser you want to pair, or paste the
 whole link into the app's **Server address** field on iPhone, Mac or
-Windows. In an app with **Pairing link or token**, paste it there instead.
-You don't need to install an engine.
+Windows. In an app that opens **Sign in to croffle**, choose **Paste a
+link** instead. You don't need to install an engine.
 
 Choose your own **Username** and **Display name** and submit them within
 five minutes of issue. If the username is taken or a field is invalid,
@@ -654,6 +654,18 @@ the clock. If it expires, ask the owner or an admin for a new invitation.
 Joining creates your private workspace, gives you the member role and pairs
 this device. It doesn't make you friends or share bots. Exchange handles
 and [send a friend request](#friends-on-this-engine) separately.
+
+**Trouble finishing setup?** For both first owner setup and invitations,
+stay on the page if the connection drops or the engine asks you to wait.
+Choose **Try again** when ready. You don't need to paste the link again
+or retype the names you submitted. **Cancel** or reloading the page
+discards the pending link. Retrying doesn't extend its five minutes.
+If the response was lost, signup may already have succeeded. Check with
+the operator before requesting another invitation.
+
+If the engine can't create a member workspace, ask the operator to check
+the [database permissions](#upgrade-and-operation). Pasting a different
+link won't fix missing permissions.
 
 Use separate browser profiles for different people, not tabs. The app
 keeps one device key per origin. **Change account** needs another pairing
@@ -707,6 +719,21 @@ See [security limits](docs/security.md#local-accounts).
    `CREATEDB` applies cluster-wide. Do not give the engine superuser or
    `CREATEROLE`. Use an empty `template1` apart from trusted extensions;
    see [optional semantic search](docs/documents.md#embedding-service).
+
+**Member setup unavailable (`503`, `member_setup_unavailable`).** Check
+the role the engine actually uses on the original database. In a SQL
+session as that login, run:
+
+```sql
+SELECT rolcreatedb FROM pg_roles WHERE rolname = current_user;
+```
+
+If false, stop the engine and back up as in step 1. Follow step 2 for
+an older stock volume or step 3 for a custom installation. Check the
+connection rules too:
+permission to create a database doesn't grant network access to it.
+After the upgrade, retry while the invitation is valid or issue a new
+one if it expired. First owner setup uses the original database.
 
 There are up to 16 accounts including the first. Each additional account
 has a database `croffle_user_<USER_ID>`, a pool of up to five connections
@@ -772,8 +799,10 @@ origin instead of `localhost`, for example `croffle-engine pair device
 http://<LAN_IP>:8080`, and open the app at exactly that origin
 afterwards. Open the link in a browser: the app removes the token from
 the address bar and stores the device key once pairing succeeds. You
-can also paste the link or the 64-character token into the page's
-"Pairing link or token" field. On iPhone, Mac, and Windows, paste the whole
+can also open the engine address alone in an unpaired browser. This
+doesn't sign you in. Choose **Paste a link** to enter a link for that
+same address or its 64-character token, then **Pair device**.
+On iPhone, Mac, and Windows, paste the whole
 link into ["Server address"](#choose-the-server-iphone-and-mac) instead;
 there is no separate field for a token. A node link is refused like
 an invalid or expired one and stays unused, so you can still give it to
@@ -1380,8 +1409,8 @@ addresses. An invalid value stops the shell.
 
 The shell is a device of its own. On iPhone, Mac, and Windows, pair it by pasting
 the whole device link into ["Server address"](#choose-the-server-iphone-and-mac);
-on Android and Linux, by pasting the link or its token into the field on the
-pairing page. For first owner setup or a member invitation, choose your
+on Android and Linux, choose **Paste a link** and enter the link or its
+token. For first owner setup or a member invitation, choose your
 username and display name there to finish pairing. A node link is refused
 and stays unused. Every address is paired separately.
 On Linux it needs a running, unlocked Secret Service keyring (for example
@@ -1497,7 +1526,7 @@ HTTP traffic. The generated `native/gen/` and `native/.tauri/` stay untracked. S
 
 The app opens **one HTTPS engine fixed at build time**. Use a bare origin
 the phone can reach with a trusted certificate. There is no server picker:
-paste a device link from that engine into “Pairing link or token”. Changing
+choose **Paste a link** and enter a device link from that engine. Changing
 the engine requires a new build. Pairing does not require Firebase.
 
 Use Android 7.0 (API 24) or later with an up-to-date Android System
@@ -1740,13 +1769,14 @@ HTTPS; a pairing link always needs one of them. Plain HTTP works only for `local
 and private or link-local IP addresses, and you have to type `http://`. If the
 app is not paired there, it stays on this screen and asks for the full pairing
 link. The same screen returns when the link is refused or the device was
-disconnected or revoked. After another problem, such as a lost connection, the
-app first shows what went wrong and a button back to this screen.
+disconnected or revoked. If the connection drops while the engine's
+page is checking the link, choose **Try again** there or **Cancel**.
 
 **Other apps and versions.** Browsers, Linux, and older Windows builds use the
-pairing page with its "Pairing link or token" field. So does an iPhone or Mac
-app from before this change: enter the address alone there, then paste the link
-on the pairing page. With an older engine, a new app can still show that page
+engine's page. Choose **Paste a link** to show **Pairing link or token**.
+An iPhone or Mac app without link support also uses that page: enter the
+address alone in the app, then paste the link on the page.
+With an older engine, a new app can still show that page
 after a failed pairing; update the engine.
 
 On later launches the app opens the saved server directly, without repeating

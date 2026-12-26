@@ -12,7 +12,7 @@ import {
   type Engine,
 } from "./features/connection";
 import { JoinPage } from "./features/pairing/JoinPage";
-import { LinkEntry } from "./features/pairing/LinkEntry";
+import { LinkEntry, RetryLink } from "./features/pairing/LinkEntry";
 import { PairingPage } from "./features/pairing/PairingPage";
 import { SessionEnded } from "./features/pairing/SessionEnded";
 import {
@@ -148,6 +148,7 @@ function Session({
   const [connecting, setConnecting] = useState(connectRequest);
   const { status } = engine;
   const unpaired = status === "unpaired" || status === "pairing";
+  const openingLink = status === "pairing" || offer.pending;
   const revisions = useMemo(
     () => settingsRevisions(engine.events),
     [engine.events],
@@ -196,19 +197,21 @@ function Session({
         font-sans text-foreground
       "
     >
-      {engine.invitation ? (
+      {engine.linkRetry ? (
+        <RetryLink attempt={engine.linkRetry} />
+      ) : engine.invitation ? (
         <JoinPage invitation={engine.invitation} />
       ) : status === "suspended" || status === "replaced" ? (
         <SessionEnded engine={engine} offer={offer} />
       ) : unpaired && connecting === null && setupTakesPairingLink() ? (
         <LinkEntry
-          pairing={status === "pairing" || offer.pending}
+          pairing={openingLink}
           need={engine.linkNeed ?? null}
           error={engine.error}
         />
       ) : unpaired ? (
         <PairingPage
-          pairing={status === "pairing"}
+          pairing={openingLink}
           error={engine.error}
           connecting={connecting !== null}
           onPair={engine.pair}

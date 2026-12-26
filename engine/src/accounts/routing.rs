@@ -34,7 +34,7 @@ pub(crate) async fn pair(
     kind: Kind,
     profile: Option<(&str, &str)>,
     from: Contact,
-) -> Result<Option<Credentials>, Fault> {
+) -> Result<Option<Credentials>, directory::SignupError> {
     state.auth.admit(from.ip).await?;
     let hash = auth::decode(token).ok_or(Fault::Unauthorized)?;
     if kind == Kind::Device
@@ -50,7 +50,7 @@ pub(crate) async fn pair(
     // A submission from the onboarding form must never redeem an ordinary
     // device or node token, even when the supplied token is otherwise valid.
     if profile.is_some() {
-        return Err(Fault::Unauthorized);
+        return Err(Fault::Unauthorized.into());
     }
     let workspace = member(state, token).await?;
     workspace
@@ -60,6 +60,7 @@ pub(crate) async fn pair(
         .redeem_admitted(&hash, kind, from)
         .await
         .map(Some)
+        .map_err(Into::into)
 }
 
 /// Select and verify from the first auth frame before accessing the hub,

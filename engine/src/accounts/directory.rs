@@ -120,17 +120,47 @@ async fn lock_users(conn: &mut PgConnection) -> Result<(), Fault> {
     Ok(())
 }
 
-async fn capacity(conn: &mut PgConnection) -> Result<(), Fault> {
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.users")
-        .fetch_one(conn)
-        .await?;
+pub(crate) enum SignupError {
+    Fault(Fault),
+    MemberSetupUnavailable,
+}
+
+impl From<Fault> for SignupError {
+    fn from(fault: Fault) -> Self {
+        Self::Fault(fault)
+    }
+}
+
+impl From<sqlx::Error> for SignupError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Fault(error.into())
+    }
+}
+
+// Existing Compose volumes can serve the original workspace without the
+// cluster privilege needed for a new one. Check before issuing a link and
+// again on redemption: permissions may have changed in the meantime.
+async fn capacity(conn: &mut PgConnection) -> Result<(), SignupError> {
+    let (count, can_create): (i64, bool) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM croffle.users), rolcreatedb OR rolsuper \
+         FROM pg_catalog.pg_roles WHERE rolname = current_user",
+    )
+    .fetch_one(conn)
+    .await?;
     if count >= MAX_USERS {
-        return Err(Fault::Limited);
+        return Err(Fault::Limited.into());
+    }
+    if !can_create {
+        tracing::error!(
+            "member setup requires PostgreSQL CREATEDB; see database privileges \
+             under 'Local accounts' in the README"
+        );
+        return Err(SignupError::MemberSetupUnavailable);
     }
     Ok(())
 }
 
-pub(super) async fn invite(state: &AppState, device: i64, me: &str) -> Result<String, Fault> {
+pub(super) async fn invite(state: &AppState, device: i64, me: &str) -> Result<String, SignupError> {
     let mut tx = writer(state, device).await?;
     tx.manager(me).await?;
     capacity(&mut tx.control).await?;
@@ -209,12 +239,12 @@ async fn claim_owner(
 /// Lock the single unpublished workspace across creation and migration, not
 /// the directory. A cancelled request leaves neither a username nor a slot
 /// behind. Recheck the invitation after waiting for any earlier redemption.
-async fn stage(tx: &mut Tx, hash: &[u8; 32], username: &str) -> Result<String, Fault> {
+async fn stage(tx: &mut Tx, hash: &[u8; 32], username: &str) -> Result<String, SignupError> {
     let id: String = sqlx::query_scalar("SELECT id FROM croffle.member_setup FOR UPDATE")
         .fetch_one(&mut **tx)
         .await?;
     if !matches!(pending(&mut **tx, hash).await?, Some(Invitation::Member)) {
-        return Err(Fault::Unauthorized);
+        return Err(Fault::Unauthorized.into());
     }
     let taken: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.users WHERE username = $1 OR id = $2)",
@@ -224,7 +254,7 @@ async fn stage(tx: &mut Tx, hash: &[u8; 32], username: &str) -> Result<String, F
     .fetch_one(&mut **tx)
     .await?;
     if taken {
-        return Err(Fault::Conflict);
+        return Err(Fault::Conflict.into());
     }
     capacity(tx).await?;
     Ok(id)
@@ -237,7 +267,7 @@ pub(super) async fn join(
     handle: &str,
     name: &str,
     from: Contact,
-) -> Result<Credentials, Fault> {
+) -> Result<Credentials, SignupError> {
     let username = username(handle)?;
     let name = display_name(name)?;
     let pass = state.drain().interactive()?;
@@ -268,7 +298,7 @@ pub(super) async fn join(
         .await?;
     if used {
         tx.commit().await?;
-        return Err(Fault::Unavailable);
+        return Err(Fault::Unavailable.into());
     }
 
     lock_users(&mut tx).await?;

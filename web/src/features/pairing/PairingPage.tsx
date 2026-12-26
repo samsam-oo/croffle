@@ -1,9 +1,14 @@
+import { ChevronDown } from "lucide-react";
 import { useId, useState, type ReactNode, type SubmitEvent } from "react";
+
 import { inAndroidApp } from "../../android";
+import { inDesktopApp } from "../../desktop";
 import { inIosApp } from "../../ios";
 import { canChangeServer, useServerSetup } from "../../server";
-import { CroffleMark } from "../shell/CroffleMark";
 import { Button, Input } from "../../ui";
+import { Problem } from "../settings/Problem";
+import { CroffleMark } from "../shell/CroffleMark";
+import { OpeningLink } from "./LinkEntry";
 
 /**
  * The server this device is about to pair with, and the way to another one.
@@ -33,11 +38,7 @@ function CurrentServer({ pairing }: { readonly pairing: boolean }) {
   );
 }
 
-/**
- * Shown while this browser or app holds no device key. The field takes a
- * pairing link (`…/#pair=<token>`) or the bare token; the engine connection
- * checks the format and the origin.
- */
+/** An address identifies the server. Only a link grants access. */
 export function PairingPage({
   pairing,
   error,
@@ -53,18 +54,169 @@ export function PairingPage({
   /** Shown in the top right corner; scrolls with the page, off its text. */
   readonly corner: ReactNode;
 }) {
+  const [paste, setPaste] = useState<"initial" | "open" | "closed">("initial");
+  const changeable = canChangeServer();
+  const inApp = inAndroidApp() || changeable || inDesktopApp();
+  // Opening the link elsewhere would pair a browser instead of the app, or
+  // leave behind the connection request this tab is holding.
+  const manual = inApp || connecting;
+
+  return (
+    <main
+      className="
+        relative flex min-h-0 min-w-0 flex-1 overflow-y-auto edge-top edge-right
+        edge-bottom edge-left px-6 py-12
+      "
+    >
+      <div
+        className="
+          m-auto flex w-full pairing-width flex-col gap-6
+          motion-safe:animate-rise-in
+        "
+      >
+        {pairing ? (
+          <OpeningLink />
+        ) : (
+          <>
+            <CroffleMark />
+            <div className="flex flex-col gap-2">
+              <h1 className="text-2xl font-semibold tracking-tight">
+                Sign in to croffle
+              </h1>
+              {changeable ? null : (
+                <p className="text-sm wrap-anywhere text-muted-foreground">
+                  {window.location.origin}
+                </p>
+              )}
+            </div>
+            {manual ? (
+              <p className="text-base text-muted-foreground">
+                {connecting
+                  ? "An app wants to connect to one of your bots. Paste your link here first, then decide."
+                  : "Paste your sign-up link or a pairing link from another device to sign in to this app."}
+              </p>
+            ) : (
+              <div className="flex flex-col gap-2">
+                <p className="text-base font-medium">
+                  Open your sign-up link in this browser to create your account.
+                </p>
+                <p className="text-sm text-muted-foreground">
+                  Need a link? Ask an admin for an invitation. If you already
+                  have an account, choose <strong>Pair another device</strong>{" "}
+                  on a signed-in device and open that link here.
+                </p>
+              </div>
+            )}
+            {manual || paste === "open" ? (
+              <LinkForm
+                error={error}
+                onPair={onPair}
+                inApp={inApp}
+                close={
+                  manual
+                    ? null
+                    : () => {
+                        setPaste("closed");
+                      }
+                }
+              />
+            ) : (
+              <>
+                <Problem>{error}</Problem>
+                <Button
+                  variant="secondary"
+                  autoFocus={paste === "closed"}
+                  onClick={() => {
+                    setPaste("open");
+                  }}
+                >
+                  Paste a link
+                </Button>
+              </>
+            )}
+            <ServerSetup manual={manual} />
+          </>
+        )}
+        {changeable ? <CurrentServer pairing={pairing} /> : null}
+      </div>
+      <div className="absolute top-3 right-3">{corner}</div>
+    </main>
+  );
+}
+
+function ServerSetup({ manual }: { readonly manual: boolean }) {
+  const android = inAndroidApp();
+  return (
+    <details className="group text-sm text-muted-foreground">
+      <summary
+        className="
+          flex min-h-8 cursor-pointer list-none items-center gap-1 rounded-md
+          font-medium
+          hover:text-foreground
+          focus-visible:outline-2 focus-visible:outline-offset-2
+          focus-visible:outline-ring
+          pointer-coarse:min-h-11
+        "
+      >
+        <ChevronDown
+          aria-hidden="true"
+          className="
+            size-4 -rotate-90
+            group-open:rotate-0
+          "
+        />
+        Server setup
+      </summary>
+      <div className="flex flex-col gap-3 pt-2">
+        <p>
+          To set up the first owner or pair another device for that account, run
+          this on the engine host:
+        </p>
+        <code
+          className="
+            rounded-xl bg-surface-sunken px-4 py-3 font-mono text-sm
+            wrap-break-word text-foreground
+          "
+        >
+          croffle-engine pair device{" "}
+          {android ? window.location.origin : "<engine-origin>"}
+        </code>
+        <p>
+          {android ? null : (
+            <>
+              Replace <code>{"<engine-origin>"}</code> with the server address
+              shown here, including the scheme and port.{" "}
+            </>
+          )}
+          {manual
+            ? "Then paste the printed link above."
+            : "Then open the printed link in this browser."}{" "}
+          Keep it private. It works once, for five minutes.
+        </p>
+      </div>
+    </details>
+  );
+}
+
+/** The engine connection validates both the format and the origin. */
+function LinkForm({
+  error,
+  onPair,
+  inApp,
+  close,
+}: {
+  readonly error: string | null;
+  readonly onPair: (input: string) => void;
+  readonly inApp: boolean;
+  readonly close: (() => void) | null;
+}) {
   const [value, setValue] = useState("");
   const [missing, setMissing] = useState(false);
   const fieldId = useId();
   const hintId = useId();
   const errorId = useId();
-
   const problem = missing ? "Paste a pairing link or token first." : error;
-  const android = inAndroidApp();
-  const changeable = canChangeServer();
-  const inApp = android || changeable;
-  const host = inApp ? "this app" : "this browser";
-  const keyPlace = android
+  const keyPlace = inAndroidApp()
     ? "encrypted on this device"
     : inIosApp()
       ? "in Keychain"
@@ -83,128 +235,47 @@ export function PairingPage({
   };
 
   return (
-    <main
-      className="
-        relative flex min-h-0 min-w-0 flex-1 overflow-y-auto edge-top edge-right
-        edge-bottom edge-left px-6 py-12
-      "
-    >
-      <div
-        className="
-          m-auto flex w-full pairing-width flex-col gap-10
-          motion-safe:animate-rise-in
-        "
-      >
-        <div className="flex flex-col items-start gap-6">
-          <CroffleMark />
-          <div className="flex flex-col gap-2">
-            <h1 className="text-2xl font-semibold tracking-tight">
-              Pair this device
-            </h1>
-            <p className="text-base text-muted-foreground">
-              {connecting
-                ? `An app wants to connect to one of your bots. Pair ${host} first, then decide here.`
-                : `Connect ${host} to your croffle engine.`}
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-col gap-3">
-          <p className="text-sm font-medium text-foreground">
-            Paste your invitation or a pairing link from another device. To set
-            up the owner account or pair another device for that account, run
-            this on the engine host:
-          </p>
-          <code
-            className="
-              rounded-xl bg-surface-sunken px-4 py-3 font-mono text-sm
-              wrap-break-word text-foreground
-            "
-          >
-            croffle-engine pair device{" "}
-            {android ? (
-              window.location.origin
-            ) : (
-              <span className="whitespace-nowrap">{"<engine-origin>"}</span>
-            )}
-          </code>
-          <p className="text-sm text-muted-foreground">
-            {android ? null : (
-              <>
-                Replace{" "}
-                <code className="font-mono whitespace-nowrap">
-                  {"<engine-origin>"}
-                </code>{" "}
-                with the address you use to open croffle, including the scheme,
-                host, and port.{" "}
-              </>
-            )}
-            Then{" "}
-            {connecting
-              ? "paste the printed link below; this page holds the app's request."
-              : inApp
-                ? // Opened, it would pair the web browser instead.
-                  "paste the printed link below."
-                : "open the printed link on this device, or paste it below."}{" "}
-            On a new server, the link lets you sign up as the owner. Choose a
-            username and display name to create your account and pair this
-            device.
-          </p>
-        </div>
-        <form noValidate onSubmit={submit} className="flex flex-col gap-4">
-          <div className="flex flex-col gap-2">
-            <label
-              htmlFor={fieldId}
-              className="text-sm font-medium text-foreground"
-            >
-              Pairing link or token
-            </label>
-            <Input
-              id={fieldId}
-              value={value}
-              autoComplete="off"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              disabled={pairing}
-              aria-invalid={problem === null ? undefined : true}
-              aria-describedby={
-                problem === null ? hintId : `${errorId} ${hintId}`
-              }
-              onChange={(event) => {
-                setValue(event.target.value);
-                setMissing(false);
-              }}
-            />
-            {problem === null ? null : (
-              <p
-                id={errorId}
-                role="alert"
-                className="
-                  text-sm text-destructive
-                  motion-safe:animate-fade-in
-                "
-              >
-                {problem}
-              </p>
-            )}
-            <p id={hintId} className="text-xs text-muted-foreground">
-              Links work once and expire after five minutes.{" "}
-              {inApp
-                ? `This app keeps its device key ${keyPlace} until you disconnect or revoke it.`
-                : "This browser keeps its device key until you disconnect or revoke it."}
-            </p>
-          </div>
-          <div role="status" className="sr-only">
-            {pairing ? "Pairing…" : ""}
-          </div>
-          <Button type="submit" disabled={pairing} className="w-full">
-            {pairing ? "Pairing…" : "Pair device"}
-          </Button>
-        </form>
-        {changeable ? <CurrentServer pairing={pairing} /> : null}
+    <form noValidate onSubmit={submit} className="flex flex-col gap-4">
+      <div className="flex flex-col gap-2">
+        <label
+          htmlFor={fieldId}
+          className="text-sm font-medium text-foreground"
+        >
+          Pairing link or token
+        </label>
+        <Input
+          id={fieldId}
+          value={value}
+          autoFocus={close !== null}
+          autoComplete="off"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          aria-invalid={problem === null ? undefined : true}
+          aria-describedby={problem === null ? hintId : `${errorId} ${hintId}`}
+          onChange={(event) => {
+            setValue(event.target.value);
+            setMissing(false);
+          }}
+        />
+        <Problem id={errorId}>{problem}</Problem>
+        <p id={hintId} className="text-xs text-muted-foreground">
+          Links work once and expire after five minutes.{" "}
+          {inApp
+            ? `This app keeps its device key ${keyPlace} until you disconnect or revoke it.`
+            : "This browser keeps its device key until you disconnect or revoke it."}
+        </p>
       </div>
-      {/* After the form in focus order. */}
-      <div className="absolute top-3 right-3">{corner}</div>
-    </main>
+      <div className="flex flex-wrap gap-3">
+        <Button type="submit" className="flex-1">
+          Pair device
+        </Button>
+        {close === null ? null : (
+          <Button variant="outline" onClick={close}>
+            Cancel
+          </Button>
+        )}
+      </div>
+    </form>
   );
 }

@@ -263,6 +263,14 @@ export function directoryProblem(
   error: unknown,
   action: AccountAction | SocialAction,
 ): string {
+  if (
+    action.op === "invite" &&
+    error instanceof RequestError &&
+    error.status === 503 &&
+    error.code === "member_setup_unavailable"
+  ) {
+    return "This server can’t create member workspaces. Ask the server operator to check database permissions.";
+  }
   switch (error instanceof RequestError ? error.status : 0) {
     case 409:
       if (action.op === "update")

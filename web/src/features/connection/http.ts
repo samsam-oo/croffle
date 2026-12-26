@@ -495,7 +495,15 @@ async function exchange(
   if (length > maxBytes) {
     throw new RequestError(response.status, "invalid");
   }
-  const raw = await response.text();
+  let raw: string;
+  try {
+    raw = await response.text();
+  } catch (error) {
+    // A truncated error body must not turn a definitive refusal (e.g. an
+    // expired link) into a retryable network failure.
+    if (response.ok) throw error;
+    throw new RequestError(response.status, "unavailable");
+  }
   if (raw.length > maxBytes) {
     throw new RequestError(response.status, "invalid");
   }

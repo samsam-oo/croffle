@@ -2708,6 +2708,10 @@ async function revokeNode(page, env, id, node, rfb) {
   log("the node was revoked in Settings and its screen is gone");
 }
 
+function signInPage(page) {
+  return page.getByRole("heading", { name: "Sign in to croffle", exact: true });
+}
+
 function pairingField(page) {
   return page.getByRole("textbox", { name: "Pairing link or token" });
 }
@@ -6786,6 +6790,7 @@ async function pairingLink(env, origin, kind) {
  */
 async function refuseNodeLink(page, env, link, stage) {
   const before = (await devices(env)).length;
+  await page.getByRole("button", { name: "Paste a link", exact: true }).click();
   const pairButton = page.getByRole("button", {
     name: "Pair device",
     exact: true,
@@ -7082,8 +7087,12 @@ async function demo(work) {
   let page = context.pages()[0] ?? (await context.newPage());
   diagnostics.push(() => pageNotes(page));
   await page.goto(origin);
-  await visible(pairingField(page));
-  await axe(page, "the pairing page");
+  await visible(signInPage(page));
+  check(
+    (await pairingField(page).count()) === 0,
+    "manual entry opened by default",
+  );
+  await axe(page, "the sign-in page");
   await screenshot(page, shots, "unpaired");
 
   // A node link from the operator CLI pasted into the device form is
@@ -7096,6 +7105,7 @@ async function demo(work) {
     await pairingLink(engineEnv, origin, "node"),
     "the operator's node link",
   );
+  await axe(page, "the pairing form after a refused link");
   log("a node link was refused by the device pairing form");
 
   const pairButton = page.getByRole("button", {
@@ -7190,7 +7200,7 @@ async function demo(work) {
   guard(strangerContext, origin, "unpaired browser");
   const strangerPage = await strangerContext.newPage();
   await strangerPage.goto(origin);
-  await visible(pairingField(strangerPage));
+  await visible(signInPage(strangerPage));
   await refuseNodeLink(
     strangerPage,
     engineEnv,
@@ -7699,7 +7709,7 @@ async function demo(work) {
   await confirmRevoke
     .getByRole("button", { name: "Revoke", exact: true })
     .click();
-  await visible(pairingField(secondPage));
+  await visible(signInPage(secondPage));
   await assertScreenClosed(secondPage, rfb, "device 2 after its revocation");
   // A revoked device is deleted: the engine lists only active ones.
   const remaining = await devices(engineEnv);
@@ -7737,7 +7747,7 @@ async function demo(work) {
   page = context.pages()[0] ?? (await context.newPage());
   await page.goto(origin);
   await ready(page);
-  check((await pairingField(page).count()) === 0, "restart asked to pair");
+  check((await signInPage(page).count()) === 0, "restart asked to sign in");
   await assertTheme(page, "dark", "after restart");
   await assertKeyStored(page, "after restart");
   await page
@@ -7868,7 +7878,7 @@ async function demo(work) {
     .getByRole("dialog")
     .getByRole("button", { name: "Disconnect", exact: true })
     .click();
-  await visible(pairingField(page));
+  await visible(signInPage(page));
   const cleared = await storageSnapshot(page);
   check(
     cleared.keys.length === 0 && cleared.records === 0,
@@ -7876,7 +7886,7 @@ async function demo(work) {
   );
   assertOnlyPreferences(cleared, "after disconnect", "light", null);
   await page.reload();
-  await visible(pairingField(page));
+  await visible(signInPage(page));
   await assertTheme(page, "light", "after disconnect and reload");
   log("disconnect removed the stored key and kept the theme");
 
