@@ -1,0 +1,213 @@
+/**
+ * What the Screen permission of the node still needs from macOS, which only
+ * the Mac app can tell. Checking never prompts; everything else follows a
+ * press, and the app asks the user itself before macOS does.
+ */
+
+import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { inMacApp } from "../../appleNotifications";
+import { isWindowHidden, subscribeWindowHidden } from "../../desktop";
+
+const DRIVER_STATES = [
+  "missing",
+  "invalid",
+  "outdated",
+  "custom",
+  "available",
+  "needs_permissions",
+  "ready",
+  "unknown",
+] as const;
+
+/**
+ * `available` is a verified app that does not run now, as after a restart of
+ * the Mac, so its own access is not known. Nothing is wrong with it.
+ */
+export type DriverState = (typeof DRIVER_STATES)[number];
+
+/** Those that a new download from Cua resolves. */
+const UNUSABLE: readonly DriverState[] = ["missing", "invalid", "outdated"];
+const USABLE: readonly DriverState[] = [
+  "available",
+  "needs_permissions",
+  "ready",
+];
+
+export interface ScreenStatus {
+  /** Whether croffle has Screen Recording, for the live view. */
+  readonly recording: boolean;
+  /** Whether croffle has Accessibility, for taking over. */
+  readonly accessibility: boolean;
+  /** Cua Driver, which bots use, with access of its own. */
+  readonly driver: DriverState;
+}
+
+/** What the app answers; a newer one may know more states of the driver. */
+interface Answer {
+  readonly recording: boolean;
+  readonly accessibility: boolean;
+  readonly driver: string;
+}
+
+/** What a press asks the app to open. */
+export type SetupAction = "recording" | "accessibility" | "driver" | "install";
+
+/**
+ * How this page can help: through the app, only with instructions in a Mac
+ * app from before that, or not at all.
+ */
+export type SetupSupport = "app" | "manual" | null;
+
+function supported(): SetupSupport {
+  if (document.documentElement.dataset["croffleScreenSetup"] === "true") {
+    return "app";
+  }
+  return inMacApp() ? "manual" : null;
+}
+
+async function ask(action: "status" | SetupAction): Promise<ScreenStatus> {
+  const { recording, accessibility, driver } = await invoke<Answer>(
+    "computer_screen_setup",
+    { action },
+  );
+  return {
+    recording,
+    accessibility,
+    driver: DRIVER_STATES.find((state) => state === driver) ?? "unknown",
+  };
+}
+
+/** The parts that need the user, as the rows of the setup call them. */
+export function unsettled({
+  recording,
+  accessibility,
+  driver,
+}: ScreenStatus): string[] {
+  return [
+    ...(recording ? [] : ["Live view"]),
+    ...(accessibility ? [] : ["Take over"]),
+    // A driver of the user's own is theirs to check.
+    ...(driver === "ready" || driver === "available" || driver === "custom"
+      ? []
+      : ["Computer Use"]),
+  ];
+}
+
+interface View {
+  /** Null until the app answered, and when it could not. */
+  readonly status: ScreenStatus | null;
+  /** Whether the last check failed. */
+  readonly failed: boolean;
+  readonly pending: SetupAction | null;
+  /** What was opened for the user since the dialog did. */
+  readonly opened: readonly SetupAction[];
+  /** The last press, if the app could not do it. */
+  readonly refused: SetupAction | null;
+  /** Whether the running node started before Cua Driver could be used. */
+  readonly restart: boolean;
+}
+
+const EMPTY: View = {
+  status: null,
+  failed: false,
+  pending: null,
+  opened: [],
+  refused: null,
+  restart: false,
+};
+
+function answered(view: View, status: ScreenStatus): View {
+  const before = view.status?.driver;
+  return {
+    ...view,
+    status,
+    failed: false,
+    restart:
+      view.restart ||
+      (before !== undefined &&
+        UNUSABLE.includes(before) &&
+        USABLE.includes(status.driver)),
+  };
+}
+
+export interface ScreenSetupControl extends View {
+  readonly support: SetupSupport;
+  readonly check: () => void;
+  readonly act: (action: SetupAction) => void;
+}
+
+/**
+ * Follows it while `wanted`: asked once, and again whenever the user comes
+ * back to the window, such as from System Settings. `started` tells whether
+ * the node is past its start, when it looks for Cua Driver.
+ */
+export function useMacScreen(
+  wanted: boolean,
+  started: boolean,
+): ScreenSetupControl {
+  const support = supported();
+  const [view, setView] = useState(EMPTY);
+  if (view.restart && !started) setView({ ...view, restart: false });
+  /** One request at a time, in order, so no older answer replaces a newer. */
+  const queue = useRef(Promise.resolve());
+  /** Whether a check waits in the queue, which then serves later calls too. */
+  const waiting = useRef(false);
+
+  const check = useCallback(() => {
+    if (waiting.current) return;
+    waiting.current = true;
+    queue.current = queue.current.then(async () => {
+      waiting.current = false;
+      try {
+        const status = await ask("status");
+        setView((before) => answered(before, status));
+      } catch {
+        // What was known may no longer hold.
+        setView((before) => ({ ...before, status: null, failed: true }));
+      }
+    });
+  }, []);
+
+  const following = wanted && support === "app";
+  useEffect(() => {
+    if (!following) return undefined;
+    const onReturn = () => {
+      if (document.visibilityState === "visible" && !isWindowHidden()) check();
+    };
+    check();
+    window.addEventListener("focus", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    const unsubscribe = subscribeWindowHidden(onReturn);
+    return () => {
+      window.removeEventListener("focus", onReturn);
+      document.removeEventListener("visibilitychange", onReturn);
+      unsubscribe();
+    };
+  }, [following, check]);
+
+  const act = (action: SetupAction) => {
+    if (view.pending !== null) return;
+    setView((before) => ({ ...before, pending: action, refused: null }));
+    queue.current = queue.current.then(async () => {
+      try {
+        const status = await ask(action);
+        setView((before) => ({
+          ...answered(before, status),
+          pending: null,
+          opened: [...before.opened, action],
+        }));
+      } catch (error) {
+        setView((before) => ({
+          ...before,
+          pending: null,
+          // The user's own no is not a failure.
+          refused: error === "cancelled" ? null : action,
+        }));
+      }
+    });
+  };
+
+  return { ...view, support, check, act };
+}
