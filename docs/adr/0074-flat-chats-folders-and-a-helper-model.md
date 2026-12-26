@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-22
 - Deciders: project owner
+- Extended by [0163](0163-local-accounts-and-friends.md) (proposed):
+  Chats also shows shared rooms, and New chat can address friends.
+  The private bot sessions below stay within one account.
 - Supersedes, in part:
   - [0066](0066-one-chats-list-with-group-chats-as-roots.md) (bots and
     groups as roots, folders inside a root, the order of roots, and a

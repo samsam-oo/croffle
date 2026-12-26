@@ -18,7 +18,7 @@ pub(super) fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-pub(super) fn label(text: &str, max: usize) -> Result<(), Fault> {
+pub(crate) fn label(text: &str, max: usize) -> Result<(), Fault> {
     check_text(text, max)?;
     if text.chars().any(char::is_control) {
         return Err(Fault::Invalid);

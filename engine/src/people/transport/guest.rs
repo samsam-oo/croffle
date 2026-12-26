@@ -159,7 +159,7 @@ pub(in crate::people) async fn join(
         return Err(Fault::Invalid);
     }
     let url = endpoint(origin, loopback)?;
-    let (mut tx, member) = super::admission(&state.pool, bot_id, allow_bots).await?;
+    let (mut tx, member) = super::admission(state, bot_id, allow_bots).await?;
     let invite_hash = auth::digest(token.as_bytes());
     let key = credential(origin, room, &member.id, &invite_hash)?;
     let attempt = super::id()?;

@@ -53,11 +53,34 @@ pub(crate) async fn exchange(State(state): State<AppState>, request: Request) ->
     if invite != matches!(op, Exchange::Join { .. }) {
         return http::fault(Fault::Unauthorized);
     }
-    match handle(&state.pool, op, &digest).await {
+    match route(&state, op, &digest).await {
         Ok(Some(timeline)) => api::respond(StatusCode::OK, &timeline),
         Ok(None) => StatusCode::NO_CONTENT.into_response(),
         Err(fault) => http::fault(fault),
     }
+}
+
+/// Find the hosting workspace, not a caller identity. Only server-created
+/// external hosts are registered. Authentication still takes place against
+/// the exact invitation or guest key in that host's database.
+async fn route(state: &AppState, op: Exchange, digest: &[u8]) -> Result<Option<Timeline>, Fault> {
+    let room = match &op {
+        Exchange::Join { room, .. } => {
+            admit(state.accounts.control()).await?;
+            room
+        }
+        Exchange::Pull { room, .. } | Exchange::Post { room, .. } | Exchange::Close { room } => {
+            room
+        }
+    };
+    let host: String =
+        sqlx::query_scalar("SELECT user_id FROM croffle.people_hosts WHERE room = $1")
+            .bind(room)
+            .fetch_optional(state.accounts.control())
+            .await?
+            .ok_or(Fault::Unauthorized)?;
+    let workspace = state.accounts.workspace(&host).await?;
+    handle(&workspace.pool, op, digest).await
 }
 
 async fn handle(pool: &PgPool, op: Exchange, digest: &[u8]) -> Result<Option<Timeline>, Fault> {
@@ -75,7 +98,7 @@ async fn handle(pool: &PgPool, op: Exchange, digest: &[u8]) -> Result<Option<Tim
             let snapshot: Option<Json<Timeline>> = sqlx::query_scalar(
                 "SELECT CASE WHEN r.version = $3 THEN NULL ELSE r.timeline END \
                  FROM croffle.people_guests g JOIN croffle.people_rooms r ON g.room = r.id \
-                 WHERE g.room = $1 AND g.key_hash = $2 AND r.origin IS NULL",
+                 WHERE g.room = $1 AND g.key_hash = $2 AND r.origin IS NULL AND r.local_version IS NULL",
             )
             .bind(room)
             .bind(digest)
@@ -93,7 +116,7 @@ async fn handle(pool: &PgPool, op: Exchange, digest: &[u8]) -> Result<Option<Tim
     let (member, Json(mut timeline)): (String, Json<Timeline>) = sqlx::query_as(
         "SELECT g.member, r.timeline FROM croffle.people_guests g \
          JOIN croffle.people_rooms r ON g.room = r.id \
-         WHERE g.room = $1 AND g.key_hash = $2 AND r.origin IS NULL FOR UPDATE OF r",
+         WHERE g.room = $1 AND g.key_hash = $2 AND r.origin IS NULL AND r.local_version IS NULL FOR UPDATE OF r",
     )
     .bind(room)
     .bind(digest)
@@ -136,7 +159,6 @@ async fn redeem(
     key_hash: &str,
     digest: &[u8],
 ) -> Result<Timeline, Fault> {
-    admit(pool).await?;
     if !super::valid_key(key_hash) {
         return Err(Fault::Invalid);
     }
@@ -145,7 +167,7 @@ async fn redeem(
     // the host starting the room. Check expiry again *after* acquiring it.
     let Json(mut timeline): Json<Timeline> = sqlx::query_scalar(
         "SELECT r.timeline FROM croffle.people_rooms r JOIN croffle.people_invites i ON i.room = r.id \
-         WHERE r.id = $1 AND i.token_hash = $2 AND r.origin IS NULL FOR UPDATE OF r",
+         WHERE r.id = $1 AND i.token_hash = $2 AND r.origin IS NULL AND r.local_version IS NULL FOR UPDATE OF r",
     )
     .bind(room)
     .bind(digest)

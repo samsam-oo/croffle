@@ -1,4 +1,4 @@
-//! Shared rooms between independent engines. Only the owner's paired devices
+//! Shared rooms between accounts or independent engines. Only the owner's paired devices
 //! see [`Local`] and [`Pending`]. The separate machine route exchanges the
 //! public [`Timeline`], never a device key, private brief, policy or draft.
 
@@ -25,7 +25,8 @@ use crate::http::{self, AppState};
 use crate::ingress::ClientAddr;
 use crate::{Fault, api, guard};
 
-pub(crate) use transport::exchange;
+pub(crate) use policy::label;
+pub(crate) use transport::{chat, exchange};
 
 pub(crate) const AI_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_TEXT: usize = 4096;
@@ -74,15 +75,20 @@ struct Timeline {
     messages: Vec<Message>,
 }
 
-#[derive(Clone, Deserialize, Serialize, sqlx::FromRow)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize, sqlx::FromRow)]
 struct Local {
+    #[serde(rename = "local", serialize_with = "is_local")]
+    local_policy: Option<i64>,
     me: String,
     bot_id: Option<i64>,
     rules: String,
     revision: i64,
     #[sqlx(json)]
     room: Timeline,
+}
+
+fn is_local<S: serde::Serializer>(policy: &Option<i64>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(policy.is_some())
 }
 
 #[derive(Serialize)]
@@ -108,7 +114,7 @@ fn id() -> Result<String, Fault> {
     Ok(hex::encode(bytes))
 }
 
-fn check_text(text: &str, max: usize) -> Result<(), Fault> {
+pub(crate) fn check_text(text: &str, max: usize) -> Result<(), Fault> {
     if text.len() > max
         || text.trim().is_empty()
         || text
@@ -143,7 +149,7 @@ async fn device(tx: &mut Transaction<'_, Postgres>, device: i64) -> Result<(), F
 }
 
 async fn local(state: &AppState, room: &str) -> Result<Local, Fault> {
-    sqlx::query_as("SELECT me, bot_id, rules, revision, timeline AS room FROM croffle.people_rooms WHERE id = $1")
+    sqlx::query_as("SELECT me, bot_id, rules, revision, local_policy, timeline AS room FROM croffle.people_rooms WHERE id = $1")
         .bind(room)
         .fetch_optional(&state.pool)
         .await?
@@ -151,7 +157,7 @@ async fn local(state: &AppState, room: &str) -> Result<Local, Fault> {
 }
 
 async fn locked(tx: &mut Transaction<'_, Postgres>, room: &str) -> Result<Local, Fault> {
-    sqlx::query_as("SELECT me, bot_id, rules, revision, timeline AS room FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
+    sqlx::query_as("SELECT me, bot_id, rules, revision, local_policy, timeline AS room FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
         .bind(room)
         .fetch_optional(&mut **tx)
         .await?
@@ -186,7 +192,7 @@ async fn rules(
 
 #[derive(Serialize)]
 struct Overview {
-    profile: Option<Profile>,
+    profile: Profile,
     rooms: Vec<Local>,
     pending: Vec<Pending>,
 }
@@ -206,12 +212,11 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
 async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fault> {
     api::device(state, headers).await?;
     let profile = transport::profile(state).await?;
+    transport::refresh(state).await?;
     let mut hash = Sha256::new();
-    if let Some(profile) = &profile {
-        hash.update(&profile.id);
-        hash.update(&profile.name);
-        hash.update([0]);
-    }
+    hash.update(&profile.id);
+    hash.update(&profile.name);
+    hash.update([0]);
     let visible: Vec<(String, i32, i64)> = sqlx::query_as(
         "SELECT id, version, revision FROM croffle.people_rooms \
          WHERE status <> 'closed' OR id IN (SELECT id FROM croffle.people_rooms \
@@ -246,7 +251,7 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
         StatusCode::NOT_MODIFIED.into_response()
     } else {
         let rooms = sqlx::query_as(
-            "SELECT me, bot_id, rules, revision, timeline AS room FROM croffle.people_rooms \
+            "SELECT me, bot_id, rules, revision, local_policy, timeline AS room FROM croffle.people_rooms \
              WHERE id = ANY($1) ORDER BY created_at DESC, id DESC",
         )
         .bind(&ids)
@@ -408,9 +413,11 @@ async fn apply(
     change.validate_ids()?;
     let _pass = state.drain().interactive()?;
     state.auth.check(device, Kind::Device).await?;
+    transport::refresh(state).await?;
     match change {
         Change::Profile { name } => {
-            return Ok(Receipt::Profile(transport::rename(state, name).await?));
+            let profile = transport::rename(state, device, name).await?;
+            return Ok(Receipt::Profile(profile));
         }
         Change::Create {
             title,
@@ -498,7 +505,11 @@ async fn send(
         check_text(&public, MAX_TEXT)?;
         // No lock during inference. A closed room, revoked device or changed
         // policy must not silently authorize publication of the old result.
-        transport::sync(state, room).await?;
+        if owner.local_policy.is_some() {
+            transport::refresh(state).await?;
+        } else {
+            transport::sync(state, room).await?;
+        }
         state.auth.check(device, Kind::Device).await?;
         let now = local(state, room).await?;
         if owner.revision != now.revision
@@ -535,7 +546,7 @@ async fn respond_to_offer(
     offer: String,
     confirm: bool,
 ) -> Result<(), Fault> {
-    let author = transport::profile(state).await?.ok_or(Fault::Invalid)?.id;
+    let author = state.accounts.id().await?;
     let (kind, text) = if confirm {
         ("confirm", CONFIRM)
     } else {
@@ -565,6 +576,11 @@ const MAX_RUNNING: usize = 4;
 /// All guests poll, including one retrying a leave. A host already has the
 /// authoritative timeline and only needs a worker for its own bot.
 async fn due(state: &AppState) -> Result<Vec<String>, Fault> {
+    match state.auth.active().await {
+        Ok(()) => transport::refresh(state).await?,
+        Err(Fault::Forbidden) => return Ok(Vec::new()),
+        Err(fault) => return Err(fault),
+    }
     Ok(sqlx::query_scalar(
         "SELECT id FROM croffle.people_rooms \
          WHERE (worker_until IS NULL OR worker_until <= now()) AND (close_pending \
@@ -637,7 +653,7 @@ async fn poll_room(state: &AppState, room: &str) -> Result<(), Fault> {
         // Do not fetch and decode transcripts in a lobby, on a leave,
         // or on an engine that participates without a bot.
         let owner: Option<Local> = sqlx::query_as(
-            "SELECT me, bot_id, rules, revision, timeline AS room FROM croffle.people_rooms \
+            "SELECT me, bot_id, rules, revision, local_policy, timeline AS room FROM croffle.people_rooms \
              WHERE id = $1 AND status = 'active' AND bot_id IS NOT NULL AND version >= 100",
         )
         .bind(room)

@@ -116,6 +116,9 @@ async fn answer(state: &AppState, room: &str, question: &Message) -> Result<(), 
         .await?;
         tx.commit().await?;
         let result = ai::answer(state, &local, question).await;
+        if local.local_policy.is_some() {
+            transport::refresh(state).await?;
+        }
         let revision = local.revision;
         tx = state.pool.begin().await?;
         local = locked(&mut tx, room).await?;
@@ -265,6 +268,7 @@ async fn reconcile(state: &AppState, local: &Local) -> Result<Option<Message>, F
 
 /// No proposals or timelines in the lightweight notification list.
 pub(super) async fn notices(state: &AppState) -> Result<Vec<Notice>, Fault> {
+    transport::refresh(state).await?;
     let rows: Vec<(String, i64)> = sqlx::query_as(
         "SELECT p.room, r.bot_id FROM croffle.people_requests p \
          JOIN croffle.people_rooms r ON r.id = p.room \
@@ -347,7 +351,27 @@ pub(super) async fn preview(
 ) -> Result<String, Fault> {
     let local = super::local(state, room).await?;
     let question = confirmed(&mut *state.pool.acquire().await?, &local, request).await?;
-    ai::instruct(state, &local, &question, text).await
+    let preview = ai::instruct(state, &local, &question, text).await?;
+    // A late model result is not a current suggestion after withdrawal,
+    // a policy edit, or another device already resolving this request.
+    if local.local_policy.is_some() {
+        transport::refresh(state).await?;
+    }
+    let current: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.people_requests p \
+         JOIN croffle.people_rooms r ON r.id = p.room \
+         WHERE p.room = $1 AND p.confirmation = $2 AND p.decision IS NULL \
+           AND r.status = 'active' AND r.revision = $3)",
+    )
+    .bind(room)
+    .bind(request)
+    .bind(local.revision)
+    .fetch_one(&state.pool)
+    .await?;
+    if !current {
+        return Err(Fault::Conflict);
+    }
+    Ok(preview)
 }
 
 async fn remember(

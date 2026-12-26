@@ -1,20 +1,24 @@
-//! One local owner; only a Timeline and scoped room credentials go on the
+//! One owner per workspace; only a Timeline and scoped room credentials go on the
 //! wire. The host serializes mutations on the room row. Guests take that
 //! same lock on their own copy when accepting an append-only snapshot.
 
 mod exchange;
 mod guest;
+mod local;
 
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
-use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::{Member, Message, Profile, Timeline, id, locked, policy};
+use crate::accounts::directory;
 use crate::http::AppState;
 use crate::{Fault, auth};
 
 pub(crate) use exchange::exchange;
 pub(super) use guest::{join, sync};
+pub(crate) use local::chat;
+pub(super) use local::{Disclosure, disclosure, refresh};
 
 const MAX_ROOMS: i64 = 32;
 const INVITE: &str = "Croffle-Invite";
@@ -45,25 +49,37 @@ enum Exchange {
     },
 }
 
-pub(super) async fn profile(state: &AppState) -> Result<Option<Profile>, Fault> {
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT id, name FROM croffle.people_profile")
-            .fetch_optional(&state.pool)
-            .await?;
-    Ok(row.map(|(id, name)| Profile { id, name }))
+pub(super) async fn profile(state: &AppState) -> Result<Profile, Fault> {
+    let id = state.accounts.id().await?;
+    let name = sqlx::query_scalar(
+        "SELECT name FROM croffle.users WHERE id = $1 AND provisioned AND NOT suspended",
+    )
+    .bind(&id)
+    .fetch_optional(state.accounts.control())
+    .await?
+    .ok_or(Fault::Forbidden)?;
+    Ok(Profile { id, name })
 }
 
-pub(super) async fn rename(state: &AppState, name: String) -> Result<Profile, Fault> {
+pub(super) async fn rename(state: &AppState, device: i64, name: String) -> Result<Profile, Fault> {
     policy::label(&name, 80)?;
+    if name.trim() != name {
+        return Err(Fault::Invalid);
+    }
     // Existing rooms retain their own roster, even before start.
-    let id = sqlx::query_scalar(
-        "INSERT INTO croffle.people_profile (id, name) VALUES ($1, $2) \
-         ON CONFLICT (singleton) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+    let id = state.accounts.id().await?;
+    let mut writer = directory::writer(state, device).await?;
+    let result = sqlx::query(
+        "UPDATE croffle.users SET name = $2 WHERE id = $1 AND provisioned AND NOT suspended",
     )
-    .bind(id()?)
+    .bind(&id)
     .bind(&name)
-    .fetch_one(&state.pool)
+    .execute(&mut **writer.control())
     .await?;
+    if result.rows_affected() != 1 {
+        return Err(Fault::Forbidden);
+    }
+    writer.commit().await?;
     Ok(Profile { id, name })
 }
 
@@ -71,21 +87,21 @@ pub(super) async fn rename(state: &AppState, name: String) -> Result<Profile, Fa
 /// confirmed rooms from a single database snapshot, since a pending join
 /// becomes a room atomically.
 async fn admission(
-    pool: &PgPool,
+    state: &AppState,
     bot_id: Option<i64>,
     allow_bots: bool,
 ) -> Result<(Transaction<'_, Postgres>, Member), Fault> {
-    let mut tx = pool.begin().await?;
-    let (id, name): (String, String) =
-        sqlx::query_as("SELECT id, name FROM croffle.people_profile FOR NO KEY UPDATE")
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(Fault::Conflict)?;
+    let Profile { id, name } = profile(state).await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("LOCK TABLE croffle.people_joining IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM croffle.people_joining WHERE expires_at <= clock_timestamp()")
         .execute(&mut *tx)
         .await?;
     let count: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM croffle.people_rooms WHERE status <> 'closed' OR close_pending) \
+        "SELECT (SELECT count(*) FROM croffle.people_rooms \
+                 WHERE local_version IS NULL AND (status <> 'closed' OR close_pending)) \
                 + (SELECT count(*) FROM croffle.people_joining)",
     )
     .fetch_one(&mut *tx)
@@ -147,7 +163,7 @@ pub(super) async fn create(
     bot_id: Option<i64>,
     allow_bots: bool,
 ) -> Result<String, Fault> {
-    let (tx, me) = admission(&state.pool, bot_id, allow_bots).await?;
+    let (tx, me) = admission(state, bot_id, allow_bots).await?;
     let room = Timeline {
         id: id()?,
         title,
@@ -164,7 +180,7 @@ pub(super) async fn create(
 async fn lobby(tx: &mut Transaction<'_, Postgres>, room: &str) -> Result<Timeline, Fault> {
     let local = locked(tx, room).await?;
     let timeline = local.room;
-    if local.me != timeline.host {
+    if local.local_policy.is_some() || local.me != timeline.host {
         return Err(Fault::Forbidden);
     }
     if timeline.status != "open" {
@@ -218,6 +234,15 @@ pub(super) async fn invite(state: &AppState, room: &str, origin: &str) -> Result
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    // Register only our own hosted room, before giving out its first key.
+    // The mapping is for dispatch, never proof of guest membership.
+    sqlx::query(
+        "INSERT INTO croffle.people_hosts (room, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(room)
+    .bind(&timeline.host)
+    .execute(state.accounts.control())
+    .await?;
     Ok(format!("{origin}/#room={room}&key={token}"))
 }
 
@@ -235,6 +260,10 @@ pub(super) async fn start(state: &AppState, room: &str) -> Result<(), Fault> {
 pub(super) async fn close(state: &AppState, room: &str) -> Result<(), Fault> {
     let mut tx = state.pool.begin().await?;
     let mut local = locked(&mut tx, room).await?;
+    if local.local_policy.is_some() {
+        tx.commit().await?;
+        return local::close(state, room).await;
+    }
     if local.me == local.room.host {
         transition(&mut tx, &mut local.room, "closed").await?;
         tx.commit().await?;
@@ -297,11 +326,24 @@ async fn publish(
     revision: Option<i64>,
     device: Option<i64>,
 ) -> Result<(), Fault> {
+    state.auth.active().await?;
+    let author = state.accounts.id().await?;
     let mut tx = state.pool.begin().await?;
     if let Some(device) = device {
         super::device(&mut tx, device).await?;
     }
     let mut local = locked(&mut tx, room).await?;
+    if local.me != author {
+        return Err(Fault::Forbidden);
+    }
+    if local.local_policy.is_some() {
+        if revision.is_some_and(|expected| expected != local.revision) {
+            return Err(Fault::Conflict);
+        }
+        local::publish(state, &mut tx, &local, msg).await?;
+        tx.commit().await?;
+        return Ok(());
+    }
     if !append(&mut local.room, &local.me, msg)? {
         return Ok(());
     }
