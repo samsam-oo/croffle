@@ -61,6 +61,9 @@ pub enum Fault {
     Conflict,
     /// A dependency (database, AI adapter) failed or timed out.
     Unavailable,
+    /// An AI turn called its tools too often: a call refused for it, or the
+    /// turn ended for it.
+    Runaway,
 }
 
 impl Fault {
@@ -74,6 +77,7 @@ impl Fault {
             Self::Limited => "limited",
             Self::Conflict => "conflict",
             Self::Unavailable => "unavailable",
+            Self::Runaway => "runaway",
         }
     }
 }

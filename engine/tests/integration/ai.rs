@@ -47,6 +47,8 @@ use crate::fakes::{
 };
 use crate::support::{RawResponse, TestDb, TestServer, request, request_with_body};
 
+mod asking;
+mod runaway;
 mod steering;
 
 /// Longest wait for a turn, a login, or a fake to react.
@@ -2163,6 +2165,7 @@ async fn tool_calls_mark_their_offset_in_the_reply() {
         "인해 ",
         "볼게.",
         "/run ls",
+        r#"/nodes {\"op\":\"list\"}"#,
         "/run pwd",
         " 다음 🎉",
         "/run whoami",
@@ -2191,6 +2194,7 @@ async fn tool_calls_mark_their_offset_in_the_reply() {
             ("ai_tool", "/shell command"),
             ("ai_boundary", first.as_str()),
             ("ai_tool", "/shell list"),
+            ("ai_tool", "/nodes list"),
             ("ai_tool", "/shell command"),
             ("ai_boundary", second.as_str()),
             ("ai_tool", "/shell command"),
@@ -2477,6 +2481,7 @@ fn send_chat(session: i64, text: &str, model: Option<v1::ChatModel>) -> Payload 
         session_id: session,
         text: text.to_owned(),
         model_override: model,
+        image_ids: Vec::new(),
     })
 }
 

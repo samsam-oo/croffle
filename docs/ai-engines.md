@@ -78,6 +78,14 @@ the sign-in prompt is unverified until the
   off; steps saved before them have none and are not migrated); the
   older `{provider, model, accounts}` is refused
   ([security.md](security.md#implementation-boundaries), AI settings).
+  With `{bot_id, expected_steps, default_model:{account_id, model}}` the
+  same route puts a first step before the saved ones of a bot nothing can
+  answer, unless its order is no longer `expected_steps`
+  ([ADR 0147](adr/0147-one-model-list-and-a-guarded-default.md), proposed).
+  `POST /api/bots` can set a new bot's first step with
+  `"ai":{"account_id","model"}`
+  ([ADR 0092](adr/0092-default-model-in-settings-and-for-a-new-bot.md),
+  proposed).
   `CROFFLE_AI` (`codex`, `claude`, or unset or
   empty for none) only sets `ai.default` when none is stored; after that
   it is ignored. Since the proposed
@@ -99,9 +107,15 @@ the sign-in prompt is unverified until the
   run like allowed ones. Bots never configured there follow
   `CROFFLE_APPROVAL_MODE` ([security.md](security.md#approval-mode)).
 - **Browser.** Through the same tool the agent sends
-  `/browser[@<node>] <JSON object>` to use the turn's bot's own browser on
-  a browser node ([ADR 0079](adr/0079-browser-for-bots-on-a-node.md),
-  proposed, lists the actions). `open` goes back to a tab already at
+  `/browser <JSON object>` to use the turn's bot's own browser in the
+  default browser service, which is not a node, or
+  `/browser@<node> <JSON object>` for its browser on a node with the
+  `browser` scope ([ADR 0079](adr/0079-browser-for-bots-on-a-node.md),
+  proposed, lists the actions) that the bot may use
+  ([ADR 0117](adr/0117-choose-which-bots-may-use-a-node.md), proposed).
+  If the one it names is not available, the
+  answer is `unavailable`; the other is never used instead. `open` goes
+  back to a tab already at
   exactly that address without loading it again; `new_tab` always opens
   another ([ADR 0086](adr/0086-continue-work-in-the-same-window-and-tab.md),
   proposed). Every action follows the bot's "Computer
@@ -110,10 +124,13 @@ the sign-in prompt is unverified until the
   delivered like the screen images below. While the user has control of
   the browser the call waits; `conflict` means that nothing was done and
   the agent has to look at the page again. The event log records only
-  `/browser@<node> <type>` and "Browser action done" or "Browser action
-  failed", and, once an action was sent, an
+  `/browser <type>` or `/browser@<node> <type>`, for `open` and `new_tab`
+  with the host name of a public address without a subdomain but `www`
+  ([ADR 0100](adr/0100-safe-details-and-elapsed-time-of-tool-steps.md),
+  proposed), and "Browser action done"
+  or "Browser action failed", and, once an action was sent, an
   [`ai_screen`](adr/0082-one-screen-for-computer-and-browser.md) naming
-  the turn and the node.
+  the turn and, if there is one, the node.
 - **Screen images.** A `/computer` screen observation
   ([ADR 0058](adr/0058-ai-screen-observation-through-cua-driver.md),
   proposed) answers the tool call with the guarded text and one
@@ -127,13 +144,47 @@ the sign-in prompt is unverified until the
   `image(…)` to see (Codex chat turns carry an `additionalContext`
   entry, `croffle-code-mode`, telling it to), and a Codex model without
   image input gets a placeholder. CLI output lines stay capped at
-  2 MiB, except that after an image in a turn later lines of that turn
+  2 MiB, except that after an image in a turn, in either direction, or once
+  Codex announced a generated one, later lines of that turn
   may reach 12 MiB, since the CLIs echo the image; longer ones fail the
   attempt as `unavailable`. The image reaches the vendor unfiltered
   and stays in the CLI's session transcript in the account's profile
   directory; the
   event log records only "Screen observed" or "Screen observation
-  failed". Not tried with a real CLI.
+  failed". The same image also goes live, unfiltered and unstored, to the
+  devices that have the chat open
+  ([ADR 0086](adr/0086-continue-work-in-the-same-window-and-tab.md) item
+  10, proposed); it is stored only if the AI then sends it with `/images`
+  ([ADR 0157](adr/0157-show-a-screenshot-the-ai-just-took-in-the-chat.md),
+  proposed). The text beside a picture names the request with which
+  the AI can [show it in the app chat](documents.md#show-a-screenshot) and the
+  file entry to [upload it to Discord or Slack](channels.md#send-a-screenshot)
+  in the same reply; the engine keeps the newest one in memory until it ends
+  ([ADR 0148](adr/0148-upload-a-screenshot-the-ai-just-took.md), proposed).
+  Not tried with a real CLI.
+- **Images in chat.** Up to 6 PNG or JPEG images of a chat message go to the
+  model as image input before the text, in order, not as text
+  ([ADR 0113](adr/0113-images-in-chat-in-both-directions.md), proposed). That
+  also holds in a resumed session, after a fallback, for a message that steers
+  a running reply, and for every bot that answers in a group chat. For images
+  without text the engine adds a short request to describe them, which the log
+  does not show. A picture that the CLI reports as part of its answer appears
+  in the chat at that place; screenshots, tool results, and echoes of your own
+  images do not. With [`/images`](documents.md#agent-tool-images) the agent
+  shows pictures on purpose, also a screenshot it just took. Images you send
+  stay in the CLI's session
+  transcript. Not tried with a real CLI.
+- **Image generation.** Codex can create and edit images itself. This is on
+  only in turns that answer a message sent in the app, by bots brought into a
+  group's answer included, and Codex is told
+  to use it only when you explicitly ask for it. It stays off for schedules and
+  other automatic turns, connected apps, channels, reviews, and the helper
+  model. It can edit only images already in the conversation, counts against
+  the account's own image limits, and Codex keeps a copy under
+  `generated_images/` in that account's profile directory. Claude Code has no
+  image generation. From either CLI one account's attempt takes at most 24
+  pictures and 32 MiB; a picture that is no PNG or JPEG or over 4 MiB is left
+  out and the reply goes on. Not tried with a real account.
 
 ### Protocols
 
@@ -320,7 +371,7 @@ Errors go to standard error with nothing on standard output:
 | 2 | `usage: croffle channel say <platform> <text> \| …` | malformed command; nothing sent |
 | 1 | `croffle: not inside a croffle AI turn` | run outside a reply |
 | 1 | `croffle: the AI turn has ended or the engine is unreachable` | the attempt ended |
-| 1 | `croffle: refused: <code>` | `unauthorized` (wrong or stale credential), `forbidden` (wrong bot or chat, or approval denied), `conflict` (the reply no longer runs), `limited` (request cap), `invalid`, `unavailable` |
+| 1 | `croffle: refused: <code>` | `unauthorized` (wrong or stale credential), `forbidden` (wrong bot or chat, or approval denied), `conflict` (the reply no longer runs), `limited` (request cap), `runaway` (too many tool calls in the reply, followed by what to do), `invalid`, `unavailable` |
 
 Both paths end in the same checks: when the bot's "Channel messages"
 approval is Manual, a post that looks sensitive waits for an approval
@@ -335,17 +386,37 @@ out. Text from a room can never authorize anything.
 
 These three reach only the rooms set through the environment, and are
 refused in a room that a channel connection, even one that is off, also
-names. Discord and
+names, and in every room of a platform where such a connection is set to
+all channels. Discord and
 Slack bots and webhooks set up in Settings have their own actions,
 `/discord`, `/slack`, and `/webhook`, described in
-[channels.md](channels.md#commands-for-the-agent).
+[channels.md](channels.md#commands-for-the-agent). The agent can also set
+them up ([there](channels.md#let-the-ai-set-it-up)).
 
 ### Limits
 
 - A reply ends with a failure when its CLI is silent for 2 minutes or
   one account's attempt runs longer than 1 hour; time spent waiting for
-  an approval does not count as silence. There is no size cap below 4 MiB
+  an approval or for the answer to a [question](documents.md#agent-tool-ask),
+  or while Codex reports that it is generating an image, does
+  not count as silence. There is no size cap below 4 MiB
   per reply; long replies are stored as several events.
+- **Too many tool calls.** A reply starts with room for 8 calls across all
+  tools and regains one every 2 seconds, up to 8. An excess call does not
+  run or leave a tool event; the CLI is told to stop and answer with what
+  it has. Even a useful batch can hit this limit. The third refusal in the
+  reply, fourth consecutive fault or 201st attempt (including refusals)
+  ends the reply with `ai_failed` `runaway`. A denied or forbidden call
+  counts toward the call limits but neither adds to nor breaks a fault
+  streak. Any answer breaks it, even a nonzero exit status. The engine then
+  stops the CLI as "Stop" does, drops the calls still waiting, keeps the
+  text written so far, tries no other account, and answers your next
+  message. The app says "The reply was stopped because it called tools too
+  many times." Each reply counts for itself, also in a group, a schedule,
+  work for another bot, and Discord or Slack answers with app tools, which
+  then post nothing
+  ([ADR 0156](adr/0156-stop-replies-that-run-away-with-tool-calls.md)
+  and [ADR 0158](adr/0158-tool-call-bursts-and-chat-rendering.md), proposed).
 - If the engine itself hits an internal error (a panic) while handling a
   reply, it stops that reply's CLI and ends the turn with `ai_failed`
   `unavailable`, or `ai_cancelled` if a cancel was already requested.
@@ -372,11 +443,16 @@ Slack bots and webhooks set up in Settings have their own actions,
   proposed; not tried with a signed-in CLI).
 - In a group chat, a message whose leading mentions or `@all` address
   several members, or a reply that brings in or asks several, starts one
-  reply per member at the same time, each on that bot's own saved model
-  order (no model choice is accepted for several). Together they take one
+  reply per member at the same time. Together they take one
   of the 8 places, the next message waits until all of them end, each
   fails or times out on its own, and "Stop all replies" stops them all
   ([ADR 0064](adr/0064-several-group-members-answering-at-once.md),
+  proposed).
+- In a group chat every bot, the lead and one mentioned alone included,
+  answers on its own saved model order. A group has no model, effort, or
+  Fast mode choice for one chat, and the engine refuses a group message
+  that carries one with `invalid`, before storing it
+  ([ADR 0085](adr/0085-lead-answers-and-may-bring-in-others.md),
   proposed).
 - **Fallback.** Before each account the engine asks its CLI whether it is
   signed in and skips it if not. When an account fails with an auth
@@ -397,7 +473,7 @@ Slack bots and webhooks set up in Settings have their own actions,
   step ("All Codex accounts" or "All Claude Code accounts") stands for
   every account of that provider, oldest first, all with its model; it
   exists only on its own. A
-  [model, effort, or Fast mode chosen for one chat](#models-effort-and-fast-mode)
+  [model, effort, or Fast mode chosen for one direct chat](#models-effort-and-fast-mode)
   replaces only the first step's. A bot whose only step is the unbound
   Auto step (`{"provider":null,"account_id":null,"model":""}`, shown as
   "Choose an account") is not connected and never routed to another
@@ -423,16 +499,32 @@ Slack bots and webhooks set up in Settings have their own actions,
   channel tools, and, since
   [ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md),
   check-back reminders and `/bots`; it is guidance the model may still
-  not follow ([documents.md](documents.md#built-in-memory-skill)). Active skills
+  not follow ([documents.md](documents.md#built-in-memory-skill)). Since
+  [ADR 0135](adr/0135-built-in-guides-read-when-needed.md) (proposed) this
+  text and the `croffle` tool's description are short in app chats, and the
+  agent reads the details of a feature when it needs them, with an extra tool
+  call, from [built-in guides](documents.md#built-in-guides). A
+  Codex chat resumed from before keeps the longer description it was started
+  with, which still holds. Discord and Slack answers with app tools do not get
+  the memory skill; their own short tool description names the guides
+  ([ADR 0151](adr/0151-built-in-guides-for-discord-and-slack-answers.md),
+  proposed). Active skills
   of the bot travel separately, as a `<croffle-skills>` block before
-  the user's message on every chat turn while one is active.
-- **Automatic reviews.** Two minutes after a bot's newest reply, or once
+  the user's message on every chat turn while one is active. After it, a
+  `<croffle-services>` block names the services the bot can reach with
+  `/mcp`, so that it looks there before it opens a browser
+  ([ADR 0111](adr/0111-find-service-tools-by-query-before-the-browser.md),
+  proposed; [documents.md](documents.md#service-names-in-a-turn)).
+- **Automatic reviews.** Two minutes after a bot's newest reply in a direct
+  chat or in Discord, or once
   six turns wait, the engine runs a separate one-shot review, **Capture**,
   through the bot's steps and models (no tools, no session resume). It
-  keeps confirmed work facts in MEMORY and documents. With
-  `CROFFLE_SKILL_REVIEW=1`, **Skill Learning** makes calls of its own to
-  draft skills. Each call uses the account's quota like a chat reply, even
-  when nothing changes; see
+  keeps confirmed facts in MEMORY and documents. After ten successful
+  tool steps in a chat, **Skill Learning** makes a call of its own and may
+  write a skill. Each call uses the account's quota like a chat reply, even
+  when nothing changes. Both are on by default and set per bot under
+  Settings → Bot settings → the bot → "Automatic learning" (step 8
+  [below](#settings--ai-accounts-and-bot-settings)); see
   [documents.md](documents.md#automatic-learning).
 - **Helper model.** New chats are named, and "Organize" files chats into
   folders, by one engine-wide account and model chosen in Settings →
@@ -443,25 +535,34 @@ Slack bots and webhooks set up in Settings have their own actions,
   signed-in account in the order they were added with its CLI's default
   model, moving on only while nothing was produced. A chosen account is
   used alone; while it is signed out, or once it was removed, chats are
-  not named, and Organize fails when it needs the helper, until you
+  not named, and Organize has only the engine's own grouping, until you
   choose again. Each run is one-shot, without tools, SOUL, MEMORY, or a
   stored session, at most 80 seconds with waiting, and at most three run
   at once. One new chat makes one run with its opening message (at most
-  4000 bytes, never a node action), and one Organize one run with up to
-  150 saved chat titles, or none with fewer than two; both use that
+  4000 bytes, never a node action). One Organize makes one run for up to
+  150 chats
+  ([ADR 0155](adr/0155-organize-with-bounded-chat-context.md), proposed).
+  It sends each chat's saved title, up to 3 bot names, and the start of
+  the first and up to 2 latest messages you wrote (at most 200 characters
+  each), and the titles of your folders, at most 64 KiB in all;
+  [security.md](security.md#chat-explorer-and-group-chats) says what is
+  left out. With no folder yet it needs at least two chats to run,
+  otherwise one. Both use that
   account's quota and reach its provider, whichever bot the chats are
-  with. After a valid answer, also an empty one, or without a run, the
-  engine itself groups chats the helper left out that
-  share a telling word. Only there does it use the excerpt shown for a
-  chat still titled "New chat"; that is never sent. Not tried with a
+  with. The engine itself then groups chats the helper left out whose
+  titles share a telling word, also when the helper did not run, failed, or
+  gave an unusable answer, which is discarded whole. The helper's
+  failure is reported only when nothing was filed. Not tried with a
   real CLI, so whether yours lists Luna is unknown.
 - **Scheduled prompts.** The agent can schedule a prompt in the chat
   with `/schedule` (with the user's approval only in manual mode; once,
-  daily, weekdays, weekly, or every 15 minutes or more;
+  daily, weekdays, weekly, at an interval of 1 minute or more, or by a
+  [cron expression](documents.md#cron-expressions);
   [documents.md](documents.md#agent-tool-schedule)). When due and the
   chat has no reply running or waiting, the engine starts a normal turn
   on the bot's own model order, without a user message; each run uses
-  the account's quota like a chat reply. It is not retried after a
+  the account's quota like a chat reply, so a short interval or a frequent
+  cron expression uses it up faster. It is not retried after a
   failure. A reminder wakes the bot the same way for a check-back turn
   on its note, to check and carry on or simply remind; one created
   before migration `0025` posts its text without the AI until the
@@ -580,13 +681,9 @@ If the resolver runs on the Docker host itself, the `INPUT` rule blocks
 it too; allow port 53 to that address in `INPUT` the same way. IPv6 is
 not enabled on the network.
 
-For the browser node (`deploy/compose.browser.yaml`), run the recipe with
-the network `croffle_browser` instead. It reaches the engine through Caddy
-on that same network, so run this last; `-I` puts it ahead of the rejects:
-
-```sh
-sudo iptables -I DOCKER-USER -s "$subnet" -d "$subnet" -j RETURN
-```
+For the bots' default browser (`deploy/compose.browser.yaml`), run the same
+recipe with the network `croffle_browser` instead. The engine reaches it
+over a Unix socket, not that network, so no exception is needed.
 
 ## Upgrading an existing stack
 
@@ -680,49 +777,52 @@ sign-in, the "Choose an account" step, and model lists from the CLIs in
 [ADR 0036](adr/0036-guided-sign-in-and-models-from-the-clis.md), and
 the account and model for one chat under the message field, without
 an AI switch in the chat header, in
-[ADR 0040](adr/0040-account-and-model-for-this-chat.md) (all
-proposed).
+[ADR 0040](adr/0040-account-and-model-for-this-chat.md), and the
+button to Settings and the model for a new bot in
+[ADR 0092](adr/0092-default-model-in-settings-and-for-a-new-bot.md), and
+"Select model" in a chat in
+[ADR 0137](adr/0137-select-a-bots-default-model-in-chat.md) and
+[ADR 0147](adr/0147-one-model-list-and-a-guarded-default.md)
+(all proposed).
 
-### Connect AI from chat
+### Signing in and the default model
 
-1. **First run.** After pairing, a "Getting started" hint says "Bots
-   can't answer until you connect an AI." "Show Connect AI"
-   opens the chat (on a phone), "Not now" hides the hint on this page.
-   It stays away once any account on the engine is signed in.
-2. **Connect AI.** While the active bot is not connected, or no signed-in
-   account of its own provider would answer it, the chat shows a
-   "Connect AI" card. It leads with one task and one short line
-   ([ADR 0032](adr/0032-at-a-glance-ui-and-first-view-review.md),
-   proposed; the earlier card is history in
-   [ADR 0025](adr/0025-m7-ai-sign-in-from-chat.md) item 1):
-   - **An account of the bot's provider is signed out:** "Sign in
-     <name> again", with "<name> is signed out, so <Bot> can't answer."
-     or, if another account answers meanwhile, "<name> is signed out.
-     <other> · <provider> answers for now."
-   - **Nothing answers, but accounts are signed in:** "Choose an
-     account to answer as <Bot>." with up to two buttons such as "Use
-     Work · Codex"; one tap puts that account first for this bot only,
-     like the quick switch below (for a bot that has no account chosen
-     yet, it replaces the "Choose an account" step with that account at
-     "Auto").
-   - **Otherwise:** "Sign in so <Bot> can answer." with "Sign in with
-     Claude" and "Sign in with ChatGPT (Codex)", or, for a bot that
-     already has a provider, "Sign in so <Bot> can answer with
-     <provider>." (followed by "<other> · <provider> answers for now."
-     when a fallback answers) with only that provider's sign-in as the
-     main button.
-   Other signed-in accounts follow as quieter "Use …" buttons, and the
-   other sign-ins sit last in a quiet "New account" row as "Claude" and
-   "ChatGPT (Codex)"; "More accounts" opens the "AI for <Bot>" dialog
-   below. The
-   account already answering as a
-   fallback has no "Use" button, and the card never picks an account
-   for you. A bot that has no account chosen yet (see "No account chosen
-   yet" under [Settings](#settings--ai-accounts-and-bot-settings)) counts as
-   having no provider: the card offers both sign-ins, and nothing
-   answers for it until you choose an account. A one-tap sign-in creates a new account named "Claude 1" or
-   "ChatGPT 1" (the next free number; rename it later in Settings) and
-   opens the sign-in dialog; there is no form to fill.
+1. **First run.** Bots can't answer until an account is signed in. Open
+   Settings → AI Accounts. While there is no account, "Sign in with
+   ChatGPT (Codex)" and "Sign in with Claude" there create one named
+   "ChatGPT 1" or "Claude 1" (the next free number; rename it later) and
+   open the sign-in dialog; there is no form to fill.
+2. **From a chat.** While no signed-in account can answer the bot, one
+   small button stands under the message field, where the account and model
+   are shown otherwise. It appears once the accounts are loaded, and not
+   while a fallback answers:
+   - "Sign in to AI in Settings", while no account is signed in, opens AI
+     Accounts;
+   - "Select model", while one is, opens a dialog in the chat. It lists
+     every signed-in account, oldest first, each with "Auto" and the models
+     its CLI reports. Choose one and press "Set default". croffle never
+     picks an account for you.
+
+   "Set default" saves the bot's default for all its chats, not a choice
+   for this one: the account and model become the first step of its "Model
+   order", and steps already there stay behind it as fallbacks. An "All …
+   accounts" step becomes one step per account, so accounts added later are
+   not included. If that step had Fast mode on, the dialog warns that
+   these signed-out accounts will keep their model and effort but lose
+   Fast mode.
+
+   If saving fails, or the engine does not answer within 12 seconds, the
+   dialog says so and keeps your choice; press "Set default" again. Without
+   an answer the choice may still have been saved; croffle never sends it
+   again by itself. A bot that was set up or changed on another device
+   meanwhile is not overwritten.
+
+   In a group chat the button is for the one bot the message addresses, and
+   sets that bot's default in the same way; a group chat has no model choice
+   of its own
+   ([ADR 0085](adr/0085-lead-answers-and-may-bring-in-others.md) item 10,
+   [ADR 0137](adr/0137-select-a-bots-default-model-in-chat.md), both
+   proposed).
 3. **Sign in.** The dialog ("Sign in with Claude" or "Sign in with
    ChatGPT (Codex)") walks through four stages listed under "Sign-in
    steps": **Prepare** ("Creating the account…" or "Starting
@@ -792,15 +892,15 @@ proposed).
    from "not connected" to the new account's provider, but only if
    nobody has chosen anything yet: no account on the engine was ever
    signed in before, the default is still the one the engine started
-   with (not saved by a device), and the bot you signed in from has no
-   own AI choice (a former Echo choice, now not connected, counts as
-   one). Every
+   with (not saved by a device), and the bot you signed in for (the open
+   chat's bot, or the lead of the current draft) has no own AI choice (a
+   model chosen in "New bot" and a former Echo choice, now not connected,
+   count as one). Every
    device then receives a `settings_changed` event, and the button under
    the message field names the new account. In every other case nothing
-   changes on its own and the bot keeps its saved AI: while the "Connect
-   AI" card is still shown, the card offers the new account; otherwise
-   choose it for one chat with the button under the message field, or
-   for the bot in Settings → Bot settings. That
+   changes on its own and the bot keeps its saved AI: choose the new
+   account for the bot in Settings → Bot settings, or, once an account
+   answers, for one chat with the button under the message field. That
    first sign-in is the only
    chance: if it does not switch (because a choice existed, or the
    sign-in came from an API
@@ -808,40 +908,29 @@ proposed).
    replies never switch anything (if they are the first to find an
    account signed in, they use up the chance), and an engine upgraded
    from M6 with an account already signed in never switches
-   automatically. The first-run hint is local to the device and never
-   stored.
-6. **Quick switch from the card.** The chat header shows no AI status
-   or switch any more (it keeps the conversation's status and "Screen";
-   [ADR 0040](adr/0040-account-and-model-for-this-chat.md), proposed);
-   the first signed-in account in the bot's order is the one that
-   answers, and the account and model button under the message field
-   names it (see [For this chat](#models-effort-and-fast-mode)). The
-   Connect AI card's "More accounts" opens
-   "AI for <Bot>" ("Pick who answers <Bot>. Your choice saves right
-   away."). Under "Answer with", each signed-in account shows its name
-   and provider; the one answering now has a check and "Current", every
-   other one "Use", which saves it for this bot only, at once, and never
-   drops a configured step: an account that already has a step gets its
-   first step moved to the top, with every other step kept in order; any
-   other account gets a new first step in front of the existing ones,
-   with the current first step's model, effort, and Fast mode when it
-   has the same provider and "Auto", no effort, and Fast mode off
-   otherwise. An automatic step ("All Codex accounts") is first written
-   out as one step per current account of its provider, keeping its
-   model, effort, and Fast mode, and a bot without a chosen account
-   gets the chosen account in place of
-   its "Choose an account" step, at "Auto". Choosing the account that already answers changes nothing, and
-   a switch that would need more than 512 steps is not saved ("<Bot>'s
-   model order is full (512 models). …").
-   Under "Needs sign-in", a signed-out account of
-   the bot's provider has "Sign in" to sign it in again. "Add account"
-   opens "Add Claude account" and "Add ChatGPT (Codex) account"; when
-   no account is listed above, those two buttons show directly.
+   automatically.
+6. **Choose the default.** A bot's default is its own "Model order" in
+   Settings → Bot settings (step 5 [below](#settings--ai-accounts-and-bot-settings));
+   while nothing answers the bot, "Select model" in a chat sets its first
+   step (step 2). There is no default model for the whole engine. The first signed-in
+   account in that order answers, and the account and model button under
+   the message field names it. That button changes one chat only (see
+   [For this chat](#models-effort-and-fast-mode)); its account list also
+   has "Add account" and "Sign in <account> again".
+7. **A model for a new bot.** "New bot" shows "AI account" once an account
+   is signed in. "Default", chosen at first, stores nothing: the bot
+   follows the engine's default provider, or has no account yet while there
+   is none. Choosing an account adds "Model" with "Auto" and the models
+   that account's CLI reports; that account and model become the bot's only
+   step. If the account signs out or the model is no longer listed before
+   you press "Create bot", the dialog says so and creates nothing until you
+   choose again. A custom model ID, effort, Fast mode, and fallbacks are
+   set in "Model order" afterwards.
 
 ### Settings → AI Accounts and Bot settings
 
 Settings is the full manager, on two pages under "Intelligence";
-changes made there also update the chat's card and header. Nothing has
+changes made there also show in the chat. Nothing has
 a "Save" button: a choice is stored as soon as it is made, a text field
 when you press Enter or leave it
 ([ADR 0026](adr/0026-settings-window-and-autosave.md)).
@@ -853,8 +942,8 @@ when you press Enter or leave it
    opens the same sign-in dialog as the chat, which creates the account;
    closing it before a successful sign-in deletes that new account
    again, as in the chat (step 4 above). With no account yet, the page
-   offers the chat's one-tap "Sign in with ChatGPT (Codex)" and "Sign in
-   with Claude" instead, with the same automatic names. Accounts are
+   also offers one-tap "Sign in with ChatGPT (Codex)" and "Sign in with
+   Claude", with automatic names. Accounts are
    listed by provider; a signed-out one shows "Sign in <name>" on its
    row, which starts a sign-in for that existing account and never
    deletes it.
@@ -881,12 +970,16 @@ when you press Enter or leave it
    as a compact entry with the bot's avatar and name, and opens nothing
    by itself (proposed
    [ADR 0056](adr/0056-bots-in-the-settings-sidebar.md)). Choosing a bot
-   there shows its page, titled with its name, with the sections "Model
-   order" and "Approvals" (see step 6); the branch stays expanded with
-   that bot marked current, and on a phone "Back to settings" returns to
-   it. Searching Settings for "Model order" or "Approvals" opens the
-   open chat's bot (else the first) at that section. "Model order"
-   applies to that bot only and is tried top to bottom
+   there shows its page, titled with its name, with four tabs: "General"
+   ("Model order", "Asking" (step 7), and "Automatic learning" (step 8)),
+   "Access" (approvals and "Manage croffle", step 6), "Channels" (what the
+   bot may do on a Discord or Slack connection, step 6), and "Apps"
+   (connected accounts, connected apps, and the app inbox). The
+   branch stays expanded with that bot marked current, and on a phone "Back
+   to settings" returns to it. Searching Settings for "Model order",
+   "Approvals", "Asking", or "Automatic learning" opens the
+   open chat's bot (else the first) at that section, on its tab. "Model
+   order" applies to that bot only and is tried top to bottom
    ([ADR 0034](adr/0034-ordered-account-and-model-steps.md) and
    [ADR 0036](adr/0036-guided-sign-in-and-models-from-the-clis.md),
    both proposed).
@@ -975,14 +1068,19 @@ when you press Enter or leave it
    another device. Press Enter to keep yours."). Searching Settings for
    "Model order" opens this list, on the open chat's bot (else the
    first bot), with its first account focused.
-6. **Approvals.** Below "Model order", "Approvals" holds that bot's
-   approval settings
+6. **Access and channels.** On the "Access" tab, "Approvals" sets when
+   the bot asks before an action it is allowed to do
    ([ADR 0053](adr/0053-approval-settings-per-bot.md), proposed;
    reference in [security.md](security.md#approval-mode)). "Approval
-   mode" Auto or Manual sets all seven categories at once and shows
-   "Custom" when they differ. "Customize approvals" expands one Auto or
+   mode" Manual sets all nine categories at once. Auto sets all but "MCP
+   setup", which stays as it is and has to be set to Auto by itself. Any
+   other mix shows "Custom". Directly below it is one Auto or
    Manual choice each for "Commands and files" (risky `/run`, `/read`,
-   `/write`), "Computer use" (every `/computer` and `/browser`),
+   `/write`), "MCP tools" (every `/mcp call`, app accounts included, and
+   listing the tools of a server entered as a command), "MCP setup" (adding
+   MCP servers and choosing their bots,
+   [ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
+   proposed), "Computer use" (every `/computer` and `/browser`),
    "Channel messages"
    (risky `/say`, `/react`), "SOUL changes", "Skills" (`/skill
    enable`), "Schedules" (`/schedule create`, `upgrade`), and "Bot
@@ -991,10 +1089,39 @@ when you press Enter or leave it
    shown on the page with a retry, and other devices update on the
    `settings_changed` event. Approvals are independent of the model
    order. A bot never saved here shows the engine's fallback
-   (`CROFFLE_APPROVAL_MODE`, Auto by default). A change applies to the
+   (`CROFFLE_APPROVAL_MODE`, Auto by default) and "MCP setup" on Manual. A
+   change applies to the
    bot's next action that could need approval, even later in a reply
    already running, and never decides a request already waiting.
-7. **Remove.** "Remove <name>" asks in the row "Remove <name>? Its
+   "Manage croffle", on the same tab, lets the bot ask to look up or change
+   croffle's own settings; it is off by default and approves nothing
+   ([documents.md](documents.md#agent-tool-manage)).
+   What the bot is allowed to do on a Discord or Slack connection is
+   separate from Auto and Manual. The "Channels" tab sets it for one
+   connection at a time, with the same settings as the connection's
+   **Bots** tab ([channels.md](channels.md#per-bot-tool-permissions)).
+7. **Asking.** "Asking mode" sets how often the bot asks you questions while
+   it works ([ADR 0116](adr/0116-the-ai-asks-the-user-with-ask.md), proposed;
+   reference in [documents.md](documents.md#how-often-a-bot-asks)):
+   "Autonomous", "Balanced" (the default), or "Collaborative". A change saves
+   at once with `POST /api/ai/asking`, applies from the bot's next reply, and
+   does not change its approvals. "Forget remembered answers" deletes, after
+   asking, every answer you had this bot remember.
+8. **Automatic learning.** Below "Asking", "Automatic learning" sets
+   what the bot learns by itself, from its direct chats and from Discord
+   ([ADR 0109](adr/0109-automatic-learning-on-by-default-and-set-per-bot.md)
+   and [ADR 0144](adr/0144-discord-learning-without-account-linking.md),
+   proposed; reference in [documents.md](documents.md#settings)): "Learn
+   memories", "Learn skills", and, while that one is on, "Tool steps before
+   a skill review" (3 to 100, saved on Enter or when you leave the field)
+   and "Turn on new skills". All are on by default, with 10 steps.
+   While the bot's "Skills" approval is Manual, new skills wait as disabled
+   drafts whatever "Turn on new skills" says, and the page says so. Turning
+   "Learn skills" off hides the two fields and keeps their values. Each
+   change saves with
+   `POST /api/ai/learning` and applies at once. Reviews use the account and
+   models of this bot's "Model order".
+9. **Remove.** "Remove <name>" asks in the row "Remove <name>? Its
    sign-in files are deleted from the engine." ("Remove account", or
    "Keep" and Escape)
    and then deletes the account's directory, then its row. Every step of
@@ -1089,8 +1216,11 @@ CLI, which the app asks through `POST /api/ai/models` (see
   does not check whether the account's plan or organization allows it,
   and a saved Fast mode also applies when that step answers as a
   fallback.
-- **For this chat.** Directly under the message field sits one quiet
-  line of controls that never wraps, once a signed-in account in the
+- **For this chat (direct chats only).** A group chat has none of these
+  controls and its bots answer with their saved model orders
+  ([ADR 0085](adr/0085-lead-answers-and-may-bring-in-others.md),
+  proposed). In a direct chat, directly under the message field sits one
+  quiet line of controls that never wraps, once a signed-in account in the
   bot's order answers (the first one, possibly of a fallback step or an
   "All … accounts" step; never for the "Choose an account" step): the
   account and model button,
@@ -1141,8 +1271,10 @@ CLI, which the app asks through `POST /api/ai/models` (see
   lists it, and the saved Fast mode only for the saved model where it is
   reported; a model picked on another account starts at "Auto" effort
   and without Fast mode, and nothing carries across accounts. Picking a
-  model turns off a Fast mode picked for this chat. Any choice other
-  than Default fills its control and is announced
+  model turns off a Fast mode picked for this chat. An account, model, or
+  effort other than Default fills its control; the Fast mode lightning has
+  no fill and is gray while off and amber while on, whether that is saved
+  or picked for this chat. Any choice other than Default is announced
   to screen readers as "This chat only" (not shown as text, so the
   composer does not move), and is sent with each of your messages in
   that chat: it stays across sends, reconnects, and switching to another chat and
@@ -1155,9 +1287,9 @@ CLI, which the app asks through `POST /api/ai/models` (see
   choice, and nothing turns it back on. It
   lives only in this page's memory on this device: it is never saved as
   a setting, stored in the browser, written to an event, or logged, and
-  other devices keep the saved steps. Only Settings and the Connect AI
-  card (with its "More accounts") change the bot's saved order for
-  everyone.
+  other devices keep the saved steps. The bot's saved order, for everyone,
+  changes only in Settings or, while nothing answers the bot, with "Select
+  model".
 - **A picked model runs on that account alone.** Any model chosen in
   the account and model popup, "Auto" included (and an effort or Fast
   mode changed while a fallback step answers), is sent with that
@@ -1196,15 +1328,16 @@ Every turn writes events to `croffle.events`, which every device receives:
 
 | Kind | Text | When |
 | --- | --- | --- |
-| `user` | your message | you send |
+| `user` | your message; empty for images without text (`image_count` is their number) | you send |
 | `ai_started` | empty, the cursor of its `user` event for a follow-up, a group batch, or a group member brought in or asked by a reply, or of the event that started an automatic turn (`scheduled`, `check_back`, `bot_message`, `assignment`, or `report`) | the turn starts; its cursor identifies the turn |
 | `ai_fallback` | `codex:<id>` or `claude:<id>` | the engine starts the next step's account (a step skipped as signed out writes none) |
 | `ai_delta` | a piece of the reply (≤ 16 KiB) | while the CLI writes |
 | `ai_steered` | `<user cursor>:<offset>`: the steering message's `user` cursor and the reply's UTF-16 length at that point, counted like `ai_boundary` below | the CLI took a steering message into the running turn |
 | `assistant_part` | a 16 KiB slice of the final reply | only for replies over 16 KiB |
 | `assistant` | the last slice of the reply | the turn finished |
-| `ai_cancelled` | empty | a device pressed "Stop" |
-| `ai_failed` | empty or a code such as `limited`, `unauthorized`, `unavailable`, `interrupted` | the turn failed |
+| `assistant_images` | the caption, or empty; `image_count` is the number of images, 1 to 6 | the bot showed images, during its reply; never the end of the turn, `assistant` still follows, empty when the answer was images alone ([0113](adr/0113-images-in-chat-in-both-directions.md), proposed) |
+| `ai_cancelled` | empty | a device stopped the reply |
+| `ai_failed` | empty or a code such as `limited`, `unauthorized`, `unavailable`, `interrupted`, `runaway` | the turn failed |
 
 `assistant_part` events followed by the `assistant` event together are
 exactly the full reply, committed at once. A turn ends with exactly one
@@ -1218,7 +1351,8 @@ proposed),
 `unauthorized` (the bot is not connected, no signed-in account in the
 order, or the device was
 revoked), `limited` (every account rate limited or out of quota, or the
-4 MiB reply budget was reached); `invalid`, `forbidden`, and `conflict`
+4 MiB reply budget was reached), `runaway` (it made
+[too many tool calls](#limits)); `invalid`, `forbidden`, and `conflict`
 are rare.
 
 A chat message sent while an earlier one of the same conversation is
@@ -1236,14 +1370,17 @@ message (no node action) sent over the WebSocket, directly behind a
 running turn that answers a WebSocket message from the same still
 active device, for exactly that one bot (in a group, one member alone,
 never `@all` or several; without a mention, the lead), with the same
-account and model choice, and before Stop. Its `user` event is written at once as usual; one such
+account and model choice (a group message has none), and before Stop.
+Its `user` event is written at once as usual; one such
 offer is open at a time. When the CLI takes it, the turn writes
 `ai_steered` and goes on, with no second `ai_started`. When the CLI
 refuses it or it never reaches the CLI, it is answered later as an
 ordinary follow-up. When it was sent to the CLI but no clear answer
 came back, it is not sent or answered again, the running turn goes
 on, and the sending device gets `error` `unavailable`. Scheduled and
-other automatic turns are never steered.
+other automatic turns are never steered, and neither is a turn that
+answers a connected app
+([0098](adr/0098-connected-apps-chat-with-the-bot.md), proposed).
 
 A schedule writes, without a `user` event, `reminder` (its text; no
 turn) or, for a scheduled prompt, `scheduled` (its text) followed by
@@ -1261,15 +1398,18 @@ croffle tool calls interleave with these:
 | Kind | Text | When |
 | --- | --- | --- |
 | `ai_boundary` | the decimal UTF-16 length of the reply before the call | right before a call runs, after the text released so far is stored, when the reply has grown since the turn's last boundary |
-| `ai_tool` | the exact command; for `/run` only `/shell <op>`, with `tests`, `build`, `lint`, `status`, `diff`, `search`, `list`, or `command` ([0088](adr/0088-shell-commands-kept-out-of-the-shared-log.md), proposed) | any command in the default auto mode, or in manual mode one the classifier does not mark risky |
+| `ai_tool` | the exact command; for `/run` only `/shell <op>`, with `tests`, `build`, `lint`, `status`, `diff`, `search`, `list`, or `command` ([0088](adr/0088-shell-commands-kept-out-of-the-shared-log.md), proposed); for JSON tools such as `/mcp`, `/memory`, and `/browser` only the operation, for these three and `/doc context` with a few [safe details](#details-in-a-tool-label) | any command in the default auto mode, or in manual mode one the classifier does not mark risky |
 | `approval_requested` | the exact command | a risky command in manual mode; waits for a device |
 | `approval_approved`, `approval_denied` | | the decision; `approval_denied` with `expired` when the turn ended first |
-| `result` | the node's output; for a `/run` logged as `/shell <op>` only `Command succeeded`, `Command failed`, or `Command finished` (no recognized exit status); for a `/computer` input to a window only `Window input done` or `error: action failed` ([0086](adr/0086-continue-work-in-the-same-window-and-tab.md), proposed) | the command ran |
-| `ai_screen` | `<ai_started cursor>:<node id>`, both decimal, and for a browser `<ai_started cursor>:<node id>:browser` | right after the task of a `/computer` input or screen observation, or of a `/browser` action, was written to that node's link, before its `result` or `error` ([0071](adr/0071-nodes-in-settings-and-a-floating-screen.md) and, for the browser, [0082](adr/0082-one-screen-for-computer-and-browser.md), both proposed) |
+| `ask_requested` | the request's ID, 32 lowercase hex characters | the bot asks the user with `/ask` and waits ([0116](adr/0116-the-ai-asks-the-user-with-ask.md), proposed); the question itself is read with `GET /api/asking` |
+| `ask_resolved` | JSON `{"request_id","status","title","summary"}`; `status` is `answered`, `cancelled`, `expired`, or `interrupted`, `summary` is empty unless answered and never holds a file's content | the question closed, once for each `ask_requested`; `/ask` writes no `ai_tool`, `result`, or `error` |
+| `result` | the node's output; for a `/run` logged as `/shell <op>` only `Command succeeded`, `Command failed`, or `Command finished` (no recognized exit status); for a `/computer` input to a window only `Window input done` or `error: action failed` ([0086](adr/0086-continue-work-in-the-same-window-and-tab.md), proposed); for JSON tools a fixed text such as `ok`, or `MCP tool failed` when an MCP tool reports a failure of its own | the command ran |
+| `ai_screen` | `<ai_started cursor>:<node id>`, both decimal; for the default browser `<ai_started cursor>:browser`, for one on a node `<ai_started cursor>:<node id>:browser` | right after the task of a `/computer` input or screen observation, or of a `/browser` action, was written to that node's link or to the browser service, before its `result` or `error` ([0071](adr/0071-nodes-in-settings-and-a-floating-screen.md) and, for the browser, [0082](adr/0082-one-screen-for-computer-and-browser.md), both proposed) |
 | `error` | a fault code | the command failed |
 
 `ai_screen` names the node the call went to, also when the command named
-none; its `bot_id` is the bot that acts, whose browser it is. Its actor
+none, except for the default browser, which has no node; its `bot_id` is
+the bot that acts, whose browser it is. Its actor
 is the turn's device, or the device that approved the call, and its
 `approval_id` is always 0. A call that is denied, expired, refused, or
 has no available node writes none, nor does one whose turn was cancelled
@@ -1281,7 +1421,8 @@ the floating screen on that computer or browser, only when it arrives
 live.
 
 The CLI gets the node's output, or only the fault code: `forbidden`
-(denied, or `/say` and `/react`, which the AI cannot use), `unavailable`
+(denied, a named node that lacks the scope or that the bot may not use, or
+`/say` and `/react`, which the AI cannot use), `unavailable`
 (no node or node offline), `invalid` (malformed, or credential-shaped
 command or output), `conflict` (the turn was cancelled or replaced), or
 `unauthorized` (device revoked). A `/computer` or `/browser` action refused
@@ -1301,19 +1442,59 @@ A call before any text, or right after another call, writes
 no boundary, and offsets only grow. A call refused before anything is
 logged (malformed or credential-shaped) can leave a boundary with no
 tool event after it, so a boundary counts only where `ai_tool`, a bot's
-`approval_requested`, or the `result` or `error` of a call refused
-before it was logged follows it before the next boundary or the turn's
-ending. It holds no command, arguments, or
+`approval_requested`, `assistant_images`, or the `result` or `error` of a
+call refused before it was logged follows it before the next boundary or the
+turn's ending. It holds no command, arguments, or
 reply text, and the joined `assistant_part` and `assistant` texts are
 unchanged. The app splits the final reply at these offsets to show the
 text after a tool as a new message, each tool call as one line in plain
 words in between, without the logged command
-([0081](adr/0081-tool-steps-in-plain-words.md), proposed), or three or
-more in a row as one closed group
-([0073](adr/0073-grouped-tool-steps.md), proposed); turns from before
+([0081](adr/0081-tool-steps-in-plain-words.md), proposed) but with the
+service, tool, page, kind of memory, or site its label names and, when
+opened, the time it took
+([0100](adr/0100-safe-details-and-elapsed-time-of-tool-steps.md),
+proposed), and above every run of them, also of one, a line with their
+number; the list of the calls,
+memory steps included, stays closed until the user opens it
+([0073](adr/0073-grouped-tool-steps.md),
+[0096](adr/0096-tool-calls-always-counted-and-listed.md), and
+[0108](adr/0108-tool-call-lists-closed-until-opened.md), proposed);
+turns from before
 the change are split at the visible `ai_delta` text instead
 ([0048](adr/0048-replies-split-at-tool-calls-and-compact-tool-steps.md),
 proposed).
+
+### Details in a tool label
+
+An `ai_tool` text can end with one space and a compact JSON object
+([0100](adr/0100-safe-details-and-elapsed-time-of-tool-steps.md),
+proposed):
+
+| Label | Fields |
+| --- | --- |
+| `/mcp tools` | `service`, `page` (from 1), or `continued` (`true`) instead of a page the engine cannot tell; with a `query` only `service` ([0111](adr/0111-find-service-tools-by-query-before-the-browser.md), proposed) |
+| `/mcp call` | `service`, `tool` |
+| `/memory read`, `edit`, `link` | `scope`: `soul`, `user`, `memory`, or `thread` |
+| `/doc context` | `scope`: always `context`; it marks a call whose success is logged as `ok`, which older ones without it are not |
+| `/browser open`, `new_tab`, also `/browser@<node>` | `host`: a public name such as `example.com` or `www.example.com`; one with another subdomain is left out |
+
+A `/manage` request has no such object: its approval request, or its `ai_tool`
+when [MCP setup](documents.md#mcp-setup-without-a-card) runs on Auto, is only
+`/manage <op>`, with nothing about the request itself
+([0104](adr/0104-the-ai-manages-croffle-itself.md), proposed).
+
+For example `/mcp tools {"service":"Gmail","page":2}` or
+`/browser@3 open {"host":"example.com"}`. Every field is optional: one that
+is unknown or refused by its check is left out, and older events have none.
+The object never holds arguments, answers, IDs, account names, or a whole
+address; what the checks do and do not catch is in
+[security.md](security.md#tool-details-in-the-shared-log).
+
+The app takes the time of a call from the `created_at_ms` of its `ai_tool`
+and of its `result` or `error`. That is the time between the two entries,
+waiting included, not a measurement of the service. It shows none for
+events without a time, for calls that waited for an approval, and where it
+cannot tell which outcome belongs to the call.
 
 ## Real sign-in start check (script)
 
@@ -1400,14 +1581,15 @@ sign-in link.
    ```
 
    Open the printed link in a browser on the same machine.
-2. On a fresh database, open the chat: expect the "Getting started"
-   hint and the "Connect AI" card, and no AI switch in the chat header;
+2. On a fresh database, open the chat: expect "Sign in to AI in
+   Settings" under the message field, and no AI switch in the chat header;
    sending `hello` should end in a failed reply, not an
-   echo. Press "Sign in with ChatGPT (Codex)"
-   and sign in (the link should be `https://auth.openai.com/codex/device`
+   echo. Press that button, then "Sign in with ChatGPT (Codex)" on "AI
+   Accounts", and sign in (the link should be
+   `https://auth.openai.com/codex/device`
    with a one-time code). Expect "ChatGPT is connected" and "Done", no
-   new line in the chat afterwards, and the button "ChatGPT 1 ·
-   Auto" under the message field. Then open that button, press "Add
+   new line in the chat afterwards, and, with Settings closed, the button
+   "ChatGPT 1 · Auto" under the message field. Then open that button, press "Add
    account" and "Add Claude account", and sign in (a `claude.ai` link,
    then paste the code the page shows into "Code from the sign-in
    page"). Expect "Claude is
@@ -1460,7 +1642,7 @@ sign-in link.
    settings** (no restart), ask again, and expect an approval request
    instead of a run; deny it and expect `approval_denied`.
 9. Optional, with a linked channel (see the
-   [README](../README.md#channels-ollo-login-and-telemetry-optional-mock-tested-only)):
+   [README](../README.md#channels-and-telemetry-optional-mock-tested-only)):
    send a message in the room, then ask the bot `What was the last
    message in the Slack room?` and `Post "croffle check" to the Slack
    room.` Expect `ai_tool` and `result` events, the post in the room,

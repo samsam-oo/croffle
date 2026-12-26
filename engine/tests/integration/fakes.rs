@@ -162,7 +162,7 @@ naming() {
   case "$1" in *'Name a new croffle chat from its opening message.'*) ;; *) return 1 ;; esac
   printf '%s\n' "$1" >> "$REC/title-$NAME-$tag"
 }
-# Waits while the test holds the runs of `$1` (`review` or `title`).
+# Waits while the test holds the runs of `$1` (`review`, `title` or `loop`).
 held() {
   while [ -f "$REC/$1-hold" ]; do sleep 0.05; done
 }
@@ -308,8 +308,10 @@ case "$line" in
   case "$line" in
   *'"dynamicTools"'*)
     # A chat turn with the croffle tool; a group turn's thread is
-    # ephemeral too, but no review.
+    # ephemeral too, but no review. The request, which alone carries the
+    # tool, is `$REC/start-codex-<tag>`.
     remember "$@"
+    printf '%s\n' "$line" > "$REC/start-codex-$tag"
     need '"sandbox":"read-only"' '"approvalPolicy":"never"' '"web_search":"disabled"' '"agents":{"enabled":false}' '"environments":[]' '"name":"croffle"'
     printf '%s start %s %s\n' "$tag" "$thread" "${model:--}" >> "$REC/threads-codex" ;;
   *'"ephemeral":true'*)
@@ -448,6 +450,21 @@ toolfail)
   take
   printf '%s\n' "$line" > "$REC/tool-codex-$tag"
   fail '"usageLimitExceeded"' ;;
+pictures)
+  # Generated pictures: one item per line of `$REC/pictures` (base64),
+  # each completed twice, as a repeated notification would be, after the
+  # words of `$REC/words`, if any.
+  words=$(cat "$REC/words")
+  [ -z "$words" ] || delta m1 "$words"
+  n=0
+  while IFS= read -r picture <&3; do
+    n=$((n + 1))
+    say "{\"method\":\"item/started\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"item\":{\"type\":\"imageGeneration\",\"id\":\"g$n\",\"status\":\"in_progress\",\"revisedPrompt\":null,\"result\":\"\"}}}"
+    for _ in 1 2; do
+      say "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"item\":{\"type\":\"imageGeneration\",\"id\":\"g$n\",\"status\":\"completed\",\"revisedPrompt\":null,\"result\":\"$picture\"}}}"
+    done
+  done 3< "$REC/pictures"
+  finish ;;
 tools)
   # One croffle call per line of `$REC/actions`, in order, each answer
   # appended to the record.
@@ -458,6 +475,48 @@ tools)
     take
     printf '%s\n' "$line" >> "$REC/tool-codex-$tag"
   done 3< "$REC/actions"
+  delta m1 'tools done'
+  finish ;;
+loop|heed)
+  # The croffle call of `$REC/action` over and over, each answer appended to
+  # the record: `loop` whatever it is answered, `heed` until a call fails,
+  # which ends the reply.
+  action=$(cat "$REC/action")
+  delta m1 'Looping. '
+  n=0
+  while :; do
+    n=$((n + 1))
+    say "{\"id\":\"t$n\",\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"callId\":\"c$n\",\"tool\":\"croffle\",\"arguments\":{\"action\":\"$action\"}}}"
+    take
+    printf '%s\n' "$line" >> "$REC/tool-codex-$tag"
+    case "$plan $line" in 'heed '*'"success":false'*) break ;; esac
+    [ "$n" -ne 1 ] || held loop
+  done
+  delta m1 'Stopped.'
+  finish ;;
+parallel)
+  # One croffle call per line of `$REC/actions`, all sent before any answer
+  # is read, each answer appended to the record as it comes. A steering
+  # that comes meanwhile is recorded and taken as in `steer`. The reply
+  # ends once every call is answered.
+  n=0
+  while IFS= read -r action <&3; do
+    n=$((n + 1))
+    say "{\"id\":\"t$n\",\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"callId\":\"c$n\",\"tool\":\"croffle\",\"arguments\":{\"action\":\"$action\"}}}"
+  done 3< "$REC/actions"
+  while [ "$n" -gt 0 ]; do
+    take
+    case "$line" in
+    *'"method":"turn/steer"'*)
+      need "\"threadId\":\"$thread\"" '"expectedTurnId":"u1"'
+      printf '%s\n' "$line" >> "$REC/steer-codex-$tag"
+      say "{\"id\":$(rid "$line"),\"result\":{\"turnId\":\"u1\"}}"
+      delta m1 'steered ' ;;
+    *)
+      n=$((n - 1))
+      printf '%s\n' "$line" >> "$REC/tool-codex-$tag" ;;
+    esac
+  done
   delta m1 'tools done'
   finish ;;
 review)
@@ -677,6 +736,19 @@ gate)
   esac
   delta "$tag"
   finish "Hello from $tag" ;;
+echo)
+  # Answers `echo <word>` for the last `[[<word>]]` of the turn's user
+  # message, so that each turn has an answer of its own. It holds like
+  # `gate`, but only the turns whose message holds the text of `$REC/hold`.
+  word=$(printf '%s\n' "$line" | sed -n 's/.*\[\[\([a-z]*\)\]\].*/\1/p')
+  delta 'echo '
+  if hold=$(cat "$REC/hold" 2>/dev/null); then
+    case "$line" in
+    *"$hold"*) while [ ! -f "$REC/gate" ]; do sleep 0.05; done ;;
+    esac
+  fi
+  delta "$word"
+  finish "echo $word" ;;
 steer)
   # Holds the reply after its first output until the engine steers the
   # turn with a user message of priority `now` (each a line of
@@ -723,6 +795,20 @@ toolfail)
   mcp 0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d4b04 "{\"method\":\"tools/call\",\"params\":{\"name\":\"croffle\",\"arguments\":{\"action\":\"$action\"}},\"jsonrpc\":\"2.0\",\"id\":2}"
   cp "$REC/mcp-claude-$tag" "$REC/tool-claude-$tag"
   fail 429 ;;
+pictures)
+  # One assistant message with a picture block per line of
+  # `$REC/pictures` (base64), after the words of `$REC/words`, if any. The
+  # user's own message, whose pictures are no answer, is echoed first.
+  words=$(cat "$REC/words")
+  say "$line"
+  [ -z "$words" ] || delta "$words"
+  blocks=
+  while IFS= read -r picture <&3; do
+    case "$picture" in iVBORw0KGgo*) mime=image/png ;; *) mime=image/jpeg ;; esac
+    blocks="$blocks${blocks:+,}{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"$mime\",\"data\":\"$picture\"}}"
+  done 3< "$REC/pictures"
+  say "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[$blocks]},\"parent_tool_use_id\":null,\"session_id\":\"$session\"}"
+  finish "$words" ;;
 tools)
   # One croffle call per line of `$REC/actions`, in order, each answer
   # appended to the record.
@@ -732,6 +818,48 @@ tools)
     mcp "0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d5$(printf '%03d' "$n")" "{\"method\":\"tools/call\",\"params\":{\"name\":\"croffle\",\"arguments\":{\"action\":\"$action\"}},\"jsonrpc\":\"2.0\",\"id\":$((n + 1))}"
     printf '%s\n' "$line" >> "$REC/tool-claude-$tag"
   done 3< "$REC/actions"
+  delta 'tools done'
+  finish 'tools done' ;;
+loop|heed)
+  # The croffle call of `$REC/action` over and over, each answer appended to
+  # the record: `loop` whatever it is answered, `heed` until a call fails,
+  # which ends the reply.
+  action=$(cat "$REC/action")
+  delta 'Looping. '
+  n=0
+  while :; do
+    n=$((n + 1))
+    mcp "0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d8$(printf '%03d' "$n")" "{\"method\":\"tools/call\",\"params\":{\"name\":\"croffle\",\"arguments\":{\"action\":\"$action\"}},\"jsonrpc\":\"2.0\",\"id\":$((n + 1))}"
+    printf '%s\n' "$line" >> "$REC/tool-claude-$tag"
+    case "$plan $line" in 'heed '*'"isError":true'*) break ;; esac
+    [ "$n" -ne 1 ] || held loop
+  done
+  delta 'Stopped.'
+  finish 'Looping. Stopped.' ;;
+parallel)
+  # One croffle call per line of `$REC/actions`, all sent before any answer
+  # is read, each answer appended to the record as it comes. A steering
+  # that comes meanwhile is recorded and started, with the calls still
+  # waiting. The reply ends once every call is answered.
+  n=0
+  while IFS= read -r action <&3; do
+    n=$((n + 1))
+    say "{\"type\":\"control_request\",\"request_id\":\"0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d7$(printf '%03d' "$n")\",\"request\":{\"subtype\":\"mcp_message\",\"server_name\":\"croffle\",\"message\":{\"method\":\"tools/call\",\"params\":{\"name\":\"croffle\",\"arguments\":{\"action\":\"$action\"}},\"jsonrpc\":\"2.0\",\"id\":$((n + 1))}},\"flush\":true}"
+  done 3< "$REC/actions"
+  while [ "$n" -gt 0 ]; do
+    take
+    case "$line" in
+    *'"type":"user"'*)
+      uuid=$(printf '%s\n' "$line" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
+      [ -n "$uuid" ] || exit 3
+      printf '%s\n' "$line" >> "$REC/steer-claude-$tag"
+      say "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$uuid\",\"state\":\"started\"}"
+      delta 'steered ' ;;
+    *)
+      n=$((n - 1))
+      printf '%s\n' "$line" >> "$REC/tool-claude-$tag" ;;
+    esac
+  done
   delta 'tools done'
   finish 'tools done' ;;
 review)
@@ -860,12 +988,19 @@ impl Fakes {
     /// `throttled`, `retrying` (Codex only), `unauth`, `broken`, `partial`,
     /// `hang`, `stream`, `gate` (holds the reply until
     /// [`Fakes::open_gate`]; in Claude Code after [`Fakes::hold`], only
-    /// the runs it names), `steer` (holds the reply until the engine
+    /// the runs it names), `echo` (Claude only, answers `echo <word>` to a
+    /// message with `[[<word>]]`, holding only the runs [`Fakes::hold`]
+    /// names), `steer` (holds the reply until the engine
     /// steers the turn, answering as [`Fakes::steering`] says; in Claude
     /// Code after running [`Fakes::action`], if set), `tool` (runs
     /// [`Fakes::action`]), `toolfail` (runs
     /// [`Fakes::action`], then fails as `limit`), `tools` (runs
-    /// [`Fakes::actions`]), `helper` (runs [`Fakes::helper`]), `deltas`
+    /// [`Fakes::actions`]), `parallel` (runs [`Fakes::actions`] all at
+    /// once, taking steering meanwhile), `loop` (runs [`Fakes::action`] over
+    /// and over without end), `heed` (the same until a call fails, then
+    /// ends the reply), `pictures` (answers
+    /// [`Fakes::pictures`]),
+    /// `helper` (runs [`Fakes::helper`]), `deltas`
     /// (Claude only, streams [`Fakes::deltas`]), `leak`, or `lost`
     /// (forgets the resumed session). A one-shot review (a Codex
     /// `ephemeral` thread, a Claude run without the croffle server)
@@ -916,6 +1051,13 @@ impl Fakes {
         .expect("write account deltas");
     }
 
+    /// The pictures a `pictures` plan answers with, in order and each in
+    /// base64, and the words before them, empty for none.
+    pub fn pictures(&self, words: &str, pictures: &[&str]) {
+        fs::write(self.rec().join("words"), escaped(words)).expect("write words");
+        fs::write(self.rec().join("pictures"), pictures.join("\n") + "\n").expect("write pictures");
+    }
+
     /// How every later `steer` run of `provider` answers the engine's
     /// steering of the account holding `token`: `accept` (the default),
     /// `reject`, `garbled` (Codex only; neither), or `silent` (no answer
@@ -934,8 +1076,8 @@ impl Fakes {
         fs::write(self.rec().join("gate"), "").expect("open gate");
     }
 
-    /// Makes a Claude Code `gate` run hold its reply only when the user
-    /// message line it reads, as the engine sent it, holds `text`.
+    /// Makes a Claude Code `gate` or `echo` run hold its reply only when the
+    /// user message line it reads, as the engine sent it, holds `text`.
     pub fn hold(&self, text: &str) {
         fs::write(self.rec().join("hold"), text).expect("write hold");
     }
@@ -1066,11 +1208,21 @@ impl Fakes {
     }
 
     /// The tool actions a `tools` plan asks the engine to run, one call
-    /// each in order; each answer is a line of the `tool-<provider>-<tag>`
-    /// record.
+    /// each in order, or a `parallel` plan all at once; each answer is a
+    /// line of the `tool-<provider>-<tag>` record, as it comes.
     pub fn actions(&self, actions: &[String]) {
         let lines: Vec<String> = actions.iter().map(|action| escaped(action)).collect();
         fs::write(self.rec().join("actions"), lines.join("\n") + "\n").expect("write actions");
+    }
+
+    /// Pauses a loop after its first answer until the test has queued
+    /// another message, even when the whole burst would finish in one poll.
+    pub fn hold_loop(&self) {
+        self.set_hold("loop", true);
+    }
+
+    pub fn release_loop(&self) {
+        self.set_hold("loop", false);
     }
 
     /// What every later one-shot review answers; `NO_CHANGE` until set.
