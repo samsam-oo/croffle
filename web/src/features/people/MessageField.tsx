@@ -40,6 +40,7 @@ export function MessageField({
         readonly bots: readonly RoomParticipant[];
         readonly title: (bot: RoomParticipant) => string;
         readonly selected: string;
+        readonly direct: boolean;
       }
     | undefined;
   readonly send: (
@@ -81,6 +82,7 @@ export function MessageField({
     (question?.targets.length !== 1 ||
       question.targets[0]?.key !== mentions.selected);
   const body = question?.text ?? text;
+  const showHint = question !== undefined || mentions?.direct;
   const disabled =
     locked || long || question === null || conflict || body.trim() === "";
   const options =
@@ -126,7 +128,10 @@ export function MessageField({
     }
     setSending(true);
     try {
-      await send(body, question?.targets ?? []);
+      await send(
+        body,
+        question?.targets ?? (mentions?.direct ? mentions.bots : []),
+      );
       setText("");
       setReview(false);
     } catch {
@@ -209,13 +214,15 @@ export function MessageField({
                 `,
             )}
             data-chat-composer={chatComposer ? "" : undefined}
-            aria-describedby={question === undefined ? describedBy : hint}
+            aria-describedby={showHint ? hint : describedBy}
             autoComplete="off"
             // A truncated paste must still exceed the byte limit, not send a prefix.
             maxLength={4097}
             aria-label={label}
             placeholder={
-              mentions?.selected === "" ? "Message everyone or @ a bot" : label
+              mentions?.selected === "" && !mentions.direct
+                ? "Message everyone or @ a bot"
+                : label
             }
             aria-invalid={long}
             value={text}
@@ -341,7 +348,7 @@ export function MessageField({
           </div>
         </div>
       ) : null}
-      {mentions && question !== undefined ? (
+      {mentions && showHint ? (
         <p
           id={hint}
           className="w-full px-1 text-xs wrap-anywhere text-muted-foreground"
@@ -350,7 +357,14 @@ export function MessageField({
             ? "Clear the selected bot to address other bots with @."
             : question === null
               ? "Choose a bot by name or use @all."
-              : `Asking ${question.targets.map(mentions.title).join(", ")}. Everyone sees the question and replies.`}
+              : question === undefined
+                ? "Start with @ to choose who answers."
+                : `Asking ${question.targets.map(mentions.title).join(", ")}.`}
+          {mentions.direct
+            ? " Each bot sees only its own exchanges with you."
+            : question && !conflict
+              ? " Everyone sees the question and replies."
+              : null}
         </p>
       ) : null}
       {long ? (

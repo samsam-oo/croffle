@@ -443,6 +443,7 @@ mod tests {
         let member = |id: &str| Member {
             id: id.repeat(32),
             name: id.to_owned(),
+            joined_after: 0,
             bot: None,
             allow_bots: false,
             bots: Vec::new(),

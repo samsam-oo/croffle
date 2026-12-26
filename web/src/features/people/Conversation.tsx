@@ -36,13 +36,17 @@ export function Audience({ local }: { readonly local: Local }) {
   if (local.room.direct) {
     const requester = members.find(({ id }) => id !== local.me);
     if (!requester) return null;
+    const multiple = members.some((member) => member.bots !== undefined);
     return (
       <p className="text-xs wrap-anywhere text-muted-foreground">
-        Reply visible only to{" "}
+        {multiple ? "Reply to " : "Reply visible only to "}
         <bdi>
           <PlainText text={memberLabel(requester, members)} strict />
         </bdi>
         .
+        {multiple
+          ? " Only the bot asked here may use your reply as context."
+          : null}
       </p>
     );
   }
@@ -239,6 +243,8 @@ function Timeline({
   target,
 }: Controls & { readonly target: string | null }) {
   const { messages, members, status, direct } = local.room;
+  const multiple = direct && roomParticipants(members).length > 1;
+  const oneToOne = direct && !multiple;
   const log = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const post = useRef<HTMLElement>(null);
@@ -286,9 +292,11 @@ function Timeline({
       >
         {messages.length === 0 && status === "active" ? (
           <p className="m-auto text-center text-sm text-muted-foreground">
-            {direct
-              ? "This bot uses its owner’s AI provider. The owner only sees questions you agree to share."
-              : "Send the first message to everyone."}
+            {multiple
+              ? "These bots use their owner’s AI providers. The owner only sees questions you agree to share."
+              : direct
+                ? "This bot uses its owner’s AI provider. The owner only sees questions you agree to share."
+                : "Send the first message to everyone."}
           </p>
         ) : null}
         {messages.map((message, index) => {
@@ -315,7 +323,7 @@ function Timeline({
           const question = questions.get(message.id);
           const directReply =
             direct && message.via_bot && message.kind === "reply";
-          const showSender = direct
+          const showSender = oneToOne
             ? !mine && !directReply
             : !mine || message.target !== null;
           const owner = mine
@@ -384,7 +392,7 @@ function Timeline({
                         <PostText text={name} strict />
                       </bdi>
                     )}
-                    {direct || message.target === null ? null : (
+                    {oneToOne || message.target === null ? null : (
                       <>
                         {mine ? "To " : " → "}
                         {group.map((item, position) =>
@@ -481,9 +489,10 @@ function throughLabel(bot: RoomParticipant | undefined) {
 }
 
 function Composer({ local, run, busy }: Controls) {
-  const { members, id } = local.room;
+  const { members, id, direct } = local.room;
   const participants = roomParticipants(members);
-  const direct = local.room.direct ? participants[0] : undefined;
+  const soleBot =
+    direct && participants.length === 1 ? participants[0] : undefined;
   const bots = local.local
     ? participants
     : participants.filter((bot) => bot.owner !== local.me);
@@ -623,18 +632,25 @@ function Composer({ local, run, busy }: Controls) {
             chatComposer
             busy={busy}
             mentions={
-              local.local && !direct && !sender && bots.length > 0
-                ? { bots, title: botTitle, selected: target }
+              local.local && !soleBot && !sender && bots.length > 0
+                ? {
+                    bots,
+                    title: botTitle,
+                    selected: target,
+                    direct: direct === true,
+                  }
                 : undefined
             }
             label={
-              direct
-                ? `Message ${label(direct.label)}`
-                : sender
-                  ? "Private brief"
-                  : recipient
-                    ? "Question for the bot"
-                    : "Message everyone"
+              soleBot
+                ? `Message ${label(soleBot.label)}`
+                : direct
+                  ? `Message all ${String(bots.length)} bots`
+                  : sender
+                    ? "Private brief"
+                    : recipient
+                      ? "Question for the bot"
+                      : "Message everyone"
             }
             describedBy={recipient ? hint : undefined}
             confirmation={
@@ -675,7 +691,7 @@ function Composer({ local, run, busy }: Controls) {
                   ),
                 });
               } else {
-                const to = direct ?? targets[0] ?? recipient;
+                const to = soleBot ?? targets[0] ?? recipient;
                 await run({
                   op: "send",
                   room: id,

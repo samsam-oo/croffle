@@ -20,7 +20,7 @@ import {
 import { BotAvatar } from "../bots/BotAvatar";
 import { bytes, type Contact, type Grant, type PeopleApi } from "./types";
 
-interface Shared {
+export interface Shared {
   readonly id: number;
   readonly name: string;
   readonly label: string;

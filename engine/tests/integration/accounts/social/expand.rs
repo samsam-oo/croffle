@@ -1,0 +1,306 @@
+//! Expansion changes the audience of a live local chat, not its identity.
+
+use croffle_engine::people;
+
+use super::*;
+
+fn seat(person: &Device, bots: &[&Value]) -> Value {
+    json!({"user":person.user, "bot_ids":bots})
+}
+
+fn roster(id: &Value) -> Value {
+    json!({"op":"roster", "room":id})
+}
+
+async fn expect_roster(viewer: &Device, id: &Value, expected: &[Value]) {
+    let response = viewer.post(SOCIAL, &roster(id)).await;
+    let members = response["members"].as_array().expect("local roster");
+    assert_eq!(members.len(), expected.len());
+    for member in expected {
+        assert!(members.contains(member), "missing {member} in {response}");
+    }
+    assert_eq!(response, json!({"members":members}));
+}
+
+fn expand(id: &Value, known: &[Value], members: &[Value]) -> Value {
+    json!({"op":"expand", "room":id, "known":known, "members":members, "grants":[], "history":true})
+}
+
+#[tokio::test]
+async fn a_non_starter_can_add_a_friend_and_a_lower_numbered_bot_to_the_same_history() {
+    let (harness, _home, state) = answers::with_worker().await;
+    let (alice, bob, carol) = trio(&harness).await;
+    let [maps, guide] = bots(&alice, ["Maps", "Guide"]).await;
+    let access = grant(&guide, true, "No names.");
+    alice.post(SOCIAL, &share(&bob, &[&access])).await;
+    let mut original = dm(&alice);
+    original["members"][0]["bot_id"] = guide.clone();
+    original["title"] = json!("Trail plans");
+    let opened = bob.post(SOCIAL, &original).await;
+    let id = &opened["room"];
+    let known = [seat(&bob, &[]), seat(&alice, &[&guide])];
+    expect_roster(&alice, id, &known).await;
+    let rule = "Only mention public trails.";
+    alice
+        .post(
+            PEOPLE,
+            &json!({"op":"rules","room":id,"revision":0,"rules":rule}),
+        )
+        .await;
+    bob.post(PEOPLE, &send(id, Some(&alice), "Which trail?", false))
+        .await;
+    people::tick(&state).await.expect("single bot reply");
+    let before = bob.get(PEOPLE).await;
+    let old = &room(&before, id)["messages"];
+    assert_eq!(old[1]["kind"], "reply");
+
+    let members = [
+        seat(&carol, &[]),
+        seat(&alice, &[&maps, &guide]),
+        seat(&bob, &[]),
+    ];
+    let mut change = expand(id, &known, &members);
+    change["members"][1]["bot_ids"] = json!([guide, maps]);
+    change["grants"] = json!([{"bot_id":maps,"users":[bob.user,carol.user]},
+                              {"bot_id":guide,"users":[carol.user]}]);
+    assert_eq!(alice.post(SOCIAL, &change).await, json!({"room":id}));
+    let saved = alice.get(PEOPLE).await;
+    let rules = &saved["rooms"][0]["bot_rules"];
+    assert_eq!(rules[guide.to_string()], rule);
+    assert_ne!(rules[maps.to_string()], rule);
+    let social = alice.get(SOCIAL).await;
+    let new = grant(&maps, false, "");
+    assert_eq!(contact(&social, &bob)["sharing"], json!([new, access]));
+    assert_eq!(
+        contact(&social, &carol)["sharing"],
+        json!([new, grant(&guide, false, "")])
+    );
+
+    for viewer in [&bob, &carol] {
+        expect_roster(viewer, id, &members).await;
+        let view = viewer.get(PEOPLE).await;
+        let timeline = room(&view, id);
+        assert_eq!(timeline["title"], "Trail plans");
+        let owner = timeline["members"]
+            .as_array()
+            .expect("members")
+            .iter()
+            .find(|m| m["id"] == alice.user)
+            .expect("Alice");
+        assert_eq!(
+            owner["bots"],
+            json!([
+                {"id":maps,"name":"Maps","allow_bots":false},
+                {"id":guide,"name":"Guide","allow_bots":viewer.user == bob.user}
+            ])
+        );
+        let history = &timeline["messages"];
+        for i in [0, 1] {
+            assert_eq!(history[i]["id"], old[i]["id"]);
+            assert_eq!(history[i]["text"], old[i]["text"]);
+        }
+        assert_eq!(history[0]["target_bot"], guide);
+        assert_eq!(history[1]["author_bot"], guide);
+        assert_eq!(history[1]["reply_to"], old[0]["id"]);
+        assert!(!view.to_string().contains(rule));
+    }
+    let mut ask = send(id, Some(&alice), "Where does it start?", false);
+    ask["target_bot"] = maps.clone();
+    carol.post(PEOPLE, &ask).await;
+    people::tick(&state).await.expect("new bot reply");
+    let after = bob.get(PEOPLE).await;
+    let messages = &room(&after, id)["messages"];
+    assert_eq!(messages[2]["author"], carol.user);
+    assert_eq!(messages[3]["reply_to"], messages[2]["id"]);
+    assert_eq!(messages[3]["author_bot"], maps);
+
+    let fresh = &bob.post(SOCIAL, &original).await["room"];
+    assert_ne!(fresh, id);
+    assert_eq!(room(&bob.get(PEOPLE).await, fresh)["messages"], json!([]));
+    alice.post(SOCIAL, &share(&bob, &[&access])).await;
+    carol.deny(PEOPLE, &ask).await;
+    carol.deny(SOCIAL, &roster(id)).await;
+    let closed = carol.get(PEOPLE).await;
+    assert_eq!(room(&closed, id)["status"], "closed");
+    assert_eq!(room(&closed, id)["messages"], *messages);
+    bob.post(PEOPLE, &send(fresh, None, "Just us", false)).await;
+    drop(state);
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn failed_expansion_grants_nothing_and_stale_consent_cannot_add_more() {
+    let (harness, _home) = start().await;
+    let alice = Device::owner(&harness).await;
+    let bob = alice.invite("bob").await;
+    let carol = alice.invite("carol").await;
+    friends(&alice, &bob, "bob").await;
+    friends(&alice, &carol, "carol").await;
+    let [maps, notes] = bots(&alice, ["Maps", "Notes"]).await;
+    let [guide] = bots(&bob, ["Guide"]).await;
+    assert_eq!(maps, guide);
+    let access = grant(&guide, false, "Dates only.");
+    bob.post(SOCIAL, &share(&alice, &[&access])).await;
+    let id = &alice.post(SOCIAL, &dm(&bob)).await["room"];
+    let earlier = "@carol might join us.";
+    alice.post(PEOPLE, &send(id, None, earlier, false)).await;
+    let known = [seat(&alice, &[]), seat(&bob, &[])];
+    let members = [
+        seat(&alice, &[&maps]),
+        seat(&bob, &[&guide]),
+        seat(&carol, &[]),
+    ];
+    let mut change = expand(id, &known, &members);
+    change["grants"] = json!([{"bot_id":maps,"users":[carol.user,bob.user]}]);
+    // A pending friendship with the other member is insufficient, even without bots.
+    bob.post(SOCIAL, &request("carol")).await;
+    let people = expand(
+        id,
+        &known,
+        &[seat(&alice, &[]), seat(&bob, &[]), seat(&carol, &[])],
+    );
+    alice.deny(SOCIAL, &people).await;
+    carol.post(SOCIAL, &action("accept", &bob)).await;
+    carol.deny(SOCIAL, &roster(id)).await;
+    carol.deny(SOCIAL, &people).await;
+    // Alice's identically numbered grant cannot stand in for Bob's.
+    alice.deny(SOCIAL, &change).await;
+    let social = alice.get(SOCIAL).await;
+    for friend in [&bob, &carol] {
+        assert_eq!(contact(&social, friend)["sharing"], json!([]));
+    }
+    assert_eq!(
+        contact(&bob.get(SOCIAL).await, &carol)["sharing"],
+        json!([])
+    );
+    bob.post(SOCIAL, &share(&carol, &[&access])).await;
+    for (field, value) in [
+        ("history", json!(false)),
+        ("grants", json!([])),
+        ("grants", json!([{"bot_id":maps,"users":[carol.user]}])),
+        ("members", json!([members[0], members[2]])),
+    ] {
+        let mut invalid = change.clone();
+        invalid[field] = value;
+        alice.deny(SOCIAL, &invalid).await;
+    }
+    expect_roster(&bob, id, &known).await;
+    assert_eq!(carol.get(PEOPLE).await["rooms"], json!([]));
+    carol
+        .deny(PEOPLE, &send(id, None, "Uninvited", false))
+        .await;
+    alice.post(SOCIAL, &change).await;
+    let mut stale = change;
+    stale["members"][0] = seat(&alice, &[&maps, &notes]);
+    stale["grants"] = json!([{"bot_id":notes,"users":[bob.user,carol.user]}]);
+    assert_eq!(alice.write(SOCIAL, &stale).await.status, 409);
+    expect_roster(&carol, id, &members).await;
+    stale["known"] = json!([members[0], seat(&bob, &[]), members[2]]);
+    assert_eq!(alice.write(SOCIAL, &stale).await.status, 409);
+    let mut replacement = stale.clone();
+    replacement["known"] = json!(members);
+    replacement["members"][0] = seat(&alice, &[&notes]);
+    alice.deny(SOCIAL, &replacement).await;
+    let current = alice.get(SOCIAL).await;
+    for friend in [&bob, &carol] {
+        assert_eq!(
+            contact(&current, friend)["sharing"],
+            json!([grant(&maps, false, "")])
+        );
+    }
+    stale["known"] = json!(members);
+    alice.post(SOCIAL, &stale).await;
+    // The first delivery can cover both expansions. History isn't a new mention.
+    assert_eq!(carol.get("/api/inbox").await["items"], json!([]));
+    let view = carol.get(PEOPLE).await;
+    let timeline = room(&view, id);
+    assert_eq!(timeline["messages"][0]["text"], earlier);
+    let joined = timeline["members"]
+        .as_array()
+        .expect("members")
+        .iter()
+        .find(|member| member["id"] == carol.user)
+        .expect("new member");
+    assert_eq!(joined["joined_after"], 1);
+    bob.post(PEOPLE, &send(id, None, "@carol welcome", false))
+        .await;
+    let inbox = carol.get("/api/inbox").await;
+    let mention = &inbox["items"][0];
+    assert_eq!(mention["kind"], "mention");
+    assert_eq!(
+        mention["target"],
+        room(&carol.get(PEOPLE).await, id)["messages"][1]["id"]
+    );
+    assert_eq!(mention["count"], 1);
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn only_the_requester_can_extend_private_ask_and_only_with_that_owners_bots() {
+    let (harness, _home) = start().await;
+    let (owner, bob, carol) = trio(&harness).await;
+    let [maps, guide] = bots(&owner, ["Maps", "Guide"]).await;
+    let guide_access = grant(&guide, true, "Only trails.");
+    owner.post(SOCIAL, &share(&bob, &[&guide_access])).await;
+    let mut ask = dm(&owner);
+    ask["direct"] = json!(true);
+    ask["members"][0]["bot_id"] = guide.clone();
+    let id = &bob.post(SOCIAL, &ask).await["room"];
+    let first = send(id, Some(&owner), "Private trail?", false);
+    bob.post(PEOPLE, &first).await;
+    let known = [seat(&bob, &[]), seat(&owner, &[&guide])];
+    let pair = [seat(&owner, &[&maps, &guide]), seat(&bob, &[])];
+    expect_roster(&bob, id, &known).await;
+    let change = expand(id, &known, &pair);
+    bob.deny(SOCIAL, &change).await;
+    let maps_access = grant(&maps, false, "");
+    for friend in [&bob, &carol] {
+        owner
+            .post(SOCIAL, &share(friend, &[&maps_access, &guide_access]))
+            .await;
+    }
+    for outsider in [&owner, &carol] {
+        outsider.deny(SOCIAL, &roster(id)).await;
+        outsider.deny(SOCIAL, &change).await;
+    }
+    assert_eq!(bob.post(SOCIAL, &change).await, json!({"room":id}));
+    expect_roster(&bob, id, &pair).await;
+    let group = [
+        seat(&owner, &[&maps, &guide]),
+        seat(&bob, &[]),
+        seat(&carol, &[]),
+    ];
+    bob.deny(SOCIAL, &expand(id, &pair, &group)).await;
+    let [planner] = bots(&bob, ["Planner"]).await;
+    bob.post(SOCIAL, &share(&owner, &[&grant(&planner, false, "")]))
+        .await;
+    let delegated = [seat(&owner, &[&maps, &guide]), seat(&bob, &[&planner])];
+    bob.deny(SOCIAL, &expand(id, &pair, &delegated)).await;
+    owner.deny(PEOPLE, &send(id, None, "Read me", false)).await;
+    bob.deny(PEOPLE, &first).await;
+    let mut second = send(id, Some(&owner), "Next turn", false);
+    second["target_bot"] = maps.clone();
+    bob.post(PEOPLE, &second).await;
+    let view = bob.get(PEOPLE).await;
+    let private = room(&view, id);
+    assert_eq!(private["direct"], true);
+    assert_eq!(private["messages"][0]["text"], first["text"]);
+    assert_eq!(private["messages"][0]["target_bot"], guide);
+    assert_eq!(private["messages"][1]["target_bot"], maps);
+    assert_ne!(bob.post(SOCIAL, &ask).await["room"], *id);
+    for outsider in [&owner, &carol] {
+        assert_eq!(outsider.get(PEOPLE).await["rooms"], json!([]));
+    }
+    let chat = json!({"op":"chat","title":"","bot_id":null,"members":[
+        {"user":owner.user,"bot_id":null,"bot_ids":[maps,guide]},
+        {"user":carol.user,"bot_id":null}]});
+    let shared = &bob.post(SOCIAL, &chat).await["room"];
+    assert_ne!(shared, id);
+    for viewer in [&owner, &bob, &carol] {
+        assert_eq!(
+            room(&viewer.get(PEOPLE).await, shared)["messages"],
+            json!([])
+        );
+    }
+    finish(harness).await;
+}

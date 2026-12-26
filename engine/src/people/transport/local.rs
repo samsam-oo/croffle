@@ -1,7 +1,9 @@
-//! The control database owns the frozen audience and the public log. A
+//! The control database owns the audience and the public log. A
 //! workspace pulls only its own deliveries. Only it sees its private room
 //! policy, requests and drafts. There are no credentials or HTTP exchanges
 //! between workspaces.
+
+mod expand;
 
 use std::collections::BTreeMap;
 
@@ -11,6 +13,8 @@ use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::super::{Local, RoomBot};
 use super::{AppState, Fault, MAX_ROOMS, Member, Message, Publication, Timeline, id, policy};
+
+pub(crate) use expand::{expand, roster};
 
 /// Private app turns approve exactly one sending bot and one receiving bot.
 pub(crate) async fn chat(
@@ -53,38 +57,17 @@ fn dm_key(members: &[(String, Vec<i64>)], direct: bool) -> Result<String, Fault>
     .map_err(|_| Fault::Unavailable)
 }
 
-/// The caller holds the initiating device lock. Lock users in directory
-/// order, as for social changes, to serialize admission and revocation.
-pub(crate) async fn chat_bots(
-    state: &AppState,
-    tx: &mut Transaction<'_, Postgres>,
-    mut members: Vec<(String, Vec<i64>)>,
-    bot_ids: Vec<i64>,
-    title: String,
-    direct: bool,
-) -> Result<String, Fault> {
-    if direct
-        && (!title.is_empty()
-            || !bot_ids.is_empty()
-            || !matches!(members.as_slice(), [(_, ids)] if ids.len() == 1))
+pub(crate) fn normalize_roster(members: &mut [(String, Vec<i64>)]) -> Result<(), Fault> {
+    if !(2..=policy::MAX_MEMBERS).contains(&members.len())
+        || members.iter().map(|(_, ids)| ids.len()).sum::<usize>() > policy::MAX_BOTS
     {
-        return Err(Fault::Invalid);
-    }
-    if !title.is_empty() {
-        policy::label(&title, 120)?;
-    }
-    if !(1..policy::MAX_MEMBERS).contains(&members.len()) {
-        return Err(Fault::Invalid);
-    }
-    members.push((state.accounts.id().await?, bot_ids));
-    if members.iter().map(|(_, ids)| ids.len()).sum::<usize>() > policy::MAX_BOTS {
         return Err(Fault::Invalid);
     }
     members.sort_unstable();
     if members.windows(2).any(|pair| pair[0].0 == pair[1].0) {
         return Err(Fault::Invalid);
     }
-    for (user, ids) in &mut members {
+    for (user, ids) in members {
         ids.sort_unstable();
         if !policy::valid_id(user)
             || ids.first().is_some_and(|id| *id <= 0)
@@ -93,22 +76,64 @@ pub(crate) async fn chat_bots(
             return Err(Fault::Invalid);
         }
     }
-    let users: Vec<_> = members.iter().map(|(user, _)| user.as_str()).collect();
-    let names: Vec<(String, String)> = sqlx::query_as(
+    Ok(())
+}
+
+struct Audience<'a> {
+    users: Vec<&'a str>,
+    owners: Vec<&'a str>,
+    bots: Vec<i64>,
+}
+
+impl<'a> Audience<'a> {
+    fn new(members: &'a [(String, Vec<i64>)]) -> Self {
+        let users = members.iter().map(|(user, _)| user.as_str()).collect();
+        let (owners, bots) = members
+            .iter()
+            .flat_map(|(owner, ids)| ids.iter().map(move |&id| (owner.as_str(), id)))
+            .unzip();
+        Self {
+            users,
+            owners,
+            bots,
+        }
+    }
+}
+
+/// The caller holds the initiating device lock. Lock users in directory
+/// order, as for social changes, before taking any room lock.
+async fn lock_users(
+    tx: &mut Transaction<'_, Postgres>,
+    users: &[&str],
+) -> Result<Vec<(String, String)>, Fault> {
+    let names = sqlx::query_as(
         "SELECT id, name FROM croffle.users WHERE id = ANY($1) AND provisioned AND NOT suspended \
          ORDER BY id FOR NO KEY UPDATE",
     )
-    .bind(&users)
+    .bind(users)
     .fetch_all(&mut **tx)
     .await?;
     if names.len() != users.len() {
         return Err(Fault::Forbidden);
     }
+    Ok(names)
+}
+
+async fn admit(
+    tx: &mut Transaction<'_, Postgres>,
+    audience: &Audience<'_>,
+    names: Vec<(String, String)>,
+) -> Result<Vec<Member>, Fault> {
+    let Audience {
+        users,
+        owners,
+        bots,
+    } = audience;
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM croffle.friends \
          WHERE left_id = ANY($1) AND right_id = ANY($1) AND accepted",
     )
-    .bind(&users)
+    .bind(users)
     .fetch_one(&mut **tx)
     .await?;
     if count != (users.len() * (users.len() - 1) / 2) as i64 {
@@ -116,10 +141,6 @@ pub(crate) async fn chat_bots(
     }
     // A bot number is meaningful only together with its owner. The grant
     // primary key gives at most one row per other participant for that pair.
-    let (owners, bots): (Vec<_>, Vec<_>) = members
-        .iter()
-        .flat_map(|(owner, ids)| ids.iter().map(move |&id| (owner.as_str(), id)))
-        .unzip();
     let mut labels: Vec<(String, i64, String)> = sqlx::query_as(
         "SELECT s.owner_id, s.bot_id, min(s.bot_name) FROM croffle.bot_shares s \
          JOIN unnest($2::text[], $3::bigint[]) chosen(owner_id, bot_id) \
@@ -127,40 +148,13 @@ pub(crate) async fn chat_bots(
          WHERE s.friend_id = ANY($1::text[]) GROUP BY s.owner_id, s.bot_id \
          HAVING count(*) = cardinality($1) - 1 ORDER BY s.bot_id",
     )
-    .bind(&users)
-    .bind(&owners)
-    .bind(&bots)
+    .bind(users)
+    .bind(owners)
+    .bind(bots)
     .fetch_all(&mut **tx)
     .await?;
     if labels.len() != bots.len() {
         return Err(Fault::Forbidden);
-    }
-    let dm = if users.len() == 2 {
-        let key = dm_key(&members, direct)?;
-        let existing = sqlx::query_scalar(
-            "SELECT id FROM croffle.local_rooms WHERE dm = $1 AND status = 'active' FOR UPDATE",
-        )
-        .bind(&key)
-        .fetch_optional(&mut **tx)
-        .await?;
-        if let Some(room) = existing {
-            return Ok(room);
-        }
-        Some(key)
-    } else {
-        None
-    };
-    let full: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM croffle.local_members m \
-         JOIN croffle.local_rooms r ON r.id = m.room WHERE m.user_id = ANY($1) \
-         AND r.status = 'active' GROUP BY m.user_id HAVING count(*) >= $2)",
-    )
-    .bind(&users)
-    .bind(MAX_ROOMS)
-    .fetch_one(&mut **tx)
-    .await?;
-    if full {
-        return Err(Fault::Limited);
     }
     let mut roster = Vec::with_capacity(users.len());
     for (id, name) in names {
@@ -180,24 +174,98 @@ pub(crate) async fn chat_bots(
         roster.push(Member {
             id,
             name,
+            joined_after: 0,
             bot,
             // Projected separately for each viewer, never an aggregate grant.
             allow_bots: false,
             bots,
         });
     }
-    let title = if title.is_empty() {
-        let mut title = if direct {
-            roster
+    Ok(roster)
+}
+
+fn default_title(roster: &[Member], direct: bool) -> Result<String, Fault> {
+    let mut title = if direct {
+        let owner = roster.iter().find(|m| m.has_bots()).ok_or(Fault::Invalid)?;
+        match &owner.bot {
+            Some(name) => name.clone(),
+            None => owner
+                .bots
                 .iter()
-                .find_map(|m| m.bot.clone())
-                .ok_or(Fault::Invalid)?
-        } else {
-            let names = roster.iter().map(|m| m.name.as_str()).collect::<Vec<_>>();
-            names.join(", ")
-        };
-        title.truncate(title.floor_char_boundary(120));
-        title
+                .map(|b| b.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        }
+    } else {
+        let names = roster.iter().map(|m| m.name.as_str()).collect::<Vec<_>>();
+        names.join(", ")
+    };
+    title.truncate(title.floor_char_boundary(120));
+    Ok(title)
+}
+
+async fn capacity(tx: &mut Transaction<'_, Postgres>, users: &[&str]) -> Result<(), Fault> {
+    let full: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.local_members m \
+         JOIN croffle.local_rooms r ON r.id = m.room WHERE m.user_id = ANY($1) \
+         AND r.status = 'active' GROUP BY m.user_id HAVING count(*) >= $2)",
+    )
+    .bind(users)
+    .bind(MAX_ROOMS)
+    .fetch_one(&mut **tx)
+    .await?;
+    if full {
+        return Err(Fault::Limited);
+    }
+    Ok(())
+}
+
+pub(crate) async fn chat_bots(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    mut members: Vec<(String, Vec<i64>)>,
+    bot_ids: Vec<i64>,
+    title: String,
+    direct: bool,
+) -> Result<String, Fault> {
+    if direct
+        && (!title.is_empty()
+            || !bot_ids.is_empty()
+            || !matches!(members.as_slice(), [(_, ids)] if !ids.is_empty()))
+    {
+        return Err(Fault::Invalid);
+    }
+    if !title.is_empty() {
+        policy::label(&title, 120)?;
+    }
+    members.push((state.accounts.id().await?, bot_ids));
+    normalize_roster(&mut members)?;
+    let audience = Audience::new(&members);
+    let names = lock_users(tx, &audience.users).await?;
+    let roster = admit(tx, &audience, names).await?;
+    let Audience {
+        users,
+        owners,
+        bots,
+    } = audience;
+    let dm = if users.len() == 2 {
+        let key = dm_key(&members, direct)?;
+        let existing = sqlx::query_scalar(
+            "SELECT id FROM croffle.local_rooms WHERE dm = $1 AND status = 'active' FOR UPDATE",
+        )
+        .bind(&key)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some(room) = existing {
+            return Ok(room);
+        }
+        Some(key)
+    } else {
+        None
+    };
+    capacity(tx, &users).await?;
+    let title = if title.is_empty() {
+        default_title(&roster, direct)?
     } else {
         title
     };
@@ -269,7 +337,7 @@ fn project(timeline: &mut Timeline, members: &[Membership]) -> Result<(), Fault>
             }
             member.allow_bots = false;
             for bot in &mut member.bots {
-                bot.allow_bots = seat.allowed.contains(&bot.id);
+                bot.allow_bots = !timeline.direct && seat.allowed.contains(&bot.id);
             }
         }
     }
@@ -279,6 +347,7 @@ fn project(timeline: &mut Timeline, members: &[Membership]) -> Result<(), Fault>
 #[derive(sqlx::FromRow)]
 struct Delivery {
     version: i64,
+    delivered: i64,
     policy: i64,
     bot_id: Option<i64>,
     created: f64,
@@ -288,12 +357,36 @@ struct Delivery {
     timeline: Timeline,
 }
 
-/// No database transaction spans a delivery. Newer copies win even if two
-/// refreshes finish out of order. Never replace a network room or its policy.
+/// A scalar bot gaining a sibling now has an explicit address, including
+/// on earlier questions. Carry just those new addresses into the original
+/// private claims and outbox, never the new worker marker or a new revision.
+async fn readdress(db: &mut PgConnection, room: &str) -> Result<(), Fault> {
+    sqlx::query(
+        "UPDATE croffle.people_requests p SET \
+             question = q.msg, \
+             response = CASE WHEN q.msg ? 'target_bot' AND NOT (p.question ? 'target_bot') \
+                 THEN p.response || jsonb_build_object('author_bot', q.msg->'target_bot') \
+                 ELSE p.response END, \
+             decision = CASE WHEN q.msg ? 'target_bot' AND NOT (p.question ? 'target_bot') \
+                                   AND p.decision->>'via_bot' = 'true' \
+                 THEN p.decision || jsonb_build_object('author_bot', q.msg->'target_bot') \
+                 ELSE p.decision END \
+         FROM croffle.people_rooms r, jsonb_array_elements(r.timeline->'messages') q(msg) \
+         WHERE r.id = $1 AND p.room = r.id AND p.question_id = q.msg->>'id' \
+           AND q.msg <> p.question AND q.msg @> p.question",
+    )
+    .bind(room)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// No transaction spans databases. Newer copies win even if two refreshes
+/// finish out of order. Never replace a network room or its policy.
 pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
     let me = state.accounts.id().await?;
     let deliveries: Vec<Delivery> = sqlx::query_as(
-        "SELECT m.version, m.policy, m.bot_id, extract(epoch FROM r.created_at)::float8 AS created, \
+        "SELECT m.version, m.delivered, m.policy, m.bot_id, extract(epoch FROM r.created_at)::float8 AS created, \
                 r.timeline, (SELECT jsonb_agg(jsonb_build_object( \
                     'user_id', p.user_id, 'bot_ids', p.bot_ids, 'allowed', ARRAY( \
                        SELECT s.bot_id FROM croffle.bot_shares s WHERE s.owner_id = p.user_id \
@@ -318,12 +411,20 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
             .iter()
             .map(|bot| (bot.id.to_string(), ""))
             .collect();
-        sqlx::query(
+        // Merge against the locked row, not a pre-delivery snapshot: a
+        // concurrent rules edit may have committed while we were copying.
+        let upsert = sqlx::query(
             "INSERT INTO croffle.people_rooms AS p \
              (id, me, bot_id, timeline, local_version, local_policy, created_at, bot_rules) \
              VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7), $8) \
              ON CONFLICT (id) DO UPDATE SET timeline = excluded.timeline, \
                local_version = excluded.local_version, local_policy = excluded.local_policy, \
+               bot_id = excluded.bot_id, \
+               rules = CASE WHEN excluded.bot_rules = '{}' THEN p.rules ELSE '' END, \
+               bot_rules = CASE WHEN p.local_policy = excluded.local_policy THEN p.bot_rules \
+                   WHEN p.bot_id IS NOT NULL AND p.bot_rules = '{}' AND excluded.bot_rules <> '{}' \
+                   THEN excluded.bot_rules || jsonb_build_object(p.bot_id::text, p.rules) \
+                   ELSE excluded.bot_rules || p.bot_rules END, \
                revision = p.revision + (p.local_policy <> excluded.local_policy)::int \
              WHERE p.me = excluded.me AND p.local_version < excluded.local_version",
         )
@@ -334,9 +435,34 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
         .bind(item.version)
         .bind(item.policy)
         .bind(item.created)
-        .bind(Json(rules))
-        .execute(&state.pool)
-        .await?;
+        .bind(Json(rules));
+        let history = item.delivered < 0 && owner.joined_after != 0;
+        let addresses = item.bot_id.is_some()
+            && item.policy > 0
+            && item.timeline.messages.iter().any(|msg| {
+                msg.target.as_ref() == Some(&me)
+                    && (msg.target_bot.is_some() || msg.author_bot.is_some())
+            });
+        if history || addresses {
+            let mut tx = state.pool.begin().await?;
+            if upsert.execute(&mut *tx).await?.rows_affected() == 1 {
+                // The insert trigger indexes the entire snapshot. Suppress
+                // pre-join mentions but keep posts received since admission.
+                if history {
+                    sqlx::query("DELETE FROM croffle.inbox_posts WHERE room = $1 AND pos < $2")
+                        .bind(&item.timeline.id)
+                        .bind(owner.joined_after as i32)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                if addresses {
+                    readdress(&mut tx, &item.timeline.id).await?;
+                }
+            }
+            tx.commit().await?;
+        } else {
+            upsert.execute(&state.pool).await?;
+        }
         sqlx::query(
             "UPDATE croffle.local_members SET delivered = $3 \
              WHERE room = $1 AND user_id = $2 AND delivered < $3",

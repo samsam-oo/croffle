@@ -60,7 +60,7 @@ function thread(local: Local, friends: Map<string, Contact>) {
   return {
     id: room.id,
     title: room.direct
-      ? oneLine(bots[0] ?? room.title)
+      ? oneLine(bots.join(", "))
       : !local.local || bots.length === 0 || group
         ? title
         : `${title} · ${oneLine(bots.join(", "))}`,
@@ -123,7 +123,11 @@ export function useThreads(
     const before =
       last.people === null || reading === id
         ? messages.length
-        : (last.counts.get(id) ?? 0);
+        : (last.counts.get(id) ??
+          // A first delivery can contain both history and new posts.
+          local.room.members.find((member) => member.id === local.me)
+            ?.joined_after ??
+          0);
     counts.set(id, before);
     // A poll can include a post I sent before leaving the chat. As in the
     // conversation, my bot's posts are distinct from my own.

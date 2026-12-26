@@ -45,13 +45,13 @@ fn bot_name(name: &str) -> Result<(), Fault> {
     Ok(())
 }
 
-// Directory order determines the host, not who asked. The sole bot identifies
-// the answering seat; the other member is the only possible requester.
+// Directory order determines the host, not who asked. Exactly one member
+// supplies all answering bots; the other is the only possible requester.
 fn direct_audience(room: &Timeline, scope: Scope) -> Result<(), Fault> {
     if room.direct
         && (scope == Scope::Exchange
             || !matches!(room.members.as_slice(), [a, b]
-                if a.bots.is_empty() && b.bots.is_empty() && a.bot.is_some() != b.bot.is_some()))
+                if a.has_bots() != b.has_bots()))
     {
         return Err(Fault::Invalid);
     }
@@ -70,8 +70,10 @@ fn audience(room: &Timeline, scope: Scope) -> Result<(), Fault> {
     let mut bots = 0;
     for (index, member) in room.members.iter().enumerate() {
         if !valid_id(&member.id)
+            || member.joined_after > room.messages.len()
+            || (member.joined_after != 0 && (room.direct || scope == Scope::Exchange))
             || room.members[..index].iter().any(|m| m.id == member.id)
-            || (member.allow_bots && member.bot.is_none())
+            || (member.allow_bots && (room.direct || member.bot.is_none()))
         {
             return Err(Fault::Invalid);
         }
@@ -86,7 +88,7 @@ fn audience(room: &Timeline, scope: Scope) -> Result<(), Fault> {
             }
             let mut previous = 0;
             for bot in &member.bots {
-                if bot.id <= previous {
+                if bot.id <= previous || (room.direct && bot.allow_bots) {
                     return Err(Fault::Invalid);
                 }
                 bot_name(&bot.name)?;
@@ -234,7 +236,7 @@ fn transition<'a>(
     scope: Scope,
     prior: impl Fn(&str) -> Option<&'a Message>,
 ) -> Result<(), Fault> {
-    if !valid_id(&msg.id) || ((scope == Scope::Exchange || room.direct) && msg.batch.is_some()) {
+    if !valid_id(&msg.id) || (scope == Scope::Exchange && msg.batch.is_some()) {
         return Err(Fault::Invalid);
     }
     check_text(&msg.text, MAX_TEXT)?;
@@ -354,9 +356,7 @@ fn batch_id(messages: &[Message]) -> Result<&str, Fault> {
 }
 
 pub(super) fn append_batch_local(room: &mut Timeline, messages: Vec<Message>) -> Result<(), Fault> {
-    if room.direct {
-        return Err(Fault::Forbidden);
-    }
+    direct_audience(room, Scope::LocalPost)?;
     if room.status != "active" {
         return Err(Fault::Conflict);
     }
@@ -452,6 +452,7 @@ mod tests {
                 .map(|id| Member {
                     id: id.into(),
                     name: "Robin".into(),
+                    joined_after: 0,
                     bot: (id != OTHER).then(|| "봇".repeat(64)),
                     allow_bots: id == GUEST,
                     bots: Vec::new(),
@@ -982,6 +983,20 @@ mod tests {
             Err(Fault::Limited)
         );
         validate_local(&room).expect("within the limit");
+    }
+
+    #[test]
+    fn pre_join_history_is_bounded_and_local_only() {
+        let mut room = room();
+        room.messages.push(question(1));
+        room.members[2].joined_after = 1;
+        validate_local(&room).expect("new member can read the existing question");
+        assert!(validate(&room).is_err());
+        room.members[2].joined_after = 2;
+        assert!(validate_local(&room).is_err());
+        let mut member = serde_json::to_value(&room.members[2]).expect("member");
+        member["joined_after"] = serde_json::json!(0);
+        assert!(serde_json::from_value::<Member>(member).is_err());
     }
 
     #[test]

@@ -28,8 +28,8 @@ built. To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 | Local directory and contacts | Names, handles, avatars, status, membership and roles identify people. Relationships, blocks, bot permissions and instructions can reveal private facts. |
 | Pairing tokens | Grant a device or node access to one account. Whoever completes first owner setup gets owner access. A member invitation grants a new member account instead. |
 | Room invitations and guest keys | An unused invitation admits a member, not a device. A copied guest key lets someone act as that member in one room. |
-| Shared rooms and private inbox | Every participant can keep the roster and posts. Local rules and private drafts can contain sensitive details even when the public answer does not. |
-| [One-to-one with a friend's bot](#one-to-one-with-a-friends-bot) | The server stores the chat and the bot owner's AI can process it. A confirmed question can identify the requester and disclose sensitive details to the owner. |
+| Shared rooms and private inbox | Every participant can keep the roster and posts. On one engine any member can add people who can read the full shared history. Local rules and private drafts can contain sensitive details even when the public answer does not. |
+| [Private Ask with a friend's bots](#one-to-one-with-a-friends-bot) | The server stores the chat and the bot owner's AI can process it. A confirmed question can identify the requester and disclose sensitive details to the owner. |
 | Device keys | Long-lived credentials of paired devices and nodes. |
 | Node access | Shell, file, and screen control of real computers. |
 | Bot sessions and screens | May show private data, logged-in websites, and personal files. |
@@ -1628,7 +1628,7 @@ messages, approval arguments or private reply drafts. A channel approval
 uses session `0`, not the hidden conversation's number. The seven-day
 window for ordinary activity does not delete history or backups.
 
-For [one-to-one questions](#one-to-one-with-a-friends-bot), only the
+For [private Ask questions](#one-to-one-with-a-friends-bot), only the
 requester's confirmation can create an item or alert for the bot owner.
 That request can count as pending even though the conversation never
 appears among the owner's chats or unread messages.
@@ -3030,21 +3030,29 @@ request or friendship exists. Removing a friendship or blocking withdraws
 bot grants in both directions. `unblock` restores neither. A block here
 does not revoke an independent room invitation, connected app or channel.
 
+**Friends → Share bots** sends `POST /api/social` with
+`{"op":"grant","user":"<FRIEND_ID>","bot_ids":[7,9]}`. Use the stable ID
+of one accepted friend and one to eight distinct bot numbers from the
+caller's current roster. The engine adds all grants together or none,
+returning `{}` on success. If any bot is already shared with that friend,
+the request conflicts. Each new grant starts with empty instructions and
+`allow_bots: false`. No existing grant changes and no room opens
+([ADR 0195](adr/0195-share-bots-in-friends.md), proposed).
+
 `op: "share"` replaces the caller's selection for one friend. The friend sees
 the identities of shared bots and whether each accepts bot questions,
 never the private rules. Each grant is for a bot from the grantor's own
 roster, with up to 4096 bytes of instructions. A bot number by itself
 is meaningless outside that workspace.
 
-The app offers new local access only when starting a chat. In **Friends**,
-the owner can change one existing grant at a time. Allowing questions
-from that friend's bots requires separate confirmation. A message asking
-for access grants nothing. The app's narrower controls do not restrict
+In **Friends**, the owner can change one existing grant at a time.
+Allowing questions from that friend's bots requires separate confirmation.
+A message asking for access grants nothing. The app's narrower controls do not restrict
 what an authenticated owner can send with `op: "share"`.
 
 For `POST /api/social` with `op: "chat"`, **omit `direct` or set it to
 the literal `true`**. `false`, `null` and other values are invalid. `true`
-selects the [one-to-one contract](#one-to-one-with-a-friends-bot).
+selects the [private Ask contract](#one-to-one-with-a-friends-bot).
 Omit it for a room with other people: `title` and `members` naming one
 to seven distinct other people by stable `user` ID. The authenticated
 caller joins automatically. Everyone must be friends with everyone else.
@@ -3060,9 +3068,9 @@ each member for that person's bots:
   distinct positive IDs. Keep `bot_id` in all forms. Numbers can repeat
   across owners. The engine resolves names; a label is never an address.
 
-**Continue** opens a review, not a grant. Changing the people, bots or
-missing grants invalidates the review and clears unsaved instructions.
-Only after **Share and start chat** does the client request new grants
+In **New chat**, **Continue** opens a review, not a grant. Changing the
+people, bots or missing grants invalidates the review and clears unsaved
+instructions. Only **Share and start chat** requests grants with the room
 ([ADR 0187](adr/0187-bring-your-bot-to-new-chat.md) and
 [ADR 0190](adr/0190-several-people-and-bots-in-one-chat.md), proposed):
 
@@ -3172,6 +3180,56 @@ restrictive instruction in a conflict. Private rules must not be sent to
 contacts as part of the roster or timeline. They still go to the owner's
 model, which can ignore or repeat them.
 
+### Adding people and bots
+
+[ADR 0198](adr/0198-add-people-and-bots-to-a-chat.md) (proposed).
+**Any member of an active local shared room can give new members access
+to all earlier posts without the other members' approval.** This includes
+addressed questions and replies. Earlier text can reach a new bot's
+provider as context. Room instructions and standing rules follow the
+room, not its original audience. They remain private, as do private
+requests, drafts and briefs. The public posts they produce do not.
+
+Use `POST /api/social` on a paired device. Neither operation applies to
+closed rooms, independent engines or personal bot sessions.
+
+- `{"op":"roster","room":"<ROOM_ID>"}` returns `{"members":[...]}` to
+  a current member. Each entry is `{"user":"<USER_ID>","bot_ids":[7]}`.
+  Include all users, even the caller, and use an empty array for no bots.
+  This identifies even a single bot by its owner and number, without
+  exposing grants or private rules.
+- `op: "expand"` requires `room`, `known` (the complete roster just read),
+  `members` (the complete resulting roster in the same format), `grants`
+  and `history: true`. Review the audience and history before confirming.
+  Compare users and each owner's bot IDs as sets. No duplicates, removals,
+  replacements or empty change. A stale roster conflicts (`409`); review
+  again rather than silently combining choices. Success returns the same
+  `{"room":"<ROOM_ID>"}`. Keep earlier attribution, including when an
+  owner now has several bots.
+- Recheck the [New chat requirements](#what-other-people-learn): two to
+  eight active mutual friends, up to eight bots total, each shared with
+  every other person. `grants` is `[]` or one entry per caller-owned bot
+  needing new access, for example `{"bot_id":7,"users":["<USER_ID>"]}`.
+  Specify exactly the people missing access to that bot. No implicit
+  grants, changes to existing grants or grants for another owner. New
+  grants last beyond the room, with empty instructions and `allow_bots:
+  false`. Apply all grants and additions together or none.
+
+**Private Ask exception.** Only the requester may read or expand this
+roster. Its two entries identify the requester (no bots) and the friend
+whose bots are included. The friend's ID identifies ownership, **not**
+permission to read the chat. Only more of that friend's already shared
+bots can be added; `grants` must be empty. `history: true` keeps the
+requester's history, not permission to disclose earlier exchanges to
+other bots. Keep [per-bot context](#private-ask-with-one-or-several-bots).
+If the resulting set already has another active private Ask chat, return
+`409` rather than merging histories.
+
+To include a person or another owner's bot, explicitly confirm a separate
+shared `op: "chat"` without `direct`, including the original bots and
+their owner as a person. Never convert the private room, copy its
+transcript or switch to a shared chat on a failed `expand`.
+
 ### One-to-one with a friend's bot
 
 [ADR 0193](adr/0193-ask-a-friends-bot-one-to-one.md) (proposed).
@@ -3188,31 +3246,60 @@ send this to `POST /api/social`:
 }
 ```
 
-- **Admission.** Exactly one current friend and one of their bots already
-  shared with the caller. No caller bot, `bot_ids` on either side, `share`
-  or `shares`. This grants no access. Reuse only a live one-to-one chat
-  for the same requester, owner and bot. Never reuse or convert an
-  ordinary room, even with the same accounts and bot. No independent
+### Private Ask with one or several bots
+
+For several bots ([ADR 0196](adr/0196-ask-several-of-a-friends-bots.md),
+proposed), replace the single member above with
+`{"user":"<BOT_OWNER_ID>","bot_id":null,"bot_ids":[7,9]}`.
+The following rules cover both forms:
+
+- **Admission.** Exactly one current friend. Specify one bot by `bot_id`
+  alone or two to eight distinct positive IDs with the member's `bot_ids`
+  and `bot_id: null`. All must already be shared with the caller. No
+  caller bot, top-level `bot_ids`, `share` or `shares`. Keep `title: ""`.
+  This grants no access. Reuse only a live private chat for the same
+  requester, owner and exact set of bots, regardless of order. Never
+  reuse or convert an ordinary room, even with the same roster. No independent
   engine can request or supply a direct conversation over the exchange.
-- **Sending.** `POST /api/people` takes `op: "send"`, `room`, `text`,
-  `target` set to the bot owner's user ID and `via_bot: false`. Only the
-  requester can send. Every post is a question for that one bot. No
-  untargeted post, additional selectors, delegation or multiple targets.
-  `@` and `@all` are ordinary text. The owner cannot join, post freely
-  or close the conversation. The requester can close it. Loss of required
+- **Compatibility.** An older engine can reject `direct` with `400 invalid`.
+  The client suggests checking for an engine update, not requesting access.
+  It never retries as an ordinary room.
+- **Sending.** Only the requester can send. `POST /api/people` takes
+  `op: "send"`, `room`, `text`, `via_bot: false` and explicit recipients.
+  No untargeted human posts, delegation or `author_bot`.
+  - In a one-bot chat, set `target` to the owner's user ID. Omit
+    `target_bot` and `targets`. `@` and `@all` are ordinary text.
+  - In a multi-bot chat, use `target` set to the owner's ID and
+    `target_bot` for one selected bot. For several, use `target: null`
+    and `targets`, e.g. `[{"user":"<BOT_OWNER_ID>","bot_id":7},{"user":"<BOT_OWNER_ID>","bot_id":9}]`.
+    Omit `target_bot` for a batch. The client addresses plain text
+    and `@all` to all bots in the chat; leading mentions can narrow the
+    selection. The server uses addresses, not text. The same [batch
+    limits and attribution](#addressing-bots-on-the-same-engine) apply.
+- **Closure.** The owner cannot join, post freely or close the
+  conversation. The requester can close it. Loss of required
   access ends it under the [local rules](#local-room-access); closure
   never makes the history available to the owner.
 - **Reading.** In `GET /api/people`, `room.direct: true` identifies this
   mode; ordinary timelines omit `direct`. The two account identities route
   the work, not access to the transcript. The requester (`bot_id: null`)
-  gets the timeline. The owner's devices never get those messages. Only
-  while a confirmed request is pending do they get a review entry with
-  the selected `bot_id`, `room.direct: true` and `room.messages: []`.
-  It identifies the request, bot and requester. Neither a room ID nor a
-  review permits chat history, search, ordinary activity or chat alerts.
+  gets the timeline and, for several bots, the full selected roster
+  in the member's `bots` list. The owner's devices never get those
+  messages. Only while a confirmed request is pending do they get a
+  review entry with `room.direct: true` and `room.messages: []`. In a
+  multi-bot chat it has a neutral title, no `bot_rules` and only bots
+  with pending confirmed requests in `bots`, even if just one remains.
+  The owner's `bot_id` is the lowest pending bot ID, not a selector for
+  every request. Follow the specific question and its `target_bot`.
+  Neither a room ID nor a review permits chat history, search, ordinary
+  activity or chat alerts.
 - **Consent.** Only `confirm` by the requester on the specific offer
-  shares the question with the owner. `cancel` does not. The initial
-  answer can use recent messages for continuity. Do not pass a suggested
+  shares the question with the owner. `cancel` does not. Each question
+  in a batch has its own offer, confirmation and decision. The initial
+  answer can use recent messages for continuity. In a multi-bot chat,
+  limit that history to questions addressed to the responding bot and
+  replies to those questions. A shared `batch` does not grant access to
+  sibling answers, even on a later `@all` turn. Do not pass a suggested
   answer or rule from that run to the owner. Review starts blank. A
   `preview` uses the confirmed question and owner's input, **not other
   messages**. The owner's `resolve` can deliver a reviewed reply, a
@@ -3229,7 +3316,8 @@ send this to `POST /api/social`:
   documents or the owner's private bot sessions.
 
 The following group addressing and membership rules are for rooms with
-other people, not one-to-one bot conversations.
+other people. Private Ask uses only the addressing and attribution
+described above, never the human posting or delegation options below.
 
 ### Addressing bots on the same engine
 
@@ -3242,6 +3330,12 @@ from a display name, array position or another workspace's ID.
   has `bot: null`, `allow_bots: false` and `bots` listing **all** of them
   by ascending ID as `{id, name, allow_bots}`. The permission on each
   bot is for the viewer, not the whole group.
+- **Earlier posts.** For a person added to a local shared room after
+  messages were posted, the member's `joined_after` is the number of
+  messages already on the timeline at that point. Omit it for zero and
+  in other rooms. This keeps older posts out of that person's new Inbox
+  activity and unread count, **not** out of their history. Count message
+  entries, not the number of questions displayed after grouping a batch.
 - **Private policy.** Outside the public timeline, the owner's `bot_id`
   remains the lowest participating ID when there are several. It is not
   a default addressee. Use the private `bot_rules` map keyed by decimal
@@ -3369,8 +3463,9 @@ batches through the exchange.
 - **Private reasoning.** A fresh generation uses the local bot's SOUL,
   the bot owner's USER document, the bot's MEMORY and up to five relevant
   document excerpts, plus room rules, roster, recent messages (up to 12)
-  and the question, brief or instructions for this step. A one-to-one
-  owner preview excludes the recent messages. This is access to
+  and the question, brief or instructions for this step. In private Ask,
+  recent history is limited to the answering bot's own exchanges and
+  excluded entirely from the owner's preview. This is access to
   private context, **not** a sanitized memory. The prompt is bounded at
   64 KiB, model output at 32 KiB and generation at 90 seconds. With a
   private brief rather than `/friends`, the generated question goes
@@ -3396,7 +3491,8 @@ batches through the exchange.
 - **Standing permission.** Always appends the reviewed instruction to
   this bot's rules for this room when the engine queues the answer, not
   when delivery is confirmed. It may therefore take effect even if delivery
-  fails. It is a prompt for future questions from the fixed audience,
+  fails. It is a prompt for future questions in this room, including
+  after [local additions](#adding-people-and-bots),
   not a grant for a single requester or a guarantee of a particular
   answer. Editing rules checks their revision. Changes cannot recall
   already queued or posted replies.
@@ -3405,8 +3501,9 @@ batches through the exchange.
 
 Each account can have 32 active local rooms and separately 32 independent
 rooms including ones waiting to close, apart from closed history.
-Starting requires two to eight people. No posting before
-start or adding members afterwards. Profile names are up to 80 bytes,
+Starting a shared room requires two to eight people. No posting before
+start. Only local rooms allow additions after start.
+Profile names are up to 80 bytes,
 titles 120 bytes, and rules and messages 4096 bytes each. A room holds
 256 messages or 448 KiB of text, whichever comes first, with room reserved
 for an offer, confirmation and decision on each open question.

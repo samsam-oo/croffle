@@ -22,11 +22,12 @@ import type {
   People,
   Profile,
   Result,
+  Seat,
   SharedBot,
   SocialAction,
   User,
 } from "./types";
-import { MAX_ROOM_BOTS, isDirectReview, roomBot } from "./types";
+import { MAX_ROOM_BOTS, isDirectReview, roomBot, roomBots } from "./types";
 
 const PATH = "/api/people";
 const READ_MS = 15_000;
@@ -61,9 +62,11 @@ function member(value: Json): Member {
     bot: fields["bot"] === null ? null : text(fields["bot"]),
     allow_bots: flag(fields["allow_bots"]),
   };
+  if (fields["joined_after"] !== undefined)
+    result.joined_after = id(fields["joined_after"]);
   if (fields["bots"] !== undefined) {
     const bots = list(fields["bots"], MAX_ROOM_BOTS).map(sharedBot);
-    if (result.bot !== null || result.allow_bots || bots.length < 2)
+    if (result.bot !== null || result.allow_bots || bots.length === 0)
       throw invalid();
     let previous = 0;
     for (const bot of bots) {
@@ -145,14 +148,17 @@ function message(
 
 function validateDirect({ local, me, bot_id, room }: Local) {
   const { members, messages, status, host } = room;
-  const owner = members.find((person) => person.bot !== null);
-  const requester = members.find((person) => person.bot === null);
+  const owner = members.find(
+    (person) => person.bot !== null || person.bots !== undefined,
+  );
+  const requester = members.find(
+    (person) => person.bot === null && person.bots === undefined,
+  );
   if (
     !local ||
     members.length !== 2 ||
     owner === undefined ||
     requester === undefined ||
-    requester.bots !== undefined ||
     owner.id === requester.id ||
     (host !== owner.id && host !== requester.id) ||
     status === "open"
@@ -160,7 +166,12 @@ function validateDirect({ local, me, bot_id, room }: Local) {
     throw invalid();
 
   if (bot_id !== null) {
-    if (me !== owner.id || status !== "active" || messages.length !== 0)
+    if (
+      me !== owner.id ||
+      status !== "active" ||
+      messages.length !== 0 ||
+      (owner.bots !== undefined && owner.bots[0]?.id !== bot_id)
+    )
       throw invalid();
     return;
   }
@@ -172,7 +183,7 @@ function validateDirect({ local, me, bot_id, room }: Local) {
         post.target !== owner.id ||
         post.via_bot ||
         post.reply_to !== null ||
-        post.batch !== undefined
+        (post.batch !== undefined && owner.bots === undefined)
       )
         throw invalid();
     } else {
@@ -195,17 +206,31 @@ function local(value: Json): Local {
   if (status !== "open" && status !== "active" && status !== "closed")
     throw invalid();
   const sameEngine = flag(fields["local"] ?? false);
+  const direct = room["direct"] !== undefined && flag(room["direct"]);
+  const botId = fields["bot_id"] === null ? null : id(fields["bot_id"]);
+  const messages = list(room["messages"] ?? null, MAX_MESSAGES);
   const members = list(room["members"] ?? null, 8).map(member);
   let count = 0;
   for (const person of members) {
-    if (!sameEngine && person.bots !== undefined) throw invalid();
+    if (
+      person.joined_after !== undefined &&
+      (!sameEngine || direct || person.joined_after > messages.length)
+    )
+      throw invalid();
+    // A review projects only the bots with pending questions. Even one
+    // remaining bot keeps its explicit address from the original roster.
+    if (
+      person.bots !== undefined &&
+      (!sameEngine || (person.bots.length === 1 && !(direct && botId !== null)))
+    )
+      throw invalid();
     count += person.bots?.length ?? (person.bot === null ? 0 : 1);
   }
   if (count > MAX_ROOM_BOTS) throw invalid();
   const result: Local = {
     local: sameEngine,
     me: identifier(fields["me"]),
-    bot_id: fields["bot_id"] === null ? null : id(fields["bot_id"]),
+    bot_id: botId,
     rules: text(fields["rules"]),
     revision: fields["revision"] === 0n ? 0 : id(fields["revision"]),
     room: {
@@ -214,18 +239,16 @@ function local(value: Json): Local {
       host: identifier(room["host"]),
       status,
       members,
-      messages: list(room["messages"] ?? null, MAX_MESSAGES).map((item) =>
-        message(item, members, sameEngine),
-      ),
+      messages: messages.map((item) => message(item, members, sameEngine)),
     },
   };
-  if (room["direct"] !== undefined && flag(room["direct"])) {
+  if (direct) {
     result.room.direct = true;
     validateDirect(result);
   }
   if (fields["bot_rules"] !== undefined) {
     const own = members.find((person) => person.id === result.me)?.bots;
-    if (own === undefined) throw invalid();
+    if (direct || own === undefined) throw invalid();
     const rules: Record<string, string> = {};
     for (const [key, rule] of Object.entries(record(fields["bot_rules"]))) {
       if (!own.some((bot) => String(bot.id) === key)) throw invalid();
@@ -254,9 +277,8 @@ function pending(value: Json, rooms: readonly Local[]): Pending {
     local.room.direct &&
     (!isDirectReview(local) ||
       result.via_bot ||
-      !members.some(
-        (person) => person.bot === null && person.id === result.requester,
-      ))
+      result.requester === local.me ||
+      !members.some((person) => person.id === result.requester))
   )
     throw invalid();
   const author = address(
@@ -282,21 +304,31 @@ export async function load(
   const reply = await requestIfChanged(PATH, key, etag, MAX_BYTES, READ_MS);
   if (reply === null) return null;
   const fields = record(reply.value);
+  const viewer = profile(fields["profile"] ?? null);
   const rooms = list(fields["rooms"] ?? null, MAX_ROOMS).map(local);
   const requests = list(fields["pending"] ?? null).map((item) =>
     pending(item, rooms),
   );
   for (const room of rooms) {
-    if (
-      isDirectReview(room) &&
-      !requests.some((item) => item.room === room.room.id)
-    )
-      throw invalid();
+    if (!room.room.direct) continue;
+    if (room.me !== viewer.id) throw invalid();
+    if (!isDirectReview(room)) continue;
+    for (const member of room.room.members) {
+      if (member.id !== room.me) continue;
+      for (const bot of roomBots(member)) {
+        if (
+          !requests.some(
+            (item) => item.room === room.room.id && item.target_bot === bot.id,
+          )
+        )
+          throw invalid();
+      }
+    }
   }
   return {
     etag: reply.etag,
     data: {
-      profile: profile(fields["profile"] ?? null),
+      profile: viewer,
       rooms,
       pending: requests,
     },
@@ -390,6 +422,51 @@ export async function contacts(
   };
 }
 
+/** Bind the additional IDs to the visible audience, never to display names. */
+export async function roster(key: string, local: Local): Promise<Seat[]> {
+  const { room, me } = local;
+  if (!local.local || room.status !== "active" || isDirectReview(local))
+    throw invalid();
+  const reply = record(
+    await request(
+      "POST",
+      SOCIAL,
+      key,
+      { op: "roster", room: room.id },
+      undefined,
+      READ_MS,
+    ),
+  );
+  const members = list(reply["members"] ?? null, room.members.length);
+  if (
+    Object.keys(reply).length !== 1 ||
+    members.length < 2 ||
+    members.length !== room.members.length
+  )
+    throw invalid();
+
+  const seen = new Set<string>();
+  const seats = members.map((value) => {
+    const fields = record(value);
+    const user = identifier(fields["user"]);
+    const member = room.members.find((person) => person.id === user);
+    if (Object.keys(fields).length !== 2 || !member || seen.has(user))
+      throw invalid();
+    seen.add(user);
+    const bot_ids = list(fields["bot_ids"] ?? null, MAX_ROOM_BOTS).map(id);
+    const bots = roomBots(member);
+    if (
+      bot_ids.length !== bots.length ||
+      bots.some((bot) => bot.id !== undefined && !bot_ids.includes(bot.id)) ||
+      (user === me && member.bot !== null && bot_ids[0] !== local.bot_id)
+    )
+      throw invalid();
+    return { user, bot_ids };
+  });
+  if (!seen.has(me)) throw invalid();
+  return seats;
+}
+
 export async function changeAccount(
   key: string,
   action: AccountAction,
@@ -405,7 +482,7 @@ export async function changeAccount(
 
 export function changeContacts(
   key: string,
-  action: Extract<SocialAction, { op: "chat" }>,
+  action: Extract<SocialAction, { op: "chat" | "expand" }>,
 ): Promise<string>;
 export function changeContacts(
   key: string,
@@ -418,7 +495,14 @@ export async function changeContacts(
   const reply = record(
     await request("POST", SOCIAL, key, action, undefined, 30_000),
   );
-  return action.op === "chat" ? identifier(reply["room"]) : null;
+  if (action.op !== "chat" && action.op !== "expand") return null;
+  const room = identifier(reply["room"]);
+  if (
+    action.op === "expand" &&
+    (room !== action.room || Object.keys(reply).length !== 1)
+  )
+    throw invalid();
+  return room;
 }
 
 export function directoryProblem(
@@ -433,12 +517,31 @@ export function directoryProblem(
   ) {
     return "This server can’t create member workspaces. Ask the server operator to check database permissions.";
   }
+  if (action.op === "chat" && action.direct) {
+    const multiple = action.members[0]?.bot_ids !== undefined;
+    const chat = multiple ? "private chat" : "1:1 chat";
+    if (error instanceof RequestError) {
+      // Engines predating direct chats reject the unknown field as invalid.
+      if (
+        (error.status === 400 && error.code === "invalid") ||
+        (error.status === 404 && error.code === "not_found")
+      )
+        return `The engine didn’t accept this ${chat} request. Ask the server operator to check for an engine update.`;
+      if (error.status === 403 && error.code === "forbidden")
+        return `The engine denied access to this ${chat}. Refresh to check your access.`;
+      if (error.status === 429 && error.code === "limited")
+        return "The chat limit has been reached. One of you needs to close an active chat first.";
+    }
+    return `Could not verify a ${chat} with ${multiple ? "these bots" : "this bot"}. Refresh before trying again.`;
+  }
   switch (error instanceof RequestError ? error.status : 0) {
     case 409:
       if (action.op === "update")
         return "That username is unavailable. Try another one.";
       if (action.op === "request")
         return "You already have a connection or a pending request.";
+      if (action.op === "expand")
+        return "The chat or access changed, or a chat with these bots already exists. Refresh and check your chats.";
       return "This changed on another device. Refresh and try again.";
     case 429:
       return "Limit reached. Wait a moment before trying again.";
@@ -447,14 +550,12 @@ export function directoryProblem(
     case 404:
       if (action.op === "request")
         return "Could not send the request. Check the username.";
-      if (action.op === "chat" && action.direct)
-        return "Could not open the chat. Check that your friend still shares this bot with you.";
       if (
         action.op === "chat" &&
         (action.share !== undefined || action.shares !== undefined)
       )
         return "Could not share and start the chat. Check that everyone is friends and has access to any bots your friends are bringing.";
-      if (action.op === "chat")
+      if (action.op === "chat" || action.op === "expand")
         return "Check that everyone is friends and each bot is shared with everyone in the chat.";
       return "The engine refused this change. Check the details and your permissions.";
     default:

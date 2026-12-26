@@ -165,7 +165,7 @@ async fn redeem(
     key_hash: &str,
     digest: &[u8],
 ) -> Result<Timeline, Fault> {
-    if !super::valid_key(key_hash) || !member.bots.is_empty() {
+    if !super::valid_key(key_hash) || !member.bots.is_empty() || member.joined_after != 0 {
         return Err(Fault::Invalid);
     }
     let mut tx = pool.begin().await?;

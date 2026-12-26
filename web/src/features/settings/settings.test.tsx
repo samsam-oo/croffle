@@ -783,6 +783,7 @@ describe("server membership", () => {
       contacts: [],
       busy: false,
       account: vi.fn<PeopleApi["account"]>().mockResolvedValue({}),
+      roster: vi.fn(),
       social: vi.fn(),
     };
   }

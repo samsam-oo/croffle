@@ -36,7 +36,7 @@ requests. Only the owner and admins can find or open `/settings/members`.
 **Other engines** stays in **Settings → Connections**.
 `GET` and `POST /api/accounts` cover the current profile, pairing and
 membership; `/api/social` covers local contacts, bot sharing and opening
-a shared chat. The app talks only to its own engine. Local and independent
+or adding to a shared chat. The app talks only to its own engine. Local and independent
 [shared rooms](../README.md#shared-rooms) appear in Chats at
 `/chats/shared/<room ID>` and use `/api/people` for messages and private
 decisions. A room ID is not an invitation. The owner's private requests
@@ -99,7 +99,7 @@ attachments or model choice go into the room.
 A two-person chat can reopen an existing room. Each bot must be shared with
 every other person. Choose **Continue** to review missing grants and
 optional **Private instructions** separately for each bot you own.
-Only **Share and start chat** sends the [new grants](../docs/security.md#what-other-people-learn)
+In **New chat**, only **Share and start chat** sends [new grants](../docs/security.md#local-room-access)
 with the room request. They let the listed friends, not their bots, ask
 that bot until revoked in **Friends**. Existing grants don't change.
 Changing the people or bots resets unsaved instructions and consent
@@ -108,16 +108,36 @@ Changing the people or bots resets unsaved instructions and consent
 In **Friends**, **Ask** as **Myself** opens a
 [one-to-one chat](../README.md#ask-a-friends-bot-one-to-one) with a
 friend's shared bot. Send plain text to that bot without mention parsing.
+[Ask multiple bots](../README.md#ask-multiple-bots) opens a separate
+conversation with two to eight bots already shared by that friend.
+**Message all N bots** sends plain text to all of them. Leading mentions
+choose who answers. The requester sees one timeline, but each bot gets
+only its own exchanges as context. Keep offers and confirmations separate.
 Use the [direct flag](../docs/security.md#one-to-one-with-a-friends-bot),
 not the number of members, to distinguish it from a room. Only the
 requester sees the chat. The owner's pending request opens a review,
 not a chat list entry, searchable thread or transcript. **Message** still
 contacts the person. Asking as your bot still uses a shared room.
 
+**Friends → Share bots** gives one friend access to selected bots without
+opening a chat. It doesn't let the friend's bots ask questions.
 For a bot you've already shared, open its **Manage access**
 menu to [change instructions, allow or limit questions from their bots,
 or stop sharing](../README.md#friends-on-this-engine). Limiting or
 revoking access ends affected rooms without deleting posts.
+
+In an active local room, [Add people or bots](../README.md#add-people-or-bots-to-a-chat)
+reads the current [roster](../docs/security.md#adding-people-and-bots)
+on demand. Use the owner and bot IDs even for a single bot. Review the
+resulting audience, history and any new grants before `expand`. Stay on
+the same route. Any member can add others who can read the entire shared
+history, without waiting for everyone to approve.
+
+In [private Ask](../README.md#add-to-a-private-ask-chat), only the
+requester can add more bots already shared by the same owner in place.
+Adding a person or a different owner's bot instead requires confirmation
+of a separate shared `chat` with the original bots and owner, without
+`direct` or any private history. No additions between engines.
 
 In a room with people, open the title for membership and **Sharing
 instructions** per bot. **Message everyone** posts as you without asking a bot.

@@ -19,7 +19,7 @@ pub(crate) use exchange::exchange;
 pub(super) use guest::{join, sync};
 pub(crate) use local::refresh;
 pub(super) use local::{Disclosure, disclosure};
-pub(crate) use local::{chat, chat_bots, post_question};
+pub(crate) use local::{chat, chat_bots, expand, normalize_roster, post_question, roster};
 
 const MAX_ROOMS: i64 = 32;
 const INVITE: &str = "Croffle-Invite";
@@ -128,6 +128,7 @@ async fn admission(
         Member {
             id,
             name,
+            joined_after: 0,
             bot,
             allow_bots,
             bots: Vec::new(),

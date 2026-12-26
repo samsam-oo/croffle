@@ -13,8 +13,8 @@ export function usePoll<T>(
   // Workspace is keyed by pairing. A validator belongs only to its snapshot.
   const [data, setData] = useState<T | null>(null);
   const [failed, setFailed] = useState(false);
-  const etag = useRef<string | null>(null);
-  const active = useRef<(() => Promise<void>) | null>(null);
+  const snapshot = useRef<Snapshot<T> | null>(null);
+  const active = useRef<(() => Promise<T | undefined>) | null>(null);
   useLayoutEffect(() => {
     if (!enabled) return;
     let version = 0;
@@ -23,15 +23,18 @@ export function usePoll<T>(
       const current = ++version;
       reading = true;
       try {
-        const reply = await read(key, etag.current);
+        const reply = await read(key, snapshot.current?.etag ?? null);
         if (current !== version) return;
         if (reply !== null) {
-          etag.current = reply.etag;
+          snapshot.current = reply;
           setData(reply.data);
         }
         setFailed(false);
+        // A 304 confirms the cached snapshot. A failed or superseded read does not.
+        return snapshot.current?.data;
       } catch {
         if (current === version && foreground) setFailed(true);
+        return undefined;
       } finally {
         if (current === version) reading = false;
       }

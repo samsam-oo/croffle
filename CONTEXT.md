@@ -60,7 +60,7 @@ tied to a single bot: one node holds separate sessions for several bots.
 - **Friends and Chats** (proposed [0159](docs/adr/0159-independent-accounts.md),
   [0163](docs/adr/0163-local-accounts-and-friends.md) and
   [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md)): Friends is for
-  profiles, requests, blocking and managing existing bot access. Add friend
+  profiles, requests, blocking and sharing bots. Add friend
   takes an exact local handle. Joining the engine doesn't make anyone
   friends. Settings → Connections → Other engines is for independent rooms.
   In New chat, choose friends and bots in any order. On one engine,
@@ -73,13 +73,22 @@ tied to a single bot: one node holds separate sessions for several bots.
   "Share and start chat" grants ongoing access only to the friends listed
   for that bot, not their bots. Existing grants stay unchanged
   ([0187](docs/adr/0187-bring-your-bot-to-new-chat.md), proposed).
-  Only New chat offers new access. In Friends, use an already shared
-  bot's menu to revoke access, change private instructions or separately
+  In Friends, "Share bots" grants one friend access to one to eight
+  selected bots together, without opening a chat, adding instructions or
+  allowing questions from their bots
+  ([0195](docs/adr/0195-share-bots-in-friends.md), proposed).
+  Use a shared bot's menu to revoke access, change instructions or separately
   allow or stop questions from that friend's bots
   ([0192](docs/adr/0192-share-bots-when-starting-a-chat.md), proposed).
   In rooms with other people everyone sees every post. The room title
-  opens membership and sharing,
-  including private instructions for each of your bots in that room.
+  opens membership and sharing, including private instructions for each
+  of your bots in that room. On this engine any member of an active
+  shared room can [add people and bots](README.md#add-people-or-bots-to-a-chat)
+  without unanimous approval. New members see all earlier posts. The same
+  friendship and sharing checks apply. Only the person adding members can
+  grant missing access in that step, and only for their own bots. Existing
+  room rules stay in force for the larger audience
+  ([0198](docs/adr/0198-add-people-and-bots-to-a-chat.md), proposed).
   Ordinary posts ask nobody. In local rooms, choose a bot or start with
   one or more `@` mentions or `@all` for every bot, including your own.
   One question can have several public answers and separate follow-ups.
@@ -92,10 +101,21 @@ tied to a single bot: one node holds separate sessions for several bots.
   **Ask** as **Myself** in Friends opens a separate one-to-one chat
   with a friend's already shared bot on this engine
   ([0193](docs/adr/0193-ask-a-friends-bot-one-to-one.md), proposed).
-  Every message asks that bot. Its owner gets no conversation, history
+  Every message asks that bot. **Ask multiple bots** opens a separate
+  conversation for two to eight bots already shared by that same friend
+  ([0196](docs/adr/0196-ask-several-of-a-friends-bots.md), proposed).
+  Plain text asks all selected bots. Leading mentions choose a subset;
+  `@all` asks all. Each bot has its own reply and confirmation. Its
+  conversation context includes only questions addressed to that bot
+  and their replies, not the other bots' exchanges.
+  In either case the owner gets no conversation, history
   or activity in the app. Only a confirmed follow-up shares the question
   and requester's identity for review. The server stores the chat and
   the owner's AI processes it. Asking as a bot still uses a shared room.
+  The requester can add more bots shared by that same friend in place.
+  New bots don't get earlier exchanges with other bots. Inviting people
+  or bringing in a different owner's bots requires confirming a separate
+  shared chat. No private Ask history goes with it.
   In a private chat with one bot, a person can ask it to question a
   friend's shared bot. It needs approval of the exact public question
   even on Auto. Both people see the exchange; the sending bot can relay
@@ -3071,6 +3091,9 @@ These items are not decided. Do not treat any of them as a requirement.
 | Local accounts and friends | proposed | User-directed 2026-12-26 ([0163](docs/adr/0163-local-accounts-and-friends.md)): several people on one engine, with an account for the owner too. Account-bound pairing, owner/admin/member roles, private databases, local handles, friendship and explicit per-friend grants drafted. Open: recovery without a device, resource limits and stronger isolation. |
 | Friends and asking a shared bot | proposed | [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md): separate invitations from friendship, choose people or bots in New chat and confirm a question to a friend's shared bot from a private chat. |
 | Ask a friend's bot one-to-one | proposed | Owner-directed 2026-12-27 ([0193](docs/adr/0193-ask-a-friends-bot-one-to-one.md)): Ask can open a one-to-one conversation. Draft: local friends, as yourself, existing access only. The bot's owner can review a confirmed question, not the conversation. |
+| Share bots in Friends | proposed | [0195](docs/adr/0195-share-bots-in-friends.md): share one or more bots with one friend without starting a chat. Supersedes the New chat restriction in 0192. |
+| Ask several of a friend's bots | proposed | [0196](docs/adr/0196-ask-several-of-a-friends-bots.md): ask multiple shared bots together as yourself without adding their owner. Extends 0193. |
+| Add people and bots to a chat | proposed | Owner chose additions with full shared history and no unanimous approval on 2026-12-27. [0198](docs/adr/0198-add-people-and-bots-to-a-chat.md) drafts access checks and the separate invitation flow for private Ask. Supersedes fixed local membership in 0163, 0187 and 0190. |
 | Share bots when starting a chat | proposed | Owner-directed 2026-12-27 ([0192](docs/adr/0192-share-bots-when-starting-a-chat.md)): no advance checklist. Grant access in New chat and manage already shared bots individually in Friends. Supersedes 0163 and 0167 in part. |
 | Several people and bots in one chat | proposed | Owner-directed 2026-12-27 ([0190](docs/adr/0190-several-people-and-bots-in-one-chat.md)): several people and bots in one group conversation. Draft: up to eight people and independently eight bots on one engine, public questions to one's own bots too, leading mentions and `@all`. Supersedes the local one-bot-per-person limit in 0163 and 0187. |
 | Choose who answers in a room | proposed | [0188](docs/adr/0188-choose-who-answers-in-a-room.md): separate recipient selection from writing, default to no bot reply and require a separate choice to ask through a bot. |
@@ -3303,15 +3326,16 @@ These items are not decided. Do not treat any of them as a requirement.
   memory, routines, and its own ordered AI steps (accounts and models).
 - **shared room**: A direct or group chat for two to eight people. Local
   friends can include up to eight bots total, even from one owner.
-  Participants on independent engines can include one bot each. The
-  roster is fixed at start; choosing who answers never makes a post
+  Any local member can add people or bots with access to past posts.
+  Participants on independent engines can include one bot each and the
+  roster is fixed at start. Choosing who answers never makes a post
   private. Not a private bot group or a channel.
-- **one-to-one with a friend's bot**: A local conversation between the
-  requester and one shared bot. Not a room with the friend or a private
-  session with the requester's own bot.
+- **private Ask**: A local conversation as yourself, one-to-one with a
+  friend's bot or with several of that friend's shared bots together.
+  Not a room with the friend or a private session with your own bots.
 - **private request**: A follow-up for a shared bot's owner, available on
   their devices only after the requester confirms an offer. It grants no
-  access to a one-to-one chat.
+  access to a private Ask chat.
 - **private bot chat**: One conversation, stored as one session with its own
   history and reply queue (not the planned node **session** below). A
   **direct chat** belongs to one bot, which may have any number; its
