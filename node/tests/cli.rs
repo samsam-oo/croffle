@@ -87,6 +87,7 @@ fn other_invocations_fail_with_usage_and_no_stdout() {
         &["--version", "extra"],
         &["pair", "https://engine.example.com/#pair=x"],
         &["run", "--computer-use", "extra"],
+        &["managed", "extra"],
         &["run", "--computer-use=/opt/cua-driver"],
     ] {
         let output = run(args);
@@ -322,6 +323,35 @@ fn pair_reads_the_link_from_stdin_and_writes_a_private_state_file() {
             state.display()
         )
     );
+}
+
+/// A bad program list is refused at the start and never shown, as it may hold
+/// secrets.
+#[test]
+fn run_refuses_bad_mcp_programs() {
+    let dir = private_dir();
+    let root = private_dir();
+    let state = dir.path().join("node.state");
+    let (_, output) = pair_with(&[("CROFFLE_NODE_STATE", state.as_path())], 13);
+    assert!(output.status.success());
+    let programs = r#"{"files": {"command": "relative", "args": ["hush"]}}"#;
+    let output = run_with(
+        &["run"],
+        &[
+            ("CROFFLE_NODE_STATE", state.as_path()),
+            ("CROFFLE_NODE_ROOT", root.path()),
+            ("CROFFLE_NODE_SCOPES", Path::new("mcp")),
+            ("CROFFLE_NODE_MCP_STDIO", Path::new(programs)),
+        ],
+        "",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = text(output.stderr);
+    assert!(
+        stderr.starts_with("croffle-node: invalid CROFFLE_NODE_MCP_STDIO: "),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("hush"), "{stderr}");
 }
 
 /// The default state file below a home directory on this Unix platform.
