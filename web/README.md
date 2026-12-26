@@ -74,10 +74,12 @@ before the first post. A direct chat can reopen an existing room.
 [Asking a friend's bot](../README.md#questions-and-private-requests)
 from a private conversation can post a question to both people, not
 a private message to just the bot. The "Helper model" page
-is now a section of General in Settings and tells the user what the
-helper model is sent
-([ADR 0155](../docs/adr/0155-organize-with-bounded-chat-context.md),
-proposed), and "Archived chats"
+is a section of General in Settings. It and the Organize confirmation
+explain what the helper gets, including chat topics and keywords from
+titles of chats already in folders
+([ADR 0155](../docs/adr/0155-organize-with-bounded-chat-context.md) and
+[ADR 0176](../docs/adr/0176-organize-by-chat-and-folder-topics.md),
+proposed). See also "Archived chats" in
 `src/features/settings/ArchivePage.tsx`
 ([ADR 0074](../docs/adr/0074-flat-chats-folders-and-a-helper-model.md),
 proposed).

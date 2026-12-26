@@ -549,12 +549,16 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   choose again. Each run is one-shot, without tools, SOUL, MEMORY, or a
   stored session, at most 80 seconds with waiting, and at most three run
   at once. One new chat makes one run with its opening message (at most
-  4000 bytes, never a node action). One Organize makes one run for up to
-  150 chats
-  ([ADR 0155](adr/0155-organize-with-bounded-chat-context.md), proposed).
-  It sends each chat's saved title, up to 3 bot names, and the start of
-  the first and up to 2 latest messages you wrote (at most 200 characters
-  each), and the titles of your folders, at most 64 KiB in all;
+  4000 bytes, never a node action). Organize makes at most one run for
+  up to 150 loose chats ([ADR 0155](adr/0155-organize-with-bounded-chat-context.md)
+  and [ADR 0176](adr/0176-organize-by-chat-and-folder-topics.md), proposed).
+  It sends each chat's saved title, up to 3 bot names, the start of the
+  first and up to 2 latest messages you wrote (at most 200 characters
+  each), and up to 6 topic keywords. The engine extracts keywords locally
+  from your messages across the chat and reuses them until you write again.
+  The same request includes folder titles and up to 6 keywords per folder
+  from up to 5 recent chats' saved titles, not their messages.
+  Folder data takes at most 8 KiB of the 64 KiB prompt;
   [security.md](security.md#chat-explorer-and-group-chats) says what is
   left out. With no folder yet it needs at least two chats to run,
   otherwise one. Both use that

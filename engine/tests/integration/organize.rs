@@ -1,6 +1,6 @@
 //! Organize through `POST /api/chat/tree`: the helper model gets the titles,
-//! bots, and starts of a few of the user's own messages of loose chats and
-//! the titles of the folders there are, and nothing else; its answer files
+//! bots, excerpts and topics of loose chats, plus existing folders' titles
+//! and topics from their members' saved titles. Its answer files
 //! the chats into folders, those it left out that share a topic are filed by
 //! what the chat list shows of them, also when the helper fails, whatever a
 //! person changed meanwhile or before stays as it is, and the last Organize
@@ -54,6 +54,33 @@ struct Env {
     account: i64,
     bot: i64,
     primary: i64,
+}
+
+/// The data in one helper prompt.
+struct Sent {
+    folders: Value,
+    folder_topics: Vec<Value>,
+    chats: Vec<Value>,
+}
+
+impl Sent {
+    /// Check the original context independently of which keywords rank highest.
+    fn without_topics(mut self) -> Vec<Value> {
+        for chat in &mut self.chats {
+            chat.as_object_mut().expect("chat").remove("topics");
+        }
+        self.chats
+    }
+}
+
+fn assert_topic(item: &Value, word: &str) {
+    let topics = item["topics"].as_array().expect("topics");
+    assert!((1..=6).contains(&topics.len()), "{item}");
+    let mut keywords = topics.iter().map(|t| t.as_str().expect("keyword"));
+    assert!(
+        keywords.any(|keyword| keyword.eq_ignore_ascii_case(word)),
+        "missing {word}: {item}"
+    );
 }
 
 /// What this test's thread logs, as JSON lines.
@@ -344,7 +371,7 @@ impl Env {
 
     /// The existing folders and the chats, numbered from 1, in the prompt of
     /// the last helper run.
-    fn sent(&self) -> (Value, Vec<Value>) {
+    fn sent(&self) -> Sent {
         let prompts = self.prompts();
         let (head, chats) = prompts
             .last()
@@ -353,6 +380,12 @@ impl Env {
         let (_, folders) = head
             .split_once("\nExisting folders: ")
             .expect("folder list");
+        let (folders, folder_topics) = match folders.split_once("\nFolder topics: ") {
+            Some((titles, topics)) => {
+                (titles, serde_json::from_str(topics).expect("folder topics"))
+            }
+            None => (folders, Vec::new()),
+        };
         let chats = chats
             .lines()
             .zip(1..)
@@ -361,13 +394,17 @@ impl Env {
                 serde_json::from_str(chat).expect("JSON chat")
             })
             .collect();
-        (serde_json::from_str(folders).expect("JSON titles"), chats)
+        Sent {
+            folders: serde_json::from_str(folders).expect("JSON titles"),
+            folder_topics,
+            chats,
+        }
     }
 
     /// The titles of the chats the last helper run got, `null` without one.
     fn sent_titles(&self) -> Value {
         self.sent()
-            .1
+            .chats
             .iter()
             .map(|chat| chat["title"].clone())
             .collect()
@@ -438,19 +475,18 @@ async fn organize_files_loose_chats_by_title_and_undoes_it() {
         ]))
         .await;
 
-    let prompts = env.prompts();
-    assert_eq!(prompts.len(), 1, "one helper run");
-    assert!(
-        prompts[0].ends_with(
-            r#"
-Existing folders: ["Mine"]
-Chats:
-1: {"title":"Invoice March","bots":["croffle"],"first":"Private words about March"}
-2: {"title":"Invoice April","bots":["croffle"]}
-3: {"title":"Trip to Jeju","bots":["croffle"]}
-4: {"bots":["croffle"],"first":"Invoice message text"}"#
-        ),
-        "{prompts:?}"
+    assert_eq!(env.prompts().len(), 1, "one helper run");
+    let sent = env.sent();
+    assert_eq!(sent.folders, json!(["Mine"]));
+    let bots = json!(["croffle"]);
+    assert_eq!(
+        sent.without_topics(),
+        [
+            json!({"title": "Invoice March", "bots": bots, "first": "Private words about March"}),
+            json!({"title": "Invoice April", "bots": bots}),
+            json!({"title": "Trip to Jeju", "bots": bots}),
+            json!({"bots": bots, "first": "Invoice message text"}),
+        ]
     );
     assert_eq!(env.tree_events().await, events + 1);
     let titles = env.titles().await;
@@ -538,7 +574,7 @@ async fn organize_files_a_shared_topic_the_model_missed() {
         ])
     );
     assert_eq!(
-        env.sent().1[8],
+        env.sent().without_topics()[8],
         json!({"bots": ["croffle"], "first": "냉장고 온도"})
     );
     let titles = env.titles().await;
@@ -634,7 +670,7 @@ async fn organize_ignores_channel_conversations() {
     env.organized(json!([])).await;
     let bots = json!(["croffle"]);
     assert_eq!(
-        env.sent().1,
+        env.sent().chats,
         [
             json!({"title": "Invoice April", "bots": bots}),
             json!({"title": "Invoice March", "bots": bots}),
@@ -770,6 +806,66 @@ async fn organize_reports_a_failed_helper_when_nothing_is_left_to_file() {
     env.finish().await;
 }
 
+/// Neither the titles nor the excerpts name the shared project. The project
+/// is mentioned only between the first and last eight messages of each chat.
+#[tokio::test]
+async fn organize_finds_middle_topics_and_refreshes_only_the_changed_chat() {
+    let env = Env::start().await;
+    let question = env.chat("Quick question", None).await;
+    let draft = env.chat("Draft", None).await;
+    for chat in [question, draft] {
+        for _ in 0..8 {
+            env.message(chat, "Hello").await;
+        }
+        env.message(chat, "CinderFox deployment schedule").await;
+        env.message(chat, "CinderFox build pipeline").await;
+        for _ in 0..8 {
+            env.message(chat, "Thanks").await;
+        }
+    }
+
+    let before = env.tree().await;
+    let id = env
+        .organized(json!([{"title": "CinderFox", "chats": [1, 2]}]))
+        .await;
+    let sent = env.sent();
+    assert_eq!(sent.chats.len(), 2);
+    for chat in &sent.chats {
+        assert_eq!(chat["first"], "Hello");
+        assert_eq!(chat["recent"], json!(["Thanks", "Thanks"]));
+        assert_topic(chat, "CinderFox");
+    }
+    let [folder, other] = env.folders_of([draft, question]).await;
+    assert_eq!(folder, other);
+    assert_eq!(env.titles().await[&folder.expect("filed")], "CinderFox");
+    assert_eq!(env.undo(id).await.status, 200);
+    assert_eq!(env.tree().await, before);
+
+    env.fakes.review(r#"{"folders":[]}"#);
+    env.organize().await.assert_json(200, UNCHANGED);
+    assert_eq!(env.sent().chats, sent.chats);
+
+    // Refresh the topic even though none of the excerpts will change.
+    for text in ["한라산 일정", "한라산 숙소", "Thanks", "Thanks"] {
+        env.message(draft, text).await;
+    }
+    env.organize().await.assert_json(200, UNCHANGED);
+    let refreshed = env.sent();
+    assert_eq!(refreshed.chats[0]["title"], "Draft");
+    assert_topic(&refreshed.chats[0], "한라산");
+    let saved: Vec<String> =
+        sqlx::query_scalar("SELECT topics FROM croffle.organize_topics WHERE session_id = $1")
+            .bind(draft)
+            .fetch_one(&env.pool)
+            .await
+            .expect("updated topics");
+    assert_eq!(refreshed.chats[0]["topics"], json!(saved));
+    assert_eq!(refreshed.chats[1], sent.chats[1]);
+    assert_eq!(refreshed.without_topics(), sent.without_topics());
+    assert_eq!(env.prompts().len(), 3, "one helper run per request");
+    env.finish().await;
+}
+
 /// Of every chat, titled or not, the model gets the bots and the starts of
 /// the first and the last two messages the user wrote, never a node action,
 /// also not behind a mention, a message with a credential anywhere, or what
@@ -832,11 +928,13 @@ async fn organize_sends_only_the_users_own_words() {
 
     env.fakes.review(r#"{"folders":[]}"#);
     env.organize().await.assert_json(200, UNCHANGED);
-    let (folders, chats) = env.sent();
-    assert_eq!(folders, json!([]));
+    let sent = env.sent();
+    assert_eq!(sent.folders, json!([]));
+    assert!(sent.folder_topics.is_empty());
+    assert!(sent.chats[0].get("topics").is_none(), "connected app");
     let bots = json!(["croffle"]);
     assert_eq!(
-        chats,
+        sent.without_topics(),
         [
             json!({"title": "MCP · Desk", "bots": bots}),
             json!({"title": "Garden", "bots": bots, "first": "First words", "recent": ["Third", "Fourth"]}),
@@ -845,7 +943,30 @@ async fn organize_sends_only_the_users_own_words() {
             json!({"bots": bots, "first": "가 ".repeat(100).trim_end()}),
         ]
     );
-    assert!(!env.prompts().concat().contains("hidden"));
+    let prompt = env.prompts().concat();
+    assert!(!prompt.to_lowercase().contains("hidden"));
+    assert!(!prompt.contains(FAKE_SECRET));
+    let saved: Vec<(i64, Vec<String>)> =
+        sqlx::query_as("SELECT session_id, topics FROM croffle.organize_topics")
+            .fetch_all(&env.pool)
+            .await
+            .expect("saved topics");
+    assert!(
+        saved
+            .iter()
+            .any(|(id, topics)| *id == group && !topics.is_empty())
+    );
+    for (id, topics) in saved {
+        assert!(id != app && id != unnamed, "connected app");
+        for topic in topics {
+            assert!(!topic.to_lowercase().contains("hidden"));
+            assert!(!topic.contains(FAKE_SECRET));
+            assert!(
+                !topic.contains(char::is_whitespace),
+                "not a keyword: {topic}"
+            );
+        }
+    }
     env.finish().await;
 }
 
@@ -858,9 +979,27 @@ async fn organize_files_a_single_chat_into_an_existing_folder() {
     env.folder("Unused").await;
     env.folder("Misc").await;
     let archived = env.folder("Archived").await;
+    env.chat("Quartz", Some(archived)).await;
     env.archive("folder", archived).await;
     let used = env.chat("Hotel in Busan", Some(travel)).await;
-    env.message(used, "hidden").await;
+    env.message(used, "Amethyst").await;
+    let pinned = env.chat("Topaz", Some(travel)).await;
+    env.pin(pinned).await;
+    let old = env.chat("Garnet", Some(travel)).await;
+    env.archive("chat", old).await;
+    sqlx::query(
+        "INSERT INTO croffle.sessions \
+         (bot_id, is_primary, folder_id, title, connected_app, channel_only) VALUES \
+         ($1, false, $2, 'Emerald', true, false), \
+         ($1, false, $2, 'Sapphire', false, true), \
+         ($1, false, $2, $3, false, false)",
+    )
+    .bind(env.bot)
+    .bind(travel)
+    .bind(format!("Jasper {FAKE_SECRET}"))
+    .execute(&env.pool)
+    .await
+    .expect("add connected, channel and pre-guard member chats");
     let jeju = env.chat("Trip to Jeju", None).await;
     let before = env.tree().await;
     let events = env.tree_events().await;
@@ -868,9 +1007,31 @@ async fn organize_files_a_single_chat_into_an_existing_folder() {
     let id = env
         .organized(json!([{"title": "travel", "chats": [1]}]))
         .await;
-    assert_eq!(env.sent().0, json!(["Travel", "Unused"]));
-    assert!(!env.prompts().concat().contains("hidden"));
-    assert_eq!(env.folders_of([jeju]).await, [Some(travel)]);
+    let sent = env.sent();
+    assert_eq!(sent.folders, json!(["Travel", "Unused"]));
+    assert_eq!(sent.chats.len(), 1);
+    assert_eq!(sent.chats[0]["title"], "Trip to Jeju");
+    assert_eq!(sent.folder_topics.len(), 1);
+    let travel_hint = &sent.folder_topics[0];
+    assert_eq!(travel_hint["title"], "Travel");
+    assert_topic(travel_hint, "Busan");
+    let prompt = env.prompts().concat().to_lowercase();
+    for excluded in [
+        "hotel in busan",
+        "amethyst",
+        "quartz",
+        "topaz",
+        "garnet",
+        "emerald",
+        "sapphire",
+        "jasper",
+    ] {
+        assert!(!prompt.contains(excluded), "{excluded}");
+    }
+    assert_eq!(
+        env.folders_of([jeju, used, pinned, old]).await,
+        [Some(travel); 4]
+    );
     assert_eq!(env.titles().await.len(), 4, "no new folder");
     assert_eq!(env.tree_events().await, events + 1);
 
@@ -953,20 +1114,24 @@ async fn organize_logs_one_line_of_counts() {
     env.organize().await.assert_json(200, UNCHANGED);
     let bytes = ended(
         json!({"titled": 0, "untitled": 0, "folders": 0, "model": "skipped",
+        "excerpts": 0, "topic_chats": 0, "cache_hits": 0, "topic_folders": 0,
         "model_groups": 0, "word_groups": 0, "repeats": 0, "filed": 0}),
     );
     assert_eq!(bytes, 0);
 
-    env.folder("Secret folder").await;
+    let folder = env.folder("Secret folder").await;
+    env.chat("Kitchen renovation", Some(folder)).await;
     env.chat("Secret garden", None).await;
     env.chat("Garden secret", None).await;
     env.chat("Invoice March", None).await;
-    env.untitled("Invoice April").await;
+    let invoice = env.untitled("Invoice April").await;
+    env.message(invoice, "Invoice refund").await;
     let id = env
         .organized(json!([{"title": "Billing", "chats": [1, 4, 1]}]))
         .await;
     let bytes = ended(
         json!({"titled": 3, "untitled": 1, "folders": 1, "model": "ok",
+        "excerpts": 1, "topic_chats": 1, "cache_hits": 0, "topic_folders": 1,
         "model_groups": 1, "word_groups": 1, "repeats": 1, "filed": 4}),
     );
     assert_eq!(bytes, sent_bytes());
@@ -976,6 +1141,7 @@ async fn organize_logs_one_line_of_counts() {
     assert_eq!(env.organize().await.status, 200);
     let bytes = ended(
         json!({"titled": 3, "untitled": 1, "folders": 1, "model": "unavailable",
+        "excerpts": 1, "topic_chats": 1, "cache_hits": 1, "topic_folders": 1,
         "model_groups": 0, "word_groups": 2, "repeats": 0, "filed": 4}),
     );
     assert_eq!(bytes, sent_bytes());
@@ -994,6 +1160,7 @@ async fn organize_logs_one_line_of_counts() {
     env.organize().await.assert_json(503, UNAVAILABLE);
     let bytes = ended(
         json!({"titled": 3, "untitled": 1, "folders": 1, "model": "conflict",
+        "excerpts": 1, "topic_chats": 1, "cache_hits": 1, "topic_folders": 1,
         "model_groups": 0, "word_groups": 2, "repeats": 0, "filed": 0}),
     );
     assert_eq!(bytes, sent_bytes());
@@ -1057,7 +1224,7 @@ async fn organize_is_not_crowded_out_by_commands() {
     .await
     .expect("store commands");
     env.organized(json!([])).await;
-    let (_, sent) = env.sent();
+    let sent = env.sent().chats;
     assert_eq!(sent.len(), 150);
     assert!(sent[..148].iter().all(|chat| chat["title"].is_string()));
     assert_eq!(sent[148]["first"], "제주도에서 묵을 숙소");

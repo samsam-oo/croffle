@@ -3,6 +3,10 @@
 - Status: proposed
 - Date: 2026-12-24
 - Deciders: project owner
+- Note (2026-12-26): superseded in part by proposed
+  [0176](0176-organize-by-chat-and-folder-topics.md), which adds chat and
+  folder topics, separate sampling for chat topics and diagnostic counts
+  to items 1, 2 and 7. The text below is unchanged.
 - Owner-approved direction, 2026-12-24 (summarized): besides chat titles,
   Organize may send the helper model the start of a chat's first message,
   the names of its bots, and the titles of existing folders, and also some
