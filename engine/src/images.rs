@@ -1,0 +1,466 @@
+//! Pictures of chat messages: those people attach and those an AI shows.
+//!
+//! - `POST /api/chat/images` takes the bytes of one picture, at most
+//!   [`MAX_BYTES`], as `image/png` or `image/jpeg`, and answers
+//!   `{"id":"<32 lowercase hex digits>"}`. The ID attaches the picture to
+//!   one message of the same device (`SendChat.image_ids`) within
+//!   [`LIFETIME_MINUTES`]. A device with [`MAX_STAGED`] unsent uploads is
+//!   `limited`; another media type is answered with `415`, a larger body
+//!   with `413`, and bytes [`Picture::new`] refuses with `invalid`.
+//! - `GET /api/chat/images/{cursor}/{index}` answers with the bytes of
+//!   picture `index`, from 0, of the event at `cursor`, which says how many
+//!   it has (`Event.image_count`). Like the event, every paired device may
+//!   read it; one that does not exist, or whose chat only a channel uses,
+//!   is `invalid`.
+//!
+//! Both need `Authorization: Bearer <key>` of an active device; node keys
+//! are refused. Responses carry the headers of [`crate::http`], so nothing
+//! caches a picture or takes it for another type.
+//!
+//! A picture is stored only once it was decoded as what it claims to be,
+//! and is kept as it came, metadata included. `croffle.chat_images` holds
+//! both the uploads that wait and the pictures of events: [`attach`] moves
+//! a row to its event. An expired upload can no longer be attached; its row
+//! goes with the next upload of any device. Revoking a device deletes its
+//! waiting uploads and leaves the pictures it sent. Nothing here logs
+//! bytes, IDs, or names.
+
+use std::fmt;
+use std::io::Cursor;
+
+use axum::extract::rejection::PathRejection;
+use axum::extract::{Path, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::Serialize;
+use sqlx::{PgPool, Postgres, Transaction};
+use tokio::sync::Semaphore;
+use zune_jpeg::JpegDecoder;
+
+use crate::http::{self, AppState};
+use crate::{Fault, api};
+
+/// Most pictures of one event.
+pub(crate) const MAX_IMAGES: usize = croffle_proto::MAX_CHAT_IMAGES;
+/// Largest picture, in bytes of its file.
+pub(crate) const MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Most bytes of all pictures of one event.
+pub(crate) const MAX_TOTAL: usize = 8 * 1024 * 1024;
+/// Longest side of a picture in pixels, the most Claude takes.
+const MAX_SIDE: usize = 8000;
+/// Most pixels of a picture, which bounds the memory it takes to show it.
+const MAX_PIXELS: usize = 40_000_000;
+/// Unsent, unexpired uploads one device may have: four full messages.
+const MAX_STAGED: i64 = 4 * MAX_IMAGES as i64;
+/// How long an upload can be attached to a message.
+const LIFETIME_MINUTES: i32 = 10;
+
+const PNG: &str = "image/png";
+const JPEG: &str = "image/jpeg";
+/// Every complete JPEG has this end-of-image marker.
+const JPEG_END: [u8; 2] = [0xff, 0xd9];
+
+/// Decoding a large picture takes a few hundred megabytes, so only one is
+/// decoded at a time.
+static DECODING: Semaphore = Semaphore::const_new(1);
+
+/// The file of one complete PNG or JPEG within the limits of this module.
+pub struct Picture {
+    mime: &'static str,
+    data: Vec<u8>,
+}
+
+impl Picture {
+    /// Checks `data` by decoding it as `mime`: another type, a broken or
+    /// truncated file, or one beyond [`MAX_BYTES`], [`MAX_SIDE`], or
+    /// [`MAX_PIXELS`] is `Invalid`. This can take a second of CPU time:
+    /// async code uses [`Picture::decode`].
+    pub(crate) fn new(mime: &str, data: Vec<u8>) -> Result<Self, Fault> {
+        let mime = known(mime).ok_or(Fault::Invalid)?;
+        if data.len() > MAX_BYTES {
+            return Err(Fault::Invalid);
+        }
+        let complete = if mime == PNG { png(&data) } else { jpeg(&data) };
+        complete.ok_or(Fault::Invalid)?;
+        Ok(Self { mime, data })
+    }
+
+    /// [`Picture::new`] off the async threads, one picture at a time.
+    pub(crate) async fn decode(mime: &str, data: Vec<u8>) -> Result<Self, Fault> {
+        let mime = known(mime).ok_or(Fault::Invalid)?;
+        let permit = DECODING.acquire().await.map_err(|_| Fault::Unavailable)?;
+        tokio::task::spawn_blocking(move || {
+            // Held to the end even when the caller stops waiting.
+            let _permit = permit;
+            Self::new(mime, data)
+        })
+        .await
+        .map_err(|_| Fault::Invalid)?
+    }
+
+    /// A row of `croffle.chat_images`, checked before it was stored.
+    fn stored((mime, data): (String, Vec<u8>)) -> Result<Self, Fault> {
+        let mime = known(&mime).ok_or(Fault::Unavailable)?;
+        Ok(Self { mime, data })
+    }
+
+    /// `image/png` or `image/jpeg`.
+    pub(crate) fn mime(&self) -> &str {
+        self.mime
+    }
+
+    /// The file as it came.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+/// Never shows the bytes.
+impl fmt::Debug for Picture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Picture")
+            .field("mime", &self.mime)
+            .field("len", &self.data.len())
+            .finish()
+    }
+}
+
+fn known(mime: &str) -> Option<&'static str> {
+    [PNG, JPEG].into_iter().find(|known| *known == mime)
+}
+
+fn fits(width: usize, height: usize) -> bool {
+    width <= MAX_SIDE && height <= MAX_SIDE && width * height <= MAX_PIXELS
+}
+
+/// Decodes a PNG row by row, up to its last chunk.
+fn png(data: &[u8]) -> Option<()> {
+    let mut decoder = png::Decoder::new(Cursor::new(data));
+    let info = decoder.read_header_info().ok()?;
+    if !fits(info.width as usize, info.height as usize) {
+        return None;
+    }
+    let mut reader = decoder.read_info().ok()?;
+    while reader.next_row().ok()?.is_some() {}
+    reader.finish().ok()
+}
+
+/// Decodes a JPEG. The decoder forgives what browsers forgive, a missing
+/// end included, so that is looked for here; it need not come last, because
+/// phones append data of their own.
+fn jpeg(data: &[u8]) -> Option<()> {
+    if !data.windows(2).rev().any(|pair| pair == JPEG_END) {
+        return None;
+    }
+    let mut decoder = JpegDecoder::new(Cursor::new(data));
+    decoder.decode_headers().ok()?;
+    let (width, height) = decoder.dimensions()?;
+    if !fits(width, height) {
+        return None;
+    }
+    decoder.decode().ok().map(drop)
+}
+
+/// Answer of `POST /api/chat/images`.
+#[derive(Serialize)]
+struct Uploaded {
+    id: String,
+}
+
+/// `POST /api/chat/images`.
+pub(crate) async fn upload(State(state): State<AppState>, request: Request) -> Response {
+    let device = match api::device(&state, request.headers()).await {
+        Ok(device) => device,
+        Err(fault) => return http::fault(fault),
+    };
+    let Some(mime) = media_type(request.headers()) else {
+        return http::json(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            r#"{"error":"unsupported_media_type"}"#,
+        );
+    };
+    let Ok(data) = axum::body::to_bytes(request.into_body(), MAX_BYTES).await else {
+        return http::json(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            r#"{"error":"payload_too_large"}"#,
+        );
+    };
+    let staged = async {
+        let picture = Picture::decode(mime, data.into()).await?;
+        stage(&state.pool, device, &picture).await
+    };
+    match staged.await {
+        Ok(id) => api::respond(StatusCode::OK, &Uploaded { id }),
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// The type of a picture sent with exactly one `Content-Type`.
+fn media_type(headers: &HeaderMap) -> Option<&'static str> {
+    let mut values = headers.get_all(header::CONTENT_TYPE).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return None;
+    };
+    known(value.to_str().ok()?)
+}
+
+/// `GET /api/chat/images/{cursor}/{index}`.
+pub(crate) async fn read(
+    State(state): State<AppState>,
+    place: Result<Path<(i64, i16)>, PathRejection>,
+    headers: HeaderMap,
+) -> Response {
+    let found = async {
+        api::device(&state, &headers).await?;
+        let Ok(Path((cursor, index))) = place else {
+            return Err(Fault::Invalid);
+        };
+        visible(&state.pool, cursor, index).await
+    };
+    match found.await {
+        Ok(picture) => ([(header::CONTENT_TYPE, picture.mime)], picture.data).into_response(),
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// Picture `index` of the event at `cursor`, if devices may see that event.
+async fn visible(pool: &PgPool, cursor: i64, index: i16) -> Result<Picture, Fault> {
+    let row = sqlx::query_as(
+        "SELECT i.mime, i.data FROM croffle.chat_images i \
+         JOIN croffle.events e ON e.cursor = i.event_cursor \
+         JOIN croffle.sessions s ON s.id = e.session_id AND NOT s.channel_only \
+         WHERE i.event_cursor = $1 AND i.position = $2",
+    )
+    .bind(cursor)
+    .bind(index)
+    .fetch_optional(pool)
+    .await?;
+    Picture::stored(row.ok_or(Fault::Invalid)?)
+}
+
+/// Keeps `picture` for the next messages of `device` and names it.
+async fn stage(pool: &PgPool, device: i64, picture: &Picture) -> Result<String, Fault> {
+    let mut random = [0; croffle_proto::IMAGE_ID_BYTES / 2];
+    getrandom::fill(&mut random).map_err(|_| Fault::Unavailable)?;
+    let id = hex::encode(random);
+    let mut tx = pool.begin().await?;
+    // The device can have been revoked while its picture arrived. The lock
+    // also makes its uploads count one after another.
+    let active: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM croffle.devices WHERE id = $1 AND kind = 'device' FOR NO KEY UPDATE",
+    )
+    .bind(device)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if active.is_none() {
+        return Err(Fault::Unauthorized);
+    }
+    sqlx::query(
+        "DELETE FROM croffle.chat_images WHERE id IN ( \
+             SELECT id FROM croffle.chat_images WHERE expires_at <= now() \
+             FOR UPDATE SKIP LOCKED \
+         )",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let staged: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM croffle.chat_images WHERE device_id = $1 AND expires_at > now()",
+    )
+    .bind(device)
+    .fetch_one(&mut *tx)
+    .await?;
+    if staged >= MAX_STAGED {
+        return Err(Fault::Limited);
+    }
+    sqlx::query(
+        "INSERT INTO croffle.chat_images (upload_id, device_id, expires_at, mime, data) \
+         VALUES ($1, $2, now() + make_interval(mins => $3), $4, $5)",
+    )
+    .bind(&id)
+    .bind(device)
+    .bind(LIFETIME_MINUTES)
+    .bind(picture.mime)
+    .bind(picture.bytes())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// Moves the uploads `ids` of `device` to its `user` event at `cursor`, in
+/// that order, each for good. An ID that is unknown, expired, already used,
+/// repeated, or of another device, or more than [`MAX_TOTAL`] bytes, is
+/// `Invalid`; the caller then rolls `tx` back, which leaves the others
+/// usable. The event's `image_count` must be the number of `ids`.
+pub(crate) async fn attach(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+    cursor: i64,
+    ids: &[String],
+) -> Result<(), Fault> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let sizes: Vec<i32> = sqlx::query_scalar(
+        "UPDATE croffle.chat_images i \
+         SET event_cursor = $2, position = (w.place - 1)::smallint, \
+             upload_id = NULL, device_id = NULL, expires_at = NULL \
+         FROM unnest($3::text[]) WITH ORDINALITY AS w (id, place) \
+         WHERE i.upload_id = w.id AND i.device_id = $1 AND i.expires_at > now() \
+         RETURNING octet_length(i.data)",
+    )
+    .bind(device)
+    .bind(cursor)
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    let total: i64 = sizes.iter().copied().map(i64::from).sum();
+    if sizes.len() != ids.len() || total > MAX_TOTAL as i64 {
+        return Err(Fault::Invalid);
+    }
+    Ok(())
+}
+
+/// Stores `pictures`, in order, as those of the `assistant_images` event at
+/// `cursor`, whose `image_count` must be their number. More than
+/// [`MAX_IMAGES`] or [`MAX_TOTAL`] bytes are `Invalid`.
+pub(crate) async fn save(
+    tx: &mut Transaction<'_, Postgres>,
+    cursor: i64,
+    pictures: &[Picture],
+) -> Result<(), Fault> {
+    let total: usize = pictures.iter().map(|picture| picture.data.len()).sum();
+    if pictures.len() > MAX_IMAGES || total > MAX_TOTAL {
+        return Err(Fault::Invalid);
+    }
+    for (position, picture) in (0_i16..).zip(pictures) {
+        sqlx::query(
+            "INSERT INTO croffle.chat_images (event_cursor, position, mime, data) \
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(cursor)
+        .bind(position)
+        .bind(picture.mime)
+        .bind(picture.bytes())
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// The pictures of the event at `cursor`, in order; none for an event
+/// without any.
+pub(crate) async fn load(pool: &PgPool, cursor: i64) -> Result<Vec<Picture>, Fault> {
+    let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
+        "SELECT mime, data FROM croffle.chat_images WHERE event_cursor = $1 ORDER BY position",
+    )
+    .bind(cursor)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(Picture::stored).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    use super::*;
+
+    /// A 3x2 gray JPEG.
+    const GRAY: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAKBueIx4ZKCMgoy0qqC+8P//8Nzc8P//////////////////////////////////////////////////////////wAALCAACAAMBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z";
+    /// Offset of the big-endian height, then the width, in [`GRAY`].
+    const GRAY_HEIGHT: usize = 94;
+
+    fn jpeg_file() -> Vec<u8> {
+        STANDARD.decode(GRAY).expect("base64")
+    }
+
+    fn png_file(width: u32, height: u32) -> Vec<u8> {
+        let mut file = Vec::new();
+        let mut encoder = png::Encoder::new(&mut file, width, height);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::One);
+        let mut writer = encoder.write_header().expect("header");
+        let rows = vec![0; width.div_ceil(8) as usize * height as usize];
+        writer.write_image_data(&rows).expect("rows");
+        writer.finish().expect("end");
+        file
+    }
+
+    fn refused(mime: &str, data: Vec<u8>) -> bool {
+        matches!(Picture::new(mime, data), Err(Fault::Invalid))
+    }
+
+    #[test]
+    fn complete_files_are_kept_as_they_came() {
+        for (mime, file) in [(PNG, png_file(3, 2)), (JPEG, jpeg_file())] {
+            let picture = Picture::new(mime, file.clone()).expect(mime);
+            assert_eq!((picture.mime(), picture.bytes()), (mime, &file[..]));
+        }
+        // Phones append their own data to a JPEG.
+        let mut appended = jpeg_file();
+        appended.extend_from_slice(b"SEFT");
+        assert!(Picture::new(JPEG, appended).is_ok());
+    }
+
+    #[test]
+    fn the_bytes_must_be_what_the_type_says() {
+        assert!(refused(PNG, jpeg_file()));
+        assert!(refused(JPEG, png_file(3, 2)));
+        for mime in ["image/gif", "image/svg+xml", "IMAGE/PNG", ""] {
+            assert!(refused(mime, png_file(3, 2)), "{mime}");
+        }
+        for mime in [PNG, JPEG] {
+            assert!(refused(mime, Vec::new()), "{mime}");
+            assert!(refused(mime, b"<svg/>".to_vec()), "{mime}");
+        }
+    }
+
+    #[test]
+    fn broken_and_truncated_files_are_refused() {
+        for (mime, file) in [(PNG, png_file(3, 2)), (JPEG, jpeg_file())] {
+            for kept in [file.len() / 2, file.len() - 2] {
+                assert!(refused(mime, file[..kept].to_vec()), "{mime} {kept}");
+            }
+        }
+        let mut flipped = png_file(3, 2);
+        // In the data of the IDAT chunk, which its checksum covers.
+        let end = flipped.len() - 12;
+        flipped[end - 6] ^= 1;
+        assert!(refused(PNG, flipped));
+    }
+
+    #[test]
+    fn size_limits_hold_before_anything_is_decoded() {
+        assert!(Picture::new(PNG, png_file(8000, 1)).is_ok());
+        assert!(refused(PNG, png_file(8001, 1)));
+        assert!(refused(PNG, png_file(1, 8001)));
+        // Each side fits, but not their product.
+        assert!(refused(PNG, png_file(8000, 5001)));
+
+        let mut huge = jpeg_file();
+        assert_eq!(huge[GRAY_HEIGHT..GRAY_HEIGHT + 4], [0, 2, 0, 3]);
+        huge[GRAY_HEIGHT..GRAY_HEIGHT + 4].copy_from_slice(&[0x1f, 0x41, 0, 3]);
+        assert!(refused(JPEG, huge));
+
+        let mut long = jpeg_file();
+        long.resize(MAX_BYTES, 0);
+        assert!(Picture::new(JPEG, long.clone()).is_ok());
+        long.push(0);
+        assert!(refused(JPEG, long));
+    }
+
+    #[test]
+    fn debug_output_has_no_bytes() {
+        let picture = Picture::new(PNG, png_file(3, 2)).expect("png");
+        let shown = format!("{picture:?}");
+        assert_eq!(
+            shown,
+            format!(
+                "Picture {{ mime: \"image/png\", len: {} }}",
+                picture.bytes().len()
+            )
+        );
+    }
+}

@@ -85,6 +85,7 @@ fn send_chat(session_id: i64, text: &str) -> Payload {
         session_id,
         text: text.to_owned(),
         model_override: None,
+        image_ids: Vec::new(),
     })
 }
 
@@ -496,6 +497,7 @@ async fn malformed_frames_end_the_connection() {
                 device_id: device.id,
                 cursor: 0,
                 chat_account_override: true,
+                chat_images: true,
             }))
             .into(),
         ),
@@ -718,6 +720,8 @@ async fn chat_streams_and_replays_across_devices() {
     assert_eq!(ready.device_id, first.id);
     // The engine takes a conversation's account choice; clients may offer it.
     assert!(ready.chat_account_override, "{ready:?}");
+    // So may images.
+    assert!(ready.chat_images, "{ready:?}");
     let kinds: Vec<&str> = bootstrap.iter().map(|event| event.kind.as_str()).collect();
     assert_eq!(kinds, ["bot", "session"]);
     assert_eq!(ready.cursor, bootstrap[1].cursor);
@@ -1053,6 +1057,7 @@ async fn bots_without_an_ai_fail_unanswered() {
             session_id,
             text: text.to_owned(),
             model_override: model,
+            image_ids: Vec::new(),
         }))
         .await;
         let frames = a.until(is_kind("ai_failed")).await;
@@ -1169,6 +1174,7 @@ async fn fresh_connections_load_only_the_recent_tail() {
                     approval_id: 0,
                     actor_id: 0,
                     created_at_ms: 0,
+                    image_count: 0,
                 },
             )
             .await
@@ -1182,13 +1188,15 @@ async fn fresh_connections_load_only_the_recent_tail() {
         append("ai_started", String::new()).await,
         append("ai_failed", "unavailable".to_owned()).await,
     ];
-    let running = append("ai_started", String::new()).await;
+    let assignment = append("assignment", "delegated work".to_owned()).await;
+    let running = append("ai_started", assignment.cursor.to_string()).await;
     sqlx::query("UPDATE croffle.sessions SET ai_turn = $2 WHERE id = $1")
         .bind(session_id)
         .bind(running.cursor)
         .execute(&harness.pool)
         .await
         .expect("open the turn");
+    stored.push(assignment.clone());
     stored.push(running.clone());
     let mut newer = Vec::new();
     for n in 0..120 {
@@ -1196,10 +1204,10 @@ async fn fresh_connections_load_only_the_recent_tail() {
     }
     stored.extend(newer.iter().cloned());
 
-    // The newest 100 events in cursor order, after the running turn's
-    // marker; nothing older.
+    // The running turn and the assignment it answers must stay together
+    // even when both have fallen out of the newest 100 events.
     let (mut fresh, tail, ready_fresh) = Client::connect(addr, &device.key, 0).await;
-    let mut expected = vec![running];
+    let mut expected = vec![assignment, running];
     expected.extend(newer[newer.len() - 100..].iter().cloned());
     assert_eq!(tail, expected);
     assert_eq!(ready_fresh.cursor, newer[newer.len() - 1].cursor);
@@ -1267,6 +1275,7 @@ async fn fresh_connections_keep_every_running_turn_of_a_batch() {
             session_id: group,
             approval_id: approval,
             text,
+            image_count: u32::from(kind == "assistant_images"),
             ..Default::default()
         };
         let log = log.clone();
@@ -1360,6 +1369,10 @@ async fn fresh_connections_keep_every_running_turn_of_a_batch() {
         ]
     );
 
+    // Only the latest gallery of a running turn is needed to recognize
+    // an image-only reply that finishes after reconnecting.
+    append("assistant_images", bots[0], 0, String::new()).await;
+    let gallery = append("assistant_images", bots[0], 0, String::new()).await;
     // More than a window of newer events: the running turns' markers and
     // their pending approvals stay before it, the ended sibling's do not.
     let mut newer = Vec::new();
@@ -1371,6 +1384,7 @@ async fn fresh_connections_keep_every_running_turn_of_a_batch() {
         started[2].clone(),
         requests[0].clone(),
         requests[2].clone(),
+        gallery,
     ];
     expected.extend(newer[newer.len() - 100..].iter().cloned());
     let (fresh, tail, _) = Client::connect(harness.addr(), &device.key, 0).await;
@@ -1408,9 +1422,9 @@ async fn history(addr: SocketAddr, key: &str, body: &Value) -> (Vec<i64>, bool) 
 /// Text only people in a channel wrote.
 const CHANNEL_TEXT: &str = "written-in-the-channel";
 
-/// No device ever receives a channel message or anything of a chat that
-/// only a channel uses: not on a fresh load, a resume, or live, nor in chat
-/// history. Hidden events use up no window or page, and a run of them
+/// No device ever receives a channel message or non-approval event of a chat
+/// that only a channel uses: not on a fresh load, a resume, or live, nor in
+/// chat history. Hidden events use up no window or page, and a run of them
 /// longer than a page neither stalls the cursor nor promises more history.
 /// The engine's own log keeps them.
 #[tokio::test]
@@ -1560,5 +1574,176 @@ async fn channel_messages_never_reach_a_device() {
     for client in [fresh, resumed, late] {
         client.close().await;
     }
+    harness.finish().await;
+}
+
+/// Channel-only approval events are visible to paired devices without
+/// exposing the hidden session ID or any channel transcript.
+#[tokio::test]
+async fn channel_approvals_are_visible_but_channel_chat_is_not() {
+    let harness = Harness::start().await;
+    let auth = Auth::new(harness.pool.clone());
+    let device = pair(&auth, Kind::Device, 1).await;
+    let (mut client, bootstrap, _) = Client::connect(harness.addr(), &device.key, 0).await;
+    let bot_id = bootstrap[1].bot_id;
+    let session: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
+         VALUES ($1, false, 'Approval test', true) RETURNING id",
+    )
+    .bind(bot_id)
+    .fetch_one(&harness.pool)
+    .await
+    .expect("channel-only session");
+    let approval: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.approvals (session_id, requested_by, action, ai_turn) \
+         VALUES ($1, $2, 'deploy', 1) RETURNING id",
+    )
+    .bind(session)
+    .bind(device.id)
+    .fetch_one(&harness.pool)
+    .await
+    .expect("pending approval");
+    let events = Events::new(harness.pool.clone());
+    let request = events
+        .append(
+            device.id,
+            v1::Event {
+                kind: "approval_requested".into(),
+                bot_id,
+                session_id: session,
+                approval_id: approval,
+                text: "deploy".into(),
+                ..v1::Event::default()
+            },
+        )
+        .await
+        .expect("approval request");
+    let replayed = client.until(is_kind("approval_requested")).await;
+    let Payload::Event(requested) = &replayed[0] else {
+        panic!("approval request event");
+    };
+    assert_eq!(requested.approval_id, approval);
+    assert_eq!(requested.bot_id, bot_id);
+    assert_eq!(requested.session_id, 0);
+    assert_eq!(request.session_id, session, "projection is read-only");
+
+    let approved = events
+        .append(
+            device.id,
+            v1::Event {
+                kind: "approval_approved".into(),
+                bot_id,
+                session_id: session,
+                approval_id: approval,
+                ..v1::Event::default()
+            },
+        )
+        .await
+        .expect("approval decision");
+    let denied = events
+        .append(
+            device.id,
+            v1::Event {
+                kind: "approval_denied".into(),
+                bot_id,
+                session_id: session,
+                approval_id: approval + 1,
+                ..v1::Event::default()
+            },
+        )
+        .await
+        .expect("denied approval");
+    let visible = client.until(is_kind("approval_denied")).await;
+    assert_eq!(visible.len(), 2);
+    for (wire, stored) in visible.iter().zip([approved, denied]) {
+        let Payload::Event(wire) = wire else {
+            panic!("approval event");
+        };
+        assert_eq!(wire.kind, stored.kind);
+        assert_eq!(wire.approval_id, stored.approval_id);
+        assert_eq!(wire.session_id, 0);
+    }
+
+    events
+        .append(
+            device.id,
+            v1::Event {
+                kind: "user".into(),
+                bot_id,
+                session_id: session,
+                text: CHANNEL_TEXT.into(),
+                ..v1::Event::default()
+            },
+        )
+        .await
+        .expect("hidden channel message");
+    assert!(client.settle(1).await.is_empty());
+    client.close().await;
+    harness.finish().await;
+}
+
+/// A typed action, and one approved later, runs as the bot of its chat. The
+/// node is offline, so a bot that may use it gets `unavailable`.
+#[tokio::test]
+async fn typed_actions_need_a_node_that_allows_the_bot_of_the_chat() {
+    let harness = Harness::manual().await;
+    let addr = harness.addr();
+    let auth = Auth::new(harness.pool.clone());
+    let device = pair(&auth, Kind::Device, 1).await;
+    let node = pair(&auth, Kind::Node, 2).await.id;
+    let (mut a, bootstrap, _) = Client::connect(addr, &device.key, 0).await;
+    let (first_bot, first) = (bootstrap[0].bot_id, bootstrap[1].session_id);
+    let roster = Chat::new(
+        harness.pool.clone(),
+        Events::new(harness.pool.clone()),
+        Ai::new(unused_ai_root()),
+        Hub::default(),
+    );
+    let second = roster.create(device.id, "second").await.expect("create");
+    let second_bot = last_event(&a.until(is_kind("session")).await).bot_id;
+    let assign = async |bot: i64| {
+        let response = request_with_body(
+            addr,
+            "POST",
+            &format!("/api/nodes/{node}/scopes"),
+            &[
+                &format!("Authorization: Bearer {}", device.key),
+                "Content-Type: application/json",
+                "X-Croffle-Scopes: 31",
+            ],
+            &json!({ "scopes": 1, "bot_ids": [bot] }).to_string(),
+        )
+        .await;
+        assert_eq!(response.status, 200, "{}", response.body);
+    };
+
+    assign(second_bot).await;
+    for (session, fault) in [(first, Fault::Forbidden), (second, Fault::Unavailable)] {
+        a.send(send_chat(session, &format!("/run@{node} pwd")))
+            .await;
+        let failed = last_event(&a.until(is_kind("error")).await).clone();
+        assert_eq!(
+            (failed.session_id, failed.text.as_str()),
+            (session, fault.code())
+        );
+    }
+
+    // Asked for while its bot had the node, approved after it lost it.
+    let risky = format!("/run@{node} rm -rf /tmp/croffle-socket-bots");
+    a.send(send_chat(second, &risky)).await;
+    let requested = last_event(&a.until(is_kind("approval_requested")).await).clone();
+    assign(first_bot).await;
+    a.send(Payload::Decide(v1::Decide {
+        approval_id: requested.approval_id,
+        approve: true,
+    }))
+    .await;
+    let failed = last_event(&a.until(is_kind("error")).await).clone();
+    assert_eq!(
+        (failed.approval_id, failed.text.as_str()),
+        (requested.approval_id, Fault::Forbidden.code())
+    );
+
+    a.close().await;
     harness.finish().await;
 }

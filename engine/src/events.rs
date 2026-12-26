@@ -17,8 +17,15 @@
 //! serve devices (`Events::recent`, `Events::visible`, and
 //! `Events::history`) leave out every `channel` event, however old, and
 //! every event of a session that only a channel uses
-//! (`croffle.sessions.channel_only`). [`Events::page`] and the log itself
-//! keep them for the engine.
+//! (`croffle.sessions.channel_only`) except approval requests and decisions.
+//! Those events have `session_id` projected to zero so the internal channel
+//! session is not exposed. [`Events::page`] and the log itself keep the full
+//! events for the engine.
+//!
+//! Pictures the AI gets are not events: `Events::screenshot` hands them to
+//! the connected pages only (see `screenshots.rs`) and stores nothing.
+//! Images a user sends or the AI shows are stored next to the log (see
+//! `images.rs`); their event carries only their number, `image_count`.
 //!
 //! No event text may carry a credential: [`append_in`] refuses
 //! credential-shaped text ([`crate::guard::check`]) for every kind, so this
@@ -31,6 +38,9 @@ use croffle_proto::v1::{self, Envelope, envelope::Payload};
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::broadcast;
 
+use crate::ai::tools::manage;
+use crate::nodes::Image;
+use crate::screenshots::{self, Shot};
 use crate::{Fault, guard};
 
 /// Advisory lock key shared by every writer of `croffle.events`.
@@ -52,51 +62,75 @@ const HISTORY_LIMIT: i64 = 40;
 const WAKE_CAPACITY: usize = 16;
 
 /// A stored event: `cursor, actor_id, kind, bot_id, session_id,
-/// approval_id, text, created_at_ms`.
-type Row = (i64, i64, String, i64, i64, i64, String, i64);
+/// approval_id, text, created_at_ms, image_count`.
+type Row = (i64, i64, String, i64, i64, i64, String, i64, i32);
 
 /// [`Events::recent`] in one statement, so one snapshot: the newest
 /// [`RECENT_LIMIT`] visible events (`$1`) by the primary key, plus, older
 /// than all of them, the `ai_started` event of each running turn of every
 /// visible session (its `ai_turn` and the concurrent `parallel_turns`; the
-/// roster is small) and the `approval_requested` event of the newest `$2`
+/// roster is small), its assignment or last gallery, if any, and the
+/// `approval_requested` event of the newest `$2`
 /// pending approvals (`approvals_pending`, then `events_approval_requests`)
-/// of those sessions. An ending
-/// commits together with taking its cursor out of `ai_turn` or
-/// `parallel_turns`, and a decision with leaving `pending`, so no extra
-/// event belongs to a turn or approval that the window shows closed.
+/// of those sessions. It also includes channel-only approval request and
+/// decision events in the tail, and pending requests from hidden sessions
+/// with their session IDs projected to zero. An ending commits together with
+/// taking its cursor out of `ai_turn` or `parallel_turns`, and a decision
+/// with leaving `pending`, so no extra event belongs to a turn or approval
+/// that the window shows closed.
 const RECENT: &str = "\
     WITH tail AS ( \
-        SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms \
+        SELECT e.cursor, e.actor_id, e.kind, e.bot_id, \
+            CASE WHEN s.channel_only THEN 0 ELSE e.session_id END, e.approval_id, e.text, \
+            e.created_at_ms, e.image_count \
         FROM croffle.events e \
-        WHERE kind <> 'channel' AND NOT EXISTS ( \
-            SELECT 1 FROM croffle.sessions s WHERE s.id = e.session_id AND s.channel_only \
-        ) \
-        ORDER BY cursor DESC LIMIT $1 \
+        LEFT JOIN croffle.sessions s ON s.id = e.session_id \
+        WHERE e.kind <> 'channel' AND (NOT COALESCE(s.channel_only, false) \
+            OR e.kind IN ('approval_requested', 'approval_approved', 'approval_denied')) \
+        ORDER BY e.cursor DESC LIMIT $1 \
     ), edge AS ( \
         SELECT min(cursor) AS cursor FROM tail \
+    ), running AS ( \
+        SELECT t.cursor, t.session_id, t.bot_id, a.cursor AS assignment \
+        FROM croffle.sessions s \
+        CROSS JOIN LATERAL unnest(array_append(s.parallel_turns, s.ai_turn)) AS r (turn) \
+        JOIN croffle.events t ON t.cursor = r.turn AND t.session_id = s.id \
+        LEFT JOIN croffle.events a \
+            ON a.cursor = CASE WHEN t.text ~ '^[0-9]{1,18}$' THEN t.text::bigint END \
+            AND a.session_id = t.session_id AND a.bot_id = t.bot_id AND a.kind = 'assignment' \
+        WHERE t.kind = 'ai_started' AND NOT s.channel_only \
+    ), markers AS ( \
+        SELECT cursor FROM running \
+        UNION SELECT assignment FROM running WHERE assignment IS NOT NULL \
+        UNION SELECT gallery.cursor FROM running t CROSS JOIN edge \
+        CROSS JOIN LATERAL ( \
+            SELECT i.cursor FROM croffle.events i \
+            WHERE i.session_id = t.session_id AND i.bot_id = t.bot_id \
+                AND i.cursor > t.cursor AND i.kind = 'assistant_images' \
+            ORDER BY i.cursor DESC LIMIT 1 \
+        ) gallery \
+        WHERE t.cursor < edge.cursor AND t.assignment IS NULL \
     ) \
-    SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms \
+    SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms, \
+        image_count \
     FROM tail \
     UNION ALL \
     SELECT e.cursor, e.actor_id, e.kind, e.bot_id, e.session_id, e.approval_id, e.text, \
-        e.created_at_ms \
-    FROM croffle.sessions s \
-    CROSS JOIN LATERAL unnest(array_append(s.parallel_turns, s.ai_turn)) AS r (turn) \
-    JOIN croffle.events e ON e.cursor = r.turn \
-    CROSS JOIN edge \
-    WHERE e.kind = 'ai_started' AND e.session_id = s.id AND NOT s.channel_only \
-        AND e.cursor < edge.cursor \
+        e.created_at_ms, e.image_count \
+    FROM markers m JOIN croffle.events e ON e.cursor = m.cursor \
+    CROSS JOIN edge WHERE e.cursor < edge.cursor \
     UNION ALL \
     SELECT * FROM ( \
-        SELECT e.cursor, e.actor_id, e.kind, e.bot_id, e.session_id, e.approval_id, e.text, \
-            e.created_at_ms \
+        SELECT e.cursor, e.actor_id, e.kind, e.bot_id, \
+            CASE WHEN s.channel_only THEN 0 ELSE e.session_id END, e.approval_id, e.text, \
+            e.created_at_ms, e.image_count \
         FROM croffle.approvals a \
         JOIN croffle.events e \
             ON e.approval_id = a.id AND e.kind = 'approval_requested' \
-        JOIN croffle.sessions s ON s.id = a.session_id AND NOT s.channel_only \
+        JOIN croffle.sessions s ON s.id = a.session_id \
         CROSS JOIN edge \
         WHERE a.state = 'pending' AND e.session_id = a.session_id \
+            AND (NOT s.channel_only OR e.kind = 'approval_requested') \
             AND e.cursor < edge.cursor \
         ORDER BY a.id DESC LIMIT $2 \
     ) pending \
@@ -104,17 +138,21 @@ const RECENT: &str = "\
 
 /// Visible events after `$1`, oldest first, by the primary key.
 const VISIBLE: &str = "\
-    SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms \
+    SELECT e.cursor, e.actor_id, e.kind, e.bot_id, \
+        CASE WHEN s.channel_only THEN 0 ELSE e.session_id END, e.approval_id, e.text, \
+        e.created_at_ms, e.image_count \
     FROM croffle.events e \
-    WHERE cursor > $1 AND kind <> 'channel' AND NOT EXISTS ( \
-        SELECT 1 FROM croffle.sessions s WHERE s.id = e.session_id AND s.channel_only \
-    ) \
-    ORDER BY cursor LIMIT $2";
+    LEFT JOIN croffle.sessions s ON s.id = e.session_id \
+    WHERE e.cursor > $1 AND e.kind <> 'channel' \
+        AND (NOT COALESCE(s.channel_only, false) \
+            OR e.kind IN ('approval_requested', 'approval_approved', 'approval_denied')) \
+    ORDER BY e.cursor LIMIT $2";
 
 /// One session's visible events before `$2`, newest first, by
 /// `events_session_cursor`.
 const OLDER: &str = "\
-    SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms \
+    SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms, \
+        image_count \
     FROM croffle.events \
     WHERE session_id = $1 AND cursor < $2 AND kind <> 'channel' AND NOT EXISTS ( \
         SELECT 1 FROM croffle.sessions WHERE id = $1 AND channel_only \
@@ -124,7 +162,8 @@ const OLDER: &str = "\
 /// One session's visible events after `$2`, oldest first, by
 /// `events_session_cursor`.
 const NEWER: &str = "\
-    SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms \
+    SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms, \
+        image_count \
     FROM croffle.events \
     WHERE session_id = $1 AND cursor > $2 AND kind <> 'channel' AND NOT EXISTS ( \
         SELECT 1 FROM croffle.sessions WHERE id = $1 AND channel_only \
@@ -140,17 +179,27 @@ pub(crate) enum Bound {
     After(i64),
 }
 
-/// Handle to the event log plus the in-process wake signal.
+/// Handle to the event log plus the in-process wake signal, live
+/// screenshots, and management requests that wait for an approval, all
+/// shared by every clone.
 #[derive(Clone)]
 pub struct Events {
     pool: PgPool,
     wake: broadcast::Sender<()>,
+    shots: broadcast::Sender<Shot>,
+    manage: manage::Pending,
 }
 
 impl Events {
     pub fn new(pool: PgPool) -> Self {
         let (wake, _) = broadcast::channel(WAKE_CAPACITY);
-        Self { pool, wake }
+        let (shots, _) = broadcast::channel(screenshots::CAPACITY);
+        Self {
+            pool,
+            wake,
+            shots,
+            manage: manage::Pending::default(),
+        }
     }
 
     /// Appends `event` on behalf of device `actor_id` in its own transaction
@@ -170,7 +219,8 @@ impl Events {
             return Err(Fault::Invalid);
         }
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms \
+            "SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, \
+                 created_at_ms, image_count \
              FROM croffle.events WHERE cursor > $1 ORDER BY cursor LIMIT $2",
         )
         .bind(after)
@@ -182,10 +232,11 @@ impl Events {
 
     /// The start of a device's fresh replay, in cursor order: the newest 100
     /// visible events (the window), preceded, when older than all of them,
-    /// by the `ai_started` event of every running AI turn and the
-    /// `approval_requested` event of each of the newest 40 pending
-    /// approvals, so a client can still stop the turn or decide the
-    /// approval. Read from one snapshot. When the log holds more than 100
+    /// by each running AI turn's start and the newest 40 pending approval
+    /// requests, so a client can stop a turn or decide an approval. A turn's
+    /// assignment or most recent gallery also lets it distinguish internal
+    /// work and image-only replies when the turn finishes live. Read from
+    /// one snapshot. When the log holds more than 100
     /// visible events, the last 100 returned are the window and anything
     /// before them is such an extra event; older history comes from
     /// [`Events::history`]. Continue with [`Events::visible`] from the
@@ -251,18 +302,8 @@ impl Events {
             .bind(HISTORY_LIMIT + 1)
             .fetch_all(&self.pool)
             .await?;
-        if rows.is_empty() {
-            let shown: bool = sqlx::query_scalar(
-                "SELECT EXISTS ( \
-                     SELECT 1 FROM croffle.sessions WHERE id = $1 AND NOT channel_only \
-                 )",
-            )
-            .bind(session_id)
-            .fetch_one(&self.pool)
-            .await?;
-            if !shown {
-                return Err(Fault::Invalid);
-            }
+        if rows.is_empty() && !self.shows(session_id).await? {
+            return Err(Fault::Invalid);
         }
         let more = rows.len() > HISTORY_LIMIT as usize;
         rows.truncate(HISTORY_LIMIT as usize);
@@ -270,6 +311,36 @@ impl Events {
             rows.reverse();
         }
         Ok((rows.into_iter().map(event).collect(), more))
+    }
+
+    /// Whether session `session_id` exists and devices may see it: not one
+    /// that only a channel uses.
+    pub(crate) async fn shows(&self, session_id: i64) -> Result<bool, Fault> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM croffle.sessions WHERE id = $1 AND NOT channel_only \
+             )",
+        )
+        .bind(session_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Whether `cursor` is an AI action of session `session_id` that devices
+    /// may see: an `ai_tool` or `approval_requested` event.
+    pub(crate) async fn shows_action(&self, session_id: i64, cursor: i64) -> Result<bool, Fault> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM croffle.events e \
+                 JOIN croffle.sessions s ON s.id = e.session_id AND NOT s.channel_only \
+                 WHERE e.cursor = $1 AND e.session_id = $2 \
+                     AND e.kind IN ('ai_tool', 'approval_requested') \
+             )",
+        )
+        .bind(cursor)
+        .bind(session_id)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     /// Cursor of the newest committed event, or 0 when the log is empty.
@@ -288,6 +359,32 @@ impl Events {
         self.wake.send(()).ok();
     }
 
+    /// Shows `image`, which the AI got from its action in session `session`,
+    /// on the pages connected to that chat. `cursor` is the action's
+    /// committed `ai_tool` or `approval_requested` event; `browser` tells a
+    /// browser from a computer. Never waits, stores nothing, and does no
+    /// work while no page is connected.
+    pub(crate) fn screenshot(&self, session: i64, cursor: i64, browser: bool, image: &Image) {
+        if self.shots.receiver_count() == 0 {
+            return;
+        }
+        if let Some(shot) = Shot::new(session, cursor, browser, image) {
+            // An error only means the last page has just left.
+            self.shots.send(shot).ok();
+        }
+    }
+
+    /// Receiver of the pictures of every session from now on. Its reader
+    /// checks what a device may see.
+    pub(crate) fn screenshots(&self) -> broadcast::Receiver<Shot> {
+        self.shots.subscribe()
+    }
+
+    /// The `/manage` requests whose approval is pending, never stored.
+    pub(crate) fn manage(&self) -> &manage::Pending {
+        &self.manage
+    }
+
     /// Receiver woken after appends on this engine instance. Events from
     /// other instances arrive without a wake, so consumers also poll.
     pub fn subscribe(&self) -> broadcast::Receiver<()> {
@@ -300,7 +397,9 @@ impl Events {
 /// `actor_id`, and `created_at_ms` are replaced: the time is the database
 /// clock at the insert, never the caller's. Takes the log's write lock until
 /// `tx` ends: take other locks first, keep the rest of `tx` short, and call
-/// [`Events::notify`] after commit. Credential-shaped text is `Invalid`.
+/// [`Events::notify`] after commit. Credential-shaped text is `Invalid`. An
+/// event with an `image_count` gets exactly that many images inside `tx`
+/// (see `images.rs`).
 pub async fn append_in(
     tx: &mut Transaction<'_, Postgres>,
     actor_id: i64,
@@ -321,8 +420,9 @@ pub async fn append_in(
     // `created_at_ms` takes the column default (migration 0027), the clock
     // at the insert.
     (event.cursor, event.created_at_ms) = sqlx::query_as::<_, (i64, i64)>(
-        "INSERT INTO croffle.events (actor_id, kind, bot_id, session_id, approval_id, text) \
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING cursor, created_at_ms",
+        "INSERT INTO croffle.events \
+             (actor_id, kind, bot_id, session_id, approval_id, text, image_count) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING cursor, created_at_ms",
     )
     .bind(event.actor_id)
     .bind(&event.kind)
@@ -330,6 +430,7 @@ pub async fn append_in(
     .bind(event.session_id)
     .bind(event.approval_id)
     .bind(&event.text)
+    .bind(event.image_count.cast_signed())
     .fetch_one(&mut **tx)
     .await?;
     Ok(event)
@@ -337,7 +438,7 @@ pub async fn append_in(
 
 /// The wire form of a stored event.
 fn event(
-    (cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms): Row,
+    (cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms, image_count): Row,
 ) -> v1::Event {
     v1::Event {
         cursor,
@@ -348,6 +449,7 @@ fn event(
         approval_id,
         actor_id,
         created_at_ms,
+        image_count: image_count.cast_unsigned(),
     }
 }
 

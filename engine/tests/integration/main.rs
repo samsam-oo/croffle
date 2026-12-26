@@ -20,6 +20,7 @@ mod channel_connections;
 mod channel_settings;
 mod channels;
 mod chat;
+mod chat_images;
 mod chat_upgrade;
 mod connect;
 mod connect_upgrade;
