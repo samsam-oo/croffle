@@ -1,8 +1,10 @@
 import { useRef, useState } from "react";
 
+import { haptic } from "../../ios";
 import type { ChatModels } from "../ai/ChatAiModel";
 import { NEW_CHAT_TITLE, type Engine, type ModelOverride } from "../connection";
 import { RequestError } from "../connection/http";
+import { attachmentsOf, uploadImages, uploadProblem } from "./attachments";
 import type { Recipients } from "./recipients";
 
 /** Stands for the chat not created yet; no engine session has this ID. */
@@ -25,16 +27,18 @@ function createProblem(error: unknown): string {
 
 /** The one unsent new chat of this page. */
 export interface NewChatDraft {
-  /** Who it was last to; null before it was first opened. */
+  /** Who it is to, or was last; null before it was first opened. */
   readonly to: Recipients | null;
   /** The chat is being created for the message. */
   readonly sending: boolean;
   /** Why the last try created nothing. */
   readonly problem: string | null;
-  /** Opens it to bot `botId`, unless its text waits for who it was to. */
-  readonly begin: (botId: number) => void;
+  /** Changes who it is to; several bots drop every model pick made for it. */
   readonly choose: (to: Recipients) => void;
-  /** Creates the chat, then sends `text` as its first message. */
+  /**
+   * Creates the chat, then sends `text` as its first message, with the
+   * images attached to the draft, which are uploaded before.
+   */
   readonly send: (
     to: Recipients,
     text: string,
@@ -53,12 +57,14 @@ const BLANK = { to: null, sending: false, problem: null };
 
 /**
  * The new chat before its first message: who it is to, kept in memory with
- * its text (`drafts` under `NEW_SESSION`) and model picks. The chat is
- * created only when its first message is sent, one at a time; both go on
- * while the user looks at another chat. A failure to create keeps
- * everything. Once created, the text and picks belong to the new chat:
- * `onCreated` gets its ID and whether the engine took the message; if it did
- * not, the text waits there, so trying again never creates a second chat.
+ * its text and images (`drafts` under `NEW_SESSION`) and model picks. While
+ * its page is open the address names who it is to, which the workspace
+ * chooses here. The chat is created only when its first message is sent, one
+ * at a time; both go on while the user looks at another chat. A failure to
+ * create keeps everything. Once created, the text, images, and picks belong
+ * to the new chat: `onCreated` gets its ID and whether the engine took the
+ * message; if it did not, the text and images wait there, so trying again
+ * never creates a second chat.
  */
 export function useNewChat({
   engine,
@@ -84,39 +90,68 @@ export function useNewChat({
     );
   };
 
+  const choose = (to: Recipients) => {
+    // A group's bots answer with their saved models, so no pick is kept
+    // for it, nor comes back once it is to one bot again.
+    if (to.length > 1) {
+      for (const bot of engine.bots) {
+        models.set({ ...bot, sessionId: NEW_SESSION }, null);
+      }
+    }
+    change({ to, problem: null });
+  };
+
   return {
     to: held.to,
     sending: held.sending,
     problem: held.problem,
-    begin(botId) {
-      if (!held.sending && !drafts.has(NEW_SESSION)) {
-        change({ to: [botId], problem: null });
-      }
-    },
-    choose(to) {
-      change({ to, problem: null });
-    },
+    choose,
     send(to, text, override) {
-      const { changeTree } = engine;
+      const { changeTree, uploadImage } = engine;
       const lead = to[0];
-      if (running.current || lead === undefined || changeTree === undefined) {
+      const attachments = attachmentsOf(drafts);
+      const { images } = attachments.get(NEW_SESSION);
+      const attached = images.length > 0;
+      if (
+        running.current ||
+        lead === undefined ||
+        changeTree === undefined ||
+        (attached && uploadImage === undefined)
+      ) {
         return;
       }
       running.current = true;
       change({ to, sending: true, problem: null });
       // Always a chat of its own, also to bots another chat is with.
-      changeTree({
-        op: "chat",
-        bot_id: lead,
-        members: to.length > 1 ? to : [],
-        title: NEW_CHAT_TITLE,
-        folder_id: null,
-      }).then(
+      const create = () =>
+        changeTree({
+          op: "chat",
+          bot_id: lead,
+          members: to.length > 1 ? to : [],
+          title: NEW_CHAT_TITLE,
+          folder_id: null,
+        });
+      let imageIds: readonly string[] = [];
+      let describe = createProblem;
+      let created: Promise<number>;
+      if (attached && uploadImage !== undefined) {
+        // First, so an image that fails leaves no empty chat behind.
+        describe = uploadProblem;
+        created = uploadImages(images, uploadImage).then((ids) => {
+          imageIds = ids;
+          describe = createProblem;
+          return create();
+        });
+      } else {
+        created = create();
+      }
+      created.then(
         (id) => {
           running.current = false;
           const sessionId = BigInt(id);
-          const sent =
-            override === undefined
+          const sent = attached
+            ? engine.send(sessionId, text, override, imageIds)
+            : override === undefined
               ? engine.send(sessionId, text)
               : engine.send(sessionId, text, override);
           for (const bot of engine.bots) {
@@ -129,13 +164,18 @@ export function useNewChat({
             }
           }
           drafts.delete(NEW_SESSION);
-          if (!sent) drafts.set(sessionId, text);
+          if (sent) haptic("impact");
+          else drafts.set(sessionId, text);
+          if (attached) {
+            if (sent) attachments.clear(NEW_SESSION);
+            else attachments.move(NEW_SESSION, sessionId);
+          }
           change({ to: null, sending: false });
           onCreated(id, sent);
         },
         (error: unknown) => {
           running.current = false;
-          change({ sending: false, problem: createProblem(error) });
+          change({ sending: false, problem: describe(error) });
         },
       );
     },
