@@ -3,6 +3,7 @@ import {
   Bot as BotIcon,
   BellRing,
   Blocks,
+  Cable,
   KeyRound,
   MessagesSquare,
   Monitor,
@@ -14,8 +15,15 @@ import {
   Sparkles,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type ComponentProps } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ComponentProps,
+} from "react";
 
+import { canChangeServer } from "../../server";
 import {
   Badge,
   Button,
@@ -23,6 +31,10 @@ import {
   DialogTrigger,
   SettingsPage,
   SettingsShell,
+  shortcutAria,
+  shortcutLabel,
+  Tooltip,
+  useWorkspaceShortcut,
   type SettingsShellItem,
   type SettingsShellPlace,
   type SettingsShellSection,
@@ -31,6 +43,7 @@ import { AiSection } from "../ai/AiSection";
 import { AiSettings } from "../ai/aiSettings";
 import { HELPER_ID } from "../ai/HelperPage";
 import { BotAvatar } from "../bots/BotAvatar";
+import { useLocalAction } from "../chat/manageLocal";
 import type { Bot, ChatTree, TreeChange } from "../connection";
 import { botLabels } from "../labels";
 import { DEVICES_DESCRIPTION, DevicesList } from "../shell/DevicesList";
@@ -38,14 +51,25 @@ import { navigate, parseRouteId, useRouteParam } from "../shell/navigation";
 import type { Theme } from "../theme/useTheme";
 import { AppearancePage } from "./AppearancePage";
 import { ARCHIVE_ID, ArchivePage } from "./ArchivePage";
+import { BotChannelPermissions } from "./BotChannelPermissions";
 import { BotIntegrations } from "./BotIntegrations";
-import { CHANNELS_ID } from "./ChannelDetail";
-import { ChannelsPage } from "./ChannelsPage";
 import {
-  APP_SHARING_ID,
+  APPROVALS_ID,
+  ASKING_ID,
+  BOT_PANELS,
+  botPanelRoute,
+  CHANNEL_PERMISSIONS_ID,
   CONNECTED_APPS_ID,
-  ConnectedApps,
-} from "./ConnectedApps";
+  LEARNING_ID,
+  MODEL_ORDER_ID,
+  PERMISSIONS_ID,
+} from "./botPanels";
+import { CHANNELS_ID } from "./ChannelDetail";
+import { isChat } from "./channels";
+import { ChannelsPage } from "./ChannelsPage";
+import { ChannelStore } from "./channelStore";
+import { ConnectedApps } from "./ConnectedApps";
+import { parseSettingsDetail } from "./detailRoute";
 import { INTEGRATIONS_TARGET, IntegrationsPage } from "./IntegrationsPage";
 import { MCP_TARGET, McpPage } from "./McpPage";
 import {
@@ -54,15 +78,20 @@ import {
   pendingNodes,
   type NodesEngine,
 } from "./NodesPage";
-import { OlloPage } from "./OlloPage";
+import { NotificationsPage } from "./NotificationsPage";
 import { PrivacyPage } from "./PrivacyPage";
+import { SERVER_ID, ServerPage } from "./ServerPage";
+import type { Notifications } from "./useNotifications";
 import type { Telemetry } from "./useTelemetry";
 
 /**
  * Every Settings page, in rail order. The rail, the search, and the mobile
  * list all read this one list; each item ID is the element a search result
- * scrolls to and highlights. Bot settings has a page per bot, listed under
- * it in the menu; its items are those of a bot's page (see BOT_ITEMS).
+ * scrolls to and highlights, and its address names it, as in
+ * `/settings/appearance/items/theme`; the engine serves the same addresses
+ * (see `web.rs`). Bot settings has a page per bot, listed under it in the
+ * menu; its items are those of a bot's page (see BOT_ITEMS). Read it through
+ * `settingsPages`, which leaves out what this page cannot do.
  */
 const PAGES: readonly {
   id: string;
@@ -81,6 +110,20 @@ const PAGES: readonly {
         id: "theme",
         title: "Theme",
         keywords: "light dark mode color colour night appearance look",
+      },
+    ],
+  },
+  {
+    id: "notifications",
+    title: "Notifications",
+    group: "General",
+    icon: BellRing,
+    items: [
+      {
+        id: "reply-finished",
+        title: "Replies and questions",
+        keywords:
+          "push notification notify alert phone iphone ios mac macos browser tab permission reply finished done question ask answer needed approval approve request review gateway",
       },
     ],
   },
@@ -119,6 +162,19 @@ const PAGES: readonly {
     ],
   },
   {
+    id: SERVER_ID,
+    title: "Server",
+    group: "Connections",
+    icon: Cable,
+    items: [
+      {
+        id: SERVER_ID,
+        title: "Current server",
+        keywords: "change switch engine address url origin host connect",
+      },
+    ],
+  },
+  {
     id: NODES_ID,
     title: "Nodes",
     group: "Connections",
@@ -128,7 +184,7 @@ const PAGES: readonly {
         id: NODES_ID,
         title: "Nodes",
         keywords:
-          "add pair computer approve approval pending grant scopes shell files screen browser withdraw revoke offline status name rename",
+          "add pair computer approve approval pending grant scopes shell files screen browser bots access withdraw revoke offline status name rename this set up start stop share folder device linked",
       },
     ],
   },
@@ -155,7 +211,7 @@ const PAGES: readonly {
         id: MCP_TARGET,
         title: "MCP servers",
         keywords:
-          "mcp model context protocol remote tools server endpoint url streamable http add assign bots access remove oauth sign in login token client id scope connect reconnect disconnect",
+          "mcp model context protocol remote local node computer figma stdio command arguments npx uvx tools server endpoint url streamable http add assign bots access remove oauth sign in login token client id scope connect reconnect disconnect",
       },
     ],
   },
@@ -169,7 +225,7 @@ const PAGES: readonly {
         id: INTEGRATIONS_TARGET,
         title: "Integrations",
         keywords:
-          "composio api key project profile apps gmail google calendar github slack notion connected accounts label bots access connect reconnect disconnect revoke",
+          "composio api key project provider profile apps gmail google calendar github slack notion connected accounts label bots access connect reconnect disconnect revoke",
       },
     ],
   },
@@ -183,20 +239,7 @@ const PAGES: readonly {
         id: CHANNELS_ID,
         title: "Channels",
         keywords:
-          "discord slack bot token server room webhook hook incoming outgoing github signing secret mention keyword trigger thread reply direct message dm allow users roles typing reaction messenger answering bot memory profile",
-      },
-    ],
-  },
-  {
-    id: "ollo",
-    title: "OLLO",
-    group: "Connections",
-    icon: BellRing,
-    items: [
-      {
-        id: "ollo",
-        title: "OLLO login",
-        keywords: "push notifications one-time code hosted account log out",
+          "discord slack bot token server room webhook hook incoming outgoing github signing secret mention keyword trigger thread reply direct message dm allow users roles typing reaction messenger answering bot memory profile context read platform history older messages",
       },
     ],
   },
@@ -230,67 +273,121 @@ const PAGES: readonly {
   },
 ];
 
+const FIXED_SERVER_PAGES = PAGES.filter(({ id }) => id !== SERVER_ID);
+
+/** The pages there are here: Server only in an app that can change it. */
+function settingsPages() {
+  return canChangeServer() ? PAGES : FIXED_SERVER_PAGES;
+}
+
 /**
  * The settings of a bot's page, which a search opens on the chat's bot, else
- * the first; listed only while there is a bot.
+ * the first, on the tab that shows it; listed only while there is a bot.
+ * Their addresses are those of BOT_PANELS, which also has the app inbox: that
+ * is not always on the page, so a search does not offer it.
  */
 const BOT_ITEMS: readonly SettingsShellItem[] = [
   {
-    id: "order",
+    id: MODEL_ORDER_ID,
     title: "Model order",
     keywords:
       "ai provider engine default model version auto custom account fallback priority order claude codex chatgpt connect effort reasoning thinking fast mode speed",
   },
   {
-    id: "approvals",
+    id: APPROVALS_ID,
     title: "Approvals",
     keywords:
-      "approval mode auto manual allow ask permission permissions confirm risky commands files computer use channel messages soul skills schedules bot handoffs delegate",
+      "approval mode auto manual ask confirm risky commands files mcp tools setup servers add connect computer use channel messages soul skills schedules bot handoffs delegate",
+  },
+  {
+    id: PERMISSIONS_ID,
+    title: "Permissions",
+    keywords:
+      "permission manage croffle allow access app settings chats bots admin control",
+  },
+  {
+    id: CHANNEL_PERMISSIONS_ID,
+    title: "Channel permissions",
+    keywords:
+      "discord slack connection server workspace allow deny access send react read history messages upload files attachments edit delete pin threads api scopes",
+  },
+  {
+    id: ASKING_ID,
+    title: "Asking",
+    keywords:
+      "asking mode questions how often frequency autonomous balanced collaborative clarify forget remembered answers",
+  },
+  {
+    id: LEARNING_ID,
+    title: "Automatic learning",
+    keywords:
+      "learn memory memories remember facts skill skills review tool steps turn on new background",
   },
   {
     id: CONNECTED_APPS_ID,
     title: "Connected apps",
     keywords:
-      "mcp url oauth external agents claude chatgpt permissions inbox tasks disconnect",
-  },
-  {
-    id: APP_SHARING_ID,
-    title: "Shared with apps",
-    keywords: "external profile description capabilities notes knowledge mcp",
+      "mcp url oauth external agents claude chatgpt permissions chat ask full access memory knowledge documents search inbox tasks disconnect",
   },
 ];
 
 /** The `settings` route of the list, `/settings`; a page's is its ID. */
 const LIST = "list";
 const BOT_SETTINGS = "bot-settings";
+/** Comes before the ID of a setting in the address of a page's setting. */
+const ITEMS = "items";
 
 /**
- * The place a `settings` route names: a page's ID, `bot-settings/<bot ID>`,
- * or null for the list. Undefined for anything else, which opens nothing.
+ * The place a `settings` route names: a page's ID, also with what the page
+ * has open (which it reads itself; see `useSettingsDetail`) or with one of
+ * its settings as `<page>/items/<item ID>`, `bot-settings/<bot ID>`, also
+ * with a part of that bot's page (see BOT_PANELS), or null for the list.
+ * Undefined for anything else, which opens nothing.
  */
 function parsePlace(value: string): SettingsShellPlace | null | undefined {
   if (value === LIST) {
     return null;
   }
-  if (PAGES.some(({ id }) => id === value)) {
-    return { section: value, subpage: null };
+  const detail = parseSettingsDetail(value);
+  if (detail !== null) {
+    return { section: detail.section, subpage: null, item: null };
   }
-  const prefix = `${BOT_SETTINGS}/`;
-  const subpage = value.startsWith(prefix)
-    ? parseRouteId(value.slice(prefix.length))
-    : null;
-  return subpage === null ? undefined : { section: BOT_SETTINGS, subpage };
+  const [section = "", second, third, ...rest] = value.split("/");
+  const page = settingsPages().find(({ id }) => id === section);
+  if (page === undefined || rest.length > 0) {
+    return undefined;
+  }
+  if (second === undefined) {
+    return { section, subpage: null, item: null };
+  }
+  if (section === BOT_SETTINGS) {
+    const subpage = parseRouteId(second);
+    const item = third === undefined ? null : BOT_PANELS.get(third);
+    return subpage === null || item === undefined
+      ? undefined
+      : { section, subpage, item };
+  }
+  const item =
+    second === ITEMS ? page.items.find(({ id }) => id === third) : undefined;
+  return item === undefined
+    ? undefined
+    : { section, subpage: null, item: item.id };
+}
+
+/** The `settings` route of `place`, which `parsePlace` reads back. */
+function placeRoute({ section, subpage, item }: SettingsShellPlace): string {
+  if (subpage !== null) {
+    const panel = item === null ? null : botPanelRoute(subpage, item);
+    return panel ?? `${section}/${String(subpage)}`;
+  }
+  return item === null ? section : `${section}/${ITEMS}/${item}`;
 }
 
 function showPlace(
   place: SettingsShellPlace | null,
   mode: "push" | "replace",
 ): void {
-  let value = place?.section ?? LIST;
-  if (place !== null && place.subpage !== null) {
-    value += `/${String(place.subpage)}`;
-  }
-  navigate("settings", value, mode);
+  navigate("settings", place === null ? LIST : placeRoute(place), mode);
 }
 
 function DevicesPage(props: ComponentProps<typeof DevicesList>) {
@@ -304,19 +401,28 @@ function DevicesPage(props: ComponentProps<typeof DevicesList>) {
 /**
  * The engine's settings and this browser's appearance, one page at a time
  * beside a searchable rail. Every change applies on its own; only removing
- * or revoking something asks first. While nodes wait for approval, their
- * count beside the Settings button opens Settings on the Nodes page.
+ * or revoking something asks first. The Settings button, whose tooltip shows
+ * its shortcut, and the shortcut open the list; the shortcut does nothing
+ * while Settings is open. While nodes wait for approval, their count beside
+ * the button opens Settings on the Nodes page.
  * The address says whether it is open and on which page, such as
- * `/settings/appearance`, so a link or a reload opens it there, once this
- * device's key is known; a bot's page waits for the bots. Closing it returns
- * to the chat it was opened over, or to `/` after a link.
+ * `/settings/appearance`, and what is open on that page (see
+ * `useSettingsDetail`) or which of its settings was opened from a search or
+ * a link, so a link or a reload opens it there, once this device's key is
+ * known; a bot's page waits for the bots. What was typed in the search is
+ * never in it. Closing it returns to the chat it was opened over, or to `/`
+ * after a link.
  */
 export function SettingsDialog({
   telemetry,
+  notifications,
   engineKey,
   bots,
   aiRevision,
   approvalsRevision,
+  permissionsRevision,
+  askingRevision,
+  learningRevision,
   mcpRevision,
   integrationsRevision,
   channelsRevision,
@@ -331,12 +437,19 @@ export function SettingsDialog({
   online,
 }: {
   readonly telemetry: Telemetry;
+  readonly notifications: Notifications;
   readonly engineKey: string;
   readonly bots: readonly Bot[];
   /** Cursor of the newest AI setting change seen; a change reloads them. */
   readonly aiRevision: bigint;
   /** Cursor of the newest approval policy change seen; a change reloads. */
   readonly approvalsRevision: bigint;
+  /** Cursor of the newest permission change seen; a change reloads. */
+  readonly permissionsRevision: bigint;
+  /** Cursor of the newest asking mode change seen; a change reloads. */
+  readonly askingRevision: bigint;
+  /** Cursor of the newest learning change seen; a change reloads. */
+  readonly learningRevision: bigint;
   /** Cursor of the newest MCP server change seen; a change reloads them. */
   readonly mcpRevision: bigint;
   /** Cursor of the newest integrations change seen; a change reloads them. */
@@ -361,6 +474,7 @@ export function SettingsDialog({
   readonly online: boolean;
 }) {
   const route = useRouteParam("settings");
+  // A new object per address, also when only what its page has open changed.
   const place = useMemo(
     () => (route === null ? undefined : parsePlace(route)),
     [route],
@@ -378,6 +492,17 @@ export function SettingsDialog({
   if (aiSettings.engineKey !== engineKey || (open && !wasOpen)) {
     setAiSettings(new AiSettings(engineKey));
   }
+  /**
+   * The channels, for the Channels page and each bot's permissions on them:
+   * one queue of changes, so neither overwrites or loses what the other saves.
+   */
+  const channelStore = useMemo(() => new ChannelStore(engineKey), [engineKey]);
+  /** Whether a change to a Discord or Slack connection was not saved. */
+  const channelsUnsaved = useSyncExternalStore(channelStore.subscribe, () =>
+    [...channelStore.getSnapshot().drafts.values()].some(
+      ({ config, failure }) => failure !== null && isChat(config.provider),
+    ),
+  );
   const count = deviceProps.devices.length;
   const nodeCount = nodesEngine.nodes.length;
   const pending = pendingNodes(nodesEngine.nodes);
@@ -402,6 +527,32 @@ export function SettingsDialog({
     }
   }, [unknown]);
 
+  useWorkspaceShortcut(
+    "settings",
+    route === null
+      ? () => {
+          navigate("settings", LIST);
+        }
+      : null,
+  );
+  useLocalAction("open_settings", ({ page, id, view }) => {
+    const target = [page ?? LIST, id, view]
+      .filter((step) => step !== undefined)
+      .join("/");
+    const found = parsePlace(target);
+    if (found === undefined) {
+      throw new Error("Settings has no such page.");
+    }
+    const about = found?.subpage ?? null;
+    if (about !== null && !bots.some((bot) => bot.id === about)) {
+      throw new Error("That bot is gone.");
+    }
+    navigate("settings", target);
+  });
+  useLocalAction("close_settings", () => {
+    navigate("settings", null);
+  });
+
   // The dialog renders while closed too; the menu is rebuilt only when
   // the bots, the chat's bot, or the node or device count change.
   const botEntries = useMemo(() => {
@@ -414,7 +565,7 @@ export function SettingsDialog({
   }, [bots]);
   const sections = useMemo<readonly SettingsShellSection[]>(
     () =>
-      PAGES.map((page) =>
+      settingsPages().map((page) =>
         page.id === "devices" && count > 0
           ? { ...page, count }
           : page.id === NODES_ID && nodeCount > 0
@@ -440,9 +591,12 @@ export function SettingsDialog({
     switch (id) {
       case "appearance":
         return <AppearancePage theme={theme} onToggleTheme={onToggleTheme} />;
+      case "notifications":
+        return <NotificationsPage notifications={notifications} />;
       case "privacy":
         return <PrivacyPage telemetry={telemetry} />;
-      case "bot-settings":
+      case "bot-settings": {
+        const bot = bots.find((entry) => entry.id === subpageId);
         return (
           <AiSection
             page={id}
@@ -450,8 +604,22 @@ export function SettingsDialog({
             bots={bots}
             revision={aiRevision}
             approvalsRevision={approvalsRevision}
+            permissionsRevision={permissionsRevision}
+            askingRevision={askingRevision}
+            learningRevision={learningRevision}
             botId={subpageId}
             onAccountsChanged={onAccountsChanged}
+            channelPermissions={
+              bot === undefined ? undefined : (
+                <BotChannelPermissions
+                  key={bot.id}
+                  store={channelStore}
+                  revision={channelsRevision}
+                  bot={bot}
+                />
+              )
+            }
+            channelsUnsaved={channelsUnsaved}
           >
             {subpageId === undefined ? null : (
               <>
@@ -469,6 +637,7 @@ export function SettingsDialog({
             )}
           </AiSection>
         );
+      }
       case "ai-accounts":
       case HELPER_ID:
         return (
@@ -478,18 +647,31 @@ export function SettingsDialog({
             bots={bots}
             revision={aiRevision}
             approvalsRevision={approvalsRevision}
+            permissionsRevision={permissionsRevision}
+            askingRevision={askingRevision}
+            learningRevision={learningRevision}
             botId={botId}
             onAccountsChanged={onAccountsChanged}
           />
         );
+      case SERVER_ID:
+        return <ServerPage />;
       case NODES_ID:
-        return <NodesPage engine={nodesEngine} />;
+        return (
+          <NodesPage
+            engine={nodesEngine}
+            bots={bots}
+            currentId={deviceProps.currentId}
+          />
+        );
       case "devices":
         return <DevicesPage {...deviceProps} />;
       case "mcp":
         return (
           <McpPage
             engineKey={engineKey}
+            nodes={nodesEngine.nodes}
+            online={nodesEngine.status === "online"}
             bots={bots}
             revision={mcpRevision}
             botId={botId}
@@ -508,13 +690,12 @@ export function SettingsDialog({
         return (
           <ChannelsPage
             engineKey={engineKey}
+            store={channelStore}
             bots={bots}
             revision={channelsRevision}
             botId={botId}
           />
         );
-      case "ollo":
-        return <OlloPage engineKey={engineKey} />;
       case ARCHIVE_ID:
         return (
           <ArchivePage
@@ -536,11 +717,24 @@ export function SettingsDialog({
         navigate("settings", next ? LIST : null);
       }}
     >
-      <DialogTrigger asChild>
-        <Button variant="ghost" size="icon" aria-label="Settings">
-          <Settings aria-hidden="true" className="size-4" />
-        </Button>
-      </DialogTrigger>
+      <Tooltip
+        label="Settings"
+        shortcut={shortcutLabel("settings")}
+        align="start"
+      >
+        {(trigger) => (
+          <DialogTrigger asChild>
+            <Button
+              {...trigger}
+              variant="ghost"
+              size="icon"
+              aria-keyshortcuts={shortcutAria("settings")}
+            >
+              <Settings aria-hidden="true" className="size-4" />
+            </Button>
+          </DialogTrigger>
+        )}
+      </Tooltip>
       {pending === 0 ? null : (
         <Button
           variant="ghost"

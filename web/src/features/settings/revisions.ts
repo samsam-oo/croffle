@@ -7,6 +7,12 @@ export interface Revisions {
   ai: bigint;
   /** The per-bot approval policies (`bot.<id>.approvals`). */
   approvals: bigint;
+  /** What each bot may do in croffle itself (`bot.<id>.permissions`). */
+  permissions: bigint;
+  /** How often each bot asks questions (`bot.<id>.asking`). */
+  asking: bigint;
+  /** What each bot learns by itself (`bot.<id>.learning`). */
+  learning: bigint;
   /**
    * The newest `ai_fallback` or `ai_failed`: the engine checked an account
    * during a reply and may have changed its sign-in status.
@@ -29,6 +35,9 @@ export function settingsRevisions(events: readonly ChatEvent[]): Revisions {
     telemetry: 0n,
     ai: 0n,
     approvals: 0n,
+    permissions: 0n,
+    asking: 0n,
+    learning: 0n,
     aiRuns: 0n,
     mcp: 0n,
     integrations: 0n,
@@ -66,11 +75,26 @@ export function settingsRevisions(events: readonly ChatEvent[]): Revisions {
       /^bot\.\d+\.approvals$/u.test(event.text)
     ) {
       found.approvals = event.cursor;
+    } else if (
+      found.permissions === 0n &&
+      /^bot\.\d+\.permissions$/u.test(event.text)
+    ) {
+      found.permissions = event.cursor;
+    } else if (found.asking === 0n && /^bot\.\d+\.asking$/u.test(event.text)) {
+      found.asking = event.cursor;
+    } else if (
+      found.learning === 0n &&
+      /^bot\.\d+\.learning$/u.test(event.text)
+    ) {
+      found.learning = event.cursor;
     }
     if (
       found.telemetry !== 0n &&
       found.ai !== 0n &&
       found.approvals !== 0n &&
+      found.permissions !== 0n &&
+      found.asking !== 0n &&
+      found.learning !== 0n &&
       found.aiRuns !== 0n &&
       found.mcp !== 0n &&
       found.integrations !== 0n &&

@@ -1,0 +1,190 @@
+import { act, renderHook } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+
+import { navigate } from "../shell/navigation";
+import {
+  parseSettingsDetail,
+  useSettingsDetail,
+  useSettingsSheet,
+} from "./detailRoute";
+
+const HEX = "0123456789abcdef".repeat(2);
+
+describe("settings detail addresses", () => {
+  it.each([
+    [`channels/${HEX}`, HEX, null],
+    [`channels/${HEX}/events`, HEX, "events"],
+    ["channels/new", "new", null],
+    ["channels/new/slack", "new", "slack"],
+    ["nodes/3/scopes", "3", "scopes"],
+    ["devices/7", "7", null],
+    ["ai-accounts/new", "new", null],
+    ["ai-accounts/4/edit", "4", "edit"],
+    [`mcp/${HEX}`, HEX, "access"],
+    [`mcp/${HEX}/signin`, HEX, "signin"],
+    ["mcp/new", "new", null],
+    [`integrations/app_${HEX}`, `app_${HEX}`, "access"],
+    [`integrations/app_${HEX}/edit`, `app_${HEX}`, "edit"],
+  ])("reads %s", (route, id, view) => {
+    expect(parseSettingsDetail(route)).toEqual({
+      section: route.split("/")[0],
+      id,
+      view,
+    });
+  });
+
+  it.each([
+    "channels/",
+    `channels/${HEX.toUpperCase()}`,
+    `channels/${HEX}/`,
+    `channels/${HEX}/slack`,
+    `channels/${HEX}/access/1`,
+    "channels/new/access",
+    "nodes/03",
+    "nodes/new",
+    "devices/9007199254740993",
+    "devices/7/edit",
+    "ai-accounts/new/edit",
+    `integrations/${HEX}`,
+    "integrations/new",
+    "appearance/1",
+    "constructor/1",
+  ])("refuses %s", (route) => {
+    expect(parseSettingsDetail(route)).toBeNull();
+  });
+
+  it("does not let work that ends late leave the page opened since", () => {
+    window.history.replaceState(null, "", "/settings/mcp/new");
+    const { result } = renderHook(() => useSettingsDetail("mcp"));
+    const late = result.current.show;
+
+    act(() => {
+      navigate("settings", `mcp/${HEX}/signin`);
+    });
+    act(() => {
+      late("f".repeat(32), "access");
+    });
+    expect(window.location.pathname).toBe(`/settings/mcp/${HEX}/signin`);
+
+    act(() => {
+      result.current.show(null, null, "replace");
+    });
+    expect(window.location.pathname).toBe("/settings/mcp");
+    expect(result.current.id).toBeNull();
+  });
+});
+
+describe("closing a settings sheet", () => {
+  const LIST = "/settings/mcp";
+  const SHEET = `${LIST}/${HEX}/access`;
+  const OTHER = "f".repeat(32);
+
+  /** Runs what goes through the history; `popstate` tells when it did. */
+  async function travel(go: () => void) {
+    await act(async () => {
+      const arrived = new Promise((resolve) => {
+        window.addEventListener("popstate", resolve, { once: true });
+      });
+      go();
+      await arrived;
+    });
+  }
+
+  /** Opens `path` with the page before it in the history. */
+  function openAt(path: string) {
+    window.history.replaceState(null, "", "/chats");
+    window.history.pushState(null, "", path);
+    return renderHook(() => useSettingsSheet("mcp"));
+  }
+
+  it("goes back once to the list that opened it, also after Forward", async () => {
+    const { result } = openAt(LIST);
+    act(() => {
+      result.current.show(HEX, "access");
+    });
+    act(() => {
+      result.current.show(HEX, "signin", "replace");
+    });
+    const entries = window.history.length;
+    const after = vi.fn();
+    await travel(() => {
+      result.current.close(after);
+      result.current.close();
+      expect(after).not.toHaveBeenCalled();
+    });
+    expect(window.location.pathname).toBe(LIST);
+    expect(result.current.id).toBeNull();
+    expect(after).toHaveBeenCalledTimes(1);
+
+    await travel(() => {
+      window.history.forward();
+    });
+    expect(result.current.view).toBe("signin");
+    await travel(() => {
+      result.current.close();
+    });
+    expect(window.location.pathname).toBe(LIST);
+    expect(window.history.length).toBe(entries);
+  });
+
+  it("replaces what a link or a reload opened", () => {
+    const linked = openAt(SHEET);
+    let entries = window.history.length;
+    act(() => {
+      linked.result.current.close();
+    });
+    expect(window.location.pathname).toBe(LIST);
+    expect(window.history.length).toBe(entries);
+
+    act(() => {
+      linked.result.current.show(HEX, "access");
+    });
+    linked.unmount();
+    entries = window.history.length;
+    // The entry stays as it was; only the page is another one.
+    const reloaded = renderHook(() => useSettingsSheet("mcp"));
+    act(() => {
+      reloaded.result.current.close();
+    });
+    expect(window.location.pathname).toBe(LIST);
+    expect(window.history.length).toBe(entries);
+  });
+
+  it("does not go back to another entry than the list", async () => {
+    const { result } = openAt(LIST);
+    act(() => {
+      result.current.show(HEX, "access");
+    });
+    act(() => {
+      navigate("settings", `mcp/${OTHER}/access`);
+    });
+    act(() => {
+      navigate("settings", `mcp/${HEX}/access`);
+    });
+    act(() => {
+      result.current.close();
+    });
+    expect(window.location.pathname).toBe(LIST);
+    await travel(() => {
+      window.history.back();
+    });
+    expect(result.current.id).toBe(OTHER);
+  });
+
+  it("leaves the page opened since alone when work ends late", () => {
+    const { result } = openAt(LIST);
+    act(() => {
+      result.current.show(HEX, "access");
+    });
+    const late = result.current.close;
+    act(() => {
+      navigate("settings", `mcp/${OTHER}/access`);
+    });
+    const after = vi.fn();
+    act(() => {
+      late(after);
+    });
+    expect(result.current.id).toBe(OTHER);
+    expect(after).toHaveBeenCalledTimes(1);
+  });
+});

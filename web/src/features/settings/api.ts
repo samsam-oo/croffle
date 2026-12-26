@@ -1,10 +1,19 @@
 /**
- * Telemetry and optional OLLO routes of the engine's JSON API. Same request
+ * Telemetry and notification routes of the engine's JSON API. Same request
  * rules as the connection feature: path-only URLs, the device key only in
  * the `Authorization` header, small bounded bodies, exact field checks.
  */
 
-/** Largest response body read; these replies are a few booleans. */
+import {
+  CHANNEL_APPROVALS,
+  isBinding,
+  isRequestId,
+  notificationTarget,
+  type NotificationAlert,
+  type NotificationQuestion,
+} from "../../liveNotifications";
+
+/** Largest response body read, including a bounded notification preview. */
 const MAX_BODY_CHARS = 4096;
 
 export interface TelemetryState {
@@ -14,9 +23,12 @@ export interface TelemetryState {
   configured: boolean;
 }
 
-export interface HostedState {
-  configured: boolean;
-  loggedIn: boolean;
+/** What the engine knows of the notifications of the device that asks. */
+export interface NotificationsState {
+  /** Origin of the notification gateway, or null when the engine has none. */
+  readonly gateway: string | null;
+  /** Whether the engine holds a send token for this device. */
+  readonly enabled: boolean;
 }
 
 export type ReportKind = "app_open" | "app_crash";
@@ -51,7 +63,7 @@ async function request(
   method: "GET" | "POST",
   path: string,
   key: string,
-  body?: Record<string, string | boolean>,
+  body?: Record<string, string | boolean | null>,
 ): Promise<Record<string, unknown>> {
   const headers = new Headers({
     Accept: "application/json",
@@ -100,11 +112,12 @@ function telemetry(value: Record<string, unknown>): TelemetryState {
   };
 }
 
-function hosted(value: Record<string, unknown>): HostedState {
-  return {
-    configured: flag(value["configured"]),
-    loggedIn: flag(value["logged_in"]),
-  };
+function notifications(value: Record<string, unknown>): NotificationsState {
+  const gateway = value["gateway"];
+  if (gateway !== null && typeof gateway !== "string") {
+    throw new ServiceError("invalid");
+  }
+  return { gateway, enabled: flag(value["enabled"]) };
 }
 
 export async function getTelemetry(key: string): Promise<TelemetryState> {
@@ -135,14 +148,100 @@ export async function report(key: string, kind: ReportKind): Promise<void> {
   await request("POST", "/api/telemetry/report", key, { kind });
 }
 
-export async function getHosted(key: string): Promise<HostedState> {
-  return hosted(await request("GET", "/api/hosted", key));
+export async function getNotifications(
+  key: string,
+): Promise<NotificationsState> {
+  return notifications(await request("GET", "/api/notifications", key));
 }
 
-export async function login(key: string, code: string): Promise<HostedState> {
-  return hosted(await request("POST", "/api/hosted/login", key, { code }));
+/**
+ * Hands the engine the token it sends this device's notifications with, or
+ * with null makes it forget the one it has.
+ */
+export async function setNotifications(
+  key: string,
+  sendToken: string | null,
+  previewKey: string | null = null,
+): Promise<NotificationsState> {
+  return notifications(
+    await request("POST", "/api/notifications", key, {
+      send_token: sendToken,
+      ...(sendToken !== null && previewKey !== null
+        ? { preview_key: previewKey }
+        : {}),
+    }),
+  );
 }
 
-export async function logout(key: string): Promise<HostedState> {
-  return hosted(await request("POST", "/api/hosted/logout", key, {}));
+export async function notificationBinding(key: string): Promise<string> {
+  const { binding } = await request("GET", "/api/notifications/binding", key);
+  if (!isBinding(binding)) throw new ServiceError("invalid");
+  return binding;
+}
+
+function notificationQuestion(value: unknown): NotificationQuestion {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("request_id" in value) ||
+    !isRequestId(value.request_id) ||
+    !("mode" in value) ||
+    (value.mode !== "text" &&
+      value.mode !== "boolean" &&
+      value.mode !== "choice")
+  ) {
+    throw new ServiceError("invalid");
+  }
+  return { request_id: value.request_id, mode: value.mode };
+}
+
+/** The engine alone renders the content, including for an image-only reply. */
+export async function notificationPreview(
+  key: string,
+  cursor: bigint,
+): Promise<NotificationAlert> {
+  const value = await request("POST", "/api/notifications/preview", key, {
+    cursor: String(cursor),
+  });
+  const target = notificationTarget(value);
+  const { kind, title, body, scheduled, question, approval } = value;
+  if (
+    target === null ||
+    (kind !== "reply_finished" && kind !== "answer_needed")
+  ) {
+    throw new ServiceError("invalid");
+  }
+  if (
+    typeof title !== "string" ||
+    typeof body !== "string" ||
+    !/^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]{1,96}$/u.test(
+      title,
+    ) ||
+    !/^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]{1,120}$/u.test(
+      body,
+    )
+  ) {
+    throw new ServiceError("invalid");
+  }
+  const asking = kind === "answer_needed";
+  if (
+    (scheduled !== undefined && (scheduled !== true || asking)) ||
+    (question !== undefined && !asking) ||
+    (approval !== undefined &&
+      (approval !== true || !asking || question !== undefined)) ||
+    (target.session_id === CHANNEL_APPROVALS && approval === undefined)
+  ) {
+    throw new ServiceError("invalid");
+  }
+  return {
+    ...target,
+    kind,
+    title,
+    body,
+    ...(scheduled === undefined ? {} : { scheduled }),
+    ...(question === undefined
+      ? {}
+      : { question: notificationQuestion(question) }),
+    ...(approval === undefined ? {} : { approval }),
+  };
 }
