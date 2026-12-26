@@ -1,76 +1,252 @@
 //! croffle app shell: one Tauri window showing the engine-served web UI of
 //! a single trusted engine origin.
 //!
-//! The window never leaves that origin: other navigations, new windows, and
-//! downloads are refused, and so are web permission requests other than
-//! notifications. The page gets no Tauri API except three commands that
-//! keep the device key in the operating system's credential store, and only
-//! when the call comes from the main window showing the engine origin.
+//! The page never leads the window away from that origin: other navigations,
+//! new windows, and downloads are refused, and so are web permission requests
+//! other than notifications. The page gets no Tauri API except three commands
+//! that keep the device key in the credential store of [`keystore`], one
+//! that opens a Composio page in the system browser, two that start and
+//! cancel signing in to an MCP server there, on macOS and iOS two
+//! that ask for the launcher and report that the page has started, on macOS
+//! two that drag and zoom the window, one that presents a local alert, and
+//! one that shows and helps to allow what the screen needs,
+//! on iOS two that match the window to the page's theme and play a haptic,
+//! and on both Apple platforms commands for registration, sharing a preview
+//! key with the engine, and taking a notification tap or a response typed in
+//! a notification.
+//! All require the main window showing the engine origin.
+//!
+//! On macOS and Windows the app stays in the menu bar or tray, and the page
+//! shows, stops, and proposes to start or change the node on this computer,
+//! which the user confirms in a dialog of the system; see `desktop`. There
+//! the shell also keeps how the page looks; see `preferences`.
+//!
+//! On macOS and iOS the user chooses the engine on the launcher, a page
+//! inside the app, by its address or a pairing link. Only that page can name
+//! an engine, and it has no other command; see [`shell`].
 
+pub mod composio;
+#[cfg(any(target_os = "macos", windows, test))]
+mod desktop;
+#[cfg(any(target_vendor = "apple", windows, test))]
+mod file;
+#[cfg(target_os = "ios")]
+pub mod ios;
 pub mod keystore;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "macos", windows, test))]
+mod managed;
+pub mod mcp;
+pub mod notifications;
 pub mod origin;
+#[cfg(any(target_os = "macos", windows, test))]
+mod preferences;
+#[cfg(any(target_vendor = "apple", test))]
+mod server;
+pub mod shell;
 
 use std::sync::Arc;
 
+#[cfg(target_vendor = "apple")]
+use tauri::Webview;
 use tauri::ipc::{CapabilityBuilder, CommandArg, CommandItem, InvokeError};
 use tauri::utils::acl::ExecutionContext;
-use tauri::utils::url::UrlPattern;
 use tauri::webview::{NewWindowResponse, PermissionKind, PermissionResponse};
-use tauri::{Manager, Runtime, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Runtime, State, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_opener::OpenerExt;
 use url::Url;
 use zeroize::Zeroizing;
 
-use keystore::{KeyError, KeyStore};
+use keystore::KeyError;
 use origin::{DEFAULT_ORIGIN, EngineOrigin, OriginError};
+use shell::{Session, Shell};
 
-/// Label of the only window and of its webview.
+#[cfg(target_os = "ios")]
+type AppleNotifications = notifications::Notifications<ios::IosPlugin>;
+#[cfg(target_os = "macos")]
+type AppleNotifications = notifications::Notifications<macos::MacPlugin>;
+
+/// Label of the only window, and of its webview that shows the engine.
 pub const MAIN: &str = "main";
 
 /// The variable that names the engine origin. Read at build time for the
-/// default on every platform and, on desktop, at run time as an override.
+/// default on every platform, which the launcher only suggests, and, on
+/// desktop, at run time as an override.
 pub const ORIGIN_VAR: &str = "CROFFLE_ENGINE_ORIGIN";
 
-/// The key commands, the only commands the engine page may call.
-const COMMANDS: [&str; 3] = ["load_key", "save_key", "clear_key"];
+/// The build-time value of [`ORIGIN_VAR`].
+const BUILT_ORIGIN: Option<&str> = option_env!("CROFFLE_ENGINE_ORIGIN");
 
-/// Rejection of a key command call from anything but the engine page in
-/// the main window.
+/// The shell's own commands on every platform. Some allow the engine page
+/// more: `SERVER_PERMISSIONS`, `WINDOW_PERMISSIONS`, `MACOS_PERMISSIONS`,
+/// `IOS_PERMISSIONS`, `desktop::PERMISSIONS`, and `preferences::PERMISSIONS`.
+const COMMANDS: [&str; 6] = [
+    "load_key",
+    "save_key",
+    "clear_key",
+    "open_composio",
+    "mcp_sign_in",
+    "cancel_mcp_sign_in",
+];
+
+/// Shared by both Apple apps. No command accepts a server address.
+#[cfg(target_vendor = "apple")]
+const SERVER_PERMISSIONS: [&str; 4] = [
+    "allow-show-server-setup",
+    "allow-server-ready",
+    "allow-notification-key",
+    "allow-notification-open",
+];
+
+/// The permissions of the launcher.
+#[cfg(target_vendor = "apple")]
+const LAUNCHER_PERMISSIONS: [&str; 2] = ["allow-server-info", "allow-connect-server"];
+
+/// The Tauri window permissions of every page: dragging the window by the
+/// page's `data-tauri-drag-region` elements and zooming it by a double click
+/// there. The page covers the title bar, which would do both.
+#[cfg(target_os = "macos")]
+const WINDOW_PERMISSIONS: [&str; 2] = [
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+];
+
+/// Unlike the window commands, never granted to the launcher.
+#[cfg(target_os = "macos")]
+const MACOS_PERMISSIONS: [&str; 3] = [
+    "allow-macos-notifications",
+    "allow-macos-notify",
+    "allow-computer-screen-setup",
+];
+
+/// The permissions of the shell's commands that exist on iOS only.
+#[cfg(target_os = "ios")]
+const IOS_PERMISSIONS: [&str; 3] = [
+    "allow-ios-theme",
+    "allow-ios-haptic",
+    "allow-ios-notifications",
+];
+
+/// Marks the page as shown in an app that has `mcp_sign_in`. Runs like the
+/// macOS marker. Not on Android, where no device key can be stored.
+#[cfg(not(target_os = "android"))]
+const MCP_MARKER: &str = "document.documentElement.dataset.croffleMcp = 'true';";
+
+/// How the sign-in page of an MCP server opens. iOS suspends an app soon
+/// after another one comes to the front, and the browser could not come back
+/// to it. The system's Safari view keeps this app in front.
+const SIGN_IN_BROWSER: Option<&str> = if cfg!(target_os = "ios") {
+    Some("inAppBrowser")
+} else {
+    None
+};
+
+/// Marks the page as shown in the macOS app, whose window buttons float
+/// over the page's top left corner. Runs before the page's own scripts, in
+/// the main frame only.
+#[cfg(target_os = "macos")]
+const MACOS_MARKER: &str = "document.documentElement.dataset.croffleMac = 'true';";
+
+/// Marks the page as shown in the iOS app, which has the commands
+/// `ios_theme`, `ios_haptic`, and `ios_notifications`. Runs like the macOS
+/// marker.
+#[cfg(target_os = "ios")]
+const IOS_MARKER: &str = "document.documentElement.dataset.croffleIos = 'true';";
+
+/// Marks the page as shown in an app that lets the user change the engine
+/// with `show_server_setup` and expects `server_ready`. Runs like the macOS
+/// marker.
+#[cfg(target_vendor = "apple")]
+const SERVER_MARKER: &str = "document.documentElement.dataset.croffleServer = 'true';";
+
+/// Marks the page as shown in an app whose launcher takes pairing links, so
+/// that a page without a device key asks for the launcher instead of a token.
+/// Runs like the macOS marker.
+#[cfg(target_vendor = "apple")]
+const PAIRING_MARKER: &str = "document.documentElement.dataset.crofflePairingAddress = 'true';";
+
+/// How long an engine's page may take from its address to `server_ready`
+/// before the launcher comes back.
+#[cfg(target_vendor = "apple")]
+const START_SECONDS: u32 = 12;
+
+/// Rejection of a command call from anything but the page it is meant for,
+/// in the main window, or of one whose page is gone.
 const FORBIDDEN: &str = "forbidden";
+
+/// Rejection of an argument that the command does not take.
+const INVALID: &str = "invalid";
+
+/// Rejection when the system did not do what was asked.
+const UNAVAILABLE: &str = "unavailable";
 
 /// The engine origin: the run-time value of [`ORIGIN_VAR`] when given
 /// (desktop only), else its build-time value, else [`DEFAULT_ORIGIN`].
 pub fn configured_origin(runtime: Option<&str>) -> Result<EngineOrigin, OriginError> {
-    let text = runtime
-        .or(option_env!("CROFFLE_ENGINE_ORIGIN"))
-        .unwrap_or(DEFAULT_ORIGIN);
-    EngineOrigin::parse(text)
+    EngineOrigin::parse(runtime.or(BUILT_ORIGIN).unwrap_or(DEFAULT_ORIGIN))
 }
 
-/// What the key commands trust, kept as managed state.
-struct Engine {
-    origin: EngineOrigin,
-    /// The execution context of the capability granted to the engine page.
-    context: ExecutionContext,
-    keys: KeyStore,
-}
+/// Proof that a command was invoked by the engine page in the main window,
+/// with the session it was invoked in. Commands use that session's engine
+/// only, never the one open later. Extracted before the command body runs; a
+/// refusal rejects the call with `forbidden`.
+struct EngineCaller(Session);
 
-/// Proof that a key command was invoked by the engine page in the main
-/// window. Extracted before the command body runs; a refusal rejects the
-/// call with `forbidden`.
-struct EngineCaller;
+impl EngineCaller {
+    /// Hands out `result` only while the window is still at the engine. An
+    /// answer may reach the page that the window shows by then.
+    fn answer<T, E: From<&'static str>>(&self, result: Result<T, E>) -> Result<T, E> {
+        if self.0.is_open() {
+            result
+        } else {
+            Err(E::from(FORBIDDEN))
+        }
+    }
+}
 
 impl<'de, R: Runtime> CommandArg<'de, R> for EngineCaller {
     fn from_command(item: CommandItem<'de, R>) -> Result<Self, InvokeError> {
         let webview = item.message.webview_ref();
-        let engine = webview
-            .try_state::<Arc<Engine>>()
+        let session = webview
+            .try_state::<Arc<Shell>>()
+            .and_then(|shell| shell.session())
             .ok_or_else(|| InvokeError::from(FORBIDDEN))?;
+        let engine = session.engine();
         let window = webview.window();
         let page = webview.url().ok();
         let granted = item.acl.as_deref().unwrap_or_default();
         let allowed = caller_allowed(
             &engine.origin,
             &engine.context,
+            Caller {
+                webview: webview.label(),
+                window: window.label(),
+                page: page.as_ref(),
+            },
+            granted.iter().map(|command| &command.context),
+        );
+        if allowed {
+            Ok(Self(session))
+        } else {
+            Err(InvokeError::from(FORBIDDEN))
+        }
+    }
+}
+
+/// Proof that a command was invoked by the launcher in the main window. The
+/// commands themselves also check that no engine is open.
+#[cfg(target_vendor = "apple")]
+struct LauncherCaller;
+
+#[cfg(target_vendor = "apple")]
+impl<'de, R: Runtime> CommandArg<'de, R> for LauncherCaller {
+    fn from_command(item: CommandItem<'de, R>) -> Result<Self, InvokeError> {
+        let webview = item.message.webview_ref();
+        let window = webview.window();
+        let page = webview.url().ok();
+        let granted = item.acl.as_deref().unwrap_or_default();
+        let allowed = launcher_allowed(
             Caller {
                 webview: webview.label(),
                 window: window.label(),
@@ -86,7 +262,7 @@ impl<'de, R: Runtime> CommandArg<'de, R> for EngineCaller {
     }
 }
 
-/// Where a key command call came from.
+/// Where a command call came from.
 struct Caller<'a> {
     webview: &'a str,
     window: &'a str,
@@ -94,23 +270,43 @@ struct Caller<'a> {
     page: Option<&'a Url>,
 }
 
-/// Whether a key command call is allowed: the main webview in the main
-/// window, currently showing a page of the engine origin, and authorized by
-/// Tauri through the engine capability alone. Tauri grants that capability
-/// only after matching the IPC request's own origin against the engine
-/// origin, so both the requesting frame and the top-level page are checked.
+/// Whether a command call is allowed: the main webview in the main window,
+/// currently showing a page of the engine origin, and authorized by Tauri
+/// through the engine capability alone. Tauri grants that capability only
+/// after matching the IPC request's own origin against the engine origin,
+/// so both the requesting frame and the top-level page are checked.
 fn caller_allowed<'a>(
     origin: &EngineOrigin,
     context: &ExecutionContext,
     caller: Caller<'_>,
     granted: impl IntoIterator<Item = &'a ExecutionContext>,
 ) -> bool {
-    let mut granted = granted.into_iter().peekable();
-    let through_engine = granted.peek().is_some() && granted.all(|granted| granted == context);
     caller.webview == MAIN
         && caller.window == MAIN
         && caller.page.is_some_and(|page| origin.allows(page))
-        && through_engine
+        && granted_through(context, granted)
+}
+
+/// Whether a command call comes from the launcher: like [`caller_allowed`],
+/// but for the page inside the app, whose calls Tauri authorizes as local.
+#[cfg(any(target_vendor = "apple", test))]
+fn launcher_allowed<'a>(
+    caller: Caller<'_>,
+    granted: impl IntoIterator<Item = &'a ExecutionContext>,
+) -> bool {
+    caller.webview == MAIN
+        && caller.window == MAIN
+        && caller.page.is_some_and(shell::is_launcher)
+        && granted_through(&ExecutionContext::Local, granted)
+}
+
+/// Whether Tauri authorized a call through `context` and nothing else.
+fn granted_through<'a>(
+    context: &ExecutionContext,
+    granted: impl IntoIterator<Item = &'a ExecutionContext>,
+) -> bool {
+    let mut granted = granted.into_iter().peekable();
+    granted.peek().is_some() && granted.all(|granted| granted == context)
 }
 
 /// Runs a credential store operation off the async workers; stores may
@@ -128,31 +324,444 @@ where
 
 /// The stored device key of the engine origin, `null` when there is none.
 #[tauri::command]
-async fn load_key(
-    _caller: EngineCaller,
-    engine: State<'_, Arc<Engine>>,
-) -> Result<Option<String>, String> {
-    let engine = Arc::clone(&engine);
-    blocking(move || engine.keys.load()).await
+async fn load_key(caller: EngineCaller) -> Result<Option<String>, String> {
+    let engine = Arc::clone(caller.0.engine());
+    caller.answer(blocking(move || engine.keys.load()).await)
 }
 
 /// Stores the device key, 64 lowercase hexadecimal characters.
 #[tauri::command]
 async fn save_key(
-    _caller: EngineCaller,
-    engine: State<'_, Arc<Engine>>,
+    caller: EngineCaller,
+    _app: AppHandle,
+    sign_ins: State<'_, mcp::SignIns>,
     key: String,
 ) -> Result<(), String> {
     let key = Zeroizing::new(key);
-    let engine = Arc::clone(&engine);
-    blocking(move || engine.keys.save(&key)).await
+    let engine = Arc::clone(caller.0.engine());
+    let saving = blocking(move || engine.keys.save(&key));
+    #[cfg(any(target_os = "macos", windows, test))]
+    let saving = desktop::change_key(&_app, saving);
+    let saved = saving.await;
+    #[cfg(target_vendor = "apple")]
+    if saved.is_ok() && _app.state::<Arc<Shell>>().settle(&caller.0, true) {
+        // The key counts, also when the address cannot be written.
+        let _ = keep(&_app, &caller.0);
+    }
+    sign_ins.cancel_all();
+    caller.answer(saved)
 }
 
-/// Removes the device key; succeeds when there is none.
+/// Removes the device key; succeeds when there is none. Also stops and forgets
+/// the node on this computer, which belongs to that device.
 #[tauri::command]
-async fn clear_key(_caller: EngineCaller, engine: State<'_, Arc<Engine>>) -> Result<(), String> {
-    let engine = Arc::clone(&engine);
-    blocking(move || engine.keys.clear()).await
+async fn clear_key(
+    caller: EngineCaller,
+    _app: AppHandle,
+    sign_ins: State<'_, mcp::SignIns>,
+) -> Result<(), String> {
+    let engine = Arc::clone(caller.0.engine());
+    let clearing = async {
+        #[cfg(target_vendor = "apple")]
+        // Not from an engine that has not replaced the previous one.
+        if caller.0.settled().await {
+            // Do not let a failure in the shared store keep a device paired.
+            let _ = _app.state::<AppleNotifications>().disconnect().await;
+        }
+        blocking(move || engine.keys.clear()).await?;
+        #[cfg(any(target_os = "macos", windows, test))]
+        desktop::forget(&_app, &caller.0).await?;
+        Ok::<_, String>(())
+    };
+    #[cfg(any(target_os = "macos", windows, test))]
+    let clearing = desktop::change_key(&_app, clearing);
+    let cleared = clearing.await;
+    // Only now: a sign-in that begins later finds no key.
+    sign_ins.cancel_all();
+    caller.answer(cleared)
+}
+
+/// Opens a Composio page in the system browser, only one that
+/// [`composio::page`] allows. Rejects with a fixed code: the opener's own
+/// error can contain the address.
+#[tauri::command]
+async fn open_composio(
+    _caller: EngineCaller,
+    app: AppHandle,
+    url: String,
+) -> Result<(), &'static str> {
+    let page = composio::page(&url).ok_or(INVALID)?;
+    if open_page(app, page, None).await {
+        Ok(())
+    } else {
+        Err(UNAVAILABLE)
+    }
+}
+
+/// Hands `page` to the system; whether it took it. Drops the opener's own
+/// error, which can contain the address.
+async fn open_page(app: AppHandle, page: Url, with: Option<&'static str>) -> bool {
+    // Off the async workers: the opener waits for the system's launcher.
+    tauri::async_runtime::spawn_blocking(move || app.opener().open_url(page, with))
+        .await
+        .is_ok_and(|opened| opened.is_ok())
+}
+
+/// Starts signing in to an MCP server and opens its page in the system
+/// browser; see [`mcp`]. Returns once the browser has it. The page asks the
+/// engine how the sign-in ended.
+#[tauri::command]
+async fn mcp_sign_in(
+    caller: EngineCaller,
+    app: AppHandle,
+    sign_ins: State<'_, mcp::SignIns>,
+    request: serde_json::Value,
+) -> Result<(), &'static str> {
+    let request = mcp::Request::parse(request).ok_or(INVALID)?;
+    // Before the key is read, so that `clear_key` also ends this one.
+    let sign_in = sign_ins.begin(request.id())?;
+    let engine = Arc::clone(caller.0.engine());
+    let key = blocking(move || engine.keys.load())
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .map(Zeroizing::new)
+        .ok_or(mcp::UNAUTHORIZED)?;
+    let open = |page| open_page(app, page, SIGN_IN_BROWSER);
+    let started = sign_in.start(caller.0.clone(), key, request, open).await;
+    caller.answer(started)
+}
+
+/// Stops waiting for the browser; the page also cancels at the engine.
+#[tauri::command]
+async fn cancel_mcp_sign_in(
+    _caller: EngineCaller,
+    sign_ins: State<'_, mcp::SignIns>,
+    id: String,
+) -> Result<(), &'static str> {
+    sign_ins.cancel(&id);
+    Ok(())
+}
+
+/// What the launcher shows.
+#[cfg(target_vendor = "apple")]
+#[tauri::command]
+async fn server_info(
+    _caller: LauncherCaller,
+    shell: State<'_, Arc<Shell>>,
+) -> Result<shell::ServerInfo, &'static str> {
+    shell.info().ok_or(FORBIDDEN)
+}
+
+/// Checks that a croffle engine answers at `address` and opens its page, with
+/// the token if `address` is a pairing link; see [`server::admit`]. A later
+/// call replaces one that is still running. Only the origin is remembered,
+/// once the page has started and this device is paired; see [`keep`].
+#[cfg(target_vendor = "apple")]
+#[tauri::command]
+async fn connect_server(
+    _caller: LauncherCaller,
+    app: AppHandle,
+    shell: State<'_, Arc<Shell>>,
+    address: String,
+) -> Result<(), &'static str> {
+    let address = Zeroizing::new(address);
+    let attempt = shell.attempt().ok_or(FORBIDDEN)?;
+    let address = server::admit(&shell, attempt, &address).await?;
+    let (page, offer) = (address.page(), address.pairs());
+    let grant = |origin: &EngineOrigin| app.add_capability(engine_capability(origin)).is_ok();
+    let session = shell
+        .open(attempt, address.origin, offer, grant)
+        .ok_or(UNAVAILABLE)?;
+    if !show(&app, page.as_str()) {
+        expire(&app, &session);
+        return Err(UNAVAILABLE);
+    }
+    expect_start(app, session);
+    Ok(())
+}
+
+/// Shows the launcher so that the user can change the engine or, with
+/// `pairing`, enter a pairing link for this one. Takes no address: an engine's
+/// page cannot choose the next one.
+#[cfg(target_vendor = "apple")]
+#[tauri::command]
+async fn show_server_setup(
+    caller: EngineCaller,
+    app: AppHandle,
+    shell: State<'_, Arc<Shell>>,
+    pairing: Option<shell::Pairing>,
+) -> Result<(), &'static str> {
+    if !shell.leave(&caller.0, pairing) {
+        return Ok(());
+    }
+    // The node stops before the window can open another engine.
+    #[cfg(target_os = "macos")]
+    desktop::revoke(&app);
+    if show(&app, shell::LAUNCHER) {
+        Ok(())
+    } else {
+        Err(UNAVAILABLE)
+    }
+}
+
+/// The engine's page has started, so it stays. If this device is not paired
+/// with a new engine yet, `save_key` settles the session instead.
+#[cfg(target_vendor = "apple")]
+#[tauri::command]
+async fn server_ready(
+    caller: EngineCaller,
+    app: AppHandle,
+    shell: State<'_, Arc<Shell>>,
+) -> Result<(), &'static str> {
+    let session = caller.0;
+    if shell.started(&session) && server::settle(&shell, &session).await {
+        keep(&app, &session)?;
+    }
+    Ok(())
+}
+
+/// Makes the engine of `session`, which has just settled, the one that the
+/// next start connects to, and ends the notifications of an earlier one.
+#[cfg(target_vendor = "apple")]
+fn keep(app: &AppHandle, session: &Session) -> Result<(), &'static str> {
+    // Not awaited: it may wait for the gateway.
+    tauri::async_runtime::spawn({
+        let (app, session) = (app.clone(), session.clone());
+        async move {
+            let notifications = app.state::<AppleNotifications>();
+            tokio::select! {
+                biased;
+                () = session.closed() => {}
+                () = notifications.adopt(&session.engine().origin) => {}
+            }
+        }
+    });
+    let dir = config_dir(app).map_err(|_| UNAVAILABLE)?;
+    app.state::<Arc<Shell>>()
+        .remember(session, |origin| server::save(&dir, origin))
+}
+
+/// Where the saved server and the page's preferences are. A Mac signed for
+/// the shared iOS APNs topic has a different bundle ID, but must find what the
+/// original Mac app saved.
+#[cfg(any(target_vendor = "apple", windows, test))]
+fn config_dir(app: &AppHandle) -> tauri::Result<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    if app.config().identifier == "app.croffle.client" {
+        return Ok(app.path().config_dir()?.join("dev.croffle.client"));
+    }
+    app.path().app_config_dir()
+}
+
+/// Loads `url` in the main webview; `false` when that is not possible.
+#[cfg(target_vendor = "apple")]
+fn show(app: &AppHandle, url: &str) -> bool {
+    let Ok(url) = Url::parse(url) else {
+        return false;
+    };
+    app.get_webview_window(MAIN)
+        .is_some_and(|main| main.navigate(url).is_ok())
+}
+
+/// Ends `session` if its page has not started, and the node with it.
+#[cfg(target_vendor = "apple")]
+fn expire(app: &AppHandle, session: &Session) -> bool {
+    let expired = app.state::<Arc<Shell>>().expire(session);
+    #[cfg(target_os = "macos")]
+    if expired {
+        desktop::revoke(app);
+    }
+    expired
+}
+
+/// Brings the launcher back if the page of `session` does not start in time,
+/// for whatever reason: WebKit's load errors do not reach the shell.
+#[cfg(target_vendor = "apple")]
+fn expect_start(app: AppHandle, session: Session) {
+    tauri::async_runtime::spawn(async move {
+        // In steps, so that hardly any of the time passes while iOS has
+        // suspended the app.
+        for _ in 0..START_SECONDS {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        if expire(&app, &session) {
+            show(&app, shell::LAUNCHER);
+        }
+    });
+}
+
+/// Loads the page again after the system ended its process, which iOS does to
+/// save memory. Falls back to the launcher like a first load.
+#[cfg(target_vendor = "apple")]
+fn recover(webview: &Webview) {
+    if webview.label() != MAIN {
+        let _ = webview.reload();
+        return;
+    }
+    let app = webview.app_handle();
+    match app.state::<Arc<Shell>>().restart() {
+        shell::Restart::Launcher => {
+            show(app, shell::LAUNCHER);
+        }
+        shell::Restart::Engine { session, started } => {
+            // Reloading keeps the user's place, but needs a page. If it fails,
+            // the page does not start.
+            if started {
+                let _ = webview.reload();
+            } else {
+                show(app, session.engine().origin.url().as_str());
+            }
+            expect_start(app.clone(), session);
+        }
+    }
+}
+
+/// Matches the window, its background, and the keyboard to the page's theme.
+#[cfg(target_os = "ios")]
+#[tauri::command]
+async fn ios_theme(
+    _caller: EngineCaller,
+    plugin: State<'_, ios::IosPlugin>,
+    dark: bool,
+) -> Result<(), &'static str> {
+    plugin.set_theme(dark).await.map_err(|_| UNAVAILABLE)
+}
+
+/// Plays one of the haptics in [`ios::HAPTICS`].
+#[cfg(target_os = "ios")]
+#[tauri::command]
+async fn ios_haptic(
+    _caller: EngineCaller,
+    plugin: State<'_, ios::IosPlugin>,
+    kind: String,
+) -> Result<(), &'static str> {
+    if !ios::HAPTICS.contains(&kind.as_str()) {
+        return Err(INVALID);
+    }
+    plugin.haptic(&kind).await.map_err(|_| UNAVAILABLE)
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+async fn ios_notifications(
+    caller: EngineCaller,
+    notifications: State<'_, AppleNotifications>,
+    action: notifications::Action,
+    gateway: String,
+) -> Result<notifications::Settings, &'static str> {
+    apple_notifications(caller, &notifications, action, &gateway).await
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+async fn macos_notifications(
+    caller: EngineCaller,
+    notifications: State<'_, AppleNotifications>,
+    action: notifications::Action,
+    gateway: String,
+) -> Result<notifications::Settings, &'static str> {
+    apple_notifications(caller, &notifications, action, &gateway).await
+}
+
+/// All arguments of `macos_notify` together. Anything malformed rejects the
+/// call with `invalid`.
+#[cfg(target_os = "macos")]
+struct LiveAlert(notifications::Alert);
+
+#[cfg(target_os = "macos")]
+impl<'de, R: Runtime> CommandArg<'de, R> for LiveAlert {
+    fn from_command(item: CommandItem<'de, R>) -> Result<Self, InvokeError> {
+        match item.message.payload() {
+            tauri::ipc::InvokeBody::Json(arguments) => notifications::Alert::from_page(arguments),
+            tauri::ipc::InvokeBody::Raw(_) => None,
+        }
+        .map(Self)
+        .ok_or_else(|| InvokeError::from(INVALID))
+    }
+}
+
+/// Presents a bounded live alert; never asks for permission or registers.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+async fn macos_notify(
+    caller: EngineCaller,
+    notifications: State<'_, AppleNotifications>,
+    alert: LiveAlert,
+) -> Result<(), &'static str> {
+    let work = notifications.notify(&caller.0.engine().origin, alert.0);
+    while_open(&caller, work).await
+}
+
+/// The extension key goes only to the active engine, never the launcher.
+#[cfg(target_vendor = "apple")]
+#[tauri::command]
+async fn notification_key(
+    caller: EngineCaller,
+    notifications: State<'_, AppleNotifications>,
+    binding: String,
+) -> Result<Option<String>, &'static str> {
+    let work = notifications.preview_key(&caller.0.engine().origin, &binding, now());
+    while_open(&caller, work).await
+}
+
+/// Takes the oldest pending tap or typed response once. A warm wake signal
+/// itself contains no data.
+#[cfg(target_vendor = "apple")]
+#[tauri::command]
+async fn notification_open(
+    caller: EngineCaller,
+    notifications: State<'_, AppleNotifications>,
+) -> Result<Option<notifications::Open>, &'static str> {
+    let work = notifications.take_open(&caller.0.engine().origin);
+    while_open(&caller, work).await
+}
+
+#[cfg(target_vendor = "apple")]
+fn now() -> u64 {
+    // A clock before 1970 only makes a registration look old.
+    std::time::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |time| time.as_secs())
+}
+
+#[cfg(target_vendor = "apple")]
+async fn while_open<T>(
+    caller: &EngineCaller,
+    work: impl Future<Output = Result<T, notifications::Failure>>,
+) -> Result<T, &'static str> {
+    if !caller.0.settled().await {
+        return Err(FORBIDDEN);
+    }
+    tokio::select! {
+        biased;
+        () = caller.0.closed() => Err(FORBIDDEN),
+        result = work => caller.answer(result.map_err(notifications::Failure::code)),
+    }
+}
+
+/// The previous server keeps its registration until this one takes its place.
+/// Never return a token to a session that was left.
+#[cfg(target_vendor = "apple")]
+async fn apple_notifications(
+    caller: EngineCaller,
+    notifications: &AppleNotifications,
+    action: notifications::Action,
+    gateway: &str,
+) -> Result<notifications::Settings, &'static str> {
+    let origin = &caller.0.engine().origin;
+    #[cfg(target_os = "ios")]
+    let work = notifications.run(origin, action, gateway, now());
+    #[cfg(target_os = "macos")]
+    let work = notifications.run_mac(origin, action, gateway, now());
+    if action != notifications::Action::Disable {
+        return while_open(&caller, work).await;
+    }
+    if !caller.0.settled().await {
+        // This server has none to turn off; the previous one's stay.
+        return caller.answer(Ok(notifications::Settings::default()));
+    }
+    // Once started, finish even if the user leaves: they want alerts off.
+    caller.answer(work.await.map_err(notifications::Failure::code))
 }
 
 /// Starts the shell; on failure prints the reason and exits with status 1.
@@ -164,57 +773,232 @@ pub fn run() {
     }
 }
 
+/// The capability of the page of the engine at `origin`, and of no other page.
+/// Names no window: that would include every webview in it.
+fn engine_capability(origin: &EngineOrigin) -> CapabilityBuilder {
+    let capability = CapabilityBuilder::new("engine")
+        .remote(origin.ipc_pattern().to_owned())
+        .local(false)
+        .webview(MAIN);
+    let capability = COMMANDS
+        .map(|command| format!("allow-{}", command.replace('_', "-")))
+        .into_iter()
+        .fold(capability, CapabilityBuilder::permission);
+    #[cfg(target_vendor = "apple")]
+    let capability = SERVER_PERMISSIONS
+        .into_iter()
+        .fold(capability, CapabilityBuilder::permission);
+    #[cfg(target_os = "macos")]
+    let capability = WINDOW_PERMISSIONS
+        .into_iter()
+        .chain(MACOS_PERMISSIONS)
+        .fold(capability, CapabilityBuilder::permission);
+    #[cfg(any(target_os = "macos", windows, test))]
+    let capability = desktop::PERMISSIONS
+        .into_iter()
+        .chain(preferences::PERMISSIONS)
+        .fold(capability, CapabilityBuilder::permission);
+    #[cfg(target_os = "ios")]
+    let capability = IOS_PERMISSIONS
+        .into_iter()
+        .fold(capability, CapabilityBuilder::permission);
+    capability
+}
+
+/// The capability of the launcher, and of no page from an engine. Names no
+/// window, like [`engine_capability`].
+#[cfg(target_vendor = "apple")]
+fn launcher_capability() -> CapabilityBuilder {
+    let capability = CapabilityBuilder::new("launcher").local(true).webview(MAIN);
+    let capability = LAUNCHER_PERMISSIONS
+        .into_iter()
+        .fold(capability, CapabilityBuilder::permission);
+    #[cfg(target_os = "macos")]
+    let capability = WINDOW_PERMISSIONS
+        .into_iter()
+        .fold(capability, CapabilityBuilder::permission);
+    capability
+}
+
 fn start() -> Result<(), String> {
-    let origin = configured_origin(runtime_origin()?.as_deref())
-        .map_err(|error| format!("invalid {ORIGIN_VAR}: {error}"))?;
-    let pattern: UrlPattern = origin
-        .ipc_pattern()
-        .parse()
-        .map_err(|_| format!("invalid {ORIGIN_VAR}: not usable as an IPC origin"))?;
-    let engine = Arc::new(Engine {
-        keys: KeyStore::new(origin.as_str()),
-        context: ExecutionContext::Remote { url: pattern },
-        origin,
-    });
-    tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![load_key, save_key, clear_key])
+    let runtime = runtime_origin()?;
+    let invalid = |error: OriginError| format!("invalid {ORIGIN_VAR}: {error}");
+    #[cfg(not(target_vendor = "apple"))]
+    let shell = Shell::fixed(configured_origin(runtime.as_deref()).map_err(invalid)?)
+        .ok_or_else(|| format!("invalid {ORIGIN_VAR}: not usable as an IPC origin"))?;
+    #[cfg(target_vendor = "apple")]
+    let parse = |text: &str| EngineOrigin::parse(text).map_err(invalid);
+    #[cfg(target_vendor = "apple")]
+    let chosen = runtime.as_deref().map(parse).transpose()?;
+    #[cfg(target_vendor = "apple")]
+    let hint = BUILT_ORIGIN.map(parse).transpose()?;
+    #[cfg(target_vendor = "apple")]
+    let gateway =
+        notifications::gateway_origin(option_env!("CROFFLE_GATEWAY_URL").filter(|v| !v.is_empty()))
+            .map_err(|error| format!("invalid CROFFLE_GATEWAY_URL: {error}"))?;
+    let builder = tauri::Builder::default();
+    // The first plugin: a second start shows the running app and ends here.
+    #[cfg(any(target_os = "macos", windows, test))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        desktop::show(app);
+    }));
+    #[cfg(target_vendor = "apple")]
+    let builder = builder.on_web_content_process_terminate(recover);
+    // Register before UIApplicationMain: a cold tap arrives with the scene
+    // that creates the first webview, not necessarily after it exists.
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(ios::init());
+    let app = builder
+        // Used from Rust only: the engine page gets none of the plugin's
+        // commands, and links in the page are left alone.
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![
+            load_key,
+            save_key,
+            clear_key,
+            open_composio,
+            mcp_sign_in,
+            cancel_mcp_sign_in,
+            #[cfg(target_vendor = "apple")]
+            server_info,
+            #[cfg(target_vendor = "apple")]
+            connect_server,
+            #[cfg(target_vendor = "apple")]
+            show_server_setup,
+            #[cfg(target_vendor = "apple")]
+            server_ready,
+            #[cfg(target_vendor = "apple")]
+            notification_key,
+            #[cfg(target_vendor = "apple")]
+            notification_open,
+            #[cfg(target_os = "ios")]
+            ios_theme,
+            #[cfg(target_os = "ios")]
+            ios_haptic,
+            #[cfg(target_os = "ios")]
+            ios_notifications,
+            #[cfg(target_os = "macos")]
+            macos_notifications,
+            #[cfg(target_os = "macos")]
+            macos_notify,
+            #[cfg(target_os = "macos")]
+            desktop::screen::computer_screen_setup,
+            #[cfg(any(target_os = "macos", windows, test))]
+            desktop::computer_info,
+            #[cfg(any(target_os = "macos", windows, test))]
+            desktop::computer_start,
+            #[cfg(any(target_os = "macos", windows, test))]
+            desktop::computer_stop,
+            #[cfg(any(target_os = "macos", windows, test))]
+            desktop::computer_cancel,
+            #[cfg(any(target_os = "macos", windows, test))]
+            preferences::load_preferences,
+            #[cfg(any(target_os = "macos", windows, test))]
+            preferences::save_preferences
+        ])
         .setup(move |app| {
-            let capability = COMMANDS.iter().fold(
-                CapabilityBuilder::new("engine")
-                    .remote(engine.origin.ipc_pattern().to_owned())
-                    .local(false)
-                    .window(MAIN)
-                    .webview(MAIN),
-                |capability, command| {
-                    capability.permission(format!("allow-{}", command.replace('_', "-")))
-                },
-            );
-            app.add_capability(capability)?;
-            let url = engine.origin.url().clone();
-            let navigation = engine.origin.clone();
-            let permissions = engine.origin.clone();
-            app.manage(engine);
-            WebviewWindowBuilder::new(app, MAIN, WebviewUrl::External(url))
+            #[cfg(target_vendor = "apple")]
+            let shell = {
+                app.add_capability(launcher_capability())?;
+                let saved = server::load(&config_dir(app.handle())?);
+                Shell::launcher(chosen.as_ref(), saved, hint.as_ref())
+            };
+            let shell = Arc::new(shell);
+            let initial = shell.session();
+            let page = match &initial {
+                Some(session) => {
+                    let origin = &session.engine().origin;
+                    app.add_capability(engine_capability(origin))?;
+                    WebviewUrl::External(origin.url().clone())
+                }
+                None => WebviewUrl::App("index.html".into()),
+            };
+            // Before the window, whose webview the plugin gets on creation.
+            #[cfg(target_os = "ios")]
+            {
+                let phone = app.state::<ios::IosPlugin>().inner().clone();
+                app.manage(notifications::Notifications::new(phone, gateway));
+            }
+            let navigation = Arc::clone(&shell);
+            let permissions = Arc::clone(&shell);
+            app.manage(shell);
+            app.manage(mcp::SignIns::default());
+            #[cfg(any(target_os = "macos", windows, test))]
+            {
+                app.manage(desktop::Desktop::new());
+                app.manage(preferences::Turns::default());
+            }
+            let window = WebviewWindowBuilder::new(app, MAIN, page)
                 .title("croffle")
-                .inner_size(1280.0, 800.0)
-                .min_inner_size(360.0, 560.0)
                 .incognito(true)
                 .disable_drag_drop_handler()
                 .on_navigation(move |url| navigation.allows(url))
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .on_download(|_, _| false)
                 .on_permission_request(move |webview, kind| {
-                    let engine_page = webview.url().is_ok_and(|page| permissions.allows(&page));
+                    let engine_page = permissions.session().is_some_and(|session| {
+                        let origin = &session.engine().origin;
+                        webview.url().is_ok_and(|page| origin.allows(&page))
+                    });
                     match kind {
                         PermissionKind::Notifications if engine_page => PermissionResponse::Default,
                         _ => PermissionResponse::Deny,
                     }
-                })
-                .build()?;
+                });
+            #[cfg(not(target_os = "android"))]
+            let window = window.initialization_script(MCP_MARKER);
+            // iOS would make the window exactly this large instead of filling
+            // the screen, leaving most of the page outside it.
+            #[cfg(desktop)]
+            let window = window
+                .inner_size(1280.0, 800.0)
+                .min_inner_size(360.0, 560.0);
+            // The page fills the whole window; the system still draws the
+            // window buttons and handles resizing and full screen.
+            #[cfg(target_os = "macos")]
+            let window = window
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true)
+                .initialization_script(MACOS_MARKER)
+                .initialization_script(desktop::screen::MARKER);
+            #[cfg(target_vendor = "apple")]
+            let window = window
+                .initialization_script(SERVER_MARKER)
+                .initialization_script(PAIRING_MARKER);
+            #[cfg(any(target_os = "macos", windows, test))]
+            let window = window
+                .initialization_script(desktop::MARKER)
+                .initialization_script(preferences::MARKER)
+                .on_page_load(|window, page| desktop::loaded(window.as_ref(), &page));
+            // No bar with arrows and a check mark above the keyboard.
+            #[cfg(target_os = "ios")]
+            let window = window
+                .with_input_accessory_view_builder(|_| None)
+                .initialization_script(IOS_MARKER);
+            window.build()?;
+            #[cfg(any(target_os = "macos", windows, test))]
+            desktop::install(app.handle());
+            #[cfg(target_vendor = "apple")]
+            if let Some(session) = initial {
+                expect_start(app.handle().clone(), session);
+            }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .map_err(|error| format!("cannot start: {error}"))
+        .build(tauri::generate_context!())
+        .map_err(|error| format!("cannot start: {error}"))?;
+    // Install the Mac delegate before AppKit finishes launching, including
+    // when a tap on an old local alert is what launched this process.
+    #[cfg(target_os = "macos")]
+    app.manage(macos::MacPlugin::install(app.handle(), gateway));
+    #[cfg(any(target_os = "macos", windows, test))]
+    app.run(|app, event| desktop::on_event(app, &event));
+    #[cfg(not(any(target_os = "macos", windows, test)))]
+    app.run(|_, _| {});
+    Ok(())
 }
 
 /// The run-time engine origin override; desktop only, since mobile apps get
@@ -236,6 +1020,8 @@ fn runtime_origin() -> Result<Option<String>, String> {
 
 #[cfg(test)]
 mod tests {
+    use tauri::utils::url::UrlPattern;
+
     use super::*;
 
     fn engine_at(text: &str) -> (EngineOrigin, ExecutionContext) {
@@ -358,6 +1144,40 @@ mod tests {
             caller(MAIN, MAIN, &home),
             [&other_port]
         ));
+    }
+
+    #[test]
+    fn only_the_launcher_in_the_main_window_through_the_local_capability_is_allowed() {
+        let launcher = page(shell::LAUNCHER);
+        let local = ExecutionContext::Local;
+        let remote = engine().1;
+        let main = || caller(MAIN, MAIN, &launcher);
+        assert!(launcher_allowed(main(), [&local]));
+        for (webview, window) in [("other", MAIN), (MAIN, "other")] {
+            let elsewhere = caller(webview, window, &launcher);
+            assert!(!launcher_allowed(elsewhere, [&local]));
+        }
+        let none: [&ExecutionContext; 0] = [];
+        assert!(!launcher_allowed(main(), none));
+        assert!(!launcher_allowed(main(), [&remote]));
+        assert!(!launcher_allowed(main(), [&local, &remote]));
+        let engine_page = page("http://127.0.0.1:8080/");
+        let at_engine = caller(MAIN, MAIN, &engine_page);
+        assert!(!launcher_allowed(at_engine, [&local]));
+    }
+
+    #[test]
+    fn an_answer_for_an_engine_that_was_left_is_withheld() {
+        let shell = Shell::launcher(None, None, None);
+        let attempt = shell.attempt().expect("attempt");
+        let session = shell
+            .open(attempt, engine().0, false, |_| true)
+            .expect("session");
+        let caller = EngineCaller(session.clone());
+        let answer = || caller.answer(Ok::<_, String>("key"));
+        assert_eq!(answer(), Ok("key"));
+        assert!(shell.leave(&session, None));
+        assert_eq!(answer(), Err(FORBIDDEN.to_owned()));
     }
 
     #[test]

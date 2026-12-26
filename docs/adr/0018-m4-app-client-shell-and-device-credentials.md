@@ -36,6 +36,49 @@
   the screen floats over the open chat instead of a right panel. The
   three levels, the viewer, and the relay are unchanged. The text below
   is unchanged.
+- Note (2026-12-22): the proposed
+  [0095](0095-composio-pages-from-the-app-window.md) amends item 6: the
+  shell gets one more command, which opens only Composio's key pages and
+  sign-in links in the system's browser. Its trust in the page and what it
+  refuses are unchanged. The text below is unchanged.
+- Note (2026-12-22): the proposed
+  [0107](0107-phone-notifications-without-an-account.md) amends item 6:
+  on iOS the shell gets one more command, `ios_notifications`, which turns
+  notifications on and off for that phone. The text below is unchanged.
+- Note (2026-12-22): the proposed
+  [0114](0114-choose-the-server-in-the-iphone-and-mac-app.md) amends item 6:
+  on iOS and macOS the user chooses the engine's address on a setup screen
+  inside the app, and `CROFFLE_ENGINE_ORIGIN` at build time is only a
+  suggestion there. What counts as a valid origin, one trusted origin at a
+  time, and a key per origin are unchanged, and so are the other platforms.
+  The text below is unchanged.
+- Note (2026-12-23): the proposed
+  [0127](0127-notifications-on-mac-iphone-and-web.md) amends items 4 and 6:
+  a browser can remember its notification choice and the Mac shell gains
+  `macos_notifications` and `macos_notify`.
+- Note (2026-12-23): the proposed
+  [0130](0130-notification-previews-and-opening-the-chat.md) amends item 6
+  for the Apple preview key and notification clicks. Browsers and systems
+  may retain displayed notifications; this adds no web storage of chats.
+- Note (2026-12-24): the proposed
+  [0134](0134-mcp-sign-in-from-the-app-window.md) amends item 6: the shell
+  gets `mcp_sign_in` and `cancel_mcp_sign_in`, which open the sign-in page of
+  a registered MCP server in the system's browser (on iOS its Safari view)
+  and take its callback on `127.0.0.1`. The text below is unchanged.
+- Note (2026-12-24): [0143](0143-nodes-with-everything-on-by-default.md)
+  (accepted) amends item 6 on macOS and Windows: the one window can show a
+  page of the app's own over the engine's page, for the node on this computer.
+  The text below is unchanged.
+- Note (2026-12-24): the proposed
+  [0146](0146-desktop-node-uses-the-home-folder-and-the-web-ui.md)
+  replaces that page with a dialog of the web app, which may ask the app for
+  the state of that node and to start, stop, or cancel it. All but stopping
+  need a confirmation of the operating system. The text below is unchanged.
+- Note (2026-12-24): the proposed
+  [0150](0150-mac-app-without-the-keychain-and-saved-view-settings.md)
+  supersedes item 4 on macOS only: the device key is in a private file, not in
+  the Keychain. It also amends item 6 on macOS and Windows with two commands
+  for three view settings. The text below is unchanged.
 
 ## Context
 
