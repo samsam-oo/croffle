@@ -1,26 +1,35 @@
-//! The bots' own browsers on nodes: which actions exist, who may act, and
-//! the calls of the node's `browser` tool.
+//! The bots' own browsers: which actions exist, who may act, and the calls
+//! of the `browser` tool.
 //!
-//! A browser session belongs to one bot on one node; the engine alone picks
-//! the bot in `{"bot_id":n,"action":{…}}`. The agent ([`Hub::browser`]) and
-//! the live viewer ([`crate::browser`]) use the same session, each with its
-//! own set of [`Action`]s.
+//! A browser is the engine's own one, the default, or that of a paired node
+//! ([`Target`]). The default browser is the `croffle-browser` service behind
+//! a private Unix socket ([`service`]): it is no device and no node, so it
+//! has no pairing, grant, or link. Nothing here ever picks a target or
+//! replaces one that is unavailable with another.
+//!
+//! A browser session belongs to one bot on one target; the engine alone
+//! picks the bot in `{"bot_id":n,"action":{…}}`. The agent
+//! ([`Hub::browser`]) and the live viewer ([`crate::browser`]) use the same
+//! session, each with its own set of [`Action`]s.
 //!
 //! Only one side acts at a time. The agent's calls share the session; a
 //! viewer's [`Control`] excludes them. Taking control refuses new agent
 //! calls at once, waits until those already sent have settled, and fails
-//! while another viewer has it. A sent call holds its side until the node
-//! answered or its link ended, for at most [`SETTLE_TIMEOUT`], even when
-//! nobody waits for it any more, so an abandoned action never overlaps the
-//! other side's. Watching takes no side.
+//! while another viewer has it. A sent call holds its side until the browser
+//! answered or the connection to it ended, for at most [`SETTLE_TIMEOUT`],
+//! even when nobody waits for it any more, so an abandoned action never
+//! overlaps the other side's. Watching takes no side.
 //!
 //! After a viewer had control the page may be another one. The agent must
 //! look at it ([`Action::observes`]) before it may act on it again.
 //!
-//! The gate lives in the engine process that holds the node's link, like
-//! the rest of the [`Hub`].
+//! The gate lives in one engine process, the one that holds a node's link,
+//! like the rest of the [`Hub`].
+
+mod service;
 
 use std::future::ready;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -32,27 +41,42 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, oneshot};
 use tokio::time;
 use url::Url;
 
-use super::{Answer, Hub, TASK_TIMEOUT, ToolOutput, captured};
+use super::{Hub, Shared, TASK_TIMEOUT, ToolOutput, captured};
 use crate::Fault;
 use crate::auth::{Auth, Kind};
 use crate::node_wire::BROWSER;
+
+pub(super) use service::Service;
+
+/// Socket of the `croffle-browser` service in the engine's container; the
+/// running engine builds its hub with it ([`Hub::with_browser_socket`]).
+pub const SOCKET: &str = "/cache/croffle-browser/control.sock";
 
 /// Time a sent call may hold its side of a session.
 pub const SETTLE_TIMEOUT: Duration = Duration::from_secs(40);
 /// Time a viewer waits for the agent's sent calls before it gets control.
 pub const TAKE_TIMEOUT: Duration = Duration::from_secs(45);
-/// Frames viewers may await per node; more are `Limited`, so watching
+/// Frames viewers may await per target; more are `Limited`, so watching
 /// always leaves task slots for the bots.
 pub const MAX_FRAMES: usize = 2;
 
-/// Longest URL, in bytes; the node takes no longer one.
+/// Where a bot's browser runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Target {
+    /// The engine's own browser service, which is not a node.
+    Default,
+    /// The paired node with this ID, only when asked for by it.
+    Node(i64),
+}
+
+/// Longest URL, in bytes; the tool takes no longer one.
 const MAX_URL: usize = 4096;
 /// Longest key name, in bytes.
 const MAX_KEY: usize = 64;
 /// Most digits of an element reference.
 const MAX_REF_DIGITS: usize = 9;
 
-/// One browser action, as the node's `browser` tool takes it. Not `Debug`:
+/// One browser action, as the `browser` tool takes it. Not `Debug`:
 /// it may hold what a person typed.
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -187,7 +211,7 @@ fn is_ref(target: &str) -> bool {
     })
 }
 
-/// Who acts in one bot's browser on one node.
+/// Who acts in one bot's browser on one target.
 #[derive(Default)]
 pub(super) struct Session {
     /// A viewer has control or waits for it.
@@ -216,10 +240,10 @@ impl Session {
     }
 }
 
-/// A viewer's exclusive control of one bot's browser on one node; dropping
+/// A viewer's exclusive control of one bot's browser on one target; dropping
 /// it, and every call sent with it, lets the agent act again.
 pub(crate) struct Control {
-    node: i64,
+    target: Target,
     bot: i64,
     // Declared before `_held`, so that it is free once the session shows as
     // not held.
@@ -236,22 +260,32 @@ impl Drop for Held {
     }
 }
 
-/// A frame a viewer awaits from `node`.
+/// A frame a viewer awaits from `target`.
 struct Watching {
     hub: Hub,
-    node: i64,
+    target: Target,
 }
 
 impl Drop for Watching {
     fn drop(&mut self) {
         let mut table = self.hub.table();
-        if let Some(count) = table.watching.get_mut(&self.node) {
+        if let Some(count) = table.watching.get_mut(&self.target) {
             *count -= 1;
             if *count == 0 {
-                table.watching.remove(&self.node);
+                table.watching.remove(&self.target);
             }
         }
     }
+}
+
+/// The browser's raw answer to one call.
+struct Answer {
+    /// The JSON-RPC ID of the call.
+    id: u64,
+    /// The node and the link that answered; none for the default browser.
+    link: Option<(i64, u64)>,
+    text: String,
+    data: Vec<u8>,
 }
 
 /// What a viewer sees of a browser session.
@@ -276,58 +310,103 @@ pub(crate) struct Tab {
 }
 
 impl Hub {
-    /// The node whose browsers a request for `node` uses: that node, or
-    /// without one the only linked node with [`BROWSER`].
-    ///
-    /// Faults: `Invalid` for an unknown, revoked, or non-node ID,
-    /// `Forbidden` when the grant or the link lacks [`BROWSER`],
-    /// `Conflict` when several nodes qualify, and `Unavailable` when none
-    /// does or the named one is offline.
-    pub async fn browser_node(&self, pool: &PgPool, node: Option<i64>) -> Result<i64, Fault> {
-        let Some(node) = node else {
-            return self.choose(pool, BROWSER).await;
-        };
-        self.allowed(pool, node, BROWSER).await?;
-        match self.table().links.get(&node) {
-            None => Err(Fault::Unavailable),
-            Some(link) if link.scopes & BROWSER == 0 => Err(Fault::Forbidden),
-            Some(_) => Ok(node),
+    /// A new hub whose default browser is the service at the Unix socket
+    /// `path`; [`Hub::default`] has no default browser.
+    #[must_use]
+    pub fn with_browser_socket(path: PathBuf) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                service: Service::at(path),
+                ..Shared::default()
+            }),
         }
     }
 
-    /// Whether a viewer has control of the browser of `bot` on `node`, or
+    /// Whether the default browser's service takes connections. This starts
+    /// no browser.
+    pub async fn default_browser(&self) -> bool {
+        self.shared.service.available().await
+    }
+
+    /// `Ok` when `bot` can use its browser on `target` now; no other target
+    /// is looked at.
+    ///
+    /// Faults: `Unavailable` when the default browser or the node is
+    /// offline, and for a node also `Invalid` for an unknown, revoked, or
+    /// non-node ID and `Forbidden` when the grant or the link lacks
+    /// [`BROWSER`] or the node is not open to `bot`.
+    pub async fn check_browser(
+        &self,
+        pool: &PgPool,
+        target: Target,
+        bot: i64,
+    ) -> Result<(), Fault> {
+        let Target::Node(node) = target else {
+            return if self.default_browser().await {
+                Ok(())
+            } else {
+                Err(Fault::Unavailable)
+            };
+        };
+        self.allowed_for(pool, node, BROWSER, bot).await?;
+        match self.table().links.get(&node) {
+            None => Err(Fault::Unavailable),
+            Some(link) if link.scopes & BROWSER == 0 => Err(Fault::Forbidden),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// `Ok` while `target` still permits `bot` its browser: a node's grant
+    /// must hold [`BROWSER`] and be open to `bot`; the default browser has
+    /// no grant. Reads the database only and connects to nothing, unlike
+    /// [`Hub::check_browser`].
+    pub(crate) async fn browser_granted(
+        &self,
+        pool: &PgPool,
+        target: Target,
+        bot: i64,
+    ) -> Result<(), Fault> {
+        match target {
+            Target::Default => Ok(()),
+            Target::Node(node) => self.allowed_for(pool, node, BROWSER, bot).await,
+        }
+    }
+
+    /// Whether a viewer has control of the browser of `bot` on `target`, or
     /// waits for the agent's last call to end; [`Hub::browser`] is
     /// `Conflict` meanwhile.
-    pub fn browser_held(&self, node: i64, bot: i64) -> bool {
+    pub fn browser_held(&self, target: Target, bot: i64) -> bool {
         self.table()
             .browsers
-            .get(&(node, bot))
+            .get(&(target, bot))
             .is_some_and(|session| session.held.load(Ordering::Acquire))
     }
 
-    /// Runs the agent's `action` in the browser of `bot` on `node` for the
+    /// Runs the agent's `action` in the browser of `bot` on `target` for the
     /// active `device`. The text, prefixed with `error: ` when the tool
-    /// failed, and the image of a screenshot are for the agent only, and
-    /// released only once the device, the grant, and the link that answered
+    /// failed, is for the agent only; the image of a screenshot may also be
+    /// shown live as [`ToolOutput::observation`] says. Both are released only
+    /// once the device and, for a node, the grant and the link that answered
     /// are confirmed again.
     ///
-    /// `used` runs once the node's link carried the call, while its answer
-    /// is awaited. It has ended when this answers and cannot change the
-    /// answer. It never runs for a call that did not reach the node.
+    /// `used` runs once the node's link or the default browser's socket
+    /// carried the whole call, while its answer is awaited. It has ended
+    /// when this answers and cannot change the answer. It never runs for a
+    /// call that was not sent.
     ///
     /// Faults: `Invalid` for a malformed or viewer-only action or a bot ID
     /// that is not positive, `Unauthorized` for an inactive device,
-    /// `Forbidden` when the grant or link lacks [`BROWSER`], `Conflict`,
-    /// with nothing sent, while a viewer has control or when the page must
-    /// be observed first, `Limited` at
-    /// [`MAX_TASKS`](super::MAX_TASKS), and `Unavailable` when the node is
+    /// `Forbidden` when a node's grant or link lacks [`BROWSER`] or the node
+    /// is not open to `bot`, `Conflict`, with nothing sent, while a viewer
+    /// has control or when the page must be observed first, `Limited` at
+    /// [`MAX_TASKS`](super::MAX_TASKS), and `Unavailable` when `target` is
     /// offline, disconnects, answers malformed, or not within
     /// [`TASK_TIMEOUT`].
     pub async fn browser(
         &self,
         pool: &PgPool,
         device: i64,
-        node: i64,
+        target: Target,
         bot: i64,
         action: Value,
         used: impl Future<Output = ()>,
@@ -338,28 +417,28 @@ impl Hub {
         }
         let auth = Auth::new(pool.clone());
         auth.check(device, Kind::Device).await?;
-        self.allowed(pool, node, BROWSER).await?;
-        let session = self.session(node, bot);
+        self.browser_granted(pool, target, bot).await?;
+        let session = self.session(target, bot);
         let acting = session.act(&action)?;
         // Still held here, so no viewer takes control before `changed` is
         // cleared.
-        let (answer, _acting) = self.browse(node, bot, &action, acting, used).await?;
-        let conn = answer.conn;
+        let (answer, _acting) = self.browse(target, bot, &action, acting, used).await?;
+        let link = answer.link;
         let output = captured(answer.id, &answer.text, answer.data, action.imaged())?;
         auth.check(device, Kind::Device).await?;
-        self.allowed(pool, node, BROWSER).await?;
-        self.current(node, conn, BROWSER)?;
+        self.browser_granted(pool, target, bot).await?;
+        self.still_linked(link)?;
         if action.observes() && !output.failed {
             session.changed.store(false, Ordering::Release);
         }
         Ok(output.into())
     }
 
-    /// Takes control of the browser of `bot` on `node` for a viewer, once
+    /// Takes control of the browser of `bot` on `target` for a viewer, once
     /// the agent's sent calls have settled. `Conflict` while another viewer
     /// has it, or when they do not settle within [`TAKE_TIMEOUT`].
-    pub(crate) async fn take_browser(&self, node: i64, bot: i64) -> Result<Control, Fault> {
-        let session = self.session(node, bot);
+    pub(crate) async fn take_browser(&self, target: Target, bot: i64) -> Result<Control, Fault> {
+        let session = self.session(target, bot);
         if session.held.swap(true, Ordering::AcqRel) {
             return Err(Fault::Conflict);
         }
@@ -370,7 +449,7 @@ impl Hub {
             .map_err(|_| Fault::Conflict)?;
         session.changed.store(true, Ordering::Release);
         Ok(Control {
-            node,
+            target,
             bot,
             _acting: acting,
             _held: held,
@@ -386,7 +465,7 @@ impl Hub {
     ) -> Result<(), Fault> {
         let (answer, _control) = self
             .browse(
-                control.node,
+                control.target,
                 control.bot,
                 action,
                 Arc::clone(control),
@@ -400,15 +479,15 @@ impl Hub {
         }
     }
 
-    /// The current view of the browser of `bot` on `node`. `Limited` while
-    /// viewers await [`MAX_FRAMES`] of the node; other faults as for
+    /// The current view of the browser of `bot` on `target`. `Limited` while
+    /// viewers await [`MAX_FRAMES`] of the target; other faults as for
     /// [`Hub::control_browser`].
-    pub(crate) async fn watch_browser(&self, node: i64, bot: i64) -> Result<View, Fault> {
-        let watching = self.watching(node)?;
+    pub(crate) async fn watch_browser(&self, target: Target, bot: i64) -> Result<View, Fault> {
+        let watching = self.watching(target)?;
         let (answer, _watching) = self
-            .browse(node, bot, &Action::Frame {}, watching, ready(()))
+            .browse(target, bot, &Action::Frame {}, watching, ready(()))
             .await?;
-        self.current(node, answer.conn, BROWSER)?;
+        self.still_linked(answer.link)?;
         let output = captured(answer.id, &answer.text, answer.data, true)?;
         // Without one the tool failed.
         let (_, image) = output.image.ok_or(Fault::Unavailable)?;
@@ -416,30 +495,37 @@ impl Hub {
         Ok(View { page, image })
     }
 
-    fn session(&self, node: i64, bot: i64) -> Arc<Session> {
-        Arc::clone(self.table().browsers.entry((node, bot)).or_default())
+    /// `Ok` while the `link` that answered, if any, is still its node's link
+    /// with [`BROWSER`].
+    fn still_linked(&self, link: Option<(i64, u64)>) -> Result<(), Fault> {
+        link.map_or(Ok(()), |(node, conn)| self.current(node, conn, BROWSER))
     }
 
-    fn watching(&self, node: i64) -> Result<Watching, Fault> {
+    fn session(&self, target: Target, bot: i64) -> Arc<Session> {
+        Arc::clone(self.table().browsers.entry((target, bot)).or_default())
+    }
+
+    fn watching(&self, target: Target) -> Result<Watching, Fault> {
         let mut table = self.table();
-        let count = table.watching.entry(node).or_default();
+        let count = table.watching.entry(target).or_default();
         if *count >= MAX_FRAMES {
             return Err(Fault::Limited);
         }
         *count += 1;
         Ok(Watching {
             hub: self.clone(),
-            node,
+            target,
         })
     }
 
-    /// Sends `action` for `bot` to `node` and waits up to [`TASK_TIMEOUT`]
-    /// for its answer, meanwhile running `used` once the node's link
-    /// carried the call. `hold` comes back with the answer; when this gives
-    /// up or is dropped before, `hold` is kept until the sent call settled.
+    /// Sends `action` for `bot` to `target` and waits up to [`TASK_TIMEOUT`]
+    /// for its answer, meanwhile running `used` once the node's link or the
+    /// default browser's socket carried the call. `hold` comes back with the
+    /// answer; when this gives up or is dropped before, `hold` is kept until
+    /// the sent call settled.
     async fn browse<H: Send + 'static>(
         &self,
-        node: i64,
+        target: Target,
         bot: i64,
         action: &Action,
         hold: H,
@@ -452,10 +538,32 @@ impl Hub {
         let hub = self.clone();
         let (queue, queued) = oneshot::channel();
         let settled = tokio::spawn(async move {
-            let (sent, written) = hub.send(node, BROWSER, "tools/call", Some(params)).await?;
-            // Nobody listens once the caller gave up.
-            let _ = queue.send(written);
-            let answer = sent.answer(SETTLE_TIMEOUT).await?;
+            // Nobody listens to `queue` once the caller gave up.
+            let answer = match target {
+                Target::Default => {
+                    let (write, written) = oneshot::channel();
+                    let _ = queue.send(written);
+                    let (text, data) = hub.shared.service.call(&params, write).await?;
+                    Answer {
+                        id: service::ID,
+                        link: None,
+                        text,
+                        data,
+                    }
+                }
+                Target::Node(node) => {
+                    let (sent, written) =
+                        hub.send(node, BROWSER, "tools/call", Some(params)).await?;
+                    let _ = queue.send(written);
+                    let answer = sent.answer(SETTLE_TIMEOUT).await?;
+                    Answer {
+                        id: answer.id,
+                        link: Some((answer.node, answer.conn)),
+                        text: answer.text,
+                        data: answer.data,
+                    }
+                }
+            };
             Ok::<_, Fault>((answer, hold))
         });
         let announce = async {
@@ -517,7 +625,7 @@ mod tests {
             match Action::viewer(action.clone()) {
                 Ok(parsed) => {
                     assert!(viewer, "{action}");
-                    // The node gets exactly what was asked.
+                    // The browser gets exactly what was asked.
                     assert_eq!(serde_json::to_value(parsed).ok(), Some(action));
                 }
                 Err(fault) => {
@@ -573,40 +681,43 @@ mod tests {
 
     #[tokio::test]
     async fn control_waits_for_sent_calls_and_excludes_the_agent() {
+        const NODE: Target = Target::Node(1);
         let hub = Hub::default();
-        let session = hub.session(1, 2);
+        let session = hub.session(NODE, 2);
         let click = Action::Click {
             target: "@e1".to_owned(),
         };
         let first = session.act(&click).expect("agent acts");
         let second = session.act(&click).expect("agent acts beside itself");
 
-        let mut take = Box::pin(hub.take_browser(1, 2));
+        let mut take = Box::pin(hub.take_browser(NODE, 2));
         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(take.as_mut().poll(&mut context).is_pending());
-        assert!(hub.browser_held(1, 2));
+        assert!(hub.browser_held(NODE, 2));
         assert_eq!(session.act(&click).err(), Some(Fault::Conflict));
         drop(first);
         assert!(take.as_mut().poll(&mut context).is_pending());
         drop(second);
         let control = take.await.expect("control");
         assert_eq!(session.act(&click).err(), Some(Fault::Conflict));
-        assert_eq!(hub.take_browser(1, 2).await.err(), Some(Fault::Conflict));
-        // Other bots and nodes are other sessions.
-        assert!(!hub.browser_held(1, 3) && !hub.browser_held(2, 2));
-        assert!(hub.session(1, 3).act(&click).is_ok());
+        assert_eq!(hub.take_browser(NODE, 2).await.err(), Some(Fault::Conflict));
+        // Other bots, nodes, and the default browser are other sessions.
+        for (target, bot) in [(NODE, 3), (Target::Node(2), 2), (Target::Default, 2)] {
+            assert!(!hub.browser_held(target, bot), "{target:?} {bot}");
+            assert!(hub.session(target, bot).act(&click).is_ok());
+        }
 
         // The page may have changed: the agent looks before it acts.
         drop(control);
-        assert!(!hub.browser_held(1, 2));
+        assert!(!hub.browser_held(NODE, 2));
         assert_eq!(session.act(&click).err(), Some(Fault::Conflict));
         let acting = session.act(&Action::Snapshot {}).expect("agent looks");
 
         // A viewer that leaves while it waits holds nothing.
-        let mut take = Box::pin(hub.take_browser(1, 2));
+        let mut take = Box::pin(hub.take_browser(NODE, 2));
         assert!(take.as_mut().poll(&mut context).is_pending());
         drop(take);
-        assert!(!hub.browser_held(1, 2));
+        assert!(!hub.browser_held(NODE, 2));
         drop(acting);
         assert!(session.act(&Action::Snapshot {}).is_ok());
     }
