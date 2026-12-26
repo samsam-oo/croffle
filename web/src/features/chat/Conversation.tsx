@@ -1520,15 +1520,15 @@ export function Conversation({
       aria-labelledby={headingId}
       className="flex min-h-0 flex-1 flex-col bg-background chat-pane"
     >
-      {/* Desktop browsers get py-4 around a 40px row. On macOS the space
+      {/* Framed chats get py-3 around a 40px row. On macOS the space
           reserved for dragging the window replaces the top padding. A narrow
           touch screen keeps the header to 56px around a 48px row. */}
       <div
         className="
           shrink-0 px-3 titlebar-pt-1 pb-1
           sm:px-6
-          lg:titlebar-pt-4 lg:pb-4
-          sm:pointer-fine:titlebar-pt-4 sm:pointer-fine:pb-4
+          lg:titlebar-pt-3 lg:pb-3 lg:pl-5
+          sm:max-lg:pointer-fine:titlebar-pt-4 sm:max-lg:pointer-fine:pb-4
         "
       >
         <header
