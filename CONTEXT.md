@@ -1052,7 +1052,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   two retries. It compares separate episodes for one speaker, even in
   one chat, with related learned notes as context. It can correct MEMORY,
   merge equivalent notes with their sources and retire old weak patterns.
-  [Ideas](docs/documents.md#ideas) appear for up to 24 hours. A device
+  [Ideas](docs/documents.md#ideas) appear for up to 24 hours. Open the
+  chat list preview to review current ideas across bots (proposed
+  [0181](docs/adr/0181-ideas-in-the-chat-list.md)). A device
   paired to that account can defer or dismiss one, or review and confirm
   a recurring prompt or a disabled skill draft. `/manage` covers only the
   settings. See [Dream](docs/documents.md#dream) for limits and consent.

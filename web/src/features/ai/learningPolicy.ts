@@ -14,6 +14,7 @@ import {
   text,
   type Json,
 } from "../connection/http";
+import { MAX_TIME_MS } from "../connection/protocol";
 import type { PolicyRoute } from "./policyAutosave";
 
 /** The successful tool steps after which a chat may be reviewed. */
@@ -77,28 +78,76 @@ export interface IdeaBatch {
   readonly expires: number;
 }
 
+type Batches = ReadonlyMap<number, IdeaBatch>;
+
+const IDEAS_LIMIT_MS = 15_000;
+
+async function readIdeas(key: string): Promise<Batches> {
+  const reply = record(
+    await request(
+      "GET",
+      "/api/ai/dreams",
+      key,
+      undefined,
+      undefined,
+      IDEAS_LIMIT_MS,
+    ),
+  );
+  const found = new Map<number, IdeaBatch>();
+  let last = 0;
+  for (const item of list(reply["bots"] ?? null)) {
+    const entry = record(item);
+    const bot = id(entry["bot_id"]);
+    const ideas = list(entry["ideas"] ?? null, 3).map(text);
+    const expires = id(entry["expires_at_ms"]);
+    if (
+      bot <= last ||
+      expires > MAX_TIME_MS ||
+      ideas.length === 0 ||
+      ideas.some((idea) => !idea.trim())
+    ) {
+      throw invalid();
+    }
+    last = bot;
+    found.set(bot, { ideas, expires });
+  }
+  return found;
+}
+
+// A settings action also refreshes the chat list. Share that read while
+// in flight, never a cached result from before a write or a foregrounding.
+const pending = new Map<string, Promise<Batches>>();
+
+export function loadIdeaBatches(key: string): Promise<Batches> {
+  const read = readIdeas(key).finally(() => {
+    if (pending.get(key) === read) pending.delete(key);
+  });
+  pending.set(key, read);
+  return read;
+}
+
 /** Keep only the chosen bot's ideas, never in the editable policy. */
 export async function loadIdeas(
   key: string,
   botId: number,
 ): Promise<IdeaBatch | null> {
-  const reply = record(await request("GET", "/api/ai/dreams", key));
-  let found: IdeaBatch | null = null;
-  let last = 0;
-  for (const item of list(reply["bots"] ?? null)) {
-    const entry = record(item);
-    const bot = id(entry["bot_id"]);
-    if (bot <= last) throw invalid();
-    last = bot;
-    if (bot === botId) {
-      const ideas = list(entry["ideas"] ?? null, 3).map(text);
-      if (ideas.length === 0 || ideas.some((idea) => !idea.trim())) {
-        throw invalid();
-      }
-      found = { ideas, expires: id(entry["expires_at_ms"]) };
-    }
-  }
-  return found;
+  const batches = await (pending.get(key) ?? loadIdeaBatches(key));
+  return batches.get(botId) ?? null;
+}
+
+const changes = new Set<(key: string) => void>();
+
+export function subscribeIdeaChanges(
+  key: string,
+  listener: () => void,
+): () => void {
+  const notify = (changed: string) => {
+    if (changed === key) listener();
+  };
+  changes.add(notify);
+  return () => {
+    changes.delete(notify);
+  };
 }
 
 export type IdeaAction =
@@ -124,6 +173,8 @@ export async function applyIdea(
   );
   if (!flag(reply["ok"])) throw invalid();
   if (action.op === "schedule" || action.op === "skill") id(reply["id"]);
+  pending.delete(key);
+  for (const notify of changes) notify(key);
 }
 
 /** The step count `typed` says, or null when it is none the engine takes. */

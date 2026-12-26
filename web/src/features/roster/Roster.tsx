@@ -49,6 +49,7 @@ import {
   type QuickAction,
 } from "../../ui";
 import { ChatAvatar } from "./ChatAvatar";
+import { ChatListIdeas } from "./ChatListIdeas";
 import { ChatListOptions } from "./ChatListOptions";
 import { OrganizeButton } from "./OrganizeButton";
 import { RowGlide } from "./RowGlide";
@@ -1020,6 +1021,9 @@ export function Roster({
         )}
       >
         {above}
+        <div hidden={results !== null} className="shrink-0">
+          <ChatListIdeas engine={engine} />
+        </div>
         <div
           className={cn(
             "flex flex-1 flex-col px-2 pt-1",

@@ -246,7 +246,9 @@ to two retries a day. Under Settings → Bots → the bot →
 "Automatic learning", choose the hour and time zone, change the skill
 threshold or turn off any review. All three reviews default to on.
 
-An [idea](docs/documents.md#ideas) does nothing on its own. Put it off for
+Open the [Ideas](docs/documents.md#ideas) preview in the chat list to
+review suggestions from all your bots. An idea sends no alert and does
+nothing on its own. Put it off for
 an hour, dismiss it, or edit and confirm a disabled skill draft or a
 recurring AI prompt. Check the prompt, times and zone before confirming:
 it will run in the bot's primary direct chat and can use tools under that
