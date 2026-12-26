@@ -12,8 +12,6 @@ export type Draft = ReadonlyMap<string, Answer>;
 const MAX_ANSWERS_BYTES = 32 * 1024;
 /** Most characters of an answer given instead of the options. */
 export const MAX_OTHER_LENGTH = 500;
-/** Largest answer a bot remembers, as JSON in bytes of UTF-8. */
-const MAX_REMEMBERED_BYTES = 2048;
 /** How far from a step a number may be, for steps a double cannot hold. */
 const STEP_TOLERANCE = 1e-6;
 
@@ -213,19 +211,6 @@ export function answerProblem(
   return value.start > value.end
     ? "Choose an end date on or after the start date."
     : null;
-}
-
-/** Whether the bot may keep this answer for later chats. */
-export function canRemember(
-  question: Question,
-  answer: Answer | undefined,
-): boolean {
-  return (
-    question.type !== "file" &&
-    answer?.state === "answered" &&
-    !isBlank(answer) &&
-    byteLength(JSON.stringify(answer)) <= MAX_REMEMBERED_BYTES
-  );
 }
 
 /**

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 
-import { Button, Checkbox, Input, cn } from "../../../ui";
+import { Button, Input, cn } from "../../../ui";
 import { PlainText } from "../PlainText";
 import { MAX_OTHER_LENGTH, canSkip } from "./answers";
 import { QuestionInput } from "./QuestionInput";
@@ -29,9 +29,6 @@ interface Props {
   readonly titleHidden: boolean;
   /** A new object moves the focus here. */
   readonly focus: object | null;
-  /** Whether the bot is to remember the answer, or null if it cannot. */
-  readonly remember: boolean | null;
-  readonly onRemember: (remember: boolean) => void;
   readonly presentation: Presentation;
   readonly deviceKey: string;
   readonly screenshot?: string | undefined;
@@ -47,8 +44,6 @@ export function AskQuestion({
   problem,
   titleHidden,
   focus,
-  remember,
-  onRemember,
   presentation,
   deviceKey,
   screenshot,
@@ -220,14 +215,6 @@ export function AskQuestion({
         <p id={problemId} className="text-sm text-destructive">
           {problem}
         </p>
-      )}
-      {remember === null ? null : (
-        <Checkbox
-          checked={remember}
-          label={`Remember my answer for later chats with ${botName}`}
-          className="self-start"
-          onCheckedChange={onRemember}
-        />
       )}
     </div>
   );

@@ -6,7 +6,6 @@ import { PlainText } from "../PlainText";
 import {
   answerProblem,
   answersToSend,
-  canRemember,
   initialDraft,
   tooLarge,
   visibleQuestions,
@@ -116,7 +115,6 @@ export function AskCard({
     // A quick reply only marks its default: every tap there is an answer.
     quick ? new Map() : initialDraft(prompt),
   );
-  const [remembered, setRemembered] = useState<ReadonlySet<string>>(new Set());
   /** The questions the user tried to go on from; only they show problems. */
   const [tried, setTried] = useState<ReadonlySet<string>>(new Set());
   /** The question last moved to: it takes the focus, and a wizard shows it. */
@@ -169,20 +167,10 @@ export function AskCard({
       setProblem("These answers are too long together. Shorten one of them.");
       return;
     }
-    const remember = request.can_remember
-      ? shown
-          .filter(
-            (question) =>
-              remembered.has(question.id) &&
-              canRemember(question, from.get(question.id)),
-          )
-          .map(({ id }) => id)
-      : [];
     void submit({
       request_id: request.request_id,
       status: "answered",
       answers,
-      ...(remember.length === 0 ? {} : { remember }),
     });
   };
 
@@ -285,18 +273,6 @@ export function AskCard({
                 problem={tried.has(id) ? answerProblem(question, answer) : null}
                 titleHidden={only && question.title === prompt.title}
                 focus={place?.id === id ? place : null}
-                remember={
-                  request.can_remember &&
-                  (quick || canRemember(question, answer))
-                    ? remembered.has(id)
-                    : null
-                }
-                onRemember={(remember) => {
-                  const ids = new Set(remembered);
-                  if (remember) ids.add(id);
-                  else ids.delete(id);
-                  setRemembered(ids);
-                }}
                 presentation={prompt.presentation ?? "form"}
                 deviceKey={deviceKey}
                 screenshot={screenshot}

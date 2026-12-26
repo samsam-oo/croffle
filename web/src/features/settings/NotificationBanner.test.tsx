@@ -80,7 +80,6 @@ beforeEach(() => {
                 turn: "1",
                 expires_at_ms: 1,
                 prompt: { title: "Trip", questions: [server.question] },
-                can_remember: false,
               },
             ],
     });

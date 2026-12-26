@@ -56,7 +56,7 @@ const TEXTS: PolicyTexts = {
 };
 
 /**
- * Deletes every answer the user let the bot remember, after asking first.
+ * Deletes every answer the bot remembers, after asking for confirmation.
  * The focus returns to the button that asked; Escape keeps the answers.
  */
 function ForgetRow({
@@ -115,7 +115,8 @@ function ForgetRow({
         label="Remembered answers"
         description={
           <>
-            Answers you chose to have this bot remember.{" "}
+            This bot may remember preferences from your answers for future
+            direct chats.{" "}
             <span role="status" aria-label="Remembered answers">
               {busy ? "Forgetting…" : state === "done" ? "Forgotten." : ""}
             </span>

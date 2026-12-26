@@ -62,7 +62,6 @@ function ask(
     turn: "1",
     expires_at_ms: Date.now() + 15 * 60_000,
     prompt: { title, presentation: "quick_reply", questions: [place] },
-    can_remember: false,
     ...overrides,
   };
 }
@@ -143,7 +142,11 @@ function event(
 
 const started = [event(1, "ai_started"), event(2, "ask_requested", FIRST)];
 
-const resolved = (cursor: number, id: string) =>
+const resolved = (
+  cursor: number,
+  id: string,
+  summary = "Which place?: Busan",
+) =>
   event(
     cursor,
     "ask_resolved",
@@ -151,7 +154,7 @@ const resolved = (cursor: number, id: string) =>
       request_id: id,
       status: "answered",
       title: "Where to?",
-      summary: "Which place?: Busan",
+      summary,
     }),
   );
 
@@ -266,8 +269,33 @@ describe("a bot's open questions", () => {
     expect(
       screen.queryByRole("article", { name: "Where to?" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByText("Which place? Busan")).toBeInTheDocument();
+    expect(
+      screen.getByText("Which place?", { selector: "li" }),
+    ).toHaveTextContent("Which place? Busan");
     expect(screen.getByText("Answered by you")).toBeInTheDocument();
+  });
+
+  it("keep colons and literal markup in past answers and older summaries", async () => {
+    const summary = [
+      "어디로 갈까요？: 부산: <b>해운대</b>",
+      "Time: morning?: 10:30",
+      "Notes?: Skipped",
+      "Route?: Left to the bot",
+      "An older answer",
+    ].join("\n");
+    render(
+      <Chat engine={engineWith([...started, resolved(3, FIRST, summary)])} />,
+    );
+
+    expect(await screen.findByText("어디로 갈까요？")).toHaveTextContent(
+      "어디로 갈까요？ 부산: <b>해운대</b>",
+    );
+    expect(screen.getByText("Time: morning?: 10:30")).toBeInTheDocument();
+    expect(screen.getByText("Notes?")).toHaveTextContent("Notes? Skipped");
+    expect(screen.getByText("Route?")).toHaveTextContent(
+      "Route? Left to the bot",
+    );
+    expect(screen.getByText("An older answer")).toBeInTheDocument();
   });
 
   it("go for good once answered, also when an older list arrives later", async () => {

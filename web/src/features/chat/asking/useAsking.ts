@@ -91,10 +91,7 @@ function askRequest(value: unknown): AskRequest {
   matching(entry["session_id"], DECIMAL);
   matching(entry["bot_id"], DECIMAL);
   matching(entry["turn"], DECIMAL);
-  if (
-    typeof entry["expires_at_ms"] !== "number" ||
-    typeof entry["can_remember"] !== "boolean"
-  ) {
+  if (typeof entry["expires_at_ms"] !== "number") {
     throw invalid();
   }
   const prompt = fields(entry["prompt"]);
