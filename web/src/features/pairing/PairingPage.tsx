@@ -1,23 +1,56 @@
-import { useId, useState, type SubmitEvent } from "react";
+import { useId, useState, type ReactNode, type SubmitEvent } from "react";
+import { inIosApp } from "../../ios";
+import { canChangeServer, useServerSetup } from "../../server";
 import { CroffleMark } from "../shell/CroffleMark";
 import { Button, Input } from "../../ui";
 
 /**
- * Shown while this browser holds no device key. The field takes a pairing
- * link (`…/#pair=<token>`) or the bare token; the engine connection checks
- * the format and the origin.
+ * The server this device is about to pair with, and the way to another one.
+ * Not while pairing: leaving then could use up the link without a key.
+ */
+function CurrentServer({ pairing }: { readonly pairing: boolean }) {
+  const { open, problem } = useServerSetup();
+  return (
+    <div role="group" aria-label="Server" className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="flex min-w-0 flex-1 basis-1/2 flex-col gap-1 text-sm">
+          <p className="font-medium text-foreground">Current server</p>
+          <p className="wrap-break-word text-muted-foreground">
+            {window.location.origin}
+          </p>
+        </div>
+        <Button variant="outline" size="sm" disabled={pairing} onClick={open}>
+          Change server…
+        </Button>
+      </div>
+      {problem === null ? null : (
+        <p role="alert" className="text-sm text-destructive">
+          {problem}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Shown while this browser or app holds no device key. The field takes a
+ * pairing link (`…/#pair=<token>`) or the bare token; the engine connection
+ * checks the format and the origin.
  */
 export function PairingPage({
   pairing,
   error,
   connecting,
   onPair,
+  corner,
 }: {
   readonly pairing: boolean;
   readonly error: string | null;
   /** An app's connection request waits on this page until it is paired. */
   readonly connecting: boolean;
   readonly onPair: (input: string) => void;
+  /** Shown in the top right corner; scrolls with the page, off its text. */
+  readonly corner: ReactNode;
 }) {
   const [value, setValue] = useState("");
   const [missing, setMissing] = useState(false);
@@ -26,6 +59,8 @@ export function PairingPage({
   const errorId = useId();
 
   const problem = missing ? "Paste a pairing link or token first." : error;
+  const inApp = canChangeServer();
+  const host = inApp ? "this app" : "this browser";
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -40,8 +75,18 @@ export function PairingPage({
   };
 
   return (
-    <main className="flex min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-12">
-      <div className="m-auto flex w-full pairing-width flex-col gap-10">
+    <main
+      className="
+        relative flex min-h-0 min-w-0 flex-1 overflow-y-auto edge-top edge-right
+        edge-bottom edge-left px-6 py-12
+      "
+    >
+      <div
+        className="
+          m-auto flex w-full pairing-width flex-col gap-10
+          motion-safe:animate-rise-in
+        "
+      >
         <div className="flex flex-col items-start gap-6">
           <CroffleMark />
           <div className="flex flex-col gap-2">
@@ -50,8 +95,8 @@ export function PairingPage({
             </h1>
             <p className="text-base text-muted-foreground">
               {connecting
-                ? "An app wants to connect to one of your bots. Pair this browser first, then decide here."
-                : "Connect this browser to your croffle engine."}
+                ? `An app wants to connect to one of your bots. Pair ${host} first, then decide here.`
+                : `Connect ${host} to your croffle engine.`}
             </p>
           </div>
         </div>
@@ -65,15 +110,22 @@ export function PairingPage({
               wrap-break-word text-foreground
             "
           >
-            {"croffle-engine pair device <engine-origin>"}
+            croffle-engine pair device{" "}
+            <span className="whitespace-nowrap">{"<engine-origin>"}</span>
           </code>
           <p className="text-sm text-muted-foreground">
-            Replace <code className="font-mono">{"<engine-origin>"}</code> with
-            the address you use to open croffle, including the scheme, host, and
-            port. Then{" "}
+            Replace{" "}
+            <code className="font-mono whitespace-nowrap">
+              {"<engine-origin>"}
+            </code>{" "}
+            with the address you use to open croffle, including the scheme,
+            host, and port. Then{" "}
             {connecting
               ? "paste the printed link below; this page holds the app's request."
-              : "open the printed link on this device, or paste it below."}
+              : inApp
+                ? // Opened, it would pair the web browser instead.
+                  "paste the printed link below."
+                : "open the printed link on this device, or paste it below."}
           </p>
         </div>
         <form noValidate onSubmit={submit} className="flex flex-col gap-4">
@@ -102,13 +154,22 @@ export function PairingPage({
               }}
             />
             {problem === null ? null : (
-              <p id={errorId} role="alert" className="text-sm text-destructive">
+              <p
+                id={errorId}
+                role="alert"
+                className="
+                  text-sm text-destructive
+                  motion-safe:animate-fade-in
+                "
+              >
                 {problem}
               </p>
             )}
             <p id={hintId} className="text-xs text-muted-foreground">
-              Links work once and expire after five minutes. This browser keeps
-              its device key until you disconnect or revoke it.
+              Links work once and expire after five minutes.{" "}
+              {inApp
+                ? `This app keeps its device key ${inIosApp() ? "in Keychain" : "on this computer"} until you disconnect or revoke it.`
+                : "This browser keeps its device key until you disconnect or revoke it."}
             </p>
           </div>
           <div role="status" className="sr-only">
@@ -118,7 +179,10 @@ export function PairingPage({
             {pairing ? "Pairing…" : "Pair device"}
           </Button>
         </form>
+        {inApp ? <CurrentServer pairing={pairing} /> : null}
       </div>
+      {/* After the form in focus order. */}
+      <div className="absolute top-3 right-3">{corner}</div>
     </main>
   );
 }

@@ -5,7 +5,8 @@ interface Offer {
   readonly link: string;
   /**
    * waiting: the stored key is still loading or connecting.
-   * auto: no key is stored, so the link is redeemed without asking.
+   * auto: no key is stored, or the engine refused the stored one, so the link
+   * is redeemed without asking.
    * confirm: a key is stored; replacing it needs the user's consent.
    */
   readonly stage: "waiting" | "auto" | "confirm";
@@ -18,15 +19,20 @@ export interface PairingOffer {
   readonly dismiss: () => void;
 }
 
+interface OpenedLink extends PairingOffer {
+  /** True until the link was used or dropped, also while it needs consent. */
+  readonly pending: boolean;
+}
+
 /**
  * Handles a pairing link the page was opened with (already stripped from the
  * URL). Without a stored key it pairs once; with a stored key it asks first.
  */
 export function usePairingOffer(
-  engine: Pick<Engine, "status" | "pair">,
+  engine: Pick<Engine, "status" | "error" | "linkNeed" | "pair">,
   link: string | null,
-): PairingOffer {
-  const { status, pair } = engine;
+): OpenedLink {
+  const { status, error, linkNeed, pair } = engine;
   const [offer, setOffer] = useState<Offer | null>(() =>
     link === null ? null : { link, stage: "waiting" },
   );
@@ -36,8 +42,14 @@ export function usePairingOffer(
     if (status === "unpaired") setOffer({ link: offer.link, stage: "auto" });
     else if (status === "online" || status === "offline")
       setOffer({ link: offer.link, stage: "confirm" });
-  } else if (offer?.stage === "auto" && status !== "unpaired") {
-    setOffer(null);
+  } else if (offer?.stage === "auto") {
+    // A malformed link is refused without ever pairing.
+    if (status !== "unpaired" || linkNeed === "refused") setOffer(null);
+  } else if (offer?.stage === "confirm" && status === "unpaired") {
+    // The key it would replace is gone. Refused by the engine, which is an
+    // error, the link is what the device needs; a user who disconnected does
+    // not want to be paired again.
+    setOffer(error === null ? null : { link: offer.link, stage: "auto" });
   }
 
   useEffect(() => {
@@ -47,6 +59,7 @@ export function usePairingOffer(
   }, [offer, pair]);
 
   return {
+    pending: offer !== null,
     needsConsent: offer?.stage === "confirm",
     accept: () => {
       if (offer?.stage !== "confirm") return;

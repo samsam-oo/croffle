@@ -1,0 +1,549 @@
+import { invoke } from "@tauri-apps/api/core";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { StrictMode, type ComponentProps } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import App from "./App";
+import type { Engine } from "./features/connection";
+import { stubScreenshots } from "./test/socket";
+
+const fake = vi.hoisted(() => ({ engine: null as Engine | null }));
+
+vi.mock(import("@tauri-apps/api/core"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  invoke: vi.fn(),
+}));
+
+vi.mock(import("./features/connection"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useEngine: () => {
+    if (fake.engine === null) throw new Error("fake engine not set");
+    return fake.engine;
+  },
+}));
+
+const BASE: Engine = {
+  status: "offline",
+  error: null,
+  deviceId: 7n,
+  // Not a real key.
+  key: "fake-device-key-for-tests-only",
+  bots: [],
+  nodes: [],
+  defaultBrowser: false,
+  devices: [],
+  events: [],
+  pair: vi.fn(),
+  disconnect: vi.fn(),
+  send: vi.fn(() => true),
+  decide: vi.fn(),
+  cancel: vi.fn(() => Promise.resolve(true)),
+  grant: vi.fn(),
+  revoke: vi.fn(),
+  createBot: vi.fn(),
+  refresh: vi.fn(),
+  tree: { folders: [], chats: [] },
+  changeTree: vi.fn(() => Promise.resolve(1)),
+};
+const UNPAIRED = { status: "unpaired", key: "" } as const;
+
+/** Shows the app with the engine at `patch`; `show` updates the same app. */
+function open(patch: Partial<Engine>, props: ComponentProps<typeof App> = {}) {
+  const app = () => (
+    <StrictMode>
+      <App {...props} />
+    </StrictMode>
+  );
+  fake.engine = { ...BASE, ...patch };
+  const view = render(app());
+  return {
+    show: (next: Partial<Engine>) => {
+      fake.engine = { ...BASE, ...next };
+      view.rerender(app());
+    },
+  };
+}
+
+function changeServer() {
+  return screen.queryByRole("button", { name: "Change server…" });
+}
+
+/** Every command the app was asked for, with all that was passed to it. */
+function commands() {
+  return vi.mocked(invoke).mock.calls;
+}
+
+beforeEach(() => {
+  stubScreenshots();
+  vi.mocked(invoke).mockReset().mockResolvedValue(undefined);
+  document.documentElement.dataset["croffleServer"] = "true";
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  document.documentElement.removeAttribute("data-croffle-server");
+  document.documentElement.removeAttribute("data-croffle-pairing-address");
+  document.documentElement.removeAttribute("data-croffle-ios");
+  localStorage.clear();
+});
+
+describe("an app that can change its server", () => {
+  it("hears once that the page came up, before any pairing", () => {
+    const { show } = open(UNPAIRED);
+    expect(commands()).toEqual([["server_ready"]]);
+
+    show({ ...UNPAIRED, status: "pairing" });
+    show({ status: "offline" });
+    show(UNPAIRED);
+    expect(commands()).toEqual([["server_ready"]]);
+  });
+
+  it("opens its setup from the pairing page, again after a failure", async () => {
+    const user = userEvent.setup();
+    open(UNPAIRED);
+    const server = screen.getByRole("group", { name: "Server" });
+    expect(within(server).getByText(window.location.origin)).toBeVisible();
+
+    vi.mocked(invoke).mockRejectedValueOnce("unavailable");
+    await user.click(
+      within(server).getByRole("button", { name: "Change server…" }),
+    );
+    expect(await within(server).findByRole("alert")).toHaveTextContent(
+      "Could not open the server setup. Try again.",
+    );
+
+    await user.click(
+      within(server).getByRole("button", { name: "Change server…" }),
+    );
+    await waitFor(() => {
+      expect(within(server).queryByRole("alert")).not.toBeInTheDocument();
+    });
+    expect(commands()).toEqual([
+      ["server_ready"],
+      ["show_server_setup"],
+      ["show_server_setup"],
+    ]);
+  });
+
+  it.each([
+    ["macOS", "on this computer"],
+    ["iOS", "in Keychain"],
+  ])("tells where the %s app keeps its key when pairing", (system, place) => {
+    if (system === "iOS") {
+      document.documentElement.dataset["croffleIos"] = "true";
+    }
+    open(UNPAIRED);
+    const page = screen.getByRole("main");
+    expect(page).toHaveTextContent("Connect this app to your croffle engine.");
+    expect(page).toHaveTextContent(
+      `This app keeps its device key ${place} until you disconnect or revoke it.`,
+    );
+    // A link opened on the device would pair its web browser instead.
+    expect(page).toHaveTextContent("Then paste the printed link below.");
+    expect(page).not.toHaveTextContent(/browser/iu);
+  });
+
+  it.each([
+    ["macOS", "this computer"],
+    ["iOS", "Keychain"],
+  ])(
+    "tells where the %s app's key was on Disconnect",
+    async (system, place) => {
+      if (system === "iOS") {
+        document.documentElement.dataset["croffleIos"] = "true";
+      }
+      const user = userEvent.setup();
+      open({ status: "offline" });
+      await user.click(screen.getByRole("button", { name: "Disconnect" }));
+      const dialog = screen.getByRole("dialog", {
+        name: "Disconnect this app?",
+      });
+      expect(dialog).toHaveTextContent(
+        `This app removes its device key for this server from ${place} and needs a new pairing link to reconnect.`,
+      );
+      expect(dialog).not.toHaveTextContent(/browser/iu);
+    },
+  );
+
+  it("tells what disconnecting does to the node on this computer", async () => {
+    const user = userEvent.setup();
+    const entry = { paired_at: 0, last_ip: null, last_connected_at: null };
+    open({
+      status: "offline",
+      devices: [
+        { ...entry, id: 7, kind: "device", client: "Safari on macOS" },
+        {
+          ...entry,
+          id: 8,
+          kind: "node",
+          client: null,
+          name: "MacBook",
+          linked_device_id: 7,
+        },
+      ],
+    });
+    await user.click(screen.getByRole("button", { name: "Disconnect" }));
+    const dialog = screen.getByRole("dialog", { name: "Disconnect this app?" });
+    expect(dialog).toHaveAccessibleDescription(
+      /MacBook, stops .*stay listed on the engine until the device is revoked/u,
+    );
+  });
+
+  it("stays on the page while a pairing link is redeemed", () => {
+    open({ ...UNPAIRED, status: "pairing" });
+    expect(changeServer()).toBeDisabled();
+  });
+
+  it("opens its setup from Settings while offline, passing nothing", async () => {
+    const user = userEvent.setup();
+    open({ status: "offline" });
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(within(dialog).getByRole("button", { name: "Server" }));
+    const page = within(dialog).getByRole("region", { name: "Server" });
+    expect(within(page).getByText(window.location.origin)).toBeVisible();
+
+    await user.click(
+      within(page).getByRole("button", { name: "Change server…" }),
+    );
+    expect(commands()).toEqual([["server_ready"], ["show_server_setup"]]);
+  });
+
+  it("shows the setting that a search or a link names", async () => {
+    window.history.replaceState(null, "", "/settings/server/items/server");
+    open({ status: "offline" });
+    await waitFor(() => {
+      expect(changeServer()).toHaveFocus();
+    });
+    expect(window.location.pathname).toBe("/settings/server/items/server");
+  });
+
+  it("offers another server only after a lasting loss of the connection", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const pass = (ms: number) => {
+      act(() => {
+        vi.advanceTimersByTime(ms);
+      });
+    };
+    const { show } = open({ status: "offline" });
+    pass(9_000);
+    expect(changeServer()).not.toBeInTheDocument();
+
+    // Back for a moment: the wait starts over.
+    show({ status: "connecting" });
+    show({ status: "offline" });
+    pass(9_000);
+    expect(changeServer()).not.toBeInTheDocument();
+    pass(1_000);
+    expect(changeServer()).toBeInTheDocument();
+
+    show({ status: "connecting" });
+    expect(changeServer()).not.toBeInTheDocument();
+  });
+});
+
+describe("an app whose server setup takes the pairing link", () => {
+  const LINK = "<PAIRING_TOKEN>";
+  const READY = ["server_ready"];
+  const REQUIRED = ["show_server_setup", { pairing: "required" }];
+  const FAILED = ["show_server_setup", { pairing: "failed" }];
+  const NEEDS_LINK = { ...UNPAIRED, linkNeed: "required" } as const;
+
+  /** Lets the page handle the app's answers. */
+  async function settle() {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+
+  function expectNoForm() {
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  }
+
+  beforeEach(() => {
+    vi.mocked(BASE.pair).mockClear();
+    document.documentElement.dataset["crofflePairingAddress"] = "true";
+  });
+
+  it("goes back to it once for a link", async () => {
+    const { show } = open({ ...UNPAIRED, status: "connecting" });
+    expect(commands()).toEqual([READY]);
+    show(NEEDS_LINK);
+    expectNoForm();
+    show(NEEDS_LINK);
+    await settle();
+    expect(commands()).toEqual([READY, REQUIRED]);
+  });
+
+  it("stays while the key of a disconnected device is removed, but not forever", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { show } = open({ status: "online" });
+    show({ ...UNPAIRED, linkNeed: null });
+    act(() => {
+      vi.advanceTimersByTime(9_000);
+    });
+    expect(commands()).toEqual([READY]);
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(commands()).toEqual([READY, REQUIRED]);
+  });
+
+  it("redeems its link once, without a form, and then stays", () => {
+    const { show } = open(
+      { ...UNPAIRED, status: "connecting" },
+      { pairingLink: LINK },
+    );
+    show(NEEDS_LINK);
+    expect(BASE.pair).toHaveBeenCalledExactlyOnceWith(LINK);
+    expectNoForm();
+    show({ ...UNPAIRED, status: "pairing" });
+    expect(screen.getByText(/^Pairing with /u)).toBeVisible();
+    expectNoForm();
+    show({ status: "online" });
+    expect(screen.getByRole("navigation", { name: "Chats" })).toBeVisible();
+    expect(BASE.pair).toHaveBeenCalledOnce();
+    expect(commands()).toEqual([READY]);
+  });
+
+  it.each([
+    ["after trying it", true],
+    ["at once", false],
+  ])("goes back once when the link is refused %s", async (_, tried) => {
+    const { show } = open(NEEDS_LINK, { pairingLink: LINK });
+    if (tried) show({ ...UNPAIRED, status: "pairing" });
+    const refused = {
+      ...UNPAIRED,
+      linkNeed: "refused",
+      error: "Refused.",
+    } as const;
+    show(refused);
+    show(refused);
+    await settle();
+    expect(BASE.pair).toHaveBeenCalledOnce();
+    expect(commands()).toEqual([READY, FAILED]);
+  });
+
+  it("asks before its link replaces a key, and never leaves meanwhile", () => {
+    const { show } = open({ status: "online" }, { pairingLink: LINK });
+    expect(screen.getByRole("region", { name: "Pairing link" })).toBeVisible();
+    expect(BASE.pair).not.toHaveBeenCalled();
+
+    // The engine refuses the stored key: nothing is left to replace.
+    show({ ...UNPAIRED, linkNeed: null, error: "Revoked." });
+    expect(BASE.pair).toHaveBeenCalledExactlyOnceWith(LINK);
+    show({ ...NEEDS_LINK, error: "Revoked." });
+    expect(commands()).toEqual([READY]);
+  });
+
+  it("does not pair again with an unanswered link after Disconnect", () => {
+    const { show } = open({ status: "online" }, { pairingLink: LINK });
+    show(NEEDS_LINK);
+    expect(BASE.pair).not.toHaveBeenCalled();
+    expect(commands()).toEqual([READY, REQUIRED]);
+  });
+
+  it("stays with an error that a new link does not solve", async () => {
+    const user = userEvent.setup();
+    open({ ...UNPAIRED, linkNeed: "held", error: "Unlock Keychain." });
+    expect(screen.getByRole("alert")).toHaveTextContent("Unlock Keychain.");
+    expectNoForm();
+    expect(commands()).toEqual([READY]);
+
+    await user.click(
+      screen.getByRole("button", { name: "Enter pairing link" }),
+    );
+    expect(commands()).toEqual([READY, REQUIRED]);
+  });
+
+  it("offers another try when the setup does not open", async () => {
+    const user = userEvent.setup();
+    vi.mocked(invoke).mockImplementation((command) =>
+      command === "show_server_setup"
+        ? Promise.reject(new Error("unavailable"))
+        : Promise.resolve(undefined),
+    );
+    open({ ...UNPAIRED, linkNeed: "refused", error: "Refused." });
+    expect(await screen.findByText("Refused.")).toBeVisible();
+    expect(
+      screen.getByText("Could not open the server setup. Try again."),
+    ).toBeVisible();
+    expect(commands()).toEqual([READY, FAILED]);
+
+    await user.click(
+      screen.getByRole("button", { name: "Enter pairing link" }),
+    );
+    expect(commands()).toEqual([READY, FAILED, FAILED]);
+  });
+
+  it("offers another try when the app agrees but the page stays", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    open(NEEDS_LINK);
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(
+      screen.getByRole("button", { name: "Enter pairing link" }),
+    ).toBeVisible();
+  });
+
+  it("keeps the form while an app's request waits for the pairing", () => {
+    open(NEEDS_LINK, { connectRequest: "fake-request" });
+    expect(
+      screen.getByRole("textbox", { name: "Pairing link or token" }),
+    ).toBeVisible();
+    expect(commands()).toEqual([READY]);
+  });
+});
+
+describe("the node on this computer", () => {
+  const root = document.documentElement;
+  const DIALOG = "Node on this computer";
+
+  /** What the app does for the node's entry in the menu of its icon. */
+  function showFromMenu() {
+    act(() => {
+      window.dispatchEvent(new Event("croffle-show-node"));
+    });
+  }
+
+  /** The dot of the node, found by its name, which is also its tooltip. */
+  function node(name: string) {
+    return screen.getByRole("button", { name });
+  }
+
+  /** What the app does when the node changes its state. */
+  function report(state: string) {
+    act(() => {
+      root.dataset["croffleNode"] = state;
+      window.dispatchEvent(new Event("croffle-node"));
+    });
+  }
+
+  beforeEach(() => {
+    root.removeAttribute("data-croffle-server");
+    root.dataset["croffleDesktop"] = "true";
+  });
+
+  afterEach(() => {
+    root.removeAttribute("data-croffle-desktop");
+    root.removeAttribute("data-croffle-node");
+  });
+
+  it("shows the state it had before the page came up, then each change", () => {
+    root.dataset["croffleNode"] = "stopped";
+    open({ status: "offline" });
+    const button = node("Node: Stopped");
+    for (const [state, name] of [
+      ["connecting", "Node: Connecting…"],
+      ["ready", "Node: Running"],
+      ["error", "Node: Needs attention"],
+    ] as const) {
+      report(state);
+      expect(button).toHaveAccessibleName(name);
+    }
+    expect(commands()).toEqual([]);
+  });
+
+  it("shows no words but in its tooltip, on hover and on keyboard focus", async () => {
+    const user = userEvent.setup();
+    root.dataset["croffleNode"] = "stopped";
+    open({ status: "offline" });
+    const button = node("Node: Stopped");
+    expect(button.textContent).toBe("");
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    await user.hover(button);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Node: Stopped");
+    report("ready");
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Node: Running");
+    await user.unhover(button);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    act(() => {
+      screen.getByRole("button", { name: /^Switch to/u }).focus();
+    });
+    await user.tab();
+    expect(button).toHaveFocus();
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Node: Running");
+    vi.mocked(invoke).mockRejectedValue("unavailable");
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: DIALOG });
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => {
+      expect(button).toHaveFocus();
+    });
+  });
+
+  it("claims no state that the app did not tell or this page does not know", () => {
+    open({ status: "offline" });
+    const button = node("Node status");
+    report("ready");
+    expect(button).toHaveAccessibleName("Node: Running");
+    report("/Users/example/private");
+    expect(button).toHaveAccessibleName("Node status");
+    expect(document.body.innerHTML).not.toContain("/Users/example");
+  });
+
+  it("opens from the menu of the app's icon also before pairing", async () => {
+    vi.mocked(invoke).mockRejectedValue("unpaired");
+    open(UNPAIRED);
+    showFromMenu();
+    const dialog = screen.getByRole("dialog", { name: DIALOG });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Pair this app with your server first.",
+    );
+    expect(
+      within(dialog).queryByRole("button", { name: "Try again" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says why a macOS cannot run the node, and asks the app nothing", async () => {
+    const user = userEvent.setup();
+    root.dataset["croffleNode"] = "unsupported";
+    open({ status: "offline" });
+    await user.click(node("Node: Needs macOS 14 or later"));
+    const dialog = screen.getByRole("dialog", { name: DIALOG });
+    expect(within(dialog).getByRole("status")).toHaveTextContent(
+      "Needs macOS 14 or later",
+    );
+    expect(commands()).toEqual([]);
+  });
+
+  it("is not shown in browsers and the iPhone app", () => {
+    root.removeAttribute("data-croffle-desktop");
+    root.dataset["croffleNode"] = "ready";
+    open({ status: "offline" });
+    expect(
+      screen.queryByRole("button", { name: /^Node/u }),
+    ).not.toBeInTheDocument();
+    showFromMenu();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});
+
+it("shows and asks nothing in browsers and older apps", () => {
+  document.documentElement.removeAttribute("data-croffle-server");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { show } = open(UNPAIRED);
+  expect(changeServer()).not.toBeInTheDocument();
+  const page = screen.getByRole("main");
+  expect(page).toHaveTextContent(
+    "Connect this browser to your croffle engine.",
+  );
+  expect(page).toHaveTextContent(
+    "Then open the printed link on this device, or paste it below.",
+  );
+  expect(page).toHaveTextContent(
+    "This browser keeps its device key until you disconnect or revoke it.",
+  );
+
+  show({ status: "offline" });
+  act(() => {
+    vi.advanceTimersByTime(60_000);
+  });
+  expect(changeServer()).not.toBeInTheDocument();
+  expect(commands()).toEqual([]);
+});
