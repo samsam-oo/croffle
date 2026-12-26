@@ -6,6 +6,7 @@ import {
   type Action,
   type ActionVerb,
 } from "./text";
+import type { ToolDetail } from "./toolDetail";
 
 /** How one tool call reads: while it runs, once done, and as a plain request. */
 export interface Phrase {
@@ -285,6 +286,87 @@ function connectionOps(platform: string): Readonly<Record<string, Phrase>> {
       `Read recent ${platform} messages`,
       `Read recent ${platform} messages`,
     ),
+    // These ask the platform itself, also for what the engine never kept.
+    history: phrase(
+      `Reading older ${platform} messages`,
+      `Read older ${platform} messages`,
+      `Read older ${platform} messages`,
+    ),
+    thread: phrase(
+      `Reading a ${platform} thread`,
+      `Read a ${platform} thread`,
+      `Read a ${platform} thread`,
+    ),
+    message: phrase(
+      `Reading a ${platform} message`,
+      `Read a ${platform} message`,
+      `Read a ${platform} message`,
+    ),
+    around: phrase(
+      `Reading nearby ${platform} messages`,
+      `Read nearby ${platform} messages`,
+      `Read nearby ${platform} messages`,
+    ),
+    search: phrase(
+      `Searching ${platform} messages`,
+      `Searched ${platform} messages`,
+      `Search ${platform} messages`,
+    ),
+    upload: phrase(
+      `Uploading files to ${platform}`,
+      `Uploaded files to ${platform}`,
+      `Upload files to ${platform}`,
+    ),
+    attachments: phrase(
+      `Listing ${platform} attachments`,
+      `Listed ${platform} attachments`,
+      `List ${platform} attachments`,
+    ),
+    read_file: phrase(
+      `Reading a file from ${platform}`,
+      `Read a file from ${platform}`,
+      `Read a file from ${platform}`,
+    ),
+    rich: phrase(
+      `Sending a rich message to ${platform}`,
+      `Sent a rich message to ${platform}`,
+      `Send a rich message to ${platform}`,
+    ),
+    edit: phrase(
+      `Editing a ${platform} message`,
+      `Edited a ${platform} message`,
+      `Edit a ${platform} message`,
+    ),
+    delete: phrase(
+      `Deleting a ${platform} message`,
+      `Deleted a ${platform} message`,
+      `Delete a ${platform} message`,
+    ),
+    pin: phrase(
+      `Pinning a ${platform} message`,
+      `Pinned a ${platform} message`,
+      `Pin a ${platform} message`,
+    ),
+    unpin: phrase(
+      `Unpinning a ${platform} message`,
+      `Unpinned a ${platform} message`,
+      `Unpin a ${platform} message`,
+    ),
+    link: phrase(
+      `Linking a ${platform} message`,
+      `Linked a ${platform} message`,
+      `Link a ${platform} message`,
+    ),
+    info: phrase(
+      `Checking ${platform} channel details`,
+      `Checked ${platform} channel details`,
+      `Check ${platform} channel details`,
+    ),
+    api: phrase(
+      `Calling the ${platform} bot API`,
+      `Called the ${platform} bot API`,
+      `Call the ${platform} bot API`,
+    ),
   };
 }
 
@@ -322,6 +404,9 @@ const AGENT: Readonly<Record<string, Readonly<Record<string, Phrase>>>> = {
   },
   room: {
     call: phrase("Bringing in others", "Brought in others", "Bring in others"),
+  },
+  images: {
+    send: phrase("Sending images", "Sent images", "Send images"),
   },
   history: {
     search: phrase(
@@ -372,7 +457,28 @@ const AGENT: Readonly<Record<string, Readonly<Record<string, Phrase>>>> = {
       "List MCP servers",
     ),
     tools: phrase("Listing MCP tools", "Listed MCP tools", "List MCP tools"),
-    call: phrase("Calling MCP tool", "Called MCP tool", "Call MCP tool"),
+    call: {
+      ...phrase("Calling MCP tool", "Called MCP tool", "Call MCP tool"),
+      failed: "MCP tool failed",
+    },
+  },
+  // Only what runs without an approval; the others are approval cards.
+  manage: {
+    mcp: phrase(
+      "Checking MCP servers",
+      "Checked MCP servers",
+      "Check MCP servers",
+    ),
+    mcp_oauth: phrase(
+      "Checking MCP sign-ins",
+      "Checked MCP sign-ins",
+      "Check MCP sign-ins",
+    ),
+    change_mcp: phrase(
+      "Changing MCP servers",
+      "Changed MCP servers",
+      "Change MCP servers",
+    ),
   },
   discord: connectionOps("Discord"),
   slack: connectionOps("Slack"),
@@ -411,14 +517,6 @@ const AGENT: Readonly<Record<string, Readonly<Record<string, Phrase>>>> = {
 
 const UNKNOWN = phrase("Running action", "Ran action", "Run action");
 
-/** The memory steps of a reply, exactly as the engine logs them. */
-const QUIET: Readonly<Record<string, true>> = {
-  "/doc context": true,
-  "/memory read": true,
-  "/memory edit": true,
-  "/memory link": true,
-};
-
 /**
  * A bot of a group bringing in other members, with the IDs of those it
  * called, or none when the engine refused the call.
@@ -426,16 +524,16 @@ const QUIET: Readonly<Record<string, true>> = {
 const ROOM_CALL = /^\/room call(?: [0-9]+)*$/u;
 
 /**
- * Whether an `ai_tool` text is a step a reply takes to recall or keep what
- * it knows, or to bring in other members of a group, whose own replies then
- * show. Such a step stays out of the conversation while it runs and once
- * it answers; it shows only when it fails or its reply ends before it does.
+ * Whether an `ai_tool` text is a step a reply takes to bring in other
+ * members of a group, whose own replies then show. Such a step stays out of
+ * the conversation while it runs and once it answers; it shows only when it
+ * fails or its reply ends before it does.
  */
 export function quiet(text: string): boolean {
-  return Object.hasOwn(QUIET, text) || ROOM_CALL.test(text);
+  return ROOM_CALL.test(text);
 }
 
-const AGENT_TOOL = /^\/([a-z]+) ([a-z]+)$/u;
+const AGENT_TOOL = /^\/([a-z]+) ([a-z_]+)$/u;
 
 /** Any shell call, malformed ones included, so none is shown as written. */
 const SHELL_CALL = /^\s*\/(run|shell)(?![a-z])/u;
@@ -499,6 +597,52 @@ export function toolKind(text: string): ToolKind {
     silent: agent && (family === "doc" || family === "memory"),
     phrase: agent ? (known[op] ?? UNKNOWN) : UNKNOWN,
   };
+}
+
+/** What a memory step is about, by the `scope` the engine logs. */
+const SCOPES: Readonly<Record<string, string>> = {
+  soul: "Personality",
+  user: "Your profile",
+  memory: "Long-term memory",
+  thread: "This chat's notes",
+  // All a bot starts from, which `/doc context` reads at once.
+  context: "Bot context",
+};
+
+/** A memory scope in words, or undefined for one the app does not know. */
+export function scopeName(scope: string): string | undefined {
+  return Object.hasOwn(SCOPES, scope) ? SCOPES[scope] : undefined;
+}
+
+/** What a call was about, on one line, or null when nothing is known. */
+export function targetOf({
+  service,
+  tool,
+  scope,
+  host,
+  page,
+  continued,
+}: ToolDetail): string | null {
+  const parts = [
+    service,
+    tool,
+    scope === undefined ? undefined : scopeName(scope),
+    host,
+    page === undefined ? undefined : `page ${String(page)}`,
+    continued === true ? "continued" : undefined,
+  ].filter((part) => part !== undefined);
+  return parts.length === 0 ? null : parts.join(" · ");
+}
+
+/** An MCP call: as logged for a step, or the text asking to approve one. */
+const MCP_CALL = /^\/mcp call(?= |$)/u;
+
+/**
+ * Whether `result` tells that the MCP tool `action` called ran and failed.
+ * The engine logs only that; what the tool answered goes to the AI alone.
+ */
+export function mcpFailed(action: string, result: string): boolean {
+  return result === "MCP tool failed" && MCP_CALL.test(action);
 }
 
 /** The status line a node ends a command's output with. */
