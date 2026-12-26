@@ -1,6 +1,8 @@
 import { create } from "@bufbuild/protobuf";
 import {
   act,
+  cleanup,
+  createEvent,
   fireEvent,
   render,
   screen,
@@ -8,11 +10,23 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import type { ComponentProps } from "react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import { BotAvatar } from "../bots/BotAvatar";
+import { PNG } from "../../test/socket";
+import { Input } from "../../ui";
 import type { Bot, ChatEvent, ChatRoom, Engine } from "../connection";
+import { navigate } from "../shell/navigation";
 import { Conversation } from "./Conversation";
 
 const SELF = 3n;
@@ -30,6 +44,7 @@ function event(
     botId?: bigint;
     /** Local time it was logged, in milliseconds; 0 for unknown. */
     at?: number;
+    imageCount?: number;
   } = {},
 ): ChatEvent {
   cursor += 1n;
@@ -42,6 +57,7 @@ function event(
     approvalId: fields.approvalId ?? 0n,
     actorId: fields.actorId ?? SELF,
     createdAtMs: BigInt(fields.at ?? 0),
+    imageCount: fields.imageCount ?? 0,
   });
 }
 
@@ -65,6 +81,7 @@ function engineWith(overrides: Partial<Engine> = {}): Engine {
     key: "",
     bots: [bot],
     nodes: [],
+    defaultBrowser: false,
     devices: [
       {
         id: 3,
@@ -103,8 +120,11 @@ function log() {
 
 /** The AI tool call with details to open whose line starts with `label`. */
 function toolCall(label: string): HTMLElement {
-  const found = within(log()).getByText(label).closest("details");
-  if (found === null) {
+  // Every call sits in the list of its run, which is a `details` as well.
+  const found = within(log())
+    .getByText(label)
+    .closest("summary")?.parentElement;
+  if (!found) {
     throw new Error("the label is not on a tool call that opens");
   }
   return found;
@@ -113,8 +133,13 @@ function toolCall(label: string): HTMLElement {
 /** The lines that stand for a whole run of tool calls, open or not. */
 function runLines(view: HTMLElement = log()): HTMLElement[] {
   return Array.from(view.querySelectorAll<HTMLElement>("summary")).filter(
-    (line) => /tool calls/iu.test(line.textContent),
+    (line) => /^\d+ tool calls?\b/u.test(line.textContent),
   );
+}
+
+/** What the line of each run of tool calls reads, in order. */
+function runTexts(view: HTMLElement = log()): string[] {
+  return runLines(view).map((line) => line.textContent);
 }
 
 /** The line of the one run of tool calls in the log. */
@@ -126,23 +151,35 @@ function runLine(): HTMLElement {
   return line;
 }
 
-/**
- * What the line of each single tool call in reach reads, in order. A call in
- * a closed run is left out, whether it is hidden there or not rendered.
- */
+/** The steps actually on the page, in order, including any in a closed run. */
 function shownCalls(view: HTMLElement = log()): string[] {
-  const runs = runLines(view);
   return Array.from(
-    view.querySelectorAll<HTMLElement>('summary, [data-slot="tool-status"]'),
-  )
-    .filter(
-      (line) =>
-        !runs.includes(line) &&
-        !line.matches(
-          'details:not([open]) details > summary, details:not([open]) [data-slot="tool-status"]',
-        ),
-    )
-    .map((line) => line.textContent);
+    view.querySelectorAll<HTMLElement>(
+      '[data-slot="tool-calls"] ul summary, [data-slot="tool-status"]',
+    ),
+    (line) => line.textContent,
+  );
+}
+
+/** Opens runs of tool calls, which start closed, by their lines. */
+async function openRuns(
+  user: UserEvent,
+  lines: readonly HTMLElement[] = runLines(),
+) {
+  for (const line of lines) {
+    expect(line.parentElement).not.toHaveAttribute("open");
+    await user.click(line);
+    expect(line.parentElement).toHaveAttribute("open");
+  }
+}
+
+/** Inspect every step with details, including ones that must omit private text. */
+async function openSteps(user: UserEvent, view: HTMLElement = log()) {
+  for (const step of view.querySelectorAll<HTMLElement>(
+    '[data-slot="tool-calls"] ul summary',
+  )) {
+    await user.click(step);
+  }
 }
 
 /** The entries of the log in order, dates included. */
@@ -184,6 +221,17 @@ function ran(
     event("ai_tool", { ...fields, text: action }),
     event("result", { ...fields, text: "ok" }),
   ];
+}
+
+/** Shows a chat whose log then grows, one event at a time or several. */
+function growing(before: readonly ChatEvent[]) {
+  let events = [...before];
+  const engine = engineWith({ events });
+  const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+  return (...more: ChatEvent[]) => {
+    events = [...events, ...more];
+    rerender(<Conversation engine={{ ...engine, events }} bot={bot} />);
+  };
 }
 
 /** Obviously fake private text, in a long command of several lines. */
@@ -574,7 +622,8 @@ describe("Conversation", () => {
     expect(log().querySelector("img")).toBeNull();
   });
 
-  it("keeps commands, actions, and outputs literal", () => {
+  it("keeps commands, actions, and outputs literal", async () => {
+    const user = userEvent.setup();
     const command = "/run echo **hi** `x` <b>y</b>";
     const engine = engineWith({
       events: [
@@ -591,8 +640,12 @@ describe("Conversation", () => {
     render(<Conversation engine={engine} bot={bot} />);
 
     expect(bubble(command)).toHaveTextContent(command);
-    expect(log()).toHaveTextContent("# Title **bold**");
-    expect(log()).toHaveTextContent("**out** [l](https://example.com)");
+    await openRuns(user);
+    await user.click(within(log()).getByTitle("Wrote file notes.md"));
+    expect(within(log()).getByText(/# Title \*\*bold\*\*/u)).toBeVisible();
+    expect(
+      within(log()).getByText("**out** [l](https://example.com)"),
+    ).toBeVisible();
     expect(
       screen.getByRole("article", { name: "Approval needed" }),
     ).toHaveTextContent("echo *y* [l](https://example.com)");
@@ -652,8 +705,8 @@ describe("Conversation", () => {
     expect(
       screen.getByRole("button", { name: "Stop the reply" }),
     ).toBeEnabled();
-    // Send stays beside Stop; only the empty draft keeps it disabled.
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    // With nothing written, Stop takes the place of Send.
+    expect(screen.queryByRole("button", { name: "Send message" })).toBeNull();
 
     // The reply overflowed into a part; together they are the full text.
     rerender(
@@ -740,7 +793,9 @@ describe("Conversation", () => {
       /^연결된 맥에서 macOS 버전을 확인해$/u,
     );
     expect(bubble(/연결된/u)).not.toHaveAttribute("data-revealing");
-    expect(within(log()).getByText("Running a command…")).toBeInTheDocument();
+    expect(runTexts()).toEqual(["1 tool call · Running…"]);
+    fireEvent.click(runLine());
+    expect(within(log()).getByText("Running a command…")).toBeVisible();
 
     // Held words released after the call join the message before it at once.
     const released = [...called, event("ai_delta", { text: " 볼게." })];
@@ -881,10 +936,14 @@ describe("Conversation", () => {
     });
     render(<Conversation engine={engine} bot={bot} />);
 
+    // The approval between them parts the two actions.
+    expect(runTexts()).toEqual(["1 tool call", "1 tool call · Running…"]);
+    expect(shownCalls()).toEqual([]);
+    await openRuns(user);
     // Each action is one closed line; opening it shows its file and outcome.
     const read = toolCall("Read file");
     expect(read).not.toHaveAttribute("open");
-    expect(within(read).getByText("/dev/sda1 50%")).not.toBeVisible();
+    expect(within(read).queryByText("/dev/sda1 50%")).toBeNull();
     await user.click(within(read).getByText("Read file"));
     expect(within(read).getByText("/dev/sda1 50%")).toBeVisible();
     expect(read).toHaveTextContent("Read file disk.txt");
@@ -1078,6 +1137,81 @@ describe("Conversation", () => {
     expect(within(card).getByRole("button", { name: "Approve" })).toBeEnabled();
   });
 
+  it("asks before getting images from the web, and tells a failure without a node", () => {
+    const text =
+      '/images send {"images":["example.com","(not shown)"],"caption":"Maps"}';
+    const events = [event("approval_requested", { text, approvalId: 6n })];
+    const engine = engineWith({ events });
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+    const card = screen.getByRole("article", { name: "Approval needed" });
+    expect(card).toHaveTextContent("Get images from the web");
+    expect(within(card).getByText(text)).toBeVisible();
+
+    rerender(
+      <Conversation
+        engine={{
+          ...engine,
+          events: [
+            ...events,
+            event("approval_approved", { approvalId: 6n }),
+            event("error", { text: "unavailable", approvalId: 6n }),
+          ],
+        }}
+        bot={bot}
+      />,
+    );
+    const failed = screen.getByRole("article", { name: "Approved" });
+    expect(failed).toHaveTextContent("Unavailable. Try again shortly.");
+    expect(failed).not.toHaveTextContent(/node|scope/u);
+  });
+
+  it("asks for the default browser and tells its failure without a node", () => {
+    const request = '{"type":"open","url":"https://example.com"}';
+    const events = [
+      event("approval_requested", {
+        text: `/browser ${request}`,
+        approvalId: 6n,
+      }),
+    ];
+    const engine = engineWith({
+      events,
+      defaultBrowser: true,
+      nodes: [{ id: 7, scopes: 15, online: true, name: "studio" }],
+    });
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+
+    const card = screen.getByRole("article", { name: "Approval needed" });
+    expect(card).toHaveTextContent("Browser action in the default browser");
+    expect(card).not.toHaveTextContent(/node|studio/u);
+    expect(within(card).getByText(request)).toBeVisible();
+
+    const approved = [
+      ...events,
+      event("approval_approved", { approvalId: 6n }),
+    ];
+    rerender(
+      <Conversation engine={{ ...engine, events: approved }} bot={bot} />,
+    );
+    const running = screen.getByRole("article", { name: "Approved" });
+    expect(running).toHaveTextContent("running in the default browser");
+
+    rerender(
+      <Conversation
+        engine={{
+          ...engine,
+          events: [
+            ...approved,
+            event("error", { text: "unavailable", approvalId: 6n }),
+          ],
+        }}
+        bot={bot}
+      />,
+    );
+    const failed = screen.getByRole("article", { name: "Approved" });
+    expect(failed).toHaveTextContent("The default browser is not running");
+    expect(failed).not.toHaveTextContent(/node|scope/u);
+  });
+
   it("shows results of allowed actions and readable errors", () => {
     const engine = engineWith({
       events: [
@@ -1214,7 +1348,6 @@ describe("Conversation", () => {
     const { rerender } = render(<Conversation engine={engine} bot={bot} />);
 
     const field = screen.getByRole("textbox", { name: "Message" });
-    const send = screen.getByRole("button", { name: "Send message" });
     expect(field).toHaveAccessibleDescription(
       "Enter to send, Shift+Enter for a new line.",
     );
@@ -1227,7 +1360,8 @@ describe("Conversation", () => {
     expect(field).toHaveValue("");
 
     await user.type(field, "and short");
-    await user.click(send);
+    expect(screen.queryByRole("button", { name: "Stop the reply" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Send message" }));
     expect(engine.send).toHaveBeenCalledTimes(2);
     expect(engine.send).toHaveBeenLastCalledWith(bot.sessionId, "and short");
     expect(field).toHaveValue("");
@@ -1509,6 +1643,30 @@ describe("Conversation", () => {
     expect(card).not.toHaveTextContent("node");
   });
 
+  it.each([
+    ["ok", "Output"],
+    ["MCP tool failed", "Error · The MCP tool reported a failure."],
+  ])("words an approved MCP call that ended with %j", (text, shown) => {
+    const engine = engineWith({
+      events: [
+        event("approval_requested", {
+          text: '/mcp call to an MCP server. Approve only this exact call.\nserver: "Tracker" 4\ntool: "create_issue"',
+          approvalId: 9n,
+        }),
+        event("approval_approved", { approvalId: 9n }),
+        event("result", { text, approvalId: 9n }),
+      ],
+    });
+    render(<Conversation engine={engine} bot={bot} />);
+    const card = within(log()).getByRole("article", { name: "Approved" });
+    expect(card).toHaveTextContent(shown);
+    // What was approved stays in full.
+    expect(card).toHaveTextContent('tool: "create_issue"');
+    if (text !== "ok") {
+      expect(card).not.toHaveTextContent("Output");
+    }
+  });
+
   it("treats a device's /say as chat and shows the AI's room-bound approval", () => {
     const typed = event("user", { text: "/say slack ship it" });
     const engine = engineWith({ events: [typed] });
@@ -1561,14 +1719,17 @@ describe("Conversation", () => {
     });
     render(<Conversation engine={engine} bot={bot} />);
 
-    await user.click(runLine());
-    await waitFor(() => {
-      expect(shownCalls()).toHaveLength(3);
-    });
+    expect(runTexts()).toEqual(["3 tool calls · 1 failed"]);
+    await openRuns(user);
+    expect(shownCalls()).toHaveLength(3);
     const sent = toolCall("Sent to Slack room");
-    expect(sent).toHaveTextContent("ship it");
+    await user.click(within(sent).getByText("Sent to Slack room"));
+    expect(within(sent).getByText("ship it")).toBeVisible();
     expect(sent).not.toHaveTextContent(/\/say|Scout|linked|for you/u);
     const reacted = toolCall("Couldn't react in Discord room");
+    await user.click(
+      within(reacted).getByText("Couldn't react in Discord room"),
+    );
     expect(reacted).toHaveTextContent(
       "Error · Not sent. No room is linked for this platform, or it could not be reached.",
     );
@@ -1696,6 +1857,78 @@ describe("Conversation", () => {
     expect(send).toHaveBeenLastCalledWith(bot.sessionId, "half a thought");
     expect(field).toHaveValue("");
     expect(drafts.has(bot.sessionId)).toBe(false);
+  });
+});
+
+describe("Conversation with images in several messages", () => {
+  it("keeps the arrow keys to the message whose image is open", async () => {
+    // Each image holds the path it was read from, which tells them apart.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) =>
+        Promise.resolve(
+          new Response(
+            Uint8Array.from([
+              ...PNG,
+              ...Array.from(path, (char) => char.charCodeAt(0)),
+            ]),
+          ),
+        ),
+      ),
+    );
+    const sent = event("user", { text: "Which one?", imageCount: 2 });
+    const received = event("assistant_images", { imageCount: 3 });
+    const engine = engineWith({
+      // Offline, a chat with a key asks for nothing but its images.
+      status: "offline",
+      key: "ab".repeat(32),
+      events: [sent, received],
+    });
+    render(<Conversation engine={engine} bot={bot} />);
+    const user = userEvent.setup();
+    const field = screen.getByRole("textbox", { name: "Message" });
+    await user.type(field, "my draft");
+
+    const tile = ({ imageCount }: ChatEvent, position: number) =>
+      within(
+        within(log()).getByRole("group", {
+          name: `${String(imageCount)} images`,
+        }),
+      ).getByRole("button", { name: `Open image ${String(position)}` });
+    const expectShown = async (message: ChatEvent, position: number) => {
+      const name = `Image ${String(position)} of ${String(message.imageCount)}`;
+      const path = `/api/chat/images/${String(message.cursor)}/${String(position - 1)}`;
+      expect(
+        await within(screen.getByRole("dialog", { name })).findByRole("img", {
+          name,
+        }),
+      ).toHaveAttribute(
+        "src",
+        `data:image/png;base64,${btoa(String.fromCharCode(...PNG) + path)}`,
+      );
+    };
+
+    // Past its last image comes its first, not the next message's.
+    await user.click(tile(sent, 2));
+    await expectShown(sent, 2);
+    await user.keyboard("{ArrowRight}");
+    await expectShown(sent, 1);
+    await user.keyboard("{ArrowLeft}");
+    await expectShown(sent, 2);
+    await user.keyboard("{ArrowLeft}{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(tile(sent, 1)).toHaveFocus();
+
+    // Before its first image comes its last, not the message above's.
+    await user.click(tile(received, 1));
+    await expectShown(received, 1);
+    await user.keyboard("{ArrowLeft}");
+    await expectShown(received, 3);
+    await user.keyboard("{Escape}");
+    expect(tile(received, 3)).toHaveFocus();
+
+    expect(field).toHaveValue("my draft");
+    expect(engine.send).not.toHaveBeenCalled();
   });
 });
 
@@ -1867,18 +2100,207 @@ describe("Conversation message links", () => {
   });
 });
 
-describe("Conversation while a reply has nothing to show yet", () => {
-  /** Shows a chat whose log then grows, one event at a time or several. */
-  function growing(before: readonly ChatEvent[]) {
-    let events = [...before];
-    const engine = engineWith({ events });
-    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
-    return (...more: ChatEvent[]) => {
-      events = [...events, ...more];
-      rerender(<Conversation engine={{ ...engine, events }} bot={bot} />);
+describe("Stopping a reply with Escape", () => {
+  /** Shows a chat with an open reply, to `turn`, below a finished one. */
+  function replying(overrides: Partial<Engine> = {}) {
+    const started = event("ai_started");
+    const engine = engineWith({
+      events: [
+        event("assistant", { text: "Earlier answer." }),
+        event("user", { text: "write a poem" }),
+        started,
+      ],
+      ...overrides,
+    });
+    const chat = (props: Partial<ComponentProps<typeof Conversation>> = {}) => (
+      <Conversation engine={engine} bot={bot} {...props} />
+    );
+    const { rerender } = render(chat());
+    return {
+      engine,
+      turn: started.cursor,
+      field: screen.getByRole("textbox", { name: "Message" }),
+      show: (props: Partial<ComponentProps<typeof Conversation>>) => {
+        rerender(chat(props));
+      },
+      user: userEvent.setup(),
     };
   }
 
+  it("asks once while the stop is pending, again after a refusal, and keeps the draft", async () => {
+    let answer: (accepted: boolean) => void = () => undefined;
+    const cancel = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const { engine, field, turn, user } = replying({ cancel });
+
+    await user.type(field, "half a thought{Escape}");
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(bot.sessionId, turn);
+    await user.keyboard("{Escape}");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(field).toHaveValue("half a thought");
+    expect(field).toHaveFocus();
+
+    await act(async () => {
+      answer(false);
+      await Promise.resolve();
+    });
+    await user.keyboard("{Escape}");
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenLastCalledWith(bot.sessionId, turn);
+    expect(field).toHaveValue("half a thought");
+    expect(engine.send).not.toHaveBeenCalled();
+  });
+
+  it("does not ask again for a reply the Stop button is stopping", async () => {
+    const { engine, user } = replying();
+    await user.click(screen.getByRole("button", { name: "Stop the reply" }));
+    await user.keyboard("{Escape}");
+    expect(engine.cancel).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["nothing", () => document.body],
+    ["the log", () => log()],
+    ["a message", () => bubble("Earlier answer.")],
+  ])("works with the focus on %s", async (_where, target) => {
+    const { engine, turn, user } = replying();
+    target().focus();
+    expect(target()).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(engine.cancel).toHaveBeenCalledExactlyOnceWith(bot.sessionId, turn);
+  });
+
+  it("leaves Escape to an input method, and ignores a held or modified one", () => {
+    const { engine, field, turn } = replying();
+    field.focus();
+    fireEvent.compositionStart(field);
+    fireEvent.change(field, { target: { value: "안녕" } });
+    fireEvent.keyDown(field, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(field, { key: "Escape", keyCode: 229 });
+    fireEvent.compositionEnd(field, { data: "안녕" });
+    // Chromium on macOS can follow with a normal keydown of the same press.
+    fireEvent.keyDown(field, { key: "Escape", keyCode: 27 });
+    fireEvent.keyUp(field, { key: "Escape", keyCode: 27 });
+    expect(engine.cancel).not.toHaveBeenCalled();
+    for (const press of [
+      { repeat: true },
+      { shiftKey: true },
+      { ctrlKey: true },
+      { altKey: true },
+      { metaKey: true },
+    ]) {
+      fireEvent.keyDown(field, { key: "Escape", ...press });
+    }
+    expect(engine.cancel).not.toHaveBeenCalled();
+    expect(field).toHaveValue("안녕");
+
+    fireEvent.keyDown(field, { key: "Escape", keyCode: 27 });
+    expect(engine.cancel).toHaveBeenCalledExactlyOnceWith(bot.sessionId, turn);
+  });
+
+  it("closes the formatting tools first", async () => {
+    const { engine, field, user } = replying();
+    await user.pointer({ keys: "[MouseRight]", target: field });
+    expect(
+      screen.getByRole("toolbar", { name: "Formatting" }),
+    ).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("toolbar", { name: "Formatting" })).toBeNull();
+    expect(engine.cancel).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(engine.cancel).toHaveBeenCalledOnce();
+  });
+
+  it("closes an open menu first", async () => {
+    const { engine, user } = replying();
+    bubble("Earlier answer.").focus();
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    expect(
+      screen.getByRole("menu", { name: "Quick actions" }),
+    ).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(engine.cancel).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(engine.cancel).toHaveBeenCalledOnce();
+  });
+
+  it("closes an open dialog first", async () => {
+    const { engine, user } = replying();
+    withoutClipboard();
+    await pickFromKeyboard(
+      user,
+      bubble("Earlier answer."),
+      "Copy message link",
+    );
+    await screen.findByRole("dialog", { name: "Copy message link" });
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(engine.cancel).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(bubble("Earlier answer.")).toHaveFocus();
+    });
+    await user.keyboard("{Escape}");
+    expect(engine.cancel).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["sent", "user"],
+    ["received", "assistant_images"],
+  ])("closes a %s image open larger first", async (_which, kind) => {
+    const { engine, field, user } = replying({
+      events: [event(kind, { imageCount: 1 }), event("ai_started")],
+    });
+    const tile = screen.getByRole("button", { name: "Open image 1" });
+    await user.click(tile);
+    expect(screen.getByRole("dialog", { name: "Image" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(tile).toHaveFocus();
+    expect(engine.cancel).not.toHaveBeenCalled();
+    // The reply was there to stop all along.
+    field.focus();
+    await user.keyboard("{Escape}");
+    expect(engine.cancel).toHaveBeenCalledOnce();
+  });
+
+  it("leaves Escape to a field outside the chat", async () => {
+    const { engine, user } = replying();
+    render(<Input aria-label="Search chats" />);
+    await user.type(
+      screen.getByRole("textbox", { name: "Search chats" }),
+      "poem{Escape}",
+    );
+    expect(engine.cancel).not.toHaveBeenCalled();
+  });
+
+  it("does nothing in a chat out of sight until it shows", async () => {
+    const { engine, show, turn, user } = replying();
+    show({ visible: false });
+    await user.keyboard("{Escape}");
+    expect(engine.cancel).not.toHaveBeenCalled();
+
+    show({ visible: true });
+    await user.keyboard("{Escape}");
+    expect(engine.cancel).toHaveBeenCalledExactlyOnceWith(bot.sessionId, turn);
+  });
+
+  it.each<[string, Partial<Engine>]>([
+    ["offline", { status: "offline" }],
+    ["with no reply open", { events: [] }],
+  ])("does nothing %s", async (_when, overrides) => {
+    const { engine, field, user } = replying(overrides);
+    await user.type(field, "draft{Escape}");
+    expect(engine.cancel).not.toHaveBeenCalled();
+    expect(field).toHaveValue("draft");
+  });
+});
+
+describe("Conversation while a reply has nothing to show yet", () => {
   /**
    * Takes the one waiting bubble in the log. The check returned says that it
    * is still the only one, at the end of the log, and that its entry never
@@ -1920,14 +2342,13 @@ describe("Conversation while a reply has nothing to show yet", () => {
     for (let call = 1; call <= 11; call += 1) {
       show(event("ai_tool", { text: "/shell command" }));
       kept();
-      // The run's first entry, a call and later their group, has the avatar.
-      expect(avatars(["Scout"]).slice(0, 2)).toEqual([null, "Scout"]);
-      expect(avatars(["Scout"]).slice(2)).not.toContain("Scout");
+      // From the first call on, their run is the one entry with the avatar.
+      expect(avatars(["Scout"])).toEqual([null, "Scout", null]);
       show(event("result", { text: "Command succeeded" }));
       kept();
     }
-    expect(runLine()).toHaveTextContent(/11 tool calls/iu);
-    expect(avatars(["Scout"])).toEqual([null, "Scout", null]);
+    expect(runTexts()).toEqual(["11 tool calls"]);
+    expect(runLine().parentElement?.querySelector("ul")).toBeNull();
     // So does the bot's name, for assistive technology.
     expect(entries()[1]).toHaveTextContent(/^Scout/u);
     expect(entry.textContent).toBe("");
@@ -1974,15 +2395,15 @@ describe("Conversation while a reply has nothing to show yet", () => {
     kept();
     show(event("ai_tool", { text: "/schedule list" }));
     kept();
-    // The words lead the run: they alone have the avatar.
-    expect(avatars(["Scout"])).toEqual([null, "Scout", null, null, null]);
+    // The words come before the calls: they alone have the avatar.
+    expect(avatars(["Scout"])).toEqual([null, "Scout", null, null]);
 
     show(...next());
     if (said === null) {
       // Nothing more was said: no empty entry stays below the calls.
-      expect(entries()).toHaveLength(4);
+      expect(entries()).toHaveLength(3);
     } else {
-      expect(entries()).toHaveLength(5);
+      expect(entries()).toHaveLength(4);
       // Words flow in; a stop or failure shows at once.
       await waitFor(() => {
         expect(entries().at(-1)).toHaveTextContent(said);
@@ -2014,7 +2435,9 @@ describe("Conversation while a reply has nothing to show yet", () => {
     watchBubble();
     expect(entries()).toHaveLength(4);
     expect(entries()[1]).toContainElement(bubble("Checking."));
+    fireEvent.click(runLine());
     expect(entries()[2]).toHaveTextContent("Checked Git status");
+    expect(within(log()).getByText("Checked Git status")).toBeVisible();
     expect(avatars(["Scout"])).toEqual([null, "Scout", null, null]);
   });
 
@@ -2062,62 +2485,133 @@ describe("Conversation while a reply has nothing to show yet", () => {
 });
 
 describe("Conversation with tool calls in a row", () => {
-  it("bundles them from the third on and stays open while more arrive", async () => {
+  it("counts them from the first on and lists them only once opened", async () => {
     const user = userEvent.setup();
-    const two = [
+    const show = growing([
+      event("user", { text: "What is planned?" }),
+      event("ai_started"),
+    ]);
+    expect(runTexts()).toEqual([]);
+
+    show(event("ai_tool", { text: "/schedule now" }));
+    expect(runTexts()).toEqual(["1 tool call · Running…"]);
+    expect(runLine()).toHaveAttribute("title", "1 tool call · Running…");
+    expect(runLine()).toBeVisible();
+    expect(shownCalls()).toEqual([]);
+
+    show(event("result", { text: "ok" }));
+    expect(runTexts()).toEqual(["1 tool call"]);
+    expect(runLine()).toHaveAttribute("title", "1 tool call");
+    expect(shownCalls()).toEqual([]);
+
+    show(...ran("/schedule list"));
+    expect(runTexts()).toEqual(["2 tool calls"]);
+    expect(runLine()).toHaveAttribute("title", "2 tool calls");
+    expect(shownCalls()).toEqual([]);
+
+    show(event("ai_tool", { text: "/read disk.txt" }));
+    expect(runTexts()).toEqual(["3 tool calls · Running…"]);
+    expect(shownCalls()).toEqual([]);
+
+    show(
+      event("result", { text: "/dev/sda1 50%" }),
+      event("assistant", { text: "Nothing today." }),
+    );
+    expect(runTexts()).toEqual(["3 tool calls"]);
+    expect(shownCalls()).toEqual([]);
+
+    await openRuns(user);
+    expect(shownCalls()).toEqual([
+      "Checked time",
+      "Listed schedules",
+      "Read file disk.txt",
+    ]);
+  });
+
+  it("stays as the user left it, open or closed again, while more arrive", async () => {
+    const user = userEvent.setup();
+    const show = growing([
       event("user", { text: "What is planned?" }),
       event("ai_started"),
       ...ran("/schedule now"),
-      ...ran("/schedule list"),
-    ];
-    const engine = engineWith({ events: two });
-    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
-    const show = (events: ChatEvent[]) => {
-      rerender(<Conversation engine={{ ...engine, events }} bot={bot} />);
-    };
-    expect(runLines()).toHaveLength(0);
+    ]);
+    await openRuns(user);
+    expect(shownCalls()).toEqual(["Checked time"]);
+
+    show(event("ai_tool", { text: "/schedule list" }));
+    expect(runTexts()).toEqual(["2 tool calls · Running…"]);
+    expect(shownCalls()).toEqual(["Checked time", "Listing schedules…"]);
+    show(event("result", { text: "ok" }));
+    expect(runTexts()).toEqual(["2 tool calls"]);
     expect(shownCalls()).toEqual(["Checked time", "Listed schedules"]);
 
-    const three = [...two, event("ai_tool", { text: "/task list" })];
-    show(three);
-    expect(runLine()).toHaveTextContent(/3 tool calls/iu);
+    const line = runLine();
+    await user.click(line);
+    expect(line.parentElement?.querySelector("ul")).toBeNull();
+    expect(shownCalls()).toEqual([]);
+    show(event("ai_tool", { text: "/task list" }));
+    expect(runTexts()).toEqual(["3 tool calls · Running…"]);
+    expect(shownCalls()).toEqual([]);
+    show(event("result", { text: "ok" }), ...ran("/nodes list"));
+    expect(runTexts()).toEqual(["4 tool calls"]);
     expect(shownCalls()).toEqual([]);
 
+    await openRuns(user);
+    show(event("assistant", { text: "Nothing today." }));
+    expect(shownCalls()).toEqual([
+      "Checked time",
+      "Listed schedules",
+      "Listed tasks",
+      "Listed nodes",
+    ]);
+  });
+
+  it("updates an opened call in place as its result and more calls arrive", async () => {
+    const user = userEvent.setup();
+    const at = december(22, 9);
+    const show = growing([
+      event("ai_started", { at }),
+      event("ai_tool", { text: "/read notes.txt", at }),
+    ]);
+    await openRuns(user);
+    const step = within(log()).getByTitle("Reading file… notes.txt");
+    await user.click(step);
+    step.focus();
+
+    show(event("result", { text: "The latest notes", at: at + 840 }));
+    expect(step).toHaveAttribute("title", "Read file notes.txt");
+    expect(within(log()).getByText("840 ms")).toBeVisible();
+    expect(within(log()).getByText("The latest notes")).toBeVisible();
+    show(event("ai_tool", { text: "/schedule list", at: at + 900 }));
+    expect(step).toHaveFocus();
+    expect(within(log()).getByText("The latest notes")).toBeVisible();
+    expect(within(log()).getByText("Listing schedules…")).toBeVisible();
+
     await user.click(runLine());
-    await waitFor(() => {
-      expect(shownCalls()).toEqual([
-        "Checked time",
-        "Listed schedules",
-        "Listing tasks…",
-      ]);
-    });
+    expect(step).not.toBeInTheDocument();
+    expect(within(log()).queryByText("The latest notes")).toBeNull();
+    await openRuns(user);
+    expect(within(log()).queryByText("The latest notes")).toBeNull();
+    await user.click(within(log()).getByTitle("Read file notes.txt"));
+    expect(within(log()).getByText("The latest notes")).toBeVisible();
+  });
 
-    const four = [
-      ...three,
-      event("result", { text: "ok" }),
-      event("ai_tool", { text: "/read disk.txt" }),
-    ];
-    show(four);
-    expect(runLine()).toHaveTextContent(/4 tool calls/iu);
-    expect(shownCalls()).toEqual([
-      "Checked time",
-      "Listed schedules",
-      "Listed tasks",
-      "Reading file… disk.txt",
+  it("opens one run on its own, and a run that comes in later starts closed", async () => {
+    const user = userEvent.setup();
+    const show = growing([
+      event("user", { text: "Check everything" }),
+      event("ai_started"),
+      ...ran("/schedule now"),
+      event("ai_delta", { text: "Halfway." }),
+      ...ran("/schedule list"),
     ]);
+    expect(runTexts()).toEqual(["1 tool call", "1 tool call"]);
+    await openRuns(user, runLines().slice(1));
+    expect(shownCalls()).toEqual(["Listed schedules"]);
 
-    show([
-      ...four,
-      event("result", { text: "/dev/sda1 50%" }),
-      event("assistant", { text: "Nothing today." }),
-    ]);
-    expect(runLine()).toHaveTextContent(/4 tool calls/iu);
-    expect(shownCalls()).toEqual([
-      "Checked time",
-      "Listed schedules",
-      "Listed tasks",
-      "Read file disk.txt",
-    ]);
+    show(event("ai_delta", { text: " Nearly." }), ...ran("/task list"));
+    expect(runTexts()).toEqual(["1 tool call", "1 tool call", "1 tool call"]);
+    expect(shownCalls()).toEqual(["Listed schedules"]);
   });
 
   it("opens each call on its own inside the run, and closes the run again", async () => {
@@ -2142,25 +2636,22 @@ describe("Conversation with tool calls in a row", () => {
       "Read file disk.txt",
     ];
     expect(shownCalls()).toEqual([]);
-
-    await user.click(runLine());
-    await waitFor(() => {
-      expect(shownCalls()).toEqual(calls);
-    });
+    await openRuns(user);
+    expect(shownCalls()).toEqual(calls);
     const chat = within(log());
     const uptime = chat.getByTitle("Read file uptime.txt");
     expect(uptime).toBeVisible();
-    expect(chat.getByText("up 3 days")).not.toBeVisible();
+    expect(chat.queryByText("up 3 days")).toBeNull();
 
     // The output shows for the opened call alone.
     await user.click(uptime);
     expect(chat.getByText("up 3 days")).toBeVisible();
-    expect(chat.getByText("scout-user")).not.toBeVisible();
-    expect(chat.getByText("/dev/sda1 50%")).not.toBeVisible();
+    expect(chat.queryByText("scout-user")).toBeNull();
+    expect(chat.queryByText("/dev/sda1 50%")).toBeNull();
 
     // Closing it leaves the run open.
     await user.click(uptime);
-    expect(chat.getByText("up 3 days")).not.toBeVisible();
+    expect(chat.queryByText("up 3 days")).toBeNull();
     expect(shownCalls()).toEqual(calls);
 
     await user.click(runLine());
@@ -2199,22 +2690,18 @@ describe("Conversation with tool calls in a row", () => {
     render(<Conversation engine={engine} bot={bot} />);
     // The file that only holds such words did not fail to be read.
     expect(runLine()).toHaveTextContent(/^5 tool calls · 2 failed$/u);
-
-    await user.click(runLine());
-    await waitFor(() => {
-      expect(shownCalls()).toEqual([
-        "Checked the screen",
-        "Couldn't check a window",
-        "Couldn't open a web page",
-        "Used computer",
-        "Read file status.txt",
-      ]);
-    });
+    await openRuns(user);
+    expect(shownCalls()).toEqual([
+      "Checked the screen",
+      "Couldn't check a window",
+      "Couldn't open a web page",
+      "Used computer",
+      "Read file status.txt",
+    ]);
     // Only the file has something to open, besides the run itself.
     expect(log().querySelectorAll("details")).toHaveLength(2);
-    expect(toolCall("Read file")).toHaveTextContent(
-      "Screen observation failed",
-    );
+    await user.click(within(log()).getByTitle("Read file status.txt"));
+    expect(within(log()).getByText("Screen observation failed")).toBeVisible();
     // Titles and other attributes included.
     expect(log().outerHTML).not.toMatch(
       /\/(?:computer|browser|read)\b|get_window_state|4321|8765|vault|Screen observed|Browser action/u,
@@ -2277,24 +2764,22 @@ describe("Conversation with tool calls in a row", () => {
       );
       expect(runLine()).toHaveTextContent(line);
       expect(runLine()).toHaveAttribute("title", line);
+      expect(shownCalls()).toEqual([]);
       expectNothingPrivate();
-
-      await user.click(runLine());
-      await waitFor(() => {
-        expect(shownCalls()).toEqual([
-          "Command failed",
-          "Ran a command",
-          "Tests failed",
-          "Built the project",
-          "Ran a command · outcome unknown",
-          "Couldn't run a command",
-          last,
-        ]);
-      });
+      await openRuns(user);
+      expect(shownCalls()).toEqual([
+        "Command failed",
+        "Ran a command",
+        "Tests failed",
+        "Built the project",
+        "Ran a command · outcome unknown",
+        "Couldn't run a command",
+        last,
+      ]);
       expectNothingPrivate();
 
       // Nor does it show in a call that opens.
-      await user.click(within(log()).getByText("· outcome unknown"));
+      await openSteps(user);
       expect(
         within(log()).getByText(/whether it succeeded was not recorded/u),
       ).toBeVisible();
@@ -2346,7 +2831,8 @@ describe("Conversation with tool calls in a row", () => {
     ],
   ])(
     "tells no result of steps that ran beside a command: %s",
-    (_order, calls, results, lines) => {
+    async (_order, calls, results, lines) => {
+      const user = userEvent.setup();
       const engine = engineWith({
         events: [
           event("ai_started"),
@@ -2356,18 +2842,26 @@ describe("Conversation with tool calls in a row", () => {
         ],
       });
       render(<Conversation engine={engine} bot={bot} />);
+      expect(runTexts()).toEqual(["2 tool calls · 2 with unknown outcome"]);
+      await openRuns(user);
       expect(shownCalls()).toEqual(
         lines.map((line) => `${line} · outcome unknown`),
       );
-      expect(
-        within(log()).getAllByText(/its result cannot be told apart/u),
-      ).toHaveLength(2);
+      await openSteps(user);
+      const notes = within(log()).getAllByText(
+        /its result cannot be told apart/u,
+      );
+      expect(notes).toHaveLength(2);
+      for (const note of notes) {
+        expect(note).toBeVisible();
+      }
       expect(log()).not.toHaveTextContent(/Output|milk/u);
       expectNothingPrivate();
     },
   );
 
-  it("hides a command's output logged after a step that logs none began", () => {
+  it("hides a command's output logged after a step that logs none began", async () => {
+    const user = userEvent.setup();
     const engine = engineWith({
       events: [
         event("ai_started"),
@@ -2378,14 +2872,17 @@ describe("Conversation with tool calls in a row", () => {
       ],
     });
     render(<Conversation engine={engine} bot={bot} />);
+    await openRuns(user);
     expect(shownCalls()).toEqual([
       "Ran a command · outcome unknown",
       "Read document",
     ]);
+    await openSteps(user);
     expectNothingPrivate();
   });
 
-  it("tells results apart again in the turn after steps that ran at once", () => {
+  it("tells results apart again in the turn after steps that ran at once", async () => {
+    const user = userEvent.setup();
     const engine = engineWith({
       events: [
         event("ai_started"),
@@ -2403,6 +2900,7 @@ describe("Conversation with tool calls in a row", () => {
       ],
     });
     render(<Conversation engine={engine} bot={bot} />);
+    await openRuns(user);
     expect(shownCalls()).toEqual([
       "Read file notes.txt · outcome unknown",
       "Ran a command · outcome unknown",
@@ -2410,13 +2908,15 @@ describe("Conversation with tool calls in a row", () => {
       "Read file list.txt",
     ]);
     // Text that only looks like a command's stays with its file.
+    await openSteps(user);
     expect(within(log()).getByText(/eggs/u)).toHaveTextContent(
       "eggs [exit status 1]",
     );
     expect(document.body.outerHTML).not.toMatch(PRIVATE);
   });
 
-  it("tells results apart again once commands that ran at once all answered", () => {
+  it("tells results apart again once commands that ran at once all answered", async () => {
+    const user = userEvent.setup();
     const engine = engineWith({
       events: [
         event("ai_started"),
@@ -2431,8 +2931,10 @@ describe("Conversation with tool calls in a row", () => {
       ],
     });
     render(<Conversation engine={engine} bot={bot} />);
+    await openRuns(user);
     expect(shownCalls().at(-1)).toBe("Read file notes.txt");
-    expect(toolCall("Read file")).toHaveTextContent("milk");
+    await user.click(within(log()).getByTitle("Read file notes.txt"));
+    expect(within(log()).getByText("milk")).toBeVisible();
   });
 
   it("keeps a command typed or asked for exact beside one the AI ran itself", async () => {
@@ -2454,13 +2956,16 @@ describe("Conversation with tool calls in a row", () => {
     expect(within(log()).getByText(/typed-output/u)).toHaveTextContent(
       "typed-output [exit status 0]",
     );
-    expect(shownCalls()).toEqual(["Ran a command"]);
+    // The request stands in full beside the closed run.
+    expect(shownCalls()).toEqual([]);
     const card = screen.getByRole("article", { name: "Approval needed" });
     expect(card).toHaveTextContent("Run command on any online node");
     expect(card.textContent).toContain(asked);
     expect(within(card).getByText(/review-me/u)).toBeVisible();
     await user.click(within(card).getByRole("button", { name: "Approve" }));
     expect(engine.decide).toHaveBeenCalledExactlyOnceWith(8n, true);
+    await openRuns(user);
+    expect(shownCalls()).toEqual(["Ran a command"]);
 
     rerender(
       <Conversation
@@ -2486,7 +2991,8 @@ describe("Conversation with tool calls in a row", () => {
     expect(document.body.outerHTML).not.toMatch(PRIVATE);
   });
 
-  it("says on the closed line that a call failed or still runs", () => {
+  it("says on the closed line that a call failed or still runs", async () => {
+    const user = userEvent.setup();
     const events = [
       event("user", { text: "Plan my day" }),
       event("ai_started"),
@@ -2498,6 +3004,7 @@ describe("Conversation with tool calls in a row", () => {
     const engine = engineWith({ events });
     const { rerender } = render(<Conversation engine={engine} bot={bot} />);
     expect(shownCalls()).toEqual([]);
+    expect(runLine()).toBeVisible();
     expect(runLine()).toHaveTextContent(/3 tool calls/iu);
     expect(runLine()).toHaveTextContent(/1 failed/iu);
     expect(runLine()).toHaveTextContent(/running/iu);
@@ -2518,9 +3025,17 @@ describe("Conversation with tool calls in a row", () => {
     expect(shownCalls()).toEqual([]);
     expect(runLine()).toHaveTextContent(/1 failed/iu);
     expect(runLine()).not.toHaveTextContent(/running/iu);
+
+    await openRuns(user);
+    expect(shownCalls()).toEqual([
+      "Couldn't create schedule",
+      "Listed schedules",
+      "Listed tasks",
+    ]);
   });
 
-  it("says on the closed line that a call was stopped before its result", () => {
+  it("says on the run's line that a call was stopped before its result", async () => {
+    const user = userEvent.setup();
     const engine = engineWith({
       events: [
         event("user", { text: "Plan my day" }),
@@ -2536,6 +3051,13 @@ describe("Conversation with tool calls in a row", () => {
     expect(runLine()).toHaveTextContent(/3 tool calls/iu);
     expect(runLine()).toHaveTextContent(/stopped/iu);
     expect(runLine()).not.toHaveTextContent(/running|failed/iu);
+
+    await openRuns(user);
+    expect(shownCalls()).toEqual([
+      "Checked time",
+      "Listed schedules",
+      "List tasks · stopped",
+    ]);
   });
 
   it.each([
@@ -2558,7 +3080,8 @@ describe("Conversation with tool calls in a row", () => {
         event("result", { text: "", approvalId: 5n }),
       ],
     ],
-  ])("never bundles calls across %s", (_between, shown, between) => {
+  ])("never bundles calls across %s", async (_between, shown, between) => {
+    const user = userEvent.setup();
     const engine = engineWith({
       events: [
         event("user", { text: "Check everything" }),
@@ -2573,7 +3096,8 @@ describe("Conversation with tool calls in a row", () => {
     });
     render(<Conversation engine={engine} bot={bot} />);
     expect(log()).toHaveTextContent(shown);
-    expect(runLines()).toHaveLength(0);
+    expect(runTexts()).toEqual(["2 tool calls", "2 tool calls"]);
+    await openRuns(user);
     expect(shownCalls()).toEqual([
       "Checked time",
       "Listed schedules",
@@ -2582,7 +3106,8 @@ describe("Conversation with tool calls in a row", () => {
     ]);
   });
 
-  it("starts over below the date of a new day", () => {
+  it("starts over below the date of a new day", async () => {
+    const user = userEvent.setup();
     const before = { at: december(19, 23, 59) };
     const after = { at: december(20, 0, 1) };
     const engine = engineWith({
@@ -2599,41 +3124,354 @@ describe("Conversation with tool calls in a row", () => {
     });
     render(<Conversation engine={engine} bot={bot} />);
     expect(dayDates()).toEqual(["2026-12-20"]);
-    // Three calls before midnight are bundled; the two after it are not.
-    expect(runLine()).toHaveTextContent(/3 tool calls/iu);
-    expect(shownCalls()).toEqual(["Listed tasks", "Listed nodes"]);
-    // The bot shows again below the date, on the first of them alone.
-    expect(avatars(["Scout"])).toEqual([
-      null,
-      "Scout",
-      null,
-      "Scout",
-      null,
-      null,
+    // The calls before midnight and those after it are counted apart.
+    expect(runTexts()).toEqual(["3 tool calls", "2 tool calls"]);
+    await openRuns(user);
+    expect(shownCalls()).toEqual([
+      "Checked time",
+      "Listed schedules",
+      "Listed skills",
+      "Listed tasks",
+      "Listed nodes",
     ]);
+    // The bot shows again below the date, on the second run.
+    expect(avatars(["Scout"])).toEqual([null, "Scout", null, "Scout", null]);
   });
 
-  it("counts no memory step that stays out of the chat", () => {
+  it("lists what each call was about and counts a failed MCP tool", async () => {
+    const user = userEvent.setup();
+    const at = december(22, 9);
+    const engine = engineWith({
+      events: [
+        event("user", { text: "Any new mail?", at }),
+        event("ai_started", { at }),
+        event("ai_tool", { text: '/memory read {"scope":"user"}', at }),
+        event("result", { text: "ok", at: at + 20 }),
+        event("ai_tool", {
+          text: '/mcp tools {"service":"Gmail","page":1}',
+          at: at + 100,
+        }),
+        event("result", { text: "ok", at: at + 900 }),
+        event("ai_tool", {
+          text: '/mcp tools {"service":"Gmail","page":2}',
+          at: at + 1000,
+        }),
+        event("result", { text: "ok", at: at + 1700 }),
+        event("ai_tool", {
+          text: '/mcp call {"service":"Gmail","tool":"GMAIL_FETCH_EMAILS"}',
+          at: at + 2000,
+        }),
+        event("result", { text: "MCP tool failed", at: at + 3200 }),
+        event("assistant", { text: "I could not read it.", at: at + 4000 }),
+      ],
+    });
+    render(<Conversation engine={engine} bot={bot} />);
+    expect(runTexts()).toEqual(["4 tool calls · 1 failed"]);
+    await openRuns(user);
+    expect(shownCalls()).toEqual([
+      "Read memory Your profile",
+      "Listed MCP tools Gmail · page 1",
+      "Listed MCP tools Gmail · page 2",
+      "MCP tool failed Gmail · GMAIL_FETCH_EMAILS",
+    ]);
+    await user.click(within(log()).getByText("MCP tool failed"));
+    expect(within(log()).getByText("1.2 s")).toBeVisible();
+    expect(log().outerHTML).not.toMatch(/\/(?:mcp|memory)\b|"scope"/u);
+  });
+
+  it("counts and names memory steps like any other, live and replayed", async () => {
+    const user = userEvent.setup();
+    const steps = [
+      event("user", { text: "Remember that I like tea" }),
+      event("ai_started"),
+      event("ai_tool", { text: "/doc context" }),
+      event("ai_tool", { text: "/memory read" }),
+      event("ai_tool", { text: "/memory edit" }),
+      ...ran("/schedule now"),
+      event("assistant", { text: "Noted." }),
+    ];
+    const show = growing(steps.slice(0, 3));
+    expect(runTexts()).toEqual(["1 tool call · Running…"]);
+    expect(shownCalls()).toEqual([]);
+    await openRuns(user);
+    expect(shownCalls()).toEqual(["Recalling memory…"]);
+
+    show(...steps.slice(3, 4));
+    expect(runTexts()).toEqual(["2 tool calls · Running…"]);
+    expect(shownCalls()).toEqual(["Recalled memory", "Reading memory…"]);
+
+    show(...steps.slice(4, 5));
+    expect(runTexts()).toEqual(["3 tool calls · Running…"]);
+    expect(shownCalls()).toEqual([
+      "Recalled memory",
+      "Read memory",
+      "Updating memory…",
+    ]);
+
+    const settled = () => {
+      expect(runTexts()).toEqual(["4 tool calls"]);
+      expect(shownCalls()).toEqual([
+        "Recalled memory",
+        "Read memory",
+        "Updated memory",
+        "Checked time",
+      ]);
+      expect(log().outerHTML).not.toMatch(/\/(?:doc|memory)\b/u);
+    };
+    show(...steps.slice(5));
+    settled();
+
+    // The same log opened later, all at once.
+    cleanup();
+    render(<Conversation engine={engineWith({ events: steps })} bot={bot} />);
+    expect(shownCalls()).toEqual([]);
+    await openRuns(user);
+    settled();
+  });
+});
+
+describe("Conversation left with its tool calls open", () => {
+  /** Changes what the chat on the page is given, without mounting it anew. */
+  type Show = (
+    change: Partial<ComponentProps<typeof Conversation>> & {
+      readonly events?: ChatEvent[];
+    },
+  ) => void;
+  type Move = (show: Show) => void;
+  /** Where the user goes from the chat, how they get there, and back. */
+  type Way = [where: string, leave: Move, back: Move];
+
+  /** Another chat with the same bot. */
+  const other: Bot = { ...bot, sessionId: 12n };
+
+  function openChat(events: ChatEvent[]): Show {
+    window.history.replaceState(null, "", "/chats/10");
+    const engine = engineWith({ events });
+    let props: ComponentProps<typeof Conversation> = {
+      engine,
+      bot,
+      drafts: new Map<bigint, string>(),
+    };
+    const { rerender } = render(<Conversation {...props} />);
+    return ({ events: next, ...change }) => {
+      props = {
+        ...props,
+        ...change,
+        ...(next === undefined ? {} : { engine: { ...engine, events: next } }),
+      };
+      rerender(<Conversation {...props} />);
+    };
+  }
+
+  /** The browser hides the page, as behind another app or tab, or shows it. */
+  function turnPage(state: "hidden" | "visible") {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+    vi.spyOn(document, "hidden", "get").mockReturnValue(state === "hidden");
+    fireEvent(document, new Event("visibilitychange"));
+  }
+
+  /** Ways that leave the chat mounted, on the same messages. */
+  const IN_PLACE: Way[] = [
+    [
+      "the chat list on a narrow screen",
+      (show) => {
+        show({ visible: false });
+      },
+      (show) => {
+        show({ visible: true });
+      },
+    ],
+    [
+      "the settings",
+      () => {
+        act(() => {
+          navigate("settings", "general");
+        });
+      },
+      () => {
+        act(() => {
+          navigate("settings", null);
+        });
+      },
+    ],
+    [
+      "another app or tab",
+      () => {
+        turnPage("hidden");
+      },
+      () => {
+        turnPage("visible");
+      },
+    ],
+  ];
+
+  it.each<Way>([
+    ...IN_PLACE,
+    [
+      "another chat",
+      (show) => {
+        show({ bot: other });
+      },
+      (show) => {
+        show({ bot });
+      },
+    ],
+  ])(
+    "shows them closed on every return from %s",
+    async (_where, leave, back) => {
+      const user = userEvent.setup();
+      const events = [
+        event("user", { text: "Plan my day" }),
+        event("ai_started"),
+        event("ai_tool", { text: "/schedule create" }),
+        event("error", { text: "limited" }),
+        ...ran("/schedule list"),
+        event("ai_tool", { text: "/task list" }),
+      ];
+      const show = openChat(events);
+      await user.type(
+        screen.getByRole("textbox", { name: "Message" }),
+        "half a thought",
+      );
+
+      // The second time, the run has been closed for the user before.
+      for (let visit = 1; visit <= 2; visit += 1) {
+        await openRuns(user);
+        expect(shownCalls()).toEqual([
+          "Couldn't create schedule",
+          "Listed schedules",
+          "Listing tasks…",
+        ]);
+        leave(show);
+        back(show);
+        await waitFor(() => {
+          expect(shownCalls()).toEqual([]);
+        });
+        expect(runTexts()).toEqual(["3 tool calls · 1 failed · Running…"]);
+        expect(runLine()).toBeVisible();
+        expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
+          "half a thought",
+        );
+      }
+
+      // Nor does what happens meanwhile, or the pointer, open it.
+      await openRuns(user);
+      leave(show);
+      show({
+        events: [
+          ...events,
+          event("result", { text: "ok" }),
+          ...ran("/nodes list"),
+          event("assistant", { text: "Planned." }),
+        ],
+      });
+      back(show);
+      await waitFor(() => {
+        expect(shownCalls()).toEqual([]);
+      });
+      expect(runTexts()).toEqual(["4 tool calls · 1 failed"]);
+      await user.hover(runLine());
+      expect(shownCalls()).toEqual([]);
+
+      await openRuns(user);
+      expect(shownCalls()).toEqual([
+        "Couldn't create schedule",
+        "Listed schedules",
+        "Listed tasks",
+        "Listed nodes",
+      ]);
+    },
+  );
+
+  it.each<Way>(IN_PLACE)(
+    "leaves the rest of the chat as it was on the return from %s",
+    async (_where, leave, back) => {
+      const user = userEvent.setup();
+      const asked = event("check_back", { text: "Check the build again" });
+      const show = openChat([
+        asked,
+        event("ai_started", { text: String(asked.cursor) }),
+        ...ran("/schedule now"),
+        event("ai_delta", { text: "One moment." }),
+        event("ai_tool", { text: "/read notes.txt" }),
+        event("result", { text: "milk" }),
+        event("approval_requested", { text: "/run sudo ls", approvalId: 5n }),
+      ]);
+      await openRuns(user);
+      await user.click(within(log()).getByTitle("Read file notes.txt"));
+      expect(within(log()).getByText("milk")).toBeVisible();
+      await user.click(within(log()).getByText("Reminder"));
+      expect(within(log()).getByText("Check the build again")).toBeVisible();
+      const message = bubble("One moment.");
+      const field = screen.getByRole("textbox", { name: "Message" });
+
+      leave(show);
+      back(show);
+      // Every run closes, not only the last one.
+      expect(runTexts()).toEqual(["1 tool call", "1 tool call"]);
+      await waitFor(() => {
+        expect(shownCalls()).toEqual([]);
+      });
+      expect(within(log()).getByText("Check the build again")).toBeVisible();
+      expect(bubble("One moment.")).toBe(message);
+      expect(screen.getByRole("textbox", { name: "Message" })).toBe(field);
+      expect(screen.getByRole("button", { name: "Approve" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+
+      // A call opened inside a run closed with it.
+      await openRuns(user);
+      expect(shownCalls()).toEqual(["Checked time", "Read file notes.txt"]);
+      expect(within(log()).queryByText("milk")).toBeNull();
+    },
+  );
+
+  it("starts closed in every chat, whatever was opened in another", async () => {
+    const user = userEvent.setup();
+    const there = { sessionId: other.sessionId };
+    const show = openChat([
+      event("user", { text: "What time is it?" }),
+      event("ai_started"),
+      ...ran("/schedule now"),
+      event("assistant", { text: "Noon." }),
+      event("user", { text: "What is planned?", ...there }),
+      event("ai_started", there),
+      ...ran("/schedule list", there),
+      event("assistant", { text: "Nothing.", ...there }),
+    ]);
+    await openRuns(user);
+    expect(shownCalls()).toEqual(["Checked time"]);
+
+    show({ bot: other });
+    expect(runTexts()).toEqual(["1 tool call"]);
+    expect(shownCalls()).toEqual([]);
+    await openRuns(user);
+    expect(shownCalls()).toEqual(["Listed schedules"]);
+
+    show({ bot });
+    expect(shownCalls()).toEqual([]);
+    show({ bot: other });
+    expect(shownCalls()).toEqual([]);
+  });
+
+  it("stays open while the page only loses focus, scrolls, or is pointed at", async () => {
+    const user = userEvent.setup();
     const events = [
       event("user", { text: "What is planned?" }),
       event("ai_started"),
-      ...ran("/schedule now"),
-      ...ran("/memory read"),
-      ...ran("/schedule list"),
+      event("ai_tool", { text: "/schedule list" }),
     ];
-    const engine = engineWith({ events });
-    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
-    expect(runLines()).toHaveLength(0);
-    expect(shownCalls()).toEqual(["Checked time", "Listed schedules"]);
+    const show = openChat(events);
+    await openRuns(user);
 
-    rerender(
-      <Conversation
-        engine={{ ...engine, events: [...events, ...ran("/task list")] }}
-        bot={bot}
-      />,
-    );
-    expect(runLine()).toHaveTextContent(/3 tool calls/iu);
-    expect(shownCalls()).toEqual([]);
+    fireEvent.blur(window);
+    fireEvent.focus(window);
+    fireEvent.scroll(log());
+    await user.hover(runLine());
+    await user.unhover(runLine());
+    expect(shownCalls()).toEqual(["Listing schedules…"]);
+
+    show({ events: [...events, event("result", { text: "ok" })] });
+    expect(shownCalls()).toEqual(["Listed schedules"]);
   });
 });
 
@@ -2764,6 +3602,34 @@ describe("Conversation in a group", () => {
     await user.click(screen.getByRole("button", { name: "Stop all replies" }));
     expect(cancel).toHaveBeenCalledOnce();
     expect(cancel).toHaveBeenCalledWith(50n, expect.any(BigInt));
+  });
+
+  it("closes the suggestions on Escape, then stops every reply on the next", async () => {
+    const user = userEvent.setup();
+    const engine = groupEngine({
+      events: [
+        event("user", { text: "@all hi", sessionId: 50n, botId: 1n }),
+        event("ai_started", { sessionId: 50n, botId: 2n }),
+        event("ai_started", { sessionId: 50n, botId: 3n }),
+      ],
+    });
+    render(<Conversation engine={engine} bot={lead} room={room} />);
+    const field = screen.getByRole("textbox", { name: "Message" });
+
+    await user.type(field, "@A");
+    expect(
+      screen.getByRole("listbox", { name: "Participants" }),
+    ).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox", { name: "Participants" })).toBeNull();
+    expect(engine.cancel).not.toHaveBeenCalled();
+
+    await user.keyboard("{Escape}");
+    expect(engine.cancel).toHaveBeenCalledExactlyOnceWith(
+      50n,
+      expect.any(BigInt),
+    );
+    expect(field).toHaveValue("@A");
   });
 
   it("names who a mention written as an ID is to, in the log, a copy, and a quote", async () => {
@@ -2952,6 +3818,7 @@ describe("Conversation in a group", () => {
     render(<Conversation engine={engine} bot={lead} room={room} />);
 
     expect(screen.getByText("Ada is replying")).toBeInTheDocument();
+    expect(runTexts(groupLog())).toEqual([]);
     expect(shownCalls(groupLog())).toEqual([]);
     const items = within(groupLog()).getAllByRole("listitem");
     expect(items).toHaveLength(3);
@@ -2960,7 +3827,31 @@ describe("Conversation in a group", () => {
     expect(items[2]).toHaveTextContent("Ada · replying로그를");
   });
 
-  it("never bundles tool calls of different bots", () => {
+  it("neither counts nor parts a run at the call of another bot", async () => {
+    const user = userEvent.setup();
+    const byLead = { sessionId: 50n };
+    const engine = groupEngine({
+      events: [
+        event("user", { text: "로그 봐줘", ...byLead }),
+        event("ai_started", byLead),
+        ...ran("/schedule now", byLead),
+        ...ran("/room call 2", byLead),
+        ...ran("/schedule list", byLead),
+        event("assistant", { text: "Ada가 잘 알아요.", ...byLead }),
+      ],
+    });
+    render(<Conversation engine={engine} bot={lead} room={room} />);
+
+    expect(runTexts(groupLog())).toEqual(["2 tool calls"]);
+    await openRuns(user, runLines(groupLog()));
+    expect(shownCalls(groupLog())).toEqual([
+      "Checked time",
+      "Listed schedules",
+    ]);
+  });
+
+  it("never bundles tool calls of different bots", async () => {
+    const user = userEvent.setup();
     const byAda = { sessionId: 50n, botId: 2n };
     const byAnn = { sessionId: 50n, botId: 3n };
     const engine = groupEngine({
@@ -2979,7 +3870,13 @@ describe("Conversation in a group", () => {
     });
     render(<Conversation engine={engine} bot={lead} room={room} />);
 
-    expect(runLines(groupLog())).toHaveLength(0);
+    expect(runTexts(groupLog())).toEqual([
+      "2 tool calls",
+      "2 tool calls",
+      "1 tool call",
+    ]);
+    expect(shownCalls(groupLog())).toEqual([]);
+    await openRuns(user, runLines(groupLog()));
     expect(shownCalls(groupLog())).toEqual([
       "Read file ada-1",
       "Read file ada-2",
@@ -2989,7 +3886,8 @@ describe("Conversation in a group", () => {
     ]);
   });
 
-  it("hides shell commands and their output for every member", () => {
+  it("hides shell commands and their output for every member", async () => {
+    const user = userEvent.setup();
     const byAda = { sessionId: 50n, botId: 2n };
     const byAnn = { sessionId: 50n, botId: 3n };
     const engine = groupEngine({
@@ -3008,10 +3906,13 @@ describe("Conversation in a group", () => {
     });
     render(<Conversation engine={engine} bot={lead} room={room} />);
 
+    expectNothingPrivate();
+    await openRuns(user, runLines(groupLog()));
     expect(shownCalls(groupLog())).toEqual([
       "Command failed",
       "Run a command · stopped",
     ]);
+    await openSteps(user, groupLog());
     expectNothingPrivate();
   });
 
@@ -3033,8 +3934,8 @@ describe("Conversation in a group", () => {
       <Conversation engine={engine} bot={lead} room={room} />,
     );
 
-    // A group of calls and a single one each open their own bot's messages,
-    // named once, with that bot's reply waiting right below.
+    // Each run of calls, however short, opens its own bot's messages, named
+    // once, with that bot's reply waiting right below.
     expect(avatars(names, groupLog())).toEqual([
       null,
       "Ada",
@@ -3044,7 +3945,10 @@ describe("Conversation in a group", () => {
     ]);
     const [, adaCalls, adaReply, annCall, annReply] = entries(groupLog());
     expect(adaCalls).toHaveTextContent(/^Ada.*3 tool calls/u);
-    expect(annCall).toHaveTextContent(/^Ann.*ann-1/u);
+    expect(annCall).toHaveTextContent(/^Ann.*1 tool call · Running…$/u);
+    await openRuns(userEvent.setup(), runLines(groupLog()).slice(1));
+    expect(within(groupLog()).getByTitle("Reading file… ann-1")).toBeVisible();
+    expect(annCall).toHaveTextContent(/ann-1/u);
     expect(adaReply?.textContent).toBe("");
     expect(annReply?.textContent).toBe("");
     const [adaWaiting, annWaiting, ...others] = waitingBubbles(groupLog());
@@ -3460,5 +4364,257 @@ describe("Conversation in a group", () => {
     const field = screen.getByRole("textbox", { name: "Message" });
     expect(field).toHaveValue("@Ann Lee ");
     expect(field).toHaveFocus();
+  });
+});
+
+describe("Long press on a message", () => {
+  const question = event("user", { text: "a question" });
+  const answer = event("assistant", {
+    text: "an answer with [a link](https://example.com/)",
+  });
+
+  beforeEach(() => {
+    // Gives jsdom its Clipboard API.
+    userEvent.setup();
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    document.getSelection()?.removeAllRanges();
+  });
+
+  const show = () =>
+    render(
+      <Conversation
+        engine={engineWith({ events: [question, answer] })}
+        bot={bot}
+      />,
+    );
+  const wait = (ms: number) => {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  };
+  const menu = () => screen.queryByRole("menu", { name: "Quick actions" });
+
+  /**
+   * Fires a touch event with `fingers` left on the screen, and returns
+   * whether the browser may go on with it, as to a click.
+   */
+  function touch(
+    kind: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+    target: Element,
+    ...fingers: readonly (readonly [x: number, y: number])[]
+  ): boolean {
+    const touched = createEvent[kind](target);
+    Object.defineProperty(touched, "touches", {
+      value: fingers.map(([clientX, clientY]) => ({ clientX, clientY })),
+    });
+    return fireEvent(target, touched);
+  }
+
+  it.each(["a question", /^an answer/u])(
+    "opens the actions of %s at the finger, without a click as it lifts",
+    (text) => {
+      show();
+      const target = within(log()).getByText(text);
+
+      touch("touchStart", target, [120, 90]);
+      wait(399);
+      expect(menu()).toBeNull();
+      wait(1);
+      const opened = menu();
+      expect(opened?.style.getPropertyValue("--popup-x")).toBe("120px");
+      expect(opened?.style.getPropertyValue("--popup-y")).toBe("90px");
+      expect(
+        screen.getAllByRole("menuitem").map((item) => item.textContent),
+      ).toEqual([
+        "Copy message",
+        "Copy message link",
+        "Select text",
+        "Quote reply",
+      ]);
+
+      // The rest of the touch does nothing more, and the menu stays.
+      expect(touch("touchMove", target, [120, 130])).toBe(false);
+      expect(touch("touchEnd", target)).toBe(false);
+      expect(menu()).toBe(opened);
+
+      // The next tap is the browser's again.
+      touch("touchStart", target, [120, 90]);
+      expect(touch("touchEnd", target)).toBe(true);
+    },
+  );
+
+  it.each<[string, (target: HTMLElement) => void]>([
+    ["a tap", (target) => touch("touchEnd", target)],
+    ["a swipe", (target) => touch("touchMove", target, [120, 99])],
+    ["a canceled touch", (target) => touch("touchCancel", target)],
+    [
+      "a second finger",
+      () => touch("touchStart", document.body, [120, 90], [200, 90]),
+    ],
+    ["scrolling", () => fireEvent.scroll(log())],
+  ])("gives way to %s", (_name, interrupt) => {
+    show();
+    const target = within(log()).getByText("a question");
+
+    touch("touchStart", target, [120, 90]);
+    wait(200);
+    interrupt(target);
+    wait(1000);
+    expect(menu()).toBeNull();
+    expect(touch("touchEnd", target)).toBe(true);
+  });
+
+  it("allows for a finger that trembles", () => {
+    show();
+    const target = within(log()).getByText("a question");
+
+    touch("touchStart", target, [120, 90]);
+    touch("touchMove", target, [123, 94]);
+    wait(400);
+    expect(menu()).toBeInTheDocument();
+  });
+
+  it("leaves links and text selected before to the browser", () => {
+    show();
+    const link = within(log()).getByRole("link", { name: "a link" });
+    touch("touchStart", link, [120, 90]);
+    wait(1000);
+    expect(fireEvent.contextMenu(link)).toBe(true);
+    expect(touch("touchEnd", link)).toBe(true);
+
+    const target = within(log()).getByText("a question");
+    document.getSelection()?.selectAllChildren(target);
+    touch("touchStart", target, [120, 90]);
+    wait(1000);
+    expect(fireEvent.contextMenu(target)).toBe(true);
+    expect(touch("touchEnd", target)).toBe(true);
+    expect(document.getSelection()?.toString()).toBe("a question");
+    expect(menu()).toBeNull();
+  });
+
+  it("opens one menu where the browser reports the long press as well", () => {
+    show();
+    const target = within(log()).getByText("a question");
+
+    // Ahead of the page's own count, then after it.
+    touch("touchStart", target, [120, 90]);
+    wait(300);
+    expect(fireEvent.contextMenu(target)).toBe(false);
+    const opened = menu();
+    expect(opened).toBeInTheDocument();
+    wait(1000);
+    expect(fireEvent.contextMenu(target)).toBe(false);
+    expect(touch("touchEnd", target)).toBe(false);
+    expect(menu()).toBe(opened);
+  });
+
+  it("drops the selection a browser makes for the same press", () => {
+    show();
+    const target = within(log()).getByText("a question");
+
+    touch("touchStart", target, [120, 90]);
+    wait(400);
+    document.getSelection()?.selectAllChildren(target);
+    fireEvent(document, new Event("selectionchange"));
+    expect(document.getSelection()?.isCollapsed).toBe(true);
+    expect(menu()).toBeInTheDocument();
+  });
+
+  it("opens nothing once the message or the chat is gone", () => {
+    const { rerender, unmount } = show();
+    touch("touchStart", within(log()).getByText("a question"), [120, 90]);
+    rerender(
+      <Conversation engine={engineWith({ events: [answer] })} bot={bot} />,
+    );
+    expect(within(log()).queryByText("a question")).toBeNull();
+    wait(1000);
+    expect(menu()).toBeNull();
+
+    touch("touchStart", within(log()).getByText(/^an answer/u), [120, 90]);
+    unmount();
+    wait(1000);
+    expect(menu()).toBeNull();
+  });
+
+  it("keeps to its own message and chat while the finger stays down", () => {
+    const { unmount } = show();
+    const target = within(log()).getByText("a question");
+    touch("touchStart", target, [120, 90]);
+    wait(400);
+    expect(menu()).toBeInTheDocument();
+    expect(
+      fireEvent.contextMenu(
+        within(log()).getByRole("link", { name: "a link" }),
+      ),
+    ).toBe(true);
+
+    // The chat closes under the finger, which still must not click.
+    unmount();
+    expect(fireEvent.contextMenu(document.body)).toBe(true);
+    expect(touch("touchEnd", target)).toBe(false);
+    expect(touch("touchEnd", target)).toBe(true);
+  });
+
+  it("selects the text for the browser's own handles and menu", () => {
+    show();
+    const target = within(log()).getByText("a question");
+    screen.getByRole("textbox", { name: "Message" }).focus();
+
+    touch("touchStart", target, [120, 90]);
+    wait(400);
+    touch("touchEnd", target);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Select text" }));
+    expect(menu()).toBeNull();
+    expect(document.getSelection()?.toString()).toBe("a question");
+    expect(bubble("a question")).toHaveFocus();
+
+    // The next long press is the browser's, and the selection stays.
+    touch("touchStart", target, [120, 90]);
+    wait(1000);
+    expect(fireEvent.contextMenu(target)).toBe(true);
+    expect(touch("touchEnd", target)).toBe(true);
+    expect(menu()).toBeNull();
+    expect(document.getSelection()?.toString()).toBe("a question");
+
+    // A right click selects nothing, so it needs no such action.
+    document.getSelection()?.removeAllRanges();
+    fireEvent.contextMenu(target);
+    expect(menu()).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Select text" })).toBeNull();
+  });
+
+  it("leaves the focus, and so the keyboard, with the message field", () => {
+    show();
+    const field = screen.getByRole("textbox", { name: "Message" });
+    field.focus();
+
+    touch("touchStart", within(log()).getByText("a question"), [120, 90]);
+    wait(400);
+    expect(menu()).toBeInTheDocument();
+    expect(field).toHaveFocus();
+  });
+
+  it("copies the message link on plain HTTP", () => {
+    withoutClipboard();
+    const selected = withCopyCommand(() => true);
+    show();
+    const target = within(log()).getByText("a question");
+
+    touch("touchStart", target, [120, 90]);
+    wait(400);
+    touch("touchEnd", target);
+    expect(
+      screen.queryByRole("menuitem", { name: "Copy message" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Copy message link" }),
+    );
+
+    expect(selected).toEqual([linkTo(10n, question.cursor)]);
+    expect(screen.getByText("Copied.")).toBeInTheDocument();
+    expect(menu()).toBeNull();
   });
 });

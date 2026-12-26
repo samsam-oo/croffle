@@ -72,6 +72,7 @@ function engineWith(events: readonly ChatEvent[] = []): Engine {
     key: "",
     bots: [bot],
     nodes: [],
+    defaultBrowser: false,
     devices: [],
     events,
     pair: vi.fn(),
@@ -124,9 +125,10 @@ function scrollTo(top: number) {
 }
 
 /** The first entry at least partly in view. */
-function firstShown(): HTMLElement | undefined {
-  const items = within(log()).getAllByRole("listitem");
-  return items[Math.floor(log().scrollTop / ROW)];
+function firstShown(): HTMLElement | null {
+  return log().querySelector<HTMLElement>(
+    `ol > li:nth-child(${String(Math.floor(log().scrollTop / ROW) + 1)})`,
+  );
 }
 
 /**
@@ -461,19 +463,77 @@ describe("Conversation history", () => {
       log().querySelector<HTMLElement>('[data-slot="reply-waiting"]'),
     );
 
-    // Read further up, more calls move nothing.
+    // Read further up, more words and calls move nothing.
     scrollTo(450);
     expect(firstShown()).toHaveTextContent("message 105");
     rerender(
       show([
         ...called,
         event(113n, "result", { text: "12:00" }),
-        event(114n, "ai_tool", { text: "/schedule list" }),
+        event(114n, "ai_delta", { text: "It is noon." }),
+        event(115n, "ai_tool", { text: "/schedule list" }),
       ]),
     );
-    expect(rows()).toBe(13);
+    expect(rows()).toBe(14);
     expect(log().scrollTop).toBe(450);
     expect(firstShown()).toHaveTextContent("message 105");
+  });
+
+  it("shows a run of calls closed, and keeps it as the reader left it when older ones join it", () => {
+    const later = [
+      event(110n, "ai_tool", { text: "/schedule list" }),
+      event(111n, "result", { text: "ok" }),
+      event(112n, "assistant", { text: "Nothing today." }),
+    ];
+    const earlier = [
+      event(108n, "ai_tool", { text: "/schedule now" }),
+      event(109n, "result", { text: "ok" }),
+      ...later,
+    ];
+    const earliest = [
+      event(106n, "ai_tool", { text: "/nodes list" }),
+      event(107n, "result", { text: "ok" }),
+      ...earlier,
+    ];
+    const engine = engineWith(later);
+    const show = (events: ChatEvent[], older: boolean) => {
+      history({ events, older });
+      return <Conversation engine={engine} bot={bot} />;
+    };
+    const line = (title: string) => within(log()).getByTitle(title);
+    const { rerender } = render(show(later, true));
+    expect(line("1 tool call").parentElement).not.toHaveAttribute("open");
+
+    // Left alone it stays closed, only its count grows.
+    rerender(show(earlier, true));
+    expect(line("2 tool calls")).toHaveTextContent("2 tool calls");
+    expect(line("2 tool calls").parentElement).not.toHaveAttribute("open");
+
+    fireEvent.click(line("2 tool calls"));
+    expect(line("2 tool calls").parentElement).toHaveAttribute("open");
+    const schedules = within(log()).getByText("Listed schedules");
+    expect(schedules).toBeVisible();
+    rerender(show(earliest, true));
+    expect(line("3 tool calls").parentElement).toHaveAttribute("open");
+    expect(within(log()).getByText("Listed nodes")).toBeVisible();
+    expect(schedules).toBeVisible();
+
+    fireEvent.click(line("3 tool calls"));
+    expect(schedules).not.toBeInTheDocument();
+    rerender(
+      show(
+        [
+          event(102n, "user", { text: "What is planned?" }),
+          event(103n, "ai_started"),
+          event(104n, "ai_tool", { text: "/time" }),
+          event(105n, "result", { text: "12:00" }),
+          ...earliest,
+        ],
+        false,
+      ),
+    );
+    expect(line("4 tool calls").parentElement).not.toHaveAttribute("open");
+    expect(within(log()).queryByText("Listed nodes")).toBeNull();
   });
 
   it("shows no reply waiting where an older page ends at a call", () => {
@@ -490,6 +550,7 @@ describe("Conversation history", () => {
     render(<Conversation engine={engineWith(messages(300, 301))} bot={bot} />);
 
     expect(screen.getByText("Checking.")).toBeInTheDocument();
+    expect(within(log()).getByTitle(/^1 tool call\b/u)).toBeInTheDocument();
     expect(log().querySelector('[data-slot="reply-waiting"]')).toBeNull();
     // The reply went on past the page: no empty entry stands for it.
     expect(rows()).toBe(3);
@@ -630,6 +691,125 @@ describe("Conversation opened by a link to a message", () => {
     const loaded = history({ events: messages(96, 115), newer: true });
     render(<Conversation engine={engineWith(loaded.events)} bot={bot} />);
     expect(log().scrollTop).toBe(9 * ROW);
+  });
+
+  describe("while the layout around it settles", () => {
+    let resized: (() => void)[] = [];
+
+    /** Leaves the log `height` pixels, as when a card opens above it. */
+    function resize(height: number) {
+      vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(
+        height,
+      );
+      act(() => {
+        for (const notify of resized) {
+          notify();
+        }
+      });
+    }
+
+    beforeEach(() => {
+      resized = [];
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          readonly #notify: () => void;
+          constructor(notify: () => void) {
+            this.#notify = notify;
+          }
+          observe() {
+            if (!resized.includes(this.#notify)) {
+              resized.push(this.#notify);
+            }
+          }
+          disconnect() {
+            resized = resized.filter((notify) => notify !== this.#notify);
+          }
+        },
+      );
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it("keeps the message in the middle until the reader scrolls", () => {
+      visit(linkTo(105));
+      const loaded = history({ events: messages(96, 115), newer: true });
+      render(<Conversation engine={engineWith(loaded.events)} bot={bot} />);
+      expect(log().scrollTop).toBe(800);
+
+      resize(100);
+      expect(log().scrollTop).toBe(900);
+      resize(200);
+      expect(log().scrollTop).toBe(850);
+
+      scrollTo(500);
+      resize(100);
+      expect(log().scrollTop).toBe(500);
+    });
+
+    it("stops keeping it there once its mark is gone", () => {
+      vi.useFakeTimers();
+      visit(linkTo(105));
+      const loaded = history({ events: messages(96, 115), newer: true });
+      render(<Conversation engine={engineWith(loaded.events)} bot={bot} />);
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(marked()).toEqual([]);
+      resize(100);
+      expect(log().scrollTop).toBe(800);
+    });
+
+    it("follows the latest message past tool calls, but not as the reader opens or closes them", () => {
+      vi.useFakeTimers();
+      const { events } = history({
+        events: [
+          ...messages(101, 110),
+          event(111n, "ai_started"),
+          event(112n, "ai_tool", { text: "/time" }),
+        ],
+      });
+      render(<Conversation engine={engineWith(events)} bot={bot} />);
+      const end = 12 * ROW - VIEW;
+      const line = within(log()).getByTitle(/^1 tool call\b/u);
+
+      // Browsers also say so of a run that no reader opened or closed.
+      fireEvent(line.parentElement ?? line, new Event("toggle"));
+      // Near enough to the end to follow it.
+      scrollTo(end - 30);
+      resize(VIEW);
+      expect(log().scrollTop).toBe(end);
+
+      for (const open of [true, false]) {
+        scrollTo(end - 30);
+        fireEvent.click(line);
+        expect(line.parentElement?.hasAttribute("open")).toBe(open);
+        resize(VIEW);
+        expect(log().scrollTop).toBe(end - 30);
+
+        // Whatever changes size later is followed again.
+        act(() => {
+          vi.advanceTimersByTime(100);
+        });
+        resize(VIEW);
+        expect(log().scrollTop).toBe(end);
+      }
+    });
+
+    it("offers the latest messages once they no longer fit", () => {
+      visit(linkTo(101));
+      const loaded = history({ events: messages(101, 104) });
+      render(<Conversation engine={engineWith(loaded.events)} bot={bot} />);
+      const jump = () =>
+        screen.queryByRole("button", { name: "Jump to latest" });
+      expect(jump()).toBeNull();
+
+      resize(200);
+      expect(log().scrollTop).toBe(0);
+      expect(jump()).toBeInTheDocument();
+    });
   });
 
   it("follows the address to another message, back, and to the latest ones", () => {
