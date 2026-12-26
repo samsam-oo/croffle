@@ -28,6 +28,8 @@ pub enum OriginError {
     Insecure,
     /// A host name the shell does not accept.
     HostName,
+    /// A host used by the app itself in WebView2.
+    Reserved,
 }
 
 impl fmt::Display for OriginError {
@@ -41,6 +43,7 @@ impl fmt::Display for OriginError {
                 "plain http is allowed only for localhost and loopback, private, link-local, or unique-local addresses"
             }
             Self::HostName => "host name must be ASCII letters, digits, hyphens, and dots",
+            Self::Reserved => "host name reserved for the app",
         })
     }
 }
@@ -75,6 +78,16 @@ impl EngineOrigin {
             Host::Domain(name) => {
                 if !domain(name) {
                     return Err(OriginError::HostName);
+                }
+                // WebView2 maps the app's custom protocols to HTTP hosts.
+                // Never grant an engine capability to one of those hosts.
+                if cfg!(windows)
+                    && matches!(
+                        name,
+                        "tauri.localhost" | "ipc.localhost" | "asset.localhost"
+                    )
+                {
+                    return Err(OriginError::Reserved);
                 }
                 name == "localhost"
             }
@@ -241,6 +254,23 @@ mod tests {
         ] {
             assert_eq!(EngineOrigin::parse(input).err(), Some(error), "{input:?}");
         }
+    }
+
+    #[test]
+    fn webview2_hosts_cannot_be_selected_as_engines_on_windows() {
+        for address in [
+            "https://TAURI.localhost",
+            "https://ipc.localhost:8443",
+            "https://asset.localhost",
+        ] {
+            assert_eq!(
+                EngineOrigin::parse(address).err(),
+                cfg!(windows).then_some(OriginError::Reserved),
+                "{address}"
+            );
+        }
+        assert!(EngineOrigin::parse("http://tauri.localhost/").is_err());
+        assert!(EngineOrigin::parse("https://tauri.localhost.example.com").is_ok());
     }
 
     #[test]

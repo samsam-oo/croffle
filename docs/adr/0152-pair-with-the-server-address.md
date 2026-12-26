@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-24
 - Deciders: project owner
+- For server choice and pairing on Windows see the proposed
+  [0179](0179-windows-app.md).
 - Owner direction, 2026-12-24 (summarized from Korean): the iPhone and Mac app
   does not ask for a token after the server's address. Both become one screen
   with one address field.

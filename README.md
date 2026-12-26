@@ -717,7 +717,7 @@ http://<LAN_IP>:8080`, and open the app at exactly that origin
 afterwards. Open the link in a browser: the app removes the token from
 the address bar, redeems it, and stores the device key it receives. You
 can also paste the link or the 64-character token into the page's
-"Pairing link or token" field. In the iPhone and Mac app, paste the whole
+"Pairing link or token" field. On iPhone, Mac, and Windows, paste the whole
 link into ["Server address"](#choose-the-server-iphone-and-mac) instead;
 there is no separate field for a token. A node link is refused like
 an invalid or expired one and stays unused, so you can still give it to
@@ -1278,7 +1278,7 @@ do not share their output.
 `native/` (`croffle-native`) is a Tauri v2 window for one engine at a time
 that keeps the device key itself, never in web storage: on a Mac in a
 [private file](#credentials-and-settings-on-this-computer), elsewhere in the
-OS credential store. On iPhone and Mac you paste the engine's pairing link
+OS credential store. On iPhone, Mac, and [Windows](#windows-x64) you paste the engine's pairing link
 into the app; see [Choose the server](#choose-the-server-iphone-and-mac). The runs below
 are of builds from before that. A release build ran on Linux under Xvfb, where
 it paired and stayed paired across a restart with a throwaway Secret
@@ -1303,14 +1303,14 @@ addresses. An invalid value stops the shell.
 
 | Platform | Value at build time | Value at run time |
 |---|---|---|
-| Linux, Windows | The engine to open; without one `http://127.0.0.1:8080`. | The engine for this start. |
+| Linux | The engine to open; without one `http://127.0.0.1:8080`. | The engine for this start. |
 | [Android](#android) | Required: the HTTPS engine to open. | None. |
-| macOS | Only fills in the address field on first use. | The engine for this start; the saved server stays saved. |
+| macOS, Windows | Only fills in the address field on first use. | The engine for this start; the saved server stays saved. |
 | iOS | Only fills in the address field on first use. | None. |
 
-The shell is a device of its own. On iPhone and Mac, pair it by pasting the
-whole device link into ["Server address"](#choose-the-server-iphone-and-mac);
-on Android, Linux and Windows, by pasting the link or its token into the field on the
+The shell is a device of its own. On iPhone, Mac, and Windows, pair it by pasting
+the whole device link into ["Server address"](#choose-the-server-iphone-and-mac);
+on Android and Linux, by pasting the link or its token into the field on the
 pairing page. A node link is refused and stays unused. Every address is paired
 separately.
 On Linux it needs a running, unlocked Secret Service keyring (for example
@@ -1324,16 +1324,13 @@ the system's close, minimize, and zoom buttons float over the top left
 corner. Drag the strip at the top to move the window and double-click it
 to zoom; resizing from the edges and full screen are the system's own.
 
-**Build the desktop app.** On the system it is for, with Node 24, Rust from
-rustup, and the Tauri CLI 2, which this repository does not pin. A Mac also
-needs Apple's developer tools with a macOS 14 SDK:
+**Build the desktop app.** For [Windows x64](#windows-x64) see below. On a Mac
+use Node 24, Rust from rustup, the Tauri CLI 2, and Apple's developer tools
+with a macOS 14 SDK:
 
 ```sh
 cd native
-# macOS
 cargo tauri build --bundles app --config tauri.node.conf.json
-# Windows (MSI and NSIS installers)
-cargo tauri build --config tauri.node.conf.json
 ```
 
 `tauri.node.conf.json` builds `croffle-node` first and puts it into the app
@@ -1544,14 +1541,62 @@ no redirects, embedded credentials or fragments. Serve both with HTTP
 [device checks](docs/quality.md#native-app-updates). Store delivery and
 signed Mac replacement are unverified.
 
-#### Choose the server (iPhone and Mac)
+#### Windows x64
 
-The first time you open the iPhone or Mac app, paste one pairing link. It chooses
+Use 64-bit Windows with the Microsoft Edge WebView2 Evergreen Runtime. If it
+is missing, install it from [Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/).
+You need a reachable engine serving the web app; neither installer sets up
+an engine.
+
+**Get an installer.** In GitHub Actions select
+[windows-app](.github/workflows/windows-app.yml) → **Run workflow** on a
+trusted branch. No server address or secret is needed. Download and extract
+`croffle-app-windows-x64` from that run within 14 days. Compare the installer's
+PowerShell `Get-FileHash` result with `SHA256SUMS` to check the download.
+The hashes come from the same run: they do not authenticate the publisher.
+Both installers are unsigned; Windows may warn or block them.
+
+**Or build locally.** Install Visual Studio Build Tools with **Desktop
+development with C++** (MSVC x64 and Windows SDK), CMake, Node 24, and
+Rust via rustup (MSVC host). From the repository root in PowerShell:
+
+```powershell
+cargo install tauri-cli --version 2.13.1 --locked
+cargo test --locked -p croffle-native
+cd native
+cargo tauri build --no-sign --target x86_64-pc-windows-msvc --config tauri.node.conf.json --bundles msi,nsis -- --locked
+```
+
+Find the installers under `target\x86_64-pc-windows-msvc\release\bundle`
+at the repository root, in `msi` and `nsis`.
+
+**Install one**, either the `.msi` or the NSIS `-setup.exe`, then open
+**croffle** from Start and [choose the server](#choose-the-server-iphone-and-mac).
+For a development run without installing, from the repository root:
+
+```powershell
+cargo build -p croffle-node -p croffle-native
+.\target\debug\croffle-native.exe
+```
+
+Quit from the tray before starting another copy or trying a run-time
+override. The app keeps a separate device key per server in Windows
+Credential Manager. The [linked node](#share-this-computer-from-the-desktop-app)
+is bundled but needs local setup. There is no Windows native push or automatic
+update; install a newer build manually. The workflow does not publish a
+release. Installation and use on Windows are unverified.
+
+<a id="choose-the-server-iphone-and-mac"></a>
+
+#### Choose the server (iPhone, Mac, and Windows)
+
+The first time you open the iPhone, Mac, or Windows app, paste one pairing link. It chooses
 your server and pairs the app; there is no separate step for a token. One build
 works for any engine. Proposed
 ([ADR 0114](docs/adr/0114-choose-the-server-in-the-iphone-and-mac-app.md),
-[ADR 0152](docs/adr/0152-pair-with-the-server-address.md))
-and not yet tried on a real iPhone or Mac.
+[ADR 0152](docs/adr/0152-pair-with-the-server-address.md),
+[ADR 0179](docs/adr/0179-windows-app.md))
+and not yet verified on real hardware.
 
 1. On the engine's host, create a pairing link for the address that this
    device uses to reach the engine (`dc` as
@@ -1583,7 +1628,7 @@ link. The same screen returns when the link is refused or the device was
 disconnected or revoked. After another problem, such as a lost connection, the
 app first shows what went wrong and a button back to this screen.
 
-**Other apps and versions.** Browsers and the Linux and Windows apps keep the
+**Other apps and versions.** Browsers, Linux, and older Windows builds use the
 pairing page with its "Pairing link or token" field. So does an iPhone or Mac
 app from before this change: enter the address alone there, then paste the link
 on the pairing page. With an older engine, a new app can still show that page
@@ -1591,8 +1636,8 @@ after a failed pairing; update the engine.
 
 On later launches the app opens the saved server directly, without repeating
 the connection check ([ADR 0124](docs/adr/0124-open-the-saved-server-directly.md),
-proposed). A Mac started with `CROFFLE_ENGINE_ORIGIN` still checks that
-address instead. If the page does not start within 12 seconds, the address
+proposed). On Mac and Windows a run-time `CROFFLE_ENGINE_ORIGIN` still checks
+that address instead. If the page does not start within 12 seconds, the address
 screen returns. Try again to check the connection, or correct the address.
 
 **Change it later** in Settings → Connections → Server → "Change server…"
@@ -1623,8 +1668,9 @@ go back.
 | "This address answered, but not as a croffle server." | Check the port. The engine must also serve the web app (`CROFFLE_WEB_ROOT`). |
 | "croffle didn’t load. …" | The server may be unreachable or its web app did not start in time. Try again to check the connection. If the engine is older than this app, update it. |
 
-After an update from a build with a fixed address, the app shows that address
-once. An iPhone is still paired: choose "Connect". A Mac has to be
+After an update from a build with a fixed address, confirm the suggested
+address or enter the old address. On Windows and iPhone an existing pairing
+for that exact origin still applies: choose "Connect". A Mac has to be
 [paired again](#credentials-and-settings-on-this-computer): replace the address
 with a new pairing link.
 

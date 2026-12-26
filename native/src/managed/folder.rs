@@ -86,15 +86,25 @@ const SHARED: &[&str] = if cfg!(unix) {
 /// The path of `home` without links, if it may be shared. `program` is the
 /// bundled node.
 pub(super) fn usable_home(home: &Path, program: &Path) -> Result<String, &'static str> {
+    let places = VARIABLES
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from);
+    usable_home_in(home, program, places)
+}
+
+fn usable_home_in(
+    home: &Path,
+    program: &Path,
+    places: impl IntoIterator<Item = PathBuf>,
+) -> Result<String, &'static str> {
     let home = fs::canonicalize(home).map_err(|_| FOLDER)?;
     if holds_more_than_one_home(&home) {
         return Err(FOLDER);
     }
     let programs = [Some(program.to_owned()), std::env::current_exe().ok()];
-    let protected = VARIABLES
-        .iter()
-        .filter_map(std::env::var_os)
-        .map(PathBuf::from)
+    let protected = places
+        .into_iter()
         .filter(|path| path.is_absolute())
         .chain(SYSTEM.iter().map(PathBuf::from))
         // Replacing the app's programs would run code.
@@ -250,14 +260,18 @@ mod tests {
 
     #[test]
     fn the_home_folder_may_hold_keys_and_the_app() {
-        let (_directory, _around, home) = home();
+        let (_directory, around, home) = home();
         for name in CREDENTIALS {
             make(home.join(name));
         }
         let programs = make(home.join("Applications/croffle.app/Contents/MacOS"));
         let program = programs.join("croffle-node");
         fs::write(&program, "").expect("program");
-        assert_eq!(usable_home(&home, &program), shared(&home));
+        // Windows usually puts the test's temporary folder inside the real
+        // LOCALAPPDATA. The simulated profile has its own AppData instead.
+        let local = home.join("AppData/Local");
+        assert_eq!(usable_home_in(&home, &program, [local]), shared(&home));
+        assert_eq!(usable_home_in(&home, &program, [around]), Err(FOLDER));
     }
 
     #[test]
@@ -265,12 +279,8 @@ mod tests {
         let (_directory, around, home) = home();
         let program = around.join("app/croffle-node");
         let root = home.ancestors().last().expect("root");
-        for wrong in [
-            root,
-            Path::new("/home"),
-            Path::new("/Users"),
-            Path::new("/usr"),
-        ] {
+        let reserved = SHARED.iter().chain(SYSTEM).map(Path::new);
+        for wrong in std::iter::once(root).chain(reserved) {
             assert_eq!(usable_home(wrong, &program), Err(FOLDER), "{wrong:?}");
         }
     }
@@ -292,7 +302,7 @@ mod tests {
         let program = make(bundle.join("Contents/MacOS")).join("croffle-node");
         fs::write(&program, "").expect("program");
         let inside = make(bundle.join("Contents/Resources/me"));
-        assert_eq!(usable_home(&inside, &program), Err(FOLDER));
+        assert_eq!(usable_home_in(&inside, &program, []), Err(FOLDER));
     }
 
     #[test]

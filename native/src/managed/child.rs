@@ -27,7 +27,7 @@ const MAX_LINE_BYTES: usize = 1024;
 /// More than the child's own limits for one pairing.
 const PAIR_TIMEOUT: Duration = Duration::from_secs(60);
 /// More than the child's own limits for looking at or opening Cua Driver.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 const DRIVER_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the child may take to end after its input was closed. Longer than
 /// the child itself takes to close the bots' browsers.
@@ -127,7 +127,7 @@ pub(super) async fn pair(
 }
 
 /// What the child does about Cua Driver.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum DriverStep {
@@ -139,7 +139,7 @@ pub(crate) enum DriverStep {
 
 /// Cua Driver, through which bots see and control the screen, as the child
 /// found it.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Driver {
@@ -159,7 +159,7 @@ pub(crate) enum Driver {
 }
 
 /// Has the child do `step` and returns what it found.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 pub(super) async fn driver(program: &Path, step: DriverStep) -> Driver {
     #[derive(Serialize)]
     struct Input {
