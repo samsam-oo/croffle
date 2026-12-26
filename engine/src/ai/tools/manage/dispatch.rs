@@ -487,12 +487,13 @@ impl Plan {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         device: i64,
+        listed: &mcp::transport::Listed,
     ) -> Result<Option<Value>, Fault> {
         let registry = match self.op {
             Op::Mcp => mcp::registered(tx).await?,
             Op::ChangeMcp => {
                 let body = Value::Object(self.body.clone());
-                let Some(registry) = mcp::set_up(tx, device, body).await? else {
+                let Some(registry) = mcp::set_up(tx, device, body, listed).await? else {
                     return Ok(None);
                 };
                 registry

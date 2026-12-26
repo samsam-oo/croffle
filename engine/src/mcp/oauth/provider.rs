@@ -47,7 +47,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::mcp::transport::{oauth_client, oauth_endpoint};
+use crate::mcp::transport::{Listed, oauth_client, oauth_endpoint};
 use crate::{Fault, guard};
 
 /// Time for one request, body included.
@@ -155,6 +155,7 @@ pub(crate) async fn start(
     state: &str,
     client_id: Option<&str>,
     scope: Option<&str>,
+    listed: &Listed,
 ) -> Result<(Pending, String), Fault> {
     let redirect_uri = callback(redirect_uri)?;
     if !STATE_BYTES.contains(&state.len()) || !state.bytes().all(unreserved) {
@@ -168,15 +169,21 @@ pub(crate) async fn start(
     let scope = scope
         .and_then(|scope| normalized_scope(scope.split_ascii_whitespace()).transpose())
         .transpose()?;
-    let target = oauth_endpoint(resource)?;
+    let target = oauth_endpoint(resource, listed)?;
     let (found, client_id) = tokio::time::timeout(START_TIMEOUT, async {
-        let found = discovery::discover(&target).await?;
+        let found = discovery::discover(&target, listed).await?;
         let client_id = match client_id {
             Some(id) => id.to_owned(),
             None => {
                 let endpoint = found.server.registration_endpoint.as_deref();
                 let scope = scope.as_deref().or(found.scope.as_deref());
-                register(endpoint.ok_or(Fault::Invalid)?, &redirect_uri, scope).await?
+                register(
+                    endpoint.ok_or(Fault::Invalid)?,
+                    &redirect_uri,
+                    scope,
+                    listed,
+                )
+                .await?
             }
         };
         Ok::<_, Fault>((found, client_id))
@@ -205,7 +212,11 @@ pub(crate) async fn start(
 }
 
 /// Exchanges the authorization `code` of `pending` for a grant.
-pub(crate) async fn exchange(pending: &Pending, code: &str) -> Result<Grant, Fault> {
+pub(crate) async fn exchange(
+    pending: &Pending,
+    code: &str,
+    listed: &Listed,
+) -> Result<Grant, Fault> {
     if !opaque(code) {
         return Err(Fault::Invalid);
     }
@@ -217,7 +228,7 @@ pub(crate) async fn exchange(pending: &Pending, code: &str) -> Result<Grant, Fau
         ("code_verifier", pending.verifier.as_str()),
         ("resource", pending.resource.as_str()),
     ];
-    let tokens = token(&pending.token_endpoint, &form).await?;
+    let tokens = token(&pending.token_endpoint, &form, listed).await?;
     Ok(tokens.into_grant(
         None,
         &pending.issuer,
@@ -232,7 +243,7 @@ pub(crate) async fn exchange(pending: &Pending, code: &str) -> Result<Grant, Fau
 /// rotates refresh tokens answers a new one; one that does not, none, and
 /// the old one stays. `Unauthorized` when there is no refresh token or the
 /// server refuses it.
-pub(crate) async fn refresh(grant: &Grant) -> Result<Grant, Fault> {
+pub(crate) async fn refresh(grant: &Grant, listed: &Listed) -> Result<Grant, Fault> {
     let Some(refresh_token) = grant.refresh_token.as_deref() else {
         return Err(Fault::Unauthorized);
     };
@@ -242,7 +253,7 @@ pub(crate) async fn refresh(grant: &Grant) -> Result<Grant, Fault> {
         ("client_id", grant.client_id.as_str()),
         ("resource", grant.resource.as_str()),
     ];
-    let tokens = token(&grant.token_endpoint, &form).await?;
+    let tokens = token(&grant.token_endpoint, &form, listed).await?;
     Ok(tokens.into_grant(
         Some(refresh_token),
         &grant.issuer,
@@ -285,6 +296,7 @@ async fn register(
     endpoint: &str,
     redirect_uri: &str,
     scope: Option<&str>,
+    listed: &Listed,
 ) -> Result<String, Fault> {
     #[derive(Deserialize)]
     struct Registered {
@@ -293,7 +305,7 @@ async fn register(
         redirect_uris: Option<Vec<String>>,
     }
 
-    let url = remote(endpoint)?;
+    let url = remote(endpoint, listed)?;
     let mut metadata = json!({
         "client_name": CLIENT_NAME,
         "redirect_uris": [redirect_uri],
@@ -304,7 +316,7 @@ async fn register(
     if let Some(scope) = scope {
         metadata["scope"] = Value::from(scope);
     }
-    let response = client(&url)
+    let response = client(&url, listed)
         .await?
         .post(url.as_str())
         .header(ACCEPT, JSON)
@@ -381,10 +393,10 @@ impl Tokens {
 }
 
 /// POSTs `form` to the token endpoint `endpoint` and reads its answer.
-async fn token(endpoint: &str, form: &[(&str, &str)]) -> Result<Tokens, Fault> {
+async fn token(endpoint: &str, form: &[(&str, &str)], listed: &Listed) -> Result<Tokens, Fault> {
     let sent = async {
-        let url = remote(endpoint)?;
-        client(&url)
+        let url = remote(endpoint, listed)?;
+        client(&url, listed)
             .await?
             .post(url.as_str())
             .header(ACCEPT, JSON)
@@ -550,13 +562,13 @@ fn normalized_scope<'a>(
 /// A URL a server supplied, under [`oauth_endpoint`]'s policy; a refused
 /// one is `Forbidden` rather than `Invalid`, since the caller did not
 /// choose it.
-fn remote(url: &str) -> Result<Url, Fault> {
-    oauth_endpoint(url).map_err(supplied)
+fn remote(url: &str, listed: &Listed) -> Result<Url, Fault> {
+    oauth_endpoint(url, listed).map_err(supplied)
 }
 
 /// The pinned client for exactly `url`.
-async fn client(url: &Url) -> Result<reqwest::Client, Fault> {
-    oauth_client(url.as_str()).await.map_err(supplied)
+async fn client(url: &Url, listed: &Listed) -> Result<reqwest::Client, Fault> {
+    oauth_client(url.as_str(), listed).await.map_err(supplied)
 }
 
 fn supplied(fault: Fault) -> Fault {
@@ -854,10 +866,11 @@ mod tests {
         // `.invalid` never resolves: reaching discovery would be
         // `Unavailable` or `Forbidden`, not `Invalid`.
         let resource = "https://mcp.example.invalid/mcp";
-        let by_id = start(resource, redirect, &state, Some(&key), None).await;
+        let listed = Listed::default();
+        let by_id = start(resource, redirect, &state, Some(&key), None, &listed).await;
         assert_eq!(by_id.map(drop).err(), Some(Fault::Invalid));
         let scope = format!("read {key}");
-        let by_scope = start(resource, redirect, &state, None, Some(&scope)).await;
+        let by_scope = start(resource, redirect, &state, None, Some(&scope), &listed).await;
         assert_eq!(by_scope.map(drop).err(), Some(Fault::Invalid));
     }
 

@@ -127,7 +127,7 @@ impl Wire {
 
 #[cfg(not(test))]
 async fn http(base: &str) -> Result<reqwest::Client, Fault> {
-    crate::mcp::transport::oauth_client(base).await
+    crate::mcp::transport::oauth_client(base, &Default::default()).await
 }
 
 /// Unit tests reach only a loopback mock, never [`BASE`].

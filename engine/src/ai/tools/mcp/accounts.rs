@@ -95,7 +95,7 @@ pub(super) async fn tools(
 ) -> Result<Value, Fault> {
     // First, as the key of a replaced or removed profile is gone.
     live(context, context.device, target, None).await?;
-    let client = client(&target.profile)?;
+    let client = client(context.pool, &target.profile)?;
     let outcome = client.tools(target, page).await;
     signed_in(context, target, outcome).await
 }
@@ -111,7 +111,7 @@ pub(super) async fn search(
 ) -> Result<Value, Fault> {
     // First, as the key of a replaced or removed profile is gone.
     live(context, context.device, target, None).await?;
-    let client = client(&target.profile)?;
+    let client = client(context.pool, &target.profile)?;
     let outcome = client.search(target, query).await;
     signed_in(context, target, outcome).await
 }
@@ -169,7 +169,7 @@ pub(super) async fn execute(
     let read_only = Some(choices::read_only(target, &call.name));
     // First, as the key of a replaced or removed profile is gone.
     live(context, device, target, read_only).await?;
-    let client = client(&target.profile)?;
+    let client = client(context.pool, &target.profile)?;
     let outcome = client.prepare(target, &call.name).await;
     let prepared = signed_in(context, target, outcome).await?;
     live(context, device, target, read_only).await?;

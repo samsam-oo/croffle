@@ -418,8 +418,8 @@ fn config(connection: &Connection) -> Value {
     serde_json::to_value(&connection.config).expect("a configuration")
 }
 
-fn token(connection: &Connection) -> String {
-    registry::secrets(connection)
+fn token(engine: &Engine, connection: &Connection) -> String {
+    registry::secrets(&engine.database.pool, connection)
         .expect("the sealed secrets")
         .token
         .clone()
@@ -582,7 +582,7 @@ async fn slack_is_connected_with_tokens_only_the_person_enters() {
     );
     assert_eq!(stored.config.name, "Team");
     assert_eq!(stored.config.rooms, ["C0TESTROOM"]);
-    let secrets = registry::secrets(&stored).expect("the sealed secrets");
+    let secrets = registry::secrets(&engine.database.pool, &stored).expect("the sealed secrets");
     assert_eq!(
         [&*secrets.token, &*secrets.app_token],
         [SLACK_TOKEN, SLACK_APP_TOKEN]
@@ -598,7 +598,7 @@ async fn a_discord_change_keeps_the_token_and_every_other_setting() {
     let engine = Engine::start().await;
     let first = engine.add_discord().await;
     assert_eq!(first.identity, DISCORD_BOT);
-    assert_eq!(token(&first), DISCORD_TOKEN);
+    assert_eq!(token(&engine, &first), DISCORD_TOKEN);
 
     let rooms = json!(["100", "101"]);
     let mut changed = config(&first);
@@ -616,7 +616,7 @@ async fn a_discord_change_keeps_the_token_and_every_other_setting() {
     assert_eq!(second.id, first.id);
     assert_eq!(second.revision, first.revision + 1);
     assert_eq!(second.generation, first.generation);
-    assert_eq!(token(&second), DISCORD_TOKEN);
+    assert_eq!(token(&engine, &second), DISCORD_TOKEN);
     assert!(engine.calls().is_empty(), "no token to check");
 
     // A new token of the same bot, asked for by name.
@@ -631,7 +631,7 @@ async fn a_discord_change_keeps_the_token_and_every_other_setting() {
         .await;
     assert_eq!(status, 200);
     let third = engine.stored().await;
-    assert_eq!(token(&third), DISCORD_NEXT);
+    assert_eq!(token(&engine, &third), DISCORD_NEXT);
     assert_eq!(config(&third), changed);
     assert_eq!(
         engine.calls(),
@@ -691,6 +691,6 @@ async fn refused_tokens_connect_nothing_and_replace_nothing() {
     assert_eq!((status, heard.err()), (409, Some(Fault::Conflict)));
     let kept = engine.stored().await;
     assert_eq!(kept.revision, first.revision);
-    assert_eq!(token(&kept), DISCORD_TOKEN);
+    assert_eq!(token(&engine, &kept), DISCORD_TOKEN);
     engine.finish().await;
 }
