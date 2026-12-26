@@ -166,11 +166,11 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route(
             "/api/connect",
-            post(manage::handle).fallback(method_not_allowed),
+            post(http::account(manage::handle)).fallback(method_not_allowed),
         )
         .route(
             "/api/connect/consent",
-            post(oauth::consent).fallback(method_not_allowed),
+            post(http::account(oauth::consent)).fallback(method_not_allowed),
         )
 }
 
@@ -280,7 +280,7 @@ impl Reply {
 
 /// `POST /mcp`. The grant is checked before the body is read.
 async fn mcp(
-    State(state): State<AppState>,
+    State(mut state): State<AppState>,
     Extension(client): Extension<ClientAddr>,
     request: Request,
 ) -> Response {
@@ -289,7 +289,7 @@ async fn mcp(
         Ok(origin) => origin,
         Err(fault) => return http::fault(fault),
     };
-    let grant = match oauth::authenticate(&state.pool, headers, &resource(&origin)).await {
+    let grant = match oauth::authenticate(&mut state, headers, &resource(&origin)).await {
         Ok(grant) => grant,
         Err(fault) => {
             return refused(fault, &origin, headers.contains_key(header::AUTHORIZATION));
@@ -467,7 +467,10 @@ async fn call(
         Some(arguments @ Value::Object(_)) => arguments,
         Some(_) => return Ok(None),
     };
-    let (text, payload) = match tools::call(state, grant, &name, arguments).await {
+    state.auth.active().await?;
+    let result = tools::call(state, grant, &name, arguments).await;
+    state.auth.active().await?;
+    let (text, payload) = match result {
         Ok(payload) => (payload.to_string(), Some(payload)),
         Err(fault) => {
             let text = match fault {

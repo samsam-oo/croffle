@@ -3,9 +3,10 @@
 //! The operator issues a one-time pairing token for a device or a node.
 //! Redeeming it, once, before it expires, and only as the kind it was
 //! issued for, creates a device row of that kind and returns that device's
-//! key. Later requests present the key. Tokens and keys are 32 CSPRNG
-//! bytes written as 64 lowercase hex characters; the database holds only
-//! their SHA-256 digests, so a database leak does not reveal usable
+//! key. Later requests present the key. Tokens and keys are 64 lowercase
+//! hex characters: 32 random bytes in the original workspace; in other
+//! workspaces an eight-byte route followed by 24 random bytes. Only the
+//! route and SHA-256 digests are stored, so a database leak does not reveal usable
 //! credentials. Every check reads the database, so a revocation takes
 //! effect on the next check.
 //!
@@ -39,6 +40,8 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 use crate::Fault;
+use crate::accounts::Accounts;
+use crate::accounts::routing::ROUTE_BYTES;
 use crate::user_agent::Client;
 
 const SECRET_BYTES: usize = 32;
@@ -197,17 +200,92 @@ impl From<ListedRow> for DeviceInfo {
 #[derive(Clone)]
 pub struct Auth {
     pool: PgPool,
+    accounts: Option<Accounts>,
 }
 
 impl Auth {
+    /// Standalone operation on a database, for example the operator CLI.
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            accounts: crate::accounts::for_pool(&pool),
+            pool,
+        }
+    }
+
+    pub(crate) fn for_account(pool: PgPool, accounts: Accounts) -> Self {
+        Self {
+            pool,
+            accounts: Some(accounts),
+        }
+    }
+
+    /// Always read suspension from the control database, not from a copy of
+    /// the directory schema that happens to exist in a member workspace.
+    pub(crate) async fn active(&self) -> Result<(), Fault> {
+        let active: bool = match &self.accounts {
+            None if crate::accounts::member_id(&self.pool).is_some() => {
+                return Err(Fault::Unavailable);
+            }
+            Some(accounts) if !accounts.is_primary() => {
+                sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM croffle.users \
+                     WHERE id = $1 AND provisioned AND NOT suspended)",
+                )
+                .bind(accounts.id().await?)
+                .fetch_one(accounts.control())
+                .await?
+            }
+            _ => {
+                sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM croffle.users \
+                     WHERE is_primary AND provisioned AND NOT suspended)",
+                )
+                .fetch_one(&self.pool)
+                .await?
+            }
+        };
+        if active {
+            Ok(())
+        } else {
+            Err(Fault::Forbidden)
+        }
+    }
+
+    /// Random value bound to this workspace for delivery through the one
+    /// public listener. Non-routed secrets continue to use `secret()`.
+    pub(crate) async fn credential(&self) -> Result<[u8; SECRET_BYTES], Fault> {
+        let mut bytes = secret()?;
+        if let Some(accounts) = &self.accounts
+            && !accounts.is_primary()
+        {
+            let route: Vec<u8> = sqlx::query_scalar(
+                "SELECT route FROM croffle.users WHERE id = $1 AND provisioned AND NOT suspended",
+            )
+            .bind(accounts.id().await?)
+            .fetch_optional(accounts.control())
+            .await?
+            .ok_or(Fault::Forbidden)?;
+            bytes[..ROUTE_BYTES].copy_from_slice(&route);
+        } else {
+            self.active().await?;
+        }
+        Ok(bytes)
     }
 
     /// Creates a single-use pairing token for `kind`, valid for five
     /// minutes. Expired tokens are pruned at the same time.
     pub async fn issue(&self, kind: Kind) -> Result<String, Fault> {
-        let token = secret()?;
+        let token = self.credential().await?;
+        let mut conn = self.pool.acquire().await?;
+        Self::issue_in(&mut conn, kind, token).await
+    }
+
+    /// Stores a routed credential inside the caller's device/invitation lock.
+    pub(crate) async fn issue_in(
+        conn: &mut sqlx::PgConnection,
+        kind: Kind,
+        token: [u8; SECRET_BYTES],
+    ) -> Result<String, Fault> {
         sqlx::query(
             "WITH pruned AS (DELETE FROM croffle.pairing_tokens WHERE expires_at <= now()) \
              INSERT INTO croffle.pairing_tokens (hash, kind, expires_at) \
@@ -215,7 +293,7 @@ impl Auth {
         )
         .bind(digest(&token).as_slice())
         .bind(kind.as_str())
-        .execute(&self.pool)
+        .execute(conn)
         .await?;
         Ok(hex::encode(token))
     }
@@ -225,7 +303,7 @@ impl Auth {
     /// [`MAX_NODE_INVITES`] node tokens (from the app or the operator) are
     /// still unexpired. Expired tokens are pruned first.
     pub async fn invite_node(&self) -> Result<String, Fault> {
-        let token = secret()?;
+        let token = self.credential().await?;
         let mut tx = self.pool.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(INVITE_LOCK)
@@ -272,7 +350,7 @@ impl Auth {
     /// `Unauthorized` when it is not active, `Forbidden` for a node. These
     /// tokens do not count towards [`MAX_NODE_INVITES`].
     pub async fn invite_linked_node(&self, device: i64) -> Result<String, Fault> {
-        let token = secret()?;
+        let token = self.credential().await?;
         let mut tx = self.pool.begin().await?;
         // The lock on the device puts its invites, redemptions, and
         // revocation in one order.
@@ -322,10 +400,24 @@ impl Auth {
         kind: Kind,
         from: impl Into<Contact>,
     ) -> Result<Credentials, Fault> {
-        let Contact { ip, client } = from.into();
-        self.admit(ip).await?;
+        let from = from.into();
+        self.admit(from.ip).await?;
+        self.redeem_admitted(token, kind, from).await
+    }
+
+    pub(crate) async fn redeem_admitted(
+        &self,
+        token: &str,
+        kind: Kind,
+        Contact { ip, client }: Contact,
+    ) -> Result<Credentials, Fault> {
         let hash = decode(token).ok_or(Fault::Unauthorized)?;
-        let key = secret()?;
+        // A suspended account must not reveal whether a token is valid or
+        // spend it. Device keys, in contrast, are checked before suspension.
+        let key = self.credential().await.map_err(|fault| match fault {
+            Fault::Forbidden => Fault::Unauthorized,
+            other => other,
+        })?;
         // Deleting the token and inserting the device in one statement
         // makes the redemption atomic: of concurrent attempts, only the
         // one whose DELETE removes the row inserts a device.
@@ -411,6 +503,7 @@ impl Auth {
                 .fetch_optional(&self.pool)
                 .await?
                 .ok_or(Fault::Unauthorized)?;
+        self.active().await?;
         Ok(Principal {
             id,
             kind: Kind::from_node(node),
@@ -427,7 +520,7 @@ impl Auth {
                 .await?
                 .ok_or(Fault::Unauthorized)?;
         if Kind::from_node(node) == kind {
-            Ok(())
+            self.active().await
         } else {
             Err(Fault::Forbidden)
         }
@@ -503,9 +596,10 @@ impl Auth {
     /// Counts one redemption attempt from `ip`, or refuses it with
     /// `Limited` when the source or the engine as a whole used up the
     /// current window. Refused attempts are not counted.
-    async fn admit(&self, ip: IpAddr) -> Result<(), Fault> {
+    pub(crate) async fn admit(&self, ip: IpAddr) -> Result<(), Fault> {
         let source = source(ip);
-        let mut tx = self.pool.begin().await?;
+        let pool = self.accounts.as_ref().map_or(&self.pool, Accounts::control);
+        let mut tx = pool.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(LIMITER_LOCK)
             .execute(&mut *tx)

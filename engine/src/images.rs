@@ -6,7 +6,7 @@
 //!   one message of the same device (`SendChat.image_ids`) within
 //!   [`LIFETIME_MINUTES`]. A device with [`MAX_STAGED`] unsent uploads is
 //!   `limited`; another media type is answered with `415`, a larger body
-//!   with `413`, and bytes [`Picture::new`] refuses with `invalid`.
+//!   with `413`, and bytes [`Picture::decode`] refuses with `invalid`.
 //! - `GET /api/chat/images/{cursor}/{index}` answers with the bytes of
 //!   picture `index`, from 0, of the event at `cursor`, which says how many
 //!   it has (`Event.image_count`). Like the event, every paired device may
@@ -71,28 +71,43 @@ pub struct Picture {
 }
 
 impl Picture {
-    /// Checks `data` by decoding it as `mime`: another type, a broken or
-    /// truncated file, or one beyond [`MAX_BYTES`], [`MAX_SIDE`], or
-    /// [`MAX_PIXELS`] is `Invalid`. This can take a second of CPU time:
-    /// async code uses [`Picture::decode`].
+    #[cfg(test)]
     pub(crate) fn new(mime: &str, data: Vec<u8>) -> Result<Self, Fault> {
-        let mime = known(mime).ok_or(Fault::Invalid)?;
+        Self::checked(known(mime).ok_or(Fault::Invalid)?, data, MAX_SIDE)
+    }
+
+    fn checked(mime: &'static str, data: Vec<u8>, max_side: usize) -> Result<Self, Fault> {
         if data.len() > MAX_BYTES {
             return Err(Fault::Invalid);
         }
-        let complete = if mime == PNG { png(&data) } else { jpeg(&data) };
+        let complete = if mime == PNG {
+            png(&data, max_side)
+        } else {
+            jpeg(&data, max_side)
+        };
         complete.ok_or(Fault::Invalid)?;
         Ok(Self { mime, data })
     }
 
-    /// [`Picture::new`] off the async threads, one picture at a time.
+    /// Checks `data` by decoding it as `mime`: another type, a broken or
+    /// truncated file, or one beyond [`MAX_BYTES`], [`MAX_SIDE`], or
+    /// [`MAX_PIXELS`] is `Invalid`. Decode off the async threads, one at a time.
     pub(crate) async fn decode(mime: &str, data: Vec<u8>) -> Result<Self, Fault> {
+        Self::decode_bounded(mime, data, MAX_SIDE).await
+    }
+
+    /// Smaller pictures such as avatars need a tighter bound before decoding.
+    pub(crate) async fn decode_bounded(
+        mime: &str,
+        data: Vec<u8>,
+        max_side: usize,
+    ) -> Result<Self, Fault> {
         let mime = known(mime).ok_or(Fault::Invalid)?;
         let permit = DECODING.acquire().await.map_err(|_| Fault::Unavailable)?;
         tokio::task::spawn_blocking(move || {
             // Held to the end even when the caller stops waiting.
             let _permit = permit;
-            Self::new(mime, data)
+            Self::checked(mime, data, max_side.min(MAX_SIDE))
         })
         .await
         .map_err(|_| Fault::Invalid)?
@@ -129,15 +144,15 @@ fn known(mime: &str) -> Option<&'static str> {
     [PNG, JPEG].into_iter().find(|known| *known == mime)
 }
 
-fn fits(width: usize, height: usize) -> bool {
-    width <= MAX_SIDE && height <= MAX_SIDE && width * height <= MAX_PIXELS
+fn fits(width: usize, height: usize, max_side: usize) -> bool {
+    width <= max_side && height <= max_side && width * height <= MAX_PIXELS
 }
 
 /// Decodes a PNG row by row, up to its last chunk.
-fn png(data: &[u8]) -> Option<()> {
+fn png(data: &[u8], max_side: usize) -> Option<()> {
     let mut decoder = png::Decoder::new(Cursor::new(data));
     let info = decoder.read_header_info().ok()?;
-    if !fits(info.width as usize, info.height as usize) {
+    if !fits(info.width as usize, info.height as usize, max_side) {
         return None;
     }
     let mut reader = decoder.read_info().ok()?;
@@ -148,14 +163,14 @@ fn png(data: &[u8]) -> Option<()> {
 /// Decodes a JPEG. The decoder forgives what browsers forgive, a missing
 /// end included, so that is looked for here; it need not come last, because
 /// phones append data of their own.
-fn jpeg(data: &[u8]) -> Option<()> {
+fn jpeg(data: &[u8], max_side: usize) -> Option<()> {
     if !data.windows(2).rev().any(|pair| pair == JPEG_END) {
         return None;
     }
     let mut decoder = JpegDecoder::new(Cursor::new(data));
     decoder.decode_headers().ok()?;
     let (width, height) = decoder.dimensions()?;
-    if !fits(width, height) {
+    if !fits(width, height, max_side) {
         return None;
     }
     decoder.decode().ok().map(drop)
@@ -449,6 +464,18 @@ mod tests {
         assert!(Picture::new(JPEG, long.clone()).is_ok());
         long.push(0);
         assert!(refused(JPEG, long));
+    }
+
+    #[tokio::test]
+    async fn a_smaller_side_limit_applies_to_both_formats() {
+        for (mime, data) in [(PNG, png_file(2, 3)), (JPEG, jpeg_file())] {
+            assert!(matches!(
+                Picture::decode_bounded(mime, data.clone(), 2).await,
+                Err(Fault::Invalid)
+            ));
+            let accepted = Picture::decode_bounded(mime, data, 3).await.expect(mime);
+            assert_eq!(accepted.mime(), mime);
+        }
     }
 
     #[test]

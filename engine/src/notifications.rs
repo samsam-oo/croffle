@@ -87,7 +87,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::ops::RangeInclusive;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::Extension;
@@ -109,6 +109,7 @@ use crate::events::Events;
 use crate::http::{self, AppState, MAX_NOTIFICATIONS_BYTES};
 use crate::ingress::ClientAddr;
 use crate::mcp::oauth::store::{Stored, Vault};
+use crate::secrets;
 
 mod apple;
 mod content;
@@ -335,19 +336,35 @@ impl Notifications {
     /// the engine's secret key to have been initialized.
     pub fn configured(client: reqwest::Client) -> Result<Self, Fault> {
         let origin = configured_origin(std::env::var_os(GATEWAY_URL))?;
-        Self::with_origin(client, origin, Timing::default())
+        let seed = secrets::key(VAPID_DOMAIN).ok_or(Fault::Unavailable)?;
+        Self::with_origin(client, origin, Timing::default(), seed)
+    }
+
+    /// Never reuse a primary device's acknowledgement or the VAPID key
+    /// that its browser bound to a subscription on this origin.
+    pub(crate) fn for_member(client: reqwest::Client, pool: &PgPool) -> Result<Self, Fault> {
+        if secrets::home().is_none() {
+            return Ok(Self::default());
+        }
+        let id = crate::accounts::member_id(pool).ok_or(Fault::Invalid)?;
+        let root = secrets::member_root(&id)?;
+        let seed = secrets::derive(&root, VAPID_DOMAIN)?;
+        let origin = configured_origin(std::env::var_os(GATEWAY_URL))?;
+        Self::with_origin(client, origin, Timing::default(), &seed)
     }
 
     /// Web Push and the gateway at `origin_url`: an HTTPS origin, or a
     /// loopback `http` origin for mock gateways in tests.
     pub fn new(client: reqwest::Client, origin_url: &str, timing: Timing) -> Result<Self, Fault> {
-        Self::with_origin(client, Some(origin(origin_url, true)?), timing)
+        let seed = secrets::key(VAPID_DOMAIN).ok_or(Fault::Unavailable)?;
+        Self::with_origin(client, Some(origin(origin_url, true)?), timing, seed)
     }
 
     fn with_origin(
         client: reqwest::Client,
         origin: Option<Url>,
         timing: Timing,
+        seed: &[u8; 32],
     ) -> Result<Self, Fault> {
         let gateway = match origin {
             Some(origin) => Some(Gateway {
@@ -363,7 +380,7 @@ impl Notifications {
         Ok(Self {
             service: Some(Arc::new(Service {
                 gateway,
-                web: web_push::Sender::new()?,
+                web: web_push::Sender::new(seed)?,
                 timing,
             })),
         })
@@ -371,9 +388,21 @@ impl Notifications {
 
     /// Watches for replies and requests from now on, even without a gateway.
     pub async fn start(&self, state: &AppState) -> Result<(), Fault> {
+        let mut tasks = JoinSet::new();
+        self.workers(state, &mut tasks).await?;
+        tasks.detach_all();
+        Ok(())
+    }
+
+    /// Stop watching and cancel pending deliveries on workspace suspension.
+    pub(crate) async fn workers(
+        &self,
+        state: &AppState,
+        tasks: &mut JoinSet<()>,
+    ) -> Result<(), Fault> {
         if let Some(service) = self.service.clone() {
             let after = state.events.latest().await?;
-            tokio::spawn(service.run(state.pool.clone(), state.events.clone(), after));
+            tasks.spawn(service.run(state.pool.clone(), state.events.clone(), after));
         }
         Ok(())
     }
@@ -561,13 +590,9 @@ impl Service {
         else {
             return Ok(None);
         };
-        let Some(credential) = open(
-            vault().ok_or(Fault::Unavailable)?,
-            due.device_id,
-            scope,
-            &due.generation,
-        )?
-        .filter(|credential| matches!(credential, Credential::Web(_)) == due.web_push) else {
+        let Some(credential) = open(&vault(pool)?, due.device_id, scope, &due.generation)?
+            .filter(|credential| matches!(credential, Credential::Web(_)) == due.web_push)
+        else {
             tracing::warn!("a stored registration cannot be used; removed it");
             forget(pool, due).await?;
             return Ok(None);
@@ -627,7 +652,7 @@ async fn store(
     scope: &str,
     credential: &Credential,
 ) -> Result<(), Fault> {
-    let vault = vault().ok_or(Fault::Unavailable)?;
+    let vault = vault(pool)?;
     let web_push = matches!(credential, Credential::Web(_));
     let old: Option<(String, String)> = sqlx::query_as(
         "SELECT scope, generation FROM croffle.notifications WHERE device_id = $1 AND web_push = $2",
@@ -638,7 +663,7 @@ async fn store(
     .await?;
     if let Some((stored_for, generation)) = &old
         && stored_for == scope
-        && open(vault, device, scope, generation)?.as_ref() == Some(credential)
+        && open(&vault, device, scope, generation)?.as_ref() == Some(credential)
     {
         return Ok(());
     }
@@ -713,7 +738,7 @@ fn open(
 /// left behind once they are old enough, unless a row names them. Best
 /// effort: nothing is deleted when the rows cannot be read.
 async fn tidy(pool: &PgPool, generation: Option<&str>) {
-    let Some(vault) = vault() else {
+    let Ok(vault) = vault(pool) else {
         return;
     };
     let named: Result<Vec<String>, sqlx::Error> =
@@ -731,15 +756,8 @@ async fn tidy(pool: &PgPool, generation: Option<&str>) {
     }
 }
 
-/// The vault of the token files, set up once per process; its absence before
-/// the engine's keys are set up is not remembered.
-fn vault() -> Option<&'static Vault> {
-    static VAULT: OnceLock<Vault> = OnceLock::new();
-    if let Some(vault) = VAULT.get() {
-        return Some(vault);
-    }
-    let vault = Vault::from_env(DIR, DOMAIN)?;
-    Some(VAULT.get_or_init(|| vault))
+fn vault(pool: &PgPool) -> Result<Vault, Fault> {
+    Vault::for_pool(pool, DIR, DOMAIN)
 }
 
 fn configured_origin(raw: Option<OsString>) -> Result<Option<Url>, Fault> {

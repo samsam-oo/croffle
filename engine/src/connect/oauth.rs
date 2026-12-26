@@ -1,6 +1,10 @@
 //! OAuth 2.1 authorization server for external AI apps that connect to a
 //! bot through the engine's MCP endpoint.
 //!
+//! Registration and pending requests live in the control database: the
+//! destination is unknown until a paired device consents. Bot choices,
+//! codes and grants belong to that device's workspace alone.
+//!
 //! - `POST /oauth/register` (RFC 7591) registers a public client. Only its
 //!   name and redirect URIs are used; every other field is ignored.
 //! - `GET /oauth/authorize` checks a request (code flow with PKCE `S256`,
@@ -49,6 +53,7 @@ use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use url::{Host, Url, form_urlencoded};
 
 use super::{Grant, SCOPES};
+use crate::accounts::routing;
 use crate::ai::catalog::invisible;
 use crate::api::{device, read_json, read_json_within, respond};
 use crate::auth::{decode, digest, secret, source};
@@ -446,7 +451,7 @@ pub(super) async fn consent(
     };
     let decided = match step {
         Consent::Inspect { request } => {
-            return match inspect(&state.pool, &origin, &request).await {
+            return match inspect(&state, &origin, &request).await {
                 Ok(inspection) => respond(StatusCode::OK, &inspection),
                 Err(fault) => http::fault(fault),
             };
@@ -460,10 +465,10 @@ pub(super) async fn consent(
             if !enable_chat && scopes.iter().any(|scope| scope == "questions:ask") {
                 Err(Fault::Invalid)
             } else {
-                allow(&state.pool, device, &origin, &request, bot_id, &scopes).await
+                allow(&state, device, &origin, &request, bot_id, &scopes).await
             }
         }
-        Consent::Deny { request } => deny(&state.pool, device, &origin, &request).await,
+        Consent::Deny { request } => deny(&state, device, &origin, &request).await,
     };
     match decided {
         Ok(uri) => respond(StatusCode::OK, &json!({ "redirect_uri": uri })),
@@ -471,7 +476,7 @@ pub(super) async fn consent(
     }
 }
 
-async fn inspect(pool: &PgPool, origin: &str, request: &str) -> Result<Inspection, Fault> {
+async fn inspect(state: &AppState, origin: &str, request: &str) -> Result<Inspection, Fault> {
     let hash = decode(request).ok_or(Fault::Invalid)?;
     let (client_name, redirect_uri, scopes): (String, String, Vec<String>) = sqlx::query_as(
         "SELECT c.name, r.redirect_uri, r.scopes \
@@ -481,11 +486,11 @@ async fn inspect(pool: &PgPool, origin: &str, request: &str) -> Result<Inspectio
     )
     .bind(hash.as_slice())
     .bind(super::resource(origin))
-    .fetch_optional(pool)
+    .fetch_optional(state.accounts.control())
     .await?
     .ok_or(Fault::Conflict)?;
     let bots = sqlx::query_as("SELECT id, name FROM croffle.bots ORDER BY id")
-        .fetch_all(pool)
+        .fetch_all(&state.pool)
         .await?;
     Ok(Inspection {
         client_name,
@@ -498,19 +503,21 @@ async fn inspect(pool: &PgPool, origin: &str, request: &str) -> Result<Inspectio
 /// Issues a code for `bot` with `scopes` and returns the address that hands
 /// it to the client.
 async fn allow(
-    pool: &PgPool,
+    state: &AppState,
     device: i64,
     origin: &str,
     request: &str,
     bot: i64,
     scopes: &[String],
 ) -> Result<String, Fault> {
-    let mut tx = pool.begin().await?;
+    let code = state.auth.credential().await?;
+    let mut tx = state.pool.begin().await?;
     // The device row first, in the order of a device revocation.
     active(&mut tx, device).await?;
     lock(&mut tx).await?;
     let resource = super::resource(origin);
-    let pending = take(&mut tx, request, &resource).await?;
+    let mut control = control_tx(state).await?;
+    let pending = take(control.as_mut().unwrap_or(&mut tx), request, &resource).await?;
     let scopes = choose(scopes, &pending.scopes).ok_or(Fault::Invalid)?;
     sqlx::query("DELETE FROM croffle.connect_grants WHERE expires_at <= now()")
         .execute(&mut *tx)
@@ -531,11 +538,31 @@ async fn allow(
     if held >= MAX_GRANTS {
         return Err(Fault::Limited);
     }
-    sqlx::query("UPDATE croffle.connect_clients SET approved = TRUE WHERE id = $1")
+    if let Some(control) = control.as_mut() {
+        // The member database needs the approved public registration for
+        // its code and grant foreign keys, but no other clients or requests.
+        let (name, uris): (String, Vec<String>) = sqlx::query_as(
+            "UPDATE croffle.connect_clients SET approved = TRUE WHERE id = $1 \
+             RETURNING name, redirect_uris",
+        )
         .bind(&pending.client_id)
+        .fetch_one(&mut **control)
+        .await?;
+        sqlx::query(
+            "INSERT INTO croffle.connect_clients (id, name, redirect_uris, approved) \
+             VALUES ($1, $2, $3, TRUE) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(&pending.client_id)
+        .bind(name)
+        .bind(uris)
         .execute(&mut *tx)
         .await?;
-    let code = secret()?;
+    } else {
+        sqlx::query("UPDATE croffle.connect_clients SET approved = TRUE WHERE id = $1")
+            .bind(&pending.client_id)
+            .execute(&mut *tx)
+            .await?;
+    }
     sqlx::query(
         "INSERT INTO croffle.connect_codes \
              (hash, client_id, redirect_uri, challenge, resource, bot_id, device_id, scopes, \
@@ -553,15 +580,34 @@ async fn allow(
     .execute(&mut *tx)
     .await?;
     let uri = pending.answer(origin, "code", &hex::encode(code))?;
+    // Consume consent before releasing a code. A failed member commit can
+    // require a new sign-in but can never let a second workspace consent.
+    if let Some(control) = control {
+        control.commit().await?;
+    }
     tx.commit().await?;
     Ok(uri)
 }
 
-async fn deny(pool: &PgPool, device: i64, origin: &str, request: &str) -> Result<String, Fault> {
-    let mut tx = pool.begin().await?;
+/// The original workspace uses its existing transaction for both roles.
+async fn control_tx(state: &AppState) -> Result<Option<Transaction<'static, Postgres>>, Fault> {
+    if state.accounts.is_primary() {
+        Ok(None)
+    } else {
+        Ok(Some(state.accounts.control().begin().await?))
+    }
+}
+
+async fn deny(state: &AppState, device: i64, origin: &str, request: &str) -> Result<String, Fault> {
+    let mut tx = state.pool.begin().await?;
     active(&mut tx, device).await?;
-    let pending = take(&mut tx, request, &super::resource(origin)).await?;
+    let mut control = control_tx(state).await?;
+    let registry = control.as_mut().unwrap_or(&mut tx);
+    let pending = take(registry, request, &super::resource(origin)).await?;
     let uri = pending.answer(origin, "error", "access_denied")?;
+    if let Some(control) = control {
+        control.commit().await?;
+    }
     tx.commit().await?;
     Ok(uri)
 }
@@ -621,7 +667,7 @@ pub(super) async fn token(
             r#"{"error":"payload_too_large"}"#,
         );
     };
-    match grant(&state.pool, &resource, &Params::parse(&body)).await {
+    match grant(&state, &resource, &Params::parse(&body)).await {
         Ok(body) => respond(StatusCode::OK, &body),
         Err(refusal) => refusal.response(),
     }
@@ -629,7 +675,7 @@ pub(super) async fn token(
 
 /// Answers a token request with the token response.
 async fn grant(
-    pool: &PgPool,
+    state: &AppState,
     resource: &str,
     params: &Params<'_>,
 ) -> Result<serde_json::Value, Refusal> {
@@ -648,17 +694,29 @@ async fn grant(
             "SELECT EXISTS (SELECT 1 FROM croffle.connect_clients WHERE id = $1)",
         )
         .bind(client_id)
-        .fetch_one(pool)
+        .fetch_one(state.accounts.control())
         .await?;
     if !known {
         return Err(Refusal::OAuth(StatusCode::UNAUTHORIZED, "invalid_client"));
     }
-    let (tokens, scopes) = match kind {
-        "authorization_code" => exchange(pool, resource, client_id, params).await?,
-        "refresh_token" => {
-            refresh(pool, resource, client_id, params.need("refresh_token")?).await?
-        }
+    let presented = match kind {
+        "authorization_code" => params.need("code")?,
+        "refresh_token" => params
+            .need("refresh_token")?
+            .strip_prefix(REFRESH_PREFIX)
+            .ok_or_else(|| refuse("invalid_grant"))?,
         _ => return Err(refuse("unsupported_grant_type")),
+    };
+    let member = routing::member(state, presented).await?;
+    let state = member.as_ref().unwrap_or(state);
+    let access = state.auth.credential().await.map_err(|fault| match fault {
+        Fault::Forbidden => refuse("invalid_grant"),
+        other => Refusal::Fault(other),
+    })?;
+    let (tokens, scopes) = if kind == "authorization_code" {
+        exchange(state, resource, client_id, params, access).await?
+    } else {
+        refresh(&state.pool, resource, client_id, presented, access).await?
     };
     Ok(json!({
         "access_token": format!("{ACCESS_PREFIX}{}", hex::encode(tokens.access)),
@@ -689,21 +747,26 @@ struct Code {
 /// grant it created, but only for a caller that also proves the verifier,
 /// so a leaked code alone cannot end a connection.
 async fn exchange(
-    pool: &PgPool,
+    state: &AppState,
     resource: &str,
     client_id: &str,
     params: &Params<'_>,
+    access: [u8; 32],
 ) -> Result<(Tokens, Vec<String>), Refusal> {
     let redirect_uri = params.need("redirect_uri")?;
     let verifier = params.need("code_verifier")?;
     let hash = decode(params.need("code")?).ok_or_else(|| refuse("invalid_grant"))?;
+    let mut family = secret()?;
+    if !state.accounts.is_primary() {
+        family[..routing::ROUTE_BYTES].copy_from_slice(&access[..routing::ROUTE_BYTES]);
+    }
     let tokens = Tokens {
-        access: secret()?,
-        family: secret()?,
+        access,
+        family,
         refresh: secret()?,
     };
 
-    let mut tx = pool.begin().await?;
+    let mut tx = state.pool.begin().await?;
     let device: i64 =
         sqlx::query_scalar("SELECT device_id FROM croffle.connect_codes WHERE hash = $1")
             .bind(hash.as_slice())
@@ -786,10 +849,10 @@ async fn refresh(
     resource: &str,
     client_id: &str,
     presented: &str,
+    access: [u8; 32],
 ) -> Result<(Tokens, Vec<String>), Refusal> {
     let (family_text, refresh_text) = presented
-        .strip_prefix(REFRESH_PREFIX)
-        .and_then(|rest| rest.split_at_checked(64))
+        .split_at_checked(64)
         .ok_or_else(|| refuse("invalid_grant"))?;
     let (Some(family_hash), Some(refresh_hash)) = (decode(family_text), decode(refresh_text))
     else {
@@ -798,7 +861,7 @@ async fn refresh(
     let mut family = [0u8; 32];
     hex::decode_to_slice(family_text, &mut family).map_err(|_| refuse("invalid_grant"))?;
     let tokens = Tokens {
-        access: secret()?,
+        access,
         family,
         refresh: secret()?,
     };
@@ -853,7 +916,7 @@ async fn revoke(mut tx: Transaction<'_, Postgres>, grant: i64) -> Result<(), Fau
 /// `resource` and is still valid; `Unauthorized` otherwise. Records the use,
 /// at most once a minute.
 pub(super) async fn authenticate(
-    pool: &PgPool,
+    state: &mut AppState,
     headers: &HeaderMap,
     resource: &str,
 ) -> Result<Grant, Fault> {
@@ -861,14 +924,18 @@ pub(super) async fn authenticate(
     let (Some(value), None) = (values.next(), values.next()) else {
         return Err(Fault::Unauthorized);
     };
-    let hash = value
+    let token = value
         .to_str()
         .ok()
         .and_then(|value| value.split_once(' '))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .and_then(|(_, token)| token.strip_prefix(ACCESS_PREFIX))
-        .and_then(decode)
         .ok_or(Fault::Unauthorized)?;
+    let hash = decode(token).ok_or(Fault::Unauthorized)?;
+    if let Some(member) = routing::member(state, token).await? {
+        *state = member;
+    }
+    let pool = &state.pool;
     let (id, bot, scopes, stale): (i64, i64, Vec<String>, bool) = sqlx::query_as(
         "SELECT id, bot_id, scopes, \
                 coalesce(last_used_at < now() - interval '1 minute', TRUE) \
@@ -881,6 +948,7 @@ pub(super) async fn authenticate(
     .fetch_optional(pool)
     .await?
     .ok_or(Fault::Unauthorized)?;
+    state.auth.active().await?;
     if stale {
         sqlx::query("UPDATE croffle.connect_grants SET last_used_at = now() WHERE id = $1")
             .bind(id)
