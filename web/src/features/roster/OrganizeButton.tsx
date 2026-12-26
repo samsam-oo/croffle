@@ -4,6 +4,9 @@ import { useState, type MouseEvent } from "react";
 import { Button, cn } from "../../ui";
 import { useFloatingList } from "../ai/floatingList";
 
+const DISCLOSURE =
+  "The helper model gets chat and folder titles, bot names, short excerpts of your messages, chat topics and keywords from titles of chats already in folders.";
+
 /**
  * "Organize", which asks before it starts: the first press opens the icon
  * button to the left, where it shows its name. The icon stays where it is,
@@ -66,7 +69,7 @@ export function OrganizeButton({
         }
         title={
           asking
-            ? "Confirm: sends titles, bot names, folder titles, and short excerpts of your messages to the helper model"
+            ? `Confirm: ${DISCLOSURE}`
             : busy
               ? "Organizing…"
               : "Organize: sort loose chats into folders by topic"
@@ -122,7 +125,7 @@ export function OrganizeButton({
       </Button>
       <p role="status" className="sr-only">
         {asking
-          ? "Press Organize again to sort loose chats into folders, or Escape to cancel."
+          ? `Press Organize again to sort loose chats into folders, or Escape to cancel. ${DISCLOSURE}`
           : null}
       </p>
     </div>

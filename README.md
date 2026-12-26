@@ -785,9 +785,9 @@ The icon buttons beside the croffle logo at its top are "Organize" and
 - **Organize** sorts related chats outside folders into new folders or ones
   you already have. The first press moves no chats and sends nothing: the
   button only widens to the left to show "Organize", and pressing it again
-  starts. Escape or a press anywhere else cancels. Organize goes by the
-  chats' titles and bots and by short excerpts of your own messages, which
-  it sends to the helper model (see below). It leaves alone what is pinned,
+  starts. Escape or a press anywhere else cancels. Organize can group
+  different projects under a broader topic. It uses the helper model
+  (see below) and leaves alone what is already in a folder, what is pinned,
   what you have moved yourself, and what does not belong together; if
   that is everything, it says "No related chats found" for three
   seconds. "Undo" takes the last one back for an hour, unless you changed
@@ -819,10 +819,16 @@ may be another provider than the chat's bot, and what it gets counts against
 its quota:
 
 - for a title, the first message of the new chat;
-- for each Organize, your folder titles and, for up to 150 chats, the
-  title, up to 3 bot names, and the start of the first and up to 2 latest
-  messages you wrote, at most 200 characters each (proposed
-  [ADR 0155](docs/adr/0155-organize-with-bounded-chat-context.md)).
+- for Organize, up to 150 loose chats' titles, up to 3 bot names per chat,
+  and the start of the first and up to 2 latest messages you wrote, at
+  most 200 characters each. The helper also gets topic keywords from
+  across those chats, your folder titles and keywords from the titles of
+  recent chats in each folder, not those chats' messages.
+
+The engine saves up to 6 keywords per loose chat to reuse until you write
+again. It picks them from your messages locally, without another AI request
+(proposed [ADR 0155](docs/adr/0155-organize-with-bounded-chat-context.md)
+and [ADR 0176](docs/adr/0176-organize-by-chat-and-folder-topics.md)).
 
 Organize never sends bots' replies, tool output, channel messages, messages
 that start with `/`, or messages of connected AI apps. It also leaves out

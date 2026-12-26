@@ -214,10 +214,12 @@ export function HelperPage({
           <span role="status" className="block">
             {STATUS[snapshot.state.kind]}
           </span>
-          One choice for every bot and device. This account receives the start
-          of each chat’s first message to name it. Organize also sends chat
-          titles, bot names, short excerpts of your messages and folder titles,
-          even for bots using another account. The helper never replies in chat.
+          One choice for every bot and device, even when a bot uses another
+          account. This account gets the start of each chat’s first message to
+          name it. Organize sends chat and folder titles, bot names, short
+          excerpts of your messages and chat topics. For chats already in
+          folders, it sends keywords from their titles, not their messages. The
+          helper never replies in chat.
         </>
       }
     >

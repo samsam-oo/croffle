@@ -18,7 +18,9 @@
 //! titles that are mainly about it.
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 use super::super::checked;
 use super::{CATCH_ALLS, Group, Loose, MIN_FILED};
@@ -167,18 +169,9 @@ pub(super) fn supplement<'a>(
     let titles: Vec<(&Loose, Vec<Word<'_>>)> = chats
         .into_iter()
         .filter(|(id, title)| !filed.contains(id) && !title.starts_with('/'))
-        .map(|chat| (chat, words(&chat.1, &filler)))
+        .map(|chat| (chat, words(&chat.1, &filler, |_| true)))
         .collect();
-    let mut forms: HashMap<&str, HashSet<&str>> = HashMap::new();
-    for word in titles.iter().flat_map(|(_, words)| words) {
-        let key: &str = &word.key;
-        if let Some((stem, _)) = word.stem {
-            forms.entry(&key[..stem]).or_default().insert(key);
-        }
-        if matches!(word.stem, None | Some((_, Ending::Unsure))) {
-            forms.entry(key).or_default().insert(key);
-        }
-    }
+    let forms = forms(titles.iter().flat_map(|(_, words)| words));
     let mut free: Vec<Topic<'_, '_>> = titles
         .iter()
         .map(|&(chat, ref words)| Topic {
@@ -210,15 +203,93 @@ pub(super) fn supplement<'a>(
     }
 }
 
+/// The most telling words of a chat's messages or a folder's saved titles.
+/// As in the title matcher, different forms of a word can back one another
+/// up. Repeating a word in one message, however, gives it no extra weight.
+/// Prefer a name or acronym at equal frequency, then the first occurrence.
+pub(super) fn keywords<'a>(texts: impl Iterator<Item = &'a str>, limit: usize) -> Vec<String> {
+    static SKIP: LazyLock<HashSet<&str>> = LazyLock::new(|| {
+        FILLER
+            .split_whitespace()
+            .chain(CATCH_ALLS)
+            .chain(
+                "again already anything done else enough everything fine first fixed \
+                 going got great here just keep know last like next okay only really right \
+                 see something still sure take think time understand well yes yet \
+                 간단히 그러면 그래서 그런 나는 너무 맞아 먼저 뭔데 알겠어 이렇게 해줘"
+                    .split_whitespace(),
+            )
+            .collect()
+    });
+
+    let inputs: Vec<_> = texts
+        .map(|text| {
+            words(text, &SKIP, |part| {
+                // Bare addresses, file paths and assignments are not topic words.
+                !part.contains(['/', '\\', '=']) && !part.trim_end_matches('.').contains('.')
+            })
+        })
+        .collect();
+    let forms = forms(inputs.iter().flatten());
+    let mut scores = HashMap::new();
+    for input in &inputs {
+        for term in terms(input, &forms) {
+            let first = scores.len();
+            let (count, shown, _) = scores.entry(term.key).or_insert((0, term.shown, first));
+            *count += 1;
+            if !shown.contains(char::is_uppercase) && term.shown.contains(char::is_uppercase) {
+                *shown = term.shown;
+            }
+        }
+    }
+    let mut ranked = Vec::with_capacity(limit.min(scores.len()));
+    for (count, shown, first) in scores.into_values() {
+        let rank = (
+            Reverse(count),
+            !shown.contains(char::is_uppercase),
+            first,
+            shown,
+        );
+        let at = ranked.partition_point(|other| *other < rank);
+        if at < limit {
+            if ranked.len() == limit {
+                ranked.pop();
+            }
+            ranked.insert(at, rank);
+        }
+    }
+    ranked
+        .into_iter()
+        .map(|(_, _, _, shown)| shown.to_owned())
+        .collect()
+}
+
+/// All the spellings in which each stem occurs.
+fn forms<'w, 'a: 'w>(
+    words: impl Iterator<Item = &'w Word<'a>>,
+) -> HashMap<&'w str, HashSet<&'w str>> {
+    let mut forms: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for word in words {
+        let key: &str = &word.key;
+        if let Some((stem, _)) = word.stem {
+            forms.entry(&key[..stem]).or_default().insert(key);
+        }
+        if matches!(word.stem, None | Some((_, Ending::Unsure))) {
+            forms.entry(key).or_default().insert(key);
+        }
+    }
+    forms
+}
+
 /// The words of `title` that may tell its subject.
-fn words<'a>(title: &'a str, filler: &HashSet<&str>) -> Vec<Word<'a>> {
+fn words<'a>(title: &'a str, filler: &HashSet<&str>, keep: impl Fn(&str) -> bool) -> Vec<Word<'a>> {
     // All in capitals, any short word looks like an acronym.
     let shouted = !title
         .chars()
         .any(|c| c.is_lowercase() || Script::of(c) == Script::Hangul);
     title
         .split_whitespace()
-        .filter(|part| !part.contains("://") && !part.contains('@'))
+        .filter(|part| !part.contains("://") && !part.contains('@') && keep(part))
         .flat_map(|part| part.split(|c: char| !c.is_alphanumeric()))
         .flat_map(runs)
         .filter_map(word)
