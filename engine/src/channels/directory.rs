@@ -58,7 +58,7 @@ pub(crate) async fn browse(
     cursor: Option<&str>,
 ) -> Result<(Page, Option<Fault>), Fault> {
     registry::current(pool, c).await?;
-    let result = timeout(TIMEOUT, fetch(c, cursor))
+    let result = timeout(TIMEOUT, fetch(pool, c, cursor))
         .await
         .unwrap_or(Err(Fault::Unavailable));
     registry::current(pool, c).await?;
@@ -75,8 +75,8 @@ pub(crate) async fn browse(
     }
 }
 
-async fn fetch(c: &Connection, cursor: Option<&str>) -> Result<Page, Fault> {
-    let secrets = registry::secrets(c)?;
+async fn fetch(pool: &PgPool, c: &Connection, cursor: Option<&str>) -> Result<Page, Fault> {
+    let secrets = registry::secrets(pool, c)?;
     let valid_cursor = |value: &str| {
         (1..=MAX_CURSOR_BYTES).contains(&value.len())
             && value.bytes().all(|b| b.is_ascii_graphic())

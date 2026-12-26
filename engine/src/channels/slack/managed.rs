@@ -111,8 +111,17 @@ pub(crate) async fn listen(state: &AppState, c: &Connection, s: &Secrets) -> Res
         &mut link,
         c,
         &own,
-        || runtime::connected(&c.id),
-        |stop| stop::received(c, stop.room, stop.thread, stop.user, stop.at),
+        || runtime::connected(state, &c.id),
+        |stop| {
+            stop::received(
+                &state.channels,
+                c,
+                stop.room,
+                stop.thread,
+                stop.user,
+                stop.at,
+            )
+        },
         |message| runtime::accept(state, c, message),
     )
     .await;

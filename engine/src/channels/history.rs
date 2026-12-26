@@ -280,7 +280,7 @@ pub(crate) async fn read(
 ) -> Result<Value, Fault> {
     reach(c, target, query)?;
     registry::current(pool, c).await?;
-    let secrets = registry::secrets(c)?;
+    let secrets = registry::secrets(pool, c)?;
     let request = async {
         match c.config.provider.as_str() {
             "discord" => discord::history(c, &secrets, target, query).await,

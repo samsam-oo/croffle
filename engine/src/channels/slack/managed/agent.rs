@@ -73,7 +73,7 @@ pub(crate) async fn send(
 ) -> Result<String, Fault> {
     let request = Request::new(c, room, thread, dm, action)?;
     registry::current(pool, c).await?;
-    request.send(&registry::secrets(c)?).await
+    request.send(&registry::secrets(pool, c)?).await
 }
 
 /// A checked Web API call.

@@ -235,7 +235,7 @@ pub(crate) async fn execute(
         return Err(Fault::Invalid);
     }
     registry::current(pool, c).await?;
-    let secrets = registry::secrets(c)?;
+    let secrets = registry::secrets(pool, c)?;
     let result = match c.config.provider.as_str() {
         "discord" => super::discord::platform_execute(pool, c, &secrets, op, files).await?,
         "slack" => super::slack::platform_execute(pool, c, &secrets, op, files).await?,
@@ -250,7 +250,7 @@ pub(crate) async fn read(pool: &PgPool, c: &Connection, op: &Operation) -> Resul
         return Err(Fault::Forbidden);
     }
     registry::current(pool, c).await?;
-    let secrets = registry::secrets(c)?;
+    let secrets = registry::secrets(pool, c)?;
     let file = match c.config.provider.as_str() {
         "discord" => super::discord::platform_read(pool, c, &secrets, op).await?,
         "slack" => super::slack::platform_read(pool, c, &secrets, op).await?,

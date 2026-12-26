@@ -12,24 +12,20 @@
 
 use std::collections::VecDeque;
 use std::future::pending;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 
 use tokio::sync::watch;
 
 use super::timestamp;
 use crate::channels::policy::{self, Incoming};
 use crate::channels::registry::Connection;
+use crate::channels::{Channels, Managed};
 
 /// Most stops remembered to recognize them when delivered again.
 const MAX_SEEN: usize = 256;
 
-static TURNS: Mutex<Turns> = Mutex::new(Turns {
-    next: 0,
-    active: Vec::new(),
-    seen: VecDeque::new(),
-});
-
-struct Turns {
+#[derive(Default)]
+pub(in crate::channels) struct Turns {
     /// The ID of the next listener.
     next: u64,
     active: Vec<Active>,
@@ -78,12 +74,13 @@ fn stamp(value: &str) -> Option<Stamp> {
     Some((secs.parse().ok()?, micros.parse().ok()?))
 }
 
-fn turns() -> MutexGuard<'static, Turns> {
-    TURNS.lock().unwrap_or_else(PoisonError::into_inner)
+fn turns(managed: &Managed) -> MutexGuard<'_, Turns> {
+    managed.stops.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Hears of a stop until dropped.
 pub(crate) struct Listener {
+    managed: Arc<Managed>,
     id: u64,
     stopped: watch::Receiver<bool>,
 }
@@ -97,7 +94,9 @@ impl Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        turns().active.retain(|turn| turn.id != self.id);
+        turns(&self.managed)
+            .active
+            .retain(|turn| turn.id != self.id);
     }
 }
 
@@ -105,7 +104,12 @@ impl Drop for Listener {
 /// shows no button: outside threads, for apps and webhooks, and with typing
 /// turned off. Call it before showing any progress, so that no stop is
 /// missed.
-pub(crate) fn listen(c: &Connection, m: &Incoming, thread: Option<&str>) -> Option<Listener> {
+pub(crate) fn listen(
+    channels: &Channels,
+    c: &Connection,
+    m: &Incoming,
+    thread: Option<&str>,
+) -> Option<Listener> {
     let thread = thread?;
     if c.config.provider != "slack" || m.automated() || !policy::rules(c, m).typing {
         return None;
@@ -113,7 +117,7 @@ pub(crate) fn listen(c: &Connection, m: &Incoming, thread: Option<&str>) -> Opti
     let sent = stamp(&m.id)?;
     let place = Place::new(c, &m.room, thread, &m.sender);
     let (stop, stopped) = watch::channel(false);
-    let mut turns = turns();
+    let mut turns = turns(&channels.managed);
     let seen = turns.seen.iter().find(|(at, _)| *at == place);
     let since = seen.map_or(sent, |(_, last)| sent.max(*last));
     let id = turns.next;
@@ -124,18 +128,29 @@ pub(crate) fn listen(c: &Connection, m: &Incoming, thread: Option<&str>) -> Opti
         since,
         stop,
     });
-    Some(Listener { id, stopped })
+    Some(Listener {
+        managed: Arc::clone(&channels.managed),
+        id,
+        stopped,
+    })
 }
 
 /// Takes the stop that `user` pressed in `thread` of `room` at `event_ts`,
 /// as Slack reported it to `c`. Does nothing if it is not for a turn that
 /// listens.
-pub(crate) fn received(c: &Connection, room: &str, thread: &str, user: &str, event_ts: &str) {
+pub(crate) fn received(
+    channels: &Channels,
+    c: &Connection,
+    room: &str,
+    thread: &str,
+    user: &str,
+    event_ts: &str,
+) {
     let Some(mut pressed) = stamp(event_ts) else {
         return;
     };
     let place = Place::new(c, room, thread, user);
-    let mut turns = turns();
+    let mut turns = turns(&channels.managed);
     for turn in &turns.active {
         if turn.place == place && turn.since < pressed {
             turn.stop.send_replace(true);
@@ -178,8 +193,7 @@ mod tests {
     const ASKED: &str = "1700000100.000200";
     const PRESSED: &str = "1700000150.000000";
 
-    /// A Slack connection with `id` as each digit of its ID. Listeners are
-    /// shared by the whole process, so every test has IDs of its own.
+    /// A Slack connection with `id` as each digit of its ID.
     fn connection(id: char, rules: &Value) -> Connection {
         Connection {
             id: id.to_string().repeat(32),
@@ -205,42 +219,44 @@ mod tests {
         }
     }
 
-    fn turn(c: &Connection, id: &str) -> Option<Listener> {
-        let listener = listen(c, &asked(id), Some(THREAD));
+    fn turn(channels: &Channels, c: &Connection, id: &str) -> Option<Listener> {
+        let listener = listen(channels, c, &asked(id), Some(THREAD));
         assert!(listener.is_some(), "listens");
         listener
     }
 
-    fn press(c: &Connection, event_ts: &str) {
-        received(c, ROOM, THREAD, USER, event_ts);
+    fn press(channels: &Channels, c: &Connection, event_ts: &str) {
+        received(channels, c, ROOM, THREAD, USER, event_ts);
     }
 
     fn stopped(listener: &mut Option<Listener>) -> bool {
         cancelled(listener).now_or_never().is_some()
     }
 
-    fn listening(c: &Connection) -> usize {
-        let turns = turns();
+    fn listening(channels: &Channels, c: &Connection) -> usize {
+        let turns = turns(&channels.managed);
         let own = turns.active.iter().filter(|t| t.place.connection == c.id);
         own.count()
     }
 
     #[test]
     fn only_the_asker_stops_the_answer_and_only_there() {
+        let channels = Channels::default();
         let c = connection('1', &json!({}));
-        let mut listener = turn(&c, ASKED);
+        let mut listener = turn(&channels, &c, ASKED);
 
-        received(&c, ROOM, THREAD, "U0000000002", PRESSED);
-        received(&c, ROOM, "1700000000.000101", USER, PRESSED);
-        received(&c, "C0000000002", THREAD, USER, PRESSED);
-        press(&connection('2', &json!({})), PRESSED);
+        press(&Channels::default(), &c, PRESSED);
+        received(&channels, &c, ROOM, THREAD, "U0000000002", PRESSED);
+        received(&channels, &c, ROOM, "1700000000.000101", USER, PRESSED);
+        received(&channels, &c, "C0000000002", THREAD, USER, PRESSED);
+        press(&channels, &connection('2', &json!({})), PRESSED);
         let mut changed = connection('1', &json!({}));
         changed.revision = 2;
-        press(&changed, PRESSED);
+        press(&channels, &changed, PRESSED);
         assert!(!stopped(&mut listener));
         assert!(!listener.as_ref().is_some_and(Listener::fired));
 
-        press(&c, PRESSED);
+        press(&channels, &c, PRESSED);
         assert!(listener.as_ref().is_some_and(Listener::fired));
         assert!(stopped(&mut listener));
         assert!(stopped(&mut listener), "stays stopped");
@@ -248,8 +264,9 @@ mod tests {
 
     #[test]
     fn a_stop_from_before_the_question_or_without_a_time_is_ignored() {
+        let channels = Channels::default();
         let c = connection('3', &json!({}));
-        let mut listener = turn(&c, ASKED);
+        let mut listener = turn(&channels, &c, ASKED);
         for event_ts in [
             "1700000100.000199",
             ASKED,
@@ -263,108 +280,112 @@ mod tests {
             "+1700000150.000000",
             "99999999999999999999.000000",
         ] {
-            press(&c, event_ts);
+            press(&channels, &c, event_ts);
             assert!(!stopped(&mut listener), "{event_ts:?}");
         }
-        press(&c, "1700000100.000201");
+        press(&channels, &c, "1700000100.000201");
         assert!(stopped(&mut listener));
     }
 
     #[test]
     fn a_stop_delivered_again_spares_the_next_answer() {
+        let channels = Channels::default();
         let c = connection('4', &json!({}));
-        let mut first = turn(&c, ASKED);
-        press(&c, PRESSED);
+        let mut first = turn(&channels, &c, ASKED);
+        press(&channels, &c, PRESSED);
         assert!(stopped(&mut first));
         drop(first);
 
         // Asked while the first answer was still being written.
-        let mut next = turn(&c, "1700000120.000000");
-        press(&c, PRESSED);
-        press(&c, "1700000130.000000");
+        let mut next = turn(&channels, &c, "1700000120.000000");
+        press(&channels, &c, PRESSED);
+        press(&channels, &c, "1700000130.000000");
         assert!(!stopped(&mut next));
         drop(next);
 
         // An older stop did not replace the latest one.
-        let mut last = turn(&c, "1700000120.000000");
-        press(&c, PRESSED);
+        let mut last = turn(&channels, &c, "1700000120.000000");
+        press(&channels, &c, PRESSED);
         assert!(!stopped(&mut last));
-        press(&c, "1700000150.000001");
+        press(&channels, &c, "1700000150.000001");
         assert!(stopped(&mut last));
     }
 
     #[tokio::test]
     async fn a_turn_that_ends_or_is_aborted_no_longer_listens() {
+        let channels = Channels::default();
         let c = connection('5', &json!({}));
-        let ended = turn(&c, ASKED);
-        let mut other = turn(&c, ASKED);
+        let ended = turn(&channels, &c, ASKED);
+        let mut other = turn(&channels, &c, ASKED);
         drop(ended);
-        assert_eq!(listening(&c), 1);
+        assert_eq!(listening(&channels, &c), 1);
 
-        let mut held = turn(&c, ASKED);
+        let mut held = turn(&channels, &c, ASKED);
         let task = tokio::spawn(async move { cancelled(&mut held).await });
         tokio::task::yield_now().await;
-        assert_eq!(listening(&c), 2);
+        assert_eq!(listening(&channels, &c), 2);
         task.abort();
         assert!(task.await.expect_err("aborted").is_cancelled());
-        assert_eq!(listening(&c), 1);
+        assert_eq!(listening(&channels, &c), 1);
 
-        press(&c, PRESSED);
+        press(&channels, &c, PRESSED);
         assert!(stopped(&mut other), "the other turn still listens");
         drop(other);
-        assert_eq!(listening(&c), 0);
+        assert_eq!(listening(&channels, &c), 0);
     }
 
     #[tokio::test]
     async fn a_stop_wakes_the_waiting_turn() {
+        let channels = Channels::default();
         let c = connection('6', &json!({}));
-        let mut listener = turn(&c, ASKED);
+        let mut listener = turn(&channels, &c, ASKED);
         // Given up like the losing branch of a `select!`.
         assert!(!stopped(&mut listener));
         let task = tokio::spawn(async move { cancelled(&mut listener).await });
         tokio::task::yield_now().await;
         assert!(!task.is_finished());
 
-        press(&c, PRESSED);
+        press(&channels, &c, PRESSED);
         timeout(Duration::from_secs(5), task)
             .await
             .expect("woken")
             .expect("turn");
-        assert_eq!(listening(&c), 0);
+        assert_eq!(listening(&channels, &c), 0);
     }
 
     #[test]
     fn only_people_in_slack_threads_that_show_typing_can_stop() {
+        let channels = Channels::default();
         let c = connection('7', &json!({}));
         let m = asked(ASKED);
-        assert!(listen(&c, &m, None).is_none());
+        assert!(listen(&channels, &c, &m, None).is_none());
 
         let mut app = asked(ASKED);
         app.bot = true;
-        assert!(listen(&c, &app, Some(THREAD)).is_none());
+        assert!(listen(&channels, &c, &app, Some(THREAD)).is_none());
         let mut webhook = asked(ASKED);
         webhook.webhook = true;
-        assert!(listen(&c, &webhook, Some(THREAD)).is_none());
+        assert!(listen(&channels, &c, &webhook, Some(THREAD)).is_none());
 
         let quiet = json!({ "typing": false });
         let silent = connection('7', &quiet);
-        assert!(listen(&silent, &m, Some(THREAD)).is_none());
+        assert!(listen(&channels, &silent, &m, Some(THREAD)).is_none());
 
         // The rules of a room replace those of the connection, except in
         // direct messages.
         let mut room = connection('7', &json!({}));
         let rules = serde_json::from_value(quiet).expect("rules");
         room.config.overrides.insert(ROOM.to_owned(), rules);
-        assert!(listen(&room, &m, Some(THREAD)).is_none());
+        assert!(listen(&channels, &room, &m, Some(THREAD)).is_none());
         let mut direct = asked(ASKED);
         direct.dm = true;
-        assert!(listen(&room, &direct, Some(THREAD)).is_some());
+        assert!(listen(&channels, &room, &direct, Some(THREAD)).is_some());
 
         let mut discord = connection('7', &json!({}));
         discord.config.provider = "discord".to_owned();
-        assert!(listen(&discord, &m, Some(THREAD)).is_none());
+        assert!(listen(&channels, &discord, &m, Some(THREAD)).is_none());
 
-        assert_eq!(listening(&c), 0);
+        assert_eq!(listening(&channels, &c), 0);
         assert!(!stopped(&mut None), "waits without a listener");
     }
 }
