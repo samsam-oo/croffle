@@ -199,7 +199,8 @@ export function PaneColumns({
         "--workspace-roster": chosen === undefined ? undefined : box?.width,
       }}
       className="
-        grid min-h-0 flex-1 grid-cols-1 grid-rows-1
+        grid min-h-0 flex-1 grid-cols-1
+        max-lg:grid-rows-1
         lg:workspace-columns
       "
     >
@@ -235,7 +236,7 @@ export function PaneColumns({
           // Widen toward the chat, not over the roster scrollbar. During
           // capture keep the resize cursor even past the width limits.
           className="
-            group relative z-sticky col-start-2 row-start-1 my-2 -ml-1 w-3
+            group relative z-sticky col-start-2 row-start-2 my-2 -ml-1 w-3
             cursor-col-resize touch-none justify-self-start select-none
             data-dragging:before:fixed data-dragging:before:inset-0
           "
