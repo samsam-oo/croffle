@@ -124,6 +124,12 @@ fn load(dir: &Path, origin: &str) -> io::Result<Preferences> {
         .unwrap_or_default())
 }
 
+/// Called before the first webview exists, so no command can be saving yet.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn starts_dark(dir: &Path, origin: &str) -> bool {
+    load(dir, origin).is_ok_and(|preferences| preferences.theme == Theme::Dark)
+}
+
 /// Saves `preferences` for `origin` and leaves those of other origins alone.
 /// On failure everything stays as it was.
 fn save(dir: &Path, origin: &str, preferences: Preferences) -> io::Result<()> {
@@ -186,6 +192,8 @@ mod tests {
         let dir = root.path();
         let other = "https://engine.example.com:8443";
         save(dir, HERE, CHOSEN).expect("save");
+        assert!(starts_dark(dir, HERE));
+        assert!(!starts_dark(dir, other));
         assert_eq!(loaded(dir, other), Preferences::default());
         let wide = Preferences {
             roster: Some(MAX_ROSTER),
@@ -247,6 +255,7 @@ mod tests {
         let dir = root.path();
         fs::create_dir(dir.join(FILE)).expect("directory");
         assert!(load(dir, HERE).is_err());
+        assert!(!starts_dark(dir, HERE));
         assert!(save(dir, HERE, CHOSEN).is_err());
         assert!(dir.join(FILE).is_dir());
     }
