@@ -797,8 +797,8 @@ model calls on the bot's AI account.
 - **[Dream](documents.md#dream)** can compare exchanges with the same
   Discord sender across chats, dates or a six-hour break, including
   earlier evidence from up to 30 days back. Only exchanges where MEMORY
-  was allowed when the bot answered count. Ideas go to that bot's settings,
-  not Discord. Only a paired device can act on one.
+  was allowed when the bot answered count. [Ideas](documents.md#ideas)
+  appear in the app, not Discord. Only a paired device can act on one.
 - **They are not private to that person or channel.** What somebody tells the
   bot in a direct message can come up in its other chats, in the app and with
   others in Discord and Slack. Tell the people who use it.

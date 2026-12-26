@@ -2522,9 +2522,16 @@ even in the same channel.
 
 #### Ideas
 
-The latest successful review replaces the list. Up to three plain-text
-ideas appear in the bot profile and under "Automatic learning" for up to
-24 hours, without a notification. An idea is not a memory or an instruction.
+Each bot's latest successful review replaces its list of up to three
+plain-text ideas. They last up to 24 hours. An idea is not a memory or
+an instruction.
+
+When ideas are available, the chat list shows one preview with the bot's
+name, the first suggestion and a count if there's more than one. Open it
+to review current ideas grouped by bot and act on them without leaving
+the chat list. You can still find each bot's ideas in its profile and
+under "Automatic learning". Ideas don't send notifications or appear as
+chat messages.
 
 `GET /api/ai/dreams` returns only bots with visible ideas, in bot ID order.
 `expires_at_ms` is Unix time in milliseconds:

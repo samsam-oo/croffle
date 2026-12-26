@@ -43,7 +43,9 @@ export function ZoneSelect({
 }
 
 type Draft = Extract<IdeaAction, { op: "schedule" | "skill" }>;
-const LATER_WINDOW = 75 * 60_000;
+export const LATER_WINDOW = 75 * 60_000;
+export const IDEA_NOTICE =
+  "Suggestions expire after 24 hours. Review them before taking action.";
 
 /** HTML maxLength counts code units, but the engine limits UTF-8 bytes. */
 function tooLong(action: IdeaAction): string | null {
@@ -136,21 +138,28 @@ export function Ideas({
           ) : batch === null ? (
             "No ideas in the last 24 hours."
           ) : (
-            <Suggestions
-              batch={batch}
-              zone={zone}
-              canSnooze={canSnooze}
-              onApply={async (idea, action) => {
-                setNotice(null);
-                await applyIdea(engineKey, botId, idea, batch.expires, action);
-                refresh(CONFIRMED[action.op]);
-              }}
-              onStale={() => {
-                refresh(
-                  "That idea changed or expired. Check the latest suggestions.",
-                );
-              }}
-            />
+            <>
+              {IDEA_NOTICE}
+              <Suggestions
+                batch={batch}
+                zone={zone}
+                canSnooze={canSnooze}
+                onApply={async (idea, action) => {
+                  setNotice(null);
+                  await applyIdea(
+                    engineKey,
+                    botId,
+                    idea,
+                    batch.expires,
+                    action,
+                  );
+                  refresh(CONFIRMED[action.op]);
+                }}
+                onStale={() => {
+                  refresh(STALE_IDEA);
+                }}
+              />
+            </>
           )}
         </>
       }
@@ -158,14 +167,17 @@ export function Ideas({
   );
 }
 
-const CONFIRMED = {
-  later: "Hidden for one hour. Reopen settings then to see it again.",
+export const STALE_IDEA =
+  "That idea changed or expired. Check the latest suggestions.";
+
+export const CONFIRMED = {
+  later: "Hidden for one hour.",
   dismiss: "This bot won’t suggest that idea again.",
   schedule: "Automation created for this bot’s primary direct chat.",
   skill: "Skill draft saved and disabled.",
 };
 
-function Suggestions({
+export function Suggestions({
   batch,
   zone,
   canSnooze,
@@ -184,38 +196,51 @@ function Suggestions({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Another device can act on one idea while the others stay in this
+  // batch. Keep the draft only while its exact idea is still available.
+  if (editing !== null && !batch.ideas.includes(editing.idea)) {
+    setEditing(null);
+    setError(null);
+  }
+
   function send(idea: string, action: IdeaAction) {
     const problem = tooLong(action);
     setError(problem);
     if (problem !== null) return;
     setBusy(true);
-    onApply(idea, action).catch((reason: unknown) => {
-      setBusy(false);
-      if (reason instanceof RequestError && reason.status === 409) {
-        onStale();
-      } else if (reason instanceof RequestError && reason.status === 429) {
-        setError("The limit for this action has been reached.");
-      } else if (
-        reason instanceof RequestError &&
-        reason.status === 400 &&
-        (action.op === "schedule" || action.op === "skill")
-      ) {
-        setError(
-          action.op === "schedule"
-            ? "Check the prompt, five-field cron expression and time zone."
-            : "Check the skill title, summary and instructions.",
-        );
-      } else {
-        setError(
-          "Could not confirm this action. Reopen settings to check the latest ideas before trying again.",
-        );
-      }
-    });
+    onApply(idea, action).then(
+      () => {
+        setBusy(false);
+        setEditing(null);
+      },
+      (reason: unknown) => {
+        setBusy(false);
+        if (reason instanceof RequestError && reason.status === 409) {
+          setEditing(null);
+          onStale();
+        } else if (reason instanceof RequestError && reason.status === 429) {
+          setError("The limit for this action has been reached.");
+        } else if (
+          reason instanceof RequestError &&
+          reason.status === 400 &&
+          (action.op === "schedule" || action.op === "skill")
+        ) {
+          setError(
+            action.op === "schedule"
+              ? "Check the prompt, five-field cron expression and time zone."
+              : "Check the skill title, summary and instructions.",
+          );
+        } else {
+          setError(
+            "Could not confirm this action. Check the latest ideas before trying again.",
+          );
+        }
+      },
+    );
   }
 
   return (
     <>
-      Suggestions expire after 24 hours. Review them before taking action.
       <ul className="mt-2 flex min-w-0 flex-col gap-3">
         {batch.ideas.map((idea) => (
           <li key={idea} className="flex flex-col gap-2">
