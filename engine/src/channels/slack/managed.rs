@@ -1,15 +1,32 @@
 //! Slack side of a managed connection ([`Connection`]): identifies the bot,
 //! runs one Socket Mode session, and performs one Web API operation.
 //!
-//! Only messages people wrote reach the runtime, and only from events Slack
-//! authorized for this very bot: an app-level token of another app, or
-//! events subscribed for a user, deliver nothing. The app needs the bot
-//! events `message.channels`, `message.groups`, and `message.im` as far as
-//! it should read them; `app_mention` alone delivers mentions only.
+//! Only events Slack authorized for this very bot reach the runtime: an
+//! app-level token of another app, or events subscribed for a user, deliver
+//! nothing. The app needs the bot events `message.channels`,
+//! `message.groups`, and `message.im` as far as it should read them;
+//! `app_mention` alone delivers mentions only. With `agent_session_stopped`
+//! Slack shows a stop button on an answer in progress, which goes to
+//! [`stop`] and is never a message.
+//!
+//! Besides what people write, that is what apps and webhooks post in
+//! channels, marked as such for the policy to judge, and edits of either.
+//! Nothing this connection's own app posts or edits is ever taken, nor
+//! Slackbot, nor an app in a direct message.
+
+pub(crate) mod agent;
+mod directory;
+mod history;
+
+pub(crate) use directory::directory;
+pub(crate) use history::history;
 
 use serde_json::{Value, json};
 
-use super::{Api, Link, channel, object, plain, reaction, say, timestamp, token, update};
+use super::{
+    Api, Link, bounded, channel, object, ok, plain, reaction, say, stop, timestamp, token,
+    unescape, update,
+};
 use crate::Fault;
 use crate::channels::commands::Operation;
 use crate::channels::policy::Incoming;
@@ -19,6 +36,9 @@ use crate::http::AppState;
 
 /// The built-in Slackbot; its messages carry no `bot_id`.
 const SLACKBOT: &str = "USLACKBOT";
+/// Slack's own "Incoming WebHooks" app, behind webhooks set up without an
+/// app of one's own.
+const WEBHOOKS: &str = "A0F7XDUAZ";
 /// Shown while an answer is written: after the app's name as the status of
 /// a thread, elsewhere as a message of its own, the draft.
 const TYPING: &str = "입력 중…";
@@ -37,7 +57,9 @@ fn api() -> Result<Api, Fault> {
         client: crate::outbound::client()?,
         url: super::TEST_API
             .try_with(Clone::clone)
-            .map_err(|_| Fault::Unavailable)?,
+            .ok()
+            .or_else(crate::channels::testing::Loopback::slack)
+            .ok_or(Fault::Unavailable)?,
         idle: std::time::Duration::from_millis(200),
     })
 }
@@ -59,28 +81,38 @@ pub(crate) async fn validate(s: &Secrets) -> Result<String, Fault> {
         fault => fault,
     };
     let api = api()?;
-    let me = api
-        .call(&s.token, "auth.test", None)
-        .await
-        .map_err(rejected)?;
-    let field = |name: &str| me.get(name).and_then(Value::as_str);
-    if field("bot_id").is_none() {
-        return Err(Fault::Invalid);
-    }
-    let identity = field("user_id")
+    let (identity, _) = bot(&api, &s.token).await.map_err(rejected)?;
+    api.ticket(&s.app_token).await.map_err(rejected)?;
+    Ok(identity)
+}
+
+/// The user ID and the bot ID of the bot `token` belongs to; `Invalid` for a
+/// token of a person.
+async fn bot(api: &Api, token: &str) -> Result<(String, String), Fault> {
+    let me = api.call(token, "auth.test", None).await?;
+    let bot = string(&me, "bot_id").ok_or(Fault::Invalid)?;
+    let user = string(&me, "user_id")
         .filter(|id| object(id, b"UW"))
         .ok_or(Fault::Unavailable)?;
-    api.ticket(&s.app_token).await.map_err(rejected)?;
-    Ok(identity.to_owned())
+    Ok((user.to_owned(), bot.to_owned()))
 }
 
 /// Runs one Socket Mode session: `Ok` when Slack asks to reconnect.
 pub(crate) async fn listen(state: &AppState, c: &Connection, s: &Secrets) -> Result<(), Fault> {
-    let mut link = api()?.open(&s.app_token).await?;
+    let api = api()?;
+    // The bot's own posts may name only its bot ID, so without it nothing
+    // may be read.
+    let (user, own) = bot(&api, &s.token).await?;
+    if user != c.identity {
+        return Err(Fault::Forbidden);
+    }
+    let mut link = api.open(&s.app_token).await?;
     let result = session(
         &mut link,
-        &c.identity,
+        c,
+        &own,
         || runtime::connected(&c.id),
+        |stop| stop::received(c, stop.room, stop.thread, stop.user, stop.at),
         |message| runtime::accept(state, c, message),
     )
     .await;
@@ -92,77 +124,366 @@ pub(crate) async fn listen(state: &AppState, c: &Connection, s: &Secrets) -> Res
 /// delivers an unaccepted one again.
 async fn session<F: Future<Output = Result<(), Fault>>>(
     link: &mut Link,
-    identity: &str,
+    c: &Connection,
+    own: &str,
     connected: impl FnOnce(),
+    stopped: impl Fn(Stop<'_>),
     accept: impl Fn(Incoming) -> F,
 ) -> Result<(), Fault> {
     link.hello().await?;
     connected();
     while let Some(envelope) = link.next().await? {
-        if let Some(message) = incoming(&envelope, identity) {
+        if let Some(message) = incoming(&envelope, c, own) {
             accept(message).await?;
+        } else if let Some(stop) = stop(&envelope, c) {
+            stopped(stop);
         }
         link.ack(&envelope).await?;
     }
     Ok(())
 }
 
-/// The message a person wrote that `envelope` carries for the bot
-/// `identity`, if any: never edits, joins, or anything a bot posted.
-fn incoming(envelope: &Value, identity: &str) -> Option<Incoming> {
+fn string<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
+    value.get(name).and_then(Value::as_str)
+}
+
+/// Both old private channels and group direct messages can be `G…` groups.
+/// Require Slack to rule out both kinds of direct message explicitly.
+fn channel_id(conversation: &Value) -> Option<&str> {
+    if conversation.get("is_im") != Some(&Value::Bool(false))
+        || conversation.get("is_mpim") != Some(&Value::Bool(false))
+    {
+        return None;
+    }
+    string(conversation, "id").filter(|id| channel(id))
+}
+
+fn list<'a>(value: &'a Value, name: &str) -> &'a [Value] {
+    value
+        .get(name)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+/// The payload and the event of `envelope`, if Slack authorized it for the
+/// bot `identity`.
+fn callback<'a>(envelope: &'a Value, identity: &str) -> Option<(&'a Value, &'a Value)> {
     let payload = envelope.get("payload")?;
     let authorized = |entry: &Value| {
         entry.get("is_bot") == Some(&Value::Bool(true))
-            && entry.get("user_id").and_then(Value::as_str) == Some(identity)
+            && string(entry, "user_id") == Some(identity)
     };
-    if envelope.get("type")? != "events_api"
-        || payload.get("type")? != "event_callback"
-        || !payload
-            .get("authorizations")?
-            .as_array()?
-            .iter()
-            .any(authorized)
-    {
+    (string(envelope, "type") == Some("events_api")
+        && string(payload, "type") == Some("event_callback")
+        && list(payload, "authorizations").iter().any(authorized))
+    .then_some((payload, payload.get("event")?))
+}
+
+/// The stop button of the answer in `thread`, pressed by `user`.
+struct Stop<'a> {
+    room: &'a str,
+    thread: &'a str,
+    user: &'a str,
+    /// The timestamp of the event.
+    at: &'a str,
+}
+
+/// The stop that `envelope` carries for the bot of `c`, if any, from someone
+/// who may write to it there.
+fn stop<'a>(envelope: &'a Value, c: &Connection) -> Option<Stop<'a>> {
+    let (_, event) = callback(envelope, &c.identity)?;
+    if string(event, "type") != Some("agent_session_stopped") {
         return None;
     }
-    let event = payload.get("event")?;
-    let field = |name: &str| event.get(name).and_then(Value::as_str);
-    let set = |name: &str| event.get(name).is_some_and(|value| !value.is_null());
+    let room = string(event, "channel")?;
+    let user = string(event, "user").filter(|user| object(user, b"UW"))?;
+    let dm = room.starts_with('D');
+    if !reaches(c, room, dm) || !c.config.allows_user(user, &[], dm) {
+        return None;
+    }
+    Some(Stop {
+        room,
+        thread: string(event, "thread_ts").filter(|ts| timestamp(ts))?,
+        user,
+        at: string(event, "event_ts").filter(|ts| timestamp(ts))?,
+    })
+}
+
+/// Who wrote a message.
+struct Author<'a> {
+    /// The user ID, also of an app that has one, else the bot ID.
+    id: &'a str,
+    bot_id: Option<&'a str>,
+    app: Option<&'a str>,
+    /// Posted by an app: whatever names a bot, also under a person's name.
+    posted: bool,
+    /// Slack marks only webhooks without an app of their own; those of an
+    /// app look like its other posts.
+    webhook: bool,
+}
+
+/// The author of `message`, if people or apps wrote it: never of joins,
+/// deletions, and the like.
+fn author(message: &Value) -> Option<Author<'_>> {
+    let field = |name: &str| string(message, name);
+    let set = |name: &str| message.get(name).is_some_and(|value| !value.is_null());
+    let subtype = field("subtype");
+    if !matches!(
+        subtype,
+        None | Some("bot_message" | "file_share" | "thread_broadcast")
+    ) {
+        return None;
+    }
+    let profile = |name: &str| message.get("bot_profile").and_then(|p| string(p, name));
+    let bot_id = field("bot_id").or_else(|| profile("id"));
+    let app = field("app_id").or_else(|| profile("app_id"));
+    let posted = set("bot_id") || set("bot_profile") || subtype == Some("bot_message");
+    let user = field("user").filter(|user| !user.is_empty());
+    let id = match user {
+        Some(user) => Some(user).filter(|user| object(user, b"UW")),
+        None => bot_id.filter(|id| posted && object(id, b"B")),
+    }?;
+    let webhook = posted
+        && app.map_or(user.is_none() && subtype == Some("bot_message"), |app| {
+            app == WEBHOOKS
+        });
+    Some(Author {
+        id,
+        bot_id,
+        app,
+        posted,
+        webhook,
+    })
+}
+
+/// The text of `message`, whose author [`author`] tells.
+fn content(message: &Value, posted: bool) -> Option<String> {
+    content_and_trigger_bytes(message, posted).0
+}
+
+fn content_and_trigger_bytes(message: &Value, posted: bool) -> (Option<String>, Option<usize>) {
+    let text = if posted {
+        alert(message)
+    } else {
+        string(message, "text").and_then(plain)
+    };
+    let files = list(message, "files");
+    let metadata = files
+        .iter()
+        .take(10)
+        .filter_map(|file| {
+            let id = string(file, "id").filter(|id| object(id, b"F"))?;
+            let name: String = string(file, "name")
+                .unwrap_or("file")
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(128)
+                .collect();
+            let size = file.get("size").and_then(Value::as_u64).unwrap_or(0);
+            Some(format!("[file: {name}; id: {id}; size: {size} bytes]"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let trigger_bytes = (!metadata.is_empty()).then(|| text.as_ref().map_or(0, String::len));
+    let text = match (text, metadata.is_empty()) {
+        (Some(text), true) => Some(text),
+        (Some(text), false) => bounded(&format!("{text}\n{metadata}")),
+        (None, false) => bounded(&metadata),
+        (None, true) => None,
+    };
+    (text, trigger_bytes)
+}
+
+/// The message or edit that `envelope` carries for the bot of `c`, whose bot
+/// ID is `own`, if any: never anything this app posted.
+///
+/// An edit has the ID, place, and sender of the message it changes. One that
+/// leaves the text as it was, like a link preview or a reply count, is none.
+fn incoming(envelope: &Value, c: &Connection, own: &str) -> Option<Incoming> {
+    let identity = c.identity.as_str();
+    let (payload, event) = callback(envelope, identity)?;
     // A mention arrives as both types with one `ts`; the runtime keeps one.
-    if !matches!(field("type")?, "message" | "app_mention")
-        || !matches!(
-            field("subtype"),
-            None | Some("file_share" | "thread_broadcast")
-        )
-        || set("bot_id")
-        || set("edited")
+    let kind = string(event, "type").filter(|kind| matches!(*kind, "message" | "app_mention"))?;
+    let edited = kind == "message" && string(event, "subtype") == Some("message_changed");
+    let message = if edited { event.get("message")? } else { event };
+    let field = |name: &str| string(message, name);
+    if !edited && message.get("edited").is_some_and(|edit| !edit.is_null()) {
+        return None;
+    }
+    let Author {
+        id: sender,
+        bot_id,
+        app,
+        posted,
+        webhook,
+    } = author(message)?;
+    if sender == identity
+        || sender == SLACKBOT
+        || bot_id == Some(own)
+        || (posted && app.is_some() && app == string(payload, "api_app_id"))
     {
         return None;
     }
-    let sender = field("user")
-        .filter(|user| object(user, b"UW") && *user != identity && *user != SLACKBOT)?;
-    let room = field("channel").filter(|room| object(room, b"CDG"))?;
+
+    let room = string(event, "channel").filter(|room| object(room, b"CDG"))?;
+    let dm = room.starts_with('D');
+    // The policy sees only the sender, but an app may be blocked by either
+    // of its IDs.
+    let config = &c.config;
+    if posted
+        && (dm || config.all_users && bot_id.is_some_and(|id| !config.allows_user(id, &[], false)))
+    {
+        return None;
+    }
     let id = field("ts").filter(|ts| timestamp(ts))?;
     let thread = match field("thread_ts") {
         Some(thread) if !timestamp(thread) => return None,
         thread => thread.filter(|thread| *thread != id),
     };
     let parent =
-        field("parent_user_id").or_else(|| event.pointer("/root/user").and_then(Value::as_str));
-    let raw = field("text")?;
-    let (mentioned, other_mention) = mentions(raw, identity);
+        field("parent_user_id").or_else(|| message.get("root").and_then(|r| string(r, "user")));
+    let (text, trigger_bytes) = content_and_trigger_bytes(message, posted);
+    let text = text?;
+    if edited
+        && event
+            .get("previous_message")
+            .and_then(|before| content(before, posted))
+            .is_some_and(|before| before == text)
+    {
+        return None;
+    }
+    let (mentioned, other_mention) = mentions(field("text").unwrap_or_default(), identity);
+    // In a channel shared with another organization, only `user_team` is
+    // surely the sender's workspace and not this bot's.
+    let local = payload.get("is_ext_shared_channel") != Some(&Value::Bool(true));
+    let team = [
+        field("user_team"),
+        field("team").filter(|_| local),
+        string(payload, "team_id").filter(|_| local),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|team| !posted && object(team, b"T"));
     Some(Incoming {
         id: id.to_owned(),
         room: room.to_owned(),
         thread: thread.map(str::to_owned),
         sender: sender.to_owned(),
+        sender_name: None,
+        team: team.map(str::to_owned),
         roles: Vec::new(),
-        text: plain(raw)?,
-        dm: room.starts_with('D'),
+        text,
+        trigger_bytes,
+        dm,
         mentioned,
         replied: thread.is_some() && parent == Some(identity),
         other_mention,
+        bot: posted && !webhook,
+        webhook,
+        edited,
     })
+}
+
+/// The text of what an app posted, [`bounded`]: alerts keep most of theirs
+/// in blocks and attachments, and `text` is often a short form of it. What a
+/// person's message shows there comes from elsewhere, like a link preview,
+/// and is not taken for their words.
+fn alert(message: &Value) -> Option<String> {
+    let mut parts = Vec::new();
+    add(&mut parts, string(message, "text"));
+    blocks(&mut parts, message);
+    for attachment in list(message, "attachments") {
+        let before = parts.len();
+        for name in ["pretext", "author_name", "title", "title_link", "text"] {
+            add(&mut parts, string(attachment, name));
+        }
+        for field in list(attachment, "fields") {
+            match (string(field, "title"), string(field, "value")) {
+                (Some(title), Some(value)) if !title.is_empty() => {
+                    add(&mut parts, Some(&format!("{title}: {value}")));
+                }
+                (_, value) => add(&mut parts, value),
+            }
+        }
+        blocks(&mut parts, attachment);
+        add(&mut parts, string(attachment, "footer"));
+        if parts.len() == before {
+            add(&mut parts, string(attachment, "fallback"));
+        }
+    }
+    bounded(&parts.join("\n"))
+}
+
+/// Adds still escaped text as [`push`] does.
+fn add(parts: &mut Vec<String>, raw: Option<&str>) {
+    if let Some(raw) = raw {
+        push(parts, unescape(raw.trim()));
+    }
+}
+
+/// Adds `part`, unless it is blank or there already.
+fn push(parts: &mut Vec<String>, part: String) {
+    if !part.trim().is_empty() && !parts.contains(&part) {
+        parts.push(part);
+    }
+}
+
+/// Adds the readable text of `holder`'s blocks: no buttons, menus, images.
+fn blocks(parts: &mut Vec<String>, holder: &Value) {
+    for block in list(holder, "blocks") {
+        match string(block, "type") {
+            Some("header" | "section" | "context" | "markdown") => {
+                let texts = block
+                    .get("text")
+                    .into_iter()
+                    .chain(list(block, "fields"))
+                    .chain(list(block, "elements"));
+                for text in texts {
+                    // A text object, or the plain string of a `markdown` block.
+                    add(parts, text.as_str().or_else(|| string(text, "text")));
+                }
+            }
+            Some("rich_text") => {
+                let mut text = String::new();
+                rich(&mut text, block);
+                text.truncate(text.trim_end().len());
+                push(parts, text);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Appends the text of a rich text element, which Slack does not escape,
+/// with one line for each section, list item, quote, or code block.
+fn rich(out: &mut String, node: &Value) {
+    let field = |name: &str| string(node, name).unwrap_or_default();
+    match field("type") {
+        "text" => out.push_str(field("text")),
+        "link" => {
+            let (text, url) = (field("text"), field("url"));
+            out.push_str(text);
+            if text.is_empty() {
+                out.push_str(url);
+            } else if text != url {
+                out.extend([" (", url, ")"]);
+            }
+        }
+        "user" => out.extend(["<@", field("user_id"), ">"]),
+        "usergroup" => out.extend(["<!subteam^", field("usergroup_id"), ">"]),
+        "channel" => out.extend(["<#", field("channel_id"), ">"]),
+        "broadcast" => out.extend(["<!", field("range"), ">"]),
+        "emoji" => out.extend([":", field("name"), ":"]),
+        _ => {
+            for element in list(node, "elements") {
+                rich(out, element);
+            }
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+    }
 }
 
 /// Whether still escaped text mentions `identity`, and whether it mentions
@@ -185,10 +506,21 @@ fn mentions(raw: &str, identity: &str) -> (bool, bool) {
     (me, other)
 }
 
+/// Whether `c` allows the channel `room` or, with `dm`, direct messages and
+/// `room` is one.
+fn reaches(c: &Connection, room: &str, dm: bool) -> bool {
+    if dm {
+        c.config.rules.dm && object(room, b"D")
+    } else {
+        channel(room) && c.config.allows_room(room)
+    }
+}
+
 /// Performs `op` once: the message ID for `send`, `reply`, and the draft it
 /// posts or finishes, else a fixed text. A channel the connection does not
-/// list, or a direct message while those are off, is `Forbidden`; a
-/// malformed or unknown operation is `Invalid`. Neither sends anything.
+/// allow, and a direct message while those are off or for anything but the
+/// answer to one, is `Forbidden`; a malformed or unknown operation is
+/// `Invalid`. Neither sends anything.
 ///
 /// Only `Unavailable` and `Limited` leave open whether Slack did it.
 /// `finish_draft` is also `Invalid`, with the draft unchanged, for an answer
@@ -197,12 +529,7 @@ fn mentions(raw: &str, identity: &str) -> (bool, bool) {
 pub(crate) async fn execute(c: &Connection, s: &Secrets, op: &Operation) -> Result<String, Fault> {
     let room = op.channel.as_str();
     let rules = c.config.rules_for(room);
-    let allowed = if channel(room) {
-        c.config.rooms.contains(&op.channel)
-    } else {
-        rules.dm && object(room, b"D")
-    };
-    if !allowed {
+    if (op.dm && op.op == "send") || !reaches(c, room, op.dm) {
         return Err(Fault::Forbidden);
     }
     if op.thread.as_deref().is_some_and(|ts| !timestamp(ts)) {
@@ -242,7 +569,11 @@ pub(crate) async fn execute(c: &Connection, s: &Secrets, op: &Operation) -> Resu
         }
         "discard_draft" => {
             let body = json!({ "channel": room, "ts": op.message });
-            ("chat.delete", body, "discarded")
+            let reply = api()?.post(&s.token, "chat.delete", Some(&body)).await?;
+            if string(&reply, "error") != Some("message_not_found") {
+                ok(&reply)?;
+            }
+            return Ok("discarded".to_owned());
         }
         "typing" | "stop_typing" => {
             let thread = op.thread.as_deref().ok_or(Fault::Invalid)?;
@@ -265,16 +596,15 @@ pub(crate) async fn execute(c: &Connection, s: &Secrets, op: &Operation) -> Resu
         _ => return Err(Fault::Invalid),
     };
     match api()?.call(&s.token, method, Some(&body)).await {
+        Ok(_) => Ok(done.to_owned()),
         // Already there, or already gone.
-        Ok(_) | Err(Fault::Conflict) => Ok(done.to_owned()),
-        // The request itself is valid, so there is no such message any more.
-        Err(Fault::Invalid) if op.op == "discard_draft" => Ok(done.to_owned()),
+        Err(Fault::Conflict) if op.op.ends_with("react") => Ok(done.to_owned()),
         Err(fault) => Err(fault),
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::future::ready;
     use std::sync::Arc;
 
@@ -286,19 +616,26 @@ mod tests {
     use crate::guard;
 
     const ME: &str = "U0TESTBOT";
-    const USER: &str = "U0TESTUSER";
-    const DM: &str = "D0TESTDM0";
-    const TS: &str = "1700000000.000200";
-    const PARENT: &str = "1700000000.000100";
+    /// The bot ID and the app ID of `ME`.
+    const OWN: &str = "B0TESTBOT";
+    const APP: &str = "A0TESTAPP";
+    /// Another app, its bot, and that bot's user.
+    const SENTRY_APP: &str = "A0SENTRY0";
+    const SENTRY_BOT: &str = "B0SENTRY0";
+    const SENTRY: &str = "U0SENTRY0";
+    pub(super) const USER: &str = "U0TESTUSER";
+    pub(super) const DM: &str = "D0TESTDM0";
+    pub(super) const TS: &str = "1700000000.000200";
+    pub(super) const PARENT: &str = "1700000000.000100";
 
-    fn secrets(token: &str, app_token: &str) -> Secrets {
+    pub(super) fn secrets(token: &str, app_token: &str) -> Secrets {
         Secrets {
             token: token.into(),
             app_token: app_token.into(),
         }
     }
 
-    fn connection() -> Connection {
+    pub(super) fn connection() -> Connection {
         Connection {
             id: "0".repeat(32),
             revision: 1,
@@ -316,6 +653,7 @@ mod tests {
         let mut operation = Operation {
             op: op.into(),
             channel: channel.into(),
+            dm: channel.starts_with('D'),
             ..Default::default()
         };
         if op != "send" {
@@ -346,6 +684,7 @@ mod tests {
             "envelope_id": id,
             "payload": {
                 "type": "event_callback",
+                "api_app_id": APP,
                 "event": event,
                 "authorizations": [{ "team_id": "T0TESTTEAM", "user_id": ME, "is_bot": true }],
             },
@@ -353,7 +692,33 @@ mod tests {
     }
 
     fn read(changes: Value) -> Option<Incoming> {
-        incoming(&envelope("e", event(changes)), ME)
+        read_as(&connection(), event(changes))
+    }
+
+    fn read_as(c: &Connection, event: Value) -> Option<Incoming> {
+        incoming(&envelope("e", event), c, OWN)
+    }
+
+    /// A message of the Sentry app with `changes` merged in.
+    fn posted(changes: Value) -> Value {
+        let mut event = event(json!({
+            "user": SENTRY, "bot_id": SENTRY_BOT, "app_id": SENTRY_APP,
+            "bot_profile": { "id": SENTRY_BOT, "app_id": SENTRY_APP, "name": "Sentry" },
+        }));
+        for (key, value) in changes.as_object().expect("changes") {
+            event[key] = value.clone();
+        }
+        event
+    }
+
+    /// The edit that makes `after` of `before`.
+    fn edit(before: Value, mut after: Value) -> Value {
+        after["edited"] = json!({ "user": after["user"], "ts": "1700000009.000000" });
+        json!({
+            "type": "message", "subtype": "message_changed", "hidden": true,
+            "channel": ROOM, "ts": "1700000009.000100",
+            "message": after, "previous_message": before,
+        })
     }
 
     async fn run(
@@ -377,6 +742,7 @@ mod tests {
             (TS, ROOM, USER)
         );
         assert_eq!(top.text, "a <b> &amp;");
+        assert_eq!(top.trigger_bytes, None);
         assert_eq!(top.thread, None);
         assert!(!top.dm && !top.mentioned && !top.replied && !top.other_mention);
 
@@ -398,8 +764,110 @@ mod tests {
         // A group direct message is a room of its own, not a direct message.
         let group = read(json!({ "channel": "G0TESTGROUP", "channel_type": "mpim" }));
         assert!(!group.expect("group").dm);
-        assert!(read(json!({ "subtype": "file_share", "files": [{}] })).is_some());
+        let attachment = read(json!({
+            "subtype": "file_share",
+            "text": "",
+            "files": [{ "id": "F0TEST000", "name": "report.txt", "size": 321 }],
+        }))
+        .expect("file-only message");
+        assert!(attachment.text.contains("F0TEST000"));
+        assert!(attachment.text.contains("report.txt"));
+        assert!(attachment.text.contains("321 bytes"));
+        assert_eq!(attachment.trigger_bytes, Some(0));
+        let attachment_with_text = read(json!({
+            "subtype": "file_share",
+            "text": "review",
+            "files": [{ "id": "F0TEST000", "name": "report.txt", "size": 321 }],
+        }))
+        .expect("human attachment with text");
+        assert!(attachment_with_text.text.contains("report.txt"));
+        assert_eq!(attachment_with_text.trigger_bytes, Some("review".len()));
         assert!(read(json!({ "type": "app_mention" })).is_some());
+    }
+
+    #[test]
+    fn a_person_brings_their_own_workspace() {
+        let team = |event: Value, payload: Value| {
+            let mut envelope = envelope("e", event);
+            for (key, value) in payload.as_object().expect("payload") {
+                envelope["payload"][key] = value.clone();
+            }
+            incoming(&envelope, &connection(), OWN)
+                .expect("message")
+                .team
+        };
+        let here = json!({ "team_id": "T0TESTTEAM" });
+        let shared = json!({ "team_id": "T0TESTTEAM", "is_ext_shared_channel": true });
+        let both = json!({ "user_team": "T0OTHERTEAM", "team": "T0TESTTEAM" });
+        for payload in [&here, &shared] {
+            let team = team(event(both.clone()), payload.clone());
+            assert_eq!(team.as_deref(), Some("T0OTHERTEAM"));
+        }
+        // Without it, those of a shared channel may be another workspace.
+        let host = json!({ "team": "T0THIRDTEAM" });
+        assert_eq!(
+            team(event(host.clone()), here.clone()).as_deref(),
+            Some("T0THIRDTEAM")
+        );
+        assert_eq!(team(event(host), shared.clone()), None);
+        assert_eq!(
+            team(event(json!({})), here.clone()).as_deref(),
+            Some("T0TESTTEAM")
+        );
+        assert_eq!(team(event(json!({})), shared), None);
+        assert_eq!(
+            team(event(json!({ "user_team": "../T0" })), json!({})),
+            None
+        );
+        // An app is nobody to show progress to.
+        assert_eq!(team(posted(both), here), None);
+    }
+
+    /// A press of the stop button with `changes` merged in.
+    fn pressed(changes: Value) -> Value {
+        let mut event = json!({
+            "type": "agent_session_stopped", "channel": ROOM, "user": USER,
+            "thread_ts": PARENT, "event_ts": TS, "streaming_message_ts": [],
+        });
+        for (key, value) in changes.as_object().expect("changes") {
+            event[key] = value.clone();
+        }
+        event
+    }
+
+    #[test]
+    fn a_stop_counts_only_from_someone_let_in() {
+        let mut c = connection();
+        let taken = |c: &Connection, event: Value| {
+            let envelope = envelope("e", event);
+            assert!(incoming(&envelope, c, OWN).is_none());
+            stop(&envelope, c)
+                .map(|stop| [stop.room, stop.thread, stop.user, stop.at].map(str::to_owned))
+        };
+        assert_eq!(taken(&c, pressed(json!({}))), None);
+        c.config.users = vec![USER.into()];
+        assert_eq!(
+            taken(&c, pressed(json!({}))),
+            Some([ROOM, PARENT, USER, TS].map(str::to_owned))
+        );
+        for changes in [
+            json!({ "user": "U0OTHER00" }),
+            json!({ "user": null }),
+            json!({ "channel": "C0OTHERROOM" }),
+            json!({ "channel": DM }),
+            json!({ "thread_ts": null }),
+            json!({ "thread_ts": "then" }),
+            json!({ "event_ts": "now" }),
+            json!({ "type": "agent_session_title_changed" }),
+        ] {
+            assert_eq!(taken(&c, pressed(changes.clone())), None, "{changes}");
+        }
+        c.config.rules.dm = true;
+        assert!(taken(&c, pressed(json!({ "channel": DM }))).is_some());
+
+        let mut foreign = envelope("e", pressed(json!({})));
+        foreign["payload"]["authorizations"][0]["user_id"] = json!("U0OTHER00");
+        assert!(stop(&foreign, &c).is_none());
     }
 
     #[test]
@@ -420,13 +888,176 @@ mod tests {
     }
 
     #[test]
-    fn everything_but_a_persons_message_is_dropped() {
+    fn apps_and_webhooks_are_told_from_people() {
+        let source = |event: Value| {
+            let m = read_as(&connection(), event.clone()).unwrap_or_else(|| panic!("{event}"));
+            (m.sender, m.bot, m.webhook)
+        };
+        let app = |sender: &str| (sender.to_owned(), true, false);
+        let webhook = (SENTRY_BOT.to_owned(), false, true);
+        assert_eq!(source(event(json!({}))), (USER.to_owned(), false, false));
+        assert_eq!(source(posted(json!({}))), app(SENTRY));
+        // An app's own webhook, and an app posting under a person's name.
+        let nobody = json!({ "subtype": "bot_message", "user": null });
+        assert_eq!(source(posted(nobody)), app(SENTRY_BOT));
+        assert_eq!(source(posted(json!({ "user": USER }))), app(USER));
+
+        let bare = json!({ "subtype": "bot_message", "user": null, "bot_id": SENTRY_BOT });
+        assert_eq!(source(event(bare)), webhook);
+        let custom = json!({
+            "subtype": "bot_message", "user": null, "app_id": WEBHOOKS, "bot_profile": null,
+        });
+        assert_eq!(source(posted(custom)), webhook);
+
+        let asked = read_as(
+            &connection(),
+            posted(json!({ "text": "<@U0TESTBOT> why?" })),
+        );
+        assert!(asked.expect("mention").mentioned);
+        // Only a person can write directly.
+        assert!(read_as(&connection(), posted(json!({ "channel": DM }))).is_none());
+    }
+
+    #[test]
+    fn nothing_the_bot_itself_posts_comes_back() {
+        let me = json!({ "user": ME, "bot_id": OWN, "app_id": APP, "text": TYPING });
+        let own = [
+            me.clone(),
+            json!({ "user": ME }),
+            json!({ "user": null, "bot_id": OWN, "subtype": "bot_message" }),
+            json!({ "user": null, "bot_profile": { "id": OWN }, "subtype": "bot_message" }),
+            // A webhook of the same app has a bot ID of its own.
+            json!({ "user": null, "bot_id": SENTRY_BOT, "app_id": APP, "subtype": "bot_message" }),
+        ];
+        for changes in own {
+            assert!(read(changes.clone()).is_none(), "{changes}");
+            let mut after = event(changes.clone());
+            after["text"] = json!("the answer");
+            let edit = edit(event(changes.clone()), after);
+            assert!(read_as(&connection(), edit).is_none(), "edit {changes}");
+        }
+        // Slack may leave the previous message out.
+        let mut draft = edit(json!(null), event(me));
+        draft
+            .as_object_mut()
+            .expect("event")
+            .remove("previous_message");
+        assert!(read_as(&connection(), draft).is_none());
+    }
+
+    #[test]
+    fn an_app_is_blocked_by_either_id() {
+        let mut c = connection();
+        c.config.blocked_users = vec![SENTRY_BOT.into()];
+        // Exceptions count only while everyone else is let in.
+        assert!(read_as(&c, posted(json!({}))).is_some());
+        c.config.all_users = true;
+        assert!(read_as(&c, posted(json!({}))).is_none());
+        assert!(read_as(&c, event(json!({}))).is_some());
+    }
+
+    #[test]
+    fn an_alert_reads_as_its_blocks_and_attachments() {
+        let alert = posted(json!({
+            "text": "[shop] TypeError &amp; more",
+            "blocks": [
+                { "type": "header", "text": { "type": "plain_text", "text": "New issue" } },
+                { "type": "rich_text", "elements": [
+                    { "type": "rich_text_section", "elements": [
+                        { "type": "text", "text": "x < 1 in " },
+                        { "type": "link", "url": "https://sentry.example/1", "text": "SHOP-1" },
+                    ] },
+                    { "type": "rich_text_list", "elements": [
+                        { "type": "rich_text_section", "elements": [
+                            { "type": "text", "text": "seen by " },
+                            { "type": "user", "user_id": USER },
+                        ] },
+                    ] },
+                ] },
+                { "type": "actions", "elements": [
+                    { "type": "button", "text": { "type": "plain_text", "text": "Resolve" } },
+                ] },
+            ],
+            "attachments": [
+                {
+                    "fallback": "[no preview available]",
+                    "blocks": [
+                        { "type": "section",
+                          "text": { "type": "mrkdwn", "text": "[shop] TypeError &amp; more" },
+                          "fields": [{ "type": "mrkdwn", "text": "*Level:* error" }] },
+                        { "type": "context", "elements": [
+                            { "type": "image", "image_url": "https://x.example", "alt_text": "x" },
+                            { "type": "mrkdwn", "text": "State: Ongoing" },
+                        ] },
+                    ],
+                },
+                {
+                    "title": "Old style", "title_link": "https://sentry.example/2",
+                    "fields": [{ "title": "Users", "value": "3" }], "footer": "SHOP",
+                },
+                { "fallback": "only this" },
+            ],
+        }));
+        let text = read_as(&connection(), alert.clone()).expect("alert").text;
+        assert_eq!(
+            text,
+            "[shop] TypeError & more\nNew issue\n\
+             x < 1 in SHOP-1 (https://sentry.example/1)\nseen by <@U0TESTUSER>\n\
+             *Level:* error\nState: Ongoing\n\
+             Old style\nhttps://sentry.example/2\nUsers: 3\nSHOP\nonly this"
+        );
+
+        // Neither text nor a preview is needed for one, and none of it is a
+        // person's own words.
+        let untitled = posted(json!({ "text": "", "attachments": [{ "text": "down" }] }));
+        assert_eq!(
+            read_as(&connection(), untitled).expect("alert").text,
+            "down"
+        );
+        let shared = read(json!({ "attachments": alert["attachments"] }));
+        assert_eq!(shared.expect("message").text, "hi");
+    }
+
+    #[test]
+    fn an_edit_carries_the_original_message() {
+        let state = |state: &str| {
+            posted(json!({
+                "text": "SHOP-1", "thread_ts": PARENT, "attachments": [{ "text": state }],
+            }))
+        };
+        let m = read_as(&connection(), edit(state("Ongoing"), state("Resolved"))).expect("edit");
+        assert!(m.edited && m.bot && !m.webhook);
+        assert_eq!((m.id.as_str(), m.room.as_str()), (TS, ROOM));
+        assert_eq!(
+            (m.sender.as_str(), m.thread.as_deref()),
+            (SENTRY, Some(PARENT))
+        );
+        assert_eq!(m.text, "SHOP-1\nResolved");
+
+        let said = |text: &str| event(json!({ "text": text }));
+        let m = read_as(&connection(), edit(said("hi"), said("bye"))).expect("edit");
+        assert!(m.edited && !m.bot);
+        assert_eq!((m.sender.as_str(), m.text.as_str()), (USER, "bye"));
+        assert!(!read(json!({})).expect("message").edited);
+
+        // A link preview changes nothing the person wrote.
+        let mut previewed = said("hi");
+        previewed["attachments"] = json!([{ "text": "preview" }]);
+        assert!(read_as(&connection(), edit(said("hi"), previewed)).is_none());
+        // What is left of a deleted message with replies.
+        let deleted = event(json!({ "subtype": "tombstone", "user": SLACKBOT }));
+        assert!(read_as(&connection(), edit(said("hi"), deleted)).is_none());
+    }
+
+    #[test]
+    fn other_events_are_dropped() {
         for changes in [
             json!({ "type": "reaction_added" }),
             json!({ "subtype": "message_changed" }),
+            json!({ "subtype": "message_deleted", "previous_message": event(json!({})) }),
             json!({ "subtype": "channel_join" }),
-            json!({ "subtype": "bot_message" }),
-            json!({ "bot_id": "B0TESTBOT" }),
+            json!({ "subtype": "bot_message", "user": null }),
+            json!({ "bot_id": "B0/../X00", "user": null }),
             json!({ "type": "app_mention", "edited": { "user": USER, "ts": TS } }),
             json!({ "user": ME }),
             json!({ "user": SLACKBOT }),
@@ -446,11 +1077,14 @@ mod tests {
         ] {
             let mut foreign = envelope("e", event(json!({})));
             foreign["payload"]["authorizations"] = authorizations.clone();
-            assert!(incoming(&foreign, ME).is_none(), "{authorizations}");
+            assert!(
+                incoming(&foreign, &connection(), OWN).is_none(),
+                "{authorizations}"
+            );
         }
         let mut command = envelope("e", event(json!({})));
         command["type"] = json!("slash_commands");
-        assert!(incoming(&command, ME).is_none());
+        assert!(incoming(&command, &connection(), OWN).is_none());
     }
 
     #[test]
@@ -467,10 +1101,14 @@ mod tests {
 
     async fn receive(mock: &Arc<Mock>, api: &Api, result: Result<(), Fault>) -> Result<(), Fault> {
         let mut link = api.open("xapp-fake").await?;
+        let mut c = connection();
+        c.config.users = vec![USER.into()];
         session(
             &mut link,
-            ME,
+            &c,
+            OWN,
             || mock.record("connected".into()),
+            |stop| mock.record(format!("stop:{}:{}", stop.thread, stop.at)),
             |message| {
                 mock.record(format!("accept:{}", message.text));
                 ready(result)
@@ -500,6 +1138,25 @@ mod tests {
         let failed = Err(Fault::Unavailable);
         assert_eq!(receive(&mock, &slack.api, failed).await, failed);
         assert_eq!(mock.log(), ["connect", "connected", "ack:e1", "accept:hi"]);
+    }
+
+    #[tokio::test]
+    async fn a_stop_is_no_message_and_is_acknowledged() {
+        let steps = vec![
+            Step::Send(HELLO.into()),
+            Step::Send(envelope("e1", pressed(json!({}))).to_string()),
+            Step::Send(envelope("e2", pressed(json!({ "user": "U0OTHER00" }))).to_string()),
+            Step::Send(REFRESH.into()),
+        ];
+        let (mock, slack) = serve(opened(), Value::Null, steps).await;
+        // Nothing would be acknowledged if either were taken for a message.
+        let failed = Err(Fault::Unavailable);
+        assert_eq!(receive(&mock, &slack.api, failed).await, Ok(()));
+        let stop = format!("stop:{PARENT}:{TS}");
+        assert_eq!(
+            mock.log(),
+            ["connect", "connected", &stop, "ack:e1", "ack:e2"]
+        );
     }
 
     #[tokio::test]
@@ -803,6 +1460,13 @@ mod tests {
                 Err(Fault::Forbidden),
             ),
             ("discard_draft", "fatal_error", Err(Fault::Unavailable)),
+            // Neither says that the message is gone.
+            ("discard_draft", "invalid_arguments", Err(Fault::Invalid)),
+            (
+                "discard_draft",
+                "message_not_in_streaming_state",
+                Err(Fault::Conflict),
+            ),
         ] {
             let reply = json!({ "ok": false, "error": error });
             let (mock, slack) = serve(opened(), reply, Vec::new()).await;
@@ -841,10 +1505,36 @@ mod tests {
                 assert_eq!(result, Err(Fault::Forbidden), "{op} {room}");
             }
         }
-        // Direct messages open no other channel.
+        // Direct messages open no other channel, and only an answer goes to
+        // one, also with every channel open.
         c.config.rules.dm = true;
+        let posing = |op: &str, channel: &str| Operation {
+            dm: !channel.starts_with('D'),
+            ..operation(op, channel)
+        };
         let other = run(&slack, &operation("reply", "C0OTHERROOM"), &c).await;
         assert_eq!(other, Err(Fault::Forbidden));
+        for all_rooms in [false, true] {
+            c.config.all_rooms = all_rooms;
+            for op in [
+                operation("send", DM),
+                posing("send", DM),
+                posing("reply", DM),
+                posing("reply", "C0OTHERROOM"),
+                operation("send", USER),
+            ] {
+                let result = run(&slack, &op, &c).await;
+                assert_eq!(result, Err(Fault::Forbidden), "{} {}", op.op, op.channel);
+            }
+        }
+        c.config.blocked_rooms = vec!["C0OTHERROOM".into()];
+        let blocked = run(&slack, &operation("send", "C0OTHERROOM"), &c).await;
+        assert_eq!(blocked, Err(Fault::Forbidden));
+        assert!(mock.calls().is_empty());
+        let open = run(&slack, &operation("send", "C0THIRDROOM"), &c).await;
+        assert_eq!(open.as_deref(), Ok(TS));
+        c.config.all_rooms = false;
+        let sent = mock.calls().len();
 
         let invalid = |op: &str, change: fn(&mut Operation)| {
             let mut operation = operation(op, ROOM);
@@ -867,7 +1557,7 @@ mod tests {
         ] {
             assert_eq!(run(&slack, &op, &c).await, Err(Fault::Invalid), "{}", op.op);
         }
-        assert!(mock.calls().is_empty());
+        assert_eq!(mock.calls().len(), sent);
 
         assert_eq!(
             run(&slack, &operation("reply", DM), &c).await.as_deref(),
