@@ -20,7 +20,9 @@
 //! [`oauth_client`] (no redirects, no proxy, no cookies, no credentials but
 //! the form fields named here), [`REQUEST_TIMEOUT`], and bodies of at most
 //! [`MAX_BODY_BYTES`] of `application/json`. Server error texts, bodies,
-//! codes, and tokens are never logged or returned.
+//! codes, and tokens are never logged or returned. A token request that
+//! gives no tokens logs only its fault and whether there was an answer,
+//! with its HTTP status: 200 is an answer this module does not accept.
 //!
 //! Faults: bad caller input (resource, redirect URI, state, client ID,
 //! scope), or no client ID when the server offers no registration, is
@@ -204,7 +206,7 @@ pub(crate) async fn start(
 
 /// Exchanges the authorization `code` of `pending` for a grant.
 pub(crate) async fn exchange(pending: &Pending, code: &str) -> Result<Grant, Fault> {
-    if code.is_empty() || code.len() > MAX_TOKEN_BYTES || !code.bytes().all(visible) {
+    if !opaque(code) {
         return Err(Fault::Invalid);
     }
     let form = [
@@ -380,29 +382,46 @@ impl Tokens {
 
 /// POSTs `form` to the token endpoint `endpoint` and reads its answer.
 async fn token(endpoint: &str, form: &[(&str, &str)]) -> Result<Tokens, Fault> {
-    let url = remote(endpoint)?;
-    let response = client(&url)
-        .await?
-        .post(url.as_str())
-        .header(ACCEPT, JSON)
-        .form(form)
-        .timeout(REQUEST_TIMEOUT)
-        .send()
-        .await
-        .map_err(|_| Fault::Unavailable)?;
-    match response.status() {
-        StatusCode::OK => tokens(&json_body(response).await?),
-        StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED => {
-            Err(rejection(&json_body(response).await?))
-        }
+    let sent = async {
+        let url = remote(endpoint)?;
+        client(&url)
+            .await?
+            .post(url.as_str())
+            .header(ACCEPT, JSON)
+            .form(form)
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| Fault::Unavailable)
+    };
+    let response = sent.await.inspect_err(|fault| {
+        tracing::warn!(
+            error = fault.code(),
+            "MCP OAuth token request got no answer"
+        );
+    })?;
+    let status = response.status();
+    let answer = match status {
+        StatusCode::OK => json_body(response).await.and_then(|body| tokens(&body)),
+        StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED => json_body(response)
+            .await
+            .and_then(|body| Err(rejection(&body))),
         StatusCode::TOO_MANY_REQUESTS => Err(Fault::Limited),
         _ => Err(Fault::Unavailable),
+    };
+    if let Err(fault) = &answer {
+        tracing::warn!(
+            http.status = status.as_u16(),
+            error = fault.code(),
+            "MCP OAuth token endpoint gave no usable tokens"
+        );
     }
+    answer
 }
 
-/// Parses a token endpoint answer: a `Bearer` access token of RFC 6750
-/// `b64token` characters, an optional refresh token of visible ASCII, and
-/// an optional `expires_in` (a non-negative integer, or one as a string).
+/// Parses a token endpoint answer: a `Bearer` access token and an optional
+/// refresh token, both [`opaque`], and an optional `expires_in` (a
+/// non-negative integer, or one as a string).
 fn tokens(body: &[u8]) -> Result<Tokens, Fault> {
     #[derive(Deserialize)]
     struct Answer {
@@ -433,11 +452,9 @@ fn tokens(body: &[u8]) -> Result<Tokens, Fault> {
         }
         Some(_) => return Err(Fault::Unavailable),
     };
-    let refresh_ok = tokens.refresh_token.as_deref().is_none_or(|token| {
-        // Visible ASCII: RFC 6749's VSCHAR without the space.
-        !token.is_empty() && token.len() <= MAX_TOKEN_BYTES && token.bytes().all(visible)
-    });
-    if !token_type.eq_ignore_ascii_case("bearer") || !b64token(&tokens.access_token) || !refresh_ok
+    if !token_type.eq_ignore_ascii_case("bearer")
+        || !opaque(&tokens.access_token)
+        || !tokens.refresh_token.as_deref().is_none_or(opaque)
     {
         return Err(Fault::Unavailable);
     }
@@ -458,15 +475,12 @@ fn rejection(body: &[u8]) -> Fault {
     }
 }
 
-/// RFC 6750 `b64token`, at most [`MAX_TOKEN_BYTES`]: what may follow
-/// `Bearer ` in an `Authorization` header.
-fn b64token(token: &str) -> bool {
-    let body = token.trim_end_matches('=');
-    !body.is_empty()
-        && token.len() <= MAX_TOKEN_BYTES
-        && body
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(&b))
+/// Whether `value` is a usable code or token: 1 to [`MAX_TOKEN_BYTES`]
+/// visible ASCII characters, RFC 6749's `VSCHAR` without the space. RFC
+/// 6750's narrower `b64token` would refuse access tokens that servers do
+/// issue, such as the `user:grant:secret` of Cloudflare's OAuth provider.
+fn opaque(value: &str) -> bool {
+    !value.is_empty() && value.len() <= MAX_TOKEN_BYTES && value.bytes().all(visible)
 }
 
 /// The engine's callback URL: at most [`MAX_REDIRECT_BYTES`], `https`, or
@@ -691,6 +705,18 @@ mod tests {
                 expires_in: Some(3600),
             })
         );
+        // The answer of Cloudflare's OAuth provider for Workers.
+        let colons = tokens(
+            br#"{"access_token":"user:grant:Secret1","token_type":"bearer","expires_in":3600,"scope":"default","resource":"https://mcp.example.com/mcp","refresh_token":"user:grant:Secret2"}"#,
+        );
+        assert_eq!(
+            colons,
+            Ok(Tokens {
+                access_token: "user:grant:Secret1".to_owned(),
+                refresh_token: Some("user:grant:Secret2".to_owned()),
+                expires_in: Some(3600),
+            })
+        );
         let text = tokens(br#"{"access_token":"a","token_type":"bearer","expires_in":"60"}"#);
         assert_eq!(text.map(|tokens| tokens.expires_in), Ok(Some(60)));
         let bare = tokens(br#"{"access_token":"a","token_type":"bearer","expires_in":null}"#);
@@ -707,10 +733,9 @@ mod tests {
             r#"{"access_token":"a"}"#,
             r#"{"access_token":"a","token_type":"mac"}"#,
             r#"{"access_token":"","token_type":"bearer"}"#,
-            r#"{"access_token":"==","token_type":"bearer"}"#,
             r#"{"access_token":"a b","token_type":"bearer"}"#,
             r#"{"access_token":"a\r\nX-Injected: 1","token_type":"bearer"}"#,
-            r#"{"access_token":"a=b","token_type":"bearer"}"#,
+            r#"{"access_token":"é","token_type":"bearer"}"#,
             r#"{"access_token":"a","token_type":"bearer","refresh_token":""}"#,
             r#"{"access_token":"a","token_type":"bearer","refresh_token":"r\n"}"#,
             r#"{"access_token":"a","token_type":"bearer","expires_in":-1}"#,

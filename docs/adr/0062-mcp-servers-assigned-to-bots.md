@@ -42,6 +42,28 @@
   names the sign-in and a changed sign-in is `forbidden` (item 9); the
   page gains sign-in, status, and disconnect (item 10). Servers without
   a sign-in work as before.
+- Amended in part by:
+  [0099](0099-mcp-servers-called-from-a-node.md) (proposed; the owner asked
+  on 2026-12-22 to choose whether the engine or a paired node calls a
+  server): items 1, 2, 5, 6, and 7. A server registered with a node is
+  called only by it and may be loopback HTTP there or a stdio program the
+  node's operator listed. Servers the engine calls stay as below.
+- Amended in part by:
+  [0102](0102-stdio-commands-entered-in-the-app.md) (proposed): items 1, 2,
+  5, and 9. For a node, a registration may hold a command instead of a URL,
+  and in Manual listing that server's tools asks like a call.
+- Amended in part by:
+  [0111](0111-find-service-tools-by-query-before-the-browser.md)
+  (proposed): item 8. `tools` also takes a `query` for one server, which
+  may read several of its pages, and normal turns name the bot's services.
+- Superseded in part by:
+  [0100](0100-safe-details-and-elapsed-time-of-tool-steps.md) (proposed;
+  the owner asked on 2026-12-22 for tool steps that name their target):
+  only that events hold nothing but `/mcp tools` or `/mcp call` and `ok`
+  or a fault code (item 8). The label may name the service, the tool, and
+  the page of a list, and a tool that reports a failure of its own is
+  logged as `MCP tool failed`. Arguments and answers still never enter
+  events, except arguments in a manual approval's text.
 - Note (2026-12-22): the current web page words and lays out item 10
   differently; what is stored and who may call a server are unchanged.
   "Add server" opens an "Add MCP server" dialog with labels above its
@@ -53,6 +75,28 @@
   "Streamable HTTP over HTTPS. No secrets."; `CROFFLE_MCP_ENDPOINTS` is
   named when the engine refuses a server, and the note on approvals is
   shorter. The text below is unchanged.
+- Note (2026-12-24, after a user report that the page only grows downwards
+  on a phone; the layout is drafted, not approved by the owner): in windows
+  narrower than 48rem each server of item 10 is one compact row that opens
+  its access, sign-in, and removal in a sheet from the bottom. Wider
+  windows, page addresses, and what asks first are unchanged. The text
+  below is unchanged.
+- Note (2026-12-24, later that day, after the user disliked the same page in
+  a wide window; the layout is drafted, not approved by the owner): each
+  server is now one such row at every width, a single button. In wider
+  windows it opens the same parts in a dialog instead of inside the list,
+  with "Remove" under "More actions" (⋯) in its header. One Back or closing
+  returns to the list. Who may call a server, page addresses, and what asks
+  first are unchanged. The text below is unchanged.
+- Amended in part by:
+  [0140](0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
+  (proposed): calls follow the category `mcp` instead of `commands`. The text
+  below is unchanged.
+- Superseded in part by:
+  [0145](0145-one-all-checkbox-for-bot-access.md) (proposed; user direction
+  of 2026-12-24), in item 10 and the notes above: access is an "All" checkbox
+  over one checkbox per bot, and giving a server to all bots no longer asks
+  first. "Remove" still does. The text below is unchanged.
 
 ## Context
 

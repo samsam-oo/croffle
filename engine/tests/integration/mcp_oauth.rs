@@ -6,17 +6,21 @@
 //! registration of a public client or an explicit client ID, PKCE `S256`,
 //! the RFC 8707 `resource`, the per-flow cookie and one-time state,
 //! denial, cancellation, replacement, replay, revoked devices, and server
-//! removal. A connected server's bearer reaches only its own registration
-//! and the bots it is assigned to, is refreshed near expiry and after a
-//! `401`, which never replays the request, and falls back to `reconnect`,
-//! never to anonymous, when the refresh is refused. Disconnecting forgets
-//! the grant and makes the server anonymous again. No token, code, state,
-//! or verifier is ever in PostgreSQL, the events, an API answer, a tool
-//! answer, the engine's output, or a plaintext file. The key that seals
-//! grants and integration keys is generated once beside the AI home when
-//! none is configured, stays the same across restarts, is never replaced
-//! while something is sealed under it, and upgrades files of the first
-//! format in place. As in [`super::mcp_tools`], the engine reads its MCP
+//! removal. The native app's flow, whose loopback callback the app relays
+//! as its device, and which never mixes with a browser's. Either one that
+//! the agent asked for with `/manage`, whose call waits for the end of
+//! exactly that flow and then goes on in the same turn, unless the turn
+//! ended before. A connected server's bearer reaches only its own
+//! registration and the bots it is assigned to, is refreshed near expiry
+//! and after a `401`, which never replays the request, and falls back to
+//! `reconnect`, never to anonymous, when the refresh is refused.
+//! Disconnecting forgets the grant and makes the server anonymous again. No
+//! token, code, state, or verifier is ever in PostgreSQL, the events, an API
+//! answer, a tool answer, the engine's output, or a plaintext file.
+//! The key that seals grants and integration keys is generated once beside
+//! the AI home when none is configured, stays the same across restarts, is
+//! never replaced while something is sealed under it, and upgrades files of
+//! the first format in place. As in [`super::mcp_tools`], the engine reads its MCP
 //! variables and its key once per process, so each test serves its mocks
 //! here and runs itself again as a child process with them set, and an
 //! engine restart is one more child process.
@@ -34,12 +38,14 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use croffle_engine::node_wire::{MCP, SHELL};
 use croffle_engine::secrets;
 use sha2::{Digest, Sha256};
 
+use super::manage_tools::{Asked, caused, permit};
 use super::mcp_tools::{CHILD_WAIT, ENDPOINTS, SESSION, Turn, ask, call, register, spawn, tools};
 use super::*;
-use crate::mcp::{assign, changed, remove};
+use crate::mcp::{add_on, add_stdio, assign, changed, id_of, remove};
 use crate::support::{RawResponse, send_raw};
 
 /// The engine's key variable: 64 hexadecimal digits.
@@ -51,6 +57,13 @@ const CHILD_BASE: &str = "CROFFLE_TEST_MCP_OAUTH_BASE";
 const CHILD_RESTART: &str = "CROFFLE_TEST_MCP_OAUTH_RESTART";
 const OAUTH: &str = "/api/mcp/oauth";
 const CALLBACK: &str = "/api/mcp/oauth/callback";
+const MANAGE: &str = "/api/manage";
+/// Names the loopback port the native app serves its flow's callback on.
+const PORT_HEADER: &str = "X-Croffle-Mcp-Port";
+/// Such a port. The engine only names it, so nothing listens there.
+const APP_PORT: u16 = 47_321;
+/// An engine reached over plain HTTP on a host that is not loopback.
+const LAN: &str = "engine.example:8080";
 /// The fixed outcome pages the callback sends the browser to.
 const CONNECTED: &str = "/mcp/oauth/connected";
 const FAILED: &str = "/mcp/oauth/failed";
@@ -60,6 +73,8 @@ const COOKIE: &str = "croffle_mcp_oauth_";
 const WITHHELD: &str = "[withheld: credential-shaped text]";
 /// The extra approval line of a call that carries the connected grant.
 const AUTH_LINE: &str = "auth: OAuth (the connected account)";
+/// All the agent learns of a sign-in that it asked for and that connected.
+const SIGNED_IN: &str = r#"{"status":"connected"}"#;
 /// The scope the protected MCP server's challenge asks for.
 const CHALLENGE_SCOPE: &str = "tools";
 /// The pre-registered public client of the explicit client ID flow.
@@ -156,20 +171,24 @@ impl Mocks {
             .unwrap_or_else(|| "unknown".to_owned())
     }
 
-    /// Issues an access token and a refresh token for `audience`.
+    /// Issues an access token and a refresh token for `audience`, in the
+    /// `user:grant:secret` form and with the fields of the OAuth provider
+    /// that hosted MCP servers on Cloudflare Workers use.
     fn tokens(&mut self, audience: &Audience) -> Value {
         self.issued += 1;
         let n = self.issued;
-        let access = self.secret("mat", format!("access-{n}"));
-        let refresh = self.secret("mrt", format!("refresh-{n}"));
+        let access = self.secret("mock-user:mock-grant:mat", format!("access-{n}"));
+        let refresh = self.secret("mock-user:mock-grant:mrt", format!("refresh-{n}"));
         self.access
             .insert(access.clone(), (format!("access-{n}"), audience.clone()));
         self.refresh
             .insert(refresh.clone(), (format!("refresh-{n}"), audience.clone()));
         json!({
             "access_token": access,
-            "token_type": "Bearer",
+            "token_type": "bearer",
             "expires_in": self.expires_in.take().unwrap_or(3600),
+            "scope": CHALLENGE_SCOPE,
+            "resource": audience.resource,
             "refresh_token": refresh,
         })
     }
@@ -603,8 +622,42 @@ struct Api {
     base: String,
 }
 
-/// An OAuth flow the Settings page started: the authorization URL and the
-/// browser's flow cookie.
+/// The callback URL the native app serves on `port`.
+fn loopback(port: u16) -> String {
+    format!("http://127.0.0.1:{port}{CALLBACK}")
+}
+
+/// The headers of the native app's requests for `port` as `key`.
+fn app_headers(key: &str, port: &str) -> Vec<String> {
+    vec![
+        "Content-Type: application/json".to_owned(),
+        format!("Authorization: Bearer {key}"),
+        format!("{PORT_HEADER}: {port}"),
+    ]
+}
+
+/// Refusals of the native app's requests: status and error code.
+const INVALID: (u16, &str) = (400, "invalid");
+const FORBIDDEN: (u16, &str) = (403, "forbidden");
+/// The answer for a flow that ended without a grant.
+const ENDED: (u16, &str) = (503, "unavailable");
+
+/// Asserts that `response` is the error answer `expected`, which sets no
+/// flow cookie.
+fn assert_refused(what: &str, response: &RawResponse, expected: (u16, &str)) {
+    let (status, code) = expected;
+    assert_eq!(response.status, status, "{what}: {response:?}");
+    assert_eq!(
+        response.body,
+        json!({ "error": code }).to_string(),
+        "{what}"
+    );
+    assert_eq!(response.header("set-cookie"), None, "{what}");
+    response.assert_security_headers();
+}
+
+/// An OAuth flow the Settings page or the native app started: the
+/// authorization URL and the flow cookie.
 struct Flow {
     url: url::Url,
     cookie: String,
@@ -752,7 +805,25 @@ impl Api {
         let answer: Value = serde_json::from_str(&response.body).expect("JSON start");
         let keys: Vec<&String> = answer.as_object().expect("object").keys().collect();
         assert_eq!(keys, ["url"], "{answer}");
-        let url = url::Url::parse(answer["url"].as_str().expect("url")).expect("auth URL");
+        self.started(id, &response, &answer["url"])
+    }
+
+    /// Starts a flow for server `id` as the native app of `key`, which
+    /// serves the callback on `port` and reaches the engine over the LAN.
+    async fn start_in_app(&self, key: &str, id: &str, port: u16) -> Flow {
+        let headers = app_headers(key, &port.to_string());
+        let body = json!({ "op": "start", "id": id }).to_string();
+        let response = self.send_as(LAN, "POST", OAUTH, &headers, &body).await;
+        assert_eq!(response.status, 200, "{response:?}");
+        response.assert_security_headers();
+        let answer: Value = serde_json::from_str(&response.body).expect("JSON start");
+        self.started(id, &response, &answer["url"])
+    }
+
+    /// The flow for server `id` that `response`, the last answer, started
+    /// at the authorization URL `url`.
+    fn started(&self, id: &str, response: &RawResponse, url: &Value) -> Flow {
+        let url = url::Url::parse(url.as_str().expect("url")).expect("auth URL");
         let set = response.header("set-cookie").expect("flow cookie");
         let attributes: Vec<String> = set
             .split(';')
@@ -800,6 +871,11 @@ impl Api {
     /// The browser approves `flow` at the authorization server; answers
     /// the callback's query string.
     async fn approve(&self, flow: &Flow) -> String {
+        self.approve_at(flow, &self.redirect_uri()).await
+    }
+
+    /// Like [`Self::approve`], for a flow whose callback is `redirect`.
+    async fn approve_at(&self, flow: &Flow, redirect: &str) -> String {
         let response = self
             .browser
             .get(flow.url.clone())
@@ -814,8 +890,8 @@ impl Api {
             .expect("redirect back");
         let location = url::Url::parse(location).expect("callback URL");
         assert_eq!(
-            location[..url::Position::AfterPath],
-            *self.redirect_uri(),
+            &location[..url::Position::AfterPath],
+            redirect,
             "{location}"
         );
         location.query().expect("callback query").to_owned()
@@ -866,6 +942,15 @@ impl Api {
             assert!(set.to_ascii_lowercase().contains("max-age=0"), "{set}");
         }
         location
+    }
+
+    /// The native app relays the callback it got on `port` with `query`
+    /// and `cookie` as `key`.
+    async fn relay(&self, key: &str, port: u16, query: &str, cookie: Option<&str>) -> RawResponse {
+        let mut headers = app_headers(key, &port.to_string());
+        headers.extend(cookie.map(|cookie| format!("Cookie: {cookie}")));
+        let body = json!({ "query": query }).to_string();
+        self.send_as(LAN, "POST", CALLBACK, &headers, &body).await
     }
 
     /// Approves `flow` and completes it at the callback.
@@ -1411,12 +1496,22 @@ async fn one_key_outlives_restarts_and_upgrades_and_is_never_replaced() {
 }
 
 /// Only active devices see the OAuth status and start, cancel, or
-/// disconnect flows; nodes never do. Bad requests change nothing.
+/// disconnect flows; nodes never do, and a server that a node calls never
+/// signs in, whatever its URL. Bad requests change nothing.
 async fn only_devices_and_strict_requests(base: &str) {
     let setup = start().await;
     let api = Api::new(setup.harness.addr(), base);
-    let id = register(&setup, "Locked", &format!("{base}/mcp"), Value::Null).await;
+    let url = format!("{base}/mcp");
+    let id = register(&setup, "Locked", &url, Value::Null).await;
     let key = &setup.device.key;
+    nodes::grant(setup.pool(), setup.node.id, MCP | SHELL)
+        .await
+        .expect("grant mcp and shell");
+    let on_node = add_on(setup.node.id, "On a node", &url, Value::Null);
+    let on_node = id_of(&changed(&setup.harness, key, &on_node).await, "On a node");
+    let program = json!({ "command": "npx" });
+    let program = add_stdio(setup.node.id, "Program", program, Value::Null);
+    let program = id_of(&changed(&setup.harness, key, &program).await, "Program");
     let unauthorized = r#"{"error":"unauthorized"}"#;
     let forbidden = r#"{"error":"forbidden"}"#;
     let invalid = r#"{"error":"invalid"}"#;
@@ -1445,6 +1540,13 @@ async fn only_devices_and_strict_requests(base: &str) {
         json!({ "op": "connect", "id": id }),
         json!({ "op": "disconnect", "id": "0".repeat(32) }),
         json!({ "op": "cancel", "id": "0".repeat(32) }),
+        json!({ "op": "start", "id": on_node }),
+        json!({ "op": "start", "id": on_node, "client_id": PUBLIC_CLIENT }),
+        json!({ "op": "cancel", "id": on_node }),
+        json!({ "op": "disconnect", "id": on_node }),
+        json!({ "op": "start", "id": program }),
+        json!({ "op": "cancel", "id": program }),
+        json!({ "op": "disconnect", "id": program }),
     ] {
         let response = api.post(key, &body).await;
         assert_eq!(response.status, 400, "{body}: {response:?}");
@@ -1465,10 +1567,9 @@ async fn only_devices_and_strict_requests(base: &str) {
     .assert_json(403, forbidden);
     // An engine reached over plain HTTP on a host that is not loopback has
     // no usable callback.
-    let insecure = "engine.example:8080";
     let response = api
         .send_as(
-            insecure,
+            LAN,
             "GET",
             OAUTH,
             &[format!("Authorization: Bearer {key}")],
@@ -1480,7 +1581,7 @@ async fn only_devices_and_strict_requests(base: &str) {
     assert_eq!(status["enabled"], true);
     assert_eq!(status["redirect_uri"], Value::Null);
     api.send_as(
-        insecure,
+        LAN,
         "POST",
         OAUTH,
         &[
@@ -1498,6 +1599,14 @@ async fn only_devices_and_strict_requests(base: &str) {
         json!({ "id": id, "status": "none", "pending": false })
     );
     assert_eq!(api.outcome(key, &id).await, Value::Null);
+    assert_eq!(
+        api.server(key, &on_node).await,
+        json!({ "id": on_node, "status": "none", "pending": false })
+    );
+    assert_eq!(
+        api.server(key, &program).await,
+        json!({ "id": program, "status": "none", "pending": false })
+    );
     // Cancel and disconnect without a flow or grant change nothing.
     api.op(key, "cancel", &id).await;
     api.op(key, "disconnect", &id).await;
@@ -1683,6 +1792,744 @@ async fn callbacks_complete_only_the_current_flow_once() {
     let (mock, server, base) = mocks().await;
     let output = in_child(
         "callbacks_complete_only_the_current_flow_once",
+        &[
+            (ENDPOINTS, Some(&listed(&base))),
+            (KEY, Some(&fresh_key())),
+            (CHILD_BASE, Some(&base)),
+        ],
+    )
+    .await;
+    assert_secret_free("the engine's output", &output, &secret_map(&mock));
+    server.stop().await;
+}
+
+/// The native app starts a flow whose callback it serves on its own
+/// loopback port, also when the engine's address has no usable callback,
+/// and relays that callback as its device. Only that device with the flow's
+/// port, cookie, and state completes it, once; a browser neither starts nor
+/// completes such a flow, nor the app a browser's.
+async fn app_rules(base: &str) {
+    let setup = start().await;
+    let api = Api::new(setup.harness.addr(), base);
+    let key = setup.device.key.as_str();
+    let id = register(&setup, "Locked", &format!("{base}/mcp"), Value::Null).await;
+    let state =
+        |status: &str, pending: bool| json!({ "id": id, "status": status, "pending": pending });
+    let tokens = async |from: usize| token_requests(&api.since(from).await).len();
+    let port = |value: &str| format!("{PORT_HEADER}: {value}");
+    let app_port = APP_PORT.to_string();
+
+    // A start with anything but one plain unprivileged port, or from a
+    // browser, starts nothing, and the body names no callback.
+    let hits = api.hits().await;
+    let body = json!({ "op": "start", "id": id });
+    let device = |extra: &[String]| {
+        let mut headers = vec![
+            "Content-Type: application/json".to_owned(),
+            format!("Authorization: Bearer {key}"),
+        ];
+        headers.extend_from_slice(extra);
+        headers
+    };
+    for value in [
+        "",
+        "0",
+        "80",
+        "1023",
+        "65536",
+        "047321",
+        "+47321",
+        "-1",
+        "0xb8d9",
+        "47321, 47322",
+        "127.0.0.1:47321",
+        "http://127.0.0.1:47321",
+        "47321@evil.example",
+        "evil.example",
+    ] {
+        // Nor does it fall back to a browser's flow where one could start.
+        for host in [LAN, &api.addr.to_string()] {
+            let headers = device(&[port(value)]);
+            let response = api
+                .send_as(host, "POST", OAUTH, &headers, &body.to_string())
+                .await;
+            assert_refused(value, &response, INVALID);
+        }
+    }
+    let from_page = [
+        format!("Origin: http://{LAN}"),
+        "Origin: null".to_owned(),
+        "Origin: https://evil.example".to_owned(),
+        "Sec-Fetch-Site: same-origin".to_owned(),
+        "Sec-Fetch-Site: cross-site".to_owned(),
+        "Sec-Fetch-Site: none".to_owned(),
+    ];
+    let mut strange = vec![
+        (vec![port(&app_port), port(&app_port)], INVALID),
+        (vec![port(&app_port), port("47322")], INVALID),
+    ];
+    strange.extend(
+        from_page
+            .into_iter()
+            .map(|header| (vec![port(&app_port), header], FORBIDDEN)),
+    );
+    for (extra, refusal) in &strange {
+        let response = api
+            .send_as(LAN, "POST", OAUTH, &device(extra), &body.to_string())
+            .await;
+        assert_refused(&format!("{extra:?}"), &response, *refusal);
+    }
+    for (field, value) in [
+        ("port", json!(APP_PORT)),
+        ("redirect_uri", json!(loopback(APP_PORT))),
+    ] {
+        let mut body = body.clone();
+        body[field] = value;
+        let headers = app_headers(key, &app_port);
+        let response = api
+            .send_as(LAN, "POST", OAUTH, &headers, &body.to_string())
+            .await;
+        assert_refused(field, &response, INVALID);
+    }
+    for (wrong, status) in [(setup.node.key.as_str(), 403), ("unknown", 401)] {
+        let headers = app_headers(wrong, &app_port);
+        let response = api
+            .send_as(LAN, "POST", OAUTH, &headers, &body.to_string())
+            .await;
+        assert_eq!(response.status, status, "{response:?}");
+    }
+    assert_eq!(api.hits().await, hits, "refusals contact nothing");
+    assert_eq!(api.server(key, &id).await, state("none", false));
+    assert_eq!(api.outcome(key, &id).await, Value::Null);
+
+    // The callback is exactly the port's, at registration and in the
+    // authorization URL.
+    for port in [1024, 65_535] {
+        let start = api.hits().await;
+        let flow = api.start_in_app(key, &id, port).await;
+        assert_eq!(flow.param("redirect_uri"), Some(loopback(port)));
+        let hits = api.since(start).await;
+        let registration = hits.iter().find(|hit| hit["path"] == "/register");
+        assert_eq!(
+            registration.expect("registration")["detail"]["redirect_uris"],
+            json!([loopback(port)])
+        );
+    }
+
+    // Whatever is not the app's own relay of this flow exchanges nothing
+    // and leaves it waiting.
+    let flow = api.start_in_app(key, &id, APP_PORT).await;
+    let cookie = Some(flow.cookie.as_str());
+    let query = api.approve_at(&flow, &loopback(APP_PORT)).await;
+    let start = api.hits().await;
+    let other = setup.other.key.as_str();
+    let wrong_cookie = format!("{COOKIE}{id}={}", "A".repeat(43));
+    let wrong_state = query.replace(&flow.state(), &"A".repeat(flow.state().len()));
+    let twice = format!("{query}&state={}", flow.state());
+    for (what, key, port, query, cookie) in [
+        ("another device", other, APP_PORT, &query, cookie),
+        ("another port", key, APP_PORT + 1, &query, cookie),
+        ("no cookie", key, APP_PORT, &query, None),
+        (
+            "a wrong cookie",
+            key,
+            APP_PORT,
+            &query,
+            Some(wrong_cookie.as_str()),
+        ),
+        ("a wrong state", key, APP_PORT, &wrong_state, cookie),
+        ("two states", key, APP_PORT, &twice, cookie),
+        ("no query", key, APP_PORT, &String::new(), cookie),
+    ] {
+        let response = api.relay(key, port, query, cookie).await;
+        assert_refused(what, &response, FORBIDDEN);
+        assert_eq!(
+            api.server(&setup.device.key, &id).await,
+            state("none", true)
+        );
+    }
+    for (wrong, status) in [(setup.node.key.as_str(), 403), ("unknown", 401)] {
+        let response = api.relay(wrong, APP_PORT, &query, cookie).await;
+        assert_eq!(response.status, status, "{response:?}");
+    }
+    let sent = json!({ "query": query });
+    let cookie_header = format!("Cookie: {}", flow.cookie);
+    for (extra, refusal) in &strange {
+        let mut headers = device(extra);
+        headers.push(cookie_header.clone());
+        let response = api
+            .send_as(LAN, "POST", CALLBACK, &headers, &sent.to_string())
+            .await;
+        assert_refused(&format!("{extra:?}"), &response, *refusal);
+    }
+    let mut headers = device(std::slice::from_ref(&cookie_header));
+    let response = api
+        .send_as(LAN, "POST", CALLBACK, &headers, &sent.to_string())
+        .await;
+    assert_refused("no port", &response, INVALID);
+    headers.push(port(&app_port));
+    let with_query = format!("{CALLBACK}?{query}");
+    for (target, body) in [
+        (CALLBACK, json!({ "query": query, "port": APP_PORT })),
+        (CALLBACK, json!({ "query": [query] })),
+        (CALLBACK, json!([query])),
+        (with_query.as_str(), sent.clone()),
+        (with_query.as_str(), json!({})),
+    ] {
+        let response = api
+            .send_as(LAN, "POST", target, &headers, &body.to_string())
+            .await;
+        assert_refused("a strange body or target", &response, INVALID);
+    }
+    // Too long as declared, so refused before any of it is read.
+    let long = format!(
+        "POST {CALLBACK} HTTP/1.1\r\nHost: {LAN}\r\nConnection: close\r\n\
+         Content-Length: 1048576\r\n{}\r\n\r\n",
+        headers.join("\r\n")
+    );
+    let response = send_raw(api.addr, long.as_bytes()).await;
+    assert_eq!(response.status, 413, "{response:?}");
+    headers[0] = "Content-Type: text/plain".to_owned();
+    let response = api
+        .send_as(LAN, "POST", CALLBACK, &headers, &sent.to_string())
+        .await;
+    assert_refused("not JSON", &response, (415, "unsupported_media_type"));
+    for host in [LAN, &format!("127.0.0.1:{APP_PORT}")] {
+        for extra in [
+            Vec::new(),
+            vec![format!("Authorization: Bearer {key}"), port(&app_port)],
+        ] {
+            let page = api.callback_with(host, &query, cookie, &extra).await;
+            assert_eq!(page, FAILED, "a browser's callback");
+        }
+    }
+    assert_eq!(api.server(key, &id).await, state("none", true));
+    assert_eq!(tokens(start).await, 0);
+
+    // The app's relay connects, once.
+    let before = mcp_announcements(setup.pool()).await;
+    let ok = r#"{"ok":true}"#;
+    api.relay(key, APP_PORT, &query, cookie)
+        .await
+        .assert_json(200, ok);
+    assert_eq!(api.server(key, &id).await, state("connected", false));
+    assert_eq!(api.outcome(key, &id).await, "connected");
+    assert_eq!(api.outcome(other, &id).await, Value::Null);
+    let hits = api.since(start).await;
+    let exchange = hits.last().expect("token request");
+    assert_eq!(exchange["path"], "/token");
+    assert_eq!(exchange["detail"]["redirect_uri"], loopback(APP_PORT));
+    assert_eq!(exchange["detail"]["code_verifier"], "verifier");
+    let replay = api.relay(key, APP_PORT, &query, cookie).await;
+    assert_refused("a replay", &replay, FORBIDDEN);
+    assert_eq!(api.callback(&query, cookie).await, FAILED);
+    assert_eq!(tokens(start).await, 1, "a replay sends no code");
+    assert_eq!(mcp_announcements(setup.pool()).await, before + 1);
+
+    // Even where both have the same callback URL, a browser's flow ends
+    // only at the browser's callback, and the app's only through its relay.
+    let own = api.addr.port();
+    assert_eq!(loopback(own), api.redirect_uri());
+    let start = api.hits().await;
+    let flow = api.start(key, &id, None, None).await;
+    let query = api.approve(&flow).await;
+    let relayed = api.relay(key, own, &query, Some(&flow.cookie)).await;
+    assert_refused("a browser's flow", &relayed, FORBIDDEN);
+    assert_eq!(api.server(key, &id).await, state("connected", true));
+    assert_eq!(tokens(start).await, 0);
+    assert_eq!(api.callback(&query, Some(&flow.cookie)).await, CONNECTED);
+    let start = api.hits().await;
+    let flow = api.start_in_app(key, &id, own).await;
+    let query = api.approve(&flow).await;
+    assert_eq!(api.callback(&query, Some(&flow.cookie)).await, FAILED);
+    assert_eq!(api.server(key, &id).await, state("connected", true));
+    assert_eq!(tokens(start).await, 0);
+    api.relay(key, own, &query, Some(&flow.cookie))
+        .await
+        .assert_json(200, ok);
+    assert_eq!(tokens(start).await, 1);
+
+    // A denial, or an answer of another issuer, ends the flow as failed
+    // without a token request and keeps the grant.
+    let start = api.hits().await;
+    for denied in [true, false] {
+        let flow = api.start_in_app(key, &id, APP_PORT).await;
+        let query = if denied {
+            format!("error=access_denied&state={}", flow.state())
+        } else {
+            let query = api.approve_at(&flow, &loopback(APP_PORT)).await;
+            query.replace("iss=", "iss=x")
+        };
+        let response = api.relay(key, APP_PORT, &query, Some(&flow.cookie)).await;
+        assert_refused("a refusal", &response, ENDED);
+        assert_eq!(api.server(key, &id).await, state("connected", false));
+        assert_eq!(api.outcome(key, &id).await, "failed");
+    }
+
+    // The starting device's cancel, a newer start, and its revocation end
+    // the app's flow; another device's cancel does not.
+    let flow = api.start_in_app(key, &id, APP_PORT).await;
+    let query = api.approve_at(&flow, &loopback(APP_PORT)).await;
+    api.op(other, "cancel", &id).await;
+    assert_eq!(api.server(key, &id).await, state("connected", true));
+    api.op(key, "cancel", &id).await;
+    assert_eq!(api.server(key, &id).await, state("connected", false));
+    let late = api.relay(key, APP_PORT, &query, Some(&flow.cookie)).await;
+    assert_refused("a cancelled flow", &late, FORBIDDEN);
+    let flow = api.start_in_app(key, &id, APP_PORT).await;
+    let query = api.approve_at(&flow, &loopback(APP_PORT)).await;
+    api.start(key, &id, None, None).await;
+    let late = api.relay(key, APP_PORT, &query, Some(&flow.cookie)).await;
+    assert_refused("a replaced flow", &late, FORBIDDEN);
+    assert_eq!(api.server(key, &id).await, state("connected", true));
+    let (third_id, third) = crate::mcp::pair(&setup.harness, Kind::Device).await;
+    let flow = api.start_in_app(&third, &id, APP_PORT).await;
+    let query = api.approve_at(&flow, &loopback(APP_PORT)).await;
+    Auth::new(setup.pool().clone())
+        .revoke(third_id)
+        .await
+        .expect("revoke");
+    let late = api
+        .relay(&third, APP_PORT, &query, Some(&flow.cookie))
+        .await;
+    assert_eq!(late.status, 401, "{late:?}");
+    assert_eq!(tokens(start).await, 0);
+
+    let (_, secrets) = api.seen().await;
+    finish_clean(setup, &api, &secrets).await;
+}
+
+#[tokio::test]
+async fn the_native_app_relays_only_its_own_loopback_flow() {
+    if let Ok(base) = std::env::var(CHILD_BASE) {
+        return app_rules(&base).await;
+    }
+    let (mock, server, base) = mocks().await;
+    let output = in_child(
+        "the_native_app_relays_only_its_own_loopback_flow",
+        &[
+            (ENDPOINTS, Some(&listed(&base))),
+            (KEY, Some(&fresh_key())),
+            (CHILD_BASE, Some(&base)),
+        ],
+    )
+    .await;
+    assert_secret_free("the engine's output", &output, &secret_map(&mock));
+    server.stop().await;
+}
+
+/// A sign-in that the agent asked for with `/manage` and the setup's other
+/// device approved, which started it.
+struct Managed<'a> {
+    setup: &'a Setup,
+    api: &'a Api,
+    /// The tool call that waits for the end of the flow.
+    call: JoinHandle<Result<String, Fault>>,
+    approval: i64,
+    flow: Flow,
+    /// Where the native app serves the callback; `None` for a browser.
+    port: Option<u16>,
+}
+
+impl<'a> Managed<'a> {
+    /// Asks for the sign-in to server `id` in the setup's turn and approves
+    /// it in the app on `port` or in a browser.
+    async fn start(setup: &'a Setup, api: &'a Api, id: &str, port: Option<u16>) -> Self {
+        let body = json!({ "op": "start", "id": id });
+        let request = json!({ "op": "change_mcp_oauth", "body": body });
+        let asked = Asked::new(setup, &request).await;
+        Self::approve(setup, api, id, asked, port).await
+    }
+
+    /// Approves `asked`, the sign-in to server `id`. The device gets the
+    /// link and the cookie at once, and the call goes on waiting.
+    async fn approve(
+        setup: &'a Setup,
+        api: &'a Api,
+        id: &str,
+        asked: Asked,
+        port: Option<u16>,
+    ) -> Self {
+        let Asked { call, approval } = asked;
+        let key = &setup.other.key;
+        let body = json!({ "approval_id": approval, "action": "approve", "values": {} });
+        let body = body.to_string();
+        let response = if let Some(port) = port {
+            let headers = app_headers(key, &port.to_string());
+            api.send_as(LAN, "POST", MANAGE, &headers, &body).await
+        } else {
+            let headers = [
+                "Content-Type: application/json".to_owned(),
+                format!("Authorization: Bearer {key}"),
+                format!("Origin: {}", api.origin()),
+            ];
+            api.send("POST", MANAGE, &headers, &body).await
+        };
+        assert_eq!(response.status, 200, "{response:?}");
+        response.assert_security_headers();
+        let answer: Value = serde_json::from_str(&response.body).expect("JSON answer");
+        let url = &answer["private"]["url"];
+        assert_eq!(answer, json!({ "ok": true, "private": { "url": url } }));
+        let flow = api.started(id, &response, url);
+        let managed = Self {
+            setup,
+            api,
+            call,
+            approval,
+            flow,
+            port,
+        };
+        let redirect = managed.flow.param("redirect_uri");
+        assert_eq!(redirect, Some(managed.redirect_uri()));
+        managed.waits("only approved").await;
+        managed
+    }
+
+    fn redirect_uri(&self) -> String {
+        self.port.map_or_else(|| self.api.redirect_uri(), loopback)
+    }
+
+    /// The user agrees at the provider; answers the redirect's query.
+    async fn agree(&self) -> String {
+        self.api.approve_at(&self.flow, &self.redirect_uri()).await
+    }
+
+    /// The query of a redirect after the user refused at the provider.
+    fn refusal(&self) -> String {
+        format!("error=access_denied&state={}", self.flow.state())
+    }
+
+    /// The redirect arrives with `query` where the flow was started, with its
+    /// cookie; whether that connected the server.
+    async fn redirect(&self, query: &str) -> bool {
+        let cookie = Some(self.flow.cookie.as_str());
+        match self.port {
+            Some(port) => {
+                let key = &self.setup.other.key;
+                self.api.relay(key, port, query, cookie).await.status == 200
+            }
+            None => self.api.callback(query, cookie).await == CONNECTED,
+        }
+    }
+
+    /// The outcomes logged for the approval: kind and text.
+    async fn outcomes(&self) -> Vec<(String, String)> {
+        let log = self.setup.log().await;
+        log.into_iter()
+            .filter(|(kind, approval, ..)| {
+                *approval == self.approval && matches!(kind.as_str(), "result" | "error")
+            })
+            .map(|(kind, .., text)| (kind, text))
+            .collect()
+    }
+
+    /// Asserts that the call still waits after `what`.
+    async fn waits(&self, what: &str) {
+        assert!(self.outcomes().await.is_empty(), "{what}");
+        assert!(!self.call.is_finished(), "{what}");
+    }
+
+    /// What the call ends with.
+    async fn answer(&mut self) -> Result<String, Fault> {
+        tokio::time::timeout(WAIT, &mut self.call)
+            .await
+            .expect("the sign-in's call ends in time")
+            .expect("the sign-in's call")
+    }
+
+    /// Asserts that the call ends with `expected` and is logged so, once.
+    async fn ends(&mut self, what: &str, expected: Result<&str, Fault>) {
+        assert_eq!(self.answer().await, expected.map(str::to_owned), "{what}");
+        self.stays(what, expected).await;
+    }
+
+    /// Asserts that `expected` is still the call's only logged outcome.
+    async fn stays(&self, what: &str, expected: Result<&str, Fault>) {
+        let (kind, text) = match expected {
+            Ok(_) => ("result", "ok"),
+            Err(fault) => ("error", fault.code()),
+        };
+        let logged = [(kind.to_owned(), text.to_owned())];
+        assert_eq!(self.outcomes().await, logged, "{what}");
+    }
+}
+
+/// The messages and turns of the setup's chat so far.
+async fn turns(setup: &Setup) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM croffle.events \
+         WHERE session_id = $1 AND kind IN ('user', 'ai_started')",
+    )
+    .bind(setup.session)
+    .fetch_one(setup.pool())
+    .await
+    .expect("count turns")
+}
+
+/// A sign-in the agent asks for with `/manage` starts for the device that
+/// approves it: at the native app's port when the app names it with the
+/// approval, never at one the agent names. The model learns no URL, only
+/// that the sign-in connected, once that device handed in its redirect.
+async fn managed_rules(base: &str) {
+    let mut setup = start().await;
+    permit(&setup, setup.bot, true).await;
+    setup.turn = caused(&setup, setup.session, &[setup.bot], "user").await[0];
+    let api = Api::new(setup.harness.addr(), base);
+    let id = register(&setup, "Locked", &format!("{base}/mcp"), Value::Null).await;
+    let key = setup.other.key.as_str();
+    let request = |extra: Value| {
+        let mut body = json!({ "op": "start", "id": id });
+        for (name, value) in extra.as_object().expect("fields") {
+            body[name] = value.clone();
+        }
+        json!({ "op": "change_mcp_oauth", "body": body })
+    };
+    let approve = async |approval: i64, headers: &[String]| {
+        let body = json!({ "approval_id": approval, "action": "approve", "values": {} });
+        api.send_as(LAN, "POST", MANAGE, headers, &body.to_string())
+            .await
+    };
+    let app = app_headers(key, &APP_PORT.to_string());
+    // The same device in a browser, which names no port.
+    let browser = &app[..2];
+
+    let hits = api.hits().await;
+    for (request, headers, status, fault) in [
+        (request(json!({})), browser, 403, Fault::Forbidden),
+        (
+            request(json!({ "port": APP_PORT })),
+            browser,
+            400,
+            Fault::Invalid,
+        ),
+        (
+            request(json!({ "redirect_uri": loopback(APP_PORT + 1) })),
+            &app[..],
+            400,
+            Fault::Invalid,
+        ),
+    ] {
+        let asked = Asked::new(&setup, &request).await;
+        let response = approve(asked.approval, headers).await;
+        assert_eq!(response.status, status, "{request}: {response:?}");
+        assert_eq!(finished(asked.call).await, Err(fault), "{request}");
+    }
+
+    // The port is for a sign-in alone and never comes from a page: neither
+    // approval uses up the request.
+    let bots = Asked::new(&setup, &json!({ "op": "bots" })).await;
+    let response = approve(bots.approval, &app).await;
+    assert_refused("another operation", &response, INVALID);
+    assert_eq!(setup.approval(bots.approval).await.0, "pending");
+    assert_eq!(approve(bots.approval, browser).await.status, 200);
+    assert!(finished(bots.call).await.is_ok());
+    let asked = Asked::new(&setup, &request(json!({}))).await;
+    for page in [
+        format!("Origin: http://{LAN}"),
+        "Sec-Fetch-Site: same-origin".to_owned(),
+    ] {
+        let headers = [&app[..], &[page]].concat();
+        let response = approve(asked.approval, &headers).await;
+        assert_refused("a page's approval", &response, FORBIDDEN);
+        assert_eq!(setup.approval(asked.approval).await.0, "pending");
+    }
+    assert_eq!(api.hits().await, hits, "refusals contact nothing");
+
+    // The flow is the approving device's, not that of the turn. What does
+    // not complete it does not end the call either.
+    let mut sign_in = Managed::approve(&setup, &api, &id, asked, Some(APP_PORT)).await;
+    let query = sign_in.agree().await;
+    let flow = &sign_in.flow;
+    let cookie = Some(flow.cookie.as_str());
+    let wrong_cookie = format!("{COOKIE}{id}={}", "A".repeat(43));
+    let wrong_state = query.replace(&flow.state(), &"A".repeat(flow.state().len()));
+    let turn = setup.device.key.as_str();
+    for (what, key, port, query, cookie) in [
+        ("the turn's device", turn, APP_PORT, &query, cookie),
+        ("another port", key, APP_PORT + 1, &query, cookie),
+        ("no cookie", key, APP_PORT, &query, None),
+        (
+            "a wrong cookie",
+            key,
+            APP_PORT,
+            &query,
+            Some(wrong_cookie.as_str()),
+        ),
+        ("a wrong state", key, APP_PORT, &wrong_state, cookie),
+    ] {
+        let response = api.relay(key, port, query, cookie).await;
+        assert_refused(what, &response, FORBIDDEN);
+        sign_in.waits(what).await;
+    }
+    assert_eq!(api.callback(&query, cookie).await, FAILED);
+    sign_in.waits("a browser's callback").await;
+    let (hits, _) = api.seen().await;
+    assert!(token_requests(&hits).is_empty(), "{hits:?}");
+    api.relay(key, APP_PORT, &query, cookie)
+        .await
+        .assert_json(200, r#"{"ok":true}"#);
+    sign_in.ends("the app's redirect", Ok(SIGNED_IN)).await;
+    assert_eq!(api.outcome(key, &id).await, "connected");
+    assert_eq!(api.outcome(&setup.device.key, &id).await, Value::Null);
+
+    let (hits, secrets) = api.seen().await;
+    assert_eq!(token_requests(&hits).len(), 1, "{hits:?}");
+    finish_clean(setup, &api, &secrets).await;
+}
+
+/// The call of a sign-in ends with exactly the flow its approval started, in
+/// the app or in a browser, and the same turn then uses the server. A
+/// refusal, a cancelled or replaced flow, and the end of the turn end it
+/// without that, and nothing that arrives later changes its outcome.
+async fn managed_ends(base: &str) {
+    let mut setup = start().await;
+    permit(&setup, setup.bot, true).await;
+    setup.store_approvals(setup.bot, &["mcp_setup"]).await;
+    setup.turn = caused(&setup, setup.session, &[setup.bot], "user").await[0];
+    let api = Api::new(setup.harness.addr(), base);
+    let key = setup.other.key.as_str();
+    let id = register(&setup, "Locked", &format!("{base}/mcp"), Value::Null).await;
+    let alt = register(&setup, "Alt", &format!("{base}/alt"), Value::Null).await;
+    let main = Turn::main(&setup);
+    let started = turns(&setup).await;
+    let app = Some(APP_PORT);
+    let hi = json!({ "text": "hi" });
+
+    for (port, token) in [(app, "access-2"), (None, "access-4")] {
+        let mut sign_in = Managed::start(&setup, &api, &id, port).await;
+        // Another server, signed in to from Settings on the same device.
+        let other = api.start(key, &alt, Some(PUBLIC_CLIENT), None).await;
+        assert_eq!(api.connect(&other).await, CONNECTED);
+        sign_in.waits("another server's sign-in").await;
+        let query = sign_in.agree().await;
+        let state = sign_in.flow.state();
+        let wrong = query.replace(&state, &"A".repeat(state.len()));
+        assert!(!sign_in.redirect(&wrong).await);
+        sign_in.waits("a wrong state").await;
+        assert!(sign_in.redirect(&query).await);
+        sign_in.ends("connected", Ok(SIGNED_IN)).await;
+        // The turn that waited goes on with the account.
+        assert_eq!(
+            ask(&setup, main, &call(&id, "echo", &hi)).await,
+            Ok(echo(&hi, token))
+        );
+
+        // The same redirect again ends neither call.
+        let mut next = Managed::start(&setup, &api, &id, port).await;
+        assert!(!sign_in.redirect(&query).await);
+        sign_in.stays("a replay", Ok(SIGNED_IN)).await;
+        next.waits("the replay of an earlier redirect").await;
+
+        // Refused by the user, by its issuer, or at the token endpoint.
+        assert!(!next.redirect(&next.refusal()).await);
+        next.ends("a denial", Err(Fault::Unavailable)).await;
+        for (from, to) in [("iss=", "iss=x"), ("code=", "code=x")] {
+            let mut refused = Managed::start(&setup, &api, &id, port).await;
+            let query = refused.agree().await;
+            assert!(!refused.redirect(&query.replace(from, to)).await);
+            refused.ends(to, Err(Fault::Unavailable)).await;
+            assert!(!refused.redirect(&query).await);
+            refused.stays(to, Err(Fault::Unavailable)).await;
+        }
+
+        // Cancelled by its device alone, or with the server's grant.
+        for op in ["cancel", "disconnect"] {
+            let mut ended = Managed::start(&setup, &api, &id, port).await;
+            let query = ended.agree().await;
+            api.op(&setup.device.key, "cancel", &id).await;
+            ended.waits("another device's cancel").await;
+            api.op(key, op, &id).await;
+            ended.ends(op, Err(Fault::Conflict)).await;
+            assert!(!ended.redirect(&query).await);
+            ended.stays(op, Err(Fault::Conflict)).await;
+        }
+    }
+
+    // Replaced from Settings, whose own sign-in tells the turn nothing, and
+    // by the turn's next request.
+    let mut replaced = Managed::start(&setup, &api, &id, app).await;
+    let query = replaced.agree().await;
+    let settings = api.start(key, &id, None, None).await;
+    replaced.ends("replaced", Err(Fault::Conflict)).await;
+    assert!(!replaced.redirect(&query).await);
+    assert_eq!(api.connect(&settings).await, CONNECTED);
+    replaced.stays("replaced", Err(Fault::Conflict)).await;
+    let mut first = Managed::start(&setup, &api, &id, app).await;
+    let mut second = Managed::start(&setup, &api, &id, app).await;
+    first.ends("asked again", Err(Fault::Conflict)).await;
+    second.waits("the end of the flow it replaced").await;
+    assert!(second.redirect(&second.agree().await).await);
+    second.ends("the newer one", Ok(SIGNED_IN)).await;
+    first.stays("asked again", Err(Fault::Conflict)).await;
+
+    // The server is removed.
+    let mut gone = Managed::start(&setup, &api, &alt, app).await;
+    let query = gone.agree().await;
+    changed(&setup.harness, key, &remove(&alt)).await;
+    gone.ends("removed", Err(Fault::Conflict)).await;
+    assert!(!gone.redirect(&query).await);
+
+    // The turn is stopped or loses its lease. Its sign-in may still finish,
+    // but the turn does not come back for it.
+    for (what, stopped, lease) in [("stopped", true, HOUR), ("expired", false, -1.0)] {
+        let mut late = Managed::start(&setup, &api, &id, app).await;
+        let query = late.agree().await;
+        setup.update(setup.turn, stopped, lease).await;
+        setup.events.notify();
+        late.ends(what, Err(Fault::Conflict)).await;
+        late.redirect(&query).await;
+        late.stays(what, Err(Fault::Conflict)).await;
+        setup.update(setup.turn, false, HOUR).await;
+    }
+    let mut dropped = Managed::start(&setup, &api, &id, app).await;
+    let query = dropped.agree().await;
+    dropped.call.abort();
+    assert!((&mut dropped.call).await.is_err(), "the call was dropped");
+    dropped.redirect(&query).await;
+    assert!(dropped.outcomes().await.is_empty(), "nobody waited");
+
+    // The approving device is revoked.
+    let mut revoked = Managed::start(&setup, &api, &id, app).await;
+    let query = revoked.agree().await;
+    Auth::new(setup.pool().clone())
+        .revoke(setup.other.id)
+        .await
+        .expect("revoke");
+    assert_eq!(revoked.answer().await, Err(Fault::Unauthorized));
+    assert!(!revoked.redirect(&query).await);
+
+    assert_eq!(turns(&setup).await, started, "no message and no new turn");
+    let (_, secrets) = api.seen().await;
+    finish_clean(setup, &api, &secrets).await;
+}
+
+#[tokio::test]
+async fn an_approved_sign_in_ends_its_own_waiting_call_alone() {
+    if let Ok(base) = std::env::var(CHILD_BASE) {
+        return managed_ends(&base).await;
+    }
+    let (mock, server, base) = mocks().await;
+    let output = in_child(
+        "an_approved_sign_in_ends_its_own_waiting_call_alone",
+        &[
+            (ENDPOINTS, Some(&listed(&base))),
+            (KEY, Some(&fresh_key())),
+            (CHILD_BASE, Some(&base)),
+        ],
+    )
+    .await;
+    assert_secret_free("the engine's output", &output, &secret_map(&mock));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn an_approved_sign_in_uses_the_approving_apps_port_alone() {
+    if let Ok(base) = std::env::var(CHILD_BASE) {
+        return managed_rules(&base).await;
+    }
+    let (mock, server, base) = mocks().await;
+    let output = in_child(
+        "an_approved_sign_in_uses_the_approving_apps_port_alone",
         &[
             (ENDPOINTS, Some(&listed(&base))),
             (KEY, Some(&fresh_key())),
@@ -1962,7 +2809,7 @@ async fn bearer_rules(base: &str) {
 
     // A manual approval is bound to the grant it was asked under: a
     // disconnect during the wait refuses the call before any request.
-    setup.store_approvals(main.bot, &["commands"]).await;
+    setup.store_approvals(main.bot, &["mcp"]).await;
     let waiting = json!({ "text": "waiting" });
     let task = spawn(&setup, main, &call(&locked, "echo", &waiting));
     let approval = setup.pending(main.turn, 0).await;
