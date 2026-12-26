@@ -1124,7 +1124,8 @@ sheet from the bottom, which a swipe down closes too. App accounts work the
 same way there, with their label and "Disconnect"; in a wider window they
 open in the list itself.
 
-Nodes are short rows at every width. "Details" and "Edit access", or
+Each paired node has a card showing its status and access. Cards sit side
+by side when there’s room. "Details" and "Edit access", or
 "Review" while a node waits for approval, each open in a window over the
 list, on a phone in a sheet from the bottom. Permissions and bots chosen
 there count only once you press "Save access" or "Approve node".

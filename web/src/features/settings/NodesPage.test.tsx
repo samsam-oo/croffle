@@ -55,8 +55,8 @@ beforeEach(() => {
   window.history.replaceState(null, "", LIST);
 });
 
-/** A node's row. The list is out of reach while a dialog is open. */
-function row(name: string): HTMLElement {
+/** A node's card. The list is out of reach while a dialog is open. */
+function card(name: string): HTMLElement {
   return screen.getByRole("group", { name });
 }
 
@@ -65,7 +65,7 @@ function listBehind(): HTMLElement {
   return screen.getByRole("list", { name: "Nodes", hidden: true });
 }
 
-/** What each button of a row opens, by the start of its title. */
+/** What each button of a card opens, by the start of its title. */
 const TITLES = {
   Details: "Details",
   "Edit access": "Edit access",
@@ -74,10 +74,10 @@ const TITLES = {
 type Opener = keyof typeof TITLES;
 
 function opener(name: string, button: Opener): HTMLElement {
-  return within(row(name)).getByRole("button", { name: button });
+  return within(card(name)).getByRole("button", { name: button });
 }
 
-/** The dialog that `button` in the row of `name` opens. */
+/** The dialog that `button` in the card of `name` opens. */
 function dialogOf(name: string, button: Opener): HTMLElement {
   return screen.getByRole("dialog", { name: `${TITLES[button]} · ${name}` });
 }
@@ -133,7 +133,7 @@ describe("node grants", () => {
     const pending = { id: 7, scopes: 0, online: true, name: "Studio" };
     const engine = fakeEngine([pending]);
     const { rerender } = render(<NodesPage engine={engine} />);
-    const node = row("Studio");
+    const node = card("Studio");
     expect(node).toHaveTextContent("Pending approval");
     expect(node).not.toHaveTextContent(/online|offline/i);
 
@@ -157,7 +157,7 @@ describe("node grants", () => {
       <NodesPage engine={{ ...engine, nodes: [{ ...pending, scopes: 5 }] }} />,
     );
     await listShown();
-    const approved = row("Studio");
+    const approved = card("Studio");
     expect(approved).toHaveTextContent("Approved");
     expect(allowedScopes(approved)).toEqual(["Shell", "Screen"]);
     // The Review button is gone; the one in its place takes the focus.
@@ -221,7 +221,7 @@ describe("node grants", () => {
       { id: 3, scopes: 23, effective: 23, supported: 31, online: true },
     ]);
     render(<NodesPage engine={engine} />);
-    expect(allowedScopes(row("Unnamed node"))).toEqual([
+    expect(allowedScopes(card("Unnamed node"))).toEqual([
       "Shell",
       "Files",
       "Screen",
@@ -250,7 +250,7 @@ describe("node grants", () => {
       const { rerender } = render(<NodesPage engine={engine} />);
       const hint = /not offering MCP/;
       const short = "Not available: MCP";
-      expect(row("Unnamed node")).toHaveTextContent(short);
+      expect(card("Unnamed node")).toHaveTextContent(short);
       // The list keeps to the short form.
       expect(screen.queryByText(hint)).not.toBeInTheDocument();
       const dialog = await openDialog(user, "Unnamed node", view);
@@ -276,7 +276,7 @@ describe("node grants", () => {
     render(
       <NodesPage engine={fakeEngine([{ id: 2, scopes: 0, online: false }])} />,
     );
-    expect(row("Unnamed node")).toHaveTextContent("Offline");
+    expect(card("Unnamed node")).toHaveTextContent("Offline");
     const review = within(await openDialog(user, "Unnamed node", "Review"));
     for (const name of ["Shell", "Files", "Screen"]) {
       await user.click(review.getByRole("checkbox", { name }));
@@ -301,7 +301,7 @@ describe("node grants", () => {
       />,
     );
     await listShown();
-    expect(allowedScopes(row("Unnamed node"))).toEqual(["Shell", "Files"]);
+    expect(allowedScopes(card("Unnamed node"))).toEqual(["Shell", "Files"]);
     await waitFor(() => {
       expect(opener("Unnamed node", "Edit access")).toHaveFocus();
     });
@@ -331,7 +331,7 @@ describe("node grants", () => {
       />,
     );
     await listShown();
-    expect(allowedScopes(row("Unnamed node"))).toEqual(["Screen"]);
+    expect(allowedScopes(card("Unnamed node"))).toEqual(["Screen"]);
     expect(engine.grant).not.toHaveBeenCalled();
     await openDialog(user, "Unnamed node", "Edit access");
     expect(screen.getByRole("checkbox", { name: "Screen" })).toBeChecked();
@@ -826,7 +826,7 @@ describe("node links", () => {
       <NodesPage engine={{ ...engine, nodes: [{ ...studio, scopes: 4 }] }} />,
     );
     await listShown();
-    expect(allowedScopes(row("Studio"))).toEqual(["Screen"]);
+    expect(allowedScopes(card("Studio"))).toEqual(["Screen"]);
   });
 });
 
@@ -894,9 +894,9 @@ describe("a node linked with the device that set it up", () => {
     const note =
       "Not allowed or not available on that computer, so still off: Shell.";
     const short = "Not available: Shell";
-    expect(row("Studio")).toHaveTextContent(short);
+    expect(card("Studio")).toHaveTextContent(short);
     // Paired by hand, it may lack a scope for other reasons.
-    expect(row("Attic")).not.toHaveTextContent(short);
+    expect(card("Attic")).not.toHaveTextContent(short);
     for (const view of ["Details", "Edit access"] as const) {
       const attic = await openDialog(user, "Attic", view);
       expect(within(attic).queryByText(note)).not.toBeInTheDocument();
@@ -979,7 +979,7 @@ describe("node list", () => {
         )}
       />,
     );
-    expect(row("Unnamed node (2)")).toHaveTextContent("Pending approval");
+    expect(card("Unnamed node (2)")).toHaveTextContent("Pending approval");
     const details = within(
       await openDialog(user, "Unnamed node (1)", "Details"),
     );
@@ -998,7 +998,7 @@ describe("node list", () => {
     expect(document.body.innerHTML).not.toMatch(/9081[78]/);
   });
 
-  it("keeps each row to two buttons, whatever is open", async () => {
+  it("keeps each card to two buttons, whatever is open", async () => {
     const user = userEvent.setup();
     const engine = fakeEngine(
       [
@@ -1152,7 +1152,7 @@ describe("node list", () => {
     );
     // The list says only what is out of the ordinary.
     expect(
-      within(row("studio.example")).queryByText("Online"),
+      within(card("studio.example")).queryByText("Online"),
     ).not.toBeInTheDocument();
     expect(screen.queryByText("192.0.2.4")).not.toBeInTheDocument();
     const seen = await openDialog(user, "studio.example", "Details");
@@ -1180,7 +1180,7 @@ describe("node list", () => {
     expect(within(quiet).getByText("No connection recorded")).toBeVisible();
   });
 
-  it("revokes only after confirming and keeps focus when the row leaves", async () => {
+  it("revokes only after confirming and keeps focus when the card leaves", async () => {
     const user = userEvent.setup();
     const nodes = [
       { id: 3, scopes: 7, online: true, name: "Studio" },

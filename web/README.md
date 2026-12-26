@@ -38,7 +38,7 @@ floats over the open chat, showing a node's desktop or a bot's browser
 ([ADR 0071](../docs/adr/0071-nodes-in-settings-and-a-floating-screen.md)
 and [ADR 0082](../docs/adr/0082-one-screen-for-computer-and-browser.md),
 proposed). `src/features/screen/` holds the floating screen and the "Add
-node" dialog, `src/features/settings/` the Nodes page, a list of short rows
+node" dialog, `src/features/settings/` the Nodes page, a grid of cards
 whose details and access open one at a time in a dialog, on a phone in a
 sheet. In the former,
 `ScreenPanel.tsx` is the "Screen" button, the view on standby before

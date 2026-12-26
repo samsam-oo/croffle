@@ -1,19 +1,25 @@
-import { CircleAlert, FolderSync, ShieldCheck } from "lucide-react";
-import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
-
 import {
-  Button,
-  cn,
-  SettingsGroup,
-  SettingsRow,
-  SettingsSection,
-} from "../../ui";
+  Bot as BotIcon,
+  CircleAlert,
+  FolderSync,
+  Monitor,
+  ShieldCheck,
+} from "lucide-react";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+  type RefObject,
+} from "react";
+
+import { Button, cn, SettingsGroup, SettingsSection } from "../../ui";
 import type { NodeInfo } from "../connection";
 import { botLabels } from "../labels";
 import { BROWSER, FILES, MCP, SCREEN, SHELL } from "../screen/scopes";
 import type { Access } from "../settings/mcp";
 import { botCount } from "../settings/McpPage";
-import { BotChoices, ScopeChoices, scopeNames } from "../settings/NodeFields";
+import { BotChoices, ScopeChoices, ScopeTags } from "../settings/NodeFields";
 import { Problem } from "../settings/Problem";
 import {
   HOME_PROBLEM,
@@ -85,7 +91,7 @@ function Problems({
     starts && computer?.home_available === false ? HOME_PROBLEM : null;
   if (home === null && problem === null && failure === null) return null;
   return (
-    <div className="flex min-w-0 gap-2 px-3 py-1 wrap-anywhere">
+    <div className="flex min-w-0 gap-2 wrap-anywhere">
       <CircleAlert
         aria-hidden="true"
         className="mt-0.5 size-4 shrink-0 text-destructive"
@@ -279,7 +285,15 @@ function AllowedBots({
   readonly bots: Computer["bots"];
 }) {
   if (access === null || access.length === 0) {
-    return botCount(access?.length ?? null);
+    return (
+      <span className="flex min-h-6 items-center gap-1 text-sm">
+        <BotIcon
+          aria-hidden="true"
+          className="size-4 shrink-0 text-muted-foreground"
+        />
+        {botCount(access?.length ?? null)}
+      </span>
+    );
   }
   // Number missing names alongside real ones, including a bot actually
   // called "Unknown bot". Keep roster order even for a single allowed bot.
@@ -293,14 +307,43 @@ function AllowedBots({
     ]);
   }
   return (
-    <ul className="inline" aria-label="Allowed bots">
-      {access.map((id, index) => (
-        <li key={id} className="inline wrap-anywhere">
-          {index === 0 ? null : ", "}
+    <ul className="flex flex-wrap gap-1" aria-label="Allowed bots">
+      {access.map((id) => (
+        <li
+          key={id}
+          className="
+            min-w-0 rounded-sm bg-input px-2 py-1 text-xs font-medium
+            wrap-anywhere
+          "
+        >
           <bdi>{labels.get(id)}</bdi>
         </li>
       ))}
     </ul>
+  );
+}
+
+function AccessGroup({
+  label,
+  wide = false,
+  children,
+}: {
+  readonly label: string;
+  readonly wide?: boolean;
+  readonly children: ReactNode;
+}) {
+  const labelId = useId();
+  return (
+    <div
+      role="group"
+      aria-labelledby={labelId}
+      className={cn("flex min-w-0 flex-col gap-1", wide && "sm:col-span-2")}
+    >
+      <span id={labelId} className="text-xs font-medium text-muted-foreground">
+        {label}
+      </span>
+      {children}
+    </div>
   );
 }
 
@@ -328,36 +371,46 @@ function Shared({
   const local = granted & ~scopes;
   const unavailable = allowed & ~usable;
   return (
-    <div
-      className="
-        text-sm leading-normal font-normal wrap-anywhere text-muted-foreground
-      "
-    >
-      <p>
-        <span>{known ? "Current access" : "Saved access"}</span>:{" "}
-        {usable === 0 ? "None" : scopeNames(usable).join(", ")}
-      </p>
-      {unavailable === 0 ? null : (
-        <p>
-          <span>Unavailable now</span>: {scopeNames(unavailable).join(", ")}
-        </p>
-      )}
-      {withheld === 0 ? null : (
-        <p>
-          <span>Off on the server</span>: {scopeNames(withheld).join(", ")}
-        </p>
-      )}
-      {local === 0 ? null : (
-        <p>
-          <span>Off on this computer</span>: {scopeNames(local).join(", ")}
-        </p>
-      )}
-      {allowed === 0 ? null : (
-        <div>
-          Bot access: <AllowedBots access={access} bots={bots} />
+    <>
+      <div
+        className="
+          grid gap-3 text-sm
+          sm:grid-cols-3
+        "
+      >
+        <AccessGroup label={known ? "Current access" : "Saved access"} wide>
+          {usable === 0 ? "None" : <ScopeTags scopes={usable} />}
+        </AccessGroup>
+        {allowed === 0 ? null : (
+          <AccessGroup label="Bot access">
+            <AllowedBots access={access} bots={bots} />
+          </AccessGroup>
+        )}
+      </div>
+      {unavailable === 0 && withheld === 0 && local === 0 ? null : (
+        <div
+          className="
+            flex min-w-0 flex-wrap gap-x-6 gap-y-2 rounded-lg bg-warning/10 p-3
+          "
+        >
+          {unavailable === 0 ? null : (
+            <AccessGroup label="Unavailable now">
+              <ScopeTags scopes={unavailable} />
+            </AccessGroup>
+          )}
+          {withheld === 0 ? null : (
+            <AccessGroup label="Off on the server">
+              <ScopeTags scopes={withheld} />
+            </AccessGroup>
+          )}
+          {local === 0 ? null : (
+            <AccessGroup label="Off on this computer">
+              <ScopeTags scopes={local} />
+            </AccessGroup>
+          )}
         </div>
       )}
-    </div>
+    </>
   );
 }
 
@@ -422,13 +475,7 @@ export function ThisComputer({
   let action: ReactNode;
   if (running) {
     action = (
-      <Button
-        key="stop"
-        size="sm"
-        variant="secondary"
-        aria-busy={stopping}
-        onClick={node.stop}
-      >
+      <Button key="stop" size="sm" aria-busy={stopping} onClick={node.stop}>
         {stopping ? "Stopping…" : "Stop node"}
       </Button>
     );
@@ -462,75 +509,102 @@ export function ThisComputer({
 
   return (
     <SettingsSection id={id} title="This computer" busy={checking && !running}>
-      <SettingsGroup>
-        <SettingsRow
-          label={
-            <span role="status" className="flex items-center gap-2">
+      <SettingsGroup layout="list">
+        <div
+          className="
+            flex min-w-0 flex-col gap-3 rounded-xl bg-surface-raised p-4
+          "
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex min-w-0 flex-1 basis-1/2 items-center gap-3">
               <span
                 aria-hidden="true"
-                className={cn(
-                  "h-2 w-2 shrink-0 rounded-full forced-color-adjust-none",
-                  shown?.dot ?? "bg-idle",
-                )}
-              />
-              <span className="sr-only">Node: </span>
-              {status}
-            </span>
-          }
-          description={text === "" ? undefined : text}
-          control={action}
-        />
-        {overview ? (
-          <>
-            <SettingsRow
-              label={
-                <Shared
-                  computer={computer}
-                  online={state === "ready" || state === "busy"}
-                />
-              }
-              control={
-                <Button
-                  ref={trigger}
-                  variant={review ? "default" : "ghost"}
-                  size="sm"
-                  disabled={locked}
-                  onClick={() => {
-                    node.edit(true);
-                  }}
+                className="
+                  flex h-10 w-10 shrink-0 items-center justify-center rounded-lg
+                  bg-input text-foreground
+                "
+              >
+                <Monitor className="size-5" />
+              </span>
+              <div className="min-w-0 wrap-anywhere">
+                <span
+                  role="status"
+                  className="
+                    flex items-center gap-2 text-base font-semibold
+                    text-foreground
+                  "
                 >
-                  {review ? "Review access" : "Change access"}
-                </Button>
-              }
-            />
-            {screen ? (
-              <ScreenNotice
-                setup={setup}
-                disabled={locked}
-                onReview={() => {
-                  focusScreen.current = true;
-                  node.edit(true);
-                }}
-              />
-            ) : null}
-          </>
-        ) : null}
-        {form ? (
-          <div className="flex min-w-0 flex-col gap-3 px-3 py-2">
-            <AccessForm
-              node={node}
-              computer={computer}
-              choices={choices}
-              setup={setup}
-              permissions={permissions}
-              screen={screenSetup}
-            />
-            <Problems node={node} starts />
-            <AccessActions node={node} computer={computer} choices={choices} />
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "h-2 w-2 shrink-0 rounded-full forced-color-adjust-none",
+                      shown?.dot ?? "bg-idle",
+                    )}
+                  />
+                  <span className="sr-only">Node: </span>
+                  {status}
+                </span>
+                {text === "" ? null : (
+                  <p className="text-sm text-muted-foreground">{text}</p>
+                )}
+              </div>
+            </div>
+            {action === undefined ? null : (
+              <div className="ml-auto flex flex-row-reverse flex-wrap gap-2">
+                {action}
+                {overview ? (
+                  <Button
+                    ref={trigger}
+                    variant="secondary"
+                    size="sm"
+                    disabled={locked}
+                    onClick={() => {
+                      node.edit(true);
+                    }}
+                  >
+                    {review ? "Review access" : "Change access"}
+                  </Button>
+                ) : null}
+              </div>
+            )}
           </div>
-        ) : (
-          <Problems node={node} starts={!running} />
-        )}
+          {overview ? (
+            <Shared
+              computer={computer}
+              online={state === "ready" || state === "busy"}
+            />
+          ) : null}
+          {overview && screen ? (
+            <ScreenNotice
+              setup={setup}
+              disabled={locked}
+              onReview={() => {
+                focusScreen.current = true;
+                node.edit(true);
+              }}
+            />
+          ) : null}
+          {form ? (
+            <>
+              <AccessForm
+                node={node}
+                computer={computer}
+                choices={choices}
+                setup={setup}
+                permissions={permissions}
+                screen={screenSetup}
+              />
+              <Problems node={node} starts />
+              <AccessActions
+                node={node}
+                computer={computer}
+                choices={choices}
+              />
+            </>
+          ) : (
+            <Problems node={node} starts={!running} />
+          )}
+        </div>
       </SettingsGroup>
     </SettingsSection>
   );
