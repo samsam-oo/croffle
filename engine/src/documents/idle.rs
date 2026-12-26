@@ -857,6 +857,8 @@ fn prove(proposed: Proposed, turns: &[Turn], memory: &str) -> Option<Fact> {
         topic,
         until: search::date(proposed.until).ok()?,
         replaces: proposed.replaces,
+        strength: None,
+        merge: Vec::new(),
     })
 }
 

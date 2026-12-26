@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import {
+  Button,
   SettingsGroup,
   SettingsRow,
   SettingsSection,
@@ -8,10 +9,9 @@ import {
 } from "../../ui";
 import { botPanelHref, LEARNING_ID } from "../settings/botPanels";
 import { SwitchRow, TextRow } from "../settings/ChannelRows";
-import { Problem } from "../settings/Problem";
 import type { ApprovalMode } from "./approvalPolicy";
+import { Ideas, ZoneSelect } from "./DreamIdeas";
 import {
-  loadIdeas,
   MAX_SKILL_STEPS,
   MIN_SKILL_STEPS,
   parseSkillSteps,
@@ -36,80 +36,6 @@ const HOURS = Array.from({ length: 24 }, (_, value) => ({
   label: `${String(value).padStart(2, "0")}:00`,
 }));
 
-/** Mounted only while Dream is on. Reopening the page fetches fresh ideas. */
-function Ideas({
-  engineKey,
-  botId,
-}: {
-  readonly engineKey: string;
-  readonly botId: number;
-}) {
-  const [attempt, retry] = useState(0);
-  const [ideas, setIdeas] = useState<string[] | "loading" | "failed">(
-    "loading",
-  );
-  useEffect(() => {
-    let current = true;
-    let timer: number | undefined;
-    loadIdeas(engineKey, botId).then(
-      (batch) => {
-        if (!current) return;
-        const remaining = batch === null ? 0 : batch.expires - Date.now();
-        if (batch === null || remaining <= 0) {
-          setIdeas([]);
-          return;
-        }
-        setIdeas(batch.ideas);
-        timer = window.setTimeout(() => {
-          setIdeas([]);
-        }, remaining);
-      },
-      () => {
-        if (current) setIdeas("failed");
-      },
-    );
-    return () => {
-      current = false;
-      window.clearTimeout(timer);
-    };
-  }, [engineKey, botId, attempt]);
-
-  return (
-    <SettingsRow
-      label="Ideas"
-      control={null}
-      description={
-        ideas === "failed" ? (
-          <Problem
-            onRetry={() => {
-              setIdeas("loading");
-              retry(attempt + 1);
-            }}
-          >
-            Could not load ideas.
-          </Problem>
-        ) : ideas === "loading" ? (
-          "Loading ideas…"
-        ) : ideas.length === 0 ? (
-          "No ideas in the last 24 hours."
-        ) : (
-          <>
-            Suggestions only. The bot never acts on them. They disappear after
-            24 hours.
-            <ul className="list-disc pl-5 text-foreground">
-              {ideas.map((idea, index) => (
-                <li key={index} className="wrap-anywhere">
-                  {idea}
-                </li>
-              ))}
-            </ul>
-          </>
-        )
-      }
-    />
-  );
-}
-
 /** Changes save the whole policy, including choices currently disabled. */
 export function Learning({
   settings,
@@ -124,6 +50,9 @@ export function Learning({
   readonly skillsApproval: ApprovalMode | null;
 }) {
   const { snapshot, store } = settings;
+  const [localZone] = useState(
+    () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+  );
   const learning = shownPolicy(snapshot, botId);
   const saved = snapshot.stored?.get(botId);
   const sending = snapshot.edits.get(botId)?.sending;
@@ -158,7 +87,7 @@ export function Learning({
             label="Dream"
             description={
               learning.memory
-                ? "Compares chats with the same person to spot patterns, update memories and suggest ideas. Uses at most one extra model call a day."
+                ? "Compares conversations with the same person to spot patterns, update memories and suggest ideas. One review a day, with up to two extra attempts if it fails."
                 : "Paused. Turn on Learn memories to let this bot compare chats."
             }
             checked={learning.dream}
@@ -168,11 +97,11 @@ export function Learning({
             }}
           />
           <SettingsRow
-            label="Dream hour (UTC)"
-            description="Reviews start at or after this time, once the bot is idle."
+            label="Dream hour"
+            description="Starts at or after this hour when the bot is idle. Failed reviews can retry after 15 minutes, then 30 minutes."
             control={
               <SettingsSelect
-                aria-label="Dream hour (UTC)"
+                aria-label="Dream hour"
                 value={learning.dream_hour}
                 options={HOURS}
                 disabled={!learning.memory || !learning.dream}
@@ -185,12 +114,51 @@ export function Learning({
               />
             }
           />
+          <SettingsRow
+            label="Dream time zone"
+            description={
+              <div className="flex flex-col items-start gap-1">
+                <span className="wrap-anywhere">
+                  This device: {localZone}. Changing zones keeps the same hour.
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="max-w-full whitespace-normal"
+                  disabled={
+                    !learning.memory ||
+                    !learning.dream ||
+                    learning.dream_zone === localZone
+                  }
+                  onClick={() => {
+                    store.change(botId, { ...learning, dream_zone: localZone });
+                  }}
+                >
+                  Use my local time
+                </Button>
+              </div>
+            }
+            control={
+              <ZoneSelect
+                label="Dream time zone"
+                zone={learning.dream_zone}
+                disabled={!learning.memory || !learning.dream}
+                onChange={(dream_zone) => {
+                  store.change(botId, { ...learning, dream_zone });
+                }}
+              />
+            }
+          />
           {learning.memory &&
           learning.dream &&
           saved?.memory &&
           saved.dream &&
           (!sending || (sending.memory && sending.dream)) ? (
-            <Ideas engineKey={engineKey} botId={botId} />
+            <Ideas
+              engineKey={engineKey}
+              botId={botId}
+              zone={learning.dream_zone}
+            />
           ) : null}
           <SwitchRow
             label="Learn skills"

@@ -1,9 +1,10 @@
 //! Dream looks across chats, independently of Capture and Skill Learning.
-//! The day is reserved before the model runs, but only a successful review
-//! moves the cursor. A crash or a failed write therefore costs at most one
-//! attempt that UTC day and leaves the turns for the next one.
+//! Reserve an attempt before calling out. Only a successful review closes
+//! the bot's local day and advances past the window it actually covered.
 
+mod related;
 mod review;
+mod window;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -11,21 +12,25 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
-use tokio::time::{self, MissedTickBehavior};
+use tokio::time::{self, Instant, MissedTickBehavior};
 
-use super::{Actor, CLAIM, authorize, consolidate, newest, speaker, topics};
+use super::{Actor, CLAIM, MAX_ATTEMPTS, RETRY, authorize, consolidate, newest, topics};
 use crate::Fault;
 use crate::ai::Ai;
 use crate::events::Events;
 use crate::settings;
 
 const POLL: Duration = Duration::from_secs(10 * 60);
-const CHAT_BYTES: usize = 4000;
-const TOTAL_BYTES: usize = 40000;
+
+/// A window without a pair can gain one on a new reply, a change of
+/// position, or a change of zone that separates two local dates.
+type Empty = HashMap<i64, (i64, i64, String)>;
 
 #[derive(Serialize)]
 pub(super) struct Sample {
     pub(super) session: i64,
+    pub(super) episode: i64,
+    pub(super) fresh: bool,
     pub(super) source: i64,
     pub(super) speaker: Option<String>,
     pub(super) user: String,
@@ -35,16 +40,18 @@ pub(super) struct Sample {
 struct Claim {
     bot: i64,
     token: i64,
-    latest: i64,
+    deadline: Instant,
+    retry_secs: Option<f64>,
+    /// The actor names the newest reply, not necessarily in this window.
     actor: Actor,
+    covered: i64,
     version: i64,
     memory: String,
+    titles: Vec<String>,
     turns: Vec<Sample>,
-    prompt: String,
 }
 
-/// Check at startup and every ten minutes. A window without a pair cannot
-/// gain one until there is a new reply; remember only its newest cursor.
+/// Check at startup and every ten minutes.
 pub async fn worker(pool: PgPool, events: Events, ai: Ai) {
     let mut empty = HashMap::new();
     let mut tick = time::interval(POLL);
@@ -63,12 +70,7 @@ pub async fn pass(pool: &PgPool, events: &Events, ai: &Ai) -> Result<usize, Faul
     scan(pool, events, ai, &mut HashMap::new()).await
 }
 
-async fn scan(
-    pool: &PgPool,
-    events: &Events,
-    ai: &Ai,
-    empty: &mut HashMap<i64, i64>,
-) -> Result<usize, Fault> {
+async fn scan(pool: &PgPool, events: &Events, ai: &Ai, empty: &mut Empty) -> Result<usize, Fault> {
     sqlx::query(
         "INSERT INTO croffle.dream_reviews (bot_id) SELECT id FROM croffle.bots \
          ON CONFLICT (bot_id) DO NOTHING",
@@ -77,8 +79,7 @@ async fn scan(
     .await?;
     let bots: Vec<i64> = sqlx::query_scalar(
         "SELECT bot_id FROM croffle.dream_reviews \
-         WHERE (last_day IS NULL OR last_day < (now() AT TIME ZONE 'UTC')::date) \
-           AND (claim IS NULL OR claim_expires < now()) ORDER BY bot_id",
+         WHERE claim IS NULL OR claim_expires <= now() ORDER BY bot_id",
     )
     .fetch_all(pool)
     .await?;
@@ -99,18 +100,22 @@ async fn attempt(
     events: &Events,
     ai: &Ai,
     bot: i64,
-    empty: &mut HashMap<i64, i64>,
+    empty: &mut Empty,
 ) -> Result<bool, Fault> {
-    let Some(claim) = prepare(pool, bot, empty).await? else {
+    let Some(mut claim) = prepare(pool, bot, empty).await? else {
         return Ok(false);
     };
-    if let Err(fault) = run(pool, events, ai, &claim).await {
+    if let Err(fault) = run(pool, events, ai, &mut claim).await {
+        // Count a normal failure's backoff from the failure. An expired
+        // lease already has a retry time, and a switch may have revoked it.
         sqlx::query(
-            "UPDATE croffle.dream_reviews SET claim = NULL, claim_expires = NULL \
-             WHERE bot_id = $1 AND claim = $2",
+            "UPDATE croffle.dream_reviews SET claim = NULL, claim_expires = NULL, \
+                 retry_at = statement_timestamp() + make_interval(secs => $3) \
+             WHERE bot_id = $1 AND claim = $2 AND claim_expires > statement_timestamp()",
         )
         .bind(bot)
         .bind(claim.token)
+        .bind(claim.retry_secs)
         .execute(pool)
         .await?;
         return Err(fault);
@@ -120,42 +125,49 @@ async fn attempt(
 
 /// Hold the learning policy stable through selection and reservation, never
 /// through a model call. A toggle meanwhile takes away the token.
-async fn prepare(
-    pool: &PgPool,
-    bot: i64,
-    empty: &mut HashMap<i64, i64>,
-) -> Result<Option<Claim>, Fault> {
+async fn prepare(pool: &PgPool, bot: i64, empty: &mut Empty) -> Result<Option<Claim>, Fault> {
     let mut tx = pool.begin().await?;
     settings::lock_learning(&mut tx, bot).await?;
     let policy = settings::learning(&mut *tx, bot).await?;
     if !policy.dream_enabled() {
         return Ok(None);
     }
-    let due: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT since, cursor FROM croffle.dream_reviews \
-         WHERE bot_id = $1 AND extract(hour FROM now() AT TIME ZONE 'UTC') >= $2::bigint \
-           AND (last_day IS NULL OR last_day < (now() AT TIME ZONE 'UTC')::date) \
-           AND (claim IS NULL OR claim_expires < now()) \
+    // A NULL retry time on a used day closes it, including after a
+    // successful NO_CHANGE. A new local date starts with a fresh budget.
+    let due: Option<(i64, i64, i32)> = sqlx::query_as(
+        "SELECT since, cursor, CASE WHEN last_day = wall::date THEN attempts + 1 ELSE 1 END \
+         FROM croffle.dream_reviews CROSS JOIN (SELECT now() AT TIME ZONE $3 AS wall) clock \
+         WHERE bot_id = $1 AND extract(hour FROM wall) >= $2::bigint \
+           AND (last_day IS NULL OR last_day < wall::date \
+                OR (last_day = wall::date AND attempts < $4 AND retry_at <= now())) \
+           AND (claim IS NULL OR claim_expires <= now()) \
            AND NOT EXISTS (SELECT 1 FROM croffle.sessions WHERE bot_id = $1 \
                AND members = '{}' AND NOT channel_only \
                AND (ai_turn IS NOT NULL OR lease_expires > now()))",
     )
     .bind(bot)
     .bind(policy.dream_hour)
+    .bind(&policy.dream_zone)
+    .bind(MAX_ATTEMPTS)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((since, cursor)) = due else {
+    let Some((since, cursor, attempt)) = due else {
         return Ok(None);
     };
     let Some((latest, device)) = newest(&mut *tx, bot).await? else {
         return Ok(None);
     };
-    if latest <= cursor || empty.get(&bot) == Some(&latest) {
+    if latest <= cursor
+        || empty.get(&bot).is_some_and(|(start, end, zone)| {
+            *start == cursor && *end == latest && *zone == policy.dream_zone
+        })
+    {
         return Ok(None);
     }
-    let mut turns = samples(&mut tx, bot, since, cursor, latest).await?;
+    let (turns, covered) =
+        window::samples(&mut tx, bot, since, cursor, latest, &policy.dream_zone).await?;
     if turns.is_empty() {
-        empty.insert(bot, latest);
+        empty.insert(bot, (cursor, latest, policy.dream_zone));
         return Ok(None);
     }
     let actor = Actor::Idle {
@@ -173,119 +185,72 @@ async fn prepare(
     .fetch_one(&mut *tx)
     .await?;
     let titles = topics(&mut *tx, bot).await?;
-    let prompt = fit(&memory, &titles, &mut turns)?;
+    // Reserve the retry too: a crash spends the attempt but cannot lose
+    // the window. Don't carry a selection across midnight or a clock fold.
+    let retry_secs = (attempt < MAX_ATTEMPTS).then_some(RETRY.as_secs_f64() * f64::from(attempt));
+    let deadline = Instant::now() + CLAIM;
     let token = sqlx::query_scalar(
         "UPDATE croffle.dream_reviews SET claim = nextval('croffle.idle_claims'), \
              claim_expires = statement_timestamp() + make_interval(secs => $2), \
-             last_day = (statement_timestamp() AT TIME ZONE 'UTC')::date \
-         WHERE bot_id = $1 AND extract(hour FROM statement_timestamp() AT TIME ZONE 'UTC') \
-             >= $3::bigint RETURNING claim",
+             last_day = wall::date, attempts = $5, \
+             retry_at = statement_timestamp() + make_interval(secs => $6) \
+         FROM (SELECT statement_timestamp() AT TIME ZONE $4 AS wall) clock \
+         WHERE bot_id = $1 AND extract(hour FROM wall) >= $3::bigint \
+           AND wall::date = (now() AT TIME ZONE $4)::date RETURNING claim",
     )
     .bind(bot)
     .bind(CLAIM.as_secs_f64())
     .bind(policy.dream_hour)
+    .bind(&policy.dream_zone)
+    .bind(attempt)
+    .bind(retry_secs)
     .fetch_optional(&mut *tx)
     .await?;
+    let Some(token) = token else {
+        return Ok(None);
+    };
     tx.commit().await?;
-    Ok(token.map(|token| Claim {
+    Ok(Some(Claim {
         bot,
         token,
-        latest,
+        deadline,
+        retry_secs,
         actor,
+        covered,
         version,
         memory,
+        titles,
         turns,
-        prompt,
     }))
 }
 
-/// Rank conversations, not individual turns: one busy chat cannot hide all
-/// the others. Discord answers use their own conversation's channel-only
-/// session and the sender of the exchange. A shared thread is still just
-/// one session. Only a speaker with two different sessions can contribute.
-async fn samples(
-    tx: &mut Transaction<'_, Postgres>,
-    bot: i64,
-    since: i64,
-    cursor: i64,
-    latest: i64,
-) -> Result<Vec<Sample>, Fault> {
-    type Row = (i64, i64, Option<String>, String, String);
-    let rows: Vec<Row> = sqlx::query_as(concat!(
-        "WITH eligible AS NOT MATERIALIZED (SELECT n.* FROM ",
-        turns!("$1", "$2", "$3", "$4", ""),
-        " n CROSS JOIN (SELECT CASE WHEN $3::bigint = $2::bigint THEN \
-               floor(extract(epoch FROM now() - interval '168 hours') * 1000)::bigint \
-               ELSE 0 END AS cutoff) window_start \
-         WHERE n.created_at_ms >= cutoff AND n.requested_at_ms >= cutoff \
-           AND n.request ~ '\\S' AND n.reply ~ '\\S'), \
-         heads AS (SELECT session, sender, max(source) AS latest FROM eligible \
-                   GROUP BY session, sender), \
-         ranked AS (SELECT *, count(*) OVER (PARTITION BY sender) AS chats, \
-                       max(latest) OVER (PARTITION BY sender) AS newest FROM heads), \
-         chosen AS (SELECT * FROM ranked WHERE chats >= 2 \
-                    ORDER BY newest DESC, latest DESC LIMIT 20) \
-         SELECT c.session, t.source, c.sender, left(t.request, 1500), left(t.reply, 500) \
-         FROM chosen c CROSS JOIN LATERAL ( \
-             SELECT e.source, e.request, e.reply, row_number() OVER (ORDER BY e.source DESC) AS pos \
-             FROM eligible e WHERE e.session = c.session AND e.sender IS NOT DISTINCT FROM c.sender \
-             ORDER BY e.source DESC LIMIT 4) t \
-         ORDER BY t.pos, c.newest DESC, c.latest DESC",
-    ))
-    .bind(bot)
-    .bind(since)
-    .bind(cursor)
-    .bind(latest)
-    .fetch_all(&mut **tx)
-    .await?;
-    let mut turns = Vec::new();
-    let mut remaining = TOTAL_BYTES;
-    let mut budgets = HashMap::new();
-    for (session, source, sender, mut user, mut assistant) in rows {
-        let budget = budgets.entry(session).or_insert(CHAT_BYTES);
-        let available = remaining.min(*budget);
-        if available < 4 {
-            continue;
-        }
-        user.truncate(user.floor_char_boundary(available.min(1500)));
-        assistant.truncate(assistant.floor_char_boundary((available - user.len()).min(500)));
-        let bytes = user.len() + assistant.len();
-        *budget -= bytes;
-        remaining -= bytes;
-        turns.push(Sample {
-            session,
-            source,
-            speaker: sender.map(|id| speaker(&id)),
-            user,
-            assistant,
-        });
-    }
-    Ok(turns)
-}
-
-/// JSON escaping can expand even an in-budget transcript. Keep the exact
-/// shortened user text for quote checks, without adding synthetic ellipses.
-fn fit(memory: &str, mut titles: &[String], turns: &mut Vec<Sample>) -> Result<String, Fault> {
+/// JSON escaping can expand even an in-budget transcript. Keep every
+/// selected source, and validate against exactly the shortened data sent.
+/// In the worst case even MEMORY needs trimming: send only complete lines.
+fn fit(
+    memory: &mut String,
+    mut titles: &[String],
+    mut related: &[String],
+    turns: &mut [Sample],
+) -> Result<String, Fault> {
     let mut limit = 1500;
     loop {
-        match review::prompt(memory, titles, turns) {
-            Err(Fault::Invalid) if limit > 64 => limit /= 2,
-            // Even MEMORY and titles can expand. Keep at least the leading
-            // pair, the newest two chats of the most recent speaker.
-            Err(Fault::Invalid) if !titles.is_empty() => {
-                titles = &[];
-                continue;
+        match review::prompt(memory, titles, related, turns) {
+            Err(Fault::Invalid) if limit <= 375 && !titles.is_empty() => titles = &[],
+            Err(Fault::Invalid) if limit <= 375 && !related.is_empty() => related = &[],
+            Err(Fault::Invalid) if limit > 64 => {
+                limit /= 2;
+                for turn in &mut *turns {
+                    turn.user.truncate(turn.user.floor_char_boundary(limit));
+                    turn.assistant
+                        .truncate(turn.assistant.floor_char_boundary(limit / 3));
+                }
             }
-            Err(Fault::Invalid) if turns.len() > 2 => {
-                turns.truncate((turns.len() / 2).max(2));
-                continue;
+            Err(Fault::Invalid) if !memory.is_empty() => {
+                let end = memory.floor_char_boundary(memory.len() / 2);
+                memory.truncate(memory[..end].rfind('\n').unwrap_or(0));
             }
             result => return result,
-        }
-        for turn in &mut *turns {
-            turn.user.truncate(turn.user.floor_char_boundary(limit));
-            turn.assistant
-                .truncate(turn.assistant.floor_char_boundary(limit / 3));
         }
     }
 }
@@ -321,43 +286,66 @@ async fn check(
     }
 }
 
-async fn run(pool: &PgPool, events: &Events, ai: &Ai, claim: &Claim) -> Result<(), Fault> {
+/// Check again after retrieval, then again when filing. Ideas and
+/// NO_CHANGE depend on the version the model saw just as facts do.
+async fn guarded(pool: &PgPool, claim: &Claim) -> Result<Transaction<'static, Postgres>, Fault> {
     let bot = claim.bot;
-    let answer = ai.review(pool, bot, &claim.prompt).await?;
-    let (facts, ideas) = review::parse(&answer, &claim.memory, &claim.turns)?;
     let mut tx = pool.begin().await?;
     settings::lock_learning(&mut tx, bot).await?;
     if !settings::learning(&mut *tx, bot).await?.dream_enabled() {
         return Err(Fault::Conflict);
     }
     check(pool, &mut tx, bot, claim.actor, &claim.turns).await?;
-    let held = sqlx::query(
-        "UPDATE croffle.dream_reviews SET cursor = $3, ideas = $4, \
-             ideas_until = CASE WHEN cardinality($4::text[]) > 0 THEN now() + interval '24 hours' END, \
-             claim = NULL, claim_expires = NULL \
-         WHERE bot_id = $1 AND claim = $2 AND claim_expires > now()",
+    sqlx::query(
+        "SELECT 1 FROM croffle.dream_reviews r JOIN croffle.bot_contexts c USING (bot_id) \
+         JOIN croffle.documents d ON d.id = c.memory_document_id \
+         WHERE r.bot_id = $1 AND r.claim = $2 AND r.claim_expires > statement_timestamp() \
+           AND d.version = $3 FOR SHARE OF d",
     )
     .bind(bot)
     .bind(claim.token)
-    .bind(claim.latest)
+    .bind(claim.version)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Fault::Conflict)?;
+    Ok(tx)
+}
+
+async fn ask(pool: &PgPool, ai: &Ai, claim: &mut Claim) -> Result<String, Fault> {
+    let related = if claim.titles.is_empty() {
+        Vec::new()
+    } else {
+        related::context(pool, claim.bot, &claim.turns).await?
+    };
+    let prompt = fit(&mut claim.memory, &claim.titles, &related, &mut claim.turns)?;
+    guarded(pool, claim).await?.commit().await?;
+    ai.review(pool, claim.bot, &prompt).await
+}
+
+async fn run(pool: &PgPool, events: &Events, ai: &Ai, claim: &mut Claim) -> Result<(), Fault> {
+    let bot = claim.bot;
+    // Account fallback and retrieval together must not outlive the lease.
+    let answer = time::timeout_at(claim.deadline, ask(pool, ai, claim))
+        .await
+        .map_err(|_| Fault::Unavailable)??;
+    let (facts, ideas) = review::parse(&answer, &claim.memory, &claim.turns)?;
+    let mut tx = guarded(pool, claim).await?;
+    let held = sqlx::query(
+        "UPDATE croffle.dream_reviews SET cursor = $3, ideas = $4, \
+             ideas_until = CASE WHEN cardinality($4::text[]) > 0 THEN now() + interval '24 hours' END, \
+             claim = NULL, claim_expires = NULL, retry_at = NULL \
+         WHERE bot_id = $1 AND claim = $2 AND claim_expires > statement_timestamp()",
+    )
+    .bind(bot)
+    .bind(claim.token)
+    .bind(claim.covered)
     .bind(&ideas)
     .execute(&mut *tx)
     .await?;
     if held.rows_affected() == 0 {
         return Err(Fault::Conflict);
     }
-    if facts.is_empty() {
-        // Ideas and NO_CHANGE also depend on the version the model saw.
-        sqlx::query(
-            "SELECT 1 FROM croffle.bot_contexts c JOIN croffle.documents d \
-             ON d.id = c.memory_document_id WHERE c.bot_id = $1 AND d.version = $2 FOR SHARE OF d",
-        )
-        .bind(bot)
-        .bind(claim.version)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(Fault::Conflict)?;
-    } else {
+    if !facts.is_empty() {
         let mut sources: Vec<_> = facts
             .iter()
             .flat_map(|fact| fact.sources.iter().copied())
@@ -381,4 +369,34 @@ async fn run(pool: &PgPool, events: &Events, ai: &Ai, claim: &Claim) -> Result<(
         "dream finished"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai;
+
+    #[test]
+    fn escaping_cannot_drop_the_end_of_a_reserved_window() {
+        let mut memory = format!("Keep this line.\n{}", "\u{1f}".repeat(8176));
+        let mut turns: Vec<_> = (0..80)
+            .map(|i| Sample {
+                session: i / 4 + 1,
+                episode: i / 4 + 1,
+                source: i + 1,
+                fresh: true,
+                speaker: None,
+                user: format!("turn {i}: {}", "\u{1f}".repeat(360)),
+                assistant: "\u{1f}".repeat(125),
+            })
+            .collect();
+        let prompt = fit(&mut memory, &[], &[], &mut turns).expect("fits");
+        assert!(prompt.len() <= ai::MAX_PROMPT);
+        let data: serde_json::Value =
+            serde_json::from_str(prompt.lines().last().expect("data")).expect("JSON");
+        assert_eq!(data["memory"], "Keep this line.");
+        assert_eq!(data["turns"][79]["source"], 80);
+        assert_eq!(data["turns"][79]["user"], turns[79].user);
+        assert!(turns[79].user.starts_with("turn 79: "));
+    }
 }

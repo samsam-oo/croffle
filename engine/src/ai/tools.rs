@@ -801,6 +801,7 @@ async fn doc(
         .get("offset")
         .and_then(Value::as_i64)
         .unwrap_or_default();
+    let recall = documents::Recall::requested(op, &request);
     let outcome = documents::execute(
         context.pool,
         context.events,
@@ -824,17 +825,24 @@ async fn doc(
             return Err(Fault::Limited);
         }
         guard::check(&text)?;
-        Ok((changed, text))
+        Ok((changed, text, answer))
     });
     match &outcome {
-        Ok((Some(changed), _)) => record(context, device, approval, Ok(changed)).await?,
-        Ok((None, _)) if role.is_some() || op == "context" => {
+        Ok((Some(changed), ..)) => record(context, device, approval, Ok(changed)).await?,
+        Ok((None, ..)) if role.is_some() || op == "context" => {
             record(context, device, approval, Ok("ok")).await?;
         }
-        Ok((None, _)) => {}
+        Ok((None, ..)) => {}
         Err(fault) => record(context, device, approval, Err(*fault)).await?,
     }
-    outcome.map(|(_, text)| text)
+    let (_, text, answer) = outcome?;
+    if let Some(recall) = recall
+        && let Err(fault) = recall.record(context.pool, context.bot, &answer).await
+    {
+        // A failure to record usage must not take the document away.
+        tracing::warn!(%fault, "could not record a document recall");
+    }
+    Ok(text)
 }
 
 /// A document the agent keeps as its memory.

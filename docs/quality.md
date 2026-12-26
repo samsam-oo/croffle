@@ -846,6 +846,27 @@ understand a screen stays unverified until people are tested with it.
 - No test without an assertion, and no test that merely mirrors the
   implementation.
 
+### Dream checks
+
+Use isolated workspaces, synthetic conversations, a fake CLI and controlled
+timestamps ([ADR 0164](adr/0164-dream-evidence-and-ideas.md), proposed).
+
+- Check UTC upgrades, local midnight and clock changes, a failed or
+  interrupted review, retry delays and the daily limit across restarts,
+  toggles and zone edits. A stale review must not write or skip a batch.
+- Cover one long chat, a busy chat beside a quiet one, overflow, historical
+  evidence without new quotes, Discord sender and MEMORY boundaries, and
+  the permanent exclusion of chats with private notes. Inspect what reaches
+  the embedding service and model with and without semantic search.
+- Check source preservation, changed and uncited lines, and archival with
+  and without new evidence or an explicit retrieval. Prompt inclusion
+  alone must not count as recall.
+- In bot settings check both screen sizes, explicit zone selection,
+  snooze, dismissal, cancelled forms, expired and replayed requests and
+  concurrent devices. Only confirmation may create one schedule or one
+  disabled skill. Check schedule delivery, normal tool approvals, and
+  revocation of the confirming device.
+
 ### Android pairing and push
 
 From `native/`, run `node --test android/setup.test.mjs`. After

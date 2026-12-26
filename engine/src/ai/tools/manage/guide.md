@@ -73,7 +73,7 @@ Each `op` with its `body`:
 - `set_ai` `{"bot_id":n,"steps":[{"provider":"codex"|"claude","account_id":n,"model":"…","effort"?:"…","fast"?:true}]}`
 - `set_helper` `{"account_id":n|null,"model":"…"}`
 - `set_approvals` `{"bot_id":n,"approvals":{"commands":m,"computer":m,"channels":m,"soul":m,"skills":m,"schedules":m,"bots":m,"mcp":m,"mcp_setup":m}}`
-- `set_learning` `{"bot_id":n,"learning":{"memory":true|false,"skills":true|false,"skill_steps":n,"auto_enable":true|false,"dream":true|false,"dream_hour":n}}`
+- `set_learning` `{"bot_id":n,"learning":{"memory":true|false,"skills":true|false,"skill_steps":n,"auto_enable":true|false,"dream":true|false,"dream_hour":n,"dream_zone":"…"}}`
 
 How they work:
 
@@ -96,12 +96,13 @@ How they work:
   and "MCP setup" under Settings > Bot settings > the bot > Access. Setting
   "Approval mode" there to Auto leaves "MCP setup" as it is: only its own row
   turns it on.
-- `set_learning` needs all six: read `learning` first and change only what the
+- `set_learning` needs all seven: read `learning` first and change only what the
   user named. `memory` files lasting facts from quiet direct chats and answered
   Discord messages in MEMORY and documents and tidies them. With `memory` on,
-  `dream` compares chats for patterns and changes once a day at or after
-  `dream_hour` (0 to 23 UTC, default 3). Ideas are for the user alone in Bot
-  settings, not actions. On Discord both reviews need the connection's rules
+  `dream` compares conversations for patterns and changes daily at or after
+  `dream_hour` (0 to 23, default 3) in `dream_zone` (IANA name such as
+  `"Asia/Seoul"`, default `"UTC"`). Only the user can see and act on ideas
+  in Bot settings. On Discord both reviews need the connection's rules
   to share memory with the sender. `skills` drafts skills after `skill_steps`
   (3 to 100) successful tool steps in a direct chat or a Discord conversation.
   All three reviews use extra model calls.

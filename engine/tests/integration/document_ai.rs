@@ -16,6 +16,7 @@
 mod capture;
 mod dream;
 mod guides;
+mod ideas;
 mod learning;
 mod services;
 mod thread;

@@ -23,7 +23,7 @@
 //! (see [`crate::notifications`]), `GET /api/ai`,
 //! `POST /api/ai/accounts`, `POST /api/ai/rename`, `POST /api/ai/settings`,
 //! `GET`/`POST /api/ai/helper`, `GET`/`POST /api/ai/approvals`,
-//! `GET`/`POST /api/ai/learning`, `GET /api/ai/dreams`,
+//! `GET`/`POST /api/ai/learning`, `GET`/`POST /api/ai/dreams`,
 //! `GET`/`POST /api/ai/permissions`, and
 //! `POST /api/ai/remove` (see [`crate::ai::data`]), `POST /api/ai/models`
 //! (see [`crate::ai::catalog`]), `POST /api/ai/login`
@@ -58,6 +58,7 @@
 //! [`MAX_JSON_BYTES`] except for `/api/documents`, bounded by
 //! [`MAX_DOCUMENT_BYTES`], `/api/manage`, bounded by [`MAX_MANAGE_BYTES`],
 //! `/api/ai/settings`, bounded by [`MAX_AI_SETTINGS_BYTES`],
+//! `/api/ai/dreams`, bounded by [`MAX_IDEA_BYTES`],
 //! `/api/chat/tree`, bounded by [`MAX_TREE_BYTES`], `/api/notifications`
 //! and `/api/notifications/web`,
 //! bounded by [`MAX_NOTIFICATIONS_BYTES`], `/api/mcp`, bounded by
@@ -137,6 +138,8 @@ pub const MAX_DOCUMENT_BYTES: usize = 128 * 1024;
 /// steps of the longest provider, account IDs, models, and efforts, all in
 /// Fast mode) fits.
 pub const MAX_AI_SETTINGS_BYTES: usize = 128 * 1024;
+/// Largest `POST /api/ai/dreams` body, including an escaped skill draft.
+pub const MAX_IDEA_BYTES: usize = 64 * 1024;
 /// Largest accepted JSON request body of `POST /api/chat/tree`, in bytes:
 /// a group chat of the most members with the longest IDs and title fits.
 pub const MAX_TREE_BYTES: usize = 4 * 1024;
@@ -591,7 +594,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/ai/dreams",
-            get(account(ai::data::dreams)).fallback(method_not_allowed),
+            get(account(ai::data::dreams))
+                .post(account(ai::data::ideas::handle))
+                .fallback(method_not_allowed),
         )
         .route(
             "/api/ai/permissions",
@@ -1008,6 +1013,8 @@ fn body_limit(path: &str) -> Option<usize> {
         Some(MAX_MANAGE_BYTES)
     } else if path == "/api/ai/settings" {
         Some(MAX_AI_SETTINGS_BYTES)
+    } else if path == "/api/ai/dreams" {
+        Some(MAX_IDEA_BYTES)
     } else if path == "/api/chat/tree" {
         Some(MAX_TREE_BYTES)
     } else if matches!(path, "/api/notifications" | "/api/notifications/web") {
@@ -1318,6 +1325,7 @@ mod tests {
             Some(&over)
         )));
         for (path, limit) in [
+            ("/api/ai/dreams", MAX_IDEA_BYTES),
             ("/api/mcp/oauth/callback", MAX_MCP_OAUTH_BYTES),
             ("/api/manage", MAX_MANAGE_BYTES),
             ("/api/notifications", MAX_NOTIFICATIONS_BYTES),
@@ -1358,7 +1366,6 @@ mod tests {
             "/mcp/oauth/connected",
             "/mcp/oauth/failed",
             "/api/notifications/binding",
-            "/api/ai/dreams",
             "/api/people/pending",
         ] {
             assert!(!accepts_body(&req(Method::GET, path, Some("1"))), "{path}");

@@ -49,7 +49,7 @@ and a coarse client label), where revoking deletes the device and
 keeps only its number in history, and an agent-only `/schedule` tool
 for approved reminders and scheduled or recurring prompts (also by cron
 expression) delivered in
-the original chat (no UI, no push), with reminders that wake the bot
+the original chat (no schedule manager), with reminders that wake the bot
 for a check-back turn in that chat and an agent-only `/bots` tool for
 one-way messages and parallel delegation to other bots with one report
 turn on the results, and approval settings per bot (nine Auto or
@@ -378,10 +378,11 @@ the project owner has not accepted yet; it is not a requirement.
 | [0157](adr/0157-show-a-screenshot-the-ai-just-took-in-the-chat.md) | Show a screenshot the AI just took in the chat | proposed; a direct way to show a screenshot the user asked for in the chat, stored there, user-directed 2026-12-24 after a bot made 138 `/run` calls, apparently to copy one off a node; `{"screenshot":n}` as an entry of `/images`, only the newest picture of the same reply, no approval of its own, the faults, and the guidance drafted; every other screenshot still never stored; amends 0113 items 8 and 10, 0086 item 10, and a rejected alternative of 0148; not run with a real AI CLI |
 | [0158](adr/0158-tool-call-bursts-and-chat-rendering.md) | Tool call bursts and chat rendering | proposed; fix both excessive calls and chat stutter, user-directed; 8 calls at once, stop on refusal 3 or consecutive fault 4, render rows only on opening and group live tool updates about every 200 ms drafted; supersedes 0156 in part |
 | [0159](adr/0159-independent-accounts.md) | Independent accounts and shared rooms | proposed; people and bots talking across accounts, private memory for reasoning, owner-written disclosure rules and asking the requester before contacting the owner user-directed 2026-12-26; a trusted host, single-use invitations, fixed roster, polling and a private inbox drafted; extends 0001, 0003, 0007, 0015, 0060, 0078 and 0104 item 4; one account per engine superseded by 0163 (proposed); not verified with public hosting or a real AI CLI |
-| [0160](adr/0160-nightly-dream.md) | Nightly Dream across a bot's chats | proposed; independent nightly review across chats per bot endorsed 2026-12-26; 03:00 UTC, evidence rules and paired-device-only ideas for 24 hours drafted; extends 0090 and 0144, amends 0104 item 1 and supersedes the four-field policy in 0109 items 2 and 7 |
+| [0160](adr/0160-nightly-dream.md) | Nightly Dream across a bot's chats | proposed; independent nightly review across chats per bot endorsed 2026-12-26; extends 0090 and 0144, amends 0104 item 1 and supersedes the four-field policy in 0109 items 2 and 7; timing, evidence and read-only ideas superseded in part by 0164 |
 | [0161](adr/0161-android-pairing-and-push.md) | Android pairing and push | proposed; Android pairing and push requested 2026-12-26; fixed HTTPS engine, Keystore protection and FCM data messages through the separate gateway; supersedes the Android deferral in 0018 and 0107, extends 0121, 0127, 0130 and 0131; real device and delivery unverified |
 | [0162](adr/0162-one-frame-around-the-chat-pane.md) | One frame around the chat pane | proposed; user suggestion for the two-pane layout only; amends 0024 items 1 and 3 |
 | [0163](adr/0163-local-accounts-and-friends.md) | Local accounts, friends and shared chats | proposed; several users including the owner on one engine user-directed 2026-12-26; account-bound pairing, separate workspace databases, roles and local friendships with explicit bot sharing; supersedes 0001, 0007, 0016, 0060 and 0159 in part, extends 0074 |
+| [0164](adr/0164-dream-evidence-and-ideas.md) | Dream evidence and actions on ideas | proposed; local scheduling, retries, episodes, related topics, merging and retiring notes, and paired-device actions on ideas; supersedes 0160 in part and extends 0090, 0109 and the exception to 0104 item 1 |
 | [0165](adr/0165-people-and-node-controls.md) | People and Node controls | proposed; People beside Settings and a Node redesign including alerts requested 2026-12-26; separate app-owned review window drafted; supersedes 0146 item 3 in part |
 
 

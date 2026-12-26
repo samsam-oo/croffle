@@ -239,6 +239,7 @@ interface FakeLearning {
   memory: boolean;
   dream: boolean;
   dream_hour: number;
+  dream_zone: string;
   skills: boolean;
   skill_steps: number;
   auto_enable: boolean;
@@ -250,6 +251,7 @@ function learning(extra: Partial<FakeLearning> = {}): FakeLearning {
     memory: true,
     dream: true,
     dream_hour: 3,
+    dream_zone: "UTC",
     skills: true,
     skill_steps: 10,
     auto_enable: true,
@@ -257,7 +259,7 @@ function learning(extra: Partial<FakeLearning> = {}): FakeLearning {
   };
 }
 
-/** The engine's strict check of what a bot learns: all six fields only. */
+/** The engine's strict check of what a bot learns. */
 function engineLearning(value: unknown): value is FakeLearning {
   if (typeof value !== "object" || value === null) {
     return false;
@@ -266,6 +268,7 @@ function engineLearning(value: unknown): value is FakeLearning {
     memory,
     dream,
     dream_hour: hour,
+    dream_zone: zone,
     skills,
     skill_steps: steps,
     auto_enable: enable,
@@ -280,6 +283,8 @@ function engineLearning(value: unknown): value is FakeLearning {
     Number.isInteger(hour) &&
     hour >= 0 &&
     hour <= 23 &&
+    typeof zone === "string" &&
+    zone.length > 0 &&
     typeof steps === "number" &&
     Number.isInteger(steps) &&
     steps >= 3 &&
@@ -508,6 +513,32 @@ function handle(path: string, init: RequestInit): Response {
     }
     case "GET /api/ai/dreams":
       return json(200, { bots: server.dreams });
+    case "POST /api/ai/dreams": {
+      const batch = server.dreams.find(
+        (entry) => entry.bot_id === body?.["bot_id"],
+      );
+      const idea = body?.["idea"];
+      if (
+        body === null ||
+        batch === undefined ||
+        typeof idea !== "string" ||
+        !batch.ideas.includes(idea) ||
+        batch.expires_at_ms !== body["expires_at_ms"]
+      ) {
+        return json(409, { error: "conflict" });
+      }
+      if (body["cron"] === "invalid") return json(400, { error: "invalid" });
+      batch.ideas = batch.ideas.filter((entry) => entry !== idea);
+      if (batch.ideas.length === 0)
+        server.dreams = server.dreams.filter((entry) => entry !== batch);
+      if (body["op"] === "later") batch.expires_at_ms -= 1;
+      return json(
+        200,
+        body["op"] === "schedule" || body["op"] === "skill"
+          ? { ok: true, id: 42 }
+          : { ok: true },
+      );
+    }
     case "GET /api/ai/learning":
       return json(200, {
         bots: server.bots
@@ -4141,7 +4172,13 @@ type LearningSwitch =
 
 function dreamHour() {
   return within(learningSection()).getByRole("combobox", {
-    name: "Dream hour (UTC)",
+    name: "Dream hour",
+  });
+}
+
+function dreamZone() {
+  return within(learningSection()).getByRole("combobox", {
+    name: "Dream time zone",
   });
 }
 
@@ -4169,6 +4206,7 @@ function shownLearning(): FakeLearning {
     memory: learningSwitch("Learn memories").matches('[aria-checked="true"]'),
     dream: learningSwitch("Dream").matches('[aria-checked="true"]'),
     dream_hour: Number.parseInt(dreamHour().textContent, 10),
+    dream_zone: dreamZone().textContent,
     skills: learningSwitch("Learn skills").matches('[aria-checked="true"]'),
     skill_steps: Number(stepsField().value),
     auto_enable: learningSwitch("Turn on new skills").matches(
@@ -4203,6 +4241,32 @@ async function typeSteps(user: UserEvent, typed: string) {
 const MANUAL_HINT = "Skills is on Manual, so new skills wait as drafts too.";
 
 describe("automatic learning", () => {
+  it("keeps the saved IANA zone until explicitly using this device’s zone, without shifting the hour", async () => {
+    const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const original = local === "Asia/Seoul" ? "America/Denver" : "Asia/Seoul";
+    server.learning.set(1, learning({ dream_zone: original, dream_hour: 23 }));
+    const user = userEvent.setup();
+    const view = await showBot();
+    await learningShown();
+    expect(dreamZone()).toHaveTextContent(original);
+    expect(learningWrites()).toEqual([]);
+    await user.click(
+      within(learningSection()).getByRole("button", {
+        name: "Use my local time",
+      }),
+    );
+    await waitFor(() => {
+      expect(server.learning.get(1)).toEqual(
+        learning({ dream_zone: local, dream_hour: 23 }),
+      );
+    });
+    await chooseBot(view, "Second");
+    expect(dreamZone()).toHaveTextContent("UTC");
+    await chooseBot(view, "Helper");
+    expect(dreamZone()).toHaveTextContent(local);
+    expect(dreamHour()).toHaveTextContent("23:00");
+  });
+
   it("keeps the UTC hour through both switches, without loading ideas while paused", async () => {
     server.learning.set(1, learning({ memory: false, dream_hour: 0 }));
     const user = userEvent.setup();
@@ -4210,6 +4274,7 @@ describe("automatic learning", () => {
     await learningShown();
     expect(learningSwitch("Dream")).toBeDisabled();
     expect(dreamHour()).toBeDisabled();
+    expect(dreamZone()).toBeDisabled();
     expect(dreamHour()).toHaveTextContent("00:00");
     expect(server.calls.some(({ path }) => path === "/api/ai/dreams")).toBe(
       false,
@@ -4266,6 +4331,157 @@ describe("automatic learning", () => {
       await within(learningSection()).findByText("New idea."),
     ).toBeVisible();
     expect(learningWrites()).toEqual([]);
+  });
+
+  it("uses the refreshed batch for dismissal after Later, without changing the policy", async () => {
+    const expires = Date.now() + 8_000_000;
+    server.dreams = [
+      { bot_id: 1, ideas: ["First", "Second"], expires_at_ms: expires },
+    ];
+    const user = userEvent.setup();
+    await showBot();
+    const section = within(learningSection());
+    const first = await section.findByText("First");
+    const [later] = section.getAllByRole("button", { name: "Later (1 hour)" });
+    if (!later) throw new Error("Missing Later action");
+    await user.click(later);
+    await waitFor(() => {
+      expect(first).not.toBeInTheDocument();
+    });
+    await section.findByText("Second");
+    await user.click(
+      section.getByRole("button", { name: "Don’t suggest again" }),
+    );
+    await section.findByText("No ideas in the last 24 hours.");
+    expect(posts("/api/ai/dreams")).toEqual([
+      { bot_id: 1, idea: "First", expires_at_ms: expires, op: "later" },
+      { bot_id: 1, idea: "Second", expires_at_ms: expires - 1, op: "dismiss" },
+    ]);
+    expect(learningWrites()).toEqual([]);
+  });
+
+  it("keeps an invalid automation editable, then submits the explicit prompt only on confirmation", async () => {
+    const expires = Date.now() + 60_000;
+    const idea = "Send an update.";
+    server.dreams = [{ bot_id: 1, ideas: [idea], expires_at_ms: expires }];
+    const user = userEvent.setup();
+    await showBot();
+    const section = within(learningSection());
+    await user.click(
+      await section.findByRole("button", { name: "Create automation" }),
+    );
+    expect(
+      section.queryByRole("button", { name: "Later (1 hour)" }),
+    ).toBeNull();
+    const confirm = section.getByRole("button", { name: "Confirm automation" });
+    expect(confirm).toBeDisabled();
+    const prompt = section.getByRole("textbox", { name: "Prompt" });
+    const cron = section.getByRole("textbox", { name: "Cron expression" });
+    await user.type(prompt, "Summarize progress.");
+    await user.clear(cron);
+    await user.type(cron, "invalid");
+    expect(posts("/api/ai/dreams")).toEqual([]);
+    await user.click(confirm);
+    expect(await section.findByRole("alert")).toHaveTextContent("cron");
+    expect(prompt).toHaveValue("Summarize progress.");
+    await user.clear(cron);
+    await user.type(cron, "0 11 * * 1");
+    await user.click(confirm);
+    await section.findByText(
+      "Automation created for this bot’s primary direct chat.",
+    );
+    expect(posts("/api/ai/dreams").at(-1)).toEqual({
+      bot_id: 1,
+      idea,
+      expires_at_ms: expires,
+      op: "schedule",
+      text: "Summarize progress.",
+      cron: "0 11 * * 1",
+      zone: "UTC",
+    });
+  });
+
+  it("keeps skill edits local until confirmed and prevents a second submission while saving", async () => {
+    const expires = Date.now() + 60_000;
+    const idea = "Outline the plan.";
+    server.dreams = [{ bot_id: 1, ideas: [idea], expires_at_ms: expires }];
+    const user = userEvent.setup();
+    await showBot();
+    const section = within(learningSection());
+    await user.click(
+      await section.findByRole("button", { name: "Save skill draft" }),
+    );
+    const save = section.getByRole("button", { name: "Save disabled draft" });
+    expect(save).toBeDisabled();
+    await user.type(
+      section.getByRole("textbox", { name: "Skill title" }),
+      "Plan",
+    );
+    const summary = section.getByRole("textbox", { name: "Summary" });
+    fireEvent.change(summary, { target: { value: "계획".repeat(90) } });
+    const content = section.getByRole("textbox", { name: "Instructions" });
+    await user.clear(content);
+    await user.type(content, "List stops.");
+    await user.click(save);
+    expect(section.getByRole("alert")).toHaveTextContent("512 bytes");
+    await user.clear(summary);
+    await user.type(summary, "Itinerary");
+    expect(posts("/api/ai/dreams")).toEqual([]);
+    const release = hold("POST /api/ai/dreams");
+    try {
+      await user.click(save);
+      expect(save).toBeDisabled();
+      expect(posts("/api/ai/dreams")).toEqual([
+        {
+          bot_id: 1,
+          idea,
+          expires_at_ms: expires,
+          op: "skill",
+          title: "Plan",
+          summary: "Itinerary",
+          content: "List stops.",
+        },
+      ]);
+    } finally {
+      release();
+    }
+    await section.findByText("Skill draft saved and disabled.");
+    expect(learningWrites()).toEqual([]);
+  });
+
+  it("drops a draft on bot change, then reloads a stale idea instead of resubmitting it", async () => {
+    const expires = Date.now() + 60_000;
+    const idea = "Plan a trip.";
+    server.dreams = [{ bot_id: 1, ideas: [idea], expires_at_ms: expires }];
+    const user = userEvent.setup();
+    const view = await showBot();
+    await user.click(
+      await within(learningSection()).findByRole("button", {
+        name: "Save skill draft",
+      }),
+    );
+    await user.type(
+      within(learningSection()).getByRole("textbox", { name: "Skill title" }),
+      "Planning",
+    );
+    await chooseBot(view, "Second");
+    await within(learningSection()).findByText(
+      "No ideas in the last 24 hours.",
+    );
+    expect(within(learningSection()).queryByText(idea)).toBeNull();
+    expect(posts("/api/ai/dreams")).toEqual([]);
+    await chooseBot(view, "Helper");
+    const section = within(learningSection());
+    await section.findByText(idea);
+    server.dreams = [
+      { bot_id: 1, ideas: ["Updated."], expires_at_ms: expires + 1 },
+    ];
+    await user.click(
+      section.getByRole("button", { name: "Don’t suggest again" }),
+    );
+    await section.findByText("Updated.");
+    expect(section.queryByText(idea)).toBeNull();
+    expect(posts("/api/ai/dreams")).toHaveLength(1);
   });
 
   it("retries ideas separately without blocking or resaving learning settings", async () => {
