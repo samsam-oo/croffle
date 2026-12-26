@@ -1,4 +1,6 @@
 import type { Bot } from "../connection";
+import { botLabels } from "../labels";
+import type { Contact, SharedBot } from "../people/types";
 
 /** The bots a new chat is to, by ID, the lead first. */
 export type Recipients = readonly number[];
@@ -39,3 +41,35 @@ export function present(
   // The same list while nobody is gone, so what follows it stays too.
   return left.length === to?.length ? to : left;
 }
+
+/** A friend's bot is only identified within that friend's account. */
+export interface FriendRecipient {
+  readonly key: string;
+  readonly friend: Contact;
+  readonly bot: SharedBot | null;
+  readonly label: string;
+}
+
+export function friendRecipients(
+  contacts: readonly Contact[],
+): FriendRecipient[] {
+  const choices: FriendRecipient[] = [];
+  for (const friend of contacts) {
+    if (friend.relation !== "friend") continue;
+    choices.push({ key: friend.id, friend, bot: null, label: friend.name });
+    if (friend.bots.length === 0) continue;
+    const labels = botLabels(friend.bots);
+    for (const bot of friend.bots) {
+      choices.push({
+        key: `${friend.id}:${String(bot.id)}`,
+        friend,
+        bot,
+        label: labels.get(bot.id) ?? bot.name,
+      });
+    }
+  }
+  return choices;
+}
+
+/** Eight people including the creator. Each can bring at most one bot. */
+export const MAX_FRIENDS = 7;
