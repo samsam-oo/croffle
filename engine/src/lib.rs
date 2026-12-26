@@ -9,6 +9,7 @@
 //! integrations (linked chat channels, notifications, telemetry) used by
 //! the `croffle-engine` binary and its tests.
 
+pub mod accounts;
 pub mod ai;
 pub mod api;
 pub mod auth;
