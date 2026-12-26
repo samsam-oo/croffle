@@ -1,5 +1,5 @@
 //! Generates the Tauri context and the ACL of the shell's own commands. The
-//! engine page, Apple launcher and desktop confirmation window get them through
+//! engine page, launcher and desktop confirmation window get them through
 //! capabilities added at run time, each for its own origin only. On Apple
 //! platforms also builds the Swift side of the native commands.
 
@@ -14,7 +14,7 @@ fn main() {
         "mcp_sign_in",
         "cancel_mcp_sign_in",
     ];
-    if ios || os == "macos" {
+    if matches!(os.as_str(), "ios" | "macos" | "windows") {
         commands.extend([
             "server_info",
             "connect_server",

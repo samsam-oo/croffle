@@ -1,4 +1,4 @@
-//! The server address chosen in the Apple apps: reading what was typed,
+//! The server address chosen in the launcher: reading what was typed,
 //! checking that a croffle engine answers there, and remembering the origin
 //! in the app's configuration directory.
 //!
@@ -427,6 +427,18 @@ mod tests {
         let bare = Address::typed("engine.example.com").expect("address");
         assert!(!bare.pairs());
         assert_eq!(bare.page().as_str(), "https://engine.example.com/");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn webview2_hosts_cannot_be_paired_or_restored() {
+        let dir = tempfile::tempdir().expect("directory");
+        for text in ["https://tauri.localhost", "https://ipc.localhost"] {
+            let link = format!("{text}/#pair={}", "ab".repeat(32));
+            assert_eq!(Address::typed(&link).err(), Some(INVALID));
+            fs::write(dir.path().join(FILE), text).expect("write");
+            assert!(load(dir.path()).is_none());
+        }
     }
 
     #[test]

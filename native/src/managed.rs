@@ -50,7 +50,7 @@ use crate::keystore::KeyError;
 use crate::shell::Session;
 use crate::{FORBIDDEN, INVALID, UNAVAILABLE};
 use child::{Child, Report};
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 pub(crate) use child::{Driver, DriverStep};
 pub(crate) use engine::Bot;
 use engine::{ALL, Engine, Grant, Link};
@@ -395,7 +395,7 @@ pub(crate) struct Manager {
     /// Held while a child process exists, so that there is never a second.
     process: Arc<Mutex<()>>,
     /// Held while Cua Driver is looked at, one at a time.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", all(unix, test)))]
     driver: Mutex<()>,
     shared: Arc<Shared>,
 }
@@ -413,7 +413,7 @@ impl Manager {
             program,
             work: Mutex::default(),
             process: Arc::default(),
-            #[cfg(any(target_os = "macos", test))]
+            #[cfg(any(target_os = "macos", all(unix, test)))]
             driver: Mutex::default(),
             shared: Arc::new(Shared {
                 state: watch::Sender::default(),
@@ -435,7 +435,7 @@ impl Manager {
     /// Has the bundled node look at Cua Driver, or open it for the user to
     /// allow its permissions. Whatever keeps the node from answering makes it
     /// [`Driver::Unknown`]. Needs no engine, and leaves a running node alone.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", all(unix, test)))]
     pub(crate) async fn driver(&self, step: DriverStep) -> Driver {
         let _turn = self.driver.lock().await;
         match &self.program {

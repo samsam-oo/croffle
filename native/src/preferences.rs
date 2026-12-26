@@ -125,7 +125,6 @@ fn load(dir: &Path, origin: &str) -> io::Result<Preferences> {
 }
 
 /// Called before the first webview exists, so no command can be saving yet.
-#[cfg(any(target_os = "macos", test))]
 pub(crate) fn starts_dark(dir: &Path, origin: &str) -> bool {
     load(dir, origin).is_ok_and(|preferences| preferences.theme == Theme::Dark)
 }

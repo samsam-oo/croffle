@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-22
 - Deciders: project owner
+- For server choice and pairing on Windows see the proposed
+  [0179](0179-windows-app.md).
 - Owner direction, 2026-12-22 (summarized from Korean), for the iOS and
   macOS app:
   - the app asks for the server's address the first time it opens, checks

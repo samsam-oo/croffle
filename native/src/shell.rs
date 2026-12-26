@@ -1,7 +1,7 @@
 //! Which engine the main window shows, and until when.
 //!
-//! Except on Apple's systems the engine is fixed at the start. On those
-//! systems the window opens the saved engine directly. The launcher, a page
+//! On Windows and Apple's systems the window opens the saved engine
+//! directly. Elsewhere the engine is fixed at the start. The launcher, a page
 //! inside the app, asks for the first address, checks a run-time override,
 //! and comes back when the user wants another engine or the page does not
 //! start. The launcher and an engine's page are never trusted at the same time.
@@ -21,17 +21,25 @@ use crate::keystore::KeyStore;
 use crate::origin::EngineOrigin;
 
 /// The address of the launcher in the app's own assets.
-pub const LAUNCHER: &str = "tauri://localhost/";
+pub const LAUNCHER: &str = if cfg!(windows) {
+    "http://tauri.localhost/"
+} else {
+    "tauri://localhost/"
+};
 
 /// How the fragment of a pairing link begins; its token follows.
 pub(crate) const PAIR: &str = "pair=";
 
 /// Whether `url` is the launcher itself.
 pub fn is_launcher(url: &Url) -> bool {
-    matches!(
-        url.as_str(),
-        LAUNCHER | "tauri://localhost" | "tauri://localhost/index.html"
-    )
+    if cfg!(windows) {
+        matches!(url.as_str(), LAUNCHER | "http://tauri.localhost/index.html")
+    } else {
+        matches!(
+            url.as_str(),
+            LAUNCHER | "tauri://localhost" | "tauri://localhost/index.html"
+        )
+    }
 }
 
 /// An engine and what belongs to its origin alone.
@@ -724,7 +732,29 @@ mod tests {
 
     #[test]
     fn nothing_but_the_launcher_page_is_the_launcher() {
+        let shell = Shell::launcher(None, None, None);
+        for page in [
+            "http://tauri.localhost/",
+            "http://tauri.localhost/index.html",
+        ] {
+            assert_eq!(shell.allows(&url(page)), cfg!(windows), "{page}");
+        }
+        for page in [
+            "tauri://localhost",
+            "tauri://localhost/",
+            "tauri://localhost/index.html",
+        ] {
+            assert_eq!(shell.allows(&url(page)), !cfg!(windows), "{page}");
+        }
         for other in [
+            "http://tauri.localhost/node.html",
+            "http://tauri.localhost/index.html?a",
+            "http://tauri.localhost/#pair=ab",
+            "http://tauri.localhost:8080/",
+            "http://user@tauri.localhost/",
+            "http://tauri.localhost.example.com/",
+            "http://ipc.localhost/",
+            "tauri://localhost/node.html",
             "tauri://localhost/other.html",
             "tauri://localhost/?a",
             "tauri://localhost/#a",

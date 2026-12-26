@@ -303,7 +303,7 @@ prints a summary of the gates that passed. Gates, in order:
   file, and which page is trusted when, and for pairing with that address,
   [ADR 0152](adr/0152-pair-with-the-server-address.md), proposed, which pairing
   links are taken and that only the origin is saved), and compile it for the host. On
-  Linux that leaves out the code for macOS and iOS only, such as the
+  Linux that leaves out platform-specific code for macOS, iOS, and Windows, such as the
   commands for choosing the server and their time limit, and no gate opens
   the setup page (`native/launcher/`). No gate bundles it with the Tauri
   CLI, signs it, builds a mobile target, or starts it; a manual run of the
@@ -313,13 +313,29 @@ prints a summary of the gates that passed. Gates, in order:
   ([ADR 0152](adr/0152-pair-with-the-server-address.md), proposed). Web tests
   cover the page's side against a stand-in for the app: a link redeemed once,
   consent when a key is stored, and the return to the app's setup. No gate runs
-  the setup page with the app. By hand on an iPhone and a Mac, with a throwaway
+  the setup page with the app. By hand on iPhone, Mac, and Windows, with a throwaway
   link that is never put into a report: pasting the full pairing link pairs
   in one step; the address alone opens a paired server, and otherwise asks for
   the full one on the same screen; a used link, "Disconnect", and a revoked
   device lead back there with the origin alone in the field; a second link for
   a paired server asks first, and declining keeps the pairing; and no token is
   left in the field or, after a restart, in the saved address.
+- **Windows x64** ([ADR 0179](adr/0179-windows-app.md), proposed). The manual
+  [windows-app](../.github/workflows/windows-app.yml) workflow runs the native
+  tests, builds both installers and checks their contents; it does not run
+  the installed app.
+  On separate clean Windows profiles with WebView2, try each
+  [installer](../README.md#windows-x64). Check first launch with no address
+  and with a build-time hint. Run the pairing checks above. Quit from the
+  tray, reopen directly with the saved theme as the initial background,
+  then try a run-time override and quit again: the
+  saved server must still open. Check a bad health response, redirect, and
+  a page that never signals ready (back to setup after 12 seconds).
+  Switch between two engines: check Credential Manager and view settings
+  stay separate, the old node stops, and Back cannot revive a page with
+  access to the other server. Check the tray, bundled node and local review
+  below, including Quit and relaunch. Record the Windows and WebView2 versions,
+  installer type and results, never keys or pairing links.
 - **Mac credential files and saved view settings**
   ([ADR 0150](adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md),
   proposed). The shell's tests run the Mac app's file store on Linux in

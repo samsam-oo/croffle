@@ -188,7 +188,8 @@ enum Off {
     Missing(PathBuf),
     /// The path names a directory or another non-file.
     NotFile(PathBuf),
-    /// The file has no execute permission bit (Unix only).
+    /// The file has no execute permission bit.
+    #[cfg(unix)]
     NotExecutable(PathBuf),
     /// The path cannot be inspected by this user.
     Denied(PathBuf),
@@ -287,6 +288,7 @@ impl fmt::Display for Computer {
             }
             Err(Off::Missing(path)) => (path, "does not exist"),
             Err(Off::NotFile(path)) => (path, "is not a file"),
+            #[cfg(unix)]
             Err(Off::NotExecutable(path)) => (path, "is not executable (chmod +x)"),
             Err(Off::Denied(path)) => (path, "cannot be accessed by this user"),
         };

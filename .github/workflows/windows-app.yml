@@ -1,0 +1,85 @@
+name: windows-app
+
+# Unsigned x64 installers for manual testing. No release, secrets or publishing.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Windows app (x64 MSVC)
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.99.1
+        run: |
+          rustup toolchain install 1.99.1-x86_64-pc-windows-msvc --profile minimal
+          rustup default 1.99.1-x86_64-pc-windows-msvc
+
+      - name: Install Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Test the native app on Windows
+        run: cargo test --locked -p croffle-native
+
+      - name: Install the Tauri CLI
+        run: cargo install tauri-cli --version 2.13.1 --locked
+
+      - name: Build the app with its linked node
+        working-directory: native
+        run: cargo tauri build --no-sign --target x86_64-pc-windows-msvc --config tauri.node.conf.json --bundles msi,nsis -- --locked
+
+      - name: Check both installers and write SHA-256 checksums
+        run: |
+          $bundle = 'target/x86_64-pc-windows-msvc/release/bundle'
+          $msi = Get-Item "$bundle/msi/*.msi"
+          $nsis = Get-Item "$bundle/nsis/*-setup.exe"
+          if ($msi.Count -ne 1 -or $nsis.Count -ne 1) { throw 'Expected one MSI and one NSIS installer' }
+
+          # Inspect an administrative image of the MSI and a silent NSIS install
+          # on this disposable runner. Never start the app or pair a node.
+          $image = "$env:RUNNER_TEMP\msi"
+          $install = "$env:RUNNER_TEMP\nsis"
+          $extract = Start-Process msiexec.exe -ArgumentList "/a `"$($msi.FullName)`" /qn TARGETDIR=`"$image`"" -Wait -PassThru
+          if ($extract.ExitCode -ne 0) { throw "MSI extraction failed: $($extract.ExitCode)" }
+          $setup = Start-Process $nsis.FullName -ArgumentList "/S /D=$install" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "NSIS installation failed: $($setup.ExitCode)" }
+          foreach ($root in $image, $install) {
+            $app = Get-ChildItem $root -Recurse -File -Filter croffle-native.exe
+            if ($app.Count -ne 1) { throw "Expected one app in $root" }
+            $dir = $app.DirectoryName
+            foreach ($name in 'LICENSE', 'third-party.txt', 'rust-standard-library.html') {
+              $file = Get-Item "$dir/licenses/croffle-node/$name"
+              if (!$file.Length) { throw "Empty notice: $file" }
+            }
+            & "$dir/croffle-node.exe" --version
+            if ($LASTEXITCODE -ne 0) { throw "Bundled node failed in $dir" }
+          }
+
+          $package = New-Item -ItemType Directory "$env:RUNNER_TEMP/package"
+          Move-Item $msi.FullName, $nsis.FullName -Destination $package
+          Get-FileHash "$package/*.msi", "$package/*.exe" -Algorithm SHA256 | ForEach-Object {
+            "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)"
+          } | Set-Content "$package/SHA256SUMS" -Encoding ascii
+
+      - name: Upload the installers and their SHA-256 checksums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: croffle-app-windows-x64
+          path: ${{ runner.temp }}/package/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

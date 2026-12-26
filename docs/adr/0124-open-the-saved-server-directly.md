@@ -3,6 +3,8 @@
 - Status: proposed
 - Date: 2026-12-23
 - Deciders: project owner
+- For server choice and pairing on Windows see the proposed
+  [0179](0179-windows-app.md).
 - The user asked to open the app without a loading screen on every launch.
   The approach below is a proposal.
 - Amends [0114](0114-choose-the-server-in-the-iphone-and-mac-app.md) items

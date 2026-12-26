@@ -155,7 +155,7 @@ tied to a single bot: one node holds separate sessions for several bots.
     the app stores no chat history, though the system
     can keep [notification previews](docs/security.md#notifications);
   - `native/`: a Tauri v2 shell for one engine origin at a time, chosen in
-    the app on iOS and macOS (Server choice, below, with its own commands)
+    the app on iOS, macOS, and Windows (Server choice, below, with its own commands)
     and configured elsewhere, with
     device key commands, one command that opens Composio's key pages and
     sign-in links in the system's browser
@@ -2526,9 +2526,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   the valid saved origin directly, without the setup screen or separate
   checks of `/healthz` and `/` (proposed
   [0124](docs/adr/0124-open-the-saved-server-directly.md)). While opening
-  the saved server, the Mac app shows the chat background for that server's
+  the saved server, the Mac and Windows apps show the chat background for that server's
   saved theme (light by default). Changing the address, trying again, and
-  a run-time override on Mac still use both
+  a run-time override on Mac or Windows still use both
   checks. The setup screen returns if the page does not call `server_ready`
   within 12 seconds. Settings → Connections → Server also leads there.
   After 10 seconds offline, a paired app offers the same action in a warning
@@ -2538,8 +2538,15 @@ tied to a single bot: one node holds separate sessions for several bots.
   deletes, and revokes none, but ends the Apple app's notifications from the
   earlier one. The engine's page can only ask for the setup screen, not name
   an address. Server choice and the pairing page are unchanged in browsers and
-  on Linux, Windows, and Android.
+  on Linux and Android.
   No API change. Not tried on a real iPhone or Mac.
+- Windows app (requested 2026-12-26; proposed
+  [0179](docs/adr/0179-windows-app.md)): the same setup and pairing in
+  WebView2. A build-time address is only a hint, a run-time address for
+  that start only. The tray, linked node, per-server preferences and Windows
+  Credential Manager remain. The manual `windows-app` workflow builds
+  unsigned x64 MSI and NSIS installers, not a release. No Windows native
+  push or auto-update. Installation and use on Windows are unverified.
 - Desktop menu and linked node (owner go-ahead for stages 1 and 2, 2026-12-24;
   details in the proposed
   [0138](docs/adr/0138-desktop-menu-and-linked-node.md)): the Mac and Windows
@@ -3116,7 +3123,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Stdio servers entered in the app | proposed | Asked for by the owner on 2026-12-22 ([0102](docs/adr/0102-stdio-commands-entered-in-the-app.md)): entering a stdio MCP server directly in the app instead of an environment variable. Drafted, not owner-approved: `shell` as well as `mcp` for it, the forms and limits of a command, no secrets and no field for variables, a fixed `PATH`, approval in Manual for listing its tools too, the names set up on a node kept for nodes without `shell`, and `mcp` offered by default. Directed by the owner on 2026-12-22 after seeing the form: "Stdio" asks only for "Command" and "Arguments", with no choice of names set up on a node; those stay for saved entries and the API. Open: whether listing should ask each time, secrets kept by a node, and whether the VM image should offer `mcp`. Amends 0099 items 2, 3, 4, 6, and 7, 0062 items 1, 2, 5, and 9, 0053 item 1, 0017 item 4, 0022 item 4, and 0051 item 4. |
 | Images in chat | proposed | Directed by the owner on 2026-12-22 ([0113](docs/adr/0113-images-in-chat-in-both-directions.md)): sending images to the AI and the AI showing images, several at once in both directions. Drafted, not owner-approved: PNG and JPEG only, 1 to 6 per message with 4 MiB each and 8 MiB together, storage in PostgreSQL for as long as the chat, only a count in events, the upload before sending with IDs for one device and 10 minutes, the agent's `/images` with public `https` addresses fetched by the engine under "Commands and files", and app chats only. Open: the limits for phone photos, removing metadata such as a location, deleting images, an approval category of its own, and what the real CLIs do. |
 | Asking | proposed | Agreed by the user as a design on 2026-12-22 ([0116](docs/adr/0116-the-ai-asks-the-user-with-ask.md)): `/ask` with 17 input types and six presentations, a delegated answer apart from a skipped one, asking apart from approval and never for secrets, what happens to a waiting question, plain text in Discord and Slack, a badge and a notification, and three modes per bot with Balanced as the default. Amended at the user's request on 2026-12-26 ([0178](docs/adr/0178-question-cards-and-remembered-preferences.md)): cards instead of prose, clearer summaries and the bot choosing what to remember instead of the user ticking a box. Drafted, not agreed one by one: routes, events, and field names, every limit including the 15 minutes, files only as text (text, CSV, and Excel `.xlsx` turned into CSV in the page), a typed place instead of the device's position, storage, and wording. Open: seeing remembered answers and deleting a single one, the mode in `/manage`, a separate notification switch, buttons in Discord and Slack, and what the real CLIs do. The hosted gateway has to accept `answer_needed`. Amends 0107, 0104, 0065, and 0037 in part. |
-| Server choice in the iOS and macOS app | proposed | Approved by the owner as a direction on 2026-12-22 ([0114](docs/adr/0114-choose-the-server-in-the-iphone-and-mac-app.md)): entering the server's address in the app on first use, checking it before pairing, changing it under Settings → Server, credentials kept apart per server, correcting the address when the server cannot be reached, and HTTPS for ordinary domain names. Drafted, not owner-approved: the setup screen inside the app, its native commands and who may call them, what is checked, when the address is saved, the 12 seconds, what happens to notifications, and leaving the other platforms as they are. Open: Linux, Windows, and Android, and a list of servers with a way to forget one. Amends 0018 item 6, 0026 item 1, and 0107. |
+| Server choice in the iOS and macOS app | proposed | Approved by the owner as a direction on 2026-12-22 ([0114](docs/adr/0114-choose-the-server-in-the-iphone-and-mac-app.md)): entering the server's address in the app on first use, checking it before pairing, changing it under Settings → Server, credentials kept apart per server, correcting the address when the server cannot be reached, and HTTPS for ordinary domain names. Drafted, not owner-approved: the setup screen inside the app, its native commands and who may call them, what is checked, when the address is saved, the 12 seconds, what happens to notifications, and leaving the other platforms as they are. Windows covered by [0179](docs/adr/0179-windows-app.md). Open: Linux and Android, and a list of servers with a way to forget one. Amends 0018 item 6, 0026 item 1, and 0107. |
+| Windows app | proposed | Requested 2026-12-26 ([0179](docs/adr/0179-windows-app.md)). Drafted: choose and pair in WebView2 as on Mac, manual x64 MSI and NSIS builds with a linked node. Open: which Windows versions to certify and who would sign and publish builds. |
 | Pairing with the server address | proposed | Directed by the owner on 2026-12-24 ([0152](docs/adr/0152-pair-with-the-server-address.md)): no token step after the server's address in the iPhone and Mac app, but one screen with one address field. Drafted, not agreed one by one: the full pairing link pairs and the address alone works only where the app is already paired, what is refused, handing the link to that server's page once, saving a new server only once the app is paired with it, the two fixed codes with which the page returns to the screen, and leaving browsers and the other platforms as they are. Pairing, its links, and consent before a key is replaced are unchanged. Amends 0114 items 3, 5, 6, and 8 to 10. |
 | Opening the app without a loading screen | proposed | Requested on 2026-12-23 ([0124](docs/adr/0124-open-the-saved-server-directly.md)). Drafted: open the saved origin directly on iPhone and Mac unless overridden at run time, keep the 12-second limit, and show a thin progress strip while the web app starts. Amends 0114 items 2 and 4 for saved launches only. |
 | Desktop menu and linked node | proposed | Asked for by the user on 2026-12-24 ([0138](docs/adr/0138-desktop-menu-and-linked-node.md)). The same day the owner, shown a summary, gave the go-ahead for stages 1 and 2: the resident Mac and Windows app and a linked node, then with files only and no bot preselected. Those defaults, the separate window, and stage 3 are superseded by the accepted [0143](docs/adr/0143-nodes-with-everything-on-by-default.md), and the choice of a folder by the proposed [0146](docs/adr/0146-desktop-node-uses-the-home-folder-and-the-web-ui.md). Drafted, not ruled on one by one: states and wording, the node's key in the OS credential store (on a Mac in a private file since the proposed [0150](docs/adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md)), the routes and migration `0077`, when the home folder is refused, what file actions leave out in it, the operating system's confirmation, and what a failed setup does. Open: who signs and publishes the builds, whether Browser should come with what it needs, and runs on a real Mac and Windows computer. |
@@ -3704,10 +3712,10 @@ These items are not decided. Do not treat any of them as a requirement.
   engine-served web UI of one engine origin at a time and keeps the
   device key in the operating system's credential store, on macOS in a private
   file ([0150](docs/adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md),
-  proposed). On iOS and macOS
+  proposed). On iOS, macOS, and Windows
   the user chooses that origin, called the **server** in the app; elsewhere
   it is configured.
-- **setup screen**: The page inside the iOS and macOS **native shell** where
+- **setup screen**: The page inside the iOS, macOS, and Windows **native shell** where
   the user enters the server's address or pastes a pairing link. It
   is part of the app, not of the
   engine's web UI, so it works while no engine can be reached
