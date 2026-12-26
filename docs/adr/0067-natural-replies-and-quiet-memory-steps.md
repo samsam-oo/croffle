@@ -50,6 +50,21 @@
   [0090](0090-capture-consolidation-and-skill-learning.md) (proposed),
   only item 5: `/thread`, the notes of one chat, is logged as
   `/memory read` or `/memory edit` too, and so is as quiet in the app.
+- Superseded in part by:
+  [0096](0096-tool-calls-always-counted-and-listed.md) (proposed; the
+  user asked on 2026-12-22 to see memory being read and changed among the
+  tool calls), only item 6 for `/memory read`, `/memory edit`,
+  `/memory link`, and `/doc context`: these steps, `/thread` included,
+  now show, count, and split the reply like any other tool step, without
+  what was read or saved. The guidance on how a bot speaks (items 1 to
+  4), the labels of item 5, and the quiet `/room call` of 0085 stand. The
+  text below is not rewritten.
+- Superseded in part by:
+  [0100](0100-safe-details-and-elapsed-time-of-tool-steps.md) (proposed),
+  only item 5: a `/memory` label may say which kind of memory it was
+  (`soul`, `user`, `memory`, or `thread`), `/doc context` is logged with
+  the fixed scope `context`, and a success of these calls writes a
+  `result` `ok`. IDs, titles, and content stay out of the log.
 - Builds on: [0060](0060-one-user-profile-shared-by-every-bot.md)
   (where each fact belongs),
   [0063](0063-group-chat-bots-with-direct-chat-tools.md) (the same
