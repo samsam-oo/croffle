@@ -151,16 +151,30 @@ function dayDates(): (string | null)[] {
   );
 }
 
-/** Scrolls the log as the reader would, firing its scroll event. */
+const RUNWAY = '[data-slot="history-runway"]';
+
+function runwayHeight(scroller: Element) {
+  return scroller.querySelector(RUNWAY)?.getBoundingClientRect().height ?? 0;
+}
+
+/** Distance into the loaded messages; negative above the first one. */
+function readingTop() {
+  const scroller = log();
+  return scroller.scrollTop - runwayHeight(scroller);
+}
+
+/** Scrolls relative to the first loaded entry, firing the scroll event. */
 function scrollTo(top: number) {
-  log().scrollTop = top;
-  fireEvent.scroll(log());
+  const scroller = log();
+  scroller.scrollTop = runwayHeight(scroller) + top;
+  fireEvent.scroll(scroller);
 }
 
 /** The first entry at least partly in view. */
 function firstShown(): HTMLElement | null {
+  const index = Math.max(0, Math.floor(readingTop() / ROW));
   return log().querySelector<HTMLElement>(
-    `ol > li:nth-child(${String(Math.floor(log().scrollTop / ROW) + 1)})`,
+    `ol > li:nth-child(${String(index + 1)})`,
   );
 }
 
@@ -176,7 +190,8 @@ beforeEach(() => {
     isLog(element)
       ? Math.max(
           VIEW,
-          (element.querySelector("ol")?.children.length ?? 0) * ROW,
+          runwayHeight(element) +
+            (element.querySelector("ol")?.children.length ?? 0) * ROW,
         )
       : 0;
   vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(
@@ -208,11 +223,15 @@ beforeEach(() => {
         this.tagName === "LI" && this.parentElement?.tagName === "OL"
           ? Array.prototype.indexOf.call(this.parentElement.children, this)
           : -1;
-      const top =
-        index === -1 || scroller === null
-          ? 0
-          : index * ROW - (tops.get(scroller) ?? 0);
-      const size = index === -1 ? 0 : ROW;
+      let top = 0;
+      let size = 0;
+      if (scroller !== null && this.matches(RUNWAY)) {
+        top = -scroller.scrollTop;
+        size = scroller.clientHeight * 0.75;
+      } else if (scroller !== null && index !== -1) {
+        top = runwayHeight(scroller) + index * ROW - scroller.scrollTop;
+        size = ROW;
+      }
       return {
         x: 0,
         y: top,
@@ -229,18 +248,20 @@ beforeEach(() => {
 });
 
 describe("Conversation history", () => {
-  it("loads older messages once on reaching the top and keeps the reading place", () => {
+  it("prefetches a screen ahead and keeps paging on an uninterrupted upward scroll", () => {
     const loaded = history({ events: messages(101, 110), older: true });
     const engine = engineWith(loaded.events);
     const { rerender } = render(<Conversation engine={engine} bot={bot} />);
 
-    // Opens at the latest message, far from the top.
-    expect(log().scrollTop).toBe(10 * ROW - VIEW);
+    // Neither opening the chat nor its own initial scroll requests a page.
+    expect(readingTop()).toBe(10 * ROW - VIEW);
+    fireEvent.scroll(log());
     expect(loaded.loadOlder).not.toHaveBeenCalled();
 
-    scrollTo(400);
+    scrollTo(2 * VIEW);
     expect(loaded.loadOlder).not.toHaveBeenCalled();
-    scrollTo(50);
+    scrollTo(VIEW);
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
     scrollTo(20);
     expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
     expect(firstShown()).toHaveTextContent("message 101");
@@ -253,17 +274,61 @@ describe("Conversation history", () => {
     history({ events: messages(96, 110), loading: null });
     rerender(<Conversation engine={engine} bot={bot} />);
     expect(rows()).toBe(15);
-    expect(log().scrollTop).toBe(5 * ROW + 20);
+    expect(readingTop()).toBe(5 * ROW + 20);
     expect(firstShown()).toHaveTextContent("message 101");
     expect(screen.queryByText("Loading earlier messages")).toBeNull();
 
-    // Momentum that undoes the correction asks for nothing more...
-    scrollTo(10);
+    // The browser reports the correction, then momentum carries us right
+    // back to the top, without an intervening scroll away from it.
+    fireEvent.scroll(log());
     expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
-    // ...until the reader leaves the top and comes back.
-    scrollTo(400);
-    scrollTo(100);
+    scrollTo(10);
     expect(loaded.loadOlder).toHaveBeenCalledTimes(2);
+
+    // A page that adds very little must not start a loop on its own.
+    history({ events: messages(95, 110) });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    fireEvent.scroll(log());
+    expect(readingTop()).toBe(ROW + 10);
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(2);
+  });
+
+  it("scrolls past the first message while waiting and fills that space at the latest reading position", async () => {
+    const { engine, requests } = replay(messages(1, 145));
+    render(<Conversation engine={engine} bot={bot} />);
+    expect(requests()).toBe(0);
+    scrollTo(VIEW);
+    expect(requests()).toBe(1);
+
+    // Move into the space above message 46 before the promise settles.
+    scrollTo(0);
+    const first = firstShown();
+    expect(first).toHaveTextContent("message 46");
+    expect(first?.getBoundingClientRect().top).toBe(0);
+    const scroller = log();
+    scroller.scrollTop -= 60;
+    fireEvent.scroll(scroller);
+    expect(first?.getBoundingClientRect().top).toBe(60);
+    expect(requests()).toBe(1);
+
+    // The response beats the next scroll event, not the movement itself.
+    scroller.scrollTop -= 65;
+    expect(first?.getBoundingClientRect().top).toBe(125);
+    await act(() => Promise.resolve());
+    expect(firstShown()).toHaveTextContent("message 44");
+    expect(readingTop()).toBe(chatHistory.PAGE * ROW - 125);
+    expect(requests()).toBe(1);
+
+    // The final page also removes the extra space, without moving message 6.
+    scrollTo(-75);
+    expect(requests()).toBe(2);
+    await act(() => Promise.resolve());
+    expect(scroller.scrollTop).toBe(5 * ROW - 75);
+    expect(firstShown()).toHaveTextContent("message 5");
+    scrollTo(-VIEW);
+    expect(scroller.scrollTop).toBe(0);
+    expect(firstShown()).toHaveTextContent("message 1");
+    expect(requests()).toBe(2);
   });
 
   it("never pulls back a reader still scrolling when a page is asked for or a message comes in below", () => {
@@ -276,22 +341,22 @@ describe("Conversation history", () => {
 
     // The scroll goes on before its next event; asking renders the same
     // messages anew.
-    log().scrollTop = 80;
+    log().scrollTop -= 70;
     history({ events: messages(101, 110), loading: "older" });
     rerender(<Conversation engine={engineWith(loaded.events)} bot={bot} />);
-    expect(log().scrollTop).toBe(80);
+    expect(readingTop()).toBe(80);
 
-    log().scrollTop = 20;
+    log().scrollTop -= 60;
     const events = messages(101, 111);
     history({ events });
     rerender(<Conversation engine={engineWith(events)} bot={bot} />);
-    expect(log().scrollTop).toBe(20);
+    expect(readingTop()).toBe(20);
     fireEvent.scroll(log());
 
     // The page itself still keeps the message read in place.
     history({ events: messages(96, 111), loading: null });
     rerender(<Conversation engine={engineWith(events)} bot={bot} />);
-    expect(log().scrollTop).toBe(5 * ROW + 20);
+    expect(readingTop()).toBe(5 * ROW + 20);
     expect(firstShown()).toHaveTextContent("message 101");
   });
 
@@ -307,7 +372,7 @@ describe("Conversation history", () => {
     history({ events });
     rerender(<Conversation engine={engineWith(events)} bot={bot} />);
     expect(firstShown()).toHaveTextContent("message 105");
-    expect(log().scrollTop).toBe(250);
+    expect(readingTop()).toBe(250);
   });
 
   it("dates an older page of the day before and keeps the reading place", () => {
@@ -328,7 +393,7 @@ describe("Conversation history", () => {
     rerender(<Conversation engine={engine} bot={bot} />);
     expect(dayDates()).toEqual(["2026-12-20"]);
     expect(rows()).toBe(16);
-    expect(log().scrollTop).toBe(6 * ROW + 20);
+    expect(readingTop()).toBe(6 * ROW + 20);
     expect(firstShown()).toHaveTextContent("message 101");
   });
 
@@ -350,7 +415,7 @@ describe("Conversation history", () => {
     rerender(<Conversation engine={engineWith(events)} bot={bot} />);
     expect(dayDates()).toEqual([]);
     expect(firstShown()).toHaveTextContent("message 105");
-    expect(log().scrollTop).toBe(250);
+    expect(readingTop()).toBe(250);
   });
 
   it("fills a short log from above, one page at a time, and stops at the start", () => {
@@ -479,6 +544,9 @@ describe("Conversation history", () => {
     );
     scrollTo(400);
     scrollTo(0);
+    scrollTo(-VIEW);
+    expect(firstShown()).toHaveTextContent("message 101");
+    expect(firstShown()?.getBoundingClientRect().top).toBeLessThan(VIEW);
     expect(loaded.loadOlder).not.toHaveBeenCalled();
 
     fireEvent.click(
@@ -865,7 +933,7 @@ describe("Conversation opened by a link to a message", () => {
     expect(log().querySelector("ol")).not.toHaveClass("invisible");
     expect(screen.queryByText("Opening the linked message")).toBeNull();
     // The tenth entry, in the middle of the view.
-    expect(log().scrollTop).toBe(9 * ROW - (VIEW - ROW) / 2);
+    expect(readingTop()).toBe(9 * ROW - (VIEW - ROW) / 2);
     expect(marked()).toEqual(["message 105"]);
     expect(document.activeElement).toHaveTextContent("message 105");
     expect(loaded.loadOlder).not.toHaveBeenCalled();
@@ -875,7 +943,7 @@ describe("Conversation opened by a link to a message", () => {
     scrollTo(500);
     history({ events: messages(96, 116) });
     rerender(<Conversation engine={engine} bot={bot} />);
-    expect(log().scrollTop).toBe(500);
+    expect(readingTop()).toBe(500);
     act(() => {
       vi.advanceTimersByTime(10_000);
     });
@@ -883,7 +951,7 @@ describe("Conversation opened by a link to a message", () => {
     history({ events: messages(96, 117) });
     rerender(<Conversation engine={engine} bot={bot} />);
     expect(marked()).toEqual([]);
-    expect(log().scrollTop).toBe(500);
+    expect(readingTop()).toBe(500);
 
     scrollTo(50);
     expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
@@ -1025,20 +1093,20 @@ describe("Conversation opened by a link to a message", () => {
     });
     const engine = engineWith(messages(301, 310));
     const { rerender } = render(<Conversation engine={engine} bot={bot} />);
-    expect(log().scrollTop).toBe(300);
+    expect(readingTop()).toBe(300);
 
     visit(linkTo(115));
-    expect(log().scrollTop).toBe(1300);
+    expect(readingTop()).toBe(1300);
     expect(marked()).toEqual(["message 115"]);
     visit(linkTo(105));
-    expect(log().scrollTop).toBe(300);
+    expect(readingTop()).toBe(300);
     expect(marked()).toEqual(["message 105"]);
 
     // Settings opening over the chat and closing again move nothing.
     scrollTo(600);
     visit("/settings/devices", { backgroundChat: "10/messages/105" });
     visit(linkTo(105));
-    expect(log().scrollTop).toBe(600);
+    expect(readingTop()).toBe(600);
     expect(loaded.jumpToLatest).not.toHaveBeenCalled();
 
     // The chat itself, as when picked in the list.
@@ -1047,7 +1115,7 @@ describe("Conversation opened by a link to a message", () => {
     expect(loaded.jumpToLatest).toHaveBeenCalledTimes(1);
     history({ events: messages(301, 310), newer: false });
     rerender(<Conversation engine={engine} bot={bot} />);
-    expect(log().scrollTop).toBe(10 * ROW - VIEW);
+    expect(readingTop()).toBe(10 * ROW - VIEW);
   });
 
   it("lets go of the message on a jump to the latest ones still to load", () => {

@@ -92,9 +92,10 @@ Coming back to a chat shows its latest messages at once. The page keeps
 them in memory for the ten chats left last, at most 80 events and 100,000
 characters each, and drops them on a reload or when the device is
 unpaired; a chat whose kept messages no longer join the live ones loads
-again. Earlier messages load while scrolling up, and the messages in view
-stay in place. If the loaded messages fit without scrolling, use "Load
-earlier messages" or "Load newer messages" to move one page at a time.
+again. You can scroll a little farther up while earlier messages load.
+When they arrive, the message you're reading stays in place.
+If the loaded messages fit without scrolling, use "Load earlier messages"
+or "Load newer messages" to move one page at a time.
 "Jump to latest" keeps the messages shown until the latest ones have
 loaded. When the latest messages start partway through a list of tool
 calls, the chat loads back toward the question so it can show the words
