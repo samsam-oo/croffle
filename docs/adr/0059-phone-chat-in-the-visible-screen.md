@@ -17,6 +17,9 @@
   app is still awkward to use on an iPhone, especially in Safari, and
   does not feel like a chat app. Only that is asked; everything below is
   drafted for this change and not approved by the owner.
+- Superseded in part by:
+  [0092](0092-default-model-in-settings-and-for-a-new-bot.md) (proposed):
+  the Connect AI card of item 3 is removed.
 
 ## Context
 
@@ -31,8 +34,10 @@ group chats.
 
 ## Decision
 
-1. **Visible area (drafted).** The app and dialog scrims fill only the
-   part of the screen that is visible. The app reads the Visual Viewport
+1. **Visible area (drafted).** The content and buttons of the app and its
+   dialogs stay inside the part of the screen that is visible; only their
+   backgrounds, dialog scrims included, run on under the safe areas and
+   the keyboard. The app reads the Visual Viewport
    API and declares its height and offset as CSS lengths in one
    constructed style sheet (`document.adoptedStyleSheets`); no inline
    `style`, no CSP change, and no script scrolling of the window.
