@@ -40,7 +40,7 @@ function untouchedWebStorage() {
 }
 
 describe("native shell", () => {
-  it("loads the key from the keychain", async () => {
+  it("loads the key from the app's key store", async () => {
     invoked.mockResolvedValueOnce(KEY);
 
     await expect(loadKey()).resolves.toBe(KEY);
@@ -48,13 +48,13 @@ describe("native shell", () => {
     untouchedWebStorage();
   });
 
-  it("reports an empty keychain as no key", async () => {
+  it("reports an empty key store as no key", async () => {
     invoked.mockResolvedValueOnce(null);
 
     await expect(loadKey()).resolves.toBeNull();
   });
 
-  it("saves and clears through the keychain only", async () => {
+  it("saves and clears through the app's key store only", async () => {
     invoked.mockResolvedValue(null);
 
     await saveKey(KEY);
@@ -75,27 +75,27 @@ describe("native shell", () => {
     expect(opened).toBe(0);
   });
 
-  it("fails closed when the keychain is unavailable", async () => {
-    invoked.mockRejectedValue("keychain_unavailable");
+  it("fails closed when the app's key store is unavailable", async () => {
+    invoked.mockRejectedValue("unavailable");
 
-    await expect(loadKey()).rejects.toThrow("system keychain is unavailable");
+    await expect(loadKey()).rejects.toThrow("key store is unavailable");
     const saving = saveKey(KEY);
-    await expect(saving).rejects.toThrow("system keychain is unavailable");
+    await expect(saving).rejects.toThrow("key store is unavailable");
     await saving.catch((error: unknown) => {
       expect(String(error)).not.toContain(KEY);
     });
-    await expect(clearKey()).rejects.toThrow("system keychain is unavailable");
+    await expect(clearKey()).rejects.toThrow("key store is unavailable");
     untouchedWebStorage();
   });
 
-  it("rejects an unreadable value from the keychain", async () => {
+  it("rejects an unreadable value from the app's key store", async () => {
     invoked.mockResolvedValueOnce("tampered");
 
     await expect(loadKey()).rejects.toThrow("unreadable device key");
     untouchedWebStorage();
   });
 
-  it("never hands a malformed key to the keychain", async () => {
+  it("never hands a malformed key to the app", async () => {
     await expect(saveKey("not-a-key")).rejects.toThrow("not a device key");
 
     expect(invoked).not.toHaveBeenCalled();

@@ -20,6 +20,10 @@
   browser or device through a reload, in both directions, in the whole app
   and in the design previews (summarized). How and where the choice is
   stored is drafted for this change and not approved by the owner.
+- Note (2026-12-24): the proposed
+  [0150](0150-mac-app-without-the-keychain-and-saved-view-settings.md) amends
+  item 2 in the Mac and Windows apps, which keep the theme themselves instead
+  of in `localStorage`. The text below is unchanged.
 
 ## Context
 

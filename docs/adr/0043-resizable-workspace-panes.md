@@ -28,6 +28,13 @@
   only; "Resize screen panel" and `--workspace-screen` are gone, and a
   `screen` field in an older `croffle.pane-widths` entry is ignored. The
   text below is unchanged.
+- Amended in part by:
+  [0103](0103-compact-mode-for-the-chat-list.md) (proposed), only that
+  `localStorage` may also hold `croffle.compact-chats`.
+- Note (2026-12-24): the proposed
+  [0150](0150-mac-app-without-the-keychain-and-saved-view-settings.md) amends
+  item 4 in the Mac and Windows apps, which keep the width themselves instead
+  of in `localStorage`. The text below is unchanged.
 - Note: on 2026-12-20 the user asked that the left and right workspace
   sidebars can be made wider or narrower freely and that the widths are
   remembered like the theme (summarized). The bounds, controls, and
