@@ -298,6 +298,24 @@ pub async fn get(addr: SocketAddr, target: &str) -> RawResponse {
     request(addr, "GET", target, &[]).await
 }
 
+/// Creates a bot with a device key and returns its primary session ID.
+pub async fn create_bot(addr: SocketAddr, key: &str, name: &str) -> i64 {
+    let response = request_with_body(
+        addr,
+        "POST",
+        "/api/bots",
+        &[
+            "Content-Type: application/json",
+            &format!("Authorization: Bearer {key}"),
+        ],
+        &json!({"name": name}).to_string(),
+    )
+    .await;
+    assert_eq!(response.status, 201, "{response:?}");
+    let created: Value = serde_json::from_str(&response.body).expect("created bot");
+    created["session_id"].as_i64().expect("primary session ID")
+}
+
 fn parse_response(raw: &[u8]) -> RawResponse {
     let text = std::str::from_utf8(raw).expect("response is UTF-8");
     let (head, body) = text

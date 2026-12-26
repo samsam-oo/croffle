@@ -2836,6 +2836,34 @@ describe("chat tree", () => {
     expect(treeLoads()).toBe(2);
   });
 
+  it("finishes loading an empty account at cursor zero and shows its first live bot", async () => {
+    route("GET", "/api/bots", 200, "[]");
+    route("GET", TREE, 200, treeReply([]));
+    const { state, socket } = await online();
+    expect(state()).toMatchObject({
+      status: "online",
+      error: null,
+      bots: [],
+      tree: { chats: [], folders: [] },
+    });
+
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    await settle();
+    expect(treeLoads()).toBe(1);
+    expect(
+      calls
+        .filter((call) => call.url === "/api/bots")
+        .map((call) => call.method),
+    ).toEqual(["GET"]);
+
+    route("GET", "/api/bots", 200, `[{"id":1,"name":"Scout","session_id":1}]`);
+    route("GET", TREE, 200, treeReply([chatRow(1)]));
+    socket.receive(event(1n, "bot", { actorId: 8n }));
+    await settle();
+    expect(state().bots).toEqual([{ id: 1, name: "Scout", sessionId: 1n }]);
+    expect(state().tree?.chats).toMatchObject([{ id: 1, botId: 1 }]);
+  });
+
   it("holds the first tree back until the bots are read, also after a failed read", async () => {
     const bots = routes.get("GET /api/bots");
     if (bots === undefined) {

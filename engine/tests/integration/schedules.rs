@@ -53,7 +53,7 @@ const DAY: i64 = 24 * 60 * 60;
 
 /// A migrated database, the fake CLIs, the AI runtime over them, a chat,
 /// the API served in-process, and two paired devices. `other` approves
-/// schedules and decides approvals. The default bot's AI is the fake Codex
+/// schedules and decides approvals. The first bot's AI is the fake Codex
 /// signed in as `alpha`.
 struct Env {
     db: TestDb,
@@ -108,14 +108,11 @@ impl Env {
         }
         let other = devices.pop().expect("second device").id;
         let device = devices.pop().expect("first device");
-        chat.bootstrap(device.id).await.expect("bootstrap");
+        let session = chat.create(device.id, "croffle").await.expect("add bot");
         let bot = chat
-            .list(device.id)
+            .session_bot(device.id, session)
             .await
-            .expect("list bots")
-            .into_iter()
-            .next()
-            .expect("default bot");
+            .expect("bot of the new session");
         let env = Self {
             db,
             pool,
@@ -127,8 +124,8 @@ impl Env {
             device: device.id,
             key: device.key,
             other,
-            bot: bot.id,
-            session: bot.session_id,
+            bot,
+            session,
             mode,
         };
         let account = env.account().await;
@@ -180,7 +177,7 @@ impl Env {
         id
     }
 
-    /// An approved schedule of the default session, sponsored by `other`.
+    /// An approved schedule of the first bot's chat, sponsored by `other`.
     /// It is due `offset` seconds from the database clock, truncated to
     /// the second (in the past when negative), in UTC. Answers its ID and
     /// due time in Unix seconds.
@@ -317,7 +314,7 @@ impl Env {
         self.events.latest().await.expect("latest cursor")
     }
 
-    /// The default session's events after `after`.
+    /// Events in the first bot's chat after `after`.
     async fn after(&self, after: i64) -> Vec<v1::Event> {
         let mut all = Vec::new();
         let mut cursor = after;
@@ -426,7 +423,7 @@ fn kinds(events: &[v1::Event]) -> Vec<&str> {
 }
 
 /// Text of every `reminder` in `events`. Each one is checked to be posted
-/// for the default bot by the sponsoring device.
+/// for the first bot by the sponsoring device.
 fn reminders(env: &Env, events: &[v1::Event]) -> Vec<String> {
     events
         .iter()
@@ -442,7 +439,7 @@ fn reminders(env: &Env, events: &[v1::Event]) -> Vec<String> {
         .collect()
 }
 
-/// Asserts that `events` hold one `check_back` of the default bot with
+/// Asserts that `events` hold one `check_back` of the first bot with
 /// `note`, by `actor`, directly followed by the `ai_started` that names
 /// it, and neither a `user` nor a `reminder` event.
 fn woke(env: &Env, events: &[v1::Event], actor: i64, note: &str) {

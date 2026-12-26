@@ -117,34 +117,18 @@ impl Engine {
         .await
     }
 
-    /// The default bot and its session, bootstrapped by `GET /api/bots`.
-    async fn default_bot(&self) -> (i64, i64) {
-        let response = support::request(
-            self.addr(),
-            "GET",
-            "/api/bots",
-            &[&format!("Authorization: Bearer {}", self.key)],
-        )
-        .await;
-        assert_eq!(response.status, 200, "{response:?}");
-        let bots = body(&response);
-        (
-            bots[0]["id"].as_i64().expect("bot id"),
-            bots[0]["session_id"].as_i64().expect("session id"),
-        )
+    async fn add_bot(&self, name: &str) -> i64 {
+        self.add_bot_with_session(name).await.0
     }
 
-    async fn add_bot(&self, name: &str) -> i64 {
-        let response = self
-            .post("/api/bots", &json!({ "name": name }).to_string())
-            .await;
-        assert_eq!(response.status, 201, "{response:?}");
-        let session = body(&response)["session_id"].as_i64().expect("session id");
-        sqlx::query_scalar("SELECT bot_id FROM croffle.sessions WHERE id = $1")
+    async fn add_bot_with_session(&self, name: &str) -> (i64, i64) {
+        let session = support::create_bot(self.addr(), &self.key, name).await;
+        let bot = sqlx::query_scalar("SELECT bot_id FROM croffle.sessions WHERE id = $1")
             .bind(session)
             .fetch_one(&self.pool)
             .await
-            .expect("bot of the new session")
+            .expect("bot of the new session");
+        (bot, session)
     }
 
     async fn add_account(&self, provider: &str, label: &str) -> i64 {
@@ -342,7 +326,8 @@ async fn accounts_and_choices_are_validated_metadata() {
         assert_eq!(response.status, 401, "{target}: {response:?}");
     }
 
-    let (bot, _) = engine.default_bot().await;
+    assert_eq!(engine.get().await, json!({ "accounts": [], "bots": [] }));
+    let bot = engine.add_bot("Main").await;
     assert_eq!(
         engine.get().await,
         json!({ "accounts": [], "bots": [{ "bot_id": bot, "steps": [unbound()] }] }),
@@ -776,7 +761,6 @@ async fn roster_rows(pool: &PgPool) -> (i64, i64, i64, i64) {
 #[tokio::test]
 async fn a_new_bot_keeps_the_model_it_was_created_with() {
     let engine = Engine::start().await;
-    engine.default_bot().await;
     data::seed(&engine.pool, "codex").await.expect("seed");
     let codex = engine.add_account("codex", "Codex").await;
     let claude = engine.add_account("claude", "Claude").await;
@@ -839,8 +823,10 @@ async fn a_new_bot_keeps_the_model_it_was_created_with() {
             .await
             .expect("stored choice");
     assert!(!stored);
+    let listing = engine.get().await;
+    assert_eq!(listing["bots"].as_array().expect("bots").len(), 3);
     assert_eq!(
-        bot_entry(&engine.get().await, plain)["steps"],
+        bot_entry(&listing, plain)["steps"],
         json!([step("codex", None, "")])
     );
 
@@ -850,7 +836,6 @@ async fn a_new_bot_keeps_the_model_it_was_created_with() {
 #[tokio::test]
 async fn a_refused_model_creates_no_bot() {
     let engine = Engine::start().await;
-    engine.default_bot().await;
     let account = engine.add_account("claude", "Claude").await;
     let unchecked = engine.add_account("claude", "Unchecked").await;
     let signed_out = engine.add_account("codex", "Signed out").await;
@@ -859,6 +844,7 @@ async fn a_refused_model_creates_no_bot() {
         .await
         .expect("signed out");
     let before = roster_rows(&engine.pool).await;
+    assert_eq!((before.0, before.1), (0, 0));
 
     let fake_key = format!("sk-{}-{}", "proj", "Ab1".repeat(14));
     for ai in [
@@ -924,7 +910,7 @@ async fn a_refused_model_creates_no_bot() {
 #[tokio::test]
 async fn login_status_and_provider_sessions_stay_per_account() {
     let engine = Engine::start().await;
-    let (_, session) = engine.default_bot().await;
+    let session = support::create_bot(engine.addr(), &engine.key, "Main").await;
     let first = engine.add_account("claude", "First").await;
     let second = engine.add_account("claude", "Second").await;
 
@@ -1171,7 +1157,7 @@ async fn the_automatic_helper_prefers_luna_then_the_first_account() {
 #[tokio::test]
 async fn removal_erases_the_profile_before_its_metadata() {
     let engine = Engine::start().await;
-    let (bot, session) = engine.default_bot().await;
+    let (bot, session) = engine.add_bot_with_session("Main").await;
     data::seed(&engine.pool, "codex").await.expect("seed");
     let auto = engine.add_bot("Auto").await;
     let only = engine.add_bot("Only").await;

@@ -31,9 +31,9 @@
  *
  * The run checks that the engine generated its encryption key as a 0600 file
  * in a 0700 directory next to the AI home. It sets up the owner, pairs two
- * devices, creates one Claude Code and one Codex account, and for each:
- * starts the sign-in with
- * POST /api/ai/login (passing the default bot), polls until the prompt is
+ * devices, checks the roster is empty, creates a bot without a model and
+ * one Claude Code and one Codex account, and for each: starts the sign-in
+ * with POST /api/ai/login (passing that bot), polls until the prompt is
  * complete, checks the link (https,
  * a known vendor sign-in page, no user info, port, or fragment) and, for
  * Codex, the device code shape, checks that the account's new profile
@@ -41,7 +41,7 @@
  * that a second device can neither see nor take over the prompt, cancels,
  * and checks that the directory is cleaned before the cancel answers while
  * the account stays listed, then repeats start and cancel once to check that
- * a retry works. It then checks that the default bot still has only the
+ * a retry works. It then checks that the bot still has only the
  * unbound Auto step `{"provider":null,"account_id":null,"model":""}` (the
  * engine starts with an empty `CROFFLE_AI`) and that there is no
  * `settings_changed` event, and scans the database dump, the engine's
@@ -832,9 +832,23 @@ async function check(state, options) {
   });
   const other = await pairDevice(state);
   ok("two devices paired (keys kept in memory only)");
-  const bots = await expectOk(state, "/api/bots", { key }, "list bots");
+  const path = "/api/bots";
+  const initial = await expectOk(state, path, { key }, "initial bot list");
+  if (!isDeepStrictEqual(initial, [])) fail("the new account has bots");
+  const name = "Login check";
+  const created = await api(state, path, { key, body: { name } });
+  if (created.status !== 201) fail(`create bot: HTTP ${created.status}`);
+  const session = created.body?.session_id;
+  if (!Number.isSafeInteger(session) || session <= 0)
+    fail("bot creation answered no session ID");
+  const bots = await expectOk(state, path, { key: other }, "list bots");
   const botId = bots[0]?.id;
-  if (!Number.isSafeInteger(botId)) fail("no default bot");
+  if (
+    !Number.isSafeInteger(botId) ||
+    botId <= 0 ||
+    !isDeepStrictEqual(bots, [{ id: botId, name, session_id: session }])
+  )
+    fail("the second device did not see exactly the bot just created");
 
   await checkProvider(state, [key, other], "claude", "Claude 1", botId);
   await checkProvider(state, [key, other], "codex", "ChatGPT 1", botId);
@@ -843,7 +857,7 @@ async function check(state, options) {
   const bot = ai.bots?.find((entry) => entry.bot_id === botId);
   if (!isDeepStrictEqual(bot?.steps, [UNBOUND_STEP]))
     fail(
-      "the default bot has an AI model order other than the unbound Auto step although nothing was signed in",
+      "the bot has an AI model order other than the unbound Auto step although nothing was signed in",
     );
   const switched = (
     await psql(
@@ -863,7 +877,7 @@ async function check(state, options) {
     .split("\n")
     .filter(Boolean);
   ok(
-    `default bot still on the unbound Auto step only, no settings_changed event (events: ${kinds.join(", ") || "none"})`,
+    `bot still on the unbound Auto step only, no settings_changed event (events: ${kinds.join(", ") || "none"})`,
   );
 
   await leakScan(state);

@@ -681,6 +681,7 @@ async fn linked_nodes_start_pending_and_leave_with_their_device() {
     );
 
     // The device's grant reaches only the bots it names.
+    support::create_bot(addr, &device.key, "Builder").await;
     let bearer = format!("Authorization: Bearer {}", device.key);
     let bots = request(addr, "GET", "/api/bots", &[&bearer]).await;
     let bots: Value = serde_json::from_str(&bots.body).expect("JSON list");

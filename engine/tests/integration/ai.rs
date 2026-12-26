@@ -45,7 +45,7 @@ use crate::fakes::{
     self, CLAUDE_ALPHA, CLAUDE_BRAVO, CLAUDE_CODE, CLAUDE_STATE, CLAUDE_URL, CODEX_ALPHA,
     CODEX_BRAVO, CODEX_CODE, CODEX_URL, Fakes, Model, TOKEN_A, TOKEN_B,
 };
-use crate::support::{RawResponse, TestDb, TestServer, request, request_with_body};
+use crate::support::{RawResponse, TestDb, TestServer, create_bot, request, request_with_body};
 
 mod asking;
 mod runaway;
@@ -83,7 +83,7 @@ const CLAUDE_FAST_DISABLED: [&str; 6] = [
 ];
 
 /// A migrated database, fake CLIs, the AI runtime over them, a chat, the
-/// API served in-process, and one paired device with the default bot.
+/// API served in-process, and one paired device with a bot.
 struct Env {
     db: TestDb,
     pool: PgPool,
@@ -137,14 +137,14 @@ impl Env {
             )
             .await
             .expect("redeem pairing token");
-        chat.bootstrap(credentials.id).await.expect("bootstrap");
-        let bot = chat
-            .list(credentials.id)
+        let session = chat
+            .create(credentials.id, "croffle")
             .await
-            .expect("list bots")
-            .into_iter()
-            .next()
-            .expect("default bot");
+            .expect("add bot");
+        let bot = chat
+            .session_bot(credentials.id, session)
+            .await
+            .expect("bot of the new session");
         Self {
             db,
             pool,
@@ -156,8 +156,8 @@ impl Env {
             server,
             device: credentials.id,
             key: credentials.key,
-            bot: bot.id,
-            session: bot.session_id,
+            bot,
+            session,
         }
     }
 
@@ -357,7 +357,7 @@ impl Env {
         })
     }
 
-    /// Waits for an event of `kind` in the default session after `after`.
+    /// Waits for an event of `kind` in the first bot's chat after `after`.
     async fn wait_for(&self, after: i64, kind: &str) -> v1::Event {
         let deadline = tokio::time::Instant::now() + WAIT;
         loop {
@@ -3298,12 +3298,11 @@ async fn login_chat_fallback_and_removal_never_leak() {
     }
 
     // Chat over the socket with a rate-limited first account.
+    let session = create_bot(addr, &device.key, "croffle").await;
     let bots = request(addr, "GET", "/api/bots", &[&bearer]).await;
     let bots: Value = serde_json::from_str(&bots.body).expect("bot list");
-    let (bot, session) = (
-        bots[0]["id"].as_i64().expect("bot ID"),
-        bots[0]["session_id"].as_i64().expect("session ID"),
-    );
+    assert_eq!(bots[0]["session_id"], session);
+    let bot = bots[0]["id"].as_i64().expect("bot ID");
     fakes.plan("codex", TOKEN_A, "limit");
     let (status, _) = post(
         "/api/ai/settings",
@@ -3483,12 +3482,11 @@ async fn reload_signal_drains_accepted_replies_before_exit() {
     )
     .await;
     assert_eq!(done["phase"], "done");
+    let session = create_bot(addr, &device.key, "croffle").await;
     let bots = request(addr, "GET", "/api/bots", &[&bearer]).await;
     let bots: Value = serde_json::from_str(&bots.body).expect("bot list");
-    let (bot, session) = (
-        bots[0]["id"].as_i64().expect("bot ID"),
-        bots[0]["session_id"].as_i64().expect("session ID"),
-    );
+    assert_eq!(bots[0]["session_id"], session);
+    let bot = bots[0]["id"].as_i64().expect("bot ID");
     let (status, _) = post(
         "/api/ai/settings",
         json!({"bot_id": bot, "steps": steps_json(&[("codex", account, "")])}),

@@ -21,8 +21,8 @@
 //!   `{"token":"<pairing token>"}`. The device's earlier such token stops
 //!   working. It is `conflict` while the device has a linked node. The new
 //!   node starts pending like any other.
-//! - `GET /api/bots` lists the shared roster (bootstrapping the default bot
-//!   once) as `[{"id":n,"name":"…","session_id":n}]`.
+//! - `GET /api/bots` lists the shared roster as
+//!   `[{"id":n,"name":"…","session_id":n}]`, initially `[]`.
 //! - `POST /api/bots` `{"name":"…","ai":{"account_id":n,"model":"…"}}` adds
 //!   a bot with a session and answers `201 {"session_id":n}`. `ai` is
 //!   optional, never `null`: without it the bot follows the engine's
@@ -351,7 +351,6 @@ pub(crate) async fn invite_linked_node(
 pub(crate) async fn bots(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let listed = async {
         let device = device(&state, &headers).await?;
-        state.chat.bootstrap(device).await?;
         state.chat.list(device).await
     };
     match listed.await {

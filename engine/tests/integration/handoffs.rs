@@ -1,5 +1,5 @@
 //! Bot work of the AI's `/bots` tool end to end, against PostgreSQL and the
-//! fake vendor CLIs: a user's message makes the default bot `delegate` or
+//! fake vendor CLIs: a user's message makes the first bot `delegate` or
 //! `send`, a device approves the exact recipients and briefs, and
 //! [`schedule::pass`] runs each recipient as a turn of its own primary
 //! chat. A target turn starts after a visible `assignment` or
@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use super::{Env, POLL, WAIT, joined, kinds, wait_runs};
 use crate::fakes::{TOKEN_A, TOKEN_B};
 
-/// Name of the default bot, the source of every handoff here.
+/// Name of the first bot, the source of every handoff here.
 const SOURCE: &str = "croffle";
 /// Text of the source chat that no recipient may see.
 const SECRET: &str = "OSPREY";
@@ -86,7 +86,7 @@ async fn choose(env: &Env, bot: i64, account: i64) {
 }
 
 /// `Scout` on the `bravo` account and `Scribe` on the `alpha` account of
-/// the default bot, as (bot, session) each.
+/// the first bot, as (bot, session) each.
 async fn crew(env: &Env) -> ((i64, i64), (i64, i64)) {
     let bravo = bravo_account(env).await;
     let alpha = alpha_account(env).await;
@@ -218,10 +218,10 @@ fn quoted(text: &str) -> String {
         .collect()
 }
 
-/// Runs the user's `request` in the default chat while the default bot
+/// Runs the user's `request` in the primary chat while the first bot
 /// calls `actions`, approves the `/bots` request among them on the second
 /// device, and answers the `approval_requested` event, the turn's
-/// `ai_started` event, and the default bot's tool answers.
+/// `ai_started` event, and the first bot's tool answers.
 async fn approved(
     env: &Env,
     request: &str,
@@ -332,7 +332,7 @@ fn reply(events: &[v1::Event], started: &v1::Event) -> String {
         .collect()
 }
 
-/// A user's request makes the default bot delegate to two bots on
+/// A user's request makes the first bot delegate to two bots on
 /// different accounts after one approval of the exact briefs. One pass
 /// runs both targets at once, each in its own chat with only its brief.
 /// The next pass runs one report turn in the source chat with both
@@ -892,7 +892,7 @@ async fn cancel_and_revocation_stop_what_has_not_started() {
     env.finish().await;
 }
 
-/// A new group chat led by the default bot with `members`; answers its ID.
+/// A new group chat led by the first bot with `members`; answers its ID.
 async fn group(env: &Env, members: &[i64]) -> i64 {
     let response = env
         .post(

@@ -21,7 +21,7 @@ fn burst_since(start: Instant) -> usize {
     8 + (start.elapsed().as_secs() / 2) as usize
 }
 
-/// The events of the default session after `after`, once `done` holds.
+/// The events of the first bot's chat after `after`, once `done` holds.
 async fn until(env: &Env, after: i64, done: impl Fn(&Turn) -> bool) -> Turn {
     let deadline = tokio::time::Instant::now() + WAIT;
     loop {

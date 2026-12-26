@@ -115,6 +115,22 @@ impl Engine {
         (status, body)
     }
 
+    async fn create_bot(&self, name: &str) -> i64 {
+        let (status, created) = self
+            .send(
+                reqwest::Method::POST,
+                "/api/bots",
+                Some(&json!({ "name": name })),
+            )
+            .await;
+        assert_eq!(status, 201, "{created}");
+        sqlx::query_scalar("SELECT bot_id FROM croffle.sessions WHERE id = $1")
+            .bind(created["session_id"].as_i64().expect("session id"))
+            .fetch_one(&self.pool)
+            .await
+            .expect("bot of the new session")
+    }
+
     async fn ok(&self, bot: i64, mut request: Value) -> Value {
         request["bot_id"] = json!(bot);
         let (status, body) = self
@@ -234,20 +250,9 @@ async fn run(options: PgConnectOptions) {
 async fn checks(engine: &Engine) {
     let (status, bots) = engine.send(reqwest::Method::GET, "/api/bots", None).await;
     assert_eq!(status, 200, "{bots}");
-    let bot = bots[0]["id"].as_i64().expect("default bot");
-    let (status, created) = engine
-        .send(
-            reqwest::Method::POST,
-            "/api/bots",
-            Some(&json!({ "name": "Other" })),
-        )
-        .await;
-    assert_eq!(status, 201, "{created}");
-    let other: i64 = sqlx::query_scalar("SELECT bot_id FROM croffle.sessions WHERE id = $1")
-        .bind(created["session_id"].as_i64().expect("session id"))
-        .fetch_one(&engine.pool)
-        .await
-        .expect("bot of the new session");
+    assert_eq!(bots, json!([]), "the fresh account has bots");
+    let bot = engine.create_bot("Research").await;
+    let other = engine.create_bot("Other").await;
 
     let garden = engine
         .create(

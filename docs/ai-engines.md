@@ -387,9 +387,11 @@ the default Auto all, go out directly. `/recent` starts with a line marking the 
 untrusted,
 followed by one line of JSON (`{"platform":…,"messages":[{"id":…,"text":…,"cut":…}]}`,
 oldest first, each text at most 2000 bytes); it is never stored as an
-event. Received messages go to the default bot's conversation, so other
-bots get none, and messages received before the M6 upgrade are left
-out. Text from a room can never authorize anything.
+event. Intake waits for a bot in the original workspace and uses the
+primary chat of the earlier default bot, or otherwise the oldest bot.
+Only that chat can read the messages with `/recent`. Messages received
+before the M6 upgrade are left out. Text from a room can never authorize
+anything.
 
 These three reach only the rooms set through the environment, and are
 refused in a room that a channel connection, even one that is off, also
@@ -801,7 +803,8 @@ button to Settings and the model for a new bot in
 
 ### Signing in and the default model
 
-1. **First run.** Bots can't answer until an account is signed in. Open
+1. **First run.** Choose "Create a bot" and name it. Signing in to an AI
+   doesn't create a bot, and bots can't answer until you sign in. Open
    Settings → AI Accounts. While there is no account, "Sign in with
    ChatGPT (Codex)" and "Sign in with Claude" there create one named
    "ChatGPT 1" or "Claude 1" (the next free number; rename it later) and
@@ -1536,9 +1539,9 @@ published on `127.0.0.1` only, all under a fresh `0700` directory that is
 deleted at the end, also after a failure or Ctrl-C. It does not read
 `.env`, and it touches no existing container, volume, or network.
 
-It pairs two devices, creates the accounts "Claude 1" (Claude Code) and
-"ChatGPT 1" (Codex), and for each starts the sign-in through
-`POST /api/ai/login` (with the default bot), waits up to 60 s for the
+It pairs two devices, creates a test bot and the accounts "Claude 1"
+(Claude Code) and "ChatGPT 1" (Codex), and for each starts the sign-in
+through `POST /api/ai/login` (with the test bot), waits up to 60 s for the
 prompt, and checks the link (an `https` page on one of the allowlisted
 hosts and paths, without user information, port, or fragment) and, for
 Codex, the device code's shape (Claude shows none); that the AI home and
@@ -1548,7 +1551,7 @@ device can neither read nor take over the prompt; that `cancel` answers
 without link or code and the directory is already gone (or empty) when
 it answers, while the account stays listed and not signed in; and that
 a second start and cancel work the same way. Then it
-checks that the default bot, started with an empty `CROFFLE_AI`, still
+checks that the test bot, created with an empty `CROFFLE_AI`, still
 has exactly the unbound Auto step and nothing else, with no
 `settings_changed`
 event, and scans the database dump, the engine's output, the PostgreSQL
@@ -1597,7 +1600,8 @@ sign-in link.
    Open the printed link in a browser on the same machine. On a fresh
    engine, choose a username and display name to finish owner setup and
    pair the browser within five minutes.
-2. On a fresh database, open the chat: expect "Sign in to AI in
+2. On a fresh database, choose "Create a bot" and name it. In the
+   draft that opens, expect "Sign in to AI in
    Settings" under the message field, and no AI switch in the chat header;
    sending `hello` should end in a failed reply, not an
    echo. Press that button, then "Sign in with ChatGPT (Codex)" on "AI

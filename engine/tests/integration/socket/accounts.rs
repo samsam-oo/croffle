@@ -100,7 +100,9 @@ async fn suspension_disconnects_live_devices_and_denies_replay_until_restored() 
     let (harness, _home) = start().await;
     let owner = Device::owner(&harness).await;
     let bob = owner.invite("bob").await;
-    let (live, _, _) = Client::connect(bob.addr, &bob.key, 0).await;
+    bob.bot("Private notes").await;
+    let (live, history, _) = Client::connect(bob.addr, &bob.key, 0).await;
+    assert!(history.iter().any(|event| event.text == "Private notes"));
     let change = |suspended| json!({"op":"suspend", "user":bob.user, "suspended":suspended});
     owner.post(ACCOUNTS, &change(true)).await;
     live.refused("forbidden", POLICY).await;
@@ -117,7 +119,8 @@ async fn suspension_disconnects_live_devices_and_denies_replay_until_restored() 
     unknown.refused("unauthorized", POLICY).await;
     owner.post(ACCOUNTS, &change(false)).await;
     assert_eq!(bob.get(ACCOUNTS).await["me"]["id"], bob.user);
-    let (restored, _, ready) = Client::connect(bob.addr, &bob.key, 0).await;
+    let (restored, replay, ready) = Client::connect(bob.addr, &bob.key, 0).await;
+    assert_eq!(replay, history);
     assert_eq!(ready.device_id, bob.number);
     restored.close().await;
     finish(harness).await;

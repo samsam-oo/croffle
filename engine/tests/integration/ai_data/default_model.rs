@@ -99,7 +99,7 @@ async fn blocked(pool: &PgPool, count: i64) {
 #[tokio::test]
 async fn a_default_goes_first_and_keeps_the_saved_steps() {
     let engine = Engine::start().await;
-    let (fresh, _) = engine.default_bot().await;
+    let fresh = engine.add_bot("Fresh").await;
     let claude = engine.add_account("claude", "Claude").await;
     mark(&engine, claude, true).await;
 
@@ -206,7 +206,7 @@ async fn a_default_goes_first_and_keeps_the_saved_steps() {
 #[tokio::test]
 async fn a_refused_default_changes_nothing() {
     let engine = Engine::start().await;
-    let (plain, _) = engine.default_bot().await;
+    let plain = engine.add_bot("Plain").await;
     let ready = engine.add_account("claude", "Ready").await;
     let spare = engine.add_account("claude", "Spare").await;
     let out = engine.add_account("codex", "Out").await;
@@ -338,7 +338,7 @@ async fn a_refused_default_changes_nothing() {
 async fn only_one_of_two_devices_sets_the_default() {
     let engine = Engine::start().await;
     let pool = &engine.pool;
-    let (bot, _) = engine.default_bot().await;
+    let bot = engine.add_bot("Main").await;
     let old = engine.add_account("codex", "Old").await;
     let one = engine.add_account("claude", "One").await;
     let two = engine.add_account("claude", "Two").await;
@@ -397,7 +397,7 @@ async fn only_one_of_two_devices_sets_the_default() {
 async fn a_default_waits_for_a_sign_in_or_sign_out_under_way() {
     let engine = Engine::start().await;
     let pool = &engine.pool;
-    let (named, _) = engine.default_bot().await;
+    let named = engine.add_bot("Named").await;
     let every = engine.add_bot("Every").await;
     let old = engine.add_account("codex", "Old").await;
     let chosen = engine.add_account("claude", "Chosen").await;

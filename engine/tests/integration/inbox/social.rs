@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{INBOX, chat, only, poll};
+use super::{INBOX, create_chat, only, poll};
 use crate::accounts::{Device, finish, start};
 
 const SOCIAL: &str = "/api/social";
@@ -68,7 +68,7 @@ fn post(n: u32, author: &str, kind: &str, parent: Option<u32>, text: &str) -> Va
 async fn group_activity_requires_a_mention_a_personal_reply_or_the_right_consent() {
     let (harness, _home) = start().await;
     let owner = Device::owner(&harness).await;
-    let (_, bot) = chat(&owner).await;
+    let (_, bot) = create_chat(&owner, "Atlas").await;
     let me = &owner.user;
     let peer = &"a".repeat(32);
     let other = &"b".repeat(32);

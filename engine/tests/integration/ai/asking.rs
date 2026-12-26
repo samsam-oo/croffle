@@ -48,7 +48,7 @@ fn answered(card: &Value) -> Value {
     })
 }
 
-/// An env whose default bot answers with `provider`'s account `alpha`.
+/// An env whose first bot answers with `provider`'s account `alpha`.
 async fn env_on(provider: &str) -> Env {
     let env = Env::start().await;
     let (alpha, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;

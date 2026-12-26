@@ -302,7 +302,7 @@ impl Live {
         let state = AppState::with_ai(db.pool.clone(), ai);
 
         let sponsor = db.pair().await;
-        state.chat.bootstrap(sponsor).await.expect("bootstrap");
+        let owner = create_owner(&state, sponsor).await;
         sqlx::query(
             "INSERT INTO croffle.ai_accounts (provider, label, dir) VALUES ('claude', 'fake', $1)",
         )
@@ -333,7 +333,7 @@ impl Live {
             (GUILD_ROOM, GUILD_USER, "900", "")
         };
         let config = json!({
-            "name": "Team", "provider": provider, "owner": default_bot(&db).await,
+            "name": "Team", "provider": provider, "owner": owner,
             "enabled": true, "rooms": [room], "users": [user], "rules": rules,
         });
         let config = serde_json::from_value(config).expect("config");
@@ -520,11 +520,17 @@ fn asked(text: &str) -> Incoming {
     }
 }
 
-async fn default_bot(db: &Database) -> i64 {
-    sqlx::query_scalar("SELECT id FROM croffle.bots WHERE is_default")
-        .fetch_one(&db.pool)
+async fn create_owner(state: &AppState, sponsor: i64) -> i64 {
+    let session = state
+        .chat
+        .create(sponsor, "Owner")
         .await
-        .expect("default bot")
+        .expect("create bot");
+    state
+        .chat
+        .session_bot(sponsor, session)
+        .await
+        .expect("connection owner")
 }
 
 fn message(id: &str, sender: &str, text: &str) -> Incoming {
@@ -550,13 +556,11 @@ fn shaped() -> String {
     format!("Authorization: Bearer {}", "Ab1".repeat(8))
 }
 
-/// A connection of the default bot, stored past the registry, which would
-/// ask the provider about it.
+/// A connection stored past the registry, which would ask the provider about it.
 async fn connect(db: &Database, state: &AppState, mut config: Value) -> Connection {
     let sponsor = db.pair().await;
-    state.chat.bootstrap(sponsor).await.expect("bootstrap");
     config["name"] = "Team".into();
-    config["owner"] = default_bot(db).await.into();
+    config["owner"] = create_owner(state, sponsor).await.into();
     config["enabled"] = true.into();
     let identity = match config["provider"].as_str() {
         Some("incoming") => "",

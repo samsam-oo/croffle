@@ -5,7 +5,7 @@ use croffle_engine::events::Events;
 use croffle_proto::v1;
 use serde_json::{Value, json};
 
-use super::{INBOX, chat, event, only, poll, turn};
+use super::{INBOX, create_chat, event, only, poll, turn};
 use crate::accounts::Device;
 use crate::support::Harness;
 
@@ -34,18 +34,8 @@ async fn running(h: &Harness, session: i64, start: i64) {
 async fn only_the_latest_visible_outcome_per_chat_and_schedule_is_previewed() {
     let h = Harness::start().await;
     let d = Device::owner(&h).await;
-    let (_, lead) = chat(&d).await;
-    let created = d.bot("Atlas").await;
-    let bot = d
-        .get("/api/bots")
-        .await
-        .as_array()
-        .expect("roster")
-        .iter()
-        .find(|member| member["session_id"] == created["session_id"])
-        .expect("new member")["id"]
-        .as_i64()
-        .expect("bot ID");
+    let (_, lead) = create_chat(&d, "Scout").await;
+    let (_, bot) = create_chat(&d, "Atlas").await;
     let group: i64 = sqlx::query_scalar(
         "INSERT INTO croffle.sessions (bot_id, is_primary, members, title) \
          VALUES ($1, false, ARRAY[$1::bigint,$2::bigint], 'Project') RETURNING id",
@@ -97,7 +87,7 @@ async fn only_the_latest_visible_outcome_per_chat_and_schedule_is_previewed() {
 async fn a_question_is_addressable_until_answered_and_a_stop_invalidates_the_poll() {
     let h = Harness::start().await;
     let d = Device::owner(&h).await;
-    let (session, bot) = chat(&d).await;
+    let (session, bot) = create_chat(&d, "Scout").await;
     event(&h, &d, session, bot, "user", "Question").await;
     let start = event(&h, &d, session, bot, "ai_started", "").await;
     running(&h, session, start).await;
@@ -163,7 +153,7 @@ async fn a_question_is_addressable_until_answered_and_a_stop_invalidates_the_pol
 async fn account_choice_follows_the_live_card_and_never_previews_the_offered_accounts() {
     let h = Harness::start().await;
     let d = Device::owner(&h).await;
-    let (session, bot) = chat(&d).await;
+    let (session, bot) = create_chat(&d, "Scout").await;
     event(&h, &d, session, bot, "user", "Find mail").await;
     let start = event(&h, &d, session, bot, "ai_started", "").await;
     running(&h, session, start).await;
@@ -224,7 +214,7 @@ async fn account_choice_follows_the_live_card_and_never_previews_the_offered_acc
 async fn a_channel_can_surface_only_its_pending_approval_without_its_name_or_action() {
     let h = Harness::start().await;
     let d = Device::owner(&h).await;
-    let (_, bot) = chat(&d).await;
+    let (_, bot) = create_chat(&d, "Scout").await;
     let session: i64 = sqlx::query_scalar(
         "INSERT INTO croffle.sessions (bot_id, is_primary, channel_only, title) \
          VALUES ($1, false, true, 'private channel') RETURNING id",
@@ -285,8 +275,8 @@ async fn a_channel_can_surface_only_its_pending_approval_without_its_name_or_act
 async fn only_a_matching_success_clears_a_failure_and_another_attempt_is_new() {
     let h = Harness::start().await;
     let d = Device::owner(&h).await;
-    let (session, bot) = chat(&d).await;
-    let failed = turn(&h, &d, "ai_failed", "interrupted").await;
+    let (session, bot) = create_chat(&d, "Scout").await;
+    let failed = turn(&h, &d, (session, bot), "ai_failed", "interrupted").await;
     for (kind, result) in [("scheduled", "assistant"), ("assignment", "ai_failed")] {
         let cause = event(&h, &d, session, bot, kind, "trigger").await;
         event(&h, &d, session, bot, "ai_started", &cause.to_string()).await;
@@ -296,9 +286,9 @@ async fn only_a_matching_success_clears_a_failure_and_another_attempt_is_new() {
     let task = entry(&feed, "failure");
     assert_eq!(task["cursor"], failed.to_string());
     assert_eq!(task["pending"], true);
-    turn(&h, &d, "assistant", "Success").await;
+    turn(&h, &d, (session, bot), "assistant", "Success").await;
     assert_eq!(entry(&d.get(INBOX).await, "failure")["pending"], false);
-    let next = turn(&h, &d, "ai_failed", "limited").await;
+    let next = turn(&h, &d, (session, bot), "ai_failed", "limited").await;
     let feed = d.get(INBOX).await;
     let task = entry(&feed, "failure");
     assert_eq!(task["cursor"], next.to_string());

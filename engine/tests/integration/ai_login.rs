@@ -188,21 +188,9 @@ impl Harness {
         support::request_with_body(self.addr(), "POST", target, &[JSON, &bearer], body).await
     }
 
-    /// The first bot, bootstrapped by `GET /api/bots`.
-    pub(crate) async fn bot(&self, key: &str) -> i64 {
-        let bearer = format!("Authorization: Bearer {key}");
-        let response = support::request(self.addr(), "GET", "/api/bots", &[&bearer]).await;
-        assert_eq!(response.status, 200, "{}", response.body);
-        parse(&response)[0]["id"].as_i64().expect("bot id")
-    }
-
     /// Adds a bot named `name` and returns its ID.
     pub(crate) async fn add_bot(&self, key: &str, name: &str) -> i64 {
-        let response = self
-            .post(key, "/api/bots", &json!({ "name": name }).to_string())
-            .await;
-        assert_eq!(response.status, 201, "{}", response.body);
-        let session = parse(&response)["session_id"].as_i64().expect("session id");
+        let session = support::create_bot(self.addr(), key, name).await;
         sqlx::query_scalar("SELECT bot_id FROM croffle.sessions WHERE id = $1")
             .bind(session)
             .fetch_one(&self.pool)
@@ -769,7 +757,7 @@ async fn login_requests_are_strict() {
     let device = harness.pair(Kind::Device).await;
     let node = harness.pair(Kind::Node).await;
     let account = harness.account(&device, "codex", "Work").await;
-    let bot = harness.bot(&device).await;
+    let bot = harness.add_bot(&device, "Main").await;
 
     for body in [
         json!({ "account_id": 0, "action": "check" }),

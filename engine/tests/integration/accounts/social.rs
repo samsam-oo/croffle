@@ -126,6 +126,8 @@ async fn every_listener_must_have_a_grant_and_revocation_stops_existing_rooms() 
     let alice = Device::owner(&harness).await;
     let bob = alice.invite("bob").await;
     let carol = alice.invite("carol").await;
+    alice.bot("Scout").await;
+    bob.bot("Weather").await;
     let mine = &alice.get("/api/bots").await[0]["id"];
     let his = &bob.get("/api/bots").await[0]["id"];
     assert_eq!(mine, his, "bot numbers overlap across these workspaces");
@@ -231,6 +233,8 @@ async fn delegation_uses_only_the_senders_rules_and_publishes_only_the_question(
     fakes.install();
     let alice = Device::owner(&harness).await;
     let bob = alice.invite("bob").await;
+    alice.bot("Scout").await;
+    bob.bot("Planner").await;
     let sender = &alice.get("/api/bots").await[0]["id"];
     let target = &bob.get("/api/bots").await[0]["id"];
     let account = json!({"provider":"codex", "label":"Main"});

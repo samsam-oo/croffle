@@ -15,12 +15,19 @@ use crate::support::{self, Harness, RawResponse};
 
 const INBOX: &str = "/api/inbox";
 
-async fn chat(device: &Device) -> (i64, i64) {
-    let bot = &device.get("/api/bots").await[0];
-    (
-        bot["session_id"].as_i64().expect("chat"),
-        bot["id"].as_i64().expect("bot"),
-    )
+async fn create_chat(device: &Device, name: &str) -> (i64, i64) {
+    let session = support::create_bot(device.addr, &device.key, name).await;
+    let bot = device
+        .get("/api/bots")
+        .await
+        .as_array()
+        .expect("roster")
+        .iter()
+        .find(|member| member["session_id"] == session)
+        .expect("new member")["id"]
+        .as_i64()
+        .expect("bot ID");
+    (session, bot)
 }
 
 async fn event(
@@ -47,8 +54,13 @@ async fn event(
         .cursor
 }
 
-async fn turn(harness: &Harness, device: &Device, kind: &str, text: &str) -> i64 {
-    let (session, bot) = chat(device).await;
+async fn turn(
+    harness: &Harness,
+    device: &Device,
+    (session, bot): (i64, i64),
+    kind: &str,
+    text: &str,
+) -> i64 {
     event(harness, device, session, bot, "user", "Question").await;
     event(harness, device, session, bot, "ai_started", "").await;
     event(harness, device, session, bot, kind, text).await
@@ -123,9 +135,9 @@ async fn a_late_device_cannot_read_a_newer_reply_or_another_accounts_inbox() {
         .join(&owner.post(ACCOUNTS, &json!({"op":"pair"})).await)
         .await;
     let member = owner.invite("member").await;
-    let (session, _) = chat(&owner).await;
-    assert_eq!(chat(&member).await.0, session);
-    turn(&harness, &owner, "assistant", "First").await;
+    let chat = create_chat(&owner, "Scout").await;
+    assert_eq!(create_chat(&member, "Planner").await.0, chat.0);
+    turn(&harness, &owner, chat, "assistant", "First").await;
     let before = owner.read(INBOX).await;
     let first = only(&before);
     let tag = before.header("etag").expect("etag");
@@ -134,10 +146,10 @@ async fn a_late_device_cannot_read_a_newer_reply_or_another_accounts_inbox() {
     assert_eq!(unchanged.header("etag"), Some(tag));
     assert!(unchanged.body.is_empty());
     assert_eq!(first["kind"], "reply");
-    assert_eq!(first["session"], session.to_string());
+    assert_eq!(first["session"], chat.0.to_string());
     assert_eq!(first["read"], false);
     assert_eq!(first["pending"], false);
-    let cursor = turn(&harness, &owner, "assistant", "Second").await;
+    let cursor = turn(&harness, &owner, chat, "assistant", "Second").await;
     let next = poll(&second, tag).await;
     let latest = only(&next);
     let next_tag = next.header("etag").expect("new etag");
@@ -155,7 +167,7 @@ async fn a_late_device_cannot_read_a_newer_reply_or_another_accounts_inbox() {
     assert_eq!(only(&second.read(INBOX).await)["read"], false);
     assert_eq!(second.post(INBOX, &read).await, json!({"ok":true}));
     assert_eq!(only(&poll(&owner, next_tag).await)["read"], true);
-    turn(&harness, &owner, "assistant", "Third").await;
+    turn(&harness, &owner, chat, "assistant", "Third").await;
     assert_eq!(only(&second.read(INBOX).await)["read"], false);
     finish(harness).await;
 }
@@ -164,7 +176,8 @@ async fn a_late_device_cannot_read_a_newer_reply_or_another_accounts_inbox() {
 async fn marking_a_failure_read_never_resolves_it_and_a_repeat_read_cannot_reopen_it() {
     let harness = Harness::start().await;
     let device = Device::owner(&harness).await;
-    turn(&harness, &device, "ai_failed", "unavailable").await;
+    let chat = create_chat(&device, "Scout").await;
+    turn(&harness, &device, chat, "ai_failed", "unavailable").await;
     let failure = only(&device.read(INBOX).await);
     assert_eq!(failure["kind"], "failure");
     let read = json!({"read":[failure["id"]]});
@@ -187,7 +200,7 @@ async fn marking_a_failure_read_never_resolves_it_and_a_repeat_read_cannot_reope
 async fn cleanup_keeps_a_read_old_failure_until_handled_and_never_resurrects_it() {
     let harness = Harness::start().await;
     let device = Device::owner(&harness).await;
-    let (session, bot) = chat(&device).await;
+    let (session, bot) = create_chat(&device, "Scout").await;
     sqlx::query(
         "INSERT INTO croffle.events \
              (actor_id, session_id, bot_id, kind, text, approval_id, created_at_ms) \
@@ -222,7 +235,8 @@ async fn cleanup_keeps_a_read_old_failure_until_handled_and_never_resurrects_it(
 async fn only_ids_of_visible_occurrences_can_be_recorded_in_bounded_batches() {
     let harness = Harness::start().await;
     let device = Device::owner(&harness).await;
-    turn(&harness, &device, "assistant", "Ready").await;
+    let chat = create_chat(&device, "Scout").await;
+    turn(&harness, &device, chat, "assistant", "Ready").await;
     let item = only(&device.read(INBOX).await);
     for body in [
         json!({"read":[item["id"]], "resolve":"failure:1"}),

@@ -186,7 +186,7 @@ struct Call {
     err: String,
 }
 
-/// An engine with two active devices, the default bot answered by one
+/// An engine with two active devices, a bot answered by one
 /// signed-in fake account of `provider`, and a linked Slack room whose
 /// intake is stored.
 struct Setup {
@@ -234,12 +234,11 @@ impl Setup {
         let device = pair(&pool, 1).await;
         let other = pair(&pool, 2).await;
 
-        chat.bootstrap(device).await.expect("default bot");
-        let bots = chat.list(device).await.expect("list bots");
-        let [default] = bots.as_slice() else {
-            panic!("only the default bot exists");
-        };
-        let (bot, session) = (default.id, default.session_id);
+        let session = chat.create(device, "Agent").await.expect("create bot");
+        let bot = chat
+            .session_bot(device, session)
+            .await
+            .expect("session bot");
 
         settings::seed_ai(&pool, provider)
             .await

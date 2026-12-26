@@ -279,13 +279,6 @@ impl Fixture {
         .expect("read session")
     }
 
-    /// Bootstraps through `device` and returns the default bot.
-    async fn default_bot(&self, device: i64) -> Bot {
-        self.chat.bootstrap(device).await.expect("bootstrap");
-        let bots = self.chat.list(device).await.expect("list bots");
-        bots.into_iter().next().expect("default bot exists")
-    }
-
     /// Sends `RISKY` from `device` in manual approval mode and returns the
     /// pending approval's ID; any chat decides it.
     async fn request_approval(&self, device: i64, bot: &Bot) -> i64 {
@@ -380,18 +373,13 @@ async fn devices_share_one_roster_and_conversation() {
     let mut fx = Fixture::answered().await;
     let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
 
-    let (first, second) = tokio::join!(fx.chat.bootstrap(a), fx.chat.bootstrap(b));
-    assert_eq!((first, second), (Ok(()), Ok(())));
-    assert_eq!(fx.chat.bootstrap(a).await, Ok(()));
-    let roster = fx.chat.list(a).await.expect("list");
-    assert_eq!(roster.len(), 1, "one default bot for all devices");
-    assert_eq!(roster[0].name, "croffle");
-    assert_eq!(fx.chat.list(b).await, Ok(roster.clone()));
-    let default = roster[0].clone();
-    assert_eq!(
-        fx.chat.session_bot(b, default.session_id).await,
-        Ok(default.id)
-    );
+    let (first, second) = tokio::join!(fx.chat.list(a), fx.chat.list(b));
+    assert_eq!((first, second), (Ok(vec![]), Ok(vec![])));
+    assert!(fx.log().await.is_empty());
+
+    let bot = fx.add_bot(a, "Atlas").await;
+    assert_eq!(fx.chat.list(b).await, Ok(vec![bot.clone()]));
+    assert_eq!(fx.chat.session_bot(b, bot.session_id).await, Ok(bot.id));
 
     let research = fx.chat.create(b, "  Research  ").await.expect("create");
     let roster = fx.chat.list(a).await.expect("list");
@@ -401,19 +389,19 @@ async fn devices_share_one_roster_and_conversation() {
         ("Research", research)
     );
 
-    // A writes in the default session, B answers in the same one; each
+    // A writes in the first session, B answers in the same one; each
     // send returns once its reply is stored.
     for (device, text) in [(a, "hello there"), (b, "again and again")] {
         assert_eq!(
             fx.chat
-                .send(device, default.session_id, text, None, &Channels::default())
+                .send(device, bot.session_id, text, None, &Channels::default())
                 .await,
             Ok(None)
         );
         let prompt = fx.fakes().record("turn-claude-alpha");
         assert!(prompt.contains(text), "{prompt}");
     }
-    assert_eq!(fx.session(default.session_id).await, (None, false, false));
+    assert_eq!(fx.session(bot.session_id).await, (None, false, false));
     // B's turn continues the conversation A started.
     assert_eq!(
         fx.fakes().lines("threads-claude"),
@@ -441,27 +429,15 @@ async fn devices_share_one_roster_and_conversation() {
             "assistant"
         ]
     );
-    let bootstrapper = log[0].1;
-    assert!(bootstrapper == a || bootstrapper == b);
-    assert_eq!(
-        log[0],
-        (
-            "bot".into(),
-            bootstrapper,
-            default.id,
-            0,
-            0,
-            "croffle".into()
-        )
-    );
+    assert_eq!(log[0], ("bot".into(), a, bot.id, 0, 0, "Atlas".into()));
     assert_eq!(log[3].1, b, "B created the second bot");
     let turn = |row: &Row| (row.0.clone(), row.1, row.2, row.3, row.5.clone());
     let event = |kind: &str, device: i64, text: &str| {
         (
             kind.to_owned(),
             device,
-            default.id,
-            default.session_id,
+            bot.id,
+            bot.session_id,
             text.to_owned(),
         )
     };
@@ -483,7 +459,7 @@ async fn devices_share_one_roster_and_conversation() {
 async fn unconfigured_ai_fails_turns_and_commands_still_work() {
     let mut fx = Fixture::start().await;
     let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
-    let bot = fx.default_bot(a).await;
+    let bot = fx.add_bot(a, "Atlas").await;
 
     // No default stored at all, then the empty one an unset `CROFFLE_AI`
     // seeds: either way the turn fails without a reply.
@@ -555,7 +531,7 @@ async fn unconfigured_ai_fails_turns_and_commands_still_work() {
 async fn another_device_approves_and_the_first_decision_wins() {
     let mut fx = Fixture::start().await;
     let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
-    let bot = fx.default_bot(a).await;
+    let bot = fx.add_bot(a, "Atlas").await;
     assert!(risk::requires_approval(RISKY), "test premise");
 
     let approval = fx.request_approval(a, &bot).await;
@@ -625,7 +601,7 @@ async fn another_device_approves_and_the_first_decision_wins() {
 async fn denial_is_final_and_never_dispatches() {
     let mut fx = Fixture::start().await;
     let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
-    let bot = fx.default_bot(a).await;
+    let bot = fx.add_bot(a, "Atlas").await;
     let approval = fx.request_approval(a, &bot).await;
 
     assert_eq!(fx.chat.decide(b, approval, false).await, Ok(None));
@@ -677,7 +653,7 @@ async fn revoked_and_node_keys_are_locked_out() {
         fx.pair(Kind::Device).await,
     );
     let node = fx.pair(Kind::Node).await;
-    let bot = fx.default_bot(a).await;
+    let bot = fx.add_bot(a, "Atlas").await;
     let approval = fx.request_approval(a, &bot).await;
     let turn = fx.open_turn(a, &bot).await;
 
@@ -688,7 +664,6 @@ async fn revoked_and_node_keys_are_locked_out() {
         (node, Fault::Forbidden),
         (i64::MAX, Fault::Unauthorized),
     ] {
-        assert_eq!(fx.chat.bootstrap(device).await, Err(fault));
         assert_eq!(fx.chat.list(device).await, Err(fault));
         assert_eq!(fx.chat.create(device, "intruder").await, Err(fault));
         assert_eq!(
@@ -731,7 +706,7 @@ async fn revoked_and_node_keys_are_locked_out() {
 async fn allowed_actions_and_invalid_input() {
     let mut fx = Fixture::start().await;
     let a = fx.pair(Kind::Device).await;
-    let bot = fx.default_bot(a).await;
+    let bot = fx.add_bot(a, "Atlas").await;
     assert!(!risk::requires_approval("/run pwd"), "test premise");
 
     let sent = fx
@@ -796,7 +771,7 @@ async fn allowed_actions_and_invalid_input() {
 async fn one_turn_per_session_across_devices() {
     let mut fx = Fixture::answered().await;
     let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
-    let bot = fx.default_bot(a).await;
+    let bot = fx.add_bot(a, "Atlas").await;
     let other = fx.chat.create(a, "other").await.expect("create");
 
     // Another turn holds the session's lease.
@@ -864,7 +839,7 @@ async fn one_turn_per_session_across_devices() {
 async fn cancellation_names_the_running_turn() {
     let mut fx = Fixture::start().await;
     let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
-    let bot = fx.default_bot(a).await;
+    let bot = fx.add_bot(a, "Atlas").await;
 
     // Nothing runs yet.
     assert_eq!(
@@ -893,7 +868,7 @@ async fn cancellation_names_the_running_turn() {
 async fn tool_approvals_are_decided_only_for_their_running_turn() {
     let mut fx = Fixture::start().await;
     let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
-    let bot = fx.default_bot(a).await;
+    let bot = fx.add_bot(a, "Atlas").await;
     let turn = fx.open_turn(a, &bot).await;
     let current = fx.tool_approval(a, &bot, turn).await;
     let stale = fx.tool_approval(a, &bot, turn - 1).await;
@@ -937,7 +912,7 @@ async fn tool_approvals_are_decided_only_for_their_running_turn() {
 async fn turns_left_open_fail_before_the_next_turn_and_on_recovery() {
     let mut fx = Fixture::answered().await;
     let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
-    let bot = fx.default_bot(a).await;
+    let bot = fx.add_bot(a, "Atlas").await;
 
     // A run that was dropped left its turn and a tool approval open; the
     // next message closes both first, on behalf of the turn's device.
@@ -1016,7 +991,7 @@ async fn turns_left_open_fail_before_the_next_turn_and_on_recovery() {
 async fn a_panicking_turn_fails_unavailable_and_the_session_goes_on() {
     let mut fx = Fixture::answered().await;
     let a = fx.pair(Kind::Device).await;
-    let bot = fx.default_bot(a).await;
+    let bot = fx.add_bot(a, "Atlas").await;
     let channels = Channels::new(a, vec![Arc::new(Panicking) as Arc<dyn channels::Adapter>])
         .expect("valid channels");
     fx.fakes().plan("claude", TOKEN_A, "tool");
@@ -1067,7 +1042,7 @@ async fn a_panicking_turn_fails_unavailable_and_the_session_goes_on() {
 async fn typed_channel_commands_are_chat() {
     let mut fx = Fixture::answered().await;
     let a = fx.pair(Kind::Device).await;
-    let bot = fx.default_bot(a).await;
+    let bot = fx.add_bot(a, "Atlas").await;
     let room = Linked::new("slack", "C-FIRST");
     let channels = linked(a, &[&room]);
 
@@ -1108,7 +1083,7 @@ async fn automatic_mode_dispatches_risky_typed_actions() {
     let mut fx = Fixture::start().await;
     let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
     let node = fx.pair(Kind::Node).await;
-    let bot = fx.default_bot(a).await;
+    let bot = fx.add_bot(a, "Atlas").await;
     assert!(risk::requires_approval(RISKY), "test premise");
 
     let action = Action {
@@ -1165,7 +1140,7 @@ async fn automatic_mode_dispatches_risky_typed_actions() {
 async fn automatic_mode_runs_risky_tool_calls_of_a_turn() {
     let mut fx = Fixture::answered().await;
     let a = fx.pair(Kind::Device).await;
-    let bot = fx.default_bot(a).await;
+    let bot = fx.add_bot(a, "Atlas").await;
     let room = Linked::new("slack", "C-FIRST");
     let channels = linked(a, &[&room]);
     let sensitive = "/say slack the password list moved";
@@ -1216,7 +1191,7 @@ async fn automatic_mode_runs_risky_tool_calls_of_a_turn() {
 async fn typed_actions_follow_their_bots_approval_policy() {
     let mut fx = Fixture::start().await;
     let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
-    let bot = fx.default_bot(a).await;
+    let bot = fx.add_bot(a, "Atlas").await;
     fx.chat.create(a, "second").await.expect("add bot");
     let second = fx
         .chat
@@ -1285,7 +1260,7 @@ async fn typed_actions_follow_their_bots_approval_policy() {
 async fn tool_calls_follow_their_bots_policy_over_a_manual_fallback() {
     let mut fx = Fixture::answered().await;
     let a = fx.pair(Kind::Device).await;
-    let bot = fx.default_bot(a).await;
+    let bot = fx.add_bot(a, "Atlas").await;
     let chat = fx.chat.clone().with_approval_mode(ApprovalMode::Manual);
     let room = Linked::new("slack", "C-FIRST");
     let channels = linked(a, &[&room]);
@@ -1430,7 +1405,7 @@ impl Fixture {
 async fn open_group_batches_end_turn_by_turn_under_their_own_bots() {
     let mut fx = Fixture::start().await;
     let (a, b) = (fx.pair(Kind::Device).await, fx.pair(Kind::Device).await);
-    let lead = fx.default_bot(a).await;
+    let lead = fx.add_bot(a, "Atlas").await;
     let bea = fx.add_bot(a, "Bea").await;
     let room = fx.group(&[&lead, &bea]).await;
     let row = |kind: &str, device: i64, bot: &Bot, approval: i64, text: &str| {

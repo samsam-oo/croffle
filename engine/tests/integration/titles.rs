@@ -30,7 +30,7 @@ const POLL: Duration = Duration::from_millis(50);
 const JSON: &str = "Content-Type: application/json";
 const TREE: &str = "/api/chat/tree";
 
-/// An engine whose default bot answers through the fake Claude account
+/// An engine whose first bot answers through the fake Claude account
 /// `alpha`, already known to be signed in, as the helper model does.
 struct Env {
     db: TestDb,
@@ -60,8 +60,8 @@ impl Env {
         let server = TestServer::serve(http::router(state), IngressPolicy::default()).await;
         let auth = Auth::new(pool.clone());
         let (device, key) = pair(&auth, 1).await;
-        chat.bootstrap(device).await.expect("bootstrap");
-        let bot = chat.list(device).await.expect("list bots")[0].clone();
+        let session = chat.create(device, "croffle").await.expect("add bot");
+        let bot = chat.session_bot(device, session).await.expect("its bot");
         let mut env = Self {
             db,
             pool,
@@ -71,7 +71,7 @@ impl Env {
             server,
             device,
             key,
-            bot: bot.id,
+            bot,
             account: 0,
         };
         let created = env
@@ -89,7 +89,7 @@ impl Env {
         env.fakes.sign_in("claude", &dir, TOKEN_A);
         env.choose(env.bot).await;
         // The first reply records that the account is signed in.
-        env.say(bot.session_id, "hello").await;
+        env.say(session, "hello").await;
         env
     }
 
@@ -112,7 +112,7 @@ impl Env {
         self.post(TREE, &body).await["id"].as_i64().expect("an ID")
     }
 
-    /// A new chat of the default bot, or a group it leads with `others`.
+    /// A new chat of the first bot, or a group it leads with `others`.
     async fn new_chat(&self, others: &[i64], title: &str) -> i64 {
         let members: Vec<i64> = if others.is_empty() {
             Vec::new()

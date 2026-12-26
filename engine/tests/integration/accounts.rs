@@ -170,6 +170,34 @@ impl Device {
 }
 
 #[tokio::test]
+async fn each_account_starts_empty_and_pairing_preserves_its_own_bot() {
+    let (harness, _home) = start().await;
+    let addr = harness.addr();
+    let token = device_token(&harness.db).await;
+    let owner = Device::from_pairing(addr, onboard(addr, &token, "alice", "Alice").await).await;
+    let member = owner.invite("bob").await;
+
+    for (device, name) in [(&owner, "Sketches"), (&member, "Recipes")] {
+        assert_eq!(device.get("/api/bots").await, json!([]));
+        assert_eq!(device.get("/api/chat/tree").await["chats"], json!([]));
+
+        let created = device.bot(name).await;
+        let roster = device.get("/api/bots").await;
+        assert_eq!(roster.as_array().expect("bots").len(), 1);
+        assert_eq!(roster[0]["name"], name);
+        assert_eq!(roster[0]["session_id"], created["session_id"]);
+        let second = device
+            .join(&device.post(ACCOUNTS, &json!({"op":"pair"})).await)
+            .await;
+        assert_eq!(second.get("/api/bots").await, roster);
+        let tree = second.get("/api/chat/tree").await;
+        assert_eq!(tree["chats"].as_array().expect("chats").len(), 1);
+        assert_eq!(tree["chats"][0]["id"], created["session_id"]);
+    }
+    finish(harness).await;
+}
+
+#[tokio::test]
 async fn an_existing_profile_and_room_belong_to_the_already_paired_owner() {
     let db = TestDb::create().await;
     let pool = db.pool().await;

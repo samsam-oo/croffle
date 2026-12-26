@@ -278,10 +278,8 @@ use queue::{Mark, Open, Queue, Slot, Target, Want};
 use room::Responder;
 use runaway::{Limits, Verdict};
 
-const DEFAULT_BOT: &str = "croffle";
 const MAX_NAME_CHARS: usize = 64;
 const MAX_BOTS: i64 = 64;
-const HAS_DEFAULT: &str = "SELECT EXISTS (SELECT 1 FROM croffle.bots WHERE is_default)";
 /// Longest one AI turn may run, a minute past the adapter's own limit for
 /// one account.
 pub const MAX_TURN: Duration = Duration::from_secs(61 * 60);
@@ -437,25 +435,6 @@ impl Chat {
         self.approval_mode
     }
 
-    /// Creates the default bot and its session unless they exist. Safe to
-    /// call on every connection and from concurrent engines.
-    pub async fn bootstrap(&self, device: i64) -> Result<(), Fault> {
-        self.active(device).await?;
-        let exists: bool = sqlx::query_scalar(HAS_DEFAULT)
-            .fetch_one(&self.pool)
-            .await?;
-        if exists {
-            return Ok(());
-        }
-        let mut tx = self.roster().await?;
-        let exists: bool = sqlx::query_scalar(HAS_DEFAULT).fetch_one(&mut *tx).await?;
-        if !exists {
-            add_bot(&mut tx, device, DEFAULT_BOT, true).await?;
-            self.commit(tx).await?;
-        }
-        Ok(())
-    }
-
     /// Adds a bot with its session and returns the session ID. The name is
     /// trimmed and must be 1 to 64 characters without control characters.
     pub async fn create(&self, device: i64, name: &str) -> Result<i64, Fault> {
@@ -487,7 +466,7 @@ impl Chat {
             Some(ai) => Some(data::lock_new_choice(&mut tx, device, ai).await?),
             None => None,
         };
-        let (bot, session) = add_bot(&mut tx, device, name, false).await?;
+        let (bot, session) = add_bot(&mut tx, device, name).await?;
         if let Some(choice) = choice {
             settings::put(&mut tx, device, &settings::bot_key(bot), &choice, false).await?;
         }
@@ -2106,13 +2085,11 @@ async fn add_bot(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     name: &str,
-    default: bool,
 ) -> Result<(i64, i64), Fault> {
     let bot_id: i64 = sqlx::query_scalar(
-        "INSERT INTO croffle.bots (name, is_default, created_by) VALUES ($1, $2, $3) RETURNING id",
+        "INSERT INTO croffle.bots (name, created_by) VALUES ($1, $2) RETURNING id",
     )
     .bind(name)
-    .bind(default.then_some(true))
     .bind(device)
     .fetch_one(&mut **tx)
     .await?;

@@ -7,7 +7,7 @@ use base64::engine::general_purpose::STANDARD;
 use croffle_engine::auth::{Auth, Credentials, Kind};
 use serde_json::{Value, json};
 
-use crate::support::{Harness, RawResponse, request, request_with_body};
+use crate::support::{Harness, RawResponse, create_bot, request, request_with_body};
 
 const PROFILE: &str = "/api/bots/profile";
 // A 3x2 gray JPEG.
@@ -55,6 +55,7 @@ async fn roster(harness: &Harness, key: &str) -> Value {
 async fn identity_is_one_revision_and_photo_stays_out_of_documents_and_events() {
     let harness = Harness::start().await;
     let key = pair(&harness, Kind::Device).await.key;
+    create_bot(harness.addr(), &key, "Robin").await;
     let bot = roster(&harness, &key).await[0]["id"].as_i64().expect("bot");
     let get = json!({"bot_id":bot,"op":"get"}).to_string();
     let first = ok(post(&harness, &key, &get).await);
@@ -126,6 +127,7 @@ async fn identity_is_one_revision_and_photo_stays_out_of_documents_and_events() 
 async fn editing_a_legacy_profile_keeps_the_whole_unchanged_summary() {
     let harness = Harness::start().await;
     let key = pair(&harness, Kind::Device).await.key;
+    create_bot(harness.addr(), &key, "Robin").await;
     let bot = roster(&harness, &key).await[0]["id"].as_i64().expect("bot");
     let legacy = "한".repeat(170);
     sqlx::query(
@@ -152,6 +154,7 @@ async fn malformed_or_unauthorized_profiles_do_not_change_identity() {
     let harness = Harness::start().await;
     let device = pair(&harness, Kind::Device).await;
     let key = &device.key;
+    create_bot(harness.addr(), key, "Robin").await;
     let bot = roster(&harness, key).await[0]["id"].as_i64().expect("bot");
     let get = json!({"bot_id":bot,"op":"get"}).to_string();
     let before = ok(post(&harness, key, &get).await);

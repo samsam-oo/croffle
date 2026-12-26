@@ -10,9 +10,8 @@
 //! After authentication the engine records the connection for the device
 //! list (the admitted client address, the coarse
 //! [`Client`] of the upgrade request, and the time; see
-//! [`Auth::connected`](crate::auth::Auth::connected)), bootstraps the
-//! default bot, and replays
-//! the shared event log: a nonzero cursor resumes after it, while cursor 0
+//! [`Auth::connected`](crate::auth::Auth::connected)) and replays the
+//! shared event log: a nonzero cursor resumes after it, while cursor 0
 //! loads only the recent tail (`Events::recent`), so a long log never loads
 //! whole; older events come from `POST /api/chat/history`. Channel messages
 //! and channel-only sessions are left out of every replay and of the live
@@ -194,7 +193,6 @@ impl Connection {
             .auth
             .connected(self.device, self.from, None)
             .await?;
-        self.state.chat.bootstrap(self.device).await?;
         // Subscribe before the replay so that no wake-up is missed.
         let mut wakes = self.state.events.subscribe();
         if auth.cursor == 0 {

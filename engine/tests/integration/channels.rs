@@ -21,11 +21,9 @@ use axum::http::{StatusCode, Uri, header};
 use axum::response::Response;
 use axum::routing::{get, post};
 use croffle_engine::Fault;
-use croffle_engine::ai::Ai;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::{self, Adapter, Channels, Command, Incoming, Sink};
 use croffle_engine::chat::Chat;
-use croffle_engine::events::Events;
 use croffle_engine::guard;
 use croffle_engine::http::AppState;
 use croffle_engine::ingress::IngressPolicy;
@@ -263,6 +261,7 @@ struct Fixture {
     db: TestDb,
     pool: PgPool,
     auth: Auth,
+    state: AppState,
     sponsor: i64,
     paired: u8,
 }
@@ -274,6 +273,7 @@ impl Fixture {
         db::migrate(&pool).await.expect("migrate test database");
         let mut fixture = Self {
             auth: Auth::new(pool.clone()),
+            state: AppState::new(pool.clone()),
             pool,
             db,
             sponsor: 0,
@@ -299,7 +299,7 @@ impl Fixture {
 
     /// Starts intake for `adapter` sponsored by the fixture's device.
     fn start_channels(&self, adapter: Arc<dyn Adapter>) {
-        let mut state = AppState::new(self.pool.clone());
+        let mut state = self.state.clone();
         state.channels = Channels::new(self.sponsor, vec![adapter]).expect("valid channels");
         state.channels.start(state.clone());
     }
@@ -322,15 +322,16 @@ impl Fixture {
             .expect("count rows")
     }
 
-    /// The default bot's primary chat.
-    async fn default_session(&self) -> i64 {
-        sqlx::query_scalar(
-            "SELECT s.id FROM croffle.sessions s \
-             JOIN croffle.bots b ON b.id = s.bot_id WHERE b.is_default AND s.is_primary",
+    async fn create_bot(&self, name: &str) -> i64 {
+        Chat::new(
+            self.pool.clone(),
+            self.state.events().clone(),
+            self.state.ai().clone(),
+            self.state.nodes().clone(),
         )
-        .fetch_one(&self.pool)
+        .create(self.sponsor, name)
         .await
-        .expect("default session exists")
+        .expect("create bot")
     }
 
     async fn cursor(&self) -> Option<String> {
@@ -360,27 +361,52 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn intake_waits_for_an_explicit_bot_before_connecting() {
+    let fixture = Fixture::start().await;
+    let (provider, server) = Provider::start(fixture.pool.clone()).await;
+    provider.script(vec![
+        json!({ "seq": 1, "id": "41", "text": "waiting", "next": "42" }),
+    ]);
+    fixture.start_channels(Probe::linked(&server, ROOM));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(provider.read(|log| log.afters.is_empty()));
+    assert_eq!(fixture.cursor().await, None);
+    assert_eq!(fixture.count("SELECT count(*) FROM croffle.bots").await, 0);
+    assert_eq!(
+        fixture.count("SELECT count(*) FROM croffle.sessions").await,
+        0
+    );
+
+    let session = fixture.create_bot("First").await;
+    provider.until("first ack", |log| log.acks.len() == 1).await;
+    assert_eq!(fixture.cursor().await.as_deref(), Some("42"));
+    assert_eq!(
+        fixture.channel_events().await,
+        [(fixture.sponsor, session, "slack 41\nwaiting".to_owned())]
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn messages_are_stored_once_and_acknowledged_after_commit() {
     let fixture = Fixture::start().await;
     let (provider, server) = Provider::start(fixture.pool.clone()).await;
-    // The default bot has a second chat; intake still goes to its primary
-    // one. Bootstrapping uses no AI; the profile root is never read.
-    let pool = fixture.pool.clone();
-    let nodes = AppState::new(pool.clone()).nodes().clone();
-    Chat::new(
-        pool.clone(),
-        Events::new(pool.clone()),
-        Ai::new(std::env::temp_dir()),
-        nodes,
+    // A legacy default takes precedence even when another bot is older.
+    fixture.create_bot("Older").await;
+    let session = fixture.create_bot("Legacy").await;
+    sqlx::query(
+        "UPDATE croffle.bots SET is_default = true \
+         WHERE id = (SELECT bot_id FROM croffle.sessions WHERE id = $1)",
     )
-    .bootstrap(fixture.sponsor)
+    .bind(session)
+    .execute(&fixture.pool)
     .await
-    .expect("bootstrap");
+    .expect("mark legacy default");
     let side: i64 = sqlx::query_scalar(
         "INSERT INTO croffle.sessions (bot_id, is_primary, title) \
          SELECT id, false, 'Side' FROM croffle.bots WHERE is_default RETURNING id",
     )
-    .fetch_one(&pool)
+    .fetch_one(&fixture.pool)
     .await
     .expect("add a second chat");
     provider.script(vec![
@@ -400,7 +426,6 @@ async fn messages_are_stored_once_and_acknowledged_after_commit() {
     let expected: Vec<(String, bool)> = (1..=5).map(|seq| (seq.to_string(), true)).collect();
     assert_eq!(acks, expected, "each ack follows the commit");
     assert_eq!(provider.read(|log| log.afters.len()), 2);
-    let session = fixture.default_session().await;
     assert_ne!(session, side);
     assert_eq!(
         fixture.channel_events().await,
@@ -442,6 +467,8 @@ async fn messages_are_stored_once_and_acknowledged_after_commit() {
 #[tokio::test]
 async fn cursor_replays_from_the_last_commit_after_reconnect() {
     let fixture = Fixture::start().await;
+    let oldest = fixture.create_bot("First").await;
+    fixture.create_bot("Second").await;
     let (provider, server) = Provider::start(fixture.pool.clone()).await;
     provider.script(vec![
         json!({ "seq": 1, "id": "41", "text": "kept", "next": "42" }),
@@ -464,19 +491,20 @@ async fn cursor_replays_from_the_last_commit_after_reconnect() {
     );
     assert!(provider.read(|log| log.acks.iter().all(|(_, durable)| *durable)));
     assert_eq!(fixture.cursor().await.as_deref(), Some("47"));
-    let texts: Vec<String> = fixture
-        .channel_events()
-        .await
-        .into_iter()
-        .map(|(.., text)| text)
-        .collect();
-    assert_eq!(texts, ["slack 41\nkept", "slack 46\nnew"]);
+    assert_eq!(
+        fixture.channel_events().await,
+        [
+            (fixture.sponsor, oldest, "slack 41\nkept".to_owned()),
+            (fixture.sponsor, oldest, "slack 46\nnew".to_owned()),
+        ]
+    );
     fixture.finish().await;
 }
 
 #[tokio::test]
 async fn credential_shaped_intake_is_withheld_and_acknowledged() {
     let fixture = Fixture::start().await;
+    fixture.create_bot("Inbox").await;
     let (provider, server) = Provider::start(fixture.pool.clone()).await;
     // Constructed at run time; not a real credential format instance.
     let token = format!("{}-{}", "sk-proj", "Ab1".repeat(14));
@@ -520,6 +548,7 @@ async fn credential_shaped_intake_is_withheld_and_acknowledged() {
 #[tokio::test]
 async fn revoked_sponsor_stops_intake_without_acknowledging() {
     let fixture = Fixture::start().await;
+    fixture.create_bot("Inbox").await;
     let (provider, server) = Provider::start(fixture.pool.clone()).await;
     fixture.start_channels(Probe::linked(&server, ROOM));
     provider
@@ -646,19 +675,7 @@ async fn dispatch_sends_only_allowed_commands_to_the_linked_room() {
 async fn approved_command_stays_bound_to_its_room_across_reconfiguration() {
     let fixture = Fixture::start().await;
     let (provider, server) = Provider::start(fixture.pool.clone()).await;
-    // Bootstrapping uses no AI; the profile root is never read.
-    let pool = fixture.pool.clone();
-    let nodes = AppState::new(pool.clone()).nodes().clone();
-    Chat::new(
-        pool.clone(),
-        Events::new(pool),
-        Ai::new(std::env::temp_dir()),
-        nodes,
-    )
-    .bootstrap(fixture.sponsor)
-    .await
-    .expect("bootstrap");
-    let session = fixture.default_session().await;
+    let session = fixture.create_bot("Inbox").await;
     let action = "/say slack the deploy key is below";
     // Requested by an AI turn's tool, as every channel command now is.
     let approval: i64 = sqlx::query_scalar(
@@ -719,6 +736,7 @@ async fn approved_command_stays_bound_to_its_room_across_reconfiguration() {
 #[tokio::test]
 async fn recent_answers_the_newest_messages_of_the_room_and_session_as_untrusted_data() {
     let mut fixture = Fixture::start().await;
+    let session = fixture.create_bot("Inbox").await;
     let node = fixture.pair(Kind::Node).await;
     let revoked = fixture.pair(Kind::Device).await;
     fixture.auth.revoke(revoked).await.expect("revoke device");
@@ -746,12 +764,11 @@ async fn recent_answers_the_newest_messages_of_the_room_and_session_as_untrusted
         )
         .await;
     assert_eq!(with_event, 14, "every stored message links its own event");
-    let session = fixture.default_session().await;
     let bot: i64 = sqlx::query_scalar("SELECT bot_id FROM croffle.sessions WHERE id = $1")
         .bind(session)
         .fetch_one(&fixture.pool)
         .await
-        .expect("read default bot");
+        .expect("read inbox bot");
     let pool = &fixture.pool;
     let linked =
         Channels::new(fixture.sponsor, vec![Probe::linked(&server, ROOM)]).expect("valid channels");
