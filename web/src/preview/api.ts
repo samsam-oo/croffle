@@ -154,6 +154,8 @@ function learningChoices() {
       bot_id: id,
       learning: learning.get(id) ?? {
         memory: true,
+        dream: true,
+        dream_hour: 3,
         skills: true,
         skill_steps: 10,
         auto_enable: true,
@@ -979,6 +981,8 @@ function ai(
       return askingModes();
     case "POST /api/ai/asking":
       return saveAsking(body);
+    case "GET /api/ai/dreams":
+      return { bots: [] };
     case "GET /api/ai/learning":
       return learningChoices();
     case "POST /api/ai/learning":

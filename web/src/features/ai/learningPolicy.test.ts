@@ -7,6 +7,8 @@ const KEY = "ef".repeat(32);
 
 const EVERYTHING: LearningPolicy = {
   memory: true,
+  dream: true,
+  dream_hour: 3,
   skills: true,
   skill_steps: 10,
   auto_enable: true,
@@ -37,8 +39,13 @@ afterEach(() => {
 
 describe("what bots learn", () => {
   it("reads every bot's choice, with the fewest and most steps", async () => {
-    const few = { ...EVERYTHING, memory: false, skill_steps: 3 };
-    const many = { ...EVERYTHING, skills: false, skill_steps: 100 };
+    const few = { ...EVERYTHING, memory: false, dream_hour: 0, skill_steps: 3 };
+    const many = {
+      ...EVERYTHING,
+      skills: false,
+      dream_hour: 23,
+      skill_steps: 100,
+    };
     const sent = serve({
       bots: [
         { bot_id: 1, learning: few },
@@ -57,7 +64,15 @@ describe("what bots learn", () => {
 
   it.each([
     ["no choice", null],
-    ["a missing field", { memory: true, skills: true, skill_steps: 10 }],
+    [
+      "the old policy",
+      { memory: true, skills: true, skill_steps: 10, auto_enable: true },
+    ],
+    ["Dream as text", { ...EVERYTHING, dream: "true" }],
+    ["a negative hour", { ...EVERYTHING, dream_hour: -1 }],
+    ["an hour past the day", { ...EVERYTHING, dream_hour: 24 }],
+    ["a fractional hour", { ...EVERYTHING, dream_hour: 0.5 }],
+    ["an hour as text", { ...EVERYTHING, dream_hour: "3" }],
     ["an unknown field", { ...EVERYTHING, tasks: true }],
     ["a switch as text", { ...EVERYTHING, memory: "true" }],
     ["steps as text", { ...EVERYTHING, skill_steps: "10" }],
@@ -75,6 +90,8 @@ describe("what bots learn", () => {
     const sent = serve({ ok: true });
     const choice = {
       memory: false,
+      dream: false,
+      dream_hour: 22,
       skills: false,
       skill_steps: 25,
       auto_enable: false,

@@ -196,7 +196,9 @@
  * settings-bot-ai-model and its effort levels in
  * settings-bot-ai-effort), with its Automatic learning
  * (settings-learning, and on a 390px and a 320px screen
- * settings-learning-390 and settings-learning-320), and with the three
+ * settings-learning-390 and settings-learning-320; settings-dream-empty,
+ * -off, -paused, and in the learning-only run -hour, -error, -loading,
+ * -ideas and -ideas-320), and with the three
  * models of its model order
  * (settings-model-order, and on a 390px and a 320px screen
  * settings-model-order-narrow and settings-model-order-320, each followed
@@ -3461,6 +3463,12 @@ function learningOf(bot) {
   return {
     section,
     memories: toggle("Learn memories"),
+    dream: toggle("Dream"),
+    hour: section.getByRole("combobox", {
+      name: "Dream hour (UTC)",
+      exact: true,
+    }),
+    ideas: section.getByText("Ideas", { exact: true }),
     skills: toggle("Learn skills"),
     steps: section.getByRole("textbox", {
       name: "Tool steps before a skill review",
@@ -6391,6 +6399,61 @@ async function setManualApprovals(page) {
   log(`${DEFAULT_BOT}'s approvals were set to Manual in Bot settings`);
 }
 
+/** Only the two Ideas reads here are staged. The switches use the engine. */
+async function checkDreamIdeas(page, shots, settings, learning) {
+  const error = await visible(
+    learning.section.getByText("Could not load ideas."),
+  );
+  await error.scrollIntoViewIfNeeded();
+  await assertDialogFits(settings.dialog, "Dream ideas unavailable");
+  await screenshot(page, shots, "settings-dream-error");
+  const id = Number(new URL(page.url()).pathname.split("/")[3]);
+  check(Number.isSafeInteger(id) && id > 0, "No bot in the settings address");
+  const idea =
+    "Compare the last two trip budgets before planning the next one.";
+  const ready = Promise.withResolvers();
+  await page.route(
+    "**/api/ai/dreams",
+    async (route) => {
+      await ready.promise;
+      await route.fulfill({
+        json: {
+          bots: [
+            {
+              bot_id: id,
+              ideas: [idea, "Keep a packing list for weekend train trips."],
+              expires_at_ms: Date.now() + 86_400_000,
+            },
+          ],
+        },
+      });
+    },
+    { times: 1 },
+  );
+  try {
+    await learning.section.getByRole("button", { name: "Try again" }).click();
+    await visible(learning.section.getByText("Loading ideas…"));
+    await screenshot(page, shots, "settings-dream-loading");
+  } finally {
+    ready.resolve();
+  }
+  const list = await visible(
+    learning.section.getByRole("list").filter({ hasText: idea }),
+  );
+  const before = page.viewportSize() ?? DESKTOP;
+  for (const viewport of [before, SMALLEST]) {
+    await page.setViewportSize(viewport);
+    await list.scrollIntoViewIfNeeded();
+    await assertDialogFits(settings.dialog, "Dream ideas");
+    await screenshot(
+      page,
+      shots,
+      viewport === before ? "settings-dream-ideas" : "settings-dream-ideas-320",
+    );
+  }
+  await page.setViewportSize(before);
+}
+
 /**
  * The default bot, whose learning nobody changed: everything is on with 10
  * tool steps, and the hint about drafts shows only with `manual` approvals.
@@ -6417,6 +6480,12 @@ async function checkLearning(page, shots, manual) {
 
   const defaults = { memories: true, steps: "10", enable: true };
   await shows(`${stage} by default`, defaults);
+  check(
+    (await learning.dream.isChecked()) &&
+      (await selectedLabel(learning.hour)) === "03:00",
+    "Dream is not on at 03:00 UTC",
+  );
+  await visible(learning.section.getByText("No ideas in the last 24 hours."));
   await until(`${stage}: the hint about Manual approvals`, async () => {
     const hints = await learning.manualHint.count();
     return hints === (manual ? 1 : 0);
@@ -6426,6 +6495,8 @@ async function checkLearning(page, shots, manual) {
   await assertDialogFits(settings.dialog, stage);
   await axe(page, stage);
   await screenshot(page, shots, "settings-learning");
+  await learning.ideas.scrollIntoViewIfNeeded();
+  await screenshot(page, shots, "settings-dream-empty");
   // On a phone the step count stays small and leaves its label the room.
   const before = page.viewportSize() ?? DESKTOP;
   for (const viewport of [NARROW, SMALLEST]) {
@@ -6463,7 +6534,44 @@ async function checkLearning(page, shots, manual) {
     );
   });
 
+  const staged = process.env.CROFFLE_E2E_ONLY === "learning";
+  if (staged) {
+    const hours = await openOptions(learning.hour);
+    await countIs("Dream hours", hours.getByRole("option"), 24);
+    await screenshot(page, shots, "settings-dream-hour");
+    await closeOptions(hours);
+  }
+  await saved("Dream at 23:00 UTC", () => pickOption(learning.hour, "23:00"));
+  await saved("Dream off", () => learning.dream.click());
+  await gone(learning.ideas);
+  await settings.close();
+  settings = await openSettings(page);
+  learning = learningOf(await botPage(settings));
+  check(
+    !(await learning.dream.isChecked()) &&
+      (await learning.hour.isDisabled()) &&
+      (await selectedLabel(learning.hour)) === "23:00",
+    "Dream or its hour changed on reopening Settings",
+  );
+  await learning.hour.scrollIntoViewIfNeeded();
+  await settled(settings.dialog, "Dream off");
+  await screenshot(page, shots, "settings-dream-off");
+  if (staged) {
+    await page.route("**/api/ai/dreams", (route) => route.abort(), {
+      times: 1,
+    });
+  }
+  await saved("Dream on", () => learning.dream.click());
+  if (staged) await checkDreamIdeas(page, shots, settings, learning);
+  await saved("Dream at 03:00 UTC", () => pickOption(learning.hour, "03:00"));
   await saved("Learn memories off", () => learning.memories.click());
+  await gone(learning.ideas);
+  check(
+    (await learning.dream.isDisabled()) && (await learning.hour.isDisabled()),
+    "Dream stays available with Learn memories off",
+  );
+  await learning.hour.scrollIntoViewIfNeeded();
+  await screenshot(page, shots, "settings-dream-paused");
   await saved("25 tool steps", async () => {
     await learning.steps.fill("25");
     await learning.steps.press("Enter");

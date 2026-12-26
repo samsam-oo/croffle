@@ -137,6 +137,8 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
       return saveChannel(body);
     case "GET /api/ai/asking":
       return json(200, server.asking);
+    case "GET /api/ai/dreams":
+      return json(200, { bots: [] });
     case "GET /api/ai/learning":
       return json(200, server.learning);
     case "GET /api/ai/permissions":
@@ -991,6 +993,8 @@ describe("settings pages", () => {
         bot_id: id,
         learning: {
           memory: id === 1,
+          dream: true,
+          dream_hour: 3,
           skills: true,
           skill_steps: 10,
           auto_enable: true,
@@ -1000,7 +1004,13 @@ describe("settings pages", () => {
     const user = userEvent.setup();
     render(<Harness bots={BOTS} botId={2} />);
     const dialog = await openSettings(user);
-    for (const words of ["memories", "learn skills", "tool steps"]) {
+    for (const words of [
+      "memories",
+      "learn skills",
+      "tool steps",
+      "dream hour",
+      "ideas",
+    ]) {
       await searchFor(user, dialog, words);
       expect(
         within(dialog).getByRole("button", { name: "Automatic learning" }),
