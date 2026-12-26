@@ -1456,19 +1456,6 @@
   }
 }
 
-/* Use the favicon's silhouette, with the ink of the surrounding app theme. */
-@utility croffle-mark {
-  display: inline-block;
-  flex-shrink: 0;
-  background-color: var(--croffle-mark);
-  mask: url("./croffle.svg") center / contain no-repeat;
-
-  @media (forced-colors: active) {
-    forced-color-adjust: none;
-    background-color: CanvasText;
-  }
-}
-
 /* Readable width of the pairing screen. */
 @utility pairing-width {
   max-width: 26rem;
@@ -1864,7 +1851,6 @@
     --field-ring: oklch(0.64 0.006 286);
     --overlay: oklch(0.21 0.006 286 / 0.28);
     --avatar-paper: oklch(0.967 0.0013 286);
-    --croffle-mark: #96502b;
 
     /*
      * The tint behind a mention (`mention-highlight`), translucent so it
@@ -1929,7 +1915,6 @@
     --field-ring: var(--ring);
     --overlay: oklch(0.08 0 0 / 0.6);
     --avatar-paper: oklch(0.968 0.012 85);
-    --croffle-mark: #d79469;
     --mention: oklch(0.72 0.13 250 / 0.3);
 
     --destructive: oklch(0.72 0.155 24);
