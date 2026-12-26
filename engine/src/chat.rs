@@ -244,6 +244,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{self, Instant, MissedTickBehavior};
 
 use crate::Fault;
+use crate::ai::compact::Completion;
 use crate::ai::data::{self, BotModel};
 use crate::ai::tools::{self, Context, asking};
 use crate::ai::{Ai, ModelOverride, Piece, Steered, steer};
@@ -573,6 +574,24 @@ impl Chat {
     /// keep their order.
     pub fn queue(&self, session: i64) -> Result<Ticket, Fault> {
         self.queue.take(session)
+    }
+
+    /// Whether a socket message or automatic turn owns a place in the line.
+    /// Turns outside it are reflected by the database lease instead.
+    pub(crate) fn queued_or_running(&self, session: i64) -> bool {
+        self.queue.occupied(session)
+    }
+
+    /// Reserve an idle chat for in-place compaction. Later messages can
+    /// record their `user` at once but must wait for the lease to be freed.
+    pub(crate) async fn compaction_lease(&self, session: i64) -> Result<Lease, Fault> {
+        let ticket = self.queue(session).map_err(|_| Fault::Conflict)?;
+        if ticket.behind() {
+            return Err(Fault::Conflict);
+        }
+        let (_, slot) = ticket.into_parts();
+        // The job, not the HTTP caller, owns acquisition to completion.
+        Lease::acquire(&self.pool, session, Some(slot)).await
     }
 
     /// [`Chat::send`] for the message whose place is `ticket`: answered
@@ -943,7 +962,8 @@ impl Chat {
             turn = running.turn,
             "ai turn panicked"
         );
-        self.end(running, Ending::Failed(Fault::Unavailable)).await
+        self.end(running, Ending::Failed(Fault::Unavailable), None)
+            .await
     }
 
     /// Runs the AI turn `running` and stores its ending; returns the ending
@@ -962,6 +982,7 @@ impl Chat {
         let end = self.drive(running, &mut reply, inbox).await;
         // Nothing may be offered to the turn once its run is over.
         drop(open);
+        let completion = reply.completion.take();
         let (ending, result) = match end {
             End::Done => (
                 reply.finish().map_or_else(Ending::Failed, Ending::Reply),
@@ -974,7 +995,7 @@ impl Chat {
                 Err(Fault::Unauthorized),
             ),
         };
-        let stored = self.end(running, ending).await?;
+        let stored = self.end(running, ending, completion).await?;
         result.map(|()| stored)
     }
 
@@ -1043,7 +1064,7 @@ impl Chat {
         let mut call: Option<(ToolCall<'_>, Answer)> = None;
         // Question cards that wait for the user.
         let mut asks = FuturesUnordered::new();
-        let mut outcome: Option<Result<(), Fault>> = None;
+        let mut outcome: Option<Result<Option<Completion>, Fault>> = None;
         let mut open = true;
         loop {
             if !open && outcome.is_some() {
@@ -1079,7 +1100,10 @@ impl Chat {
                 }
             }
             if !open && let Some(outcome) = outcome {
-                return outcome.map_or_else(End::Failed, |()| End::Done);
+                return outcome.map_or_else(End::Failed, |completion| {
+                    reply.completion = completion;
+                    End::Done
+                });
             }
             tokio::select! {
                 biased;
@@ -1350,7 +1374,12 @@ impl Chat {
     /// after its device or connection was revoked fails instead, with
     /// `Unauthorized` returned once that is stored. `Conflict` when the
     /// turn was already ended elsewhere. Returns the ending as stored.
-    async fn end(&self, running: &Running<'_>, ending: Ending) -> Result<Ending, Fault> {
+    async fn end(
+        &self,
+        running: &Running<'_>,
+        ending: Ending,
+        completion: Option<Completion>,
+    ) -> Result<Ending, Fault> {
         // Events are checked again when stored; a reply whose cut parts
         // would fail that check fails as a whole instead.
         let ending = match ending {
@@ -1386,8 +1415,15 @@ impl Chat {
             ending
         };
         let device = running.device;
+        let mut idle = None;
         match &ending {
             Ending::Reply(text) => {
+                if let Some(completion) = completion {
+                    let preferences = completion
+                        .store(&mut tx, running.session, running.turn)
+                        .await?;
+                    idle = preferences.map(|settings| (completion, settings));
+                }
                 let mut parts = chunks(text).peekable();
                 if parts.peek().is_none() {
                     events::append_in(&mut tx, device, running.event("assistant", "")).await?;
@@ -1410,6 +1446,16 @@ impl Chat {
             }
         }
         self.commit(tx).await?;
+        if let Some((completion, settings)) = idle {
+            completion.committed(
+                &self.ai,
+                &self.pool,
+                running.bot,
+                running.session,
+                running.turn,
+                settings,
+            );
+        }
         if revoked {
             return Err(Fault::Unauthorized);
         }
@@ -2012,6 +2058,8 @@ enum Ending {
 /// of it is stored as `ai_delta`.
 #[derive(Default)]
 struct Reply {
+    /// A candidate private app session, not durable until `assistant`.
+    completion: Option<Completion>,
     guard: guard::Stream,
     text: String,
     stored: usize,
@@ -2118,7 +2166,7 @@ fn event(kind: &str, bot_id: i64, session_id: i64, approval_id: i64, text: &str)
 /// the turn, or in the background when the turn is cancelled; the queued
 /// message's [`Slot`] goes only once the lease is free, so the next
 /// message never finds it still taken.
-struct Lease {
+pub(crate) struct Lease {
     pool: PgPool,
     session: i64,
     token: Option<i64>,
@@ -2158,10 +2206,15 @@ impl Lease {
         })
     }
 
-    async fn release(mut self) {
-        if let Some(token) = self.token.take() {
-            free(&self.pool, self.session, token).await;
-        }
+    pub(crate) fn token(&self) -> i64 {
+        self.token.expect("a lease has its token until consumed")
+    }
+
+    pub(crate) async fn release(mut self) {
+        // Keep Drop armed while the SQL is in flight: cancellation must
+        // not free the slot before the matching lease has been released.
+        free(&self.pool, self.session, self.token()).await;
+        self.token = None;
         drop(self.slot.take());
     }
 }

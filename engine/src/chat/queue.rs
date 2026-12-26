@@ -81,6 +81,10 @@ impl Target {
 }
 
 impl Queue {
+    pub(super) fn occupied(&self, session: i64) -> bool {
+        self.lock().sessions.contains_key(&session)
+    }
+
     /// The next place of `session`, `Limited` while [`MAX_QUEUED`] messages
     /// of it wait or run.
     pub(super) fn take(&self, session: i64) -> Result<Ticket, Fault> {

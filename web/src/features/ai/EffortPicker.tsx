@@ -146,7 +146,17 @@ export function EffortPicker({
         )}
       >
         <GaugeIcon aria-hidden="true" className="size-4 shrink-0" />
-        <span className={cn("truncate", chat && "max-w-20")}>
+        <span
+          className={cn(
+            "truncate",
+            chat &&
+              `
+                max-w-12
+                sm:max-w-20
+                chat-flat:max-w-12
+              `,
+          )}
+        >
           {chat ? text : `${text} effort`}
         </span>
         {chat ? null : (

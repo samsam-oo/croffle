@@ -28,7 +28,8 @@ each change as it is made), a per-conversation model picker under the
 chat input of direct chats, an ordered "Model order" per bot (each step
 one account with its own model, effort, and, on a few models, Fast mode, "Auto" by
 default, each changeable for one direct chat), Codex and Claude
-Code as the only providers (Echo removed), bot documents in the
+Code as the only providers (Echo removed), [context compaction in private
+direct chats](ai-engines.md#context-in-long-chats), bot documents in the
 engine (SOUL, MEMORY, linked knowledge, search with local embeddings,
 Capture and Consolidation of confirmed facts, nightly [Dream](documents.md#dream)
 and Skill Learning, all on by default, from direct chats and answered
@@ -218,7 +219,7 @@ implemented. Start with [CONTEXT.md](../CONTEXT.md).
 | [security.md](security.md) | Threat-model notes, security rules, and M1 to M7 boundaries, MCP servers, also through a node, their OAuth sign-in, integrations, channel connections, connected apps, and notifications included (living skeleton). |
 | [documents.md](documents.md) | [Bot profile and memory browser](documents.md#bot-profile), bot documents and the shared USER profile: the `POST /api/bots/profile`, `POST /api/documents` and `/doc` reference, where something belongs, the built-in memory skill and guides, the agent's `/history`, `/task`, `/thread` (notes for one chat), `/ask` (questions to the user), `/skill`, `/nodes`, `/schedule` (with `POST /api/schedules`), `/bots`, `/room call`, `/mcp`, and `/manage` (the AI setting up croffle itself, with its permission per bot), search, the embedding service, Capture, Consolidation, [Dream](documents.md#dream), and Skill Learning with their settings per bot, upgrades, cost, and verification limits. |
 | [channels.md](channels.md) | Discord and Slack bots and webhooks: setup, per-bot tool permissions, attachment uploads and downloads, memory and profile, who is speaking, what the bot learns from Discord, raw API scope and approval behavior, who may talk to a bot and where, answer/context rules, and the agent's `/discord`, `/slack`, and `/webhook` tools (proposed). |
-| [ai-engines.md](ai-engines.md) | Operating the Codex and Claude Code CLIs: signing in from chat, accounts, models, upgrade, the sign-in start check, and the manual real-CLI check. |
+| [ai-engines.md](ai-engines.md) | Operating the Codex and Claude Code CLIs: signing in from chat, accounts, models, [context usage, compaction and recovery](ai-engines.md#context-in-long-chats), upgrade, the sign-in start check, and the manual real-CLI check. |
 | [SECURITY.md](../SECURITY.md) | How to report a vulnerability. |
 | [adr/0000-template.md](adr/0000-template.md) | Template for new decision records. |
 

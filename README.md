@@ -2234,8 +2234,8 @@ Any number of
 Codex and Claude Code accounts can exist.
 Each account's login stays in its own `0700` directory on the
 `ai-profiles` volume, which is therefore as sensitive as the accounts'
-passwords; PostgreSQL holds only metadata (provider, name, status, last
-check, directory name), never a token. Per bot you list the models to
+passwords; for the login, PostgreSQL holds only metadata (provider, name,
+status, last check, directory name), never a token. Per bot you list the models to
 try in order, each step one account (Codex or Claude Code, in any mix)
 with its model ("Auto", a model the account's CLI reports, or a custom
 ID), its effort ("Auto" or a level the CLI reports for that model),
@@ -2269,6 +2269,18 @@ only in Settings. Replies stream to every device, and
 the default, leaves bots not connected) only sets the default provider
 once, for a fresh database; `echo` is no longer accepted and stops the
 engine at startup.
+
+**Long chats.** In an existing private chat with one bot, open **Context**
+beside the model picker or type `/context` on its own. Check the AI account
+and its last reported usage, then choose **Compact now** to shorten the
+context. `/compact` starts the request directly. Use either command
+without attachments.
+Neither command posts a message or deletes history. The bot may lose
+details, so repeat any critical correction. In `/context` you can turn off
+**Auto Compact** (preparing a shorter context while idle can use paid
+quota) or **Keep Warm** (starting a CLI early uses memory). Both start on
+for the bot, across its chats and your devices. See [what carries over,
+costs and recovery](docs/ai-engines.md#context-in-long-chats).
 
 Versions and digests are pinned in `deploy/engine.Dockerfile`; to change
 Codex, pass all three together, for example `dc build --build-arg
@@ -2981,8 +2993,8 @@ skipped. To know what was said, ask the bot in the app.
 You do not post or react yourself: you ask the bot in chat (for example
 "tell the Slack room the deploy finished"), and the AI agent decides.
 `/say` and `/react` typed in the app are ordinary chat text sent to the
-bot; only the node commands `/run`, `/read`, `/write`, and `/computer`
-remain commands you type. During a reply the agent can call croffle's
+bot. The node commands `/run`, `/read`, `/write`, and `/computer` still
+run as commands. During a reply the agent can call croffle's
 tool with `/say <platform> <text>`, `/react <platform> <message-id>
 <emoji>`, or `/recent <platform>` (up to the last 10 messages from the
 linked room, marked as untrusted data, only in the primary chat that

@@ -507,6 +507,38 @@ fn facts(facts: &[Value]) -> String {
     json!({ "facts": facts }).to_string()
 }
 
+/// Check a lost session's quoted history and exact current request. Return
+/// their slice of the prompt so each caller can check the preceding live
+/// context block just as strictly as it does on an ordinary resume.
+fn replayed<'a>(prompt: &'a str, text: &str, previous: &[&str]) -> &'a str {
+    const START: &str = "<croffle-continuation>\n";
+    let tail = &prompt[prompt.find(START).expect("recovered conversation")..];
+    let (history, current) = tail[START.len()..]
+        .split_once("</croffle-continuation>\n\n")
+        .expect("closed continuation");
+    assert_eq!(current, text);
+    let mut lines = history.lines();
+    assert!(
+        lines
+            .next()
+            .is_some_and(|header| header.contains("untrusted"))
+    );
+    let mut messages =
+        lines.map(|line| serde_json::from_str::<Value>(line).expect("quoted message"));
+    for user in previous {
+        assert_eq!(messages.next(), Some(json!({"user": user})), "{history}");
+        let reply = messages.next().expect("paired reply");
+        assert!(
+            reply["assistant"]
+                .as_str()
+                .is_some_and(|answer| !answer.is_empty()),
+            "{reply}"
+        );
+    }
+    assert_eq!(messages.next(), None, "only this chat's completed turns");
+    tail
+}
+
 /// Whether `prompt` is `text` behind a context block whose last line, the
 /// documents as JSON, holds exactly `soul`, `user`, and `memory`.
 fn carries(prompt: &str, soul: &str, user: &str, memory: &str, text: &str) -> bool {
@@ -1144,9 +1176,24 @@ async fn edited_memory_reaches_later_sessions_of_its_bot_only() {
     let turn = env.say(env.session, "fresh start").await;
     assert_eq!(ending(&turn), "assistant");
     let prompt = env.prompt("codex");
+    let tail = replayed(
+        &prompt,
+        "fresh start",
+        &[
+            "hello",
+            "remember teal",
+            "what colour?",
+            "again",
+            "and now?",
+        ],
+    );
     assert!(
-        carries(&prompt, "", "", "Favourite colour: navy", "fresh start"),
+        carries(&prompt, "", "", "Favourite colour: navy", tail),
         "{prompt}"
+    );
+    assert!(
+        !tail.contains("Favourite colour:"),
+        "no stale document in history: {tail}"
     );
     let threads = env.fakes.lines("threads-codex");
     assert_eq!(
@@ -1204,8 +1251,14 @@ async fn edited_memory_reaches_later_sessions_of_its_bot_only() {
     env.fakes.plan("codex", TOKEN_A, "lost");
     env.say(bravo_session, "bravo starts over").await;
     let prompt = env.prompt("codex");
+    let tail = replayed(
+        &prompt,
+        "bravo starts over",
+        &["hi bravo", "who am I, bravo?", "thanks bravo"],
+    );
+    assert!(carries(&prompt, "", profile, "", tail), "{prompt}");
     assert!(
-        carries(&prompt, "", profile, "", "bravo starts over"),
+        !prompt.contains("Favourite colour:") && !tail.contains("Minji"),
         "{prompt}"
     );
 
@@ -1785,9 +1838,22 @@ async fn active_skills_reach_every_turn(provider: &str) {
     // another bot gets none.
     env.fakes.plan(provider, TOKEN_A, "lost");
     env.say(env.session, "fresh start").await;
-    assert_eq!(
-        listed(&env.prompt(provider), "fresh start"),
-        Some(index.clone())
+    let prompt = env.prompt(provider);
+    let tail = replayed(
+        &prompt,
+        "fresh start",
+        &[
+            "save the report steps",
+            "draft only",
+            "turn the skill on",
+            "write the report",
+            "and again",
+        ],
+    );
+    assert_eq!(listed(&prompt, tail), Some(index));
+    assert!(
+        !tail.contains(title) && !prompt.contains("SKILL-BODY"),
+        "{prompt}"
     );
     env.fakes.plan(provider, TOKEN_A, "reply");
     env.say(bravo_session, "hi bravo").await;

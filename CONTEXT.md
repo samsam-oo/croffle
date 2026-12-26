@@ -1005,7 +1005,19 @@ tied to a single bot: one node holds separate sessions for several bots.
   a pinned message unsent for an engine without it. The choice stays in
   page memory for that conversation and ends on a reload, "Default", a
   change of the default account or provider, or removal of the picked
-  account; nothing in a chat saves a setting.
+  account. Picking a model here does not save a setting.
+- **[Context in long chats](docs/ai-engines.md#context-in-long-chats)**
+  (proposed [0191](docs/adr/0191-context-compaction-in-direct-chats.md)):
+  in an existing private direct chat, `/context` shows the CLI's last
+  reading when available and `/compact` requests compaction. Auto Compact
+  and Keep Warm are separate settings for the bot, both on by default.
+  The engine prefers native compaction, can prepare a shorter context
+  while idle, and can recover a lost or full provider session once before
+  output or tool use. It keeps the chat log intact. When rebuilding, it
+  uses a summary or excerpts, up to six recent completed exchanges in
+  their original words as space allows, and open task references. This
+  can use paid quota and is separate from learning. Real provider
+  compaction and cache behavior are unverified.
 - Bot documents (owner direction, 2026-12-20; defaults in
   the proposed
   [0031](docs/adr/0031-bot-documents-memory-and-search.md); reference in
@@ -3052,6 +3064,7 @@ These items are not decided. Do not treat any of them as a requirement.
 |---|---|---|
 | Dream across chats | proposed | Independent nightly review per bot, richer evidence, note maintenance and actions on ideas endorsed as a direction 2026-12-26 ([0160](docs/adr/0160-nightly-dream.md), [0164](docs/adr/0164-dream-evidence-and-ideas.md)); defaults, limits and approval flow drafted. |
 | First release scope | open | Ship macOS/Windows/Linux nodes first, or the OLLO Linux VM image first. |
+| Context compaction in direct chats | proposed | Owner direction, 2026-12-27: manage long chats using OpenMausBot as a methodology reference, keeping about six recent turns verbatim. [0191](docs/adr/0191-context-compaction-in-direct-chats.md) drafts the scope, controls, idle timing, fallback and recovery rules. Open: tuning for real account costs and latency. |
 | Node and channel CLI | proposed | User-directed 2026-12-27 ([0189](docs/adr/0189-one-cli-for-node-and-channel.md)): combine only `croffle node` and `croffle channel`; leave `croffle-engine` separate. Drafted: share the Apache-2.0 channel client in `node/channel/` and build a channel-only `croffle-channel` helper for the engine. |
 | Native app updates | proposed | [0174](docs/adr/0174-native-app-updates.md): advisory phone checks, Google Play Immediate and a separate, user-initiated Tauri update on Mac. Installation stays with the person at the device. |
 | Explicit bot creation | proposed | Owner-directed 2026-12-27: do not automatically create a default bot. [0186](docs/adr/0186-explicit-bot-creation.md) proposes the empty workspace contract and how to route environment-linked rooms without a default bot. |
@@ -3340,6 +3353,9 @@ These items are not decided. Do not treat any of them as a requirement.
   never answers in a chat (not the channel **helper** program `croffle`)
   ([0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md),
   proposed).
+- **context compaction**: Shortening what the model carries forward in
+  one chat on one AI account. It does not shorten the stored chat, save
+  facts in MEMORY or change Compact Mode in the chat list.
 - **provider**: The AI engine of an account or step: `codex` (Codex CLI)
   or `claude` (Claude Code CLI). Where the app names a bot's provider,
   it means that of its first step. A bot whose only step is the

@@ -2203,6 +2203,18 @@ export function Conversation({
           replies={replies.length}
           model={chatAi.model}
           modelRow={models !== undefined && ai !== undefined}
+          contextAccounts={
+            !group &&
+            room !== undefined &&
+            !room.archived &&
+            ai !== undefined &&
+            visible &&
+            online
+              ? accounts === undefined
+                ? null
+                : accountLabels
+              : undefined
+          }
           override={chatAi.override}
           onRecipient={address}
           autoFocus={compose}

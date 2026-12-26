@@ -17,6 +17,13 @@
 //! `item/agentMessage/delta` notifications of that thread become chat text,
 //! until `turn/completed`; the thread id is returned for the next resume.
 //!
+//! `thread/tokenUsage/updated` reports the last response's context size
+//! separately from accumulated usage. Only this turn's readings count,
+//! and completed context compactions invalidate earlier readings. Manual
+//! compaction resumes the thread under the same restrictions, without a
+//! user prompt or tool access; `thread/compact/start` acknowledges only
+//! submission, so the compaction item and its turn must also complete.
+//!
 //! The pictures of a user message are `image` items with `data:` URLs
 //! before its text, in `turn/start` and `turn/steer` alike. A turn of an app
 //! chat ([`Turn::app_chat`](super::Turn)) may also generate images, with
@@ -101,7 +108,7 @@ use tokio::io::BufReader;
 use tokio::process::{ChildStdin, ChildStdout, Command};
 
 use super::tools::asking;
-use super::{Turn, object, steer, told};
+use super::{Process, Turn, object, steer, told};
 use crate::Fault;
 use crate::images::Picture;
 use crate::nodes::Image;
@@ -111,6 +118,8 @@ const TOOL: &str = "croffle";
 /// How long a finished turn's process may take to exit after its stdin
 /// closes, so Codex can finish writing the thread before it is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(5);
+/// One deadline for the whole manual exchange, plus `EXIT_GRACE` to flush.
+const COMPACT_LIMIT: Duration = Duration::from_secs(25);
 /// JSON-RPC error code for server requests this client does not serve.
 const UNSUPPORTED: i64 = -32601;
 /// Most `model/list` pages read to find a model's default effort.
@@ -190,26 +199,51 @@ pub(super) const ARGS: [&str; 33] = [
 /// image generation.
 pub(super) const NO_IMAGES: [&str; 2] = ["--disable", "image_generation"];
 
-/// Runs one turn and returns the Codex thread id for the next resume.
-pub(super) async fn run(mut command: Command, turn: &Turn<'_>) -> Result<String, Fault> {
+/// Starts a single-use app server without sending it any requests.
+pub(super) fn launch(mut command: Command, turn: &Turn<'_>) -> Result<Process, Fault> {
     command.args(ARGS);
     if !turn.images_enabled() {
         command.args(NO_IMAGES);
     }
-    let mut child = super::spawn(command)?;
-    let stdin = child.stdin().take().ok_or(Fault::Unavailable)?;
-    let reader = BufReader::new(child.stdout().take().ok_or(Fault::Unavailable)?);
-    let mut rpc = Rpc {
-        turn,
-        stdin,
-        reader,
-        next: 0,
-    };
-    let thread = rpc.converse().await?;
-    // Closing stdin ends the app server; a slow exit only costs the grace
-    // period and dropping the child kills its process group either way.
-    drop(rpc);
-    let _exited = tokio::time::timeout(EXIT_GRACE, child.wait()).await;
+    super::spawn(command)
+}
+
+/// Runs one turn and returns the Codex thread id for the next resume.
+pub(super) async fn run(command: Command, turn: &Turn<'_>) -> Result<String, Fault> {
+    run_child(launch(command, turn)?, turn).await
+}
+
+/// Authenticates and runs a turn on a fresh or prepared process.
+pub(super) async fn run_child(mut child: Process, turn: &Turn<'_>) -> Result<String, Fault> {
+    let mut rpc = Rpc::open(&mut child, turn).await?;
+    let (thread, reset) = rpc.thread().await?;
+    let thread = rpc.stream(thread, turn.effort.or(reset.as_deref())).await?;
+    rpc.finish(child).await;
+    Ok(thread)
+}
+
+/// The compact operation accepts only a thread id. Resume the chosen model
+/// but never set sticky thread overrides for turn-only effort or Fast mode.
+pub(super) async fn compact(
+    command: Command,
+    remote: &str,
+    model: &str,
+    _effort: Option<&str>,
+    _fast: bool,
+) -> Result<String, Fault> {
+    let (tx, _) = tokio::sync::mpsc::channel(1);
+    let mut turn = Turn::new("", model, Some(remote), &tx, COMPACT_LIMIT);
+    turn.isolated = true;
+    let mut child = launch(command, &turn)?;
+    let (rpc, thread) = tokio::time::timeout(COMPACT_LIMIT, async {
+        let mut rpc = Rpc::open(&mut child, &turn).await?;
+        let (thread, _) = rpc.resume(remote).await?;
+        rpc.compact(&thread).await?;
+        Ok::<_, Fault>((rpc, thread))
+    })
+    .await
+    .map_err(|_| Fault::Unavailable)??;
+    rpc.finish(child).await;
     Ok(thread)
 }
 
@@ -221,10 +255,16 @@ struct Rpc<'t, 'a> {
     next: u64,
 }
 
-impl Rpc<'_, '_> {
-    async fn converse(&mut self) -> Result<String, Fault> {
+impl<'t, 'a> Rpc<'t, 'a> {
+    async fn open(child: &mut Process, turn: &'t Turn<'a>) -> Result<Self, Fault> {
+        let mut rpc = Self {
+            turn,
+            stdin: child.stdin().take().ok_or(Fault::Unavailable)?,
+            reader: BufReader::new(child.stdout().take().ok_or(Fault::Unavailable)?),
+            next: 0,
+        };
         accepted(
-            self.call(
+            rpc.call(
                 "initialize",
                 json!({
                     "clientInfo": {"name": "croffle", "version": env!("CARGO_PKG_VERSION")},
@@ -233,24 +273,97 @@ impl Rpc<'_, '_> {
             )
             .await?,
         )?;
-        self.turn
-            .send(&mut self.stdin, &json!({"method": "initialized"}))
+        turn.send(&mut rpc.stdin, &json!({"method": "initialized"}))
             .await?;
-        let account = accepted(self.call("account/read", json!({})).await?)?;
+        let account = accepted(rpc.call("account/read", json!({})).await?)?;
         match account.get("account") {
             Some(Value::Object(account)) => {
                 // A ChatGPT login reports its e-mail; it becomes the
                 // account label if `data::checked` finds it safe.
                 if let Some(email) = account.get("email").and_then(Value::as_str) {
-                    self.turn.account_label(email);
+                    turn.account_label(email);
                 }
             }
             Some(Value::Null) => return Err(Fault::Unauthorized),
             _ => return Err(Fault::Unavailable),
         }
-        let (thread, reset) = self.thread().await?;
-        let effort = self.turn.effort.or(reset.as_deref());
-        self.stream(thread, effort).await
+        Ok(rpc)
+    }
+
+    /// Closing stdin lets the server flush the thread. Dropping the child
+    /// kills its process group even if it did not exit within the grace.
+    async fn finish(self, mut child: Process) {
+        drop(self);
+        let _exited = tokio::time::timeout(EXIT_GRACE, child.wait()).await;
+    }
+
+    async fn resume(&mut self, id: &str) -> Result<(String, Value), Fault> {
+        let mut params = self.thread_params();
+        params.insert("threadId".into(), id.into());
+        // The reply would otherwise carry the whole history.
+        params.insert("excludeTurns".into(), true.into());
+        let reply = self
+            .call("thread/resume", params.into())
+            .await?
+            .map_err(|_| Fault::Conflict)?;
+        match uuid(&reply["thread"]["id"]) {
+            Some(thread) if thread == id => Ok((thread, reply)),
+            _ => Err(Fault::Unavailable),
+        }
+    }
+
+    /// The reply and the turn notifications can race. Require both, and
+    /// never serve a call as a running chat, even on a thread with tools.
+    async fn compact(&mut self, thread: &str) -> Result<(), Fault> {
+        let id = self
+            .request("thread/compact/start", json!({"threadId": thread}))
+            .await?;
+        let mut acknowledged = false;
+        let mut running = None;
+        let mut compacted = false;
+        let mut completed = false;
+        while !acknowledged || !completed {
+            let message = self.turn.line(&mut self.reader).await?;
+            let Some(method) = message["method"].as_str() else {
+                if message["id"] == id {
+                    if !message["result"].is_object() || message.get("error").is_some() {
+                        return Err(Fault::Unavailable);
+                    }
+                    acknowledged = true;
+                }
+                continue;
+            };
+            if message.get("id").is_some() {
+                self.serve(&message, None).await?;
+                continue;
+            }
+            let params = &message["params"];
+            if params["threadId"] != thread {
+                continue;
+            }
+            if method == "turn/started" && running.is_none() {
+                running = params["turn"]["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+                continue;
+            }
+            let Some(active) = running.as_deref() else {
+                continue;
+            };
+            if method == "turn/completed" && params["turn"]["id"] == active {
+                if !compacted || params["turn"]["status"] != "completed" {
+                    return Err(Fault::Unavailable);
+                }
+                completed = true;
+            } else if params["turnId"] == active {
+                if method == "error" && params["willRetry"] == false {
+                    return Err(fault(&params["error"]));
+                }
+                compacted |= compaction(method, params);
+            }
+        }
+        Ok(())
     }
 
     /// Resumes the stored thread or starts a new one when there is none. A
@@ -261,18 +374,7 @@ impl Rpc<'_, '_> {
     /// [`Rpc::default_effort`]).
     async fn thread(&mut self) -> Result<(String, Option<String>), Fault> {
         if let Some(id) = self.turn.resume {
-            let mut params = self.thread_params();
-            params.insert("threadId".into(), id.into());
-            // The reply would otherwise carry the whole history.
-            params.insert("excludeTurns".into(), true.into());
-            let reply = self
-                .call("thread/resume", params.into())
-                .await?
-                .map_err(|_| Fault::Conflict)?;
-            let thread = match uuid(&reply["thread"]["id"]) {
-                Some(thread) if thread == id => thread,
-                _ => return Err(Fault::Unavailable),
-            };
+            let (thread, reply) = self.resume(id).await?;
             // A turn's effort stays on the thread for later turns, and
             // `turn/start` cannot clear it: an attempt with the default
             // effort names the default of the thread's model instead.
@@ -429,7 +531,7 @@ impl Rpc<'_, '_> {
                 }
                 if message["id"] == id {
                     let Some(result) = message.get("result") else {
-                        return Err(Fault::Unavailable);
+                        return Err(turn_fault(turn, &message["error"]["data"]));
                     };
                     steer.running = result["turn"]["id"]
                         .as_str()
@@ -451,7 +553,20 @@ impl Rpc<'_, '_> {
             if params["threadId"] != thread.as_str() {
                 continue;
             }
+            // A resume can also deliver notifications for an earlier turn.
+            // Never let those overwrite this turn's usage or trigger recovery.
+            let running = steer.running.as_deref();
+            let current = running.is_some_and(|id| params["turnId"] == id);
             match method {
+                "thread/tokenUsage/updated" if current => {
+                    let usage = &params["tokenUsage"];
+                    // `total` adds up all calls. `last.totalTokens` is the
+                    // context, already including cached input and output.
+                    if let Some(used) = usage["last"]["totalTokens"].as_i64() {
+                        turn.meter.usage(used, usage["modelContextWindow"].as_i64());
+                    }
+                }
+                _ if current && compaction(method, params) => turn.meter.compacted(),
                 "item/agentMessage/delta" => {
                     let (Some(item_id), Some(delta)) =
                         (params["itemId"].as_str(), params["delta"].as_str())
@@ -499,30 +614,43 @@ impl Rpc<'_, '_> {
                         turn.pictures(&[image]).await?;
                     }
                 }
-                "error" => {
-                    let error = fault(&params["error"]);
+                "error" if current => {
+                    let error = &params["error"];
+                    let overflow = error["codexErrorInfo"] == "contextWindowExceeded";
                     if params["willRetry"] == false {
-                        failure = Some(error);
-                    } else if !self.turn.acted()
-                        && matches!(error, Fault::Unauthorized | Fault::Limited)
+                        let reason = turn_fault(turn, error);
+                        if overflow && !turn.acted() {
+                            return Err(reason);
+                        }
+                        failure = Some(reason);
+                    } else if !overflow
+                        && !turn.acted()
+                        && let reason @ (Fault::Unauthorized | Fault::Limited) = fault(error)
                     {
                         // Codex retries these without end (a signed-out
                         // account reconnects forever); before any output the
-                        // next account is the better retry.
-                        return Err(error);
+                        // next account is the better retry. Let Codex recover
+                        // a retryable context error by compacting in place.
+                        return Err(reason);
                     }
                 }
                 "turn/completed" => {
                     let done = &params["turn"];
+                    if running.is_some_and(|id| done["id"] != id) {
+                        continue;
+                    }
+                    // Nothing pauses the idle limit after the turn. Pending
+                    // question cards also borrow the thread id returned below.
+                    generating.clear();
+                    drop(asks);
                     let outcome = match done["status"].as_str() {
-                        Some("completed") => Ok(thread.clone()),
-                        Some("failed") if done["error"].is_object() => Err(fault(&done["error"])),
+                        Some("completed") => Ok(thread),
+                        Some("failed") if done["error"].is_object() && running.is_some() => {
+                            Err(turn_fault(turn, &done["error"]))
+                        }
                         Some("failed") => Err(failure.unwrap_or(Fault::Unavailable)),
                         _ => Err(Fault::Unavailable),
                     };
-                    // Nothing pauses the idle limit after the turn.
-                    generating.clear();
-                    asks.clear();
                     self.settle_late(&mut steer).await;
                     if outcome.is_ok() && turn.channel {
                         turn.text(&final_text).await?;
@@ -821,14 +949,30 @@ fn data_url(image: Image) -> String {
     url
 }
 
-/// Maps a `TurnError` by its `codexErrorInfo`: authentication failures and
-/// usage, rate, or spend limits move on to the next account.
+/// A started item can fail. Count only the v2 completed item or the
+/// corresponding legacy notification.
+fn compaction(method: &str, params: &Value) -> bool {
+    method == "thread/compacted"
+        || (method == "item/completed" && params["item"]["type"] == "contextCompaction")
+}
+
+/// Only a structured, terminal context failure can trigger recovery. Rate
+/// and spend limits share its coarse fault but must not restart a thread.
+fn turn_fault(turn: &Turn<'_>, error: &Value) -> Fault {
+    if error["codexErrorInfo"] == "contextWindowExceeded" {
+        turn.meter.overflow();
+    }
+    fault(error)
+}
+
+/// Maps a `TurnError` by its `codexErrorInfo`, never by provider prose.
 fn fault(error: &Value) -> Fault {
     let info = &error["codexErrorInfo"];
     match info.as_str() {
         Some("unauthorized") => Fault::Unauthorized,
         Some(
-            "usageLimitExceeded"
+            "contextWindowExceeded"
+            | "usageLimitExceeded"
             | "rateLimitExceeded"
             | "apiKeySpendLimitExceeded"
             | "projectSpendLimitExceeded"
@@ -1787,6 +1931,99 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"{THREAD}","tur
     }
 
     #[tokio::test]
+    async fn tracks_only_this_turn_and_the_last_context_since_compaction() {
+        let script = started() + &r#"
+printf '%s\n' '{"method":"thread/tokenUsage/updated","params":{"threadId":"@THREAD@","turnId":"t1","tokenUsage":{"last":{"totalTokens":900},"total":{"totalTokens":3000},"modelContextWindow":1024}}}'
+printf '%s\n' '{"method":"item/completed","params":{"threadId":"@THREAD@","turnId":"t1","item":{"type":"contextCompaction","id":"c"}}}'
+printf '%s\n' '{"method":"thread/tokenUsage/updated","params":{"threadId":"@THREAD@","turnId":"t1","tokenUsage":{"last":{"totalTokens":200,"cachedInputTokens":80,"outputTokens":30},"total":{"totalTokens":3200},"modelContextWindow":1024}}}'
+printf '%s\n' '{"method":"thread/tokenUsage/updated","params":{"threadId":"@THREAD@","turnId":"t1","tokenUsage":{"total":{"totalTokens":4000}}}}'
+printf '%s\n' '{"method":"thread/tokenUsage/updated","params":{"threadId":"@THREAD@","turnId":"old","tokenUsage":{"last":{"totalTokens":800},"modelContextWindow":900}}}'
+printf '%s\n' '{"method":"thread/tokenUsage/updated","params":{"threadId":"other","turnId":"t1","tokenUsage":{"last":{"totalTokens":700},"modelContextWindow":750}}}'
+printf '%s\n' '{"method":"thread/compacted","params":{"threadId":"@THREAD@","turnId":"old"}}'
+printf '%s\n' '{"method":"item/started","params":{"threadId":"@THREAD@","turnId":"t1","item":{"type":"contextCompaction","id":"c2"}}}'
+printf '%s\n' '{"method":"turn/completed","params":{"threadId":"@THREAD@","turn":{"id":"t1","status":"completed"}}}'
+"#.replace("@THREAD@", THREAD);
+        let (tx, _rx) = mpsc::channel(1);
+        let turn = test_turn(&tx);
+        let child = launch(fake(&script), &turn).expect("start app server");
+        assert_eq!(run_child(child, &turn).await, Ok(THREAD.to_owned()));
+        let reading = turn.meter.snapshot();
+        assert!(reading.compacted);
+        assert_eq!(reading.before, Some(900));
+        assert_eq!(reading.used, Some(200));
+        assert_eq!(reading.window, Some(1024));
+    }
+
+    #[tokio::test]
+    async fn only_terminal_context_errors_on_the_active_turn_signal_overflow() {
+        let (tx, _rx) = mpsc::channel(1);
+        let prelude = started() + &r#"
+printf '%s\n' '{"method":"error","params":{"threadId":"@THREAD@","turnId":"t1","willRetry":true,"error":{"codexErrorInfo":"contextWindowExceeded"}}}'
+printf '%s\n' '{"method":"error","params":{"threadId":"@THREAD@","turnId":"old","willRetry":false,"error":{"codexErrorInfo":"contextWindowExceeded"}}}'
+printf '%s\n' '{"method":"turn/completed","params":{"threadId":"@THREAD@","turn":{"id":"old","status":"failed","error":{"codexErrorInfo":"contextWindowExceeded"}}}}'
+"#.replace("@THREAD@", THREAD);
+        for (end, overflow) in [
+            (
+                r#"printf '%s\n' '{"method":"turn/completed","params":{"threadId":"@THREAD@","turn":{"id":"t1","status":"failed","error":{"codexErrorInfo":"rateLimitExceeded","message":"contextWindowExceeded"}}}}'"#,
+                false,
+            ),
+            (
+                r#"printf '%s\n' '{"method":"turn/completed","params":{"threadId":"@THREAD@","turn":{"id":"t1","status":"failed","error":{"codexErrorInfo":"contextWindowExceeded"}}}}'"#,
+                true,
+            ),
+            (
+                r#"printf '%s\n' '{"method":"error","params":{"threadId":"@THREAD@","turnId":"t1","willRetry":false,"error":{"codexErrorInfo":"contextWindowExceeded"}}}'
+printf '%s\n' '{"method":"turn/completed","params":{"threadId":"@THREAD@","turn":{"id":"t1","status":"failed"}}}'"#,
+                true,
+            ),
+        ] {
+            let turn = test_turn(&tx);
+            let script = format!("{prelude}{}", end.replace("@THREAD@", THREAD));
+            assert_eq!(run(fake(&script), &turn).await, Err(Fault::Limited));
+            assert_eq!(turn.meter.snapshot().overflow, overflow);
+            assert!(!turn.acted());
+        }
+    }
+
+    #[tokio::test]
+    async fn manual_compaction_needs_the_signed_in_thread_and_completed_compaction_turn() {
+        let resume = r#"
+case " $* " in *" --disable image_generation "*) ;; *) exit 1 ;; esac
+read -r l; case $l in *'"method":"thread/resume"'*'"approvalPolicy":"never"'*'"excludeTurns":true'*'"model":"gpt-x"'*'"sandbox":"read-only"'*'"threadId":"@THREAD@"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"id":3,"result":{"thread":{"id":"@THREAD@"},"reasoningEffort":"high"}}'
+read -r l; case $l in *'"method":"thread/compact/start"'*'"params":{"threadId":"@THREAD@"}'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"method":"turn/started","params":{"threadId":"@THREAD@","turn":{"id":"tc","status":"inProgress"}}}'
+printf '%s\n' '{"id":"r1","method":"item/tool/call","params":{"threadId":"@THREAD@","turnId":"tc","tool":"croffle","arguments":{"action":"/run ls"}}}'
+read -r l; case $l in *'"id":"r1"'*'"success":false'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"id":"r2","method":"item/fileChange/requestApproval","params":{"threadId":"@THREAD@"}}'
+read -r l; case $l in *'"id":"r2"'*'"decision":"decline"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"method":"item/completed","params":{"threadId":"@THREAD@","turnId":"tc","item":{"type":"contextCompaction","id":"c"}}}'
+printf '%s\n' '{"method":"turn/completed","params":{"threadId":"@THREAD@","turn":{"id":"tc","status":"completed"}}}'
+printf '%s\n' '{"id":4,"result":{}}'
+"#;
+        let script = format!("{HANDSHAKE}{}", resume.replace("@THREAD@", THREAD));
+        let run_compact = |script: &str| compact(fake(script), THREAD, "gpt-x", None, false);
+        assert_eq!(run_compact(&script).await, Ok(THREAD.to_owned()));
+        for invalid in [
+            script.replace(r#""turnId":"tc","item""#, r#""turnId":"old","item""#),
+            script.replace(r#""status":"completed""#, r#""status":"failed""#),
+            script.replace(r#""id":4,"result":{}"#, r#""id":4,"error":{"code":-32601}"#),
+            script.replace(r#""type":"contextCompaction""#, r#""type":"agentMessage""#),
+            script.replace(
+                &format!(r#""thread":{{"id":"{THREAD}"}}"#),
+                r#""thread":{"id":"01a28f30-ce1f-78d3-acd1-04c36eeec3c8"}"#,
+            ),
+        ] {
+            assert_eq!(run_compact(&invalid).await, Err(Fault::Unavailable));
+        }
+        let signed_out = script.replace(
+            r#""account":{"type":"chatgpt","email":"someone@example.com","planType":"plus"}"#,
+            r#""account":null"#,
+        );
+        assert_eq!(run_compact(&signed_out).await, Err(Fault::Unauthorized));
+    }
+
+    #[tokio::test]
     async fn reports_signed_out_and_limited_accounts() {
         let signed_out = r#"
 read -r l; printf '%s\n' '{"id":1,"result":{}}'
@@ -1831,6 +2068,7 @@ read -r l; exit 1
         let info = |info: Value| json!({"message": "m", "codexErrorInfo": info});
         assert_eq!(fault(&info(json!("unauthorized"))), Fault::Unauthorized);
         for limit in [
+            "contextWindowExceeded",
             "usageLimitExceeded",
             "rateLimitExceeded",
             "apiKeySpendLimitExceeded",
@@ -1840,12 +2078,7 @@ read -r l; exit 1
         ] {
             assert_eq!(fault(&info(json!(limit))), Fault::Limited, "{limit}");
         }
-        for other in [
-            "serverOverloaded",
-            "contextWindowExceeded",
-            "sessionBudgetExceeded",
-            "other",
-        ] {
+        for other in ["serverOverloaded", "sessionBudgetExceeded", "other"] {
             assert_eq!(fault(&info(json!(other))), Fault::Unavailable, "{other}");
         }
         let status = |status: Value| {

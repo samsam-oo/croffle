@@ -48,6 +48,7 @@ use crate::fakes::{
 use crate::support::{RawResponse, TestDb, TestServer, create_bot, request, request_with_body};
 
 mod asking;
+mod compact;
 mod runaway;
 mod steering;
 
