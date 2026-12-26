@@ -1388,6 +1388,23 @@
   width: 15rem;
 }
 
+/* The marker overlaps the last pixel so it never adds scrollable height.
+ * Keep keyboard focus outlines clear of the fade. */
+@utility roster-scroll {
+  scroll-padding-top: 0.25rem;
+
+  & > [data-scroll-end] {
+    pointer-events: none;
+    flex-shrink: 0;
+    height: 1px;
+    margin-top: -1px;
+  }
+
+  &[data-more-below]:not(:focus-visible, :has(:focus-visible)) {
+    mask-image: linear-gradient(currentColor calc(100% - 2.5rem), transparent);
+  }
+}
+
 /* Readable width of the pairing screen. */
 @utility pairing-width {
   max-width: 26rem;

@@ -248,6 +248,7 @@ export function Roster({
   const unread = useUnread(engine, readingId);
   const [query, setQuery] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
+  const scrollEnd = useRef<HTMLDivElement>(null);
   const [dialog, setDialog] = useState<TreeDialog | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
@@ -265,6 +266,31 @@ export function Roster({
     outcome?.progress !== undefined &&
     (hoveredNotice === outcome || focusedNotice === outcome || undoing);
   const [closed, setClosed] = useState<ReadonlySet<number>>(() => new Set());
+
+  useEffect(() => {
+    const root = scroller.current;
+    const end = scrollEnd.current;
+    if (
+      root === null ||
+      end === null ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        root.toggleAttribute(
+          "data-more-below",
+          entries.at(-1)?.isIntersecting === false,
+        );
+      },
+      { root },
+    );
+    observer.observe(end);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
 
   useEffect(() => {
     if (outcome?.brief !== true) return;
@@ -987,7 +1013,7 @@ export function Roster({
         ref={scroller}
         className={cn(
           `
-            flex min-h-20 grow basis-0 scroll-pt-1 flex-col overflow-y-auto
+            roster-scroll flex min-h-20 grow basis-0 flex-col overflow-y-auto
             lg:min-h-0
           `,
           outcome === null ? "scroll-pb-1" : "scroll-pb-16 pb-16",
@@ -1086,6 +1112,7 @@ export function Roster({
           )}
         </div>
         {below}
+        <div ref={scrollEnd} aria-hidden="true" data-scroll-end="" />
       </div>
       {/* Floats over the list. Always there, so its next text is announced;
           a row dragged over the list passes through it. */}
