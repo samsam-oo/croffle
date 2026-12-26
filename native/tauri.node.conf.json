@@ -1,0 +1,16 @@
+{
+  "build": {
+    "beforeBuildCommand": {
+      "script": "node scripts/stage-node.mjs",
+      "cwd": "."
+    }
+  },
+  "bundle": {
+    "externalBin": ["binaries/croffle-node"],
+    "resources": {
+      "../node/LICENSE": "licenses/croffle-node/LICENSE",
+      "binaries/licenses/third-party.txt": "licenses/croffle-node/third-party.txt",
+      "binaries/licenses/rust-standard-library.html": "licenses/croffle-node/rust-standard-library.html"
+    }
+  }
+}
