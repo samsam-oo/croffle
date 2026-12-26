@@ -2,9 +2,13 @@
 //! node.
 //!
 //! The engine's page only proposes: over plain HTTP, someone on the network
-//! can change it. So the question is the app's own, in a dialog of the
-//! system, and says all that is allowed by it. The only text in it that is
-//! not the app's are the names of bots, which are cleaned and quoted.
+//! can change it. The question in the app's own window says all that is
+//! allowed by it. Only the names of bots come from the engine; they are
+//! cleaned and quoted.
+
+use std::borrow::Cow;
+
+use serde::Serialize;
 
 /// Every scope and its name on the page.
 const SCOPES: [(u32, &str); 5] = [
@@ -25,14 +29,30 @@ const MAX_NAME_CHARS: usize = 40;
 
 /// Ends every question about starting the node.
 const STARTS_WITH_APP: &str =
-    "\n\nThe node also starts whenever you open croffle, until you choose “Stop node”.";
+    "The node also starts whenever you open croffle, until you choose “Stop node”.";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(super) struct Detail {
+    label: &'static str,
+    value: String,
+}
+
+impl Detail {
+    pub(super) fn server(origin: &str) -> Self {
+        Self {
+            label: "Server",
+            value: origin.to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub(super) struct Question {
     pub title: &'static str,
-    pub text: String,
-    /// The button that agrees.
-    pub accept: &'static str,
+    /// No agreement is possible for a notice.
+    pub accept: Option<&'static str>,
+    pub details: Vec<Detail>,
+    pub paragraphs: Vec<Cow<'static, str>>,
 }
 
 /// Who may use this computer for what.
@@ -51,19 +71,20 @@ pub(super) fn allow<'a>(
     access: &Access<'a, impl Fn(i64) -> Option<&'a str>>,
     running: bool,
 ) -> Question {
-    let mut text = describe("Permissions", access);
+    let mut paragraphs = vec![warning(access.scopes)];
     if running {
-        text.push_str("\n\nThe node restarts, which ends its current work.");
+        paragraphs.push("The node restarts, which ends its current work.".into());
     }
-    text.push_str(STARTS_WITH_APP);
+    paragraphs.push(STARTS_WITH_APP.into());
     Question {
         title: "Allow bots to use this computer?",
-        text,
-        accept: if running {
+        accept: Some(if running {
             "Allow and restart"
         } else {
             "Allow and start"
-        },
+        }),
+        details: details("Permissions", access),
+        paragraphs,
     }
 }
 
@@ -71,16 +92,17 @@ pub(super) fn allow<'a>(
 /// those allowed on this computer, whatever the engine grants of them now: it
 /// can grant the rest while the node runs.
 pub(super) fn start<'a>(access: &Access<'a, impl Fn(i64) -> Option<&'a str>>) -> Question {
-    let mut text = describe("Allowed on this computer", access);
-    text.push_str(
-        "\n\nNot all of this may be available now. The server decides which of these permissions \
-         and which bots apply, and can change that later without asking here.",
-    );
-    text.push_str(STARTS_WITH_APP);
     Question {
         title: "Start the node on this computer?",
-        text,
-        accept: "Start node",
+        accept: Some("Start node"),
+        details: details("Allowed on this computer", access),
+        paragraphs: vec![
+            warning(access.scopes),
+            "Not all of this may be available now. The server decides which of these permissions \
+             and which bots apply, and can change that later without asking here."
+                .into(),
+            STARTS_WITH_APP.into(),
+        ],
     }
 }
 
@@ -88,15 +110,20 @@ pub(super) fn start<'a>(access: &Access<'a, impl Fn(i64) -> Option<&'a str>>) ->
 pub(super) fn remove(origin: &str) -> Question {
     Question {
         title: "Remove the unfinished node?",
-        text: format!(
-            "Server: {origin}\n\nThe setup did not finish. This removes what it left on the \
-             server. No files are deleted."
-        ),
-        accept: "Remove node",
+        accept: Some("Remove node"),
+        details: vec![Detail::server(origin)],
+        paragraphs: vec![
+            "The setup did not finish. This removes what it left on the server. \
+             No files are deleted."
+                .into(),
+        ],
     }
 }
 
-fn describe<'a>(label: &str, access: &Access<'a, impl Fn(i64) -> Option<&'a str>>) -> String {
+fn details<'a>(
+    label: &'static str,
+    access: &Access<'a, impl Fn(i64) -> Option<&'a str>>,
+) -> Vec<Detail> {
     let Access {
         origin,
         scopes,
@@ -118,27 +145,39 @@ fn describe<'a>(label: &str, access: &Access<'a, impl Fn(i64) -> Option<&'a str>
             bots.join(", ")
         }
     };
-    let mut text = format!(
-        "Server: {origin}\n{label}: {}\nBots: {bots}\n\n",
-        names(*scopes)
-    );
+    vec![
+        Detail::server(origin),
+        Detail {
+            label,
+            value: names(*scopes),
+        },
+        Detail {
+            label: "Bots",
+            value: bots,
+        },
+    ]
+}
+
+fn warning(scopes: u32) -> Cow<'static, str> {
     // Commands and MCP servers run as the user, and so does what is clicked.
     let unlimited = scopes & (SHELL | SCREEN | MCP);
     if unlimited != 0 {
-        text.push_str(&format!(
+        format!(
             "These bots and your paired devices can act as you on this computer. {} can reach \
-             everything your account can, not only your home folder.",
+             everything your account can, not only your home folder. Bots do not ask first \
+             unless their approvals are Manual.",
             names(unlimited)
-        ));
+        )
+        .into()
     } else if scopes & FILES != 0 {
-        text.push_str(
-            "These bots and your paired devices can read and change files in your home folder.",
-        );
+        "These bots and your paired devices can read and change files in your home folder. \
+         Bots do not ask first unless their approvals are Manual."
+            .into()
     } else {
-        text.push_str("These bots and your paired devices can use a browser on this computer.");
+        "These bots and your paired devices can use a browser on this computer. \
+         Bots do not ask first unless their approvals are Manual."
+            .into()
     }
-    text.push_str(" Bots do not ask first unless their approvals are Manual.");
-    text
 }
 
 fn names(scopes: u32) -> String {
@@ -199,30 +238,33 @@ mod tests {
 
     const ORIGIN: &str = "https://engine.example.com";
 
-    fn text(scopes: u32, bot_ids: Option<&[i64]>, name: &'static str) -> String {
+    fn question(scopes: u32, bot_ids: Option<&[i64]>, name: &'static str) -> Question {
         let access = Access {
             origin: ORIGIN,
             scopes,
             bot_ids,
             name: |_| Some(name),
         };
-        allow(&access, false).text
+        allow(&access, false)
     }
 
     #[test]
     fn the_question_names_everything_that_is_allowed() {
-        let all = text(31, None, "");
-        assert!(all.starts_with(
-            "Server: https://engine.example.com\n\
-             Permissions: Shell, Files, Screen, Browser, MCP\n\
-             Bots: All bots, including new ones\n"
-        ));
-        assert!(all.contains("Shell, Screen, MCP can reach everything your account can"));
+        let all = question(31, None, "");
+        assert_eq!(all.details[0], Detail::server(ORIGIN));
+        assert_eq!(all.details[1].label, "Permissions");
+        assert_eq!(all.details[1].value, "Shell, Files, Screen, Browser, MCP");
+        assert_eq!(all.details[2].label, "Bots");
+        assert_eq!(all.details[2].value, "All bots, including new ones");
+        assert!(
+            all.paragraphs[0].contains("Shell, Screen, MCP can reach everything your account can")
+        );
 
-        let files = text(2, Some(&[3]), "Ada");
-        assert!(files.contains("Permissions: Files\nBots: “Ada”\n"));
-        assert!(files.contains("change files in your home folder"));
-        assert!(!files.contains("act as you"));
+        let files = question(2, Some(&[3]), "Ada");
+        assert_eq!(files.details[1].value, "Files");
+        assert_eq!(files.details[2].value, "“Ada”");
+        assert!(files.paragraphs[0].contains("change files in your home folder"));
+        assert!(!files.paragraphs[0].contains("act as you"));
     }
 
     #[test]
@@ -233,9 +275,11 @@ mod tests {
             bot_ids: Some(&[]),
             name: |_| None,
         };
-        let text = start(&access).text;
-        assert!(text.contains("Allowed on this computer: Shell, Files\nBots: None right now\n"));
-        assert!(text.contains("Not all of this may be available now."));
+        let question = start(&access);
+        assert_eq!(question.details[1].label, "Allowed on this computer");
+        assert_eq!(question.details[1].value, "Shell, Files");
+        assert_eq!(question.details[2].value, "None right now");
+        assert!(question.paragraphs[1].contains("Not all of this may be available now."));
     }
 
     #[test]
@@ -247,16 +291,20 @@ mod tests {
             name: |_| None,
         };
         for question in [allow(&access, false), allow(&access, true), start(&access)] {
-            assert!(question.text.ends_with(STARTS_WITH_APP), "{question:?}");
+            assert_eq!(
+                question.paragraphs.last().expect("warning"),
+                STARTS_WITH_APP
+            );
         }
     }
 
     #[test]
     fn bots_that_are_not_named_are_counted() {
         let ids: Vec<i64> = (1..=10).collect();
-        let text = text(2, Some(&ids), "Ada");
-        assert_eq!(text.matches("“Ada”").count(), NAMED_BOTS);
-        assert!(text.contains("”, and 2 more\n"));
+        let question = question(2, Some(&ids), "Ada");
+        let bots = &question.details[2].value;
+        assert_eq!(bots.matches("“Ada”").count(), NAMED_BOTS);
+        assert!(bots.ends_with("”, and 2 more"));
     }
 
     #[test]

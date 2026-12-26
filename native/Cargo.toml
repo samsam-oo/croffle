@@ -64,15 +64,12 @@ windows-native-keyring-store = { version = "1.1.0", default-features = false }
 
 # The app in the menu bar or tray, and the node that it runs.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
-# `common-controls-v6` is for buttons with their own text on Windows.
-rfd = { version = "0.18.0", default-features = false, features = ["common-controls-v6"] }
 tauri = { version = "2.13.1", default-features = false, features = ["tray-icon"] }
 tauri-plugin-single-instance = "2.5.5"
 tokio = { version = "1.54.2", features = ["process"] }
 
 # The same as above, so that the tests of that code run on every platform.
 [dev-dependencies]
-rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 tauri = { version = "2.13.1", default-features = false, features = ["tray-icon"] }
 tauri-plugin-single-instance = "2.5.5"
 tempfile = "3.27.0"

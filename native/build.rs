@@ -1,5 +1,5 @@
 //! Generates the Tauri context and the ACL of the shell's own commands. The
-//! engine page, and the launcher on macOS and iOS, get them through
+//! engine page, Apple launcher and desktop confirmation window get them through
 //! capabilities added at run time, each for its own origin only. On Apple
 //! platforms also builds the Swift side of the native commands.
 
@@ -30,6 +30,8 @@ fn main() {
             "computer_start",
             "computer_stop",
             "computer_cancel",
+            "node_prompt",
+            "node_answer",
             "load_preferences",
             "save_preferences",
         ]);
