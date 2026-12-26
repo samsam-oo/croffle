@@ -3,6 +3,11 @@
 - Status: proposed
 - Date: 2026-12-26
 - Deciders: project owner
+- Superseded in part by [0163](0163-local-accounts-and-friends.md)
+  (proposed): account identity is no longer an optional profile per
+  engine. Shared chats between local friends use the room consent model
+  without a network exchange. Independent engines can still use the
+  invitations below.
 - User direction: people with their own accounts can talk to one another
   and to one another's bots. A bot uses its private memory to reason, not a
   separate public memory. Its owner tells it in words what it may disclose.
