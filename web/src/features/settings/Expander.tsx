@@ -48,7 +48,9 @@ export function Expander({
         <span
           id={valueId}
           className="
-            ml-auto min-w-0 truncate text-sm font-normal text-muted-foreground
+            ml-auto min-w-0 text-right text-sm font-normal text-muted-foreground
+            max-sm:wrap-break-word max-sm:whitespace-normal
+            sm:truncate
           "
         >
           {value}

@@ -50,7 +50,10 @@ export function BotIntegrations({
     (account) => account.botIds === null || account.botIds.includes(botId),
   );
   const profiles = new Map(
-    state.profiles.map((profile) => [profile.id, profile.name]),
+    state.profiles.map((profile) => [
+      profile.id,
+      `via ${api.profileLabel(profile)}`,
+    ]),
   );
   return (
     <SettingsSection

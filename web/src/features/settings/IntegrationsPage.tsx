@@ -1,5 +1,4 @@
-import { isTauri } from "@tauri-apps/api/core";
-import { ChevronDown, Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 import {
   useEffect,
   useId,
@@ -8,12 +7,15 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type Ref,
+  type RefObject,
   type SubmitEvent,
 } from "react";
 
 import {
   Button,
   cn,
+  DetailSheet,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -22,9 +24,16 @@ import {
   SettingsGroup,
   SettingsPage,
   SettingsSection,
+  usePhoneLayout,
 } from "../../ui";
 import type { Bot } from "../connection";
 import { botLabels } from "../labels";
+import {
+  ConnectionActions,
+  ConnectionRow,
+  ConnectionSections,
+} from "./ConnectionRow";
+import { useSettingsSheet } from "./detailRoute";
 import {
   commonFailure,
   ConnectApp,
@@ -33,16 +42,29 @@ import {
   ReplaceKey,
 } from "./IntegrationForms";
 import * as api from "./integrations";
-import { Announcer, Confirm, summary } from "./McpPage";
-import { AccessFields, Field, toggled } from "./McpServerForm";
+import {
+  AccessButton,
+  Announcer,
+  botCount,
+  Confirm,
+  useReveal,
+} from "./McpPage";
+import { AccessFields, Field } from "./McpServerForm";
 import { Problem } from "./Problem";
 import { useIntegrations } from "./useIntegrations";
 
 /** The search target of the page (the settings item `integrations`). */
 export const INTEGRATIONS_TARGET = "integrations";
 
-/** What an account shows below its row. */
-type View = "access" | "all" | "edit" | "disconnect";
+/** What the address opens of an account. */
+type Detail = "access" | "edit";
+
+/**
+ * What an account shows below its row, or on a phone in its sheet. The
+ * question how to disconnect takes the place of what is open and is never in
+ * the address.
+ */
+type View = Detail | "disconnect";
 
 /** The dialog on top of the page; all of them share one window. */
 type Open =
@@ -54,17 +76,6 @@ type Open =
       readonly reconnect: api.Account | null;
     };
 
-/** Why no key can be entered and no app connected here, or null. */
-function unavailable(state: api.Integrations): string | null {
-  if (!state.enabled) {
-    return "Integrations are off. Ask the operator to check the engine’s encryption key.";
-  }
-  if (isTauri()) {
-    return "This app window cannot open the sign-in pages. Open croffle in a web browser to add a key or connect an app.";
-  }
-  return null;
-}
-
 function accountFailure(error: unknown): string {
   switch (error instanceof api.RequestError ? error.code : "") {
     case "conflict":
@@ -72,7 +83,7 @@ function accountFailure(error: unknown): string {
     case "invalid":
       return "The engine refused this change. The account or a bot may have changed on another device.";
     case "forbidden":
-      return "Composio no longer accepts this profile's key. Replace the key, then try again.";
+      return "Composio no longer accepts this provider's key. Replace the key, then try again.";
     default:
       return commonFailure(error);
   }
@@ -101,11 +112,13 @@ function LabelForm({
   account,
   accounts,
   busy,
+  phone,
   onSave,
 }: {
   readonly account: api.Account;
   readonly accounts: readonly api.Account[];
   readonly busy: boolean;
+  readonly phone: boolean;
   readonly onSave: (label: string) => void;
 }) {
   const [label, setLabel] = useState(account.label);
@@ -131,7 +144,8 @@ function LabelForm({
         autoComplete="off"
         enterKeyHint="done"
         readOnly={busy}
-        autoFocus
+        // On a phone it would open the keyboard over the sheet.
+        autoFocus={!phone}
         onChange={(event) => {
           setLabel(event.target.value);
           setProblem(null);
@@ -142,7 +156,7 @@ function LabelForm({
         variant="secondary"
         size="sm"
         disabled={busy}
-        className="self-start"
+        className={cn(phone ? "w-full" : "self-start")}
       >
         Save label
       </Button>
@@ -177,11 +191,11 @@ function Disconnect({
   let effect = `Revoking also asks Composio to give up and delete the sign-in. If you only remove it from croffle, Composio keeps the sign-in, and ${app} still trusts Composio.`;
   if (held) {
     question = `Forget ${api.accountName(account)}?`;
-    effect = `Composio still holds its sign-in, and ${app} still trusts Composio. Delete it in your Composio project yourself.`;
+    effect = `Composio still holds its sign-in, and ${app} still trusts Composio. Delete it in Composio yourself.`;
   } else if (imported) {
     question = `Remove ${api.accountName(account)} from croffle? Bots stop using it at once.`;
     effect =
-      "The connection stays in Composio for its other uses. To end it, delete it in your Composio project.";
+      "The connection stays in Composio for its other uses. To end it, delete it there.";
   }
   return (
     <div
@@ -230,7 +244,8 @@ function Disconnect({
  * label and a new sign-in; the bin asks how to disconnect it. An account the
  * provider would not give up only offers to try again or forget it. One taken
  * over from Composio is signed in there, never here. Escape closes whatever
- * the row opened.
+ * the row opened. On a phone the row is one button, and all of this is in the
+ * sheet it opens.
  */
 function AccountRow({
   account,
@@ -245,7 +260,13 @@ function AccountRow({
   busy,
   connectable,
   failure,
+  phone,
+  sheet,
+  note,
+  rowRef,
+  returnFocus,
   onView,
+  onClose,
   onAssign,
   onRename,
   onConfirm,
@@ -264,10 +285,21 @@ function AccountRow({
   readonly view: View | null;
   /** Another change runs. */
   readonly busy: boolean;
-  /** Whether signing in is possible here. */
+  /** The engine can store credentials, so signing in is possible. */
   readonly connectable: boolean;
   readonly failure: string | null;
+  readonly phone: boolean;
+  /** On a phone, whether its sheet shows `view`. */
+  readonly sheet: boolean;
+  /** What an action did, announced in the sheet, which hides the page. */
+  readonly note: string | null;
+  /** The button that is the row on a phone. */
+  readonly rowRef: Ref<HTMLButtonElement>;
+  /** What gets the focus once the sheet closes. */
+  readonly returnFocus: RefObject<HTMLElement | null>;
   readonly onView: (view: View | null) => void;
+  /** Closes the sheet, with any question in it. */
+  readonly onClose: () => void;
   readonly onAssign: (access: api.Access) => void;
   readonly onRename: (label: string) => void;
   readonly onConfirm: (botId: number) => void;
@@ -275,27 +307,34 @@ function AccountRow({
   readonly onDisconnect: (revoke: boolean) => void;
 }) {
   const panelId = useId();
-  const summaryId = useId();
+  const row = useReveal(view !== null && !phone);
   const accessButton = useRef<HTMLButtonElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
+  /** The bin, or on a phone the menu that has its action. */
   const removeButton = useRef<HTMLButtonElement>(null);
-  /** The button that gets the focus if the next view removes its holder. */
-  const refocus = useRef<HTMLButtonElement | null>(null);
+  /**
+   * The button that gets the focus if the next view removes its holder; it
+   * may itself only show with that view.
+   */
+  const refocus = useRef<RefObject<HTMLButtonElement | null> | null>(null);
   const name = api.accountName(account);
   const held = account.status === "revocation_failed";
   const imported = account.imported === true;
-  const assigning = view === "access" || view === "all";
+  const assigning = view === "access";
   const asking = bots.filter((bot) => account.confirmBotIds.includes(bot.id));
 
   useLayoutEffect(() => {
-    const button = refocus.current;
+    const button = refocus.current?.current ?? null;
     refocus.current = null;
     if (button !== null && document.activeElement === document.body) {
       button.focus();
     }
   }, [view]);
 
-  const show = (next: View | null, focus: HTMLButtonElement | null = null) => {
+  const show = (
+    next: View | null,
+    focus: RefObject<HTMLButtonElement | null> | null = null,
+  ) => {
     refocus.current = focus;
     onView(next);
   };
@@ -304,15 +343,287 @@ function AccountRow({
     let opener = accessButton;
     if (view === "edit") opener = editButton;
     else if (view === "disconnect") opener = removeButton;
-    show(null, opener.current);
+    show(null, opener);
   };
 
   let status = "";
   if (saving) status = "Saving…";
   else if (saved) status = "Saved.";
 
+  const identity =
+    account.identity === null
+      ? `via ${profile}`
+      : `${account.identity} · via ${profile}`;
+  let trouble: string | null = null;
+  if (held) {
+    trouble = "Still connected at Composio. No bot can use it.";
+  } else if (account.status === "reconnect") {
+    trouble = imported
+      ? "This connection stopped working. Repair it in Composio, then remove it here and add it again."
+      : "Sign-in expired. Reconnect needed.";
+  }
+  let removeWord = "Disconnect";
+  if (held) removeWord = "Forget";
+  else if (imported) removeWord = "Remove";
+
+  const retryButton = (
+    <Button
+      variant="outline"
+      size="sm"
+      aria-label={`Try again to revoke ${name}`}
+      disabled={busy}
+      onClick={() => {
+        onDisconnect(true);
+      }}
+    >
+      Try again
+    </Button>
+  );
+  const reconnectButton =
+    account.status === "reconnect" && !imported ? (
+      <Button
+        size="sm"
+        aria-label={`Reconnect ${name}`}
+        disabled={!connectable}
+        onClick={(event) => {
+          onReconnect(event.currentTarget);
+        }}
+      >
+        Reconnect
+      </Button>
+    ) : null;
+  const confirmations = asking.map((bot) => {
+    const botName = labels.get(bot.id) ?? bot.name;
+    return (
+      <div
+        key={bot.id}
+        role="group"
+        aria-label={`${botName} asks before using ${name}`}
+        className={cn(
+          "flex flex-wrap items-center gap-2",
+          !phone && "px-3 pb-2",
+        )}
+      >
+        <p
+          className="
+            min-w-0 flex-1 basis-1/2 text-sm wrap-break-word
+            text-muted-foreground
+          "
+        >
+          {`${botName} lost another ${api.appName(account.app)} account, so it asks before using this one.`}
+        </p>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy}
+          onClick={() => {
+            onConfirm(bot.id);
+          }}
+        >
+          {`Use ${account.label} without asking`}
+        </Button>
+      </div>
+    );
+  });
+  const accessFields = (
+    <>
+      <AccessFields
+        selectLabel={`Access for ${name}`}
+        listLabel={`Bots for ${name}`}
+        access={access}
+        bots={bots}
+        labels={labels}
+        disabled={false}
+        onChange={onAssign}
+      />
+      <p
+        role="status"
+        className="
+          text-xs text-muted-foreground
+          empty:-mt-2
+        "
+      >
+        {status}
+      </p>
+    </>
+  );
+  const editFields = (
+    <>
+      <LabelForm
+        account={account}
+        accounts={accounts}
+        busy={busy}
+        phone={phone}
+        onSave={(label) => {
+          refocus.current = editButton;
+          onRename(label);
+        }}
+      />
+      {imported ? (
+        <p className="text-xs text-muted-foreground">
+          Its sign-in is managed in Composio.
+        </p>
+      ) : account.status === "connected" ? (
+        <div
+          className={cn(
+            "flex",
+            phone
+              ? "flex-row-reverse items-center justify-between gap-3"
+              : "flex-col items-start gap-1",
+          )}
+        >
+          <Button
+            variant={phone ? "outline" : "ghost"}
+            size="sm"
+            disabled={!connectable}
+            onClick={(event) => {
+              onReconnect(event.currentTarget);
+            }}
+          >
+            Sign in again
+          </Button>
+          <p className="min-w-0 text-xs text-muted-foreground">
+            {phone
+              ? "The same account keeps its label and bots."
+              : "Label and bots stay when it is the same account."}
+          </p>
+        </div>
+      ) : null}
+    </>
+  );
+  const disconnectQuestion = (
+    <Disconnect
+      account={account}
+      busy={busy}
+      onDisconnect={onDisconnect}
+      onKeep={close}
+    />
+  );
+
+  if (phone) {
+    const users =
+      access === null
+        ? "All bots"
+        : botCount(bots.filter((bot) => access.includes(bot.id)).length);
+    let asks: string | null = null;
+    if (!held && asking.length > 0) {
+      asks =
+        asking.length === 1
+          ? "1 bot asks first"
+          : `${String(asking.length)} bots ask first`;
+    }
+    return (
+      <div
+        role="group"
+        aria-label={`Account ${name}`}
+        aria-busy={saving}
+        className="flex flex-col"
+      >
+        <ConnectionRow
+          ref={rowRef}
+          kind="app"
+          name={name}
+          detail={identity}
+          access={users}
+          status={asks}
+          warning={
+            imported && trouble !== null
+              ? "Stopped working. Repair it in Composio."
+              : trouble
+          }
+          onOpen={() => {
+            show(account.status === "reconnect" ? "edit" : "access");
+          }}
+        />
+        {failure === null || sheet ? null : (
+          <p
+            role="alert"
+            className="px-3 pb-2 text-sm wrap-break-word text-destructive"
+          >
+            {failure}
+          </p>
+        )}
+        {sheet ? (
+          <DetailSheet
+            title={name}
+            description="Which bots can use this app account, its label, and its sign-in."
+            onClose={onClose}
+            returnFocus={returnFocus}
+            action={
+              view === "disconnect" ? null : (
+                <ConnectionActions
+                  ref={removeButton}
+                  actions={[
+                    {
+                      label: removeWord,
+                      name: `${removeWord} ${name}`,
+                      icon: Trash2,
+                      disabled: busy,
+                      onSelect: () => {
+                        show("disconnect");
+                      },
+                    },
+                  ]}
+                />
+              )
+            }
+          >
+            <Announcer note={note} />
+            <p className="text-sm wrap-break-word text-muted-foreground">
+              {identity}
+            </p>
+            {trouble === null ? null : (
+              <div className="flex flex-col items-start gap-2">
+                <p className="text-sm wrap-break-word text-warning">
+                  {trouble}
+                </p>
+                {view === "disconnect"
+                  ? null
+                  : held
+                    ? retryButton
+                    : reconnectButton}
+              </div>
+            )}
+            {failure === null ? null : (
+              <p
+                role="alert"
+                className="text-sm wrap-break-word text-destructive"
+              >
+                {failure}
+              </p>
+            )}
+            {view === "disconnect" ? (
+              disconnectQuestion
+            ) : held ? null : (
+              <>
+                <ConnectionSections
+                  active={view === "edit" ? "edit" : "access"}
+                  second="edit"
+                  onChange={(next) => {
+                    show(next);
+                  }}
+                />
+                <div className="flex flex-col gap-2">
+                  {view === "edit" ? (
+                    editFields
+                  ) : (
+                    <>
+                      {confirmations}
+                      {accessFields}
+                    </>
+                  )}
+                </div>
+              </>
+            )}
+          </DetailSheet>
+        ) : null}
+      </div>
+    );
+  }
+
   return (
     <div
+      ref={row}
       role="group"
       aria-label={`Account ${name}`}
       aria-busy={saving}
@@ -335,79 +646,28 @@ function AccountRow({
         <div className="flex min-w-0 flex-1 basis-1/2 flex-col">
           <span className="text-base font-medium wrap-break-word">{name}</span>
           <span className="text-xs wrap-break-word text-muted-foreground">
-            {account.identity === null
-              ? profile
-              : `${account.identity} · ${profile}`}
+            {identity}
           </span>
-          {account.status === "connected" ? null : (
-            <span className="text-xs text-warning">
-              {held
-                ? "Still connected at Composio. No bot can use it."
-                : imported
-                  ? "This connection stopped working. Repair it in Composio, then remove it here and add it again."
-                  : "Sign-in expired. Reconnect needed."}
-            </span>
+          {trouble === null ? null : (
+            <span className="text-xs text-warning">{trouble}</span>
           )}
         </div>
         {held ? (
-          <Button
-            variant="outline"
-            size="sm"
-            aria-label={`Try again to revoke ${name}`}
-            disabled={busy}
-            onClick={() => {
-              onDisconnect(true);
-            }}
-          >
-            Try again
-          </Button>
+          retryButton
         ) : (
           <>
-            {account.status === "reconnect" && !imported ? (
-              <Button
-                size="sm"
-                aria-label={`Reconnect ${name}`}
-                disabled={!connectable}
-                onClick={(event) => {
-                  onReconnect(event.currentTarget);
-                }}
-              >
-                Reconnect
-              </Button>
-            ) : null}
-            <Button
+            {reconnectButton}
+            <AccessButton
               ref={accessButton}
-              variant="outline"
-              size="sm"
-              aria-label={`Access for ${name}`}
-              aria-describedby={summaryId}
-              aria-expanded={assigning}
-              aria-controls={assigning ? panelId : undefined}
+              name={name}
+              access={access}
+              bots={bots}
+              open={assigning}
+              panelId={panelId}
               onClick={() => {
                 show(assigning ? null : "access");
               }}
-            >
-              <span id={summaryId}>
-                {access === null ? (
-                  <>
-                    All bots
-                    <span className="sr-only">, including new ones</span>
-                  </>
-                ) : (
-                  summary(access, bots)
-                )}
-              </span>
-              <ChevronDown
-                aria-hidden="true"
-                className={cn(
-                  `
-                    size-4 shrink-0 text-muted-foreground transition-transform
-                    duration-150 ease-standard
-                  `,
-                  assigning && "rotate-180",
-                )}
-              />
-            </Button>
+            />
             <Button
               ref={editButton}
               variant={view === "edit" ? "secondary" : "ghost"}
@@ -427,13 +687,7 @@ function AccountRow({
           ref={removeButton}
           variant="ghost"
           size="icon"
-          aria-label={
-            held
-              ? `Forget ${name}`
-              : imported
-                ? `Remove ${name}`
-                : `Disconnect ${name}`
-          }
+          aria-label={`${removeWord} ${name}`}
           disabled={busy}
           onClick={() => {
             show("disconnect");
@@ -442,129 +696,12 @@ function AccountRow({
           <Trash2 aria-hidden="true" className="size-4" />
         </Button>
       </div>
-      {held
-        ? null
-        : asking.map((bot) => {
-            const botName = labels.get(bot.id) ?? bot.name;
-            return (
-              <div
-                key={bot.id}
-                role="group"
-                aria-label={`${botName} asks before using ${name}`}
-                className="flex flex-wrap items-center gap-2 px-3 pb-2"
-              >
-                <p
-                  className="
-                    min-w-0 flex-1 basis-1/2 text-sm wrap-break-word
-                    text-muted-foreground
-                  "
-                >
-                  {`${botName} lost another ${api.appName(account.app)} account, so it asks before using this one.`}
-                </p>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => {
-                    onConfirm(bot.id);
-                  }}
-                >
-                  {`Use ${account.label} without asking`}
-                </Button>
-              </div>
-            );
-          })}
-      {assigning && !held ? (
-        <Panel id={panelId}>
-          <AccessFields
-            selectLabel={`Access for ${name}`}
-            listLabel={`Bots for ${name}`}
-            access={access}
-            bots={bots}
-            labels={labels}
-            disabled={view === "all"}
-            onChoice={(choice) => {
-              if (choice === "all") {
-                show("all");
-              } else if (access === null) {
-                onAssign([]);
-              }
-            }}
-            onToggle={(id, checked) => {
-              onAssign(toggled(access ?? [], bots, id, checked));
-            }}
-          />
-          {view === "all" ? (
-            <Confirm
-              question={`Let every bot, including bots created later, use ${name}?`}
-              confirm="Allow all bots"
-              keep="Cancel"
-              destructive={false}
-              busy={false}
-              onConfirm={() => {
-                show("access", accessButton.current);
-                onAssign(null);
-              }}
-              onKeep={() => {
-                show("access", accessButton.current);
-              }}
-            />
-          ) : null}
-          <p
-            role="status"
-            className="
-              text-xs text-muted-foreground
-              empty:-mt-2
-            "
-          >
-            {status}
-          </p>
-        </Panel>
-      ) : null}
+      {held ? null : confirmations}
+      {assigning && !held ? <Panel id={panelId}>{accessFields}</Panel> : null}
       {view === "edit" && !held ? (
-        <Panel id={panelId}>
-          <LabelForm
-            account={account}
-            accounts={accounts}
-            busy={busy}
-            onSave={(label) => {
-              refocus.current = editButton.current;
-              onRename(label);
-            }}
-          />
-          {imported ? (
-            <p className="text-xs text-muted-foreground">
-              Its sign-in is managed in your Composio project.
-            </p>
-          ) : account.status === "connected" ? (
-            <div className="flex flex-col items-start gap-1">
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={!connectable}
-                onClick={(event) => {
-                  onReconnect(event.currentTarget);
-                }}
-              >
-                Sign in again
-              </Button>
-              <p className="text-xs text-muted-foreground">
-                Label and bots stay when it is the same account.
-              </p>
-            </div>
-          ) : null}
-        </Panel>
+        <Panel id={panelId}>{editFields}</Panel>
       ) : null}
-      {view === "disconnect" ? (
-        <Panel>
-          <Disconnect
-            account={account}
-            busy={busy}
-            onDisconnect={onDisconnect}
-            onKeep={close}
-          />
-        </Panel>
-      ) : null}
+      {view === "disconnect" ? <Panel>{disconnectQuestion}</Panel> : null}
       {failure === null ? null : (
         <p
           role="alert"
@@ -577,7 +714,10 @@ function AccountRow({
   );
 }
 
-/** One provider profile: its name, how many accounts, its key, removal. */
+/**
+ * One provider profile: its name, what kind it is, how many accounts, the
+ * connections it has, its key, removal.
+ */
 function ProfileRow({
   profile,
   accounts,
@@ -586,6 +726,7 @@ function ProfileRow({
   connectable,
   failure,
   onConfirming,
+  onView,
   onReplace,
   onRemove,
 }: {
@@ -597,11 +738,16 @@ function ProfileRow({
   readonly connectable: boolean;
   readonly failure: string | null;
   readonly onConfirming: (confirming: boolean) => void;
+  readonly onView: (opener: HTMLElement) => void;
   readonly onReplace: (opener: HTMLElement) => void;
   readonly onRemove: () => void;
 }) {
   const removeButton = useRef<HTMLButtonElement>(null);
   const count = accounts.length;
+  const personal = profile.provider === api.COMPOSIO_PERSONAL;
+  const kind = personal
+    ? api.providerName(profile.provider)
+    : `${api.providerName(profile.provider)} project`;
   const keep = () => {
     removeButton.current?.focus();
     onConfirming(false);
@@ -610,7 +756,7 @@ function ProfileRow({
   return (
     <div
       role="group"
-      aria-label={`Profile ${profile.name}`}
+      aria-label={`Provider ${profile.name}`}
       data-settings-escape={confirming ? "" : undefined}
       onKeyDown={(event) => {
         if (event.key === "Escape" && confirming) {
@@ -630,28 +776,48 @@ function ProfileRow({
             {profile.name}
           </span>
           <span className="text-xs text-muted-foreground">
-            {`${api.providerName(profile.provider)} · ${count === 1 ? "1 account" : `${String(count)} accounts`}`}
+            {`${kind} · ${count === 1 ? "1 app account" : `${String(count)} app accounts`}`}
           </span>
         </div>
-        {/* Only an existing account can prove a new key's project. */}
-        {count === 0 ? null : (
+        {/* On a phone these take their own line, below the name and the bin. */}
+        <div
+          className="
+            flex min-w-0 flex-wrap items-center gap-x-2
+            max-sm:order-last max-sm:basis-full
+            sm:contents
+          "
+        >
           <Button
-            variant="ghost"
+            variant="outline"
             size="sm"
-            aria-label={`Replace key of ${profile.name}`}
+            aria-label={`View connections for ${profile.name}`}
             disabled={!connectable}
             onClick={(event) => {
-              onReplace(event.currentTarget);
+              onView(event.currentTarget);
             }}
           >
-            Replace key
+            View connections
           </Button>
-        )}
+          {/* Only an existing account can prove a new project key's project. */}
+          {count === 0 && !personal ? null : (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label={`Replace key of ${profile.name}`}
+              disabled={!connectable}
+              onClick={(event) => {
+                onReplace(event.currentTarget);
+              }}
+            >
+              Replace key
+            </Button>
+          )}
+        </div>
         <Button
           ref={removeButton}
           variant="ghost"
           size="icon"
-          aria-label={`Remove profile ${profile.name}`}
+          aria-label={`Remove provider ${profile.name}`}
           disabled={busy}
           onClick={() => {
             onConfirming(true);
@@ -668,7 +834,7 @@ function ProfileRow({
                 ? `Remove ${profile.name}? croffle deletes its key.`
                 : `Remove ${profile.name}? croffle deletes its key and forgets these accounts, which stay signed in at Composio: ${names}.`
             }
-            confirm="Remove profile"
+            confirm="Remove provider"
             keep="Keep"
             destructive
             busy={busy}
@@ -692,10 +858,11 @@ function ProfileRow({
 /**
  * Settings → Integrations (ADR 0070): app accounts connected through a
  * provider, each given to its own bots. Without a profile the page is the
- * one key field; storing a key goes straight on to the connections its
- * project already has, or to picking an app. Access changes save at once (one
+ * one key field; storing a key goes straight on to the connections the
+ * profile already has, or to picking an app. Access changes save at once (one
  * request at a time, the newest choice last). Reloads when any device changes
- * them (`revision`).
+ * them (`revision`). The address says which account's access or label is open
+ * (see `useSettingsSheet`): below its row, or on a phone in a sheet.
  */
 export function IntegrationsPage({
   engineKey,
@@ -712,6 +879,7 @@ export function IntegrationsPage({
   readonly botId: number | undefined;
 }) {
   const limitId = useId();
+  const phone = usePhoneLayout();
   const {
     state,
     failure: loadFailure,
@@ -721,6 +889,12 @@ export function IntegrationsPage({
   const connectButton = useRef<HTMLButtonElement>(null);
   /** What opened the dialog, which gets the focus back. */
   const opener = useRef<HTMLElement | null>(null);
+  /** The account rows on a phone, by account. */
+  const rows = useRef(new Map<string, HTMLButtonElement>());
+  /** The account whose sheet shows, for work that ends late. */
+  const shownSheet = useRef<string | null>(null);
+  /** What gets the focus once the sheet closes. */
+  const returnFocus = useRef<HTMLElement | null>(null);
   /** A change runs: set at once, so a second one cannot slip through. */
   const working = useRef(false);
   /** Access choices not yet saved, by account; the newest one wins. */
@@ -730,7 +904,15 @@ export function IntegrationsPage({
     () => new Map(),
   );
   const [savedId, setSavedId] = useState<string | null>(null);
-  const [view, setView] = useState<{ id: string; view: View } | null>(null);
+  const {
+    id: openId,
+    view: openView,
+    show,
+    close,
+  } = useSettingsSheet(INTEGRATIONS_TARGET);
+  const detail: Detail = openView === "edit" ? "edit" : "access";
+  /** The account that is asked how to disconnect. */
+  const [asking, setAsking] = useState<string | null>(null);
   /** The profile whose removal is asked about. */
   const [removing, setRemoving] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ id: string; text: string } | null>(
@@ -743,6 +925,103 @@ export function IntegrationsPage({
   /** A request of the dialog runs, so it must not close. */
   const [held, setHeld] = useState(false);
   const labels = useMemo(() => botLabels(bots), [bots]);
+
+  // A question ends with the page it was asked on.
+  const place = `${openId ?? ""}/${detail}`;
+  const [lastPlace, setLastPlace] = useState(place);
+  if (place !== lastPlace) {
+    setLastPlace(place);
+    setAsking(null);
+  }
+
+  // The address of an account that is gone, or that Composio would not give
+  // up and thus has no details but on a phone, leads to the page once that is
+  // known.
+  const gone =
+    openId !== null &&
+    state !== null &&
+    loadFailure === null &&
+    !state.accounts.some(
+      (account) =>
+        account.id === openId &&
+        (phone || account.status !== "revocation_failed"),
+    );
+  useEffect(() => {
+    if (gone) show(null, null, "replace");
+  }, [gone, show]);
+
+  // One sheet at a time, and none under the dialog.
+  const sheetAccount = asking ?? openId;
+  const sheetId =
+    phone &&
+    dialog === null &&
+    state?.accounts.some((account) => account.id === sheetAccount) === true
+      ? sheetAccount
+      : null;
+  useLayoutEffect(() => {
+    shownSheet.current = sheetId;
+    if (sheetId !== null) {
+      returnFocus.current = rows.current.get(sheetId) ?? null;
+    }
+  }, [sheetId]);
+
+  /**
+   * Moves the focus on from a control of an account that its own action took
+   * away. A sheet keeps the focus and returns it to the row when it closes,
+   * unless that row goes too (`removed`).
+   */
+  const moveFocus = (accountId: string, removed: boolean) => {
+    if (shownSheet.current === null) {
+      connectButton.current?.focus();
+    } else if (removed && shownSheet.current === accountId) {
+      returnFocus.current = connectButton.current;
+    }
+  };
+
+  /** Shows `view` of an account, or closes with null what it shows. */
+  const showView = (accountId: string, view: View | null) => {
+    if (view === "disconnect") {
+      setAsking(accountId);
+      return;
+    }
+    setAsking(null);
+    if (view !== null) {
+      if (openId !== accountId || detail !== view) {
+        // Back leaves a sheet whichever of its sections were looked at.
+        show(
+          accountId,
+          view,
+          phone && openId === accountId ? "replace" : "push",
+        );
+      }
+    } else if (
+      openId === accountId &&
+      // What the question how to disconnect replaced shows again.
+      asking !== accountId
+    ) {
+      show(null);
+    }
+  };
+
+  const closeSheet = () => {
+    // A question ends with what the address opens, if that opens anything.
+    if (openId !== null) close();
+    else setAsking(null);
+  };
+
+  /**
+   * Closes what an account shows once a change that ends it is done, then
+   * runs `after`, which on a phone may be a moment later.
+   */
+  const closeAccount = (accountId: string, after?: () => void) => {
+    setAsking((current) => (current === accountId ? null : current));
+    if (phone && openId === accountId) {
+      close(after);
+      return;
+    }
+    if (openId === accountId) show(null, null, "replace");
+    after?.();
+  };
 
   const openDialog = (next: Open, from: HTMLElement | null) => {
     opener.current = from;
@@ -777,10 +1056,12 @@ export function IntegrationsPage({
         settle();
       },
       (error: unknown) => {
+        // A newer choice of the same account is sent next and says itself
+        // whether it was saved.
         if (unsaved.current.get(accountId) === access) {
           unsaved.current.delete(accountId);
+          setFailure({ id: accountId, text: accountFailure(error) });
         }
-        setFailure({ id: accountId, text: accountFailure(error) });
         settle();
       },
     );
@@ -838,8 +1119,14 @@ export function IntegrationsPage({
         // Its bots are gone either way.
         unsaved.current.delete(account.id);
         setEdits(new Map(unsaved.current));
-        setView(null);
-        connectButton.current?.focus();
+        if (revoke && !deleted && shownSheet.current === account.id) {
+          // Its sheet stays, with what went wrong and how to try again.
+          setAsking(null);
+        } else {
+          closeAccount(account.id, () => {
+            moveFocus(account.id, true);
+          });
+        }
         if (!revoke) {
           setNote(`Removed ${name} from croffle.`);
         } else if (!deleted) {
@@ -859,20 +1146,21 @@ export function IntegrationsPage({
         }
       },
       () => {
+        // A sheet stays and shows why.
+        if (shownSheet.current === account.id) return;
         // The account may be unusable by now; the reload shows it.
-        setView(null);
-        connectButton.current?.focus();
+        moveFocus(account.id, false);
+        closeAccount(account.id);
       },
     );
   };
 
   const profiles = state?.profiles ?? [];
   const accounts = state?.accounts ?? [];
-  const blocked = state === null ? null : unavailable(state);
-  const connectable = state !== null && blocked === null;
+  const connectable = state?.enabled === true;
   const full = accounts.length >= api.MAX_ACCOUNTS;
   const profileNames = new Map(
-    profiles.map((profile) => [profile.id, profile.name]),
+    profiles.map((profile) => [profile.id, api.profileLabel(profile)]),
   );
 
   const added = async (profileId: string, name: string) => {
@@ -898,15 +1186,16 @@ export function IntegrationsPage({
           : "Could not refresh the integrations. Showing the last loaded ones."}
       </Problem>
     );
-  const blockedNotice =
-    blocked === null ? null : (
+  const offNotice =
+    state === null || state.enabled ? null : (
       <SettingsSection
         // Search finds the page's first section, whichever that is.
         id={profiles.length === 0 ? INTEGRATIONS_TARGET : undefined}
       >
         <SettingsGroup>
           <p className="px-3 py-2 text-sm wrap-break-word text-foreground">
-            {blocked}
+            Integrations are off. Ask the operator to check the engine’s
+            encryption key.
           </p>
         </SettingsGroup>
       </SettingsSection>
@@ -915,7 +1204,7 @@ export function IntegrationsPage({
   return (
     <SettingsPage
       title="Integrations"
-      description="Connect apps such as Gmail or GitHub, and choose which bots can use each account."
+      description="A provider like Composio connects your app accounts. Choose which bots can use each account."
       action={
         profiles.length === 0 ? undefined : (
           <Button
@@ -943,7 +1232,7 @@ export function IntegrationsPage({
       }
     >
       <Announcer note={note} />
-      {blockedNotice}
+      {offNotice}
       {state === null ? (
         <SettingsSection id={INTEGRATIONS_TARGET} busy={loadFailure === null}>
           <SettingsGroup>
@@ -980,12 +1269,12 @@ export function IntegrationsPage({
         <>
           <SettingsSection
             id={INTEGRATIONS_TARGET}
-            title="Accounts"
+            title="App accounts"
             description={
               <span id={limitId}>
                 {full
-                  ? `All ${String(api.MAX_ACCOUNTS)} accounts are in use. Disconnect one to add another.`
-                  : `Tool calls follow each bot's "Commands and files" approval. A bot with several accounts of one app asks you which one to use.`}
+                  ? `All ${String(api.MAX_ACCOUNTS)} app accounts are in use. Disconnect one to add another.`
+                  : `Tool calls follow each bot's "MCP tools" approval. A bot with several accounts of one app asks you which one to use.`}
               </span>
             }
           >
@@ -993,15 +1282,15 @@ export function IntegrationsPage({
               {accounts.length === 0 ? (
                 <div className="flex flex-col gap-1 px-3 py-2">
                   <p className="text-base font-medium text-foreground">
-                    No apps connected yet.
+                    No app accounts yet.
                   </p>
                   <p className="text-sm text-muted-foreground">
-                    Use “Connect app” to add an account already connected in
-                    Composio, or to sign in to a new one.
+                    Use “Connect app” to add an account like Gmail or GitHub:
+                    one already connected in Composio, or a new sign-in.
                   </p>
                 </div>
               ) : (
-                <ul aria-label="Accounts" className="flex flex-col">
+                <ul aria-label="App accounts" className="flex flex-col">
                   {accounts.map((account) => (
                     <li key={account.id}>
                       <AccountRow
@@ -1017,19 +1306,32 @@ export function IntegrationsPage({
                         saved={savedId === account.id}
                         bots={bots}
                         labels={labels}
-                        view={view?.id === account.id ? view.view : null}
+                        view={
+                          asking === account.id
+                            ? "disconnect"
+                            : openId === account.id
+                              ? detail
+                              : null
+                        }
                         busy={busy}
                         connectable={connectable}
                         failure={
                           failure?.id === account.id ? failure.text : null
                         }
-                        onView={(next) => {
-                          setView(
-                            next === null
-                              ? null
-                              : { id: account.id, view: next },
-                          );
+                        phone={phone}
+                        sheet={sheetId === account.id}
+                        note={note}
+                        rowRef={(button) => {
+                          if (button === null) rows.current.delete(account.id);
+                          else rows.current.set(account.id, button);
                         }}
+                        returnFocus={returnFocus}
+                        onView={(next) => {
+                          // The sheet announces only what happens in it.
+                          if (phone) setNote(null);
+                          showView(account.id, next);
+                        }}
+                        onClose={closeSheet}
                         onAssign={(access) => {
                           assign(account.id, access);
                         }}
@@ -1040,7 +1342,7 @@ export function IntegrationsPage({
                               api.renameAccount(engineKey, account.id, label),
                             () => {
                               patch(account.id, { label });
-                              setView(null);
+                              closeAccount(account.id);
                               setNote(
                                 `Renamed to ${api.accountName({ ...account, label })}.`,
                               );
@@ -1060,7 +1362,7 @@ export function IntegrationsPage({
                               setNote(
                                 `${labels.get(id) ?? "The bot"} uses ${api.accountName(account)} without asking.`,
                               );
-                              connectButton.current?.focus();
+                              moveFocus(account.id, false);
                             },
                           );
                         }}
@@ -1071,7 +1373,8 @@ export function IntegrationsPage({
                               profileId: account.profileId,
                               reconnect: account,
                             },
-                            from,
+                            // The dialog replaces the sheet and its buttons.
+                            phone ? returnFocus.current : from,
                           );
                         }}
                         onDisconnect={(revoke) => {
@@ -1093,9 +1396,9 @@ export function IntegrationsPage({
             </SettingsGroup>
             {problem}
           </SettingsSection>
-          <SettingsSection title="Profiles" description={DATA_NOTICE}>
+          <SettingsSection title="Providers" description={DATA_NOTICE}>
             <SettingsGroup>
-              <ul aria-label="Profiles" className="flex flex-col">
+              <ul aria-label="Providers" className="flex flex-col">
                 {profiles.map((profile) => (
                   <li key={profile.id}>
                     <ProfileRow
@@ -1109,6 +1412,16 @@ export function IntegrationsPage({
                       failure={failure?.id === profile.id ? failure.text : null}
                       onConfirming={(confirming) => {
                         setRemoving(confirming ? profile.id : null);
+                      }}
+                      onView={(from) => {
+                        openDialog(
+                          {
+                            kind: "connect",
+                            profileId: profile.id,
+                            reconnect: null,
+                          },
+                          from,
+                        );
                       }}
                       onReplace={(from) => {
                         openDialog({ kind: "key", profile }, from);
@@ -1139,7 +1452,7 @@ export function IntegrationsPage({
                     }}
                   >
                     <Plus aria-hidden="true" className="size-4" />
-                    Add profile
+                    Add provider
                   </Button>
                 </div>
               )}
@@ -1163,6 +1476,8 @@ export function IntegrationsPage({
             }}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
+              // The sheet that the dialog had replaced has the focus again.
+              if (shownSheet.current !== null) return;
               const from = opener.current;
               (from?.isConnected === true
                 ? from
@@ -1174,9 +1489,10 @@ export function IntegrationsPage({
             {dialog.kind === "profile" ? (
               <>
                 <DialogHeader className="gap-0.5">
-                  <DialogTitle>Add profile</DialogTitle>
+                  <DialogTitle>Add provider</DialogTitle>
                   <DialogDescription>
-                    Another Composio project, with its own accounts.
+                    Your Composio For You connections, or another developer
+                    project.
                   </DialogDescription>
                 </DialogHeader>
                 <ProfileForm
@@ -1208,10 +1524,18 @@ export function IntegrationsPage({
                 botId={botId}
                 profileId={dialog.profileId}
                 reconnect={dialog.reconnect}
+                full={full}
+                onAddProfile={() => {
+                  setDialog({ kind: "profile" });
+                }}
                 onBusy={setHeld}
                 onDone={(text, left) => {
-                  setDialog(null);
-                  setView(null);
+                  const closeDialog = () => {
+                    setDialog(null);
+                  };
+                  // The sheet below must not show again on its way out.
+                  if (dialog.reconnect === null) closeDialog();
+                  else closeAccount(dialog.reconnect.id, closeDialog);
                   setNote(text);
                   setLeftover(left);
                   void load();

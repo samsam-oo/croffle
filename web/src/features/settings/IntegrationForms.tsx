@@ -1,4 +1,4 @@
-import { ExternalLink } from "lucide-react";
+import { isTauri } from "@tauri-apps/api/core";
 import {
   useCallback,
   useEffect,
@@ -10,7 +10,6 @@ import {
 
 import {
   Button,
-  buttonVariants,
   cn,
   DialogClose,
   DialogDescription,
@@ -20,8 +19,10 @@ import {
   SettingsSelect,
 } from "../../ui";
 import type { Bot } from "../connection";
+import { ComposioLink } from "./ComposioLink";
 import {
   ExistingPicker,
+  PersonalHint,
   SourceChoice,
   useExisting,
   type Source,
@@ -29,7 +30,7 @@ import {
 import { HttpNote } from "./HttpNote";
 import * as api from "./integrations";
 import { POLL_MS } from "./McpPage";
-import { AccessFields, Field, toggled } from "./McpServerForm";
+import { AccessFields, Field } from "./McpServerForm";
 import { Problem } from "./Problem";
 
 /** How long typing in the app search rests before it is sent. */
@@ -57,25 +58,37 @@ export function commonFailure(error: unknown): string {
   }
 }
 
-function profileFailure(error: unknown): string {
+/** Why a profile was not added; `chosen` when an organization was sent. */
+function profileFailure(
+  error: unknown,
+  personal: boolean,
+  chosen: boolean,
+): string {
   switch (codeOf(error)) {
     case "invalid":
-      return "Composio refused this key. Copy a project API key from dashboard.composio.dev and try again. Keys of its EU region do not work.";
+      if (chosen) {
+        return "Composio refused this key or organization. Check the key and connect again.";
+      }
+      return personal
+        ? "Composio refused this key. Copy your user API key again. If it still fails, run “composio login” for a new one."
+        : "Composio refused this key. Copy a project API key from dashboard.composio.dev and try again. Keys of its EU region do not work.";
     case "conflict":
-      return "Another profile already has this name.";
+      return "Another provider already has this name.";
     case "limited":
-      return `The engine stores up to ${String(api.MAX_PROFILES)} profiles, or there were too many requests. Try again later.`;
+      return `The engine stores up to ${String(api.MAX_PROFILES)} providers, or there were too many requests. Try again later.`;
     default:
       return commonFailure(error);
   }
 }
 
-function replaceFailure(error: unknown): string {
+function replaceFailure(error: unknown, personal: boolean): string {
   switch (codeOf(error)) {
     case "invalid":
       return "Composio refused this key. The old key stays in use.";
     case "conflict":
-      return "This key could not be shown to belong to the same Composio project. The old key stays in use. For another project, add a profile.";
+      return personal
+        ? "This key could not be shown to belong to the same Composio user and organization. The old key stays in use. For another one, add a provider."
+        : "This key could not be shown to belong to the same Composio project. The old key stays in use. For another project, add a provider.";
     default:
       return `${commonFailure(error)} The old key stays in use.`;
   }
@@ -84,7 +97,7 @@ function replaceFailure(error: unknown): string {
 /** Why the apps or a sign-in could not be asked for. */
 function providerFailure(error: unknown): string {
   return codeOf(error) === "forbidden"
-    ? "Composio no longer accepts this profile's key. Replace the key, then try again."
+    ? "Composio no longer accepts this provider's key. Replace the key, then try again."
     : commonFailure(error);
 }
 
@@ -95,7 +108,7 @@ function finishFailure(error: unknown): string {
     case "invalid":
       return "This sign-in ended or changed. Close this and connect the app again.";
     case "limited":
-      return `The engine stores up to ${String(api.MAX_ACCOUNTS)} accounts, or there were too many requests. Remove one or try again later.`;
+      return `The engine stores up to ${String(api.MAX_ACCOUNTS)} app accounts, or there were too many requests. Remove one or try again later.`;
     default:
       return providerFailure(error);
   }
@@ -121,12 +134,14 @@ function importFailure(error: unknown, asked: boolean): string {
  */
 function KeyField({
   value,
+  placeholder,
   problem,
   busy,
   autoFocus,
   onChange,
 }: {
   readonly value: string;
+  readonly placeholder: string;
   readonly problem: string | null;
   readonly busy: boolean;
   readonly autoFocus: boolean;
@@ -136,11 +151,11 @@ function KeyField({
     <>
       <HttpNote />
       <Field
-        label="Project API key"
+        label="API key"
         help="Kept encrypted on your engine. It is never shown again."
         problem={problem}
         type="password"
-        placeholder="ak_…"
+        placeholder={placeholder}
         value={value}
         autoComplete="off"
         autoCapitalize="none"
@@ -157,28 +172,95 @@ function KeyField({
   );
 }
 
-function KeyLink() {
+/** Which key opens what, and where to get it. */
+function KeyGuide({ personal }: { readonly personal: boolean }) {
   return (
-    <a
-      href={api.COMPOSIO_KEYS_URL}
-      target="_blank"
-      rel="noopener noreferrer"
-      referrerPolicy="no-referrer"
-      className={cn(
-        buttonVariants({ variant: "outline", size: "sm" }),
-        "self-start",
+    <div className="flex flex-col gap-1">
+      <p className="text-sm font-medium text-foreground">
+        {personal ? "Composio For You" : "Developer project"}
+      </p>
+      <p className="text-xs wrap-break-word text-muted-foreground">
+        {personal
+          ? "For apps you connected on Composio's site. Use your user API key (uak_…): run “composio login” on your computer, then copy the key from ~/.composio/user_data.json. It opens everything you can reach in Composio, so paste it only here. croffle uses it only for your For You connections."
+          : "For the connections of one project. Use its project API key (ak_…). It does not show your For You connections."}
+      </p>
+      <ComposioLink
+        url={personal ? api.COMPOSIO_USER_KEY_URL : api.COMPOSIO_KEYS_URL}
+        label={
+          personal ? "How to get a user API key" : "Get a key from Composio"
+        }
+      />
+    </div>
+  );
+}
+
+/** Whose For You connections to use, when a user key reaches several. */
+function OrganizationField({
+  organizations,
+  value,
+  problem,
+  busy,
+  onChange,
+}: {
+  readonly organizations: readonly api.Organization[];
+  /** The chosen one's ID, or "" before a choice. */
+  readonly value: string;
+  readonly problem: string | null;
+  readonly busy: boolean;
+  readonly onChange: (id: string) => void;
+}) {
+  const id = useId();
+  const noteId = useId();
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <label htmlFor={id} className="text-sm font-medium text-foreground">
+        Organization
+      </label>
+      <SettingsSelect
+        id={id}
+        value={value}
+        disabled={busy}
+        autoFocus
+        aria-invalid={problem !== null}
+        aria-describedby={noteId}
+        options={[
+          { value: "", label: "Choose an organization", disabled: true },
+          ...organizations.map((entry) => ({
+            value: entry.id,
+            label: organizations.some(
+              (other) => other.id !== entry.id && other.name === entry.name,
+            )
+              ? `${entry.name} (${entry.id})`
+              : entry.name,
+          })),
+        ]}
+        onValueChange={onChange}
+      />
+      {problem === null ? (
+        <p key="help" id={noteId} className="text-xs text-muted-foreground">
+          This key reaches several organizations. Choose the one with your For
+          You connections. For another one, add a provider later.
+        </p>
+      ) : (
+        <p
+          key="problem"
+          id={noteId}
+          role="alert"
+          className="text-xs text-destructive"
+        >
+          {problem}
+        </p>
       )}
-    >
-      <ExternalLink aria-hidden="true" className="size-4" />
-      Get a key from Composio
-    </a>
+    </div>
   );
 }
 
 /**
- * A new Composio profile: paste a project API key and connect. The name is
- * filled in. The key leaves this form only for the engine, and the form
- * forgets it once the engine took it.
+ * A new Composio profile: paste an API key and connect; the engine tells a
+ * user key from a project key. A user key of several organizations asks for
+ * one first, and nothing is stored before. The name is filled in. The key
+ * leaves this form only for the engine, and the form forgets it once the
+ * engine took it.
  */
 export function ProfileForm({
   engineKey,
@@ -202,9 +284,14 @@ export function ProfileForm({
       profiles.map((profile) => profile.name),
     ),
   );
+  /** Those the key as typed reaches, once the engine asked for a choice. */
+  const [organizations, setOrganizations] = useState<
+    readonly api.Organization[] | null
+  >(null);
+  const [orgId, setOrgId] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<{
-    readonly field: "key" | "name" | null;
+    readonly field: "key" | "org" | "name" | null;
     readonly text: string;
   } | null>(null);
 
@@ -218,11 +305,16 @@ export function ProfileForm({
       setProblem({ field: "key", text: keyText });
       return;
     }
+    const chosen = organizations !== null;
+    if (chosen && orgId === "") {
+      setProblem({ field: "org", text: "Choose an organization." });
+      return;
+    }
     const lower = trimmed.toLowerCase();
     const nameText =
       api.nameProblem(trimmed) ??
       (profiles.some((profile) => profile.name.toLowerCase() === lower)
-        ? "Another profile already has this name."
+        ? "Another provider already has this name."
         : null);
     if (nameText !== null) {
       setProblem({ field: "name", text: nameText });
@@ -235,13 +327,24 @@ export function ProfileForm({
       setBusy(false);
       onBusy(false);
     };
-    api.addProfile(engineKey, trimmed, secret).then(
-      (profileId) => {
-        setKey("");
-        void onAdded(profileId, trimmed).finally(settle);
+    api.addProfile(engineKey, trimmed, secret, chosen ? orgId : undefined).then(
+      (reply) => {
+        if ("id" in reply) {
+          setKey("");
+          void onAdded(reply.id, trimmed).finally(settle);
+          return;
+        }
+        setOrganizations(reply.organizations);
+        setOrgId("");
+        settle();
       },
       (error: unknown) => {
-        setProblem({ field: null, text: profileFailure(error) });
+        // The choice may be out of date; the next try asks again.
+        if (codeOf(error) === "invalid") setOrganizations(null);
+        setProblem({
+          field: null,
+          text: profileFailure(error, api.isUserKey(secret), chosen),
+        });
         settle();
       },
     );
@@ -255,19 +358,35 @@ export function ProfileForm({
       onSubmit={submit}
       className="flex flex-col gap-3"
     >
-      <KeyLink />
+      <KeyGuide personal />
+      <KeyGuide personal={false} />
       <KeyField
         value={key}
+        placeholder="uak_… or ak_…"
         problem={problem?.field === "key" ? problem.text : null}
         busy={busy}
         autoFocus={cancel}
         onChange={(value) => {
           setKey(value);
+          // Another key may reach other organizations.
+          setOrganizations(null);
           setProblem(null);
         }}
       />
+      {organizations === null ? null : (
+        <OrganizationField
+          organizations={organizations}
+          value={orgId}
+          problem={problem?.field === "org" ? problem.text : null}
+          busy={busy}
+          onChange={(id) => {
+            setOrgId(id);
+            setProblem(null);
+          }}
+        />
+      )}
       <Field
-        label="Profile name"
+        label="Provider name"
         problem={problem?.field === "name" ? problem.text : null}
         value={name}
         autoComplete="off"
@@ -298,7 +417,10 @@ export function ProfileForm({
   );
 }
 
-/** Another key of the same project for a profile; the old one is not shown. */
+/**
+ * Another key for a profile, of the same project or, for Composio For You,
+ * of the same user and organization; the old one is not shown.
+ */
 export function ReplaceKey({
   engineKey,
   profile,
@@ -314,12 +436,13 @@ export function ReplaceKey({
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const personal = profile.provider === api.COMPOSIO_PERSONAL;
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy) return;
     const secret = key.trim();
-    const text = api.keyProblem(secret);
+    const text = api.keyProblem(secret, profile.provider);
     setProblem(text);
     setFailure(null);
     if (text !== null) return;
@@ -334,7 +457,7 @@ export function ReplaceKey({
       (error: unknown) => {
         setBusy(false);
         onBusy(false);
-        setFailure(replaceFailure(error));
+        setFailure(replaceFailure(error, personal));
       },
     );
   };
@@ -344,7 +467,9 @@ export function ReplaceKey({
       <DialogHeader className="gap-0.5">
         <DialogTitle>{`Replace the key of ${profile.name}`}</DialogTitle>
         <DialogDescription>
-          Use another API key of the same Composio project.
+          {personal
+            ? "Use another user API key of the same Composio user and organization."
+            : "Use another project API key of the same Composio project."}
         </DialogDescription>
       </DialogHeader>
       <form
@@ -353,9 +478,10 @@ export function ReplaceKey({
         onSubmit={submit}
         className="flex flex-col gap-3"
       >
-        <KeyLink />
+        <KeyGuide personal={personal} />
         <KeyField
           value={key}
+          placeholder={personal ? "uak_…" : "ak_…"}
           problem={problem}
           busy={busy}
           autoFocus
@@ -688,12 +814,7 @@ function AccountForm({
             bots={bots}
             labels={labels}
             disabled={busy}
-            onChoice={(choice) => {
-              setAccess(choice === "all" ? null : []);
-            }}
-            onToggle={(id, checked) => {
-              setAccess((current) => toggled(current ?? [], bots, id, checked));
-            }}
+            onChange={setAccess}
           />
           {same.length > 0 ? (
             <p className="text-xs text-muted-foreground">
@@ -705,8 +826,7 @@ function AccountForm({
       <Problem>{failure}</Problem>
       {existing === null ? (
         <p className="text-xs text-muted-foreground">
-          If you cancel, Composio keeps this sign-in until you delete it in your
-          Composio project.
+          If you cancel, Composio keeps this sign-in until you delete it there.
         </p>
       ) : null}
       <DialogFooter className="flex-row justify-end">
@@ -738,7 +858,7 @@ function AccountForm({
 type Step =
   | { readonly kind: "choose" }
   | {
-      /** An existing connection was picked, from this profile's project. */
+      /** An existing connection was picked, from this profile. */
       readonly kind: "import";
       readonly profileId: string;
       readonly account: api.ExistingAccount;
@@ -756,14 +876,15 @@ type Step =
 const STARTING: Step = { kind: "working", text: "Preparing the sign-in…" };
 
 /**
- * Connects an app. The connections the project already has come first: one of
+ * Connects an app. The connections the profile already has come first: one of
  * them only needs a label and bots. Otherwise, and by itself when there are
- * none: pick the app, sign in on the provider's page in a new tab, then name
- * the account and choose its bots. The page's address is only ever a link
- * here. With `reconnect` it signs in to that account's app at once; the
+ * none: pick the app, sign in on the provider's page in a new tab (from the
+ * app window, in the system's web browser), then name the account and choose
+ * its bots. The page only ever opens by a click on its link (ComposioLink).
+ * With `reconnect` it signs in to that account's app at once; the
  * engine keeps the account if it verified the same identity, else the sign-in
  * becomes a new account without bots. Leaving before the end drops the
- * sign-in.
+ * sign-in. When `full`, it only shows the connections the profile has.
  */
 export function ConnectApp({
   engineKey,
@@ -774,6 +895,8 @@ export function ConnectApp({
   botId,
   profileId,
   reconnect,
+  full,
+  onAddProfile,
   onBusy,
   onDone,
 }: {
@@ -786,12 +909,15 @@ export function ConnectApp({
   /** The profile chosen first. */
   readonly profileId: string;
   readonly reconnect: api.Account | null;
+  /** The engine stores no further account. */
+  readonly full: boolean;
+  /** Goes to the form for a new profile instead. */
+  readonly onAddProfile: () => void;
   readonly onBusy: (busy: boolean) => void;
   /** It is stored; `leftover` is what stayed at the provider, if anything. */
   readonly onDone: (note: string, leftover: string | null) => void;
 }) {
   const profileField = useId();
-  const signIn = useRef<HTMLAnchorElement>(null);
   /** The newest sign-in asked for; answers to older ones are dropped. */
   const run = useRef(0);
   /** The engine's sign-in to drop when it is no longer wanted. */
@@ -809,18 +935,27 @@ export function ConnectApp({
   const [polls, setPolls] = useState(0);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  /** What the user chose; until then it depends on what the project has. */
+  /** What the user chose; until then it depends on what the profile has. */
   const [chosen, setChosen] = useState<Source | null>(null);
   /** Off once the profile changed, so its field keeps the focus. */
   const [focusSearch, setFocusSearch] = useState(true);
   /** Another device removed the chosen profile. */
   const gone = !profiles.some((entry) => entry.id === profile);
+  const personalIds = profiles
+    .filter((entry) => entry.provider === api.COMPOSIO_PERSONAL)
+    .map((entry) => entry.id);
+  const personal = personalIds.includes(profile);
   const connections = useExisting(
     engineKey,
     profile,
-    reconnect === null && chosen !== "new" && !gone,
+    reconnect === null &&
+      step.kind === "choose" &&
+      (full || chosen !== "new") &&
+      !gone,
   );
-  const source = chosen ?? (connections.none ? "new" : "existing");
+  const source = full
+    ? "existing"
+    : (chosen ?? (connections.none ? "new" : "existing"));
 
   const abandon = useCallback(() => {
     run.current += 1;
@@ -890,7 +1025,7 @@ export function ConnectApp({
           onDone(
             note,
             oldKept
-              ? `${note} Composio still holds the earlier sign-in; delete it in your Composio project.`
+              ? `${note} Composio still holds the earlier sign-in; delete it there.`
               : null,
           );
         },
@@ -912,7 +1047,7 @@ export function ConnectApp({
     userId: string | null,
   ) => {
     if (!profiles.some((entry) => entry.id === from.profileId)) {
-      setFailure("This profile was removed. Go back and choose another one.");
+      setFailure("This provider was removed. Go back and choose another one.");
       return;
     }
     setFailure(null);
@@ -995,10 +1130,6 @@ export function ConnectApp({
     };
   }, [engineKey, waiting, polls, reconnect, finish]);
 
-  useEffect(() => {
-    if (waiting !== null) signIn.current?.focus();
-  }, [waiting]);
-
   const name = app?.name ?? "";
   const signInAs = reconnect?.identity ?? null;
   const identity = step.kind === "ready" ? step.identity : null;
@@ -1034,11 +1165,13 @@ export function ConnectApp({
     title = `Add ${api.appName(step.account.app)}`;
   } else if (step.kind !== "choose") {
     title = `Connect ${name}`;
+  } else if (full) {
+    description = `All ${String(api.MAX_ACCOUNTS)} app accounts are in use. Disconnect one to add another. Until then, you can only view the connections.`;
   } else {
     description =
       source === "existing"
-        ? "Use an account already connected in Composio. No new sign-in needed."
-        : "Pick the app, then sign in to it in a new tab.";
+        ? `Use an account already connected in ${personal ? "Composio For You" : "this Composio project"}. No new sign-in needed.`
+        : `Pick the app, then sign in to it in ${isTauri() ? "your web browser" : "a new tab"}.`;
   }
 
   return (
@@ -1053,8 +1186,8 @@ export function ConnectApp({
           {gone ? (
             <Problem>
               {profiles.length > 0
-                ? "This profile was removed. Choose another one."
-                : "This profile was removed. Close this and add a profile."}
+                ? "This provider was removed. Choose another one."
+                : "This provider was removed. Close this and add a provider."}
             </Problem>
           ) : null}
           {profiles.length > (gone ? 0 : 1) ? (
@@ -1063,49 +1196,57 @@ export function ConnectApp({
                 htmlFor={profileField}
                 className="text-sm font-medium text-foreground"
               >
-                Profile
+                Provider
               </label>
               <SettingsSelect
                 id={profileField}
                 value={gone ? "" : profile}
-                onChange={(event) => {
-                  setProfile(event.target.value);
+                options={[
+                  ...(gone
+                    ? [
+                        {
+                          value: "",
+                          label: "Choose a provider",
+                          disabled: true,
+                        },
+                      ]
+                    : []),
+                  ...profiles.map((entry) => ({
+                    value: entry.id,
+                    label: api.profileLabel(entry),
+                  })),
+                ]}
+                onValueChange={(id) => {
+                  setProfile(id);
                   // The new profile's own connections come first again.
                   if (chosen === "existing") setChosen(null);
                   setFocusSearch(false);
                   connections.reload();
                 }}
-              >
-                {gone ? (
-                  <option value="" disabled>
-                    Choose a profile
-                  </option>
-                ) : null}
-                {profiles.map((entry) => (
-                  <option key={entry.id} value={entry.id}>
-                    {entry.name}
-                  </option>
-                ))}
-              </SettingsSelect>
+              />
             </div>
           ) : null}
           {gone ? null : (
             <>
-              <SourceChoice
-                source={source}
-                onSource={(next) => {
-                  setChosen(next);
-                  setFocusSearch(true);
-                  if (next === "existing") connections.reload();
-                }}
-              />
+              {full ? null : (
+                <SourceChoice
+                  source={source}
+                  onSource={(next) => {
+                    setChosen(next);
+                    setFocusSearch(true);
+                    if (next === "existing") connections.reload();
+                  }}
+                />
+              )}
               {source === "existing" ? (
                 <ExistingPicker
                   connections={connections}
+                  personal={personal}
+                  full={full}
                   failure={
-                    connections.list === null || connections.list.error === null
+                    connections.error === null
                       ? null
-                      : providerFailure(connections.list.error)
+                      : providerFailure(connections.error)
                   }
                   onPick={(account, detail) => {
                     setFailure(null);
@@ -1125,6 +1266,10 @@ export function ConnectApp({
                   onPick={begin}
                 />
               )}
+              {personalIds.length === 0 &&
+              profiles.length < api.MAX_PROFILES ? (
+                <PersonalHint onAdd={onAddProfile} />
+              ) : null}
             </>
           )}
         </>
@@ -1177,22 +1322,15 @@ export function ConnectApp({
 
       {step.kind === "waiting" ? (
         <>
-          <a
-            ref={signIn}
-            href={step.link.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            referrerPolicy="no-referrer"
-            className={cn(
-              buttonVariants({ variant: "default" }),
-              "self-stretch",
-            )}
-          >
-            <ExternalLink aria-hidden="true" className="size-4" />
-            {`Sign in to ${name}`}
-          </a>
+          <ComposioLink
+            url={step.link.url}
+            label={`Sign in to ${name}`}
+            primary
+          />
           <p role="status" className="text-sm text-muted-foreground">
-            {`Opens ${step.link.host} in a new tab. When you finish there, come back: this continues by itself.`}
+            {isTauri()
+              ? "When you finish there, come back: this continues by itself."
+              : `Opens ${step.link.host} in a new tab. When you finish there, come back: this continues by itself.`}
           </p>
         </>
       ) : null}
@@ -1232,7 +1370,7 @@ export function ConnectApp({
         known !== undefined ? (
           <>
             <p role="status" className="text-sm wrap-break-word">
-              {`${identity ?? ""} is already connected as ${api.accountName(known)}, so nothing was added. Composio keeps the extra sign-in until you delete it in your Composio project.`}
+              {`${identity ?? ""} is already connected as ${api.accountName(known)}, so nothing was added. Composio keeps the extra sign-in until you delete it there.`}
             </p>
             <DialogFooter className="flex-row justify-end">
               <DialogClose asChild>

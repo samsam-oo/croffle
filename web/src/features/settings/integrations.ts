@@ -31,23 +31,54 @@ const MAX_EXISTING = 50;
 /** Where a Composio project's API keys are, for the selected project. */
 export const COMPOSIO_KEYS_URL =
   "https://dashboard.composio.dev/~/project/settings/api-keys";
+/** Where Composio explains how to get a user API key. */
+export const COMPOSIO_USER_KEY_URL =
+  "https://docs.composio.dev/reference/authenticating-to-composio#user-api-key";
 
 /** Local IDs: random lowercase hex, never reused. */
 const PROFILE_ID = /^[0-9a-f]{32}$/u;
 const ACCOUNT_ID = /^app_[0-9a-f]{32}$/u;
-/** A connection's ID at the provider. */
-const CONNECTION_ID = /^[A-Za-z0-9_-]{1,128}$/u;
-/** An app's key, as the engine names it. */
-const APP = /^[a-z0-9_-]{1,128}$/u;
-/** The hosts a provider's sign-in page may be on. */
-const LINK_HOST = /(?:^|\.)composio\.dev$/u;
+/** A connection's or organization's ID at the provider, with any prefix. */
+const PROVIDER_ID = /^[A-Za-z0-9_-]{1,128}$/u;
+/** The key of an app that can be connected; Composio's own tools cannot. */
+const APP = /^(?!composio)[a-z0-9_-]{1,64}$/u;
+/** The key of any app, only for a listed connection that is `unavailable`. */
+const UNAVAILABLE_APP = /^[a-z0-9_-]{1,128}$/u;
+/** The hosts a sign-in page may be on, as the engine and the app shell check. */
+const LINK_HOSTS: readonly string[] = [
+  "connect.composio.dev",
+  "app.composio.dev",
+];
+
+/** The provider of a project API key's profile. */
+const COMPOSIO = "composio";
+/**
+ * The provider of a user API key's profile: the person's own connections in
+ * Composio For You. The engine derives it from the key, so it is only ever
+ * read, never sent.
+ */
+export const COMPOSIO_PERSONAL = "composio_personal";
 
 /** One named credential of a provider; its key is never sent back. */
 export interface Profile {
   readonly id: string;
   readonly name: string;
+  /** `composio` or `composio_personal`. */
   readonly provider: string;
 }
+
+/** A Composio organization a user API key belongs to. */
+export interface Organization {
+  readonly id: string;
+  readonly name: string;
+}
+
+/**
+ * The stored profile's ID, or the two or more organizations to choose from
+ * when nothing was stored yet.
+ */
+export type AddedProfile =
+  { readonly id: string } | { readonly organizations: readonly Organization[] };
 
 /**
  * `reconnect`: the sign-in ended. `revocation_failed`: no bot can use it any
@@ -109,7 +140,19 @@ export interface Progress {
   readonly sameAccount: boolean;
 }
 
-/** A sign-in a profile's project already has and no account here uses. */
+const UNUSABLE_REASONS = [
+  "added",
+  "disabled",
+  "expired",
+  "pending",
+  "failed",
+  "unavailable",
+] as const;
+
+/** Why a connection cannot be added; `added` when an account here uses it. */
+type UnusableReason = (typeof UNUSABLE_REASONS)[number];
+
+/** A sign-in a profile's project already has, usable or not. */
 export interface ExistingAccount {
   /** The connection's ID at the provider, not an `Account` ID. */
   readonly id: string;
@@ -119,6 +162,8 @@ export interface ExistingAccount {
   readonly alias: string | null;
   /** Adding it takes the provider's user ID it belongs to. */
   readonly needs_user_id: boolean;
+  /** Absent only when it can be added. */
+  readonly reason?: UnusableReason;
 }
 
 /** One page of them; it may be empty and still have a next one. */
@@ -162,6 +207,13 @@ function profile(value: Json): Profile {
   };
 }
 
+function organization(value: Json): Organization {
+  const fields = record(value);
+  const label = text(fields["name"]);
+  if (label.trim() === "") throw invalid();
+  return { id: matching(fields["id"], PROVIDER_ID), name: label };
+}
+
 function account(value: Json): Account {
   const fields = record(value);
   const status = fields["status"];
@@ -190,14 +242,25 @@ function account(value: Json): Account {
   };
 }
 
+function unusableReason(value: Json): UnusableReason {
+  const reason = UNUSABLE_REASONS.find((known) => known === value);
+  if (reason === undefined) throw invalid();
+  return reason;
+}
+
 function existingAccount(value: Json): ExistingAccount {
   const fields = record(value);
+  const reason = fields["reason"];
   return {
-    id: matching(fields["id"], CONNECTION_ID),
-    app: matching(fields["app"], APP),
+    id: matching(fields["id"], PROVIDER_ID),
+    app: matching(
+      fields["app"],
+      reason === "unavailable" ? UNAVAILABLE_APP : APP,
+    ),
     identity: nullable(fields["identity"]),
     alias: nullable(fields["alias"]),
     needs_user_id: flag(fields["needs_user_id"]),
+    ...(reason === undefined ? {} : { reason: unusableReason(reason) }),
   };
 }
 
@@ -223,22 +286,44 @@ export async function getIntegrations(key: string): Promise<Integrations> {
   };
 }
 
-/** Checks and stores a Composio project's key; answers the profile's ID. */
+/**
+ * Checks and stores a Composio project or user API key. A user key of several
+ * organizations is not stored until it is sent again with the `orgId` chosen.
+ */
 export async function addProfile(
   key: string,
   profileName: string,
   apiKey: string,
-): Promise<string> {
-  const reply = await post(key, {
-    op: "add_profile",
-    provider: "composio",
-    name: profileName,
-    api_key: apiKey,
-  });
-  return matching(record(reply)["id"], PROFILE_ID);
+  orgId?: string,
+): Promise<AddedProfile> {
+  const fields = record(
+    await post(key, {
+      op: "add_profile",
+      provider: COMPOSIO,
+      name: profileName,
+      api_key: apiKey,
+      ...(orgId === undefined ? {} : { org_id: orgId }),
+    }),
+  );
+  if (fields["organizations"] === undefined) {
+    return { id: matching(fields["id"], PROFILE_ID) };
+  }
+  const organizations = list(fields["organizations"]).map(organization);
+  if (
+    fields["id"] !== undefined ||
+    organizations.length < 2 ||
+    new Set(organizations.map((entry) => entry.id)).size !==
+      organizations.length
+  ) {
+    throw invalid();
+  }
+  return { organizations };
 }
 
-/** Replaces a profile's key with another one of the same project. */
+/**
+ * Replaces a profile's key with another one of the same project, or, for
+ * Composio For You, of the same person and organization.
+ */
 export function replaceKey(
   key: string,
   profileId: string,
@@ -276,7 +361,7 @@ export async function getApps(
   };
 }
 
-/** One page of the sign-ins a profile's project has that are not used here. */
+/** One page of all the sign-ins a profile's project has. */
 export async function getExisting(
   key: string,
   profileId: string,
@@ -323,6 +408,29 @@ export async function importAccount(
   return matching(record(reply)["id"], ACCOUNT_ID);
 }
 
+/** Composio's own sign-in page, or a refusal for any other address. */
+export function signInPage(value: Json | undefined): URL {
+  let url: URL;
+  try {
+    url = new URL(text(value));
+  } catch {
+    throw invalid();
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.port !== "" ||
+    // Also an empty fragment, which `hash` does not tell from none.
+    url.href.includes("#") ||
+    !LINK_HOSTS.includes(url.hostname) ||
+    !/^\/link\/./u.test(url.pathname)
+  ) {
+    throw invalid();
+  }
+  return url;
+}
+
 /** Starts signing in to an app; `reconnectId` names the account to renew. */
 export async function startConnect(
   key: string,
@@ -338,21 +446,7 @@ export async function startConnect(
       ...(reconnectId === null ? {} : { reconnect_id: reconnectId }),
     }),
   );
-  let url: URL;
-  try {
-    url = new URL(text(fields["url"]));
-  } catch {
-    throw invalid();
-  }
-  if (
-    url.protocol !== "https:" ||
-    url.username !== "" ||
-    url.password !== "" ||
-    url.port !== "" ||
-    !LINK_HOST.test(url.hostname)
-  ) {
-    throw invalid();
-  }
+  const url = signInPage(fields["url"]);
   return { attempt: text(fields["attempt"]), url: url.href, host: url.host };
 }
 
@@ -438,15 +532,29 @@ export async function disconnectAccount(
   };
 }
 
-/** Why a (trimmed) API key cannot be sent, or null when it can. */
-export function keyProblem(apiKey: string): string | null {
-  if (apiKey === "") return "Paste a project API key.";
-  if (apiKey.startsWith("uak_")) {
-    return "This is a user key, which reaches every project. Use a project API key.";
+/** Whether a (trimmed) key is a user API key, for Composio For You. */
+export function isUserKey(apiKey: string): boolean {
+  return apiKey.startsWith("uak_");
+}
+
+/**
+ * Why a (trimmed) API key cannot be sent, or null when it can. `provider` is
+ * the one of the profile whose key it replaces; a new profile takes both kinds.
+ */
+export function keyProblem(apiKey: string, provider?: string): string | null {
+  if (apiKey === "") return "Paste an API key.";
+  if (!/^[\x21-\x7e]+$/u.test(apiKey)) {
+    return "This does not look like an API key. Copy it again.";
   }
-  return /^[\x21-\x7e]+$/u.test(apiKey)
-    ? null
-    : "This does not look like an API key. Copy it again.";
+  if (
+    provider === undefined ||
+    isUserKey(apiKey) === (provider === COMPOSIO_PERSONAL)
+  ) {
+    return null;
+  }
+  return provider === COMPOSIO_PERSONAL
+    ? "This provider uses Composio For You. Paste a user API key, which starts with uak_."
+    : "This is a user API key, but this provider uses a project API key. To use Composio For You, add a provider.";
 }
 
 /**
@@ -487,7 +595,18 @@ export function appName(slug: string): string {
 
 /** A provider's display name. */
 export function providerName(provider: string): string {
-  return appName(provider);
+  return provider === COMPOSIO_PERSONAL
+    ? "Composio For You"
+    : appName(provider);
+}
+
+/** A profile's name, marked when it is a Composio For You one. */
+export function profileLabel(
+  profile: Pick<Profile, "name" | "provider">,
+): string {
+  return profile.provider === COMPOSIO_PERSONAL
+    ? `${profile.name} (For You)`
+    : profile.name;
 }
 
 /** How an account is named everywhere: "Gmail · Work". */
