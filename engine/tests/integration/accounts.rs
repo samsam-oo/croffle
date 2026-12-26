@@ -343,6 +343,63 @@ async fn only_the_recipient_chooses_a_profile_and_can_correct_it_before_joining(
 }
 
 #[tokio::test]
+async fn missing_createdb_blocks_member_links_but_not_device_pairing() {
+    let (harness, _home) = start().await;
+    let mut owner = Device::owner(&harness).await;
+    let link = owner.invitation().await;
+    let token = &link["token"];
+
+    // This database's owner can assume pg_database_owner, which lacks
+    // CREATEDB. No cluster role changes or privileges on other tests' data.
+    sqlx::raw_sql(
+        "GRANT USAGE ON SCHEMA croffle TO pg_database_owner; \
+         GRANT ALL ON ALL TABLES IN SCHEMA croffle TO pg_database_owner; \
+         GRANT ALL ON ALL SEQUENCES IN SCHEMA croffle TO pg_database_owner",
+    )
+    .execute(&harness.pool)
+    .await
+    .expect("allow workspace access");
+    let restricted = sqlx::postgres::PgPoolOptions::new()
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE pg_database_owner")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(harness.db.options())
+        .await
+        .expect("connect without database creation access");
+    let server = TestServer::start(restricted.clone()).await;
+    owner.addr = server.addr();
+
+    let unavailable = r#"{"error":"member_setup_unavailable"}"#;
+    owner
+        .write(ACCOUNTS, &json!({"op":"invite"}))
+        .await
+        .assert_json(503, unavailable);
+    assert_eq!(redeem(owner.addr, token, "device").await.status, 422);
+    onboard(owner.addr, token, "sam", "Sam")
+        .await
+        .assert_json(503, unavailable);
+    let outstanding: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.member_invites")
+        .fetch_one(&harness.pool)
+        .await
+        .expect("only the original invitation");
+    assert_eq!(outstanding, 1);
+    let device = owner.post(ACCOUNTS, &json!({"op":"pair"})).await;
+    assert_eq!(owner.join(&device).await.user, owner.user);
+    server.stop().await;
+    restricted.close().await;
+
+    // Restoring access lets the recipient finish with the original link.
+    let retry = onboard(harness.addr(), token, "sam", "Sam").await;
+    assert_eq!(retry.status, 200);
+    finish(harness).await;
+}
+
+#[tokio::test]
 async fn interrupted_workspace_setup_neither_publishes_a_member_nor_spends_the_link() {
     let (harness, _home) = start().await;
     let owner = Device::owner(&harness).await;

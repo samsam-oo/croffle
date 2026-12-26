@@ -5,6 +5,13 @@ import { byteLength } from "../chat/text";
 import type { Invitation, JoinProfile } from "../connection/types";
 import { CroffleMark } from "../shell/CroffleMark";
 
+const serverProblems = {
+  limited: "Too many pairing attempts. Wait a minute and try again.",
+  unavailable:
+    "The server couldn’t confirm account creation. Check your connection and try again here.",
+  setup: "Ask the server operator to enable member accounts, then try again.",
+};
+
 /** The engine requests the same profile for the first owner and invited members. */
 export function JoinPage({ invitation }: { readonly invitation: Invitation }) {
   const [displayName, setDisplayName] = useState("");
@@ -20,15 +27,17 @@ export function JoinPage({ invitation }: { readonly invitation: Invitation }) {
   const invalidName =
     name.length > 80 || byteLength(name) > 80 || /\p{Cc}/u.test(name);
   const taken = problem === "username" && submitted?.username === username;
-  const message = taken
-    ? "That username is taken. Choose another username."
-    : problem === "profile" &&
-        submitted?.username === username &&
-        submitted.name === name
-      ? "Check your display name and username and try again."
-      : problem === "limited"
-        ? "Too many pairing attempts. Wait a minute and try again."
-        : null;
+  const retry = problem === "unavailable" || problem === "setup";
+  let message = null;
+  if (taken) {
+    message = "That username is taken. Choose another username.";
+  } else if (problem === "profile") {
+    if (submitted?.username === username && submitted.name === name) {
+      message = "Check your display name and username and try again.";
+    }
+  } else if (problem !== null && problem !== "username") {
+    message = serverProblems[problem];
+  }
   const disabled = busy || !valid || !name || invalidName || taken;
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -107,7 +116,7 @@ export function JoinPage({ invitation }: { readonly invitation: Invitation }) {
             </p>
           )}
           <p className="text-sm text-muted-foreground">
-            This invitation expires five minutes after it was created.
+            This link expires five minutes after it was created.
           </p>
           <div className="flex flex-wrap gap-3">
             <Button
@@ -116,7 +125,11 @@ export function JoinPage({ invitation }: { readonly invitation: Invitation }) {
               disabled={disabled}
               aria-live="polite"
             >
-              {busy ? "Creating account…" : "Create account"}
+              {busy
+                ? "Creating account…"
+                : retry
+                  ? "Try again"
+                  : "Create account"}
             </Button>
             <Button
               type="button"

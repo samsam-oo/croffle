@@ -636,25 +636,217 @@ describe("pairing and authentication", () => {
   });
 
   it.each([
-    [429, "limited", MESSAGES.pairLimited],
-    [503, "unavailable", MESSAGES.unavailable],
-  ])(
-    "keeps the reason of a failure %i that is not the link's",
-    async (status, code, error) => {
-      route("POST", "/api/pair", status, `{"error":"${code}"}`);
+    [429, `{"error":"limited"}`, MESSAGES.pairLimited],
+    [503, `{"error":"unavailable"}`, MESSAGES.pairUnavailable],
+    [502, "<html>Bad gateway</html>", MESSAGES.pairUnavailable],
+    [0, "", MESSAGES.requestFailed],
+  ] as const)(
+    "keeps the link after a failed check (%i) until an explicit retry",
+    async (status, body, message) => {
+      if (status === 0) {
+        routes.set("POST /api/pair", () => {
+          throw new TypeError("offline");
+        });
+      } else {
+        route("POST", "/api/pair", status, body);
+      }
       const { engine, state } = client();
       engine.start();
       await settle();
-      expect(state().linkNeed).toBe("required");
-      engine.pair(TOKEN);
+      engine.pair(`${ORIGIN}/#pair=${TOKEN}`);
       await settle();
       expect(state()).toMatchObject({
-        status: "unpaired",
-        error,
-        linkNeed: "held",
+        status: "pairing",
+        linkRetry: { busy: false, message },
+        invitation: null,
+        key: "",
       });
+      expect(JSON.stringify(state().linkRetry)).not.toContain(TOKEN);
+      route("POST", "/api/pair", 422, "");
+      window.dispatchEvent(new Event("online"));
+      engine.pair(TOKEN);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(calls).toHaveLength(1);
+
+      const retry = state().linkRetry;
+      retry?.retry();
+      retry?.retry();
+      expect(state().linkRetry?.busy).toBe(true);
+      await settle();
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toEqual(calls[0]);
+      expect(state()).toMatchObject({
+        linkRetry: null,
+        invitation: { busy: false, problem: null },
+      });
+      retry?.cancel();
+      retry?.retry();
+      defaults();
+      const profile = { username: "river", name: "River" };
+      state().invitation?.submit(profile);
+      await settle();
+      expect(calls).toHaveLength(3);
+      expect(calls.at(-1)?.body).toBe(
+        JSON.stringify({ token: TOKEN, kind: "device", ...profile }),
+      );
+      expect(saveKey).toHaveBeenCalledExactlyOnceWith(KEY);
     },
   );
+
+  it("preserves the profile step through connection and provisioning failures", async () => {
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    route("POST", "/api/pair", 422, "");
+    engine.pair(TOKEN);
+    await settle();
+    const profile = { username: "river", name: "River" };
+    routes.set("POST /api/pair", () => {
+      throw new TypeError("offline");
+    });
+    state().invitation?.submit(profile);
+    await settle();
+    expect(state().invitation).toMatchObject({
+      busy: false,
+      problem: "unavailable",
+    });
+
+    for (const [status, body, problem] of [
+      [502, "Bad gateway", "unavailable"],
+      [503, `{"error":"member_setup_unavailable"}`, "setup"],
+    ] as const) {
+      route("POST", "/api/pair", status, body);
+      state().invitation?.submit(profile);
+      expect(state().invitation).toMatchObject({ busy: true, problem: null });
+      await settle();
+      expect(state()).toMatchObject({
+        invitation: { busy: false, problem },
+        linkRetry: null,
+      });
+    }
+    defaults();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toHaveLength(4);
+    expect(saveKey).not.toHaveBeenCalled();
+    state().invitation?.submit(profile);
+    await settle();
+    expect(calls).toHaveLength(5);
+    for (const call of calls.slice(1)) {
+      expect(call.body).toBe(
+        JSON.stringify({ token: TOKEN, kind: "device", ...profile }),
+      );
+    }
+    expect(saveKey).toHaveBeenCalledExactlyOnceWith(KEY);
+  });
+
+  it.each(["cancel", "expire", "refuse", "replace", "disconnect"])(
+    "discards a retry and ignores its stale actions on %s",
+    async (reason) => {
+      const { engine, state } = client();
+      engine.start();
+      await settle();
+      route("POST", "/api/pair", 503, "");
+      engine.pair(TOKEN);
+      await settle();
+      const retry = state().linkRetry;
+      expect(retry).not.toBeNull();
+      if (reason === "cancel") retry?.cancel();
+      if (reason === "disconnect") engine.disconnect();
+      if (reason === "expire") vi.advanceTimersByTime(5 * 60_000);
+      if (reason === "replace") {
+        vi.mocked(loadKey).mockResolvedValue(OTHER_KEY);
+        retry?.retry();
+      }
+      if (reason === "refuse") {
+        route("POST", "/api/pair", 401, "");
+        retry?.retry();
+      }
+      await settle();
+      expect(state().linkRetry).toBeNull();
+      if (reason === "replace") {
+        expect(state().status).toBe("replaced");
+      } else {
+        const refused = reason === "expire" || reason === "refuse";
+        expect(state()).toMatchObject({
+          status: "unpaired",
+          linkNeed: refused ? "refused" : "required",
+          error: refused ? MESSAGES.badToken : null,
+        });
+      }
+      defaults();
+      retry?.retry();
+      retry?.cancel();
+      await settle();
+      expect(calls).toHaveLength(reason === "refuse" ? 2 : 1);
+      expect(saveKey).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not restart the link deadline on retries or the profile step", async () => {
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    route("POST", "/api/pair", 503, "");
+    engine.pair(TOKEN);
+    await settle();
+    vi.advanceTimersByTime(2 * 60_000);
+    state().linkRetry?.retry();
+    await settle();
+    vi.advanceTimersByTime(2 * 60_000);
+    route("POST", "/api/pair", 422, "");
+    state().linkRetry?.retry();
+    await settle();
+    route("POST", "/api/pair", 500, "");
+    state().invitation?.submit({ username: "river", name: "River" });
+    await settle();
+    expect(state().invitation?.problem).toBe("unavailable");
+    vi.advanceTimersByTime(60_000);
+    expect(state()).toMatchObject({
+      status: "unpaired",
+      linkNeed: "refused",
+      invitation: null,
+      linkRetry: null,
+    });
+  });
+
+  it("rejects a late retry even before a throttled tab runs its expiry timer", async () => {
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    route("POST", "/api/pair", 502, "");
+    engine.pair(TOKEN);
+    await settle();
+    defaults();
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+    state().linkRetry?.retry();
+    await settle();
+    expect(calls).toHaveLength(1);
+    expect(state()).toMatchObject({
+      status: "unpaired",
+      error: MESSAGES.badToken,
+      linkRetry: null,
+    });
+    expect(saveKey).not.toHaveBeenCalled();
+  });
+
+  it("can finish an ordinary device pairing on retry without asking for a profile", async () => {
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    route("POST", "/api/pair", 503, "");
+    engine.pair(TOKEN);
+    await settle();
+    defaults();
+    state().linkRetry?.retry();
+    await settle();
+    expect(calls).toHaveLength(2);
+    expect(state()).toMatchObject({
+      key: KEY,
+      linkRetry: null,
+      invitation: null,
+    });
+    expect(saveKey).toHaveBeenCalledExactlyOnceWith(KEY);
+  });
 
   it("needs a link only once the earlier key is removed", async () => {
     let removed: () => void = () => undefined;
@@ -691,6 +883,23 @@ describe("pairing and authentication", () => {
       status: "unpaired",
       error: MESSAGES.clearFailed,
       linkNeed: "held",
+    });
+  });
+
+  it("does not retry a refused link if reading the error body fails", async () => {
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    const refusal = new Response(null, { status: 401 });
+    vi.spyOn(refusal, "text").mockRejectedValue(new TypeError("offline"));
+    vi.mocked(fetch).mockResolvedValueOnce(refusal);
+    engine.pair(TOKEN);
+    await settle();
+    expect(state()).toMatchObject({
+      status: "unpaired",
+      linkNeed: "refused",
+      linkRetry: null,
+      error: MESSAGES.badToken,
     });
   });
 
@@ -883,13 +1092,27 @@ describe("pairing and authentication", () => {
     expect(state().events).toHaveLength(1);
   });
 
+  it("does not send a link after disconnect during the store check", async () => {
+    const { engine } = client();
+    engine.start();
+    await settle();
+    engine.pair(TOKEN);
+    engine.disconnect();
+    await settle();
+    expect(calls).toEqual([]);
+    expect(saveKey).not.toHaveBeenCalled();
+  });
+
   it("undoes a pairing that completes after disconnect", async () => {
     route("POST", "/api/devices/2/revoke", 200, revoked(2));
     const { engine, state } = client();
     engine.start();
     await settle();
+    routes.set("POST /api/pair", () => {
+      engine.disconnect();
+      return { status: 200, body: `{"id":2,"key":"${KEY}","kind":"device"}` };
+    });
     engine.pair(TOKEN);
-    engine.disconnect();
     await settle();
     expect(saveKey).not.toHaveBeenCalled();
     expect(calls.map((call) => call.url)).toEqual([

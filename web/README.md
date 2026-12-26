@@ -17,8 +17,10 @@ not another tab. Both signup links ask for **Username** and **Display
 name**. Submit within five minutes of issue to finish the account and
 pair the first device. Each link works once: keep it out of chat,
 screenshots and logs. Request friendship separately by exact
-`@username`. Use the [database upgrade](../README.md#local-accounts)
-first for a pre-existing development volume. A pairing change replaces the
+`@username`. Use the [database upgrade](../README.md#upgrade-and-operation)
+first for a pre-existing development volume. If member setup is
+unavailable, check the engine role's `CREATEDB` privilege there.
+A pairing change replaces the
 stored key for that origin; device preferences such as the theme can
 survive it. Never identify a workspace by a bot, device or session number.
 
@@ -219,13 +221,20 @@ for either. Let the recipient correct invalid fields (`400`) or a taken
 username (`409`) without another paste. Only a successful pairing
 replaces the key. Ordinary device links skip the profile step.
 
+On a network error, `5xx` or `429` during the initial request or
+profile submission, keep the link in memory for **Try again** or
+**Cancel**. Keep submitted names in the form. Never resend on reconnect
+or ask the user to paste the pending link. See the
+[retry limits](../docs/security.md#pairing-with-a-profile).
+
 Without a key the page returns to the app's setup through
 `show_server_setup`, with `{"pairing":"required"}` when it has no link and
 `{"pairing":"failed"}` when the engine refused the link, never with an address,
-link, or message. After any other failure it stays, shows the exact message, and
-offers a button to the setup. The page's own form with "Pairing link
-or token" stays for browsers, Android, Linux, older apps without the
-mark, and while an app's connection request waits for a decision.
+link, or message. In browsers, Android, Linux and older apps without the
+mark, the address alone opens **Sign in to croffle** on an unpaired
+device. **Paste a link** reveals **Pairing link or token**. Pairing on
+the page is also available while an app's connection request waits for
+a decision.
 
 A node that the macOS or Windows app set up on its own computer is linked
 with that device

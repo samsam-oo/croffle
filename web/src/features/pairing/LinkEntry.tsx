@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { useServerSetup } from "../../server";
 import { Button } from "../../ui";
-import type { LinkNeed } from "../connection";
+import type { LinkNeed, LinkRetry } from "../connection";
 import { Problem } from "../settings/Problem";
 import { CroffleMark } from "../shell/CroffleMark";
 
@@ -19,6 +19,67 @@ function Progress({ label }: { readonly label: string }) {
         className="progress-strip text-primary"
       />
     </div>
+  );
+}
+
+/** A link is already in hand. Never ask for it a second time. */
+export function OpeningLink() {
+  return (
+    <>
+      <Progress label="Opening link" />
+      <div className="m-auto flex flex-col gap-2">
+        <p role="status" className="text-base font-medium">
+          Opening link…
+        </p>
+        <p className="text-sm wrap-anywhere text-muted-foreground">
+          {window.location.origin}
+        </p>
+      </div>
+    </>
+  );
+}
+
+/** A retry may spend the link. Only an explicit choice sends it again. */
+export function RetryLink({ attempt }: { readonly attempt: LinkRetry }) {
+  const { busy, message, retry, cancel } = attempt;
+  return (
+    <main
+      className="
+        flex min-h-0 min-w-0 flex-1 overflow-y-auto edge-top edge-right
+        edge-bottom edge-left px-6 py-12
+      "
+    >
+      <div className="m-auto flex w-full pairing-width flex-col gap-6">
+        <CroffleMark />
+        {busy ? (
+          <OpeningLink />
+        ) : (
+          <>
+            <div className="flex flex-col gap-2">
+              <h1 className="text-2xl font-semibold tracking-tight">
+                Couldn’t open your link
+              </h1>
+              <p className="text-sm wrap-anywhere text-muted-foreground">
+                {window.location.origin}
+              </p>
+            </div>
+            <Problem>{message}</Problem>
+            <p className="text-sm text-muted-foreground">
+              You can retry here without reopening the link. It expires five
+              minutes after it was created.
+            </p>
+          </>
+        )}
+        <div className="flex flex-wrap gap-3">
+          <Button autoFocus className="flex-1" disabled={busy} onClick={retry}>
+            Try again
+          </Button>
+          <Button variant="outline" disabled={busy} onClick={cancel}>
+            Cancel
+          </Button>
+        </div>
+      </div>
+    </main>
   );
 }
 
@@ -92,16 +153,10 @@ export function LinkEntry({
             Enter pairing link
           </Button>
         </div>
+      ) : pairing ? (
+        <OpeningLink />
       ) : (
-        <>
-          <Progress label={pairing ? "Pairing" : "Opening server setup"} />
-          <p
-            role="status"
-            className="m-auto text-base wrap-anywhere text-muted-foreground"
-          >
-            {pairing ? `Pairing with ${window.location.host}…` : ""}
-          </p>
-        </>
+        <Progress label="Opening server setup" />
       )}
     </main>
   );

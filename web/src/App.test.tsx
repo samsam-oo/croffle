@@ -339,7 +339,43 @@ afterEach(() => {
   localStorage.clear();
 });
 
+function signInPage() {
+  return screen.getByRole("heading", { name: "Sign in to croffle" });
+}
+
 describe("pairing", () => {
+  it("leads with a sign-up link and keeps manual entry and server setup separate", async () => {
+    const user = userEvent.setup();
+    const engine = makeEngine({ status: "unpaired", key: "" });
+    fake.set(engine);
+    render(<App />);
+
+    expect(signInPage()).toBeVisible();
+    expect(screen.getByText(window.location.origin)).toBeVisible();
+    expect(screen.getByText(/Open your sign-up link/)).toBeVisible();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    const command = screen.getByText(/croffle-engine pair device/);
+    expect(command).not.toBeVisible();
+    await user.click(screen.getByText("Server setup"));
+    expect(command).toBeVisible();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    await user.click(screen.getByText("Server setup"));
+
+    await user.click(screen.getByRole("button", { name: "Paste a link" }));
+    const field = screen.getByRole("textbox", {
+      name: "Pairing link or token",
+    });
+    expect(field).toHaveFocus();
+    await user.type(field, LINK);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    const paste = screen.getByRole("button", { name: "Paste a link" });
+    expect(paste).toHaveFocus();
+    await user.click(paste);
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    expect(engine.pair).not.toHaveBeenCalled();
+  });
+
   it("pairs from the field with the trimmed input and clears the field", async () => {
     const user = userEvent.setup();
     const engine = makeEngine({ status: "unpaired" });
@@ -347,6 +383,7 @@ describe("pairing", () => {
     render(<App />);
 
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Paste a link" }));
     const field = screen.getByRole("textbox", {
       name: "Pairing link or token",
     });
@@ -363,6 +400,7 @@ describe("pairing", () => {
     fake.set(engine);
     render(<App />);
 
+    await user.click(screen.getByRole("button", { name: "Paste a link" }));
     await user.click(screen.getByRole("button", { name: "Pair device" }));
 
     expect(screen.getByRole("alert")).toHaveTextContent(
@@ -371,14 +409,16 @@ describe("pairing", () => {
     expect(engine.pair).not.toHaveBeenCalled();
   });
 
-  it("shows pairing progress and the engine's error", () => {
-    fake.set(makeEngine({ status: "pairing" }));
+  it("reopens manual entry with an accessible error after a refused paste", async () => {
+    const user = userEvent.setup();
+    fake.set(makeEngine({ status: "unpaired", key: "" }));
     render(<App />);
-
-    expect(
-      screen.getByRole("textbox", { name: "Pairing link or token" }),
-    ).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Pairing…" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Paste a link" }));
+    await user.type(screen.getByRole("textbox"), LINK);
+    await user.click(screen.getByRole("button", { name: "Pair device" }));
+    update({ status: "pairing" });
+    expect(screen.getByRole("status")).toHaveTextContent("Opening link…");
+    expect(screen.queryByRole("textbox")).toBeNull();
 
     update({
       status: "unpaired",
@@ -407,9 +447,116 @@ describe("pairing", () => {
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
 
     update({ status: "unpaired" });
-    expect(
-      screen.getByRole("textbox", { name: "Pairing link or token" }),
-    ).toBeInTheDocument();
+    expect(signInPage()).toBeVisible();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("offers only explicit retry or cancel after a link fails to open", async () => {
+    const user = userEvent.setup();
+    const engine = makeEngine({ status: "unpaired", key: "" });
+    fake.set(engine);
+    render(
+      <StrictMode>
+        <App pairingLink={LINK} />
+      </StrictMode>,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Opening link…");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Paste a link" })).toBeNull();
+    const attempt = {
+      busy: false,
+      message: "The server is temporarily unavailable.",
+      retry: vi.fn(),
+      cancel: vi.fn(),
+    };
+    update({ status: "pairing", linkRetry: attempt });
+    expect(screen.getByRole("alert")).toHaveTextContent(attempt.message);
+    expect(screen.getByText(window.location.origin)).toBeVisible();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(document.body.innerHTML).not.toContain(LINK);
+    expect(attempt.retry).not.toHaveBeenCalled();
+    const retry = screen.getByRole("button", { name: "Try again" });
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(retry).toHaveFocus();
+    await user.click(retry);
+    expect(attempt.retry).toHaveBeenCalledOnce();
+    update({ linkRetry: { ...attempt, busy: true } });
+    expect(retry).toBeDisabled();
+    expect(cancel).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Opening link…");
+
+    // A fragment arriving during this attempt must not pair after Cancel.
+    act(() => {
+      window.history.replaceState(null, "", "/#pair=another-link");
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(location.hash).toBe("");
+    update({ linkRetry: attempt });
+    await user.click(cancel);
+    expect(attempt.cancel).toHaveBeenCalledOnce();
+    update({ status: "unpaired", linkRetry: null });
+    expect(signInPage()).toBeVisible();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(engine.pair).toHaveBeenCalledExactlyOnceWith(LINK);
+  });
+
+  it("opens a fresh same-page link after a refusal, not the previous link", () => {
+    const engine = makeEngine({
+      status: "unpaired",
+      key: "",
+      linkNeed: "refused",
+      error: MESSAGES.badToken,
+    });
+    fake.set(engine);
+    render(<App />);
+    expect(screen.getByRole("alert")).toHaveTextContent(MESSAGES.badToken);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    act(() => {
+      window.history.replaceState(null, "", "/#pair=new-link");
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(location.hash).toBe("");
+    expect(engine.pair).toHaveBeenCalledExactlyOnceWith("new-link");
+  });
+
+  it.each([
+    ["unavailable", /server couldn’t confirm account creation/i],
+    ["setup", /server operator to enable member accounts/i],
+  ] as const)("keeps names for retry (%s)", async (problem, message) => {
+    const user = userEvent.setup();
+    const invitation = {
+      busy: false,
+      problem: null,
+      submit: vi.fn(),
+      cancel: vi.fn(),
+    };
+    const engine = makeEngine({ status: "pairing", key: "", invitation });
+    fake.set(engine);
+    render(<App />);
+    const name = screen.getByRole("textbox", { name: "Display name" });
+    const handle = screen.getByRole("textbox", { name: "Username" });
+    await user.type(name, " River ");
+    await user.type(handle, "@River");
+    await user.click(screen.getByRole("button", { name: "Create account" }));
+    update({ invitation: { ...invitation, busy: true } });
+    expect(name).toBeDisabled();
+    expect(handle).toBeDisabled();
+    update({ invitation: { ...invitation, problem } });
+    expect(screen.getByRole("alert")).toHaveTextContent(message);
+    expect(name).toHaveValue(" River ");
+    expect(handle).toHaveValue("@River");
+    expect(screen.queryByRole("button", { name: "Paste a link" })).toBeNull();
+    expect(invitation.submit).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(invitation.submit).toHaveBeenCalledTimes(2);
+    expect(invitation.submit).toHaveBeenLastCalledWith({
+      name: "River",
+      username: "river",
+    });
+    expect(engine.pair).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(invitation.cancel).toHaveBeenCalledOnce();
   });
 
   it("redeems an opened pairing link once when no key is stored", () => {
@@ -576,17 +723,15 @@ describe("connection state", () => {
     expect(
       screen.queryByRole("navigation", { name: "Chats" }),
     ).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("textbox", { name: "Pairing link or token" }),
-    ).toBeInTheDocument();
+    expect(signInPage()).toBeVisible();
+    expect(screen.queryByRole("textbox")).toBeNull();
 
     update({ status: "online" });
     update({ status: "unpaired", error: MESSAGES.unauthorized });
     expectQuietConnection();
     expect(screen.getByRole("alert")).toHaveTextContent(MESSAGES.unauthorized);
-    expect(
-      screen.getByRole("textbox", { name: "Pairing link or token" }),
-    ).toBeInTheDocument();
+    expect(signInPage()).toBeVisible();
+    expect(screen.queryByRole("textbox")).toBeNull();
   });
 
   it("reports engine errors while online", () => {
@@ -1083,6 +1228,32 @@ describe("Friends", () => {
       expect(sent).toEqual([["/api/accounts", { op: "invite" }]]);
     },
   );
+
+  it("tells an admin when the server needs database access before inviting members", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+      if (path === "/api/accounts" && typeof init.body === "string") {
+        return Promise.resolve(
+          Response.json({ error: "member_setup_unavailable" }, { status: 503 }),
+        );
+      }
+      return directory(path, "admin");
+    });
+    window.history.replaceState(null, "", "/settings/members");
+    render(<App />);
+    const invite = await screen.findByRole("button", {
+      name: "Invite member",
+    });
+    await waitFor(() => {
+      expect(invite).toBeEnabled();
+    });
+    await user.click(invite);
+    expect(
+      await screen.findByText(/operator to check database permissions/iu),
+    ).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "Invite member" })).toBeNull();
+  });
 
   it("closes a linked Members page and discards its link when an admin loses access", async () => {
     stubViewport(false);
@@ -4379,9 +4550,8 @@ describe("devices", () => {
     expect(engine.disconnect).toHaveBeenCalledOnce();
 
     update({ status: "unpaired" });
-    expect(
-      screen.getByRole("textbox", { name: "Pairing link or token" }),
-    ).toBeInTheDocument();
+    expect(signInPage()).toBeVisible();
+    expect(screen.queryByRole("textbox")).toBeNull();
   });
 });
 

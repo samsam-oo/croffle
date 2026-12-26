@@ -13,6 +13,7 @@ export type {
   HistoryPage,
   LastMessage,
   LinkNeed,
+  LinkRetry,
   ModelOverride,
   NodeInfo,
   TreeChange,

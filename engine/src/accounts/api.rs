@@ -9,7 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::directory::{self, Action};
+use super::directory::{self, Action, SignupError};
 use crate::http::{self, AppState};
 use crate::images::Picture;
 use crate::{Fault, api, guard};
@@ -138,11 +138,23 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
     };
     match apply(&state, device, change).await {
         Ok(receipt) => api::respond(StatusCode::OK, &receipt),
-        Err(fault) => http::fault(fault),
+        Err(error) => error.response(),
     }
 }
 
-async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt, Fault> {
+impl SignupError {
+    pub(crate) fn response(self) -> Response {
+        match self {
+            Self::Fault(fault) => http::fault(fault),
+            Self::MemberSetupUnavailable => http::json(
+                StatusCode::SERVICE_UNAVAILABLE,
+                r#"{"error":"member_setup_unavailable"}"#,
+            ),
+        }
+    }
+}
+
+async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt, SignupError> {
     let _pass = state.drain().interactive()?;
     let me = state.accounts.id().await?;
     let (user, action) = match change {
@@ -156,7 +168,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             let name = directory::display_name(&name)?;
             let status = status.trim();
             if status.len() > 280 || status.chars().any(char::is_control) {
-                return Err(Fault::Invalid);
+                return Err(Fault::Invalid.into());
             }
             guard::check(status)?;
             check_avatar(&avatar).await?;
@@ -174,7 +186,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             .await
             .map_err(directory::profile_error)?;
             if updated.rows_affected() == 0 {
-                return Err(Fault::Forbidden);
+                return Err(Fault::Forbidden.into());
             }
             tx.commit().await?;
             return Ok(Receipt::Done {});

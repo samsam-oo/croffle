@@ -1012,6 +1012,16 @@ output. Report which scenarios were actually exercised:
   Check that a failed device write cannot leave a changed profile.
   Compare the form with a member invitation in browser and native setup:
   no role field, second token prompt or separate sign-in.
+- Interrupt the initial request and profile submission separately. Try
+  offline, `5xx` and `429`. Check that reconnecting sends nothing, an
+  explicit retry needs no paste and keeps submitted names, and cancel
+  or reload clears the pending link. Check expiry across retries and
+  refusal of a node link. Open the address alone without a key: no
+  access. Only **Paste a link** should reveal the token field.
+- With an isolated engine role lacking `CREATEDB`, check invitation
+  issue and member signup with a previously issued link. Both should
+  report `member_setup_unavailable`. Restore the privilege and retry
+  within the original deadline.
 - Check ordinary operator and self-pairing links after setup. No profile
   step or ability to rename the account. Restart, revoke all devices and
   try the operator command again. Repeat after upgrading an installation
