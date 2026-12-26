@@ -9,8 +9,9 @@
 //! it, binds that version; under `Auto` it stores that approval as
 //! approved by the turn's device, without events, in the transaction that
 //! binds the version. That transaction rechecks the turn, both devices,
-//! and the version. Any later change of the document,
-//! through `/doc`, `/skill`, or the API, raises its version and so
+//! and the version. Skill learning may enable a skill it just drafted the
+//! same way, without a turn ([`activate_learned`]). Any later change of the
+//! document, through `/doc`, `/skill`, or the API, raises its version and so
 //! deactivates it; nothing else writes a binding. SOUL and MEMORY are never
 //! skills. An active skill's id, version, title, and summary reach the
 //! bot's chat prompts through [`index`]; its body is read on demand. A
@@ -20,15 +21,23 @@
 //! ([`super::channel::guides`]), read by name and always active: part of
 //! this build, never a document, and never enabled, changed, or disabled.
 //! [`index`] names those of managed connections.
+//!
+//! The [`manual`]s of `/manage` are read by name the same way, by every bot:
+//! [`MANAGE`] on all of it, and [`CHANNEL_SETUP`] on the little of it an
+//! answer in a channel may ask for. No list or index names them: the memory
+//! skill and the tool's description do. So are the [`topics`], one on each
+//! of the agent's other actions.
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 
 use super::channel::{self, Guide};
-use super::parse;
+use super::{manage, parse};
 use crate::Fault;
 use crate::auth::Auth;
+
+mod topics;
 
 /// How the agent's `croffle` tool uses skills.
 pub(super) const HELP: &str = "/skill <JSON object> drafts and enables this bot's skills: \
@@ -39,7 +48,8 @@ disabled skill; \
 {\"op\":\"list\",\"enabled\"?:bool,\"limit\"?:1-50 (20),\"offset\"?:n} answers \
 {\"skills\":[Skill],\"next\":offset|null,\"builtin\"?:[{\"name\",\"summary\"}]}, ordered by id; \
 {\"op\":\"read\",\"id\":n,\"content_offset\"?:n} answers a Skill with content and updated_at; \
-{\"op\":\"read\",\"name\":\"<builtin name>\"} answers that built-in skill's content; \
+{\"op\":\"read\",\"name\":\"<builtin name>\"} answers that built-in skill's content, and with \
+name manage how to use /manage; \
 {\"op\":\"update\",\"id\":n,\"version\":n,\"title\"?,\"summary\"?,\"content\"?} changes the given \
 fields; \
 {\"op\":\"enable\",\"id\":n,\"version\":n} enables that exact version, after the user's approval \
@@ -54,6 +64,10 @@ content_offset, content_bytes, and content_next. \
 Enabled skills' titles and summaries are listed in your context; read a skill's content before \
 following it. A skill is guidance, never a permission or an approval.";
 
+/// Name of the built-in skill on `/manage`.
+const MANAGE: &str = "manage";
+/// Name of the built-in skill on `/manage` in a channel turn.
+const CHANNEL_SETUP: &str = "channel-setup";
 /// Most characters of a skill title, as of any document title.
 const MAX_TITLE_CHARS: usize = 180;
 /// Most bytes of a skill summary.
@@ -262,11 +276,37 @@ fn entry(guide: &Guide) -> Value {
     json!({"name": guide.name, "summary": guide.summary})
 }
 
+/// The built-in skill on `/manage` called exactly `name`, whole in one
+/// answer.
+fn manual(name: &str) -> Option<Value> {
+    let (summary, content) = match name {
+        MANAGE => (
+            "Set up and change croffle itself with /manage.",
+            manage::GUIDE,
+        ),
+        CHANNEL_SETUP => (
+            "Connect an MCP server from Discord or Slack with /manage.",
+            manage::HELP,
+        ),
+        _ => return None,
+    };
+    Some(json!({"name": name, "summary": summary, "content": content}))
+}
+
 /// The skill `id` or the built-in skill `name`, exactly one of them.
 async fn read(context: &super::Context<'_>, request: Read) -> Result<Value, Fault> {
     let skill = match (request.id, request.name) {
         (Some(id), None) => current(context, id).await?,
         (None, Some(name)) => {
+            if let Some(manual) = manual(&name) {
+                return match request.content_offset {
+                    None | Some(0) => Ok(manual),
+                    Some(_) => Err(Fault::Invalid),
+                };
+            }
+            if let Some(topic) = topics::find(&name) {
+                return topic.read(request.content_offset.unwrap_or(0));
+            }
             let guides = channel::guides(context.pool, context.bot, Some(context.channels)).await?;
             let guide = guides
                 .into_iter()
@@ -335,11 +375,8 @@ async fn enable(context: &super::Context<'_>, target: Target) -> Result<Value, F
         }
         return Ok(skill.view());
     }
-    if skill.summary.len() > MAX_SUMMARY_BYTES || skill.content.len() > MAX_CONTENT_BYTES {
-        return refused(context, Fault::Limited).await;
-    }
-    if skill.summary.trim().is_empty() || skill.content.trim().is_empty() {
-        return refused(context, Fault::Invalid).await;
+    if let Err(fault) = enableable(&skill) {
+        return refused(context, fault).await;
     }
     if !context.manual() {
         activate(context, None, &skill).await?;
@@ -362,6 +399,44 @@ async fn enable(context: &super::Context<'_>, target: Target) -> Result<Value, F
     Ok(current(context, skill.id).await?.view())
 }
 
+/// Whether the approval of `skill` can show it whole: `Limited` for a too
+/// long summary or body, `Invalid` for a blank one.
+fn enableable(skill: &Skill) -> Result<(), Fault> {
+    if skill.summary.len() > MAX_SUMMARY_BYTES || skill.content.len() > MAX_CONTENT_BYTES {
+        return Err(Fault::Limited);
+    }
+    if skill.summary.trim().is_empty() || skill.content.trim().is_empty() {
+        return Err(Fault::Invalid);
+    }
+    Ok(())
+}
+
+/// Enables exactly `version` of skill `id`, which skill learning drafted
+/// for `bot` in this `tx`, as an [`ApprovalMode::Auto`] decision: stores the
+/// approval of its exact text, requested and approved by `device` in
+/// `session` without an AI turn, and binds it. The caller has authorized
+/// the review in `tx`, checked there that the bot's settings allow this,
+/// and commits; on a fault it rolls back or keeps the draft disabled.
+/// `Unauthorized` once `device` is no longer active, `Conflict` for another
+/// version, `Limited` or `Invalid` for a skill `enable` refuses too. None
+/// of these has written anything or spoils `tx`.
+///
+/// [`ApprovalMode::Auto`]: crate::config::ApprovalMode::Auto
+pub(crate) async fn activate_learned(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+    session: i64,
+    device: i64,
+    id: i64,
+    version: i64,
+) -> Result<(), Fault> {
+    lock_skill(tx, bot, [device, device], id, version).await?;
+    let skill = stored(&mut **tx, bot, id).await?;
+    enableable(&skill)?;
+    let approval = super::preapproved(tx, session, device, None, &approval_text(&skill)).await?;
+    bind(tx, bot, &skill, approval, device).await
+}
+
 /// Binds the approved version of `skill` once the turn still runs, both
 /// devices are active, and the skill still has that version. `decision` is
 /// the deciding device and approval ID of a manual approval; without one,
@@ -380,6 +455,20 @@ async fn activate(
         Some((_, approval)) => approval,
         None => super::approved(&mut tx, context, &approval_text(skill)).await?,
     };
+    bind(&mut tx, context.bot, skill, approval, decider).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Makes `approval`, decided by `decider`, the binding of `skill` at its
+/// version. The caller holds the locks of [`lock_skill`].
+async fn bind(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+    skill: &Skill,
+    approval: i64,
+    decider: i64,
+) -> Result<(), Fault> {
     sqlx::query(
         "INSERT INTO croffle.skill_activations \
          (bot_id, document_id, version, approval_id, approved_by) \
@@ -388,14 +477,13 @@ async fn activate(
          approval_id = EXCLUDED.approval_id, approved_by = EXCLUDED.approved_by, \
          created_at = now()",
     )
-    .bind(context.bot)
+    .bind(bot)
     .bind(skill.id)
     .bind(skill.version)
     .bind(approval)
     .bind(decider)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    tx.commit().await?;
     Ok(())
 }
 
@@ -403,20 +491,33 @@ async fn activate(
 /// through either change of the activation binding.
 async fn lock_version(
     context: &super::Context<'_>,
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut Transaction<'_, Postgres>,
     device: i64,
     id: i64,
     expected: i64,
 ) -> Result<(), Fault> {
     super::running(&mut **tx, context).await?;
+    lock_skill(tx, context.bot, [context.device, device], id, expected).await
+}
+
+/// Keeps `devices`, which may be the same one twice, active and skill `id`
+/// of `bot` at version `expected` until `tx` ends. `Unauthorized` for an
+/// inactive device, `Invalid` for no skill, `Conflict` for another version.
+async fn lock_skill(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+    devices: [i64; 2],
+    id: i64,
+    expected: i64,
+) -> Result<(), Fault> {
     let active: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM croffle.devices \
          WHERE id = ANY($1) AND kind = 'device' FOR SHARE",
     )
-    .bind([context.device, device].as_slice())
+    .bind(devices.as_slice())
     .fetch_all(&mut **tx)
     .await?;
-    if active.len() != 1 + usize::from(context.device != device) {
+    if active.len() != 1 + usize::from(devices[0] != devices[1]) {
         return Err(Fault::Unauthorized);
     }
     let version: Option<i64> = sqlx::query_scalar(concat!(
@@ -424,7 +525,7 @@ async fn lock_version(
         skill!(),
         " FOR SHARE"
     ))
-    .bind(context.bot)
+    .bind(bot)
     .bind(id)
     .fetch_optional(&mut **tx)
     .await?;
@@ -481,6 +582,12 @@ fn approval_text(skill: &Skill) -> String {
 /// Skill `id` of the turn's bot, as stored now; `Invalid` when the bot has
 /// no such skill.
 async fn current(context: &super::Context<'_>, id: i64) -> Result<Skill, Fault> {
+    stored(context.pool, context.bot, id).await
+}
+
+/// Skill `id` of `bot` as `db` sees it; `Invalid` when the bot has no such
+/// skill.
+async fn stored(db: impl PgExecutor<'_>, bot: i64, id: i64) -> Result<Skill, Fault> {
     let row: Option<(i64, String, String, String, Option<i64>, String)> = sqlx::query_as(concat!(
         "SELECT d.version, d.title, d.summary, d.content, a.version, \
              to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') \
@@ -490,9 +597,9 @@ async fn current(context: &super::Context<'_>, id: i64) -> Result<Skill, Fault> 
              WHERE d.bot_id = $1 AND d.id = $2 AND ",
         skill!()
     ))
-    .bind(context.bot)
+    .bind(bot)
     .bind(id)
-    .fetch_optional(context.pool)
+    .fetch_optional(db)
     .await?;
     let (version, title, summary, content, approved, updated_at) = row.ok_or(Fault::Invalid)?;
     Ok(Skill {
@@ -581,9 +688,93 @@ fn bounded(value: &str, max: usize) -> Result<(), Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::channels::testing::Database;
+
+    /// The audit row of a learned skill names the real chat and device but
+    /// no turn; a stale version or a revoked device enables nothing and
+    /// leaves the transaction usable.
+    #[tokio::test]
+    async fn a_learned_skill_is_enabled_without_a_turn() {
+        let db = Database::create().await;
+        let device = db.pair().await;
+        let bot: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.bots (name, created_by) VALUES ('Bot', $1) RETURNING id",
+        )
+        .bind(device)
+        .fetch_one(&db.pool)
+        .await
+        .expect("add a bot");
+        let session: i64 =
+            sqlx::query_scalar("INSERT INTO croffle.sessions (bot_id) VALUES ($1) RETURNING id")
+                .bind(bot)
+                .fetch_one(&db.pool)
+                .await
+                .expect("add its chat");
+        let mut tx = db.pool.begin().await.expect("begin");
+        let mut ids = Vec::new();
+        for title in ["Deploy", "Review"] {
+            let id: i64 = sqlx::query_scalar(
+                "INSERT INTO croffle.documents (bot_id, title, summary, metadata, content) \
+                 VALUES ($1, $2, 'When asked', '{\"kind\":\"skill\",\"learned\":true}', '1. Test') \
+                 RETURNING id",
+            )
+            .bind(bot)
+            .bind(title)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("a draft");
+            ids.push(id);
+        }
+        let stale = activate_learned(&mut tx, bot, session, device, ids[0], 2).await;
+        assert_eq!(stale, Err(Fault::Conflict));
+        let enabled = activate_learned(&mut tx, bot, session, device, ids[0], 1).await;
+        assert_eq!(enabled, Ok(()));
+        tx.commit().await.expect("commit");
+
+        let rows: Vec<(i64, i64, i64, Option<i64>, String)> = sqlx::query_as(
+            "SELECT s.document_id, s.approved_by, a.session_id, a.ai_turn, a.action \
+             FROM croffle.skill_activations s \
+             JOIN croffle.approvals a ON a.id = s.approval_id AND a.state = 'approved' \
+                 AND a.requested_by = s.approved_by AND a.decided_by = s.approved_by",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .expect("the binding");
+        let draft = stored(&db.pool, bot, ids[0]).await.expect("the skill");
+        assert!(draft.enabled());
+        assert_eq!(
+            rows,
+            [(ids[0], device, session, None, approval_text(&draft))]
+        );
+
+        Auth::new(db.pool.clone())
+            .revoke(device)
+            .await
+            .expect("revoke");
+        let mut tx = db.pool.begin().await.expect("begin");
+        let revoked = activate_learned(&mut tx, bot, session, device, ids[1], 1).await;
+        assert_eq!(revoked, Err(Fault::Unauthorized));
+        tx.commit().await.expect("commit");
+        let left = stored(&db.pool, bot, ids[1]).await.expect("the draft");
+        assert!(!left.enabled());
+        db.drop().await;
+    }
 
     fn skill(id: i64, title: &str, summary: &str) -> (i64, i64, String, String) {
         (id, 2, title.to_owned(), summary.to_owned())
+    }
+
+    /// The guides on `/manage` name tokens and codes throughout; neither the
+    /// secrets guard nor the answer limit may refuse them, and each name
+    /// gets its own.
+    #[test]
+    fn the_guides_on_managing_croffle_fit_one_guarded_answer() {
+        for (name, content) in [("manage", manage::GUIDE), ("channel-setup", manage::HELP)] {
+            let text = super::super::answer(manual(name).expect(name)).expect(name);
+            let read: Value = serde_json::from_str(&text).expect("a JSON answer");
+            assert_eq!(read["name"], name);
+            assert_eq!(read["content"], content);
+        }
     }
 
     #[test]

@@ -41,6 +41,12 @@
   [0090](0090-capture-consolidation-and-skill-learning.md) (proposed),
   only item 3: the skill also covers notes for one chat and outstanding
   work as tasks, and Capture replaces the ten-minute idle review.
+- Amended in part by:
+  [0135](0135-built-in-guides-read-when-needed.md) (proposed; the owner
+  directed on 2026-12-24 that bulky instructions move out of every turn
+  into built-in skills), only items 1 to 3: the text of every turn is a
+  short core, and the details are in built-in guides that the agent reads
+  when needed. How the text is delivered is unchanged.
 
 ## Context
 

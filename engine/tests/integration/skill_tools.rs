@@ -6,7 +6,8 @@
 //! profile, and plain documents are no skills. In auto mode the requesting
 //! device's call binds the version without a pending request; a bot's
 //! saved policy decides skills and SOUL changes each by its own category.
-//! Nested in [`super`] for its [`Setup`].
+//! The guides built into the engine are read by name alone and no skill of
+//! the user's changes them. Nested in [`super`] for its [`Setup`].
 
 use super::*;
 
@@ -522,5 +523,71 @@ async fn skills_and_soul_follow_their_own_categories() {
         (&written["id"], &written["version"]),
         (&json!(soul), &json!(2))
     );
+    setup.harness.finish().await;
+}
+
+/// A built-in guide needs no grant and no approval, is in no list, and goes by
+/// its exact name alone; a channel provider's guide needs a channel.
+#[tokio::test]
+async fn built_in_guides_are_read_by_their_exact_name() {
+    let setup = Setup::start().await;
+    let read = setup.skill(json!({"op": "read", "name": "channels"})).await;
+    assert_eq!(read.expect("the guide")["name"], "channels");
+    let listed = setup.skill(json!({"op": "list"})).await.expect("list");
+    assert_eq!(listed["skills"], json!([]));
+    let builtin = listed["builtin"].as_array().expect("the linked room's");
+    let names: Vec<&Value> = builtin.iter().map(|guide| &guide["name"]).collect();
+    assert_eq!(names, [&json!("slack")]);
+
+    for request in [
+        json!({"op": "read"}),
+        json!({"op": "read", "name": ""}),
+        json!({"op": "read", "name": "Memory"}),
+        json!({"op": "read", "name": "../memory"}),
+        json!({"op": "read", "name": "discord"}),
+        json!({"op": "read", "name": "memory", "content_offset": -1}),
+        json!({"op": "update", "name": "memory", "version": 1, "content": "x"}),
+        json!({"op": "enable", "name": "memory", "version": 1}),
+        json!({"op": "disable", "name": "memory", "version": 1}),
+    ] {
+        let answer = setup.skill(request.clone()).await;
+        assert_eq!(answer, Err(Fault::Invalid), "{request}");
+    }
+    let approvals: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.approvals")
+        .fetch_one(setup.pool())
+        .await
+        .expect("count approvals");
+    assert_eq!(approvals, 0);
+    setup.harness.finish().await;
+}
+
+/// A user's enabled skill titled like a built-in guide is read by its ID and
+/// neither hides nor changes the guide; its title is no name to read it by.
+#[tokio::test]
+async fn a_users_skill_never_stands_in_for_a_built_in_guide() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let by_name = json!({"op": "read", "name": "memory"});
+    let guide = setup.skill(by_name.clone()).await.expect("the guide");
+    let id = setup.draft().await;
+    let named = json!({"op": "update", "id": id, "version": 1, "title": "memory"});
+    setup.skill(named).await.expect("rename");
+    let enable = json!({"op": "enable", "id": id, "version": 2});
+    let enabled = setup.skill(enable).await.expect("enable");
+    assert_eq!(enabled["enabled"], true);
+
+    assert_eq!(setup.skill(by_name).await, Ok(guide));
+    let read = setup.skill(json!({"op": "read", "id": id})).await;
+    let read = read.expect("the user's skill");
+    assert_eq!(
+        (&read["title"], &read["content"]),
+        (&json!("memory"), &json!(BODY))
+    );
+    let both = json!({"op": "read", "id": id, "name": "memory"});
+    assert_eq!(setup.skill(both).await, Err(Fault::Invalid));
+
+    let renamed = json!({"op": "update", "id": id, "version": 2, "title": TITLE});
+    setup.skill(renamed).await.expect("rename");
+    let titled = json!({"op": "read", "name": TITLE});
+    assert_eq!(setup.skill(titled).await, Err(Fault::Invalid));
     setup.harness.finish().await;
 }

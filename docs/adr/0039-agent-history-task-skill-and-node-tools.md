@@ -38,17 +38,28 @@
 - Amended in part by: [0079](0079-browser-for-bots-on-a-node.md)
   (proposed), only `/nodes`: the scope name `browser` and the node tool
   `browser` are listed too.
+- Amended in part by: [0117](0117-choose-which-bots-may-use-a-node.md)
+  (proposed), only `/nodes`: a bot sees only the nodes it may use.
 - Amended in part by:
   [0076](0076-channel-connections-owned-by-one-bot.md) (proposed), only
   `/skill`: `read` with the name of a channel provider returns a
   read-only guide built into the engine, which needs no activation
   (item 5).
 - Amended in part by:
+  [0109](0109-automatic-learning-on-by-default-and-set-per-bot.md)
+  (proposed), only item 5: a new skill from Skill Learning may also become
+  active without `/skill enable`, where the bot's settings allow it.
+- Amended in part by:
   [0090](0090-capture-consolidation-and-skill-learning.md) (proposed):
   `/thread` joins the agent-only actions (item 1); `/history` is refused
   to a turn that another bot started in a chat that ever had notes
   (item 2); and with Skill Learning on, the engine adds disabled skill
   drafts too (item 4). How a skill is enabled is unchanged.
+- Amended in part by:
+  [0135](0135-built-in-guides-read-when-needed.md) (proposed), only item
+  8: the details about these tools are in built-in guides that the agent
+  reads by name with `/skill` when needed. Every turn keeps the safety
+  rules and says which guide to read.
 
 ## Context
 
