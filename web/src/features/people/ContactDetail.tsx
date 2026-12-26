@@ -1,11 +1,4 @@
-import {
-  Ban,
-  ChevronRight,
-  Ellipsis,
-  MessageCircle,
-  Share2,
-  UserMinus,
-} from "lucide-react";
+import { Ban, Ellipsis, MessageCircle, UserMinus } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
 
 import {
@@ -25,16 +18,17 @@ import {
   type QuickAction,
 } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
+import { reveal } from "../chat/text";
 import type { Bot } from "../connection";
+import { botLabels } from "../labels";
+import { BotAccess } from "./BotAccess";
 import { PersonHeading } from "./ProfileAvatar";
-import { botNames } from "./ShareBots";
 import type { Contact, PeopleApi, SocialAction } from "./types";
 
 interface Props {
   readonly api: PeopleApi;
   readonly contact: Contact;
   readonly bots: readonly Bot[];
-  readonly share: () => void;
   readonly done: () => void;
 }
 
@@ -142,11 +136,22 @@ function MoreActions({
   );
 }
 
+/** Also used by the sender picker, where labels must be plain strings. */
+function botNames(bots: readonly Pick<Bot, "id" | "name">[]) {
+  return botLabels(
+    bots.map(({ id, name }) => ({
+      id,
+      name: reveal(name, true)
+        .map((part) => (part.hidden ? part.code : part.text))
+        .join(""),
+    })),
+  );
+}
+
 function FriendBots({
   api,
   contact,
   bots,
-  share,
   ask,
 }: Omit<Props, "done"> & {
   readonly ask: (remote: number, sending: number | null) => void;
@@ -156,7 +161,10 @@ function FriendBots({
   const names = useMemo(() => botNames(contact.bots), [contact.bots]);
   const mine = useMemo(() => botNames(bots), [bots]);
   const grants = new Map(contact.sharing.map((grant) => [grant.bot_id, grant]));
-  const available = bots.filter(({ id }) => grants.has(id));
+  const available = bots.flatMap(({ id, name }) => {
+    const grant = grants.get(id);
+    return grant ? [{ id, name, grant, label: mine.get(id) ?? name }] : [];
+  });
   const canDelegate =
     available.length > 0 && contact.bots.some((bot) => bot.allow_bots);
   // A revoked sender must not silently turn a delegated question into my own.
@@ -168,13 +176,6 @@ function FriendBots({
       {contact.bots.length > 0 ? (
         <SettingsSection title={`Bots shared by @${contact.username}`}>
           <SettingsGroup layout="list">
-            <p
-              id={audience}
-              className="px-1 text-sm wrap-anywhere text-muted-foreground"
-            >
-              You and @{contact.username} can see every question and reply in
-              these chats.
-            </p>
             {canDelegate || missing ? (
               <div className="flex flex-wrap items-center gap-2 px-1 text-sm">
                 <span className="font-medium">Ask as</span>
@@ -185,9 +186,9 @@ function FriendBots({
                   options={[
                     { value: "", label: "Myself" },
                     ...(canDelegate
-                      ? available.map(({ id, name }) => ({
+                      ? available.map(({ id, label }) => ({
                           value: id,
-                          label: mine.get(id) ?? name,
+                          label,
                         }))
                       : []),
                     ...(missing
@@ -211,9 +212,17 @@ function FriendBots({
                 ) : null}
               </div>
             ) : null}
+            <p
+              id={audience}
+              className="px-1 text-sm wrap-anywhere text-muted-foreground"
+            >
+              {sender === null
+                ? `Chat 1:1 with the bot using @${contact.username}’s AI. If you confirm a follow-up, @${contact.username} sees that question, not the chat.`
+                : `Asking through your bot opens a shared chat. You and @${contact.username} can read every message.`}
+            </p>
             {contact.bots.map(({ id, name, allow_bots }) => {
               const label = names.get(id) ?? name;
-              const permission = `${audience}-${String(id)}`;
+              const restricted = sender !== null && !allow_bots;
               return (
                 <Button
                   key={id}
@@ -222,38 +231,27 @@ function FriendBots({
                     w-full gap-3 rounded-xl px-1 py-2 text-left
                     whitespace-normal text-foreground
                   "
-                  aria-label={`Ask ${label}`}
-                  aria-describedby={`${audience} ${permission}`}
-                  disabled={
-                    api.busy || missing || (sender !== null && !allow_bots)
-                  }
+                  aria-describedby={audience}
+                  disabled={api.busy || missing || restricted}
                   onClick={() => {
                     ask(id, sender);
                   }}
                 >
                   <BotAvatar name={name} size="lg" />
-                  <span
-                    className="
-                      flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere
-                    "
-                  >
-                    <bdi className="text-base">{label}</bdi>
-                    <span
-                      id={permission}
-                      className="font-normal text-muted-foreground"
-                    >
-                      {allow_bots
-                        ? "You or a bot you share can ask"
-                        : "Only you can ask"}
-                    </span>
-                  </span>
+                  <span className="min-w-0 flex-1 text-base wrap-anywhere">
+                    Ask <bdi>{label}</bdi>
+                  </span>{" "}
                   <span
                     className="
                       shrink-0 rounded-full bg-secondary px-3 py-1
                       text-secondary-foreground
                     "
                   >
-                    Ask
+                    {restricted
+                      ? "Only you can ask"
+                      : sender === null
+                        ? "1:1"
+                        : "Shared chat"}
                   </span>
                 </Button>
               );
@@ -261,49 +259,12 @@ function FriendBots({
           </SettingsGroup>
         </SettingsSection>
       ) : null}
-      {bots.length > 0 ? (
-        <div className="flex flex-col gap-1 pt-2">
-          <Button
-            variant="ghost"
-            className="
-              w-full gap-3 rounded-xl px-1 py-2 text-left text-foreground
-            "
-            disabled={api.busy}
-            onClick={share}
-          >
-            <Share2 aria-hidden="true" className="size-5" />
-            <span className="flex-1 text-base font-semibold">
-              Share my bots
-            </span>
-            <ChevronRight
-              aria-hidden="true"
-              className="size-5 text-muted-foreground"
-            />
-          </Button>
-          {available.length > 0 ? (
-            <ul className="flex flex-col gap-2 px-1">
-              {available.map(({ id, name }) => (
-                <li key={id} className="flex items-center gap-3">
-                  <BotAvatar name={name} />
-                  <span className="flex min-w-0 flex-col wrap-anywhere">
-                    <bdi className="font-medium">{mine.get(id)}</bdi>
-                    <span className="text-sm text-muted-foreground">
-                      {grants.get(id)?.allow_bots
-                        ? `@${contact.username} and their bots can ask`
-                        : `@${contact.username} can ask, but not their bots`}
-                    </span>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      ) : null}
+      <BotAccess api={api} contact={contact} available={available} />
     </>
   );
 }
 
-export function ContactDetail({ api, contact, bots, share, done }: Props) {
+export function ContactDetail({ api, contact, bots, done }: Props) {
   const { id: user, relation } = contact;
   async function act(action: SocialAction) {
     try {
@@ -319,6 +280,7 @@ export function ContactDetail({ api, contact, bots, share, done }: Props) {
       title: "",
       members: [{ user, bot_id: remote }],
       bot_id: sending,
+      ...(remote !== null && sending === null ? { direct: true } : {}),
     });
   }
   return (
@@ -380,13 +342,7 @@ export function ContactDetail({ api, contact, bots, share, done }: Props) {
         ) : null}
       </div>
       {relation === "friend" ? (
-        <FriendBots
-          api={api}
-          contact={contact}
-          bots={bots}
-          share={share}
-          ask={chat}
-        />
+        <FriendBots api={api} contact={contact} bots={bots} ask={chat} />
       ) : null}
     </>
   );

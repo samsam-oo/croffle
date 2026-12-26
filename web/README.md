@@ -78,28 +78,58 @@ proposed). `useScreenshots` in `src/features/screen/shots.ts`
 receives them over a socket of their own while the page is visible and keeps
 the newest 12 in page memory; `src/features/chat/ShotStrip.tsx` shows them.
 
-The chat list is `src/features/roster/`, and the new-chat draft with its
-"To" picker is in `src/features/chat/` (`NewChat.tsx`, `useNewChat.ts`,
-`RecipientPicker.tsx`). In **New chat**, type a name in the **To** line
-or tap its search button on a phone. Friends appear before bots. Use
+The chat list is `src/features/roster/` and **New chat** is in
+`src/features/chat/`. With no recipients, the list opens in place of the
+composer. From a private draft, use **To** to switch bots or **Add people**
+to choose a group. **Back to draft** or Escape cancels selection. Use
 `@mina` to search only friends by username or `@mina Atlas` to find a
 bot named Atlas that Mina shared with you. Choosing that bot includes
 Mina in the chat. Choose only your own bots for a private chat.
 
 A private bot chat is created only when its first message is sent;
-until then the draft lives in page memory. With friends in **To**, choose
-one of **My bots** to bring it along. If you started with one private bot,
-add a friend and use the **Bring** suggestion. You can replace or remove
-the bot without dropping the friends. No private history, draft text,
+until then the draft lives in page memory. In a shared chat on this
+engine, choose two to eight mutual friends including yourself and up to
+eight bots in total. Pick **Friends**, **My bots** and **Shared bots** in
+any order. Several bots can have the same owner. Removing a person removes
+their bots, not the reverse. A private draft brings no bots automatically;
+**Bring** is a shortcut for a single bot. No private history, draft text,
 attachments or model choice go into the room.
 
 **Message** or **Start group chat** opens the room before the first post.
-A direct chat can reopen an existing room. If your bot needs new grants,
-review the named friends and optional private instructions instead.
+A two-person chat can reopen an existing room. Each bot must be shared with
+every other person. Choose **Continue** to review missing grants and
+optional **Private instructions** separately for each bot you own.
 Only **Share and start chat** sends the [new grants](../docs/security.md#what-other-people-learn)
-with the room request. They let those friends, not their bots, ask your
-bot until revoked in **Friends**. Changing the audience or bot resets
-the instructions and consent ([ADR 0187](../docs/adr/0187-bring-your-bot-to-new-chat.md),
+with the room request. They let the listed friends, not their bots, ask
+that bot until revoked in **Friends**. Existing grants don't change.
+Changing the people or bots resets unsaved instructions and consent
+([ADR 0187](../docs/adr/0187-bring-your-bot-to-new-chat.md), proposed).
+
+In **Friends**, **Ask** as **Myself** opens a
+[one-to-one chat](../README.md#ask-a-friends-bot-one-to-one) with a
+friend's shared bot. Send plain text to that bot without mention parsing.
+Use the [direct flag](../docs/security.md#one-to-one-with-a-friends-bot),
+not the number of members, to distinguish it from a room. Only the
+requester sees the chat. The owner's pending request opens a review,
+not a chat list entry, searchable thread or transcript. **Message** still
+contacts the person. Asking as your bot still uses a shared room.
+
+For a bot you've already shared, open its **Manage access**
+menu to [change instructions, allow or limit questions from their bots,
+or stop sharing](../README.md#friends-on-this-engine). Limiting or
+revoking access ends affected rooms without deleting posts.
+
+In a room with people, open the title for membership and **Sharing
+instructions** per bot. **Message everyone** posts as you without asking a bot.
+**Ask a bot** chooses a respondent, not a private audience. In local
+rooms, leading `@` mentions or `@all` can ask several bots, including
+yours. Show the question once but keep each answer, offer and private
+request separate. Between engines each person can bring only one bot
+and ask only one other person's bot at a time. Asking through one of
+your bots requires a separate choice of one eligible recipient and
+confirmation of the brief and audience, not the generated wording
+([ADR 0188](../docs/adr/0188-choose-who-answers-in-a-room.md) and
+[ADR 0190](../docs/adr/0190-several-people-and-bots-in-one-chat.md),
 proposed).
 
 [Asking a friend's bot](../README.md#questions-and-private-requests)

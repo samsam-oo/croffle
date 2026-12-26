@@ -4,7 +4,12 @@
 use serde_json::{Value, json};
 
 use super::{ACCOUNTS, Device, PEOPLE, SOCIAL, finish, parsed, start};
-use crate::fakes::TOKEN_A;
+use crate::fakes::{Fakes, TOKEN_A};
+use crate::support::Harness;
+
+mod answers;
+mod direct;
+mod group;
 
 fn contact<'a>(snapshot: &'a Value, peer: &Device) -> &'a Value {
     snapshot["contacts"]
@@ -35,6 +40,31 @@ fn action(op: &str, peer: &Device) -> Value {
 async fn friends(from: &Device, to: &Device, username: &str) {
     from.post(SOCIAL, &request(username)).await;
     to.post(SOCIAL, &action("accept", from)).await;
+}
+
+async fn trio(harness: &Harness) -> (Device, Device, Device) {
+    let alice = Device::owner(harness).await;
+    let bob = alice.invite("bob").await;
+    let carol = alice.invite("carol").await;
+    friends(&alice, &bob, "bob").await;
+    friends(&alice, &carol, "carol").await;
+    friends(&bob, &carol, "carol").await;
+    (alice, bob, carol)
+}
+
+async fn bots<const N: usize>(owner: &Device, names: [&str; N]) -> [Value; N] {
+    for name in names {
+        owner.bot(name).await;
+    }
+    let mut listing = owner.get("/api/bots").await;
+    let roster = listing.as_array_mut().expect("bots");
+    names.map(|name| {
+        roster
+            .iter_mut()
+            .find(|bot| bot["name"] == name)
+            .expect("created bot")["id"]
+            .take()
+    })
 }
 
 fn dm(peer: &Device) -> Value {
@@ -191,12 +221,7 @@ async fn chat_shares_only_the_callers_bot_with_the_confirmed_recipient() {
 #[tokio::test]
 async fn group_chat_commits_only_missing_grants_and_only_if_every_bot_can_join() {
     let (harness, _home) = start().await;
-    let alice = Device::owner(&harness).await;
-    let bob = alice.invite("bob").await;
-    let carol = alice.invite("carol").await;
-    friends(&alice, &bob, "bob").await;
-    friends(&alice, &carol, "carol").await;
-    friends(&bob, &carol, "carol").await;
+    let (alice, bob, carol) = trio(&harness).await;
     alice.bot("Scout").await;
     alice.bot("Weather").await;
     bob.bot("Planner").await;
@@ -361,6 +386,31 @@ async fn every_listener_must_have_a_grant_and_revocation_stops_existing_rooms() 
     finish(harness).await;
 }
 
+async fn configure(
+    owner: &Device,
+    bots: &[&Value],
+    pool: &sqlx::PgPool,
+    fakes: &Fakes,
+    prefix: &str,
+    token: &str,
+) {
+    let account = json!({"provider":"codex", "label":"Main"});
+    let added = parsed(owner.write("/api/ai/accounts", &account).await, 201);
+    let id = added["id"].as_i64().expect("AI account ID");
+    let dir: String = sqlx::query_scalar("SELECT dir FROM croffle.ai_accounts WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .expect("AI profile");
+    fakes.sign_in("codex", &format!("{prefix}{dir}"), token);
+    for bot in bots {
+        let settings = json!({"bot_id":bot, "steps":[
+            {"provider":"codex", "account_id":id, "model":""}
+        ]});
+        owner.post("/api/ai/settings", &settings).await;
+    }
+}
+
 #[tokio::test]
 async fn delegation_uses_only_the_senders_rules_and_publishes_only_the_question() {
     let (harness, fakes) = start().await;
@@ -371,19 +421,7 @@ async fn delegation_uses_only_the_senders_rules_and_publishes_only_the_question(
     bob.bot("Planner").await;
     let sender = &alice.get("/api/bots").await[0]["id"];
     let target = &bob.get("/api/bots").await[0]["id"];
-    let account = json!({"provider":"codex", "label":"Main"});
-    let added = parsed(alice.write("/api/ai/accounts", &account).await, 201);
-    let id = added["id"].as_i64().expect("AI account ID");
-    let dir: String = sqlx::query_scalar("SELECT dir FROM croffle.ai_accounts WHERE id = $1")
-        .bind(id)
-        .fetch_one(&harness.pool)
-        .await
-        .expect("AI profile");
-    fakes.sign_in("codex", &dir, TOKEN_A);
-    let settings = json!({"bot_id":sender, "steps":[
-        {"provider":"codex", "account_id":id, "model":""}
-    ]});
-    alice.post("/api/ai/settings", &settings).await;
+    configure(&alice, &[sender], &harness.pool, &fakes, "", TOKEN_A).await;
 
     friends(&alice, &bob, "bob").await;
     let rule = "Do not name the guest of honour.";

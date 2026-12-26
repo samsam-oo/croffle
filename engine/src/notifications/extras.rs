@@ -30,7 +30,7 @@ struct Destination {
 /// Never keep or send the name, message, draft, request or failure details.
 pub(super) struct Occurrence {
     pub(super) id: String,
-    stamp: [u8; 32],
+    stamp: Option<[u8; 32]>,
     chat: Option<String>,
     reply: bool,
 }
@@ -88,7 +88,9 @@ impl Watch {
                     }
                     let occurrence = Arc::new(Occurrence {
                         id: item.id.clone(),
-                        stamp,
+                        // A direct review can appear after sampling and be
+                        // decided before delivery, restoring the old stamp.
+                        stamp: (item.kind != "request").then_some(stamp),
                         chat: chat(item),
                         reply: item.kind == "reply",
                     });
@@ -135,16 +137,18 @@ impl Occurrence {
     pub(super) async fn eligible(&self, state: &AppState, device: i64) -> Result<bool, Fault> {
         // A request can be decided, or a newer occurrence can supersede
         // this one, during the grace period or between retries.
-        if inbox::extra_stamp(state).await? != self.stamp {
-            return current(state, device, &self.id).await;
+        if let Some(stamp) = self.stamp
+            && inbox::extra_stamp(state).await? == stamp
+        {
+            return policy::allows(
+                &state.pool,
+                device,
+                self.chat.as_deref(),
+                category(self.reply),
+            )
+            .await;
         }
-        policy::allows(
-            &state.pool,
-            device,
-            self.chat.as_deref(),
-            category(self.reply),
-        )
-        .await
+        current(state, device, &self.id).await
     }
 }
 

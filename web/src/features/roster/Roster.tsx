@@ -36,7 +36,7 @@ import {
   type TreeChange,
 } from "../connection";
 import { CreateBotDialog } from "../bots/CreateBotDialog";
-import { ProfileAvatar } from "../people/ProfileAvatar";
+import { ThreadAvatar } from "../people/ThreadAvatar";
 import type { SharedThread } from "../people/threads";
 import { CroffleMark } from "../shell/CroffleMark";
 import { newChatPage } from "../shell/navigation";
@@ -801,6 +801,7 @@ export function Roster({
           key: `chat:shared/${thread.id}`,
           title: thread.title,
           kind: "shared",
+          thread,
           unread: thread.unread,
           draft: false,
           open: (mouseClick) => {
@@ -840,46 +841,39 @@ export function Roster({
   const sharedRows =
     shared === undefined
       ? undefined
-      : matchingThreads(shared.threads, query).map(
-          ({ id, title, avatar, summary, unread, pending }) => {
-            const open = () => {
-              shared.open(id);
-            };
-            return (
-              <TreeRow
-                key={id}
-                rowKey={`shared:${id}`}
-                title={title}
-                owner={compact ? summary : undefined}
-                current={shared.selected === id}
-                selectedRef={selectedRef}
-                unread={unread}
-                state={pending ? "asking" : "idle"}
-                description={summary}
-                details={
-                  compact
-                    ? undefined
-                    : { state: "idle", preview: summary, createdAtMs: 0 }
-                }
-                icon={
-                  <ProfileAvatar
-                    name={title}
-                    avatar={avatar}
-                    size={compact ? "sm" : "lg"}
-                  />
-                }
-                onActivate={(mouseClick) => {
-                  if (mouseClick) shared.open(id, true);
-                  else open();
-                }}
-                onQuick={openQuick}
-                actions={() => [
-                  { label: "Open chat", icon: MessageSquare, onSelect: open },
-                ]}
-              />
-            );
-          },
-        );
+      : matchingThreads(shared.threads, query).map((thread) => {
+          const { id, title, summary, unread, pending } = thread;
+          const open = () => {
+            shared.open(id);
+          };
+          return (
+            <TreeRow
+              key={id}
+              rowKey={`shared:${id}`}
+              title={title}
+              owner={compact ? summary : undefined}
+              current={shared.selected === id}
+              selectedRef={selectedRef}
+              unread={unread}
+              state={pending ? "asking" : "idle"}
+              description={summary}
+              details={
+                compact
+                  ? undefined
+                  : { state: "idle", preview: summary, createdAtMs: 0 }
+              }
+              icon={<ThreadAvatar thread={thread} large={!compact} />}
+              onActivate={(mouseClick) => {
+                if (mouseClick) shared.open(id, true);
+                else open();
+              }}
+              onQuick={openQuick}
+              actions={() => [
+                { label: "Open chat", icon: MessageSquare, onSelect: open },
+              ]}
+            />
+          );
+        });
   const hasShared = sharedRows !== undefined && sharedRows.length > 0;
   const pinned = rowsOf("pinned");
   const loose = rowsOf("loose");

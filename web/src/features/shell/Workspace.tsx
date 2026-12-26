@@ -45,13 +45,14 @@ import { Inbox, InboxButton } from "../inbox/Inbox";
 import { ChatNotifications } from "../inbox/preferences";
 import { useInbox } from "../inbox/useInbox";
 import type { PairingOffer } from "../pairing/usePairingOffer";
+import { pendingForBot } from "../people/Inbox";
 import {
   openThread,
   PeoplePane,
   PrivateRequests,
   usePeople,
 } from "../people/People";
-import type { PeopleApi } from "../people/types";
+import { isDirectReview, type PeopleApi } from "../people/types";
 import { loadPhoto } from "../profile/api";
 import { BotProfile } from "../profile/BotProfile";
 import { archiveIndex, isUnusedPrimary } from "../roster/explorer";
@@ -107,23 +108,20 @@ interface Arrival {
  */
 function PaneContent({
   fades,
-  framed = true,
   children,
 }: {
   readonly fades: boolean;
-  readonly framed?: boolean;
   readonly children: ReactNode;
 }) {
   const [fading] = useState(fades);
   return (
     <div
       className={cn(
-        "flex min-h-0 flex-1 flex-col",
-        framed &&
-          `
-            lg:chat-frame-inset lg:overflow-clip lg:rounded-xl lg:border
-            lg:border-border/60 lg:bg-background
-          `,
+        `
+          flex min-h-0 flex-1 flex-col
+          lg:chat-frame-inset lg:overflow-clip lg:rounded-xl lg:border
+          lg:border-border/60 lg:bg-background
+        `,
         fading && "motion-safe:animate-fade-in",
       )}
     >
@@ -203,24 +201,29 @@ function EmptyConversation({
     return null;
   }
   return (
-    <section
-      aria-labelledby="empty-heading"
-      className="flex flex-1 flex-col items-center justify-center gap-3 p-8"
-    >
-      <h2 id="empty-heading" className="text-lg font-semibold text-foreground">
-        No bots yet
-      </h2>
-      <p className="text-center text-sm text-muted-foreground">
-        Create a bot or open Friends to add someone.
-      </p>
-      <CreateBotDialog
-        engineKey={engine.key}
-        ai={ai}
-        onCreate={onCreateBot}
-        disabled={false}
-        triggerLabel="Create a bot"
-      />
-    </section>
+    <PaneContent fades={false}>
+      <section
+        aria-labelledby="empty-heading"
+        className="flex flex-1 flex-col items-center justify-center gap-3 p-8"
+      >
+        <h2
+          id="empty-heading"
+          className="text-lg font-semibold text-foreground"
+        >
+          No bots yet
+        </h2>
+        <p className="text-center text-sm text-muted-foreground">
+          Create a bot or open Friends to add someone.
+        </p>
+        <CreateBotDialog
+          engineKey={engine.key}
+          ai={ai}
+          onCreate={onCreateBot}
+          disabled={false}
+          triggerLabel="Create a bot"
+        />
+      </section>
+    </PaneContent>
   );
 }
 
@@ -239,15 +242,17 @@ function Unavailable({
 }) {
   const headingId = useId();
   return (
-    <section
-      aria-labelledby={headingId}
-      className="flex flex-1 flex-col items-center justify-center gap-3 p-8"
-    >
-      <h2 id={headingId} className="text-lg font-semibold text-foreground">
-        {title}
-      </h2>
-      {children}
-    </section>
+    <PaneContent fades={false}>
+      <section
+        aria-labelledby={headingId}
+        className="flex flex-1 flex-col items-center justify-center gap-3 p-8"
+      >
+        <h2 id={headingId} className="text-lg font-semibold text-foreground">
+          {title}
+        </h2>
+        {children}
+      </section>
+    </PaneContent>
   );
 }
 
@@ -578,6 +583,20 @@ export function Workspace({
   const exposed = !covered && settings === null && profileBot === null;
   const people = usePeople(engine, route, destination, exposed);
   const peoplePane = people.active || people.room !== null;
+  const directReview = people.local !== null && isDirectReview(people.local);
+  const reviewSource = destination?.kind === "request" ? "inbox" : "people";
+  // The last decision removes the owner's review, not a chat. Leave only
+  // a review that actually opened here; a late poll must not take over a
+  // different page or dismiss an overlay.
+  const reviewedPage = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!directReview && route !== null && reviewedPage.current === route) {
+      if (!exposed) return;
+      if (currentRoute().chat === route)
+        navigate("chat", reviewSource, "replace");
+    }
+    reviewedPage.current = directReview ? route : null;
+  }, [directReview, exposed, reviewSource, route]);
   const hasFriends =
     people.api?.contacts.some(({ relation }) => relation === "friend") === true;
   const bot = active?.bot ?? null;
@@ -708,9 +727,11 @@ export function Workspace({
     overlayTitle ??
     (!chatVisible
       ? "Chats"
-      : selectedId !== null && active !== null
-        ? active.room.title
-        : chatPageLabel(page, people.threads));
+      : directReview
+        ? "Private requests"
+        : selectedId !== null && active !== null
+          ? active.room.title
+          : chatPageLabel(page, people.threads));
   useLayoutEffect(() => {
     document.title = `${pageTitle} — Croffle`;
   }, [pageTitle]);
@@ -735,7 +756,7 @@ export function Workspace({
     reading && selectedId !== null && active?.room.members.length === 0
       ? active.bot.id
       : null;
-  const reviewingRoom = reading && people.inbox ? people.room : null;
+  const reviewingRoom = reading && people.inbox ? people.local : null;
   const requests = useMemo(() => {
     const data = people.data;
     if (
@@ -744,14 +765,12 @@ export function Workspace({
     )
       return [];
     return data.pending
-      .filter(({ room }) =>
-        data.rooms.some(
-          (local) =>
-            local.room.id === room &&
-            local.room.status === "active" &&
-            (room === reviewingRoom ||
-              (reviewingBot !== null && local.bot_id === reviewingBot)),
-        ),
+      .filter((item) =>
+        reviewingRoom !== null
+          ? pendingForBot(reviewingRoom, item)
+          : data.rooms.some((local) =>
+              pendingForBot(local, item, reviewingBot ?? undefined),
+            ),
       )
       .map(({ room, request }) => `${room}:${request}`);
   }, [people.data, reviewingBot, reviewingRoom]);
@@ -1077,19 +1096,27 @@ export function Workspace({
     models.set({ ...answering, sessionId: NEW_SESSION }, pick);
     showPage(newChatPage(kept));
   });
+  const backTo = directReview
+    ? {
+        label: reviewSource === "inbox" ? "Back to Inbox" : "Back to Friends",
+        open: () => {
+          navigate("chat", reviewSource, "replace");
+        },
+      }
+    : people.back;
   const back = (
     <Button
       ref={chatBack}
       variant="ghost"
       size="icon"
-      aria-label={people.back?.label ?? "Back to chats"}
+      aria-label={backTo?.label ?? "Back to chats"}
       onClick={() => {
-        if (people.back !== null) people.back.open();
+        if (backTo !== null) backTo.open();
         else navigate("chat", "list");
       }}
       className={cn(
         "-ml-2 shrink-0 rounded-full",
-        people.back === null && "lg:hidden",
+        backTo === null && "lg:hidden",
       )}
     >
       <ChevronLeft aria-hidden="true" className="size-5" />
@@ -1268,13 +1295,8 @@ export function Workspace({
               edge-bottom bg-background
               data-edge-back:shadow-md
               max-lg:edge-top max-lg:edge-left
-              lg:visible lg:col-start-2 lg:row-start-2
+              lg:visible lg:col-start-2 lg:row-start-2 lg:bg-sidebar
             `,
-            (inInbox ||
-              people.room !== null ||
-              composing ||
-              selectedId !== null) &&
-              "lg:bg-sidebar",
             shown !== "chat"
               ? "invisible"
               : slides && "motion-safe:animate-pane-in",
@@ -1294,7 +1316,6 @@ export function Workspace({
             <PaneContent
               key={people.room ?? page}
               fades={arrival.motion === "fade"}
-              framed={people.room !== null}
             >
               <PeoplePane people={people} engine={engine} navigation={back} />
             </PaneContent>

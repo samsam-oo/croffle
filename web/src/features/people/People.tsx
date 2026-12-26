@@ -8,7 +8,6 @@ import {
 } from "react";
 
 import { Button, cn, Tooltip } from "../../ui";
-import { PlainText } from "../chat/PlainText";
 import type { Bot, Engine } from "../connection";
 import type { Item } from "../inbox/api";
 import { ChatNotifications } from "../inbox/preferences";
@@ -27,10 +26,20 @@ import {
 import { Contacts } from "./Contacts";
 import { Delegation } from "./Delegation";
 import { RoomForm } from "./Forms";
-import { Inbox } from "./Inbox";
+import { Inbox, pendingForBot } from "./Inbox";
 import { Room } from "./Room";
+import { roomParticipants } from "./roomMentions";
 import { useThreads, type SharedThread } from "./threads";
-import type { Action, Local, People, PeopleApi, Result, Submit } from "./types";
+import {
+  isDirectReview,
+  memberLabel,
+  type Action,
+  type Local,
+  type People,
+  type PeopleApi,
+  type Result,
+  type Submit,
+} from "./types";
 import { usePoll } from "./usePoll";
 
 const HOME = "people";
@@ -106,28 +115,36 @@ export function usePeople(
   const directory = home || members;
   const external = route === OTHER || route === CREATE || route === JOIN;
   // Behind the list on a phone keep the draft, but stop marking messages read.
-  const [selected, setSelected] = useState(opened);
-  const room = route === "list" ? selected : opened;
-  const [inbox, setInbox] = useState<string | null>(
-    destination?.kind === "request" ? room : null,
-  );
-  if (selected !== room) {
-    setSelected(room);
-    if (destination?.kind === "request") setInbox(room);
-    else if (room !== inbox) setInbox(null);
-  }
+  const request = destination?.kind === "request" ? destination.target : null;
+  const [selected, setSelected] = useState({ room: opened, request });
   const active = home || external || opened !== null;
   const rooms = usePoll(key, online, active, load);
+  const candidate = route === "list" ? selected.room : opened;
+  const current = useMemo(
+    () =>
+      candidate === null
+        ? null
+        : (rooms.data?.rooms.find((local) => local.room.id === candidate) ??
+          null),
+    [rooms.data, candidate],
+  );
+  // A review is an Inbox destination, not a conversation to keep behind the list.
+  const dismissReview =
+    route === "list" && current !== null && isDirectReview(current);
+  const local = dismissReview ? null : current;
+  const room = dismissReview ? null : candidate;
+  const [inbox, setInbox] = useState<string | null>(
+    request === null ? null : room,
+  );
+  // Back and Forward can point at a request in the room already on screen.
+  if (selected.room !== room || selected.request !== request) {
+    setSelected({ room, request });
+    if (request !== null) setInbox(room);
+    else if (room !== inbox || selected.request !== null) setInbox(null);
+  }
   const users = usePoll(key, online, directory, accounts);
   const social = usePoll(key, online, directory, contacts);
   const threads = useThreads(rooms.data, social.data, exposed ? opened : null);
-  const local = useMemo(
-    () =>
-      room === null
-        ? null
-        : (rooms.data?.rooms.find((local) => local.room.id === room) ?? null),
-    [rooms.data, room],
-  );
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const target = members ? "settings/members" : route;
@@ -222,7 +239,11 @@ export function usePeople(
             await change(
               async () => {
                 const id = await changeContacts(key, action);
-                if (action.op === "chat" && action.share === undefined) {
+                if (
+                  action.op === "chat" &&
+                  action.share === undefined &&
+                  action.shares === undefined
+                ) {
                   await rooms.refresh();
                 } else if (
                   action.op === "chat" ||
@@ -305,7 +326,9 @@ export function usePeople(
     submit,
     chat,
     api,
-    inbox: inbox !== null && inbox === room,
+    inbox:
+      (local !== null && isDirectReview(local)) ||
+      (inbox !== null && inbox === room),
     setReview: (open) => {
       setInbox(open ? room : null);
     },
@@ -359,20 +382,22 @@ export function PrivateRequests({
   readonly bots: readonly Bot[];
 }) {
   const { data, api, busy, run, chat } = people;
-  const waiting = useMemo(
-    () =>
-      data?.rooms.filter(
-        (local) =>
-          local.bot_id === bot.id &&
-          data.pending.some(({ room }) => room === local.room.id),
-      ),
-    [bot.id, data],
-  );
+  const waiting = useMemo(() => {
+    if (!data?.pending.length) return [];
+    const groups = [];
+    for (const local of data.rooms) {
+      const pending = data.pending.filter((item) =>
+        pendingForBot(local, item, bot.id),
+      );
+      if (pending.length > 0) groups.push({ local, pending });
+    }
+    return groups;
+  }, [bot.id, data]);
   const name = useMemo(
     () => botLabels(bots).get(bot.id) ?? bot.name,
     [bots, bot.id, bot.name],
   );
-  if (data === null || waiting === undefined) return null;
+  if (data === null) return null;
   return (
     <div
       className="
@@ -381,11 +406,11 @@ export function PrivateRequests({
         empty:hidden
       "
     >
-      {waiting.map((local) => (
+      {waiting.map(({ local, pending }) => (
         <Inbox
           key={local.room.id}
           local={local}
-          pending={data.pending}
+          pending={pending}
           run={run}
           busy={busy}
         />
@@ -424,40 +449,82 @@ export function PeoplePane({
 
   if (room !== null) {
     const { local, destination } = people;
-    const title =
-      threads.find((thread) => thread.id === room)?.title ?? "Shared chat";
+    const request = destination?.kind === "request" ? destination.target : null;
+    if (data !== null && local !== null && isDirectReview(local)) {
+      return (
+        <section
+          key={room}
+          aria-label="Private requests"
+          className="flex min-h-0 min-w-0 flex-1 flex-col chat-pane"
+        >
+          <header
+            className="
+              flex min-h-12 shrink-0 items-center gap-2 px-3 titlebar-pt-1
+              sm:px-6
+              lg:titlebar-pt-3
+            "
+          >
+            {navigation}
+            <h2 className="text-lg font-semibold">Private requests</h2>
+          </header>
+          {people.notice}
+          <div
+            className="
+              mx-auto min-h-0 w-full thread-width flex-1 overflow-y-auto
+              overscroll-contain px-3 pt-2 safe-bottom
+              sm:px-6
+            "
+          >
+            <Inbox
+              local={local}
+              pending={data.pending}
+              run={run}
+              busy={busy}
+              request={request}
+            />
+          </div>
+        </section>
+      );
+    }
+    const thread = threads.find((entry) => entry.id === room);
     return (
-      <section aria-label={title} className="flex min-h-0 flex-1 flex-col">
-        <div className="flex min-h-16 shrink-0 items-center gap-2 px-4">
-          {navigation}
-          <Users aria-hidden="true" className="size-5 shrink-0" />
-          <h2 className="min-w-0 flex-1 truncate text-lg font-semibold">
-            <bdi>
-              <PlainText text={title} strict />
-            </bdi>
-          </h2>
-          {local?.room.status === "active" && people.active ? (
-            <ChatNotifications engineKey={engine.key} chat={`room:${room}`} />
-          ) : null}
-        </div>
-        {people.notice}
-        {data === null ? (
-          <div className="px-4">{loading}</div>
-        ) : local === null ? (
-          <p className="p-4">This chat is not available.</p>
+      <section
+        key={room}
+        aria-label={thread?.title ?? "Shared chat"}
+        className="flex min-h-0 min-w-0 flex-1 flex-col chat-pane"
+      >
+        {data === null || local === null || thread === undefined ? (
+          <>
+            <header className="flex min-h-12 shrink-0 items-center gap-2 px-3">
+              {navigation}
+              <h2 className="text-lg font-semibold">Shared chat</h2>
+            </header>
+            {people.notice}
+            <div className="px-4">
+              {data === null ? loading : <p>This chat is not available.</p>}
+            </div>
+          </>
         ) : (
           <Room
-            key={room}
+            thread={thread}
+            navigation={navigation}
+            notifications={
+              local.room.status === "active" && people.active ? (
+                <ChatNotifications
+                  engineKey={engine.key}
+                  chat={`room:${room}`}
+                />
+              ) : null
+            }
+            notice={people.notice}
             local={local}
-            pending={data.pending.filter((item) => item.room === room)}
+            pending={data.pending}
             run={run}
             submit={submit}
             busy={busy}
             inbox={people.inbox}
             onReview={people.setReview}
-            request={
-              destination?.kind === "request" ? destination.target : null
-            }
+            request={request}
             message={
               destination?.kind === "request"
                 ? null
@@ -477,25 +544,39 @@ export function PeoplePane({
       : route === CREATE
         ? "Create room"
         : "Join room";
+  const reviewButton = (id: string, title: string) => (
+    <Button
+      key={id}
+      variant="secondary"
+      className="min-w-0 justify-start"
+      onClick={() => {
+        people.review(id);
+      }}
+    >
+      <LockKeyhole aria-hidden="true" className="size-4" />
+      <span className="truncate">Private request · {title}</span>
+    </Button>
+  );
   const notices = (
     <>
       {people.notice}
       {home &&
         threads.map(({ id, title, pending }) =>
-          pending ? (
-            <Button
-              key={id}
-              variant="secondary"
-              className="min-w-0 justify-start"
-              onClick={() => {
-                people.review(id);
-              }}
-            >
-              <LockKeyhole aria-hidden="true" className="size-4" />
-              <span className="truncate">Private request · {title}</span>
-            </Button>
-          ) : null,
+          pending ? reviewButton(id, title) : null,
         )}
+      {home &&
+        data?.rooms.map((local) => {
+          if (!isDirectReview(local)) return null;
+          const { id, members } = local.room;
+          const requester = members.find((member) => member.id !== local.me);
+          const bot = roomParticipants(members)[0];
+          return requester && bot
+            ? reviewButton(
+                id,
+                `${memberLabel(requester, members)} → ${bot.label}`,
+              )
+            : null;
+        })}
     </>
   );
 

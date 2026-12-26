@@ -11,7 +11,27 @@ import {
 import { PlainText } from "../chat/PlainText";
 import { reveal } from "../chat/text";
 import { Audience, Speaker } from "./Conversation";
-import { bytes, type Pending, type RoomProps } from "./types";
+import { roomBotLabel } from "./roomMentions";
+import {
+  bytes,
+  isDirectReview,
+  ownRoomBot,
+  roomRules,
+  type Local,
+  type Pending,
+  type RoomProps,
+} from "./types";
+
+/** Use the same scope for rendering a private request and marking it read. */
+export function pendingForBot(local: Local, item: Pending, botId?: number) {
+  if (item.room !== local.room.id || local.room.status !== "active")
+    return false;
+  const bot = ownRoomBot(local, item.target_bot);
+  return (
+    bot !== undefined &&
+    (botId === undefined || (bot.id ?? local.bot_id) === botId)
+  );
+}
 
 /** The complete proposed disclosure should be visible, including hidden characters. */
 function ReviewField({
@@ -92,14 +112,16 @@ function Question({
     "editing",
   );
   const [previewed, setPreviewed] = useState(false);
+  const oneToOne = isDirectReview(local);
   const locked = busy || step !== "editing";
   const saveRule = mode === "bot" && always;
   const text =
     mode === "instructions" ? instructions : mode === "direct" ? direct : reply;
   const long = bytes(text) > 4096;
+  const existing = roomRules(local, item.target_bot);
   const ruleTooLong =
     saveRule &&
-    bytes(rule) + (local.rules === "" ? 0 : bytes(local.rules) + 1) > 4096;
+    bytes(rule) + (existing === "" ? 0 : bytes(existing) + 1) > 4096;
   const invalid =
     text.trim() === "" ||
     long ||
@@ -156,16 +178,30 @@ function Question({
       icon={<BotAvatar name={bot} />}
       title={
         <>
-          <PlainText text={bot} strict /> · How should I answer?
+          <bdi>
+            <PlainText text={bot} strict />
+          </bdi>{" "}
+          · How should I answer?
         </>
       }
       summary={
         <p className="text-sm wrap-anywhere text-muted-foreground">
-          <Speaker local={local} author={item.requester} bot={item.via_bot} />{" "}
-          asked in{" "}
-          <bdi>
-            <PlainText text={local.room.title} strict />
-          </bdi>
+          <Speaker
+            local={local}
+            author={item.requester}
+            bot={item.via_bot}
+            botId={item.author_bot}
+          />{" "}
+          {oneToOne ? (
+            "shared this question for review."
+          ) : (
+            <>
+              asked in{" "}
+              <bdi>
+                <PlainText text={local.room.title} strict />
+              </bdi>
+            </>
+          )}
         </p>
       }
     >
@@ -173,7 +209,9 @@ function Question({
         <PlainText text={item.question} strict />
       </blockquote>
       <p className="text-sm text-muted-foreground">
-        Private review. Your edits stay here until you send a reply to everyone.
+        {oneToOne
+          ? "You can review this question, not the rest of the chat. Your edits stay private until you send a reply."
+          : "Private review. Your edits stay here until you send a reply to everyone."}{" "}
         Declining shares no draft or explanation.
       </p>
       {mode === "bot" ? (
@@ -231,8 +269,12 @@ function Question({
           mode === "instructions"
             ? "Private instructions"
             : mode === "direct"
-              ? "Your reply to everyone"
-              : "Bot reply to everyone"
+              ? oneToOne
+                ? "Your reply"
+                : "Your reply to everyone"
+              : oneToOne
+                ? "Bot reply"
+                : "Bot reply to everyone"
         }
         value={text}
         change={
@@ -247,7 +289,9 @@ function Question({
       />
       {mode === "bot" ? (
         <Checkbox
-          label="Always allow in this room"
+          label={
+            oneToOne ? "Always allow in this chat" : "Always allow in this room"
+          }
           checked={always}
           onCheckedChange={setAlways}
           disabled={locked}
@@ -256,12 +300,20 @@ function Question({
       {saveRule ? (
         <>
           <p className="text-sm text-muted-foreground">
-            I’ll send the reply above and follow this additional rule for future
-            answers here. The rule stays private and applies to everyone in this
-            chat, not just the person who asked.
+            <bdi>
+              <PlainText text={bot} strict />
+            </bdi>{" "}
+            {oneToOne
+              ? "will send this reply and follow the new rule only in this one-to-one chat."
+              : "will send this reply and follow the new rule for everyone in this room, not just the person who asked."}{" "}
+            The rule stays private.
           </p>
           <ReviewField
-            label="Rule to add for this room"
+            label={
+              oneToOne
+                ? "Rule to add for this chat"
+                : "Rule to add for this room"
+            }
             value={rule}
             change={setRule}
             disabled={locked}
@@ -312,9 +364,8 @@ export function Inbox({
   request,
 }: RoomProps & { readonly request?: string | null }) {
   const { room, me } = local;
-  const bot = room.members.find((member) => member.id === me)?.bot;
-  const questions = pending.filter((item) => item.room === room.id);
-  if (room.status !== "active" || !bot || questions.length === 0) {
+  const questions = pending.filter((item) => pendingForBot(local, item));
+  if (questions.length === 0) {
     return (
       <p role="status" className="text-sm text-muted-foreground">
         No private questions waiting.
@@ -327,7 +378,7 @@ export function Inbox({
         <Question
           key={`${room.id}:${item.request}`}
           local={local}
-          bot={bot}
+          bot={roomBotLabel(room.members, me, item.target_bot)}
           item={item}
           selected={item.request === request}
           run={run}

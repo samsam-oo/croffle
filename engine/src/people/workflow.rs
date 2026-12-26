@@ -12,10 +12,6 @@ use super::{
 use crate::Fault;
 use crate::http::AppState;
 
-fn active(local: &Local) -> bool {
-    local.bot_id.is_some() && local.room.status == "active"
-}
-
 fn child<'a>(local: &'a Local, parent: &str) -> Option<&'a Message> {
     local
         .room
@@ -28,15 +24,24 @@ fn addressed(local: &Local, question: &Message) -> bool {
     question.kind == "message" && question.target.as_ref() == Some(&local.me)
 }
 
-fn unanswered(local: &Local, question: &Message) -> bool {
-    active(local)
+fn active_question(local: &Local, question: &Message) -> bool {
+    local.room.status == "active"
         && addressed(local, question)
+        && local.acting(question.target_bot).is_ok()
         && local.room.messages.contains(question)
-        && child(local, &question.id).is_none()
+}
+
+fn unanswered(local: &Local, question: &Message) -> bool {
+    active_question(local, question) && child(local, &question.id).is_none()
+}
+
+fn author_bot(question: &Message, via_bot: bool) -> Option<i64> {
+    if via_bot { question.target_bot } else { None }
 }
 
 fn message(
     local: &Local,
+    question: &Message,
     parent: &str,
     kind: &str,
     text: String,
@@ -45,8 +50,11 @@ fn message(
     Ok(Message {
         id: id()?,
         author: local.me.clone(),
+        author_bot: author_bot(question, via_bot),
         kind: kind.to_owned(),
         target: None,
+        target_bot: None,
+        batch: None,
         reply_to: Some(parent.to_owned()),
         text,
         via_bot,
@@ -94,6 +102,9 @@ async fn answer(state: &AppState, room: &str, question: &Message) -> Result<(), 
     .await?;
     let answer = if let Some(claim) = claim {
         if let Some(Json(response)) = claim.response {
+            if !response.via_bot || response.author_bot != question.target_bot {
+                return Err(Fault::Conflict);
+            }
             if claim.revision == local.revision {
                 tx.commit().await?;
                 return transport::post_at_revision(state, room, response, Some(local.revision))
@@ -132,7 +143,11 @@ async fn answer(state: &AppState, room: &str, question: &Message) -> Result<(), 
         offer: None,
     });
     let kind = if offer.is_some() { "offer" } else { "reply" };
-    let response = message(&local, &question.id, kind, text, true)?;
+    // A direct answer sees prior turns. Even after confirmation, its draft
+    // or rule could relay those turns. Only a fresh, question-only preview
+    // may generate wording for the owner.
+    let proposal = offer.filter(|_| !local.room.direct);
+    let response = message(&local, question, &question.id, kind, text, true)?;
     let saved = sqlx::query(
         "UPDATE croffle.people_requests SET response = $3, draft = $4, rule = $5, revision = $6 \
          WHERE room = $1 AND question_id = $2 AND (response IS NULL OR revision <> $6)",
@@ -140,8 +155,8 @@ async fn answer(state: &AppState, room: &str, question: &Message) -> Result<(), 
     .bind(room)
     .bind(&question.id)
     .bind(Json(&response))
-    .bind(offer.as_ref().map_or("", |p| p.draft.as_str()))
-    .bind(offer.as_ref().map_or("", |p| p.rule.as_str()))
+    .bind(proposal.as_ref().map_or("", |p| p.draft.as_str()))
+    .bind(proposal.as_ref().map_or("", |p| p.rule.as_str()))
     .bind(local.revision)
     .execute(&mut *tx)
     .await?;
@@ -163,8 +178,10 @@ struct Sent {
 
 impl Sent {
     fn matches(&self, local: &Local) -> bool {
-        addressed(local, &self.question)
-            && local.room.messages.contains(&self.question)
+        active_question(local, &self.question)
+            && self.response.author == local.me
+            && self.response.via_bot
+            && self.response.author_bot == self.question.target_bot
             && child(local, &self.question.id) == Some(&self.response.0)
     }
 
@@ -172,13 +189,13 @@ impl Sent {
         let consent = child(local, &self.response.id)?;
         (self.response.kind == "offer"
             && consent.author == self.question.author
-            && !consent.via_bot)
-            .then_some(consent)
+            && !consent.via_bot
+            && consent.author_bot.is_none())
+        .then_some(consent)
     }
 
     fn pending(&self, local: &Local, request: &str) -> bool {
-        active(local)
-            && self.matches(local)
+        self.matches(local)
             && self
                 .consent(local)
                 .is_some_and(|m| m.kind == "confirm" && m.id == request)
@@ -232,7 +249,10 @@ async fn reconcile(state: &AppState, local: &Local) -> Result<Option<Message>, F
             };
             if consent.kind == "confirm" {
                 if let Some(Json(decision)) = decision {
-                    if decision.reply_to.as_ref() != Some(&consent.id) {
+                    if decision.reply_to.as_ref() != Some(&consent.id)
+                        || decision.author != local.me
+                        || decision.author_bot != author_bot(&sent.question, decision.via_bot)
+                    {
                         continue;
                     }
                     let Some(delivered) = child(local, &consent.id) else {
@@ -270,10 +290,14 @@ async fn reconcile(state: &AppState, local: &Local) -> Result<Option<Message>, F
 pub(super) async fn notices(state: &AppState) -> Result<Vec<Notice>, Fault> {
     transport::refresh(state).await?;
     let rows: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT p.room, r.bot_id FROM croffle.people_requests p \
-         JOIN croffle.people_rooms r ON r.id = p.room \
+        "SELECT p.room, CASE WHEN r.bot_rules = '{}'::jsonb THEN r.bot_id \
+                              ELSE (p.question->>'target_bot')::bigint END \
+         FROM croffle.people_requests p JOIN croffle.people_rooms r ON r.id = p.room \
          WHERE p.confirmation IS NOT NULL AND p.decision IS NULL \
-         AND r.status = 'active' AND r.bot_id IS NOT NULL ORDER BY p.started_at",
+         AND r.status = 'active' AND r.bot_id IS NOT NULL AND p.question->>'target' = r.me \
+         AND p.response->>'author_bot' IS NOT DISTINCT FROM p.question->>'target_bot' \
+         AND ((r.bot_rules = '{}'::jsonb AND NOT (p.question ? 'target_bot')) \
+              OR r.bot_rules ? (p.question->>'target_bot')) ORDER BY p.started_at",
     )
     .fetch_all(&state.pool)
     .await?;
@@ -320,6 +344,8 @@ pub(super) async fn pending(state: &AppState, rooms: &[Local]) -> Result<Vec<Pen
             question: question.text,
             requester: question.author,
             via_bot: question.via_bot,
+            author_bot: question.author_bot,
+            target_bot: question.target_bot,
             draft: if current { row.draft } else { String::new() },
             rule: if current { row.rule } else { String::new() },
         });
@@ -376,15 +402,15 @@ pub(super) async fn preview(
 
 async fn remember(
     tx: &mut Transaction<'_, Postgres>,
-    local: &mut Local,
+    local: &Local,
+    bot: Option<i64>,
     rule: &str,
 ) -> Result<(), Fault> {
     check_text(rule, MAX_TEXT)?;
-    if !local.rules.is_empty() {
-        local.rules.push('\n');
-    }
-    local.rules.push_str(rule);
-    rules(tx, &local.room.id, &local.rules, local.revision).await
+    let (_, current) = local.acting(bot)?;
+    let combined = (!current.is_empty()).then(|| format!("{current}\n{rule}"));
+    let updated = combined.as_deref().unwrap_or(rule);
+    rules(tx, local, updated, local.revision, bot).await
 }
 
 /// The first paired device wins. Its exact wording and any lasting rule are
@@ -409,13 +435,14 @@ pub(super) async fn resolve(
     };
     let mut tx = state.pool.begin().await?;
     super::device(&mut tx, device).await?;
-    let mut local = locked(&mut tx, room).await?;
-    confirmed(&mut tx, &local, request).await?;
+    let local = locked(&mut tx, room).await?;
+    let question = confirmed(&mut tx, &local, request).await?;
     if action == "always" {
-        remember(&mut tx, &mut local, rule).await?;
+        remember(&mut tx, &local, question.target_bot, rule).await?;
     }
     let decision = message(
         &local,
+        &question,
         request,
         "decision",
         text.to_owned(),

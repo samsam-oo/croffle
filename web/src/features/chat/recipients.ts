@@ -54,18 +54,27 @@ export interface FriendRecipient {
 export type Selection =
   FriendRecipient | { readonly key: string; readonly friend: null };
 
-/** A friend's bot includes its owner. One slot per person, in pick order. */
+/** Keep ownership even when a contact or one of their bots disappears. */
+export interface FriendPick {
+  readonly key: string;
+  readonly owner: string;
+}
+
+/** Picking a bot adds its person once. Only removing the person removes both. */
 export function toggleFriend(
-  selected: readonly Selection[],
-  choice: FriendRecipient,
-): readonly Selection[] {
-  const current = selected.find(
-    ({ friend }) => friend?.id === choice.friend.id,
-  );
-  if (current === undefined) return [...selected, choice];
-  if (current.key === choice.key)
-    return selected.filter((item) => item !== current);
-  return selected.map((item) => (item === current ? choice : item));
+  selected: readonly FriendPick[],
+  pick: FriendPick,
+): readonly FriendPick[] {
+  const { key, owner } = pick;
+  if (selected.some((item) => item.key === key)) {
+    return selected.filter((item) =>
+      key === owner ? item.owner !== owner : item.key !== key,
+    );
+  }
+  if (key !== owner && !selected.some((item) => item.key === owner)) {
+    return [...selected, { key: owner, owner }, pick];
+  }
+  return [...selected, pick];
 }
 
 export function friendRecipients(
@@ -89,5 +98,5 @@ export function friendRecipients(
   return choices;
 }
 
-/** Eight people including the creator. Each can bring at most one bot. */
+/** Eight people including the creator. Bots have a separate room limit. */
 export const MAX_FRIENDS = 7;

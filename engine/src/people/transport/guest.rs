@@ -376,7 +376,12 @@ async fn merge(state: &AppState, room: &str, new: Timeline) -> Result<(), Fault>
 /// Whether a valid incoming snapshot adds anything to this room. Unrelated
 /// histories, changed audiences after start and all edits are conflicts.
 fn extends(old: &Timeline, new: &Timeline) -> Result<bool, Fault> {
-    if new.id != old.id || new.host != old.host || new.title != old.title {
+    if old.direct
+        || new.direct
+        || new.id != old.id
+        || new.host != old.host
+        || new.title != old.title
+    {
         return Err(Fault::Conflict);
     }
     // A poll can commit this post (and further posts) before its own ack
@@ -440,10 +445,12 @@ mod tests {
             name: id.to_owned(),
             bot: None,
             allow_bots: false,
+            bots: Vec::new(),
         };
         let room = Timeline {
             id: "0".repeat(32),
             title: "Meeting".into(),
+            direct: false,
             host: "1".repeat(32),
             status: "active".into(),
             members: vec![member("1"), member("2")],
@@ -455,6 +462,9 @@ mod tests {
                 reply_to: None,
                 text: "First post".into(),
                 via_bot: false,
+                target_bot: None,
+                author_bot: None,
+                batch: None,
             }],
         };
         let mut incoming = room.clone();

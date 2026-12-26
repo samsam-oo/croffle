@@ -1662,19 +1662,26 @@ describe("model for one chat", () => {
     await pick(user, "Home · Claude Code", "Fake Dusk");
     await chosen("Home · Fake Dusk");
 
-    await user.click(screen.getByRole("button", { name: "To Helper" }));
-    const recipients = within(
-      screen.getByRole("group", { name: "Recipients" }),
-    );
-    await user.click(recipients.getByRole("button", { name: "Add Second" }));
+    async function editRecipients(name: string) {
+      await user.click(screen.getByRole("button", { name: "Add people" }));
+      await user.click(screen.getByRole("button", { name }));
+    }
+
+    await editRecipients("Add Second");
+    await user.keyboard("{Escape}");
+    await chosen("Home · Fake Dusk");
+
+    await editRecipients("Add Second");
+    await user.click(screen.getByRole("button", { name: "Write message" }));
     expectNoChoices();
     // Back to one bot, which answers with its saved choice again.
-    await user.click(recipients.getByRole("button", { name: "Remove Second" }));
+    await editRecipients("Remove Second");
+    await user.click(screen.getByRole("button", { name: "Write message" }));
     await chosen("Home · Auto");
     expect(note()).not.toBeInTheDocument();
 
-    await user.click(recipients.getByRole("button", { name: "Add Second" }));
-    await user.keyboard("{Escape}");
+    await editRecipients("Add Second");
+    await user.click(screen.getByRole("button", { name: "Write message" }));
     const field = screen.getByRole("textbox", { name: "Message" });
     await user.type(field, "@Second hello");
     expectNoChoices();

@@ -1002,8 +1002,12 @@ For [ADR 0159](adr/0159-independent-accounts.md),
 [ADR 0163](adr/0163-local-accounts-and-friends.md),
 [ADR 0167](adr/0167-friends-and-asking-a-shared-bot.md),
 [ADR 0180](adr/0180-member-invitations-in-settings.md),
-[ADR 0183](adr/0183-first-owner-setup.md) and
-[ADR 0187](adr/0187-bring-your-bot-to-new-chat.md) (proposed), distinguish
+[ADR 0183](adr/0183-first-owner-setup.md),
+[ADR 0187](adr/0187-bring-your-bot-to-new-chat.md),
+[ADR 0188](adr/0188-choose-who-answers-in-a-room.md),
+[ADR 0190](adr/0190-several-people-and-bots-in-one-chat.md),
+[ADR 0192](adr/0192-share-bots-when-starting-a-chat.md) and
+[ADR 0193](adr/0193-ask-a-friends-bot-one-to-one.md) (proposed), distinguish
 protocol and storage checks from judgments about the model. Use synthetic
 identities, isolated PostgreSQL databases, loopback transport and fake AI
 output. Report which scenarios were actually exercised:
@@ -1077,14 +1081,68 @@ output. Report which scenarios were actually exercised:
   from a private draft to a shared bot in New chat: verify the owner
   is visible and no draft text crosses accounts. Try duplicate names,
   keyboard-only selection, removal and a revoked grant.
-- Pick your bot and friends in both orders. Check that bringing, replacing
-  or removing your bot keeps the friends and grants nothing. Keep private
-  history, text, attachments and model out of the room. Try a mix of old
-  and missing grants. Change the audience: instructions and consent must
-  reset. Confirm only the missing grants, then check that the people but
-  not their bots gain access, existing rules survive and Friends can
-  revoke access. Try stale recipient IDs and a rejected group: neither
-  should leave new grants.
+- Pick several of your bots, friends and several bots from one friend
+  in different orders. Adding a friend's bot should add its owner once;
+  removing the bot keeps the person, removing the person drops their
+  bots. Check that a private draft adds nothing automatically and that
+  history, text, attachments, model choice and permissions stay private.
+- Mix old and missing grants for different friends on each bot. Review
+  names and instructions per bot. Change the people or bots: consent and
+  unsaved instructions must reset. Confirm, then check only the listed
+  people gain access, not their bots. Existing rules must survive. Try
+  mixed `share` and `shares`, stale or duplicate grants and one bot with
+  a missing grant from another owner. No partial grants or room.
+- In Friends, check both directions of sharing with the keyboard and at
+  320 px. Ask a friend's bot. Only already shared bots of yours should
+  offer management, with instructions hidden until requested. Edit one,
+  cancel and confirm allowing bot questions separately, then limit or
+  revoke after a warning. Check affected rooms close, history and other
+  grants survive, and a stale edit cannot restore revoked access.
+- In Friends, **Ask** as **Myself** with no bot of your own. Check bot
+  and owner attribution, keyboard use and a narrow screen. Plain text,
+  follow-ups and literal `@all` must reach only that bot. Reopen with
+  **Ask**. Keep histories separate from **Message**, **New chat** with
+  the same friend and bot, asking as your bot and a second requester.
+- Exercise the [one-to-one API](security.md#one-to-one-with-a-friends-bot)
+  independently of the UI. Try `direct: false`, `null`, missing access,
+  extra members, a caller bot, lists, grants and a nonempty title.
+  Try untargeted, wrong-target, delegated, multi-target and owner posts,
+  forged retries, owner closure and use over the independent exchange.
+  Reject them without granting access or starting a turn.
+- Compare both accounts through open, answer, offer and cancel, including
+  on another device after restart. No owner chat, transcript, search hit,
+  Inbox activity, unread count or notification, even for a literal
+  mention. Check API responses and cache validators, not just the UI.
+- Confirm just one offer. Only that question and review details should
+  reach the owner. Open the pending item from Inbox, never a transcript.
+  Use a unique earlier message in the fake AI's suggested answer and
+  rule: neither may reach the review. Check conversational context in
+  ordinary answers but not in the owner's preview. Try decline, personal
+  answer, once and always. Check the requester gets the result, the
+  review ends and no owner history appears. Close or revoke access with
+  work pending; verify no late reply, stale review or reopened history.
+- Exercise the [local API](security.md#addressing-bots-on-the-same-engine)
+  with eight mutual friends and eight bots, then an extra person or bot
+  separately. Try all bots with one owner and repeated numbers and names
+  across owners. Reverse a direct chat's people and reorder the same
+  bots: reuse the room. Change one bot: keep histories separate. Upgrade
+  existing no-bot and single-bot rooms and check old sends and rules.
+- As a person ask your own bot, then several named bots and `@all`.
+  Check keyboard selection with duplicate names and a later `@` in
+  ordinary text. Everyone sees the question once and every response.
+  Try a missing, forged or unnecessary selector, repeated target, wrong
+  owner's bot, delegated batch and a room with space for only some
+  questions. Each must fail without posting or starting a partial turn.
+- Use distinct private facts and instructions per bot. Inspect fake AI
+  input for the right bot and full audience even on an owner's question.
+  Delegate through the second of two bots to a friend's second bot.
+  Switch off permission for just that target; another bot's permission
+  must not suffice. Try self-delegation and a reply from a sibling bot.
+- Give several questions in one batch different outcomes. Confirm one
+  offer and cancel another. Check the right private chat and inbox,
+  preview and direct author, and that Always changes only that bot in
+  that room. Race an edit on another device and withdraw access to a
+  non-first bot during generation. No stale publication or revived room.
 - From a private direct turn, propose a question on Auto. Check the
   exact wording and both identities before approving. Deny, revoke
   while waiting and retry separately: no unapproved or duplicate post.
@@ -1093,21 +1151,29 @@ output. Report which scenarios were actually exercised:
   turn; neither may ask through `/friends`.
 - Separately exercise a room between **independent engines**. A room
   invitation must not create a local account, device or friendship.
-
+  Refuse multi-bot rosters, local bot IDs and batches in both directions.
+  Check that neither an own-bot question nor `@all` can invoke local
+  room behavior there. Check private bot groups still use their lead.
 - A one-use invitation joins only its room. Device, node, invitation and
   guest credentials cannot substitute for one another. A second guest
   cannot post as the first, change a frozen audience, rewrite an earlier
   post or confirm another member's offer.
-- Posting to everyone starts no bot. Address one bot, both directly and
-  through another opted-in bot. Check the incoming bot choice, attribution,
+- In a room with people, open the roster from the title. Even with one
+  bot, the first ordinary post must be yours and start no bot. Ask a bot
+  directly, then separately through another opted-in bot. Cancel the
+  brief review and switch to
+  ordinary posting: no private text may become public. Confirm a fresh
+  brief. After either kind of question, the next ordinary post must
+  start no bot. Check the incoming bot choice, attribution,
   lack of recursion and that the public timeline excludes private briefs,
   rules, instructions, drafts and credentials. A missing or malformed model answer
   must not contact the owner.
 - Confirm and cancel separate offers. Check that only yes opens the private
   request, that preview posts nothing, and that direct, decline, once and
   always give the intended content and author. Only always adds a rule,
-  only for that room. Check concurrent paired devices, rule edits, restart,
-  repeated pulls and failed delivery for stale decisions and duplicates.
+  only for that bot in that room. Check concurrent paired devices, rule
+  edits, restart, repeated pulls and failed delivery for stale decisions
+  and duplicates.
 - Close with work outstanding. Check local behavior offline, host closure
   on reconnection, no new answers and the distinction between closing a
   room and erasing history.

@@ -259,7 +259,8 @@ to read or change any document it can reach, SOUL and USER included
 
 Each [local account](../README.md#local-accounts) has its own USER
 document. It is not the name, avatar or status shown in Friends. A bot
-shared with friends can use this private context when answering in a
+shared with friends can use this private context when answering
+[one-to-one](security.md#one-to-one-with-a-friends-bot) or in a
 [shared room](security.md#shared-rooms); the model can reveal too much
 despite sharing instructions. The document is created empty by migration
 `0029_user_profile.sql` with nothing copied from earlier SOUL, MEMORY,
@@ -1249,7 +1250,8 @@ contacts a different account on the same engine. For example, when asked
 - `ask` proposes the exact question (up to 4096 bytes). The paired user
   must approve it even on Auto. This isn't an `/ask` questionnaire.
   Approval permits one post as the sending bot, not a rewrite or an
-  exchange on the person's behalf. Both people can read it.
+  exchange on the person's behalf. Both people can read it. This tool
+  cannot open or post to the person's [one-to-one chat with that bot](../README.md#ask-a-friends-bot-one-to-one).
 - A public reply or offer can return to the private turn. Check the
   shared chat for a late response. Only the requester can accept a
   follow-up offer. This tool cannot change sharing, contact another

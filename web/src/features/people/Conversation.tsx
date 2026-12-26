@@ -1,11 +1,31 @@
-import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { X } from "lucide-react";
+import {
+  memo,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
-import { Button, Checkbox, cn, SettingsSelect } from "../../ui";
+import { Badge, Button, Checkbox, cn, SettingsSelect } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { PlainText } from "../chat/PlainText";
 import { reveal } from "../chat/text";
 import { MessageField } from "./MessageField";
-import { memberLabel, type Local, type Message, type RoomProps } from "./types";
+import { ProfileAvatar } from "./ProfileAvatar";
+import {
+  roomBotLabel,
+  roomParticipants,
+  type RoomParticipant,
+} from "./roomMentions";
+import {
+  memberLabel,
+  roomBots,
+  type Local,
+  type Message,
+  type RoomProps,
+} from "./types";
 
 // Polling replaces the snapshot, not the text of existing posts.
 const PostText = memo(PlainText);
@@ -13,6 +33,19 @@ const PostText = memo(PlainText);
 /** Also shown beside a private decision, before the owner releases a reply. */
 export function Audience({ local }: { readonly local: Local }) {
   const { members } = local.room;
+  if (local.room.direct) {
+    const requester = members.find(({ id }) => id !== local.me);
+    if (!requester) return null;
+    return (
+      <p className="text-xs wrap-anywhere text-muted-foreground">
+        Reply visible only to{" "}
+        <bdi>
+          <PlainText text={memberLabel(requester, members)} strict />
+        </bdi>
+        .
+      </p>
+    );
+  }
   return (
     <p className="text-xs wrap-anywhere text-muted-foreground">
       <span className="font-medium text-foreground">Visible to everyone: </span>
@@ -23,15 +56,18 @@ export function Audience({ local }: { readonly local: Local }) {
             <PlainText text={memberLabel(member, members)} strict />
           </bdi>
           {member.id === local.me ? " (you)" : null}
-          {member.bot === null ? null : (
-            <>
+          {roomBots(member).map((bot) => (
+            <span key={bot.id ?? "single"}>
               {" "}
               + bot{" "}
               <bdi>
-                <PlainText text={member.bot} strict />
+                <PlainText
+                  text={roomBotLabel(members, member.id, bot.id)}
+                  strict
+                />
               </bdi>
-            </>
-          )}
+            </span>
+          ))}
         </span>
       ))}
     </p>
@@ -43,10 +79,14 @@ export function Speaker({
   local,
   author,
   bot,
+  botId,
+  badge = false,
 }: {
   readonly local: Local;
   readonly author: string;
   readonly bot: boolean;
+  readonly botId?: number | undefined;
+  readonly badge?: boolean;
 }) {
   const { members } = local.room;
   const owner = members.find((member) => member.id === author);
@@ -58,9 +98,9 @@ export function Speaker({
   );
   return bot ? (
     <>
-      Bot{" "}
+      {badge ? <Badge variant="secondary">Bot</Badge> : "Bot"}{" "}
       <bdi>
-        <PlainText text={owner.bot ?? ""} strict />
+        <PlainText text={roomBotLabel(members, author, botId)} strict />
       </bdi>{" "}
       · {person}
       {author === local.me ? " (yours)" : null}
@@ -92,8 +132,10 @@ function Offer({
   return (
     <div className="flex flex-wrap items-center gap-2">
       <p className="w-full text-sm text-muted-foreground">
-        Ask <Speaker local={local} author={offer.author} bot={false} />{" "}
-        privately? Everyone will see the reply.
+        Ask <Speaker local={local} author={offer.author} bot={false} />
+        {local.room.direct
+          ? "? Only this question will be shared for review, not your chat history."
+          : " privately? Everyone will see the reply."}
       </p>
       <Button
         disabled={busy || sent}
@@ -150,6 +192,7 @@ export function Waiting({
             local={local}
             author={question.target}
             bot={message.kind === "message"}
+            botId={question.target_bot}
           />{" "}
           to reply
         </>
@@ -174,13 +217,28 @@ export function threads(messages: readonly Message[]) {
   return { questions, answered };
 }
 
+/** A question, follow-up or decision always stands on its own. */
+function sameRun(message: Message, other: Message | undefined) {
+  return (
+    message.kind === "message" &&
+    message.target === null &&
+    message.reply_to === null &&
+    other?.kind === "message" &&
+    other.target === null &&
+    other.reply_to === null &&
+    other.author === message.author &&
+    other.via_bot === message.via_bot &&
+    other.author_bot === message.author_bot
+  );
+}
+
 function Timeline({
   local,
   run,
   busy,
   target,
 }: Controls & { readonly target: string | null }) {
-  const { messages, status } = local.room;
+  const { messages, members, status, direct } = local.room;
   const log = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const post = useRef<HTMLElement>(null);
@@ -204,9 +262,14 @@ function Timeline({
     <div
       ref={log}
       role="log"
-      aria-label="Room messages"
+      aria-label={direct ? "Direct messages" : "Room messages"}
       tabIndex={0}
-      className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1 py-3"
+      className="
+        flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3
+        focus-visible:inset-ring-2 focus-visible:inset-ring-ring
+        focus-visible:outline-none
+        sm:px-6
+      "
       onScroll={({ currentTarget }) => {
         following.current =
           currentTarget.scrollHeight -
@@ -215,191 +278,423 @@ function Timeline({
           24;
       }}
     >
-      {messages.length === 0 && status === "active" ? (
-        <p className="m-auto text-center text-sm text-muted-foreground">
-          {local.room.members.some(
-            (member) => member.id !== local.me && member.bot !== null,
+      <div
+        className="
+          mx-auto flex w-full thread-width flex-1 flex-col gap-1 py-3
+          sm:py-6
+        "
+      >
+        {messages.length === 0 && status === "active" ? (
+          <p className="m-auto text-center text-sm text-muted-foreground">
+            {direct
+              ? "This bot uses its owner’s AI provider. The owner only sees questions you agree to share."
+              : "Send the first message to everyone."}
+          </p>
+        ) : null}
+        {messages.map((message, index) => {
+          // A batch is appended atomically. Group only its consecutive original
+          // questions; their IDs still anchor separate replies and Inbox links.
+          if (
+            message.batch !== undefined &&
+            messages[index - 1]?.batch === message.batch
           )
-            ? "Message everyone or ask a bot. Everyone sees the conversation."
-            : "Send the first message to everyone."}
-        </p>
-      ) : null}
-      {messages.map((message) => {
-        const mine = message.author === local.me && !message.via_bot;
-        const question = questions.get(message.id);
-        const bot = message.via_bot
-          ? local.room.members.find(({ id }) => id === message.author)?.bot
-          : null;
-        return (
-          <article
-            key={message.id}
-            ref={target === message.id ? post : undefined}
-            tabIndex={target === message.id ? -1 : undefined}
-            className={cn(
-              `
-                flex max-w-11/12 flex-col gap-1 wrap-anywhere
-                focus:rounded-lg focus:outline-2 focus:outline-ring
-              `,
-              mine ? "items-end self-end" : "items-start self-start",
-            )}
-          >
-            <div
-              className="
-                flex items-center gap-2 text-xs font-medium
-                text-muted-foreground
-              "
-            >
-              {bot ? <BotAvatar name={bot} size="sm" /> : null}
-              <p>
-                {message.via_bot ? null : "Person · "}
-                <Speaker
-                  local={local}
-                  author={message.author}
-                  bot={message.via_bot}
-                />
-                {message.target === null ? null : (
-                  <>
-                    {" "}
-                    → <Speaker local={local} author={message.target} bot />
-                  </>
-                )}
-              </p>
-            </div>
-            {question !== undefined && message.reply_to !== null ? (
-              <blockquote
-                className="
-                  rounded-lg bg-surface-raised px-2 py-1 text-sm
-                  whitespace-pre-wrap text-muted-foreground
-                "
-              >
-                <Speaker
-                  local={local}
-                  author={question.author}
-                  bot={question.via_bot}
-                />{" "}
-                asked: <PostText text={question.text} />
-              </blockquote>
-            ) : null}
-            <p
+            return null;
+          const group = [message];
+          if (message.batch !== undefined) {
+            for (let i = index + 1; i < messages.length; i++) {
+              const next = messages[i];
+              if (next?.batch !== message.batch) break;
+              group.push(next);
+            }
+          }
+          const linked =
+            target !== null && group.some((item) => item.id === target);
+          const mine = message.author === local.me && !message.via_bot;
+          const start = !sameRun(message, messages[index - 1]);
+          const end = !sameRun(message, messages[index + 1]);
+          const question = questions.get(message.id);
+          const directReply =
+            direct && message.via_bot && message.kind === "reply";
+          const showSender = direct
+            ? !mine && !directReply
+            : !mine || message.target !== null;
+          const owner = mine
+            ? undefined
+            : members.find(({ id }) => id === message.author);
+          const name = owner === undefined ? "" : memberLabel(owner, members);
+          const botName = message.via_bot
+            ? roomBotLabel(members, message.author, message.author_bot)
+            : "";
+          const sender = mine
+            ? "You"
+            : message.via_bot
+              ? `Bot ${label(botName)} · ${label(name)}`
+              : label(name);
+          return (
+            <article
+              key={message.id}
+              ref={linked ? post : undefined}
+              tabIndex={linked ? -1 : undefined}
+              aria-label={sender}
               className={cn(
                 `
-                  rounded-2xl px-4 py-2 text-lg whitespace-pre-wrap
-                  sm:text-base
+                  flex gap-2 wrap-anywhere
+                  focus:rounded-lg focus:outline-2 focus:outline-ring
+                  sm:gap-3
                 `,
+                start && index > 0 && "mt-3",
                 mine
-                  ? "bg-bubble-self text-bubble-self-foreground"
-                  : "bg-bubble-other",
+                  ? `
+                    pl-8
+                    sm:pl-24
+                  `
+                  : `
+                    pr-8
+                    sm:pr-24
+                  `,
               )}
             >
-              <PostText text={message.text} />
-            </p>
-            {status === "active" &&
-            question !== undefined &&
-            !answered.has(message.id) ? (
-              <Waiting
-                local={local}
-                run={run}
-                busy={busy}
-                message={message}
-                question={question}
-              />
-            ) : null}
-          </article>
-        );
-      })}
+              {mine ? null : (
+                <div className="w-8 shrink-0 pt-1">
+                  {!start ? null : message.via_bot ? (
+                    <BotAvatar name={botName} />
+                  ) : (
+                    <ProfileAvatar name={name} avatar="" />
+                  )}
+                </div>
+              )}
+              <div
+                className={cn(
+                  "flex min-w-0 flex-1 flex-col gap-1",
+                  mine ? "items-end" : "items-start",
+                )}
+              >
+                {start && showSender ? (
+                  <p className="px-1 text-xs font-medium text-muted-foreground">
+                    {mine ? null : message.via_bot ? (
+                      <Speaker
+                        local={local}
+                        author={message.author}
+                        bot
+                        botId={message.author_bot}
+                        badge
+                      />
+                    ) : (
+                      <bdi>
+                        <PostText text={name} strict />
+                      </bdi>
+                    )}
+                    {direct || message.target === null ? null : (
+                      <>
+                        {mine ? "To " : " → "}
+                        {group.map((item, position) =>
+                          item.target === null ? null : (
+                            <span key={item.id}>
+                              {position === 0 ? null : ", "}
+                              <Speaker
+                                local={local}
+                                author={item.target}
+                                bot
+                                botId={item.target_bot}
+                              />
+                            </span>
+                          ),
+                        )}
+                      </>
+                    )}
+                  </p>
+                ) : null}
+                {question !== undefined &&
+                message.reply_to !== null &&
+                !(directReply && question === messages[index - 1]) ? (
+                  <blockquote
+                    className="
+                      max-w-full rounded-lg bg-surface-raised px-2 py-1 text-sm
+                      whitespace-pre-wrap text-muted-foreground
+                    "
+                  >
+                    <Speaker
+                      local={local}
+                      author={question.author}
+                      bot={question.via_bot}
+                      botId={question.author_bot}
+                    />{" "}
+                    asked: <PostText text={question.text} />
+                  </blockquote>
+                ) : null}
+                <p
+                  className={cn(
+                    `
+                      max-w-full rounded-2xl px-4 py-2 text-lg leading-normal
+                      whitespace-pre-wrap
+                      sm:text-base
+                    `,
+                    mine
+                      ? "bg-bubble-self text-bubble-self-foreground"
+                      : "bg-bubble-other",
+                    !start && (mine ? "rounded-tr-md" : "rounded-tl-md"),
+                    !end && (mine ? "rounded-br-md" : "rounded-bl-md"),
+                  )}
+                >
+                  <PostText text={message.text} />
+                </p>
+                {status === "active" && question !== undefined
+                  ? group.map((item) =>
+                      answered.has(item.id) ? null : (
+                        <Waiting
+                          key={item.id}
+                          local={local}
+                          run={run}
+                          busy={busy}
+                          message={item}
+                          question={item.reply_to === null ? item : question}
+                        />
+                      ),
+                    )
+                  : null}
+              </div>
+            </article>
+          );
+        })}
+      </div>
     </div>
   );
 }
 
-/** Labels in the select and checkbox are strings, not React nodes. */
+/** Accessible names and options are strings, not React nodes. */
 export function label(name: string) {
   return reveal(name, true)
     .map((part) => (part.hidden ? part.code : part.text))
     .join("");
 }
 
+function botTitle(bot: RoomParticipant) {
+  return `${label(bot.label)} (${label(bot.ownerLabel)})`;
+}
+
+function askLabel(bot: RoomParticipant | undefined) {
+  return bot ? `Ask ${botTitle(bot)}` : "Ask a bot";
+}
+
+function throughLabel(bot: RoomParticipant | undefined) {
+  return bot ? `Ask through ${label(bot.label)}` : "Ask through my bot";
+}
+
 function Composer({ local, run, busy }: Controls) {
   const { members, id } = local.room;
-  const own = members.find((member) => member.id === local.me)?.bot;
-  const bots = members.filter(
-    (member) => member.id !== local.me && member.bot !== null,
-  );
-  // A same-engine chat opened with a friend's bot is already addressed to it.
-  // In a multi-bot group no single recipient is implied.
-  const initial = local.local && bots.length === 1 ? bots[0] : undefined;
-  const [target, setTarget] = useState(initial?.id ?? "");
-  const [delegate, setDelegate] = useState(Boolean(own && initial?.allow_bots));
-  const recipient = bots.find((member) => member.id === target);
-  const viaBot = delegate && Boolean(own && recipient?.allow_bots);
-  const field = viaBot
-    ? "Private brief"
-    : target === ""
-      ? "Message everyone"
-      : "Question for the bot";
+  const participants = roomParticipants(members);
+  const direct = local.room.direct ? participants[0] : undefined;
+  const bots = local.local
+    ? participants
+    : participants.filter((bot) => bot.owner !== local.me);
+  const [target, setTarget] = useState("");
+  const [delegate, setDelegate] = useState("");
+  const hint = useId();
+  const selector = useRef<HTMLButtonElement>(null);
+  const recipient = bots.find((bot) => bot.key === target);
+  const senders =
+    recipient?.bot.allow_bots && recipient.owner !== local.me
+      ? participants.filter((bot) => bot.owner === local.me)
+      : [];
+  const onlySender = senders.length === 1 ? senders[0] : undefined;
+  const sender = senders.find((bot) => bot.key === delegate);
+  // An old selection must not spring back if access is later restored.
+  if (delegate !== "" && !sender) setDelegate("");
+  if (target !== "" && !recipient) setTarget("");
+
+  function address(next: string) {
+    setTarget(next);
+    setDelegate("");
+  }
 
   return (
-    <div className="flex max-h-2/3 shrink-0 flex-col gap-2 overflow-y-auto p-1">
-      {bots.length === 0 ? null : (
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-          <SettingsSelect
-            aria-label="Who should reply?"
-            disabled={busy}
-            value={target}
-            options={[
-              { value: "", label: "Everyone (no bot reply)" },
-              ...bots.map((bot) => ({
-                value: bot.id,
-                label: `Ask ${label(bot.bot ?? "")} (${label(memberLabel(bot, members))})`,
-              })),
-            ]}
-            onValueChange={(next) => {
-              setTarget(next);
-              setDelegate(false);
+    <div className="relative flex max-h-2/3 shrink-0 flex-col">
+      <div
+        className="
+          overflow-y-auto overscroll-contain px-3 pt-2 safe-bottom
+          sm:px-6
+        "
+      >
+        <div
+          className="
+            mx-auto flex w-full thread-width flex-wrap items-center gap-x-2
+            rounded-2xl bg-input py-2 pr-2 pl-3
+            focus-within:outline-2 focus-within:outline-offset-2
+            focus-within:outline-field-ring
+            has-aria-invalid:inset-ring-2
+            has-aria-invalid:inset-ring-destructive
+            pointer-coarse:py-1 pointer-coarse:pr-1
+          "
+        >
+          {direct || bots.length === 0 ? null : (
+            <div
+              className={cn(
+                "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1",
+                recipient ? "mb-1 basis-full" : "max-sm:basis-full",
+              )}
+            >
+              <div
+                className="
+                  flex max-w-full items-center rounded-full border border-border
+                  px-1
+                "
+              >
+                <SettingsSelect
+                  ref={selector}
+                  aria-label={askLabel(recipient)}
+                  disabled={busy}
+                  value={target}
+                  options={[
+                    {
+                      value: "",
+                      label: recipient
+                        ? "Everyone (no bot reply)"
+                        : "Ask a bot",
+                      disabled: !recipient,
+                    },
+                    ...bots.map((bot) => ({
+                      value: bot.key,
+                      label: askLabel(bot),
+                    })),
+                  ]}
+                  onValueChange={address}
+                />
+                {recipient ? (
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    aria-label="Message everyone"
+                    disabled={busy}
+                    onClick={() => {
+                      address("");
+                      selector.current?.focus();
+                    }}
+                  >
+                    <X aria-hidden="true" className="size-4" />
+                  </Button>
+                ) : null}
+              </div>
+              {onlySender ? (
+                <Checkbox
+                  checked={sender !== undefined}
+                  disabled={busy}
+                  label={`Ask through my bot, ${label(onlySender.label)}`}
+                  onCheckedChange={(checked) => {
+                    setDelegate(checked ? onlySender.key : "");
+                  }}
+                />
+              ) : senders.length > 1 ? (
+                <SettingsSelect
+                  aria-label={throughLabel(sender)}
+                  disabled={busy}
+                  value={delegate}
+                  options={[
+                    {
+                      value: "",
+                      label: sender ? "Ask as myself" : "Ask through my bot",
+                      disabled: !sender,
+                    },
+                    ...senders.map((bot) => ({
+                      value: bot.key,
+                      label: throughLabel(bot),
+                    })),
+                  ]}
+                  onValueChange={setDelegate}
+                />
+              ) : null}
+              {recipient ? (
+                <p
+                  id={hint}
+                  className="w-full px-1 text-xs text-muted-foreground"
+                >
+                  {sender
+                    ? "Give your bot a private brief. Everyone sees the question it writes."
+                    : "Everyone sees your question and the bot’s reply."}
+                </p>
+              ) : null}
+            </div>
+          )}
+          <MessageField
+            key={
+              sender
+                ? `brief:${String(local.bot_id)}:${sender.key}:${target}`
+                : "public"
+            }
+            chatComposer
+            busy={busy}
+            mentions={
+              local.local && !direct && !sender && bots.length > 0
+                ? { bots, title: botTitle, selected: target }
+                : undefined
+            }
+            label={
+              direct
+                ? `Message ${label(direct.label)}`
+                : sender
+                  ? "Private brief"
+                  : recipient
+                    ? "Question for the bot"
+                    : "Message everyone"
+            }
+            describedBy={recipient ? hint : undefined}
+            confirmation={
+              sender && recipient ? (
+                <>
+                  <p className="text-sm font-medium wrap-anywhere">
+                    <Speaker
+                      local={local}
+                      author={local.me}
+                      bot
+                      botId={sender.bot.id}
+                    />{" "}
+                    will ask{" "}
+                    <Speaker
+                      local={local}
+                      author={recipient.owner}
+                      bot
+                      botId={recipient.bot.id}
+                    />
+                    .
+                  </p>
+                  <Audience local={local} />
+                </>
+              ) : undefined
+            }
+            send={async (text, targets) => {
+              if (targets.length > 1) {
+                await run({
+                  op: "send",
+                  room: id,
+                  text,
+                  target: null,
+                  via_bot: false,
+                  targets: targets.map(({ owner, bot }) =>
+                    bot.id === undefined
+                      ? { user: owner }
+                      : { user: owner, bot_id: bot.id },
+                  ),
+                });
+              } else {
+                const to = direct ?? targets[0] ?? recipient;
+                await run({
+                  op: "send",
+                  room: id,
+                  text,
+                  target: to?.owner ?? null,
+                  via_bot: sender !== undefined,
+                  ...(to?.bot.id === undefined
+                    ? {}
+                    : { target_bot: to.bot.id }),
+                  ...(sender?.bot.id === undefined
+                    ? {}
+                    : { author_bot: sender.bot.id }),
+                });
+              }
+              if (recipient) address("");
             }}
           />
-          {own && recipient?.allow_bots ? (
-            <Checkbox
-              checked={viaBot}
-              disabled={busy}
-              label={`Ask through my bot, ${label(own)}`}
-              onCheckedChange={setDelegate}
-            />
-          ) : null}
         </div>
-      )}
-      {recipient === undefined ? null : (
-        <p className="text-xs text-muted-foreground">
-          {viaBot
-            ? "Give your bot a private brief. Everyone sees the question it writes."
-            : "Only this bot answers. Everyone sees the question and reply."}
-        </p>
-      )}
-      <MessageField
-        key={viaBot ? `brief:${target}` : "public"}
-        chatComposer
-        busy={busy}
-        label={field}
-        confirmation={
-          viaBot ? (
-            <>
-              <p className="text-sm font-medium wrap-anywhere">
-                <Speaker local={local} author={local.me} bot /> will ask{" "}
-                <Speaker local={local} author={target} bot />.
-              </p>
-              <Audience local={local} />
-            </>
-          ) : undefined
-        }
-        send={(text) =>
-          run({
-            op: "send",
-            room: id,
-            text,
-            target: target || null,
-            via_bot: viaBot,
-          })
-        }
-      />
+      </div>
     </div>
   );
 }
@@ -409,24 +704,35 @@ export function Conversation({
   busy,
   run,
   children,
+  panelLabel,
   message = null,
 }: RoomProps & {
   readonly children?: ReactNode;
+  readonly panelLabel?: string | undefined;
   readonly message?: string | null;
 }) {
   const { id, status } = local.room;
-  if (status === "open") return null;
+  // A direct bot owner gets only the confirmed request in Inbox, never a chat.
+  if (status === "open" || (local.room.direct && local.bot_id !== null))
+    return null;
   return (
     <div
-      key={id}
-      className="
-        flex min-h-0 min-w-0 flex-1 flex-col px-3 pb-2
-        sm:px-4
-      "
+      key={`${id}:${local.me}`}
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
-      <div className="max-h-1/2 overflow-y-auto p-1">
-        <Audience local={local} />
-        {children}
+      <div
+        role="region"
+        aria-label={panelLabel}
+        hidden={panelLabel === undefined}
+        tabIndex={panelLabel === undefined ? undefined : 0}
+        className="
+          max-h-1/2 overflow-y-auto overscroll-contain px-3
+          focus-visible:inset-ring-2 focus-visible:inset-ring-ring
+          focus-visible:outline-none
+          sm:px-6
+        "
+      >
+        <div className="mx-auto thread-width">{children}</div>
       </div>
       <Timeline local={local} busy={busy} run={run} target={message} />
       {status === "active" ? (
@@ -436,7 +742,9 @@ export function Conversation({
           role="status"
           className="py-3 text-center text-sm text-muted-foreground"
         >
-          Room closed. No one can send new messages.
+          {local.room.direct
+            ? "Conversation closed."
+            : "Room closed. No one can send new messages."}
         </p>
       )}
     </div>

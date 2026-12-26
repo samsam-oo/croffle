@@ -13,6 +13,8 @@
   log and USER), and [0159](0159-independent-accounts.md) item 1 (one
   optional profile per engine). Extends [0074](0074-flat-chats-folders-and-a-helper-model.md)
   and 0159. The implementation choices below are drafts.
+- Item 4 superseded in part by [0192](0192-share-bots-when-starting-a-chat.md)
+  (proposed): choose newly shared bots in New chat, not on the profile.
 
 ## Context
 

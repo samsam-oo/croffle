@@ -3,27 +3,96 @@
 //! policy, requests and drafts. There are no credentials or HTTP exchanges
 //! between workspaces.
 
-use serde::Serialize;
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use sqlx::{PgConnection, Postgres, Transaction};
 
-use super::super::Local;
-use super::{AppState, Fault, MAX_ROOMS, Member, Message, Timeline, id, policy};
+use super::super::{Local, RoomBot};
+use super::{AppState, Fault, MAX_ROOMS, Member, Message, Publication, Timeline, id, policy};
 
-/// The caller holds the initiating device lock. Lock users in directory
-/// order, as for social changes, to serialize admission and revocation.
+/// Private app turns approve exactly one sending bot and one receiving bot.
 pub(crate) async fn chat(
     state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
-    mut members: Vec<(String, Option<i64>)>,
+    members: Vec<(String, Option<i64>)>,
     bot_id: Option<i64>,
     title: String,
 ) -> Result<String, Fault> {
+    let members = members
+        .into_iter()
+        .map(|(user, bot)| (user, bot.into_iter().collect()))
+        .collect();
+    chat_bots(
+        state,
+        tx,
+        members,
+        bot_id.into_iter().collect(),
+        title,
+        false,
+    )
+    .await
+}
+
+fn dm_key(members: &[(String, Vec<i64>)], direct: bool) -> Result<String, Fault> {
+    if direct {
+        // A shared room can have the same people and bot. Its key always
+        // starts with a member pair, never a string.
+        serde_json::to_string(&("direct", members))
+    } else if members.iter().all(|(_, ids)| ids.len() <= 1) {
+        // Keep the exact key of existing DMs, including null for no bot.
+        let legacy = members
+            .iter()
+            .map(|(user, ids)| (user, ids.first()))
+            .collect::<Vec<_>>();
+        serde_json::to_string(&legacy)
+    } else {
+        serde_json::to_string(members)
+    }
+    .map_err(|_| Fault::Unavailable)
+}
+
+/// The caller holds the initiating device lock. Lock users in directory
+/// order, as for social changes, to serialize admission and revocation.
+pub(crate) async fn chat_bots(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    mut members: Vec<(String, Vec<i64>)>,
+    bot_ids: Vec<i64>,
+    title: String,
+    direct: bool,
+) -> Result<String, Fault> {
+    if direct
+        && (!title.is_empty()
+            || !bot_ids.is_empty()
+            || !matches!(members.as_slice(), [(_, ids)] if ids.len() == 1))
+    {
+        return Err(Fault::Invalid);
+    }
     if !title.is_empty() {
         policy::label(&title, 120)?;
     }
-    members.push((state.accounts.id().await?, bot_id));
+    if !(1..policy::MAX_MEMBERS).contains(&members.len()) {
+        return Err(Fault::Invalid);
+    }
+    members.push((state.accounts.id().await?, bot_ids));
+    if members.iter().map(|(_, ids)| ids.len()).sum::<usize>() > policy::MAX_BOTS {
+        return Err(Fault::Invalid);
+    }
     members.sort_unstable();
+    if members.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(Fault::Invalid);
+    }
+    for (user, ids) in &mut members {
+        ids.sort_unstable();
+        if !policy::valid_id(user)
+            || ids.first().is_some_and(|id| *id <= 0)
+            || ids.windows(2).any(|pair| pair[0] == pair[1])
+        {
+            return Err(Fault::Invalid);
+        }
+    }
     let users: Vec<_> = members.iter().map(|(user, _)| user.as_str()).collect();
     let names: Vec<(String, String)> = sqlx::query_as(
         "SELECT id, name FROM croffle.users WHERE id = ANY($1) AND provisioned AND NOT suspended \
@@ -45,8 +114,29 @@ pub(crate) async fn chat(
     if count != (users.len() * (users.len() - 1) / 2) as i64 {
         return Err(Fault::Forbidden);
     }
+    // A bot number is meaningful only together with its owner. The grant
+    // primary key gives at most one row per other participant for that pair.
+    let (owners, bots): (Vec<_>, Vec<_>) = members
+        .iter()
+        .flat_map(|(owner, ids)| ids.iter().map(move |&id| (owner.as_str(), id)))
+        .unzip();
+    let mut labels: Vec<(String, i64, String)> = sqlx::query_as(
+        "SELECT s.owner_id, s.bot_id, min(s.bot_name) FROM croffle.bot_shares s \
+         JOIN unnest($2::text[], $3::bigint[]) chosen(owner_id, bot_id) \
+           ON chosen.owner_id = s.owner_id AND chosen.bot_id = s.bot_id \
+         WHERE s.friend_id = ANY($1::text[]) GROUP BY s.owner_id, s.bot_id \
+         HAVING count(*) = cardinality($1) - 1 ORDER BY s.bot_id",
+    )
+    .bind(&users)
+    .bind(&owners)
+    .bind(&bots)
+    .fetch_all(&mut **tx)
+    .await?;
+    if labels.len() != bots.len() {
+        return Err(Fault::Forbidden);
+    }
     let dm = if users.len() == 2 {
-        let key = serde_json::to_string(&members).map_err(|_| Fault::Unavailable)?;
+        let key = dm_key(&members, direct)?;
         let existing = sqlx::query_scalar(
             "SELECT id FROM croffle.local_rooms WHERE dm = $1 AND status = 'active' FOR UPDATE",
         )
@@ -72,39 +162,40 @@ pub(crate) async fn chat(
     if full {
         return Err(Fault::Limited);
     }
-    // No workspace lookup by an ID supplied in the request. A bot label
-    // comes from the owner's explicit grant to every other participant.
-    let bots: Vec<_> = members.iter().map(|(_, bot)| *bot).collect();
-    let mut labels: Vec<(String, String)> = sqlx::query_as(
-        "SELECT s.owner_id, min(s.bot_name) FROM croffle.bot_shares s \
-         JOIN unnest($1::text[], $2::bigint[]) chosen(user_id, bot) \
-           ON chosen.user_id = s.owner_id AND chosen.bot = s.bot_id \
-         WHERE s.friend_id = ANY($1) GROUP BY s.owner_id HAVING count(*) = cardinality($1) - 1",
-    )
-    .bind(&users)
-    .bind(&bots)
-    .fetch_all(&mut **tx)
-    .await?;
-    if labels.len() != bots.iter().flatten().count() {
-        return Err(Fault::Forbidden);
-    }
     let mut roster = Vec::with_capacity(users.len());
     for (id, name) in names {
-        let bot = labels
-            .iter()
-            .position(|(owner, _)| *owner == id)
-            .map(|index| labels.swap_remove(index).1);
+        let mut bots: Vec<_> = labels
+            .extract_if(.., |(owner, _, _)| *owner == id)
+            .map(|(_, id, name)| RoomBot {
+                id,
+                name,
+                allow_bots: false,
+            })
+            .collect();
+        let bot = if bots.len() == 1 {
+            bots.pop().map(|bot| bot.name)
+        } else {
+            None
+        };
         roster.push(Member {
             id,
             name,
             bot,
             // Projected separately for each viewer, never an aggregate grant.
             allow_bots: false,
+            bots,
         });
     }
     let title = if title.is_empty() {
-        let names = roster.iter().map(|m| m.name.as_str()).collect::<Vec<_>>();
-        let mut title = names.join(", ");
+        let mut title = if direct {
+            roster
+                .iter()
+                .find_map(|m| m.bot.clone())
+                .ok_or(Fault::Invalid)?
+        } else {
+            let names = roster.iter().map(|m| m.name.as_str()).collect::<Vec<_>>();
+            names.join(", ")
+        };
         title.truncate(title.floor_char_boundary(120));
         title
     } else {
@@ -113,12 +204,13 @@ pub(crate) async fn chat(
     let timeline = Timeline {
         id: id()?,
         title,
+        direct,
         host: roster[0].id.clone(),
         status: "active".into(),
         members: roster,
         messages: Vec::new(),
     };
-    policy::validate(&timeline)?;
+    policy::validate_local(&timeline)?;
     sqlx::query("INSERT INTO croffle.local_rooms (id, dm, timeline) VALUES ($1, $2, $3)")
         .bind(&timeline.id)
         .bind(dm)
@@ -126,15 +218,62 @@ pub(crate) async fn chat(
         .execute(&mut **tx)
         .await?;
     sqlx::query(
-        "INSERT INTO croffle.local_members (room, user_id, bot_id) \
-         SELECT $1, * FROM unnest($2::text[], $3::bigint[])",
+        "INSERT INTO croffle.local_members (room, user_id, bot_id, bot_ids) \
+         SELECT $1, user_id, min(bot_id), \
+                coalesce(array_agg(bot_id ORDER BY bot_id) FILTER (WHERE bot_id IS NOT NULL), '{}') \
+         FROM unnest($2::text[]) AS audience(user_id) \
+         LEFT JOIN unnest($3::text[], $4::bigint[]) chosen(owner_id, bot_id) \
+           ON owner_id = user_id GROUP BY user_id",
     )
     .bind(&timeline.id)
     .bind(&users)
+    .bind(&owners)
     .bind(&bots)
     .execute(&mut **tx)
     .await?;
     Ok(timeline.id)
+}
+
+/// The directory has real IDs even for legacy single-bot members. Match both
+/// halves of each identity before projecting the viewer's own permissions.
+#[derive(Deserialize, sqlx::FromRow)]
+struct Membership {
+    user_id: String,
+    bot_ids: Vec<i64>,
+    allowed: Vec<i64>,
+}
+
+fn project(timeline: &mut Timeline, members: &[Membership]) -> Result<(), Fault> {
+    if timeline.members.len() != members.len() {
+        return Err(Fault::Conflict);
+    }
+    for member in &mut timeline.members {
+        let seat = members
+            .iter()
+            .find(|m| m.user_id == member.id)
+            .ok_or(Fault::Conflict)?;
+        if let [id] = seat.bot_ids.as_slice() {
+            if member.bot.is_none() || !member.bots.is_empty() {
+                return Err(Fault::Conflict);
+            }
+            member.allow_bots = !timeline.direct && seat.allowed.contains(id);
+        } else {
+            if member.bot.is_some()
+                || !member
+                    .bots
+                    .iter()
+                    .map(|b| b.id)
+                    .eq(seat.bot_ids.iter().copied())
+            {
+                return Err(Fault::Conflict);
+            }
+            member.allow_bots = false;
+            for bot in &mut member.bots {
+                bot.allow_bots = seat.allowed.contains(&bot.id);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(sqlx::FromRow)]
@@ -143,7 +282,8 @@ struct Delivery {
     policy: i64,
     bot_id: Option<i64>,
     created: f64,
-    allowed: Vec<String>,
+    #[sqlx(json)]
+    members: Vec<Membership>,
     #[sqlx(json)]
     timeline: Timeline,
 }
@@ -154,9 +294,11 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
     let me = state.accounts.id().await?;
     let deliveries: Vec<Delivery> = sqlx::query_as(
         "SELECT m.version, m.policy, m.bot_id, extract(epoch FROM r.created_at)::float8 AS created, \
-                r.timeline, ARRAY(SELECT s.owner_id FROM croffle.local_members p \
-                   JOIN croffle.bot_shares s ON s.owner_id = p.user_id AND s.bot_id = p.bot_id \
-                   WHERE p.room = m.room AND s.friend_id = m.user_id AND s.allow_bots) AS allowed \
+                r.timeline, (SELECT jsonb_agg(jsonb_build_object( \
+                    'user_id', p.user_id, 'bot_ids', p.bot_ids, 'allowed', ARRAY( \
+                       SELECT s.bot_id FROM croffle.bot_shares s WHERE s.owner_id = p.user_id \
+                       AND s.bot_id = ANY(p.bot_ids) AND s.friend_id = m.user_id AND s.allow_bots))) \
+                    FROM croffle.local_members p WHERE p.room = m.room) AS members \
          FROM croffle.local_members m JOIN croffle.local_rooms r ON r.id = m.room \
          WHERE m.user_id = $1 AND m.delivered < m.version ORDER BY r.created_at",
     )
@@ -164,13 +306,22 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
     .fetch_all(state.accounts.control())
     .await?;
     for mut item in deliveries {
-        for member in &mut item.timeline.members {
-            member.allow_bots = item.allowed.contains(&member.id);
-        }
+        project(&mut item.timeline, &item.members)?;
+        let owner = item
+            .timeline
+            .members
+            .iter()
+            .find(|m| m.id == me)
+            .ok_or(Fault::Conflict)?;
+        let rules: BTreeMap<_, _> = owner
+            .bots
+            .iter()
+            .map(|bot| (bot.id.to_string(), ""))
+            .collect();
         sqlx::query(
             "INSERT INTO croffle.people_rooms AS p \
-             (id, me, bot_id, timeline, local_version, local_policy, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7)) \
+             (id, me, bot_id, timeline, local_version, local_policy, created_at, bot_rules) \
+             VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7), $8) \
              ON CONFLICT (id) DO UPDATE SET timeline = excluded.timeline, \
                local_version = excluded.local_version, local_policy = excluded.local_policy, \
                revision = p.revision + (p.local_policy <> excluded.local_policy)::int \
@@ -183,6 +334,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
         .bind(item.version)
         .bind(item.policy)
         .bind(item.created)
+        .bind(Json(rules))
         .execute(&state.pool)
         .await?;
         sqlx::query(
@@ -202,7 +354,7 @@ pub(super) async fn close(state: &AppState, room: &str) -> Result<(), Fault> {
     sqlx::query(
         "UPDATE croffle.local_rooms SET timeline = jsonb_set(timeline, '{status}', '\"closed\"') \
          WHERE id = $1 AND status = 'active' AND EXISTS (SELECT 1 FROM croffle.local_members \
-         WHERE room = $1 AND user_id = $2)",
+         WHERE room = $1 AND user_id = $2 AND (bot_id IS NULL OR timeline->>'direct' IS NULL))",
     )
     .bind(room)
     .bind(state.accounts.id().await?)
@@ -217,13 +369,20 @@ pub(super) async fn publish(
     state: &AppState,
     tx: &mut PgConnection,
     local: &Local,
-    msg: Message,
+    publication: Publication,
 ) -> Result<(), Fault> {
     if state.accounts.is_primary() {
-        return append(tx, local, msg).await;
+        return append_as(tx, &local.room.id, &local.me, Some(local), publication).await;
     }
     let mut control = state.accounts.control().begin().await?;
-    append(&mut control, local, msg).await?;
+    append_as(
+        &mut control,
+        &local.room.id,
+        &local.me,
+        Some(local),
+        publication,
+    )
+    .await?;
     control.commit().await?;
     Ok(())
 }
@@ -249,60 +408,69 @@ pub(crate) async fn post_question(
     target: String,
     text: String,
 ) -> Result<String, Fault> {
-    let timeline = current(db, room).await?;
     let message = Message::question(author.to_owned(), Some(target), text, true)?;
     let id = message.id.clone();
-    append_as(db, timeline, author, message).await?;
+    append_as(db, room, author, None, Publication::Single(message)).await?;
     Ok(id)
-}
-
-async fn append(db: &mut PgConnection, local: &Local, msg: Message) -> Result<(), Fault> {
-    let timeline = current(db, &local.room.id).await?;
-    // The member's policy epoch also changes on an edit to its grants.
-    // A cached copy or in-flight model result can never authorize itself.
-    sqlx::query_scalar::<_, i64>(
-        "SELECT policy FROM croffle.local_members WHERE room = $1 AND user_id = $2 \
-         AND policy = $3 AND bot_id IS NOT DISTINCT FROM $4 FOR SHARE",
-    )
-    .bind(&local.room.id)
-    .bind(&local.me)
-    .bind(local.local_policy)
-    .bind(local.bot_id)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or(Fault::Conflict)?;
-    append_as(db, timeline, &local.me, msg).await
 }
 
 async fn append_as(
     db: &mut PgConnection,
-    mut timeline: Timeline,
+    room: &str,
     author: &str,
-    msg: Message,
+    local: Option<&Local>,
+    publication: Publication,
 ) -> Result<(), Fault> {
-    if msg.via_bot
-        && let Some(target) = &msg.target
-    {
-        let recipient = timeline
-            .members
-            .iter_mut()
-            .find(|m| &m.id == target)
-            .ok_or(Fault::Invalid)?;
-        recipient.allow_bots = sqlx::query_scalar(
-            "SELECT s.allow_bots FROM croffle.local_members m JOIN croffle.bot_shares s \
-             ON s.owner_id = m.user_id AND s.bot_id = m.bot_id \
-             WHERE m.room = $1 AND m.user_id = $2 AND s.friend_id = $3",
-        )
-        .bind(&timeline.id)
-        .bind(target)
-        .bind(author)
-        .fetch_optional(&mut *db)
-        .await?
-        .ok_or(Fault::Forbidden)?;
+    let mut timeline = current(db, room).await?;
+    if timeline.direct && local.is_none() {
+        // An approved private-turn proposal is for a shared room only.
+        return Err(Fault::Forbidden);
     }
-    if super::append(&mut timeline, author, msg)? {
+    // Revocation and changes to grant rules take the same room lock. Each
+    // selected bot still needs a grant to everyone else, even for a question
+    // from its owner. Only a delegated question needs allow_bots as well.
+    let members: Vec<Membership> = sqlx::query_as(
+        "SELECT m.user_id, m.bot_ids, ARRAY(SELECT s.bot_id FROM croffle.bot_shares s \
+             WHERE s.owner_id = m.user_id AND s.bot_id = ANY(m.bot_ids) \
+              AND s.friend_id = $2 AND s.allow_bots) AS allowed \
+         FROM croffle.local_members m WHERE m.room = $1 \
+           AND (m.user_id <> $2 OR $3::bigint IS NULL \
+                OR (m.policy = $3 AND m.bot_id IS NOT DISTINCT FROM $4)) \
+           AND (SELECT count(*) FROM croffle.bot_shares s \
+                JOIN croffle.local_members p ON p.room = m.room AND p.user_id = s.friend_id \
+                WHERE s.owner_id = m.user_id AND s.bot_id = ANY(m.bot_ids)) \
+               = cardinality(m.bot_ids) * $5 \
+         FOR SHARE OF m",
+    )
+    .bind(room)
+    .bind(author)
+    .bind(local.and_then(|l| l.local_policy))
+    .bind(local.and_then(|l| l.bot_id))
+    .bind(timeline.members.len() as i64 - 1)
+    .fetch_all(&mut *db)
+    .await?;
+    project(&mut timeline, &members)?;
+    let before = timeline.messages.len();
+    match publication {
+        Publication::Single(msg) => {
+            if msg.author != author {
+                return Err(Fault::Forbidden);
+            }
+            policy::append_local(&mut timeline, msg)?;
+        }
+        Publication::Batch(messages) => {
+            if messages.iter().any(|msg| msg.author != author) {
+                return Err(Fault::Forbidden);
+            }
+            policy::append_batch_local(&mut timeline, messages)?;
+        }
+    }
+    if timeline.messages.len() != before {
         for member in &mut timeline.members {
             member.allow_bots = false;
+            for bot in &mut member.bots {
+                bot.allow_bots = false;
+            }
         }
         sqlx::query("UPDATE croffle.local_rooms SET timeline = $2 WHERE id = $1")
             .bind(&timeline.id)
@@ -324,26 +492,37 @@ pub(in crate::people) struct Disclosure {
 pub(in crate::people) async fn disclosure(
     state: &AppState,
     local: &Local,
+    bot: i64,
 ) -> Result<Vec<Disclosure>, Fault> {
     let Some(policy) = local.local_policy else {
         return Ok(Vec::new());
     };
+    let me = state.accounts.id().await?;
+    if me != local.me {
+        return Err(Fault::Forbidden);
+    }
     let rules: Vec<Disclosure> = sqlx::query_as(
         "SELECT s.friend_id, s.rules FROM croffle.local_members m \
          JOIN croffle.local_rooms r ON r.id = m.room \
          JOIN croffle.local_members p ON p.room = m.room AND p.user_id <> m.user_id \
-         JOIN croffle.bot_shares s ON s.owner_id = m.user_id AND s.bot_id = m.bot_id \
+         JOIN croffle.bot_shares s ON s.owner_id = m.user_id AND s.bot_id = $3 \
              AND s.friend_id = p.user_id \
-         WHERE m.room = $1 AND m.user_id = $2 AND m.bot_id = $3 AND m.policy = $4 \
+         WHERE m.room = $1 AND m.user_id = $2 AND $3 = ANY(m.bot_ids) AND m.policy = $4 \
            AND r.status = 'active' ORDER BY s.friend_id",
     )
     .bind(&local.room.id)
-    .bind(state.accounts.id().await?)
-    .bind(local.bot_id)
+    .bind(&me)
+    .bind(bot)
     .bind(policy)
     .fetch_all(state.accounts.control())
     .await?;
-    if rules.len() + 1 != local.room.members.len() {
+    if rules.len() + 1 != local.room.members.len()
+        || !local
+            .room
+            .members
+            .iter()
+            .all(|m| m.id == me || rules.iter().any(|r| r.friend_id == m.id))
+    {
         return Err(Fault::Conflict);
     }
     Ok(rules)
