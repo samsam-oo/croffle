@@ -125,8 +125,8 @@ const BAD_KEY: &str = "key must be one printable ASCII character or Enter, Tab, 
                        Meta+";
 const BAD_NUMBER: &str = "x, y, delta, and index must be integers within range";
 
-const UNCONFIGURED: &str = "the browser is not configured on this node";
-const UNAVAILABLE: &str = "the browser could not start on this node";
+const UNCONFIGURED: &str = "the browser is not configured";
+const UNAVAILABLE: &str = "the browser could not start";
 const SLOW: &str = "the browser did not finish in time; the page may still be loading, so look \
                     at it again";
 const NO_ELEMENT: &str = "that element is not on the page any more; take a new snapshot";

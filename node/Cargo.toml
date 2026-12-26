@@ -15,6 +15,16 @@ path = "src/lib.rs"
 name = "croffle-node"
 path = "src/main.rs"
 
+# The engine's default browser service, for Unix only. Off by default, so
+# that node builds and `cargo install` keep producing `croffle-node` alone.
+[[bin]]
+name = "croffle-browser"
+path = "src/bin/croffle-browser.rs"
+required-features = ["browser-service"]
+
+[features]
+browser-service = []
+
 [dependencies]
 base64 = "0.22.1"
 cap-fs-ext = "4.0.3"
@@ -35,7 +45,7 @@ tokio-tungstenite = { version = "0.29.0", default-features = false, features = [
 url = "2.5.9"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.6", default-features = false, features = ["std", "system"] }
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "std", "system"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = { version = "0.25.0", features = ["catalina", "highsierra"] }
