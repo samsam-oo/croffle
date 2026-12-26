@@ -37,6 +37,8 @@
   [0109](0109-automatic-learning-on-by-default-and-set-per-bot.md)
   (proposed): item 2 also has the operations `learning` and
   `set_learning`.
+- Exception to item 1 in [0160](0160-nightly-dream.md) (proposed):
+  the AI may manage Dream settings but not read Dream ideas.
 - Amended in part by:
   [0118](0118-permission-to-manage-croffle-per-bot.md) (proposed): only a
   bot with the permission "Manage croffle", off by default, may use

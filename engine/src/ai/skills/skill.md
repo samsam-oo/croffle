@@ -44,6 +44,7 @@ fits. `{"op":"list","enabled":false}` shows the disabled ones. When the user
 asks about them, say in plain words what a draft would do, and enable that
 exact version only once they ask for it.
 
-Whether this bot learns skills or notes by itself, after how many steps, and
-whether new skills turn on at once are settings of the user: read and change
-them with `/manage` (`learning`, `set_learning`), only when they ask.
+Whether this bot learns skills or notes by itself, whether and when Dream
+compares chats, how many steps lead to a skill review, and whether new
+skills turn on at once are settings of the user. Read and change them with
+`/manage` (`learning`, `set_learning`), only when they ask.

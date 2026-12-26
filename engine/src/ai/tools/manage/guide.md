@@ -73,7 +73,7 @@ Each `op` with its `body`:
 - `set_ai` `{"bot_id":n,"steps":[{"provider":"codex"|"claude","account_id":n,"model":"…","effort"?:"…","fast"?:true}]}`
 - `set_helper` `{"account_id":n|null,"model":"…"}`
 - `set_approvals` `{"bot_id":n,"approvals":{"commands":m,"computer":m,"channels":m,"soul":m,"skills":m,"schedules":m,"bots":m,"mcp":m,"mcp_setup":m}}`
-- `set_learning` `{"bot_id":n,"learning":{"memory":true|false,"skills":true|false,"skill_steps":n,"auto_enable":true|false}}`
+- `set_learning` `{"bot_id":n,"learning":{"memory":true|false,"skills":true|false,"skill_steps":n,"auto_enable":true|false,"dream":true|false,"dream_hour":n}}`
 
 How they work:
 
@@ -96,17 +96,19 @@ How they work:
   and "MCP setup" under Settings > Bot settings > the bot > Access. Setting
   "Approval mode" there to Auto leaves "MCP setup" as it is: only its own row
   turns it on.
-- `set_learning` needs all four: read `learning` first and change only what the
+- `set_learning` needs all six: read `learning` first and change only what the
   user named. `memory` files lasting facts from quiet direct chats and answered
-  Discord messages in MEMORY and documents and tidies them; `skills` drafts
-  skills after `skill_steps` (3 to 100) successful tool steps in a direct chat
-  or a Discord conversation. Both use extra model calls. On Discord, `memory`
-  learns only where the connection's rules share memory with the sender.
+  Discord messages in MEMORY and documents and tidies them. With `memory` on,
+  `dream` compares chats for patterns and changes once a day at or after
+  `dream_hour` (0 to 23 UTC, default 3). Ideas are for the user alone in Bot
+  settings, not actions. On Discord both reviews need the connection's rules
+  to share memory with the sender. `skills` drafts skills after `skill_steps`
+  (3 to 100) successful tool steps in a direct chat or a Discord conversation.
+  All three reviews use extra model calls.
   `auto_enable` turns a newly learned skill on without asking, only while that
   bot's `skills` approval is `"auto"`; otherwise it stays a disabled draft.
   Proposed updates are always disabled drafts, and skills that already exist
-  stay as they are. Nothing said while `memory` or `skills` is off is learned
-  by it later.
+  stay as they are. A review never learns later from what was said while off.
 
 ## Nodes and devices
 

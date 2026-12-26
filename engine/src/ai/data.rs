@@ -100,16 +100,21 @@
 //!   `invalid`. It is independent of the bot's AI choice and applies from
 //!   the bot's next gated action on; pending approvals stay pending.
 //! - `GET /api/ai/learning` answers `{"bots":[{"bot_id":n,"learning":
-//!   {"memory":true,"skills":true,"skill_steps":10,"auto_enable":true}}]}`,
+//!   {"memory":true,"skills":true,"skill_steps":10,"auto_enable":true,
+//!   "dream":true,"dream_hour":3}}]}`,
 //!   every bot in ID order with its stored `bot.<id>.learning` (see
 //!   [`settings::Learning`]), else these defaults. A stored value that is not
 //!   valid is `unavailable`.
 //! - `POST /api/ai/learning` `{"bot_id":n,"learning":{…}}` stores an
-//!   existing bot's choice, all four fields required and `skill_steps` an
-//!   integer from 3 to 100, and answers `{"ok":true}`; anything else is
-//!   `invalid`. It applies at once: turning `memory` or `skills` off also
-//!   stops a running review from writing, and what was said before either is
-//!   turned on again is never reviewed.
+//!   existing bot's choice, all six fields required, `skill_steps` an integer
+//!   from 3 to 100 and `dream_hour` an integer from 0 to 23 UTC. It answers
+//!   `{"ok":true}`; anything else is `invalid`. Turning a review off also
+//!   stops it from writing and excludes turns before it is on again. Dream
+//!   needs both `memory` and `dream`.
+//! - `GET /api/ai/dreams` answers `{"bots":[{"bot_id":n,"ideas":["…"],
+//!   "expires_at_ms":n}]}` for bots with unexpired ideas, in ID order.
+//!   Expiry is Unix time in milliseconds. Only paired devices can read
+//!   ideas; `/manage` has no operation for them.
 //! - `GET /api/ai/permissions` answers `{"bots":[{"bot_id":n,"permissions":
 //!   {"manage":false}}]}`, every bot in ID order with its stored
 //!   `bot.<id>.permissions` (see [`settings::Permissions`]), else nothing
@@ -587,7 +592,20 @@ struct LearningListing {
 #[serde(deny_unknown_fields)]
 struct SetLearning {
     bot_id: i64,
-    learning: Learning,
+    /// Checked as an object by [`settings::put`], not a positional array.
+    learning: Unique,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct BotDreams {
+    bot_id: i64,
+    ideas: Vec<String>,
+    expires_at_ms: i64,
+}
+
+#[derive(Serialize)]
+struct DreamListing {
+    bots: Vec<BotDreams>,
 }
 
 #[derive(Serialize)]
@@ -785,16 +803,38 @@ pub(crate) async fn set_learning(State(state): State<AppState>, request: Request
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
     };
-    let body: SetLearning = match read_json(request).await {
+    let SetLearning {
+        bot_id,
+        learning: Unique(learning),
+    } = match read_json(request).await {
         Ok(body) => body,
         Err(response) => return response,
     };
-    let key = settings::learning_key(body.bot_id);
-    match store(&state.pool, device, &key, &body.learning).await {
+    let key = settings::learning_key(bot_id);
+    match store(&state.pool, device, &key, &learning).await {
         Ok(()) => {
             state.events.notify();
             respond(StatusCode::OK, &DONE)
         }
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// `GET /api/ai/dreams`.
+pub(crate) async fn dreams(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let listed = async {
+        device(&state, &headers).await?;
+        let bots = sqlx::query_as(
+            "SELECT bot_id, ideas, floor(extract(epoch FROM ideas_until) * 1000)::bigint AS expires_at_ms \
+             FROM croffle.dream_reviews \
+             WHERE ideas_until > now() AND cardinality(ideas) > 0 ORDER BY bot_id",
+        )
+        .fetch_all(&state.pool)
+        .await?;
+        Ok(DreamListing { bots })
+    };
+    match listed.await {
+        Ok(listing) => respond(StatusCode::OK, &listing),
         Err(fault) => http::fault(fault),
     }
 }
