@@ -27,10 +27,25 @@
   right. The rest of this ADR stands.
 - Amended in part by: [0062](0062-mcp-servers-assigned-to-bots.md)
   (proposed): the `commands` category of item 1 also gates every agent
-  `/mcp call` to an MCP server assigned to the bot.
+  `/mcp call` to an MCP server assigned to the bot, and since the proposed
+  [0102](0102-stdio-commands-entered-in-the-app.md) every `/mcp tools` of a
+  server entered as a command.
 - Amended in part by: [0079](0079-browser-for-bots-on-a-node.md)
   (proposed): the `computer` category of item 1 also gates every agent
   `/browser` action.
+- Amended in part by:
+  [0104](0104-the-ai-manages-croffle-itself.md) (proposed): the agent's
+  `/manage` asks for every request, whatever the categories of item 1 say.
+  They keep their meaning for every other action.
+- Amended in part by:
+  [0109](0109-automatic-learning-on-by-default-and-set-per-bot.md)
+  (proposed): the `skills` category of item 1 also decides whether a new
+  learned skill may become active by itself (only on Auto), and the bot's
+  page of item 7 has one more section, "Automatic learning".
+- Amended in part by:
+  [0118](0118-permission-to-manage-croffle-per-bot.md) (proposed): the
+  bot's page of item 7 also has a section "Permissions". It decides whether
+  the bot may use `/manage` at all, and is not an eighth category.
 - Amended in part by:
   [0076](0076-channel-connections-owned-by-one-bot.md) (proposed): the
   `channels` category of item 1 also gates risky `/discord` and `/slack`
@@ -43,6 +58,12 @@
   unchanged" no longer holds. A typed command in a group follows the
   bot it is addressed to (the lead, or a leading mention), and the
   agent's tools there follow the bot running the turn, as anywhere.
+- Amended in part by:
+  [0140](0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
+  (proposed): items 1, 3, 6 and 7 have two more categories, `mcp`, which
+  takes over what 0062, 0070 and 0102 put under `commands`, and `mcp_setup`,
+  which is `manual` whatever the fallback says and is not set by "Approval
+  mode" Auto. The text below is unchanged.
 
 ## Context
 
