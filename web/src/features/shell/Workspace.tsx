@@ -46,6 +46,8 @@ import {
   PrivateRequests,
   usePeople,
 } from "../people/People";
+import { loadPhoto } from "../profile/api";
+import { BotProfile } from "../profile/BotProfile";
 import { archiveIndex, isUnusedPrimary } from "../roster/explorer";
 import { Roster } from "../roster/Roster";
 import { BROWSER, openTo, SCREEN } from "../screen/scopes";
@@ -54,13 +56,16 @@ import { canChangeServer } from "../../server";
 import { Button, cn, useEdgeBack, useWorkspaceShortcut } from "../../ui";
 import { ConnectionStatus } from "./ConnectionStatus";
 import {
+  currentRoute,
   messagePage,
   navigate,
   newChatPage,
   parseRouteId,
+  ProfileContext,
   useBrowserMoved,
   useMessageCursor,
   useNewChatRecipients,
+  useProfileNavigation,
   useRouteParam,
   useViewerRoute,
   viewerPage,
@@ -370,6 +375,42 @@ function pageFor(
   return id ?? (canStart ? "new" : null);
 }
 
+/**
+ * Fetch only the visible direct chat's picture, never its private documents
+ * or the entire roster's photos. A profile change refreshes the roster, so
+ * the bot object changes even for an edit to just the picture.
+ */
+function useChatPhoto(key: string, online: boolean, bot: Bot | null): string {
+  const [loaded, setLoaded] = useState<{
+    key: string;
+    id: number;
+    photo: string;
+  } | null>(null);
+  useEffect(() => {
+    if (bot === null || !online) return;
+    let current = true;
+    void loadPhoto(key, bot.id).then(
+      (photo) => {
+        if (!current) return;
+        setLoaded((held) =>
+          photo === ""
+            ? null
+            : held?.key === key && held.id === bot.id && held.photo === photo
+              ? held
+              : { key, id: bot.id, photo },
+        );
+      },
+      () => {
+        // Keep the last picture, or the name's print, until the next refresh.
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [key, online, bot]);
+  return loaded?.key === key && loaded.id === bot?.id ? loaded.photo : "";
+}
+
 /** An engine error, across the whole workspace until it clears. */
 function Problem({
   tone,
@@ -597,6 +638,16 @@ export function Workspace({
   // The chat in the pane, unless something else stands in its place.
   const selectedId =
     composing || missing || nobody || peoplePane ? null : roomId;
+  const photo = useChatPhoto(
+    engine.key,
+    status === "online",
+    chatVisible && selectedId !== null && active?.room.members.length === 0
+      ? active.bot
+      : null,
+  );
+  const profiles = useProfileNavigation(bots, status === "online");
+  const profileBot = profiles.active;
+  const [revisit, setRevisit] = useState(0);
   // A lost connection is already shown by the strip; other errors still show.
   const problem = engine.error === MESSAGES.unreachable ? null : engine.error;
 
@@ -922,7 +973,7 @@ export function Workspace({
     </Button>
   );
 
-  return (
+  const content = (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <ConnectionStatus status={status} />
       {problem === null ? null : (
@@ -1131,9 +1182,11 @@ export function Workspace({
                 <PrivateRequests people={people} bot={active.bot} bots={bots} />
               ) : null}
               <Conversation
+                key={revisit}
                 engine={engine}
                 room={active.room}
                 bot={chatBot}
+                photo={photo}
                 drafts={drafts.texts}
                 histories={drafts.histories}
                 asking={asking}
@@ -1166,5 +1219,51 @@ export function Workspace({
       </PaneColumns>
       <ChannelApprovals engine={engine} />
     </div>
+  );
+
+  // Replace only the overlay, leaving its caller as the previous page.
+  const leaveForChat = (target: string) => {
+    newBot.forget();
+    navigate("settings", null, "replace");
+    navigate("chat", target, "replace");
+  };
+  return (
+    <ProfileContext value={profiles}>
+      {content}
+      {profileBot === null ? null : (
+        <BotProfile
+          key={profileBot.id}
+          bot={profileBot}
+          engine={engine}
+          canStart={canStart && !newChat.sending && status === "online"}
+          onClose={profiles.close}
+          onSettings={() => {
+            if (currentRoute().settings !== null) {
+              profiles.close();
+            } else {
+              navigate(
+                "settings",
+                `bot-settings/${String(profileBot.id)}`,
+                "replace",
+              );
+            }
+          }}
+          onNewChat={() => {
+            const next = [profileBot.id];
+            newChat.choose(next);
+            setAsked((count) => count + 1);
+            leaveForChat(newChatPage(next));
+          }}
+          onSource={(sessionId, message) => {
+            // A link already in the address might have scrolled out of sight.
+            // Reopen it so the reader seeks and highlights it again.
+            if (routeSession === sessionId && cursor === message) {
+              setRevisit((count) => count + 1);
+            }
+            leaveForChat(messagePage(sessionId, message));
+          }}
+        />
+      )}
+    </ProfileContext>
   );
 }

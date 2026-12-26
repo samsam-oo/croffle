@@ -1,6 +1,7 @@
 # Bot documents: SOUL, USER, MEMORY, search, automatic learning, and agent tools
 
-- Status: engine only, proposed in
+- Status: proposed for the [bot profile](#bot-profile) in
+  [ADR 0166](adr/0166-bot-profile-and-memory-browser.md), for documents in
   [ADR 0031](adr/0031-bot-documents-memory-and-search.md), for the
   built-in memory skill in
   [ADR 0038](adr/0038-built-in-memory-skill.md), and for `/history`,
@@ -43,7 +44,7 @@
   ([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)),
   and only a bot
   with its permission can use it
-- Date: 2026-12-22
+- Date: 2026-12-26
 
 Each bot keeps its notes as **documents** in PostgreSQL: decisions written
 like ADRs, wiki-style knowledge, journal entries, and two special
@@ -51,15 +52,73 @@ documents, **SOUL** (who the bot is) and **MEMORY** (a short summary of
 recent events that points to other documents). One more special
 document, **USER**, belongs to no bot: it is a local account's private
 profile, shared by its bots in direct chats (and, where turned on, in
-[channel answers](channels.md#memory-and-profile)). There is no app UI for
-documents yet; they are used through `POST /api/documents` and the
-agent's `/doc` tool, and tasks and skills, which are documents too,
-through the agent's `/task` and `/skill`. The agent's `/thread`,
+[channel answers](channels.md#memory-and-profile)). The
+[bot profile](#bot-profile) lets you read and correct these notes.
+For general document operations, devices use `POST /api/documents` and
+the agent uses `/doc`. Tasks and skills are documents too, managed by
+the agent with `/task` and `/skill`. The agent's `/thread`,
 `/history`, `/nodes`, `/schedule`, `/bots`, `/room call`, and
 [`/manage`](#agent-tool-manage), with which the AI sets up croffle itself,
 are described here as well, and so is what the engine keeps
 [on its own](#automatic-learning). Security boundaries are in
 [security.md](security.md#bot-documents).
+
+## Bot profile
+
+Select your bot's picture or name at the top of a **direct chat**.
+In **New chat**, choose **Profile** with just that bot selected, even
+before sending your first message. In Settings → Bot settings → the bot →
+General, find Profile and choose **Open profile**.
+
+All three open the same profile, not a copy for that chat. Go back to
+return to where you started, choose **New chat** to open a draft with
+this bot, or go to its settings. Sharing a bot with a
+friend does not give them this view. A shared bot can still use private
+context in a reply; see [security limits](security.md#shared-rooms).
+
+- **About** shows the bot's role and personality, recent notes and any
+  current [Dream ideas](#ideas). **About you** is [USER](#user). A change
+  there affects *all* your bots, not your contact details in People.
+- **Memories** counts documents, not individual facts. **Core memory**
+  is this bot's short [MEMORY](#soul-and-memory). Search for a word,
+  use **Recent** for the latest changes or **By topic** for tags.
+  **Memory map** follows explicit links in either direction. Explore a
+  neighbour to see its connections or open the selected document to read
+  it. A shared tag or a mention in the text does not create a link.
+- **Skills** shows procedures and whether each is enabled. Reading one
+  does not enable it. See [Checking learned skills](#checking-learned-skills).
+- **Activity** shows revisions of visible memories and skills, including
+  edits by hand. It is not a log of model decisions or of Dream runs.
+
+Choose **Edit profile** to change the name, upload or reset the picture,
+edit the bio or change the bot's role and personality. Choose
+**Save changes** to apply them together. The bio and personality use the summary
+and body of [SOUL](#soul-and-memory). You can also ask the bot directly,
+for example “Change your name to Bell and answer in short sentences.”
+The model must make the [edit](#agent-tool-doc); saying it did is not
+proof. Check the profile. This does not rename a Discord or Slack account.
+
+### Check or correct a memory
+
+Open the document. Follow related documents or choose **Sources** to
+jump to a recorded message when one is available. Sources accumulate for
+the whole document. They can be missing, mistaken or about another part
+of the document. They are not citations for a particular line or version.
+**History** lets you compare earlier text with the current version.
+
+Use **Edit** to correct the current text or remove one fact. **Forget**
+affects the whole document. Check what the confirmation says:
+
+- **Archive document** removes an ordinary note from the browser. It does
+  not remove references to it or copies of the same fact in other notes.
+- **Clear memory** clears this bot's core memory, not its other documents.
+- **Clear shared profile** clears About you for every bot in this account.
+
+None is permanent erasure. Versions, source references, chat messages
+and backups can remain. A model can still have the text in a session,
+and the bot can learn the same thing again. Forget does not switch off
+[automatic learning](#settings). If another edit wins, reload the latest
+version and review it before applying your change again.
 
 ## Where things belong
 
@@ -91,11 +150,11 @@ A document belongs to exactly one bot and has:
 
 | Field | Meaning |
 |---|---|
-| `id` | Numeric ID, unique in the engine. |
+| `id` | Numeric ID, unique in this workspace. |
 | `bot_id` | The owning bot; never changes. `null` only for [USER](#user). |
 | `role` | `"soul"`, `"memory"`, `"user"`, or `null` (answers only; set by the engine). |
 | `title` | 1 to 180 characters. |
-| `summary` | Short text, at most 2 KiB (512 bytes for SOUL and MEMORY), empty by default. |
+| `summary` | Short text, at most 2 KiB, empty by default. MEMORY allows 512 bytes. SOUL accepts up to 512 bytes or up to 160 Unicode characters for the bio. |
 | `tags` | At most 32, each at most 64 characters. |
 | `aliases` | At most 16 other names, searched like the title, each at most 180 characters. |
 | `status` | `active` (default), `proposed`, `accepted`, `superseded`, or `archived`. |
@@ -129,21 +188,24 @@ archived or renamed.
   The device, the agent, and [Capture, Dream and
   Consolidation](#automatic-learning) may all edit it.
 
-When SOUL, USER, or MEMORY has content, the engine puts them as one
-`<croffle-context>` block in front of the user's message whenever a
+When SOUL, USER or MEMORY has content or the bot has been explicitly
+renamed, the engine puts one `<croffle-context>` block before the
+user's message whenever a
 Codex or Claude Code session of a direct chat starts (the first turn, a
 fallback to another account, or a retry after a lost session). The
 block is one escaped JSON object, so no document text can break out of
 it, with the string keys `soul`, `user`, and `memory` in that order,
-all present, an empty one as `""`:
+all present, an empty one as `""`. After a rename the final key
+`bot_name` gives the display name as an escaped string, even if all
+three documents are empty. Before a rename the block can look like this:
 
 ```text
 <croffle-context>{"soul":"","user":"The user's name is Minji. The user prefers to be addressed as 대표님. The user prefers short answers.","memory":""}</croffle-context>
 ```
 
-A resumed session gets the block again only when one of the three
-changed since that session last received it, an edit that clears one
-included; it is not restarted for an edit. The session's stamp holds
+A resumed session gets the block again when a version changes. Clearing a
+document and changing the display name both count; a rename advances the
+SOUL version. The session is not restarted for an edit. The session's stamp holds
 the IDs and versions of SOUL, MEMORY, and USER. A session stored before
 documents, or before USER, gets the block once, with the current
 `croffle` tool description, so it learns `/doc` without losing its
@@ -397,6 +459,69 @@ proposed). For a plain answer it reads none.
   lookups for channel messages, if any. Webhooks and other platform bots never
   get app tools.
 
+## Bot profile API
+
+`POST /api/bots/profile` takes one JSON object of at most 128 KiB with
+`bot_id`, `op` and the fields below. Use the same active device key,
+origin and error rules as the [documents API](#http-api). The key
+selects the workspace. `bot_id` must name one of its bots. USER is
+the one exception to document ownership, not to workspace scope.
+
+| `op` | Other fields | Answer |
+|---|---|---|
+| `get` | none | Profile: `name`, `bio`, `photo`, `created_at`, and documents `soul`, `user`, `memory` |
+| `photo` | none | `{"photo":…}` only, for the chat header |
+| `save` | `name`, `bio`, `photo`, `soul` (body text), `version` (from `soul.version`) | Updated profile |
+| `list` | `section` (`memories` or `skills`), `q`, `offset`, `limit`, optional `linked_to` for memories | Page of entries |
+| `activity` | `offset`, `limit` | Page of `{id,title,version,updated_at}` for visible memories and skills, newest change first |
+| `read` | `id`, optional `version` | Document at that version, current by default |
+| `history` | `id`, `offset`, `limit` | Page of `{version,updated_at}`, newest first **including** the current version |
+| `sources` | `id` | `{"items":[…]}` of available source messages |
+| `edit` | `id`, `version`, `content` | Updated document |
+| `forget` | `id`, `version` | `{}` after archiving or clearing as [above](#check-or-correct-a-memory) |
+
+**Identity.** Names follow bot creation rules (1–64 characters, no
+control characters). `photo` is a base64 JPEG without a data URL prefix,
+up to 32 KiB decoded and 256 pixels per side, or `""` for the generated
+picture. `bio` is at most 160 Unicode characters. A longer existing SOUL
+summary shows its first 160 and is preserved if the bio is unchanged.
+`soul` on save is at most 8192 UTF-8 bytes. Even a name or photo change
+uses the SOUL version check. Every SOUL version change sends
+`bot_profile_changed` with the bot ID and no profile data so devices
+can refresh the roster.
+
+**Pages.** `{"total":n,"items":[…]}` with `offset` 0–10000 and `limit`
+1–50. Use `"q":""` for newest first, or [keyword search](#search) with up to
+512 characters and 16 distinct search words. No embeddings are needed.
+`memories` includes non-archived knowledge (including `superseded`) and
+nonempty MEMORY, not skills, tasks, internal archives, USER or SOUL.
+`skills` lists non-archived skill documents. `linked_to` finds neighbours
+in **either** direction, unlike the directional document search filters.
+
+An entry has `id`, `title`, `summary`, `snippet`, `tags`, `updated_at`,
+`version`, `status`, `role` (`memory` or `null`), `links` (visible memory
+neighbours in either direction) and `enabled` (false for non-skills).
+A profile document has the [document fields](#documents) `id`, `title`,
+`content`, `summary`, `tags`, `version`, `role`, `created_at`, `updated_at`,
+`status`, `links` and `backlinks` (the last can be absent on an older
+version), plus `skill` (boolean) and `related` (visible linked memories
+and skills as `{id,title}`). Link lists are filtered. No arbitrary
+metadata, actor details or source events are in that response.
+
+**Access by ID.** The browser can also open USER and an empty MEMORY.
+Skills are read-only. SOUL is part of `get` and `save`, not a target
+for the other operations. `edit` replaces only the body (up to 8 KiB for
+MEMORY and USER, 64 KiB for ordinary documents). `save`, `edit` and
+`forget` require the current version; a stale write gets `409` `conflict`.
+
+**Sources.** Up to 256 recent user or assistant messages from the same
+bot's direct chats, newest first, as `{session_id,cursor,preview,created_at_ms}`.
+Previews are at most 240 characters. Keep the session number and event
+cursor as 64-bit integers. The time is in Unix milliseconds (0 if
+unknown); other timestamps above are ISO strings. No archived chat or
+folder, group, channel post or chat with private notes is offered here.
+These filters do not change the [stored sources](#documents).
+
 ## HTTP API
 
 `POST /api/documents` with `Authorization: Bearer <device key>` of an
@@ -469,6 +594,15 @@ During a chat turn the agent sends the same object without `bot_id` as
 the action of its `croffle` tool: `/doc {"op":"search","q":"release"}`.
 The engine uses the bot of the running turn; the agent cannot name
 another bot. The action is at most 128 KiB.
+
+In a device-initiated private direct chat, the agent may also set
+`bot_name` on an `edit` of its own SOUL, for example
+`/doc {"op":"edit","id":7,"version":2,"bot_name":"Bell","content":"Answer in short sentences."}`
+with the actual SOUL ID and version. The name is explicit, not parsed
+from the body. The same SOUL approval policy applies. This does not give
+the agent the [profile API](#bot-profile-api), or allow a group, channel,
+connected app or background turn to rename the bot in the roster.
+
 
 - Answers are compact JSON of at most 32 KiB. A body (`content`, also in
   `context`) is cut to up to 16 KiB per answer, counted as escaped in
@@ -2344,6 +2478,13 @@ even in the same channel.
 
 #### Ideas
 
+The latest successful review replaces the list. Up to three plain-text
+ideas appear in the bot profile and under "Automatic learning" for up to
+24 hours, without a notification. An idea is not a memory or an instruction.
+
+`GET /api/ai/dreams` returns only bots with visible ideas, in bot ID order.
+`expires_at_ms` is Unix time in milliseconds:
+
 ```json
 {"bots":[{"bot_id":3,"ideas":["Compare the two release checklists."],"expires_at_ms":1798765200000}]}
 ```
@@ -2479,13 +2620,12 @@ reply.
 
 #### Checking learned skills
 
-The app shows neither learned skills nor a notice about a new one. A model
-judged them from requests, replies, and step names only, so look at them
-from time to time:
+There is no notice for a new skill. A model judged the procedure from
+requests, replies and step names only, so check from time to time:
 
-1. Ask the bot which skills it has (`/skill` `{"op":"list"}`), active and
-   disabled, and to show you the text.
-2. Read every step.
+1. Open the [bot profile](#bot-profile) → Skills to see enabled and
+   disabled skills, or ask the bot to list them.
+2. Open a skill and read every step.
 3. Have it disable one that is wrong, or enable a draft that is right. Where
    the bot's "Skills" approval is Manual, the app shows the exact text again
    before it enables one; where it is Auto, it does not ask.
@@ -2625,6 +2765,10 @@ delete them from `.env`.
   that stops Capture and Dream there, not Skill Learning.
 
 ## Verification limits
+
+The profile's conversational rename depends on the model using the right
+tool and interpreting the request correctly. That behavior with real AI
+providers and the profile on physical phones are unverified.
 
 The engine tests cover the API, the agent tool, search, versions, and
 Capture (with shortened timings) against fake `codex` and `claude`

@@ -36,7 +36,9 @@
 //!
 //! Roles: SOUL and MEMORY keep their title and status `active`, hold at most
 //! [`MAX_CONTEXT_BYTES`] of content and [`MAX_CONTEXT_SUMMARY_BYTES`] of
-//! summary. USER is the one row without a bot, read and edited through any
+//! summary (or a full 160-character SOUL bio). A profile change versions
+//! SOUL even if only the roster name or photo changed, without copying a
+//! photo into any document. USER is the one row without a bot, read and edited through any
 //! bot except by the idle reviewer, to which it does not exist: an edit
 //! changes only its content, of at most [`MAX_CONTEXT_BYTES`], and never
 //! gives it links or sources; it is never rechunked, so search never finds
@@ -59,9 +61,9 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use sqlx::types::Json;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 
-use super::Actor;
+use super::{Actor, profile};
 use crate::{Fault, guard};
 
 const MAX_TITLE_CHARS: usize = 180;
@@ -212,7 +214,7 @@ struct LinkRequest {
 }
 
 /// The fields of `create` and `edit`; `id` and `version` only for `edit`.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Change {
     id: Option<i64>,
@@ -245,8 +247,8 @@ struct Current {
 
 /// Answers `context`, `read`, and `history` of `actor` on `bot`'s
 /// documents, and on USER when the actor [`sees_user`].
-pub(super) async fn read(
-    pool: &PgPool,
+pub(super) async fn read<'e>(
+    pool: impl PgExecutor<'e>,
     bot: i64,
     actor: Actor,
     request: Value,
@@ -350,24 +352,31 @@ pub(super) async fn write(
             authorize(actor, Role::Plain)?;
             create(tx, bot, normalize(parse(body)?)?, false).await?
         }
-        "edit" => edit(tx, bot, actor, normalize(parse(body)?)?, None, false).await?,
+        "edit" => {
+            let mut body = body;
+            let mode = if matches!(actor, Actor::Agent { approved: true, .. })
+                && let Some(name) = body
+                    .as_object_mut()
+                    .and_then(|body| body.remove("bot_name"))
+            {
+                Edit::Profile {
+                    name: parse(name)?,
+                    photo: None,
+                }
+            } else {
+                Edit::Document
+            };
+            edit(tx, bot, actor, normalize(parse(body)?)?, None, mode).await?
+        }
         "link" => {
             let request: LinkRequest = parse(body)?;
             let change = Change {
                 id: Some(request.id),
                 version: Some(request.version),
-                title: None,
-                summary: None,
-                tags: None,
-                aliases: None,
-                status: None,
-                metadata: None,
-                content: None,
-                links: None,
-                sources: None,
+                ..Change::default()
             };
             let target = (request.target_id, request.remove.unwrap_or(false));
-            edit(tx, bot, actor, change, Some(target), false).await?
+            edit(tx, bot, actor, change, Some(target), Edit::Document).await?
         }
         _ => return Err(Fault::Invalid),
     };
@@ -404,7 +413,7 @@ pub(super) async fn review(
             generated(&mut change)?;
             create(tx, bot, change, true).await?
         }
-        "edit" => edit(tx, bot, actor, change, None, true).await?,
+        "edit" => edit(tx, bot, actor, change, None, Edit::Review).await?,
         _ => return Err(Fault::Invalid),
     };
     document(tx, id).await
@@ -459,18 +468,51 @@ async fn create(
     Ok(id)
 }
 
+enum Edit {
+    Document,
+    Review,
+    /// A paired device sets the photo; the agent never reads or writes it.
+    Profile {
+        name: String,
+        photo: Option<String>,
+    },
+}
+
+/// A profile save is a single compare-and-set on the bot's actual SOUL.
+pub(super) async fn save_profile(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+    device: i64,
+    soul: i64,
+    save: profile::Save,
+) -> Result<(), Fault> {
+    let change = normalize(Change {
+        id: Some(soul),
+        version: Some(save.version),
+        summary: Some(save.bio),
+        content: Some(save.soul),
+        ..Change::default()
+    })?;
+    let mode = Edit::Profile {
+        name: save.name,
+        photo: Some(save.photo),
+    };
+    edit(tx, bot, Actor::Device(device), change, None, mode).await?;
+    Ok(())
+}
+
 /// Applies `change`, or adds or removes the `(target, remove)` link, to the
 /// document it names when the stored version is still the one it names, and
-/// answers the document's ID; `review` for an edit that [`review`]
-/// generated.
+/// answers the document's ID.
 async fn edit(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
     actor: Actor,
     change: Change,
     target: Option<(i64, bool)>,
-    review: bool,
+    mode: Edit,
 ) -> Result<i64, Fault> {
+    let review = matches!(mode, Edit::Review);
     let (Some(id), Some(version)) = (change.id, change.version) else {
         return Err(Fault::Invalid);
     };
@@ -521,7 +563,15 @@ async fn edit(
     };
     // Only the fields that differ from the stored ones.
     let title = change.title.filter(|v| *v != current.title);
-    let summary = change.summary.filter(|v| *v != current.summary);
+    // A legacy SOUL summary can exceed the profile editor's 160 characters.
+    // Saving an unchanged preview must not silently truncate that summary.
+    let summary = change.summary.filter(|v| {
+        if matches!(mode, Edit::Profile { photo: Some(_), .. }) {
+            v != profile::bio(&current.summary)
+        } else {
+            *v != current.summary
+        }
+    });
     let tags = change.tags.filter(|v| *v != current.tags);
     let aliases = change.aliases.filter(|v| *v != current.aliases);
     let status = change.status.filter(|v| *v != current.status);
@@ -530,18 +580,26 @@ async fn edit(
     let links = links.filter(|v| *v != current.links);
     // SOUL, MEMORY, and USER.
     if current.role != Role::Plain {
-        let summary_bytes = summary.as_ref().map_or(0, String::len);
+        let long_summary = summary.as_ref().is_some_and(|s| {
+            s.len() > MAX_CONTEXT_SUMMARY_BYTES
+                && !(current.role == Role::Soul && profile::fits_bio(s))
+        });
         let content_bytes = content.as_ref().map_or(0, String::len);
-        if title.is_some()
-            || status.is_some()
-            || summary_bytes > MAX_CONTEXT_SUMMARY_BYTES
-            || content_bytes > MAX_CONTEXT_BYTES
+        if title.is_some() || status.is_some() || long_summary || content_bytes > MAX_CONTEXT_BYTES
         {
             return Err(Fault::Invalid);
         }
     }
+    let profile_changed = match mode {
+        Edit::Profile { name, photo } if current.role == Role::Soul => {
+            profile::update_bot(tx, bot, &name, photo.as_deref()).await?
+        }
+        Edit::Profile { .. } => return Err(Fault::Invalid),
+        Edit::Document | Edit::Review => false,
+    };
     let sources = change.sources.unwrap_or_default();
-    let changed = title.is_some()
+    let changed = profile_changed
+        || title.is_some()
         || summary.is_some()
         || tags.is_some()
         || aliases.is_some()

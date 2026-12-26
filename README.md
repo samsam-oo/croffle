@@ -116,10 +116,10 @@ chats but not supplied to private bot groups or automatic reviews, holds
 what the user says about themselves, such as their name and how to
 address them (proposed
 [ADR 0060](docs/adr/0060-one-user-profile-shared-by-every-bot.md)).
-There is no app UI for them yet; devices use
-`POST /api/documents` (proposed
-[ADR 0031](docs/adr/0031-bot-documents-memory-and-search.md), see
-[docs/documents.md](docs/documents.md)). Automated tests use fake CLIs;
+Open a [bot profile](docs/documents.md#bot-profile) to read and correct
+these notes (proposed
+[ADR 0166](docs/adr/0166-bot-profile-and-memory-browser.md)).
+Automated tests use fake CLIs;
 one manual scenario on the full stack with the overlay and real
 signed-in Claude Code and Codex accounts worked before ADR 0090 (not a
 quality benchmark or production). Risky node commands, Computer Use, risky
@@ -216,6 +216,21 @@ docker compose --env-file .env -f deploy/compose.yaml \
 A browser for the bots is another opt-in overlay,
 `deploy/compose.browser.yaml`, without anything to pair or approve; see
 [Browser for bots](#browser-for-bots).
+
+**See what your bot remembers.** Select its name or picture at the top
+of a direct chat, or choose **Profile** in a new chat with just that bot.
+In Settings → Bot settings → the bot → General, choose **Open profile**.
+Choose **Edit profile** to change its name, picture, bio,
+role or personality. In **Memories**, search, browse by topic or follow
+links on the memory map. Open a note to check its history, visit a linked
+conversation when available, or correct the text. **About you** is shared
+by all your bots. Sharing a bot with a friend does not give them this
+profile, though the bot can reveal private details in a reply.
+
+**Forget** archives a note or clears the current text of **Core memory**
+or **About you**. It does not erase chat, sources or earlier versions,
+or stop a bot from learning the same thing again. See
+[what changes](docs/documents.md#check-or-correct-a-memory).
 
 **Bots learn by themselves, and that costs model calls.** Two minutes after
 a direct chat or a [conversation in
@@ -3348,8 +3363,8 @@ tooling defaults.
 - [CONTEXT.md](CONTEXT.md) — project context, glossary, and open questions.
 - [docs/README.md](docs/README.md) — documentation index and architecture
   decision records.
-- [docs/documents.md](docs/documents.md) — bot documents: API, agent
-  tool, search, embedding service, and automatic learning.
+- [docs/documents.md](docs/documents.md) — bot profiles and memories,
+  document APIs, agent tools, search, embeddings and automatic learning.
 
 ## Contributing
 

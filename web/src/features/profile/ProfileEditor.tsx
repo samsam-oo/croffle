@@ -1,0 +1,353 @@
+import { Camera } from "lucide-react";
+import { useId, useImperativeHandle, useRef, useState, type Ref } from "react";
+
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Textarea,
+  cn,
+} from "../../ui";
+import { BotAvatar } from "../bots/BotAvatar";
+import { byteLength } from "../chat/text";
+import { RequestError } from "../connection/http";
+import { loadProfile, profileProblem, saveProfile, type Profile } from "./api";
+import { profilePhoto } from "./photo";
+
+const PERSONALITY_BYTES = 8192;
+
+/** The draft and the version it came from stay together even when a live
+ * reload changes the profile behind the form. Only a deliberate reload
+ * replaces the draft. */
+export function ProfileEditor({
+  ref,
+  engineKey,
+  botId,
+  profile,
+  onCancel,
+  onSaved,
+  onReload,
+}: {
+  readonly ref: Ref<() => void>;
+  readonly engineKey: string;
+  readonly botId: number;
+  readonly profile: Profile;
+  readonly onCancel: () => void;
+  readonly onSaved: (profile: Profile) => void;
+  readonly onReload: (profile: Profile) => void;
+}) {
+  const [base, setBase] = useState(profile);
+  const [name, setName] = useState(profile.name);
+  const [bio, setBio] = useState(profile.bio);
+  const [soul, setSoul] = useState(profile.soul.content);
+  const [photo, setPhoto] = useState(profile.photo);
+  const [busy, setBusy] = useState<"photo" | "save" | "reload" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [refused, setRefused] = useState(false);
+  const [discard, setDiscard] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const nameId = useId();
+  const bioId = useId();
+  const soulId = useId();
+  const trimmed = name.trim();
+  const dirty =
+    trimmed !== base.name ||
+    bio.trim() !== base.bio ||
+    soul !== base.soul.content ||
+    photo !== base.photo;
+  const stale = refused || base.soul.version !== profile.soul.version;
+  const nameProblem = !trimmed
+    ? "Enter a name."
+    : Array.from(trimmed).length > 64
+      ? "Use at most 64 characters."
+      : /\p{Cc}/u.test(trimmed)
+        ? "Remove control characters."
+        : null;
+  const bioSize = Array.from(bio).length;
+  const soulSize = byteLength(soul);
+  const disabled =
+    busy !== null ||
+    stale ||
+    !dirty ||
+    nameProblem !== null ||
+    bioSize > 160 ||
+    soulSize > PERSONALITY_BYTES;
+
+  function cancel() {
+    if (busy === "save" || busy === "reload") return;
+    if (dirty) setDiscard(true);
+    else onCancel();
+  }
+  useImperativeHandle(ref, () => cancel);
+
+  async function choose(file: File) {
+    setBusy("photo");
+    setError(null);
+    try {
+      setPhoto(await profilePhoto(file));
+    } catch {
+      setError(
+        "Could not use that photo. Choose a JPEG, PNG or WebP up to 16 MB.",
+      );
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function reload() {
+    setBusy("reload");
+    setError(null);
+    try {
+      const latest = await loadProfile(engineKey, botId);
+      setName(latest.name);
+      setBio(latest.bio);
+      setSoul(latest.soul.content);
+      setPhoto(latest.photo);
+      setBase(latest);
+      setRefused(false);
+      onReload(latest);
+    } catch (reason) {
+      setError(profileProblem(reason));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function submit() {
+    setBusy("save");
+    setError(null);
+    try {
+      const saved = await saveProfile(engineKey, botId, {
+        name: trimmed,
+        bio: bio.trim(),
+        soul,
+        photo,
+        version: base.soul.version,
+      });
+      onSaved(saved);
+    } catch (reason) {
+      if (reason instanceof RequestError && reason.status === 409) {
+        setRefused(true);
+      } else {
+        setError(profileProblem(reason));
+      }
+      setBusy(null);
+    }
+  }
+
+  return (
+    <form
+      className="flex min-h-0 flex-1 flex-col"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!disabled) void submit();
+      }}
+    >
+      <div
+        className="
+          flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain
+          px-5 py-4
+        "
+      >
+        <div className="flex items-center gap-4">
+          <BotAvatar name={trimmed || base.name} photo={photo} size="xl" />
+          <div className="flex min-w-0 flex-col items-start gap-1">
+            <Input
+              type="file"
+              ref={picker}
+              className="hidden"
+              aria-label="Upload photo"
+              accept="image/jpeg,image/png,image/webp"
+              disabled={busy !== null}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (file) void choose(file);
+              }}
+            />
+            <Button
+              variant="secondary"
+              disabled={busy !== null}
+              onClick={() => {
+                picker.current?.click();
+              }}
+            >
+              <Camera aria-hidden="true" className="size-4" />
+              {busy === "photo" ? "Preparing…" : "Change photo"}
+            </Button>
+            {photo === "" ? (
+              <p className="text-xs text-muted-foreground">
+                Generated from the bot’s name
+              </p>
+            ) : (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy !== null}
+                onClick={() => {
+                  setPhoto("");
+                  setError(null);
+                }}
+              >
+                Reset photo
+              </Button>
+            )}
+          </div>
+        </div>
+        <div className="flex flex-col gap-2">
+          <label htmlFor={nameId} className="text-sm font-medium">
+            Bot name
+          </label>
+          <Input
+            id={nameId}
+            autoComplete="off"
+            value={name}
+            readOnly={busy === "save" || busy === "reload"}
+            aria-invalid={nameProblem !== null}
+            aria-describedby={
+              nameProblem === null ? undefined : `${nameId}-error`
+            }
+            onChange={(event) => {
+              setName(event.target.value);
+            }}
+          />
+          {nameProblem !== null && (
+            <p id={`${nameId}-error`} className="text-xs text-destructive">
+              {nameProblem}
+            </p>
+          )}
+        </div>
+        <div className="flex flex-col gap-2">
+          <label htmlFor={bioId} className="text-sm font-medium">
+            Bio
+          </label>
+          <Input
+            id={bioId}
+            autoComplete="off"
+            value={bio}
+            readOnly={busy === "save" || busy === "reload"}
+            placeholder="A short introduction"
+            aria-invalid={bioSize > 160}
+            aria-describedby={`${bioId}-count`}
+            onChange={(event) => {
+              setBio(event.target.value);
+            }}
+          />
+          <p
+            id={`${bioId}-count`}
+            className={cn(
+              "text-right text-xs tabular-nums",
+              bioSize > 160 ? "text-destructive" : "text-muted-foreground",
+            )}
+          >
+            {bioSize} / 160 characters
+          </p>
+        </div>
+        <div className="flex flex-col gap-2">
+          <label htmlFor={soulId} className="text-sm font-medium">
+            Role and personality
+          </label>
+          <Textarea
+            id={soulId}
+            value={soul}
+            rows={6}
+            className="max-h-full"
+            readOnly={busy === "save" || busy === "reload"}
+            placeholder="Describe what this bot does and how it should respond."
+            aria-invalid={soulSize > PERSONALITY_BYTES}
+            aria-describedby={`${soulId}-hint`}
+            onChange={(event) => {
+              setSoul(event.target.value);
+            }}
+          />
+          <p
+            id={`${soulId}-hint`}
+            className="
+              flex flex-wrap justify-between gap-2 text-xs text-muted-foreground
+            "
+          >
+            <span>Guides this bot in every chat.</span>
+            <span
+              className={cn(
+                "tabular-nums",
+                soulSize > PERSONALITY_BYTES && "text-destructive",
+              )}
+            >
+              {soulSize.toLocaleString()} / {PERSONALITY_BYTES.toLocaleString()}{" "}
+              bytes
+            </span>
+          </p>
+        </div>
+      </div>
+      <div className="flex shrink-0 flex-col gap-3 px-5 pt-3">
+        {stale && busy !== "save" && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center gap-2 text-sm"
+          >
+            <p>
+              This profile changed elsewhere. Your edits haven’t been saved.
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy !== null}
+              onClick={() => {
+                void reload();
+              }}
+            >
+              Discard and reload
+            </Button>
+          </div>
+        )}
+        {error !== null && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button
+            variant="ghost"
+            disabled={busy === "save" || busy === "reload"}
+            onClick={cancel}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" disabled={disabled}>
+            {busy === "save" ? "Saving…" : "Save changes"}
+          </Button>
+        </div>
+      </div>
+      {discard && (
+        <Dialog open onOpenChange={setDiscard}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Discard changes?</DialogTitle>
+              <DialogDescription>
+                Changes to this bot’s profile haven’t been saved.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setDiscard(false);
+                }}
+              >
+                Keep editing
+              </Button>
+              <Button variant="destructive" onClick={onCancel}>
+                Discard changes
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </form>
+  );
+}

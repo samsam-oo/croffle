@@ -1284,6 +1284,16 @@ describe("event stream", () => {
     });
   });
 
+  it("shows a renamed bot after a profile change without changing its chat", async () => {
+    const { state, socket } = await online();
+    const chat = state().tree?.chats[0];
+    route("GET", "/api/bots", 200, `[{"id":1,"name":"Scout","session_id":1}]`);
+    socket.receive(event(1n, "bot_profile_changed", { sessionId: 0n }));
+    await settle();
+    expect(state().bots).toEqual([{ id: 1, name: "Scout", sessionId: 1n }]);
+    expect(state().tree?.chats[0]).toEqual(chat);
+  });
+
   it("replays from the start when the engine has a shorter log", async () => {
     const { state, socket } = await online([
       event(1n, "user"),

@@ -1493,6 +1493,11 @@
   }
 }
 
+/* A reading pane beside the workspace, full width below md. */
+@utility side-sheet-width {
+  max-width: 30rem;
+}
+
 /*
  * The dialogs that add an MCP server or an integration: 448px wide, or the
  * width a narrow screen leaves. Bound to the panel, so it outweighs the

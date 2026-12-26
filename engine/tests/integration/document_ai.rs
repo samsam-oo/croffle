@@ -1009,6 +1009,80 @@ async fn soul_changes_apply_in_auto_mode() {
     env.finish().await;
 }
 
+/// The profile and assistant share SOUL. Only a deliberate field, not a
+/// phrase in the document, renames the bot. The approval covers both.
+#[tokio::test(flavor = "multi_thread")]
+async fn profile_rename_and_personality_take_effect_together() {
+    let env = Env::start_in("claude", ApprovalMode::Manual).await;
+    let (soul, _) = env.context(env.bot).await;
+    let path = "/api/bots/profile";
+    let before = env.post(path, &json!({"op":"get","bot_id":env.bot})).await;
+    let before: Value = serde_json::from_str(&before.body).expect("profile");
+    let request = json!({"op":"save","bot_id":env.bot,"name":before["name"],"version":1,
+        "bio":"Translator","soul":"My name is a detail in this text.","photo":""});
+    let saved = env.post(path, &request).await;
+    assert_eq!(saved.status, 200, "{saved:?}");
+    assert_eq!(
+        env.chat.list(env.device).await.expect("roster")[0].name,
+        before["name"]
+    );
+    let edit = doc(json!({"op":"edit","id":soul,"version":2,"bot_name":"Swift",
+        "content":"Your name is Swift. Translate to Korean."}));
+    env.fakes.plan("claude", TOKEN_A, "tools");
+    env.fakes.actions(std::slice::from_ref(&edit));
+    for accept in [false, true] {
+        let cursor = env.latest().await;
+        let task = env.spawn(env.session, "Call yourself Swift and translate to Korean.");
+        let pending = env
+            .wait_for(cursor, env.session, "approval_requested")
+            .await;
+        assert_eq!(pending.text, edit);
+        assert_eq!(
+            env.chat.list(env.device).await.expect("roster")[0].name,
+            before["name"]
+        );
+        assert!(matches!(
+            env.chat
+                .decide(env.other, pending.approval_id, accept)
+                .await,
+            Ok(None)
+        ));
+        tokio::time::timeout(WAIT, task)
+            .await
+            .expect("turn ends")
+            .expect("joined")
+            .expect("sent");
+        let current = env.post(path, &json!({"op":"get","bot_id":env.bot})).await;
+        let profile: Value = serde_json::from_str(&current.body).expect("current profile");
+        let events = env.after(cursor).await;
+        let notices: Vec<_> = events
+            .iter()
+            .filter(|e| e.kind == "bot_profile_changed")
+            .collect();
+        if accept {
+            assert_eq!(profile["name"], "Swift");
+            assert_eq!(profile["soul"]["version"], 3);
+            assert_eq!(
+                profile["soul"]["content"],
+                "Your name is Swift. Translate to Korean."
+            );
+            assert_eq!(profile["bio"], "Translator");
+            assert_eq!(notices.len(), 1);
+            assert_eq!((notices[0].bot_id, notices[0].text.as_str()), (env.bot, ""));
+        } else {
+            assert_eq!(profile["name"], before["name"]);
+            assert_eq!(profile["soul"]["version"], 2);
+            assert!(notices.is_empty());
+        }
+    }
+    env.fakes.plan("claude", TOKEN_A, "reply");
+    env.say(env.session, "Who are you?").await;
+    let prompt = env.prompt("claude");
+    assert!(prompt.contains(r#""bot_name":"Swift""#), "{prompt}");
+    assert!(prompt.contains("Translate to Korean."), "{prompt}");
+    env.finish().await;
+}
+
 /// MEMORY written by the agent or by a device reaches the next message of
 /// the bot's resumed session and of a new provider session, once per
 /// change; another bot's sessions never see it, and a bot whose documents

@@ -26,6 +26,7 @@ export {
   DialogFooter,
   DialogHeader,
   ImageDialogContent,
+  SideSheetContent,
   DialogTitle,
   DialogTrigger,
   type BottomSheetContentProps,

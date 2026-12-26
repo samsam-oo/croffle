@@ -8,6 +8,7 @@ import {
   useCleanAddress,
   useMessageCursor,
   useNewChatRecipients,
+  useProfileNavigation,
   useRouteParam,
   useViewerRoute,
   viewerPage,
@@ -248,6 +249,29 @@ describe("a chat page behind Settings", () => {
     window.dispatchEvent(new PopStateEvent("popstate"));
     expect(window.history.state).toEqual(clean);
     expect(address()).toBe("/settings/devices");
+  });
+});
+
+describe("an open bot profile", () => {
+  it("keeps the caller's message behind settings without reopening on a new pairing", () => {
+    const bot = { id: 7, name: "Scout", sessionId: 21n };
+    const page = openAt("/chats/21/messages/5");
+    act(() => {
+      navigate("settings", "bot-settings/7");
+    });
+    const first = renderHook(() => useProfileNavigation([bot], true));
+    act(() => {
+      first.result.current.show(7);
+    });
+    expect(first.result.current.active).toBe(bot);
+    expect(address()).toBe("/settings/bot-settings/7");
+    expect(page.current.cursor).toBe(5n);
+
+    first.unmount();
+    const next = renderHook(() =>
+      useProfileNavigation([{ ...bot, name: "Maple" }], true),
+    );
+    expect(next.result.current.active).toBeNull();
   });
 });
 

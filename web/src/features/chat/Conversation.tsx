@@ -1,5 +1,6 @@
 import {
   ArrowDown,
+  ChevronDown,
   CircleAlert,
   Copy,
   Link2,
@@ -9,6 +10,7 @@ import {
 } from "lucide-react";
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -27,6 +29,7 @@ import { useScreenshots, type Shot } from "../screen/shots";
 import {
   messageUrl,
   navigate,
+  ProfileContext,
   useMessageCursor,
   useRouteParam,
 } from "../shell/navigation";
@@ -285,6 +288,7 @@ function Entry({
   item,
   tools,
   bot,
+  photo,
   speaker,
   nameOf,
   labels,
@@ -307,6 +311,7 @@ function Entry({
   /** The tool calls shown as one group, `item` the first; else empty. */
   readonly tools: readonly Tool[];
   readonly bot: Bot;
+  readonly photo: string;
   /** The bot of the chat with this ID: the one asked or answering. */
   readonly speaker: (botId: bigint) => Bot;
   /** What that bot is called, told apart from others of the same name. */
@@ -451,6 +456,7 @@ function Entry({
         <Reply
           reply={item}
           bot={group ? speaker(item.botId) : bot}
+          photo={photo}
           name={group ? nameOf(item.botId) : bot.name}
           accounts={accounts}
           engine={engine}
@@ -484,7 +490,7 @@ function Entry({
             effect="fade"
             className="w-8 shrink-0 pt-1"
           >
-            {start ? <BotAvatar name={by.name} /> : null}
+            {start ? <BotAvatar name={by.name} photo={photo} /> : null}
           </Arrival>
           <Arrival
             arriving={arriving}
@@ -560,7 +566,7 @@ function Entry({
                 `,
             )}
           >
-            {start ? <BotAvatar name={by.name} /> : null}
+            {start ? <BotAvatar name={by.name} photo={photo} /> : null}
           </Arrival>
           {/* A group of calls never moves as it first shows. */}
           <Arrival
@@ -688,6 +694,7 @@ function Entry({
 export function Conversation({
   engine,
   bot,
+  photo = "",
   room,
   drafts,
   histories,
@@ -704,6 +711,8 @@ export function Conversation({
   readonly engine: Engine;
   /** The direct chat's bot, or the group's lead, with the chat's session. */
   readonly bot: Bot;
+  /** The visible direct chat's photo; empty for groups. */
+  readonly photo?: string;
   /** The chat shown; absent, the bot's own chat without a title. */
   readonly room?: ChatRoom | undefined;
   /** Unsent drafts by session, kept above the chat for this page only. */
@@ -733,6 +742,8 @@ export function Conversation({
   readonly visible?: boolean;
 }) {
   const headingId = useId();
+  const subtitleId = useId();
+  const profiles = useContext(ProfileContext);
   const scroller = useRef<HTMLDivElement>(null);
   const runway = useRef<HTMLDivElement>(null);
   const log = useRef<HTMLDivElement>(null);
@@ -1493,6 +1504,17 @@ export function Conversation({
       </Button>
     ) : null;
 
+  const statusLine =
+    status === null ? null : (
+      <span className="flex max-w-full shrink-0 items-center gap-2">
+        <span
+          aria-hidden="true"
+          className={cn("h-2 w-2 shrink-0 rounded-full", status.dot)}
+        />
+        <span className="truncate">{status.label}</span>
+      </span>
+    );
+
   return (
     <section
       aria-labelledby={headingId}
@@ -1518,49 +1540,88 @@ export function Conversation({
           "
         >
           {navigation}
-          {/* A phone keeps the width for the name and status. */}
-          <span
-            className="
-              flex
-              sm:hidden
-            "
-          >
-            {group ? <GroupAvatar /> : <BotAvatar name={bot.name} />}
-          </span>
-          <span
-            className="
-              hidden
-              sm:flex
-            "
-          >
-            {group ? (
-              <GroupAvatar size="lg" />
-            ) : (
-              <BotAvatar name={bot.name} size="lg" />
-            )}
-          </span>
-          {/* Takes the free width, so the actions keep their own and sit at
-              the end; a long name truncates first. */}
-          <div className="flex min-w-0 flex-1 flex-col">
-            <h2
-              id={headingId}
-              className="truncate text-lg font-semibold text-foreground"
-            >
-              {group ? title : bot.name}
-            </h2>
-            {/* The chat's title beside its bot, or who takes part in a group.
-                On a phone too narrow for both, the status goes below. */}
-            {participants !== undefined || room !== undefined ? (
-              <div
+          {participants === undefined ? (
+            <h2 id={headingId} aria-label={bot.name} className="min-w-0 flex-1">
+              <Button
+                variant="ghost"
+                aria-label={`Open profile for ${bot.name}`}
+                aria-describedby={
+                  room === undefined && status === null ? undefined : subtitleId
+                }
+                aria-haspopup="dialog"
+                disabled={!profiles?.online}
+                onClick={(event) => {
+                  event.currentTarget.focus({ preventScroll: true });
+                  profiles?.show(bot.id);
+                }}
                 className="
-                  flex min-w-0 items-center gap-x-2 text-xs
-                  text-muted-foreground
-                  max-sm:flex-wrap
+                  -mx-1 max-w-full gap-2 rounded-xl px-1 text-left
+                  text-foreground
+                  disabled:opacity-100
+                  sm:gap-3
                 "
               >
-                {participants === undefined ? (
-                  <span className="truncate">{title}</span>
-                ) : (
+                <BotAvatar name={bot.name} photo={photo} size="header" />
+                <span className="flex min-w-0 flex-col">
+                  <span className="flex items-center gap-1">
+                    <span className="truncate text-lg font-semibold">
+                      {bot.name}
+                    </span>
+                    <ChevronDown
+                      aria-hidden="true"
+                      className="size-4 shrink-0 text-muted-foreground"
+                    />
+                  </span>
+                  {room === undefined && status === null ? null : (
+                    <span
+                      id={subtitleId}
+                      className="
+                        flex min-w-0 items-center gap-x-2 text-xs font-normal
+                        text-muted-foreground
+                        max-sm:flex-wrap
+                      "
+                    >
+                      {room === undefined ? null : (
+                        <span className="truncate">{title}</span>
+                      )}
+                      {statusLine}
+                    </span>
+                  )}
+                </span>
+              </Button>
+            </h2>
+          ) : (
+            <>
+              <span
+                className="
+                  flex
+                  sm:hidden
+                "
+              >
+                <GroupAvatar />
+              </span>
+              <span
+                className="
+                  hidden
+                  sm:flex
+                "
+              >
+                <GroupAvatar size="lg" />
+              </span>
+              <div className="flex min-w-0 flex-1 flex-col">
+                <h2
+                  id={headingId}
+                  className="truncate text-lg font-semibold text-foreground"
+                >
+                  {title}
+                </h2>
+                <div
+                  className="
+                    flex min-w-0 items-center gap-x-2 text-xs
+                    text-muted-foreground
+                    max-sm:flex-wrap
+                  "
+                >
                   <ul
                     aria-label="Participants"
                     className="flex min-w-0 gap-2 overflow-hidden"
@@ -1572,36 +1633,11 @@ export function Conversation({
                       </li>
                     ))}
                   </ul>
-                )}
-                {/* The status keeps its room before the names, cut only when
-                    it alone is wider than the line. */}
-                {status === null ? null : (
-                  <span className="flex max-w-full shrink-0 items-center gap-2">
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "h-2 w-2 shrink-0 rounded-full",
-                        status.dot,
-                      )}
-                    />
-                    <span className="truncate">{status.label}</span>
-                  </span>
-                )}
+                  {statusLine}
+                </div>
               </div>
-            ) : status === null ? null : (
-              <p
-                className="
-                  flex items-center gap-2 text-xs text-muted-foreground
-                "
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn("h-2 w-2 shrink-0 rounded-full", status.dot)}
-                />
-                <span className="truncate">{status.label}</span>
-              </p>
-            )}
-          </div>
+            </>
+          )}
           {actions}
         </header>
       </div>
@@ -1765,7 +1801,11 @@ export function Conversation({
                       >
                         {participants === undefined ? (
                           <>
-                            <BotAvatar name={bot.name} size="lg" />
+                            <BotAvatar
+                              name={bot.name}
+                              size="lg"
+                              photo={photo}
+                            />
                             <span
                               className="
                                 absolute -top-3 -right-5 flex gap-1 rounded-full
@@ -1842,6 +1882,7 @@ export function Conversation({
                         nameOf={nameOf}
                         labels={labels}
                         group={group}
+                        photo={photo}
                         participants={participants}
                         accounts={accountLabels}
                         engine={engine}

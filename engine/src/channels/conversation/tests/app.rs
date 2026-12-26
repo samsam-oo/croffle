@@ -884,7 +884,20 @@ async fn discord_doc_tools_remember_facts_and_identity_without_exposing_other_pr
             "content": "overwritten by another profile",
         }),
     );
-    live.look_up(&[DOC_CONTEXT, &memory_edit, &soul_edit, &foreign_edit]);
+    let original_name = bot_name(&live.db.pool, live.c.config.owner)
+        .await
+        .expect("owner");
+    let rename = format!(
+        "/doc {}",
+        json!({"op":"edit","id":soul_id,"version":soul_version + 1,"bot_name":"Bell"}),
+    );
+    live.look_up(&[
+        DOC_CONTEXT,
+        &memory_edit,
+        &soul_edit,
+        &foreign_edit,
+        &rename,
+    ]);
     let first = Incoming {
         id: "601".to_owned(),
         room: GUILD_ROOM.to_owned(),
@@ -902,7 +915,14 @@ async fn discord_doc_tools_remember_facts_and_identity_without_exposing_other_pr
         .expect("process explicit Discord memory request");
     assert_eq!(live.modes(), ["scoped"]);
     let replies = live.replies();
-    assert_eq!(replies.len(), 4);
+    assert_eq!(replies.len(), 5);
+    assert!(replies[4].is_err(), "a channel cannot rename the bot");
+    assert_eq!(
+        bot_name(&live.db.pool, live.c.config.owner)
+            .await
+            .expect("owner"),
+        original_name
+    );
     let context: Value =
         serde_json::from_str(replies[0].as_ref().expect("context")).expect("context JSON");
     assert_eq!(context["memory"]["id"], memory_id);

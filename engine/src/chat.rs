@@ -472,11 +472,7 @@ impl Chat {
         name: &str,
         ai: Option<BotModel>,
     ) -> Result<i64, Fault> {
-        let name = name.trim();
-        let chars = name.chars().count();
-        if chars == 0 || chars > MAX_NAME_CHARS || name.chars().any(char::is_control) {
-            return Err(Fault::Invalid);
-        }
+        let name = bot_name(name)?;
         self.active(device).await?;
         let mut tx = self.roster().await?;
         let bots: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.bots")
@@ -1870,6 +1866,15 @@ fn parse<'a>(
         return Err(Fault::Invalid);
     }
     Ok(request)
+}
+
+/// The same one-line name at creation and on a later profile change.
+pub(crate) fn bot_name(name: &str) -> Result<&str, Fault> {
+    let name = name.trim();
+    if !(1..=MAX_NAME_CHARS).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return Err(Fault::Invalid);
+    }
+    Ok(name)
 }
 
 /// Checks chat text before anything is stored: `Invalid` when empty, too

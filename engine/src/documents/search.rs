@@ -43,6 +43,15 @@ const STATUSES: [&str; 5] = ["active", "proposed", "accepted", "superseded", "ar
 /// `pg_trgm` word similarity a typo needs, for body chunks (`<%`) and in
 /// the query below for short fields.
 const TYPO_THRESHOLD: &str = "0.5";
+
+pub(super) async fn set_threshold(db: &mut sqlx::PgConnection) -> Result<(), Fault> {
+    sqlx::query("SELECT set_config('pg_trgm.word_similarity_threshold', $1, true)")
+        .bind(TYPO_THRESHOLD)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// Korean particles dropped from the end of a word, longest first.
 const PARTICLES: [&str; 21] = [
     "에서", "으로", "에게", "까지", "부터", "처럼", "보다", "하고", "을", "를", "이", "가", "은",
@@ -93,6 +102,90 @@ impl Mode {
     }
 }
 
+/// Both document search and the device library rank `base` (the rows
+/// visible to that caller) against the distinct lower-case `toks`.
+macro_rules! keyword_matches {
+    ($enabled:literal) => {
+        concat!(
+            r#"
+fuzzy AS (
+    SELECT c.document_id AS id, t.tok,
+           max(word_similarity(t.tok, c.content))::float8 AS near
+    FROM toks t
+    JOIN croffle.document_chunks c ON t.tok <% c.content
+    WHERE "#,
+            $enabled,
+            r#" AND char_length(t.tok) >= 4
+      AND c.document_id IN (SELECT id FROM base)
+    GROUP BY c.document_id, t.tok
+),
+matches AS (
+    SELECT b.id, count(*) FILTER (WHERE m.points > 0) AS hits, sum(m.points) AS points
+    FROM base b
+    CROSS JOIN toks t
+    LEFT JOIN fuzzy f ON f.id = b.id AND f.tok = t.tok
+    CROSS JOIN LATERAL (
+        SELECT CASE WHEN char_length(t.tok) >= 4 THEN GREATEST(
+                   word_similarity(t.tok, b.title),
+                   word_similarity(t.tok, b.summary),
+                   word_similarity(t.tok, array_to_string(b.aliases, ' ')),
+                   word_similarity(t.tok, array_to_string(b.tags, ' ')))::float8
+               ELSE 0 END AS near
+    ) AS n
+    CROSS JOIN LATERAL (
+        SELECT GREATEST(
+            CASE WHEN strpos(lower(b.title), t.tok) > 0 THEN 3 ELSE 0 END,
+            CASE WHEN EXISTS (SELECT 1 FROM unnest(b.aliases) AS a
+                              WHERE strpos(lower(a), t.tok) > 0) THEN 2.5 ELSE 0 END,
+            CASE WHEN EXISTS (SELECT 1 FROM unnest(b.tags) AS g
+                              WHERE lower(g) = t.tok) THEN 2 ELSE 0 END,
+            CASE WHEN strpos(lower(b.summary), t.tok) > 0 THEN 1.5 ELSE 0 END,
+            CASE WHEN strpos(b.body, t.tok) > 0 THEN 1 ELSE 0 END,
+            CASE WHEN n.near >= 0.5 THEN 2 * n.near ELSE 0 END,
+            COALESCE(0.75 * f.near, 0)
+        )::float8 AS points
+    ) AS m
+    WHERE "#,
+            $enabled,
+            r#"
+    GROUP BY b.id
+)"#
+        )
+    };
+}
+pub(super) use keyword_matches;
+
+/// A short excerpt around the first hit, or the start of the best
+/// passage, summary or body. Only inspect documents on the current page.
+macro_rules! snippet {
+    ($phrase:literal) => {
+        concat!(
+            r#"
+        CROSS JOIN LATERAL (
+            SELECT COALESCE(NULLIF(strpos(p.body, lower("#, $phrase, r#")), 0),
+                            (SELECT min(w.at) FROM (SELECT strpos(p.body, t.tok) AS at FROM toks t) AS w
+                             WHERE w.at > 0)) AS at
+        ) AS hit
+        CROSS JOIN LATERAL (SELECT GREATEST(hit.at - 80, 1) AS start) AS cut
+        CROSS JOIN LATERAL (
+            SELECT btrim(regexp_replace(CASE
+                WHEN hit.at IS NOT NULL THEN
+                    CASE WHEN cut.start > 1 THEN '…' ELSE '' END
+                    || substring(p.content FROM cut.start FOR 240)
+                    || CASE WHEN cut.start + 240 <= char_length(p.content) THEN '…' ELSE '' END
+                WHEN p.chunk IS NOT NULL THEN
+                    left(p.chunk, 240) || CASE WHEN char_length(p.chunk) > 240 THEN '…' ELSE '' END
+                WHEN p.summary <> '' THEN
+                    left(p.summary, 240) || CASE WHEN char_length(p.summary) > 240 THEN '…' ELSE '' END
+                ELSE
+                    left(p.content, 240) || CASE WHEN char_length(p.content) > 240 THEN '…' ELSE '' END
+            END, '\s+', ' ', 'g')) AS snippet
+        ) AS x"#
+        )
+    };
+}
+pub(super) use snippet;
+
 /// Parameters: $1 bot, $2 words, $3 trimmed q, $4 phrase, $5 tags,
 /// $6 status, $7 metadata, $8 from, $9 to, $10 linked_from, $11 linked_to,
 /// $12..$14 semantic ids, similarities, chunks, $15 keyword matching on,
@@ -132,45 +225,9 @@ base AS MATERIALIZED (
            OR strpos(lower(d.content), lower($4)) > 0
            OR EXISTS (SELECT 1 FROM unnest(d.aliases) AS a WHERE strpos(lower(a), lower($4)) > 0))
       AND ($15 OR d.id IN (SELECT id FROM sem))
-),
-fuzzy AS (
-    SELECT c.document_id AS id, t.tok,
-           max(word_similarity(t.tok, c.content))::float8 AS near
-    FROM toks t
-    JOIN croffle.document_chunks c ON t.tok <% c.content
-    WHERE $15 AND char_length(t.tok) >= 4
-      AND c.document_id IN (SELECT id FROM base)
-    GROUP BY c.document_id, t.tok
-),
-matches AS (
-    SELECT b.id, count(*) FILTER (WHERE m.points > 0) AS hits, sum(m.points) AS points
-    FROM base b
-    CROSS JOIN toks t
-    LEFT JOIN fuzzy f ON f.id = b.id AND f.tok = t.tok
-    CROSS JOIN LATERAL (
-        SELECT CASE WHEN char_length(t.tok) >= 4 THEN GREATEST(
-                   word_similarity(t.tok, b.title),
-                   word_similarity(t.tok, b.summary),
-                   word_similarity(t.tok, array_to_string(b.aliases, ' ')),
-                   word_similarity(t.tok, array_to_string(b.tags, ' ')))::float8
-               ELSE 0 END AS near
-    ) AS n
-    CROSS JOIN LATERAL (
-        SELECT GREATEST(
-            CASE WHEN strpos(lower(b.title), t.tok) > 0 THEN 3 ELSE 0 END,
-            CASE WHEN EXISTS (SELECT 1 FROM unnest(b.aliases) AS a
-                              WHERE strpos(lower(a), t.tok) > 0) THEN 2.5 ELSE 0 END,
-            CASE WHEN EXISTS (SELECT 1 FROM unnest(b.tags) AS g
-                              WHERE lower(g) = t.tok) THEN 2 ELSE 0 END,
-            CASE WHEN strpos(lower(b.summary), t.tok) > 0 THEN 1.5 ELSE 0 END,
-            CASE WHEN strpos(b.body, t.tok) > 0 THEN 1 ELSE 0 END,
-            CASE WHEN n.near >= 0.5 THEN 2 * n.near ELSE 0 END,
-            COALESCE(0.75 * f.near, 0)
-        )::float8 AS points
-    ) AS m
-    WHERE $15
-    GROUP BY b.id
-),
+),"#,
+    keyword_matches!("$15"),
+    r#",
 ranked AS (
     SELECT b.*,
            CASE WHEN m.hits > 0 THEN m.hits * 10 + m.points END AS keyword,
@@ -213,27 +270,9 @@ SELECT
             'snippet', x.snippet, 'score', p.score, 'keyword', p.keyword,
             'similarity', p.similarity
         ) ORDER BY p.ord)
-        FROM page p
-        CROSS JOIN LATERAL (
-            SELECT COALESCE(NULLIF(strpos(p.body, lower($4)), 0),
-                            (SELECT min(w.at) FROM (SELECT strpos(p.body, t.tok) AS at FROM toks t) AS w
-                             WHERE w.at > 0)) AS at
-        ) AS hit
-        CROSS JOIN LATERAL (SELECT GREATEST(hit.at - 80, 1) AS start) AS cut
-        CROSS JOIN LATERAL (
-            SELECT btrim(regexp_replace(CASE
-                WHEN hit.at IS NOT NULL THEN
-                    CASE WHEN cut.start > 1 THEN '…' ELSE '' END
-                    || substring(p.content FROM cut.start FOR 240)
-                    || CASE WHEN cut.start + 240 <= char_length(p.content) THEN '…' ELSE '' END
-                WHEN p.chunk IS NOT NULL THEN
-                    left(p.chunk, 240) || CASE WHEN char_length(p.chunk) > 240 THEN '…' ELSE '' END
-                WHEN p.summary <> '' THEN
-                    left(p.summary, 240) || CASE WHEN char_length(p.summary) > 240 THEN '…' ELSE '' END
-                ELSE
-                    left(p.content, 240) || CASE WHEN char_length(p.content) > 240 THEN '…' ELSE '' END
-            END, '\s+', ' ', 'g')) AS snippet
-        ) AS x
+        FROM page p"#,
+    snippet!("$4"),
+    r#"
     ), '[]'::jsonb)
 "#
 );
@@ -315,10 +354,7 @@ async fn find(pool: &PgPool, bot: i64, request: Value, topics_only: bool) -> Res
     }
 
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT set_config('pg_trgm.word_similarity_threshold', $1, true)")
-        .bind(TYPO_THRESHOLD)
-        .execute(&mut *tx)
-        .await?;
+    set_threshold(&mut tx).await?;
     let (total, Json(results)): (i64, Json<Value>) = sqlx::query_as(QUERY)
         .bind(bot)
         .bind(words(q))

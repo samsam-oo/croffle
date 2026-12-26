@@ -16,6 +16,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
+  useContext,
   useEffect,
   useMemo,
   useState,
@@ -47,7 +48,12 @@ import { useLocalAction } from "../chat/manageLocal";
 import type { Bot, ChatTree, TreeChange } from "../connection";
 import { botLabels } from "../labels";
 import { DEVICES_DESCRIPTION, DevicesList } from "../shell/DevicesList";
-import { navigate, parseRouteId, useRouteParam } from "../shell/navigation";
+import {
+  navigate,
+  parseRouteId,
+  ProfileContext,
+  useRouteParam,
+} from "../shell/navigation";
 import type { Theme } from "../theme/useTheme";
 import { AppearancePage } from "./AppearancePage";
 import { ARCHIVE_ID, ArchivePage } from "./ArchivePage";
@@ -480,6 +486,9 @@ export function SettingsDialog({
     [route],
   );
   const open = place !== undefined && engineKey !== "";
+  // Keep this opening's stores and route but never stack two modal focus traps.
+  const profiles = useContext(ProfileContext);
+  const visible = open && (profiles === null || profiles.active === null);
   const [wasOpen, setWasOpen] = useState(open);
   /**
    * What the AI pages of this opening loaded, so moving between pages does
@@ -712,7 +721,7 @@ export function SettingsDialog({
 
   return (
     <Dialog
-      open={open}
+      open={visible}
       onOpenChange={(next) => {
         navigate("settings", next ? LIST : null);
       }}
@@ -762,7 +771,7 @@ export function SettingsDialog({
         </Tooltip>
       )}
       {/* Gone at once when closed, so it never names a page after that. */}
-      {open ? (
+      {visible ? (
         <SettingsShell
           sections={sections}
           place={place}

@@ -27,6 +27,7 @@ import {
   MODEL_ORDER_ID,
 } from "../settings/botPanels";
 import { ChannelPanel, ChannelTabs, tabId } from "../settings/ChannelTabs";
+import { ProfileContext } from "../shell/navigation";
 import type { AiSettings } from "./aiSettings";
 import type * as api from "./api";
 import { Approvals } from "./Approvals";
@@ -115,6 +116,36 @@ function useBotTab(botId: number | null): {
       }
     },
   };
+}
+
+function ProfileEntry({ botId }: { readonly botId: number }) {
+  const profiles = useContext(ProfileContext);
+  if (profiles === null) {
+    return null;
+  }
+  return (
+    <SettingsSection>
+      <SettingsGroup>
+        <SettingsRow
+          label="Profile"
+          description="Photo, personality, memories, and skills."
+          control={
+            <Button
+              size="sm"
+              variant="secondary"
+              aria-haspopup="dialog"
+              disabled={!profiles.online}
+              onClick={() => {
+                profiles.show(botId);
+              }}
+            >
+              Open profile
+            </Button>
+          }
+        />
+      </SettingsGroup>
+    </SettingsSection>
+  );
 }
 
 /** The Model order section of a bot's settings; see BotOrder.tsx. */
@@ -423,6 +454,7 @@ export function BotChoice({
       <ChannelPanel base={base} id="general" active={tab === "general"}>
         {opened.has("general") ? (
           <>
+            <ProfileEntry botId={bot.id} />
             <ModelOrder
               settings={settings}
               state={state}
