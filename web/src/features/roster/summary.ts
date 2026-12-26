@@ -1,4 +1,5 @@
 import type { Bot, ChatEvent, ChatRoom, Engine } from "../connection";
+import { replyHead } from "../connection/replyHead";
 import { actorName } from "../chat/actors";
 import {
   participantsOf,
@@ -9,12 +10,15 @@ import {
 import {
   actionLabels,
   channelLabels,
+  imagesLabel,
   parseAction,
   parseChannelCommand,
+  reveal,
 } from "../chat/text";
 import {
   activityOf,
   buildTimeline,
+  openReplies,
   type Activity,
   type Item,
 } from "../chat/timeline";
@@ -35,29 +39,77 @@ export interface ChatSummary {
   readonly state: ChatState;
   /** One line about the chat's latest message, or null before there is one. */
   readonly preview: string | null;
+  /**
+   * When the previewed message was logged, a finished reply when it ended, in
+   * Unix milliseconds; 0 unknown.
+   */
+  readonly createdAtMs: number;
 }
 
-/** The start of `text` on one line, without cutting a surrogate pair. */
-function oneLine(text: string): string {
-  let head = text.trimStart().slice(0, PREVIEW_UNITS);
+type Latest = Pick<ChatSummary, "preview" | "createdAtMs">;
+
+const NOTHING: Latest = { preview: null, createdAtMs: 0 };
+
+/** At most `units` of the start of `text`, without cutting a surrogate pair. */
+function startOf(text: string, units: number): string {
+  const head = text.slice(0, units);
   const last = head.charCodeAt(head.length - 1);
-  if (last >= 0xd800 && last <= 0xdbff) {
-    head = head.slice(0, -1);
-  }
-  return head.replace(/\s+/gu, " ").trimEnd();
+  return last >= 0xd800 && last <= 0xdbff ? head.slice(0, -1) : head;
 }
 
 /**
- * Labels a command instead of quoting it, so file contents or arguments
- * typed for a node never show in the explorer.
+ * The start of `text` on one line. Hidden characters are spelled out as in
+ * the chat, such as `U+200B`, never cut in the middle; U+FEFF is one of them,
+ * though `\s` matches it.
  */
-function commandLabel(text: string): string | null {
-  const action = parseAction(text);
+function oneLine(text: string): string {
+  const head = startOf(text.replace(/^[^\S\uFEFF]+/u, ""), PREVIEW_UNITS);
+  let line = "";
+  for (const segment of reveal(head.replace(/[^\S\uFEFF]+/gu, " "))) {
+    const left = PREVIEW_UNITS - line.length;
+    if (segment.hidden && segment.code.length > left) {
+      break;
+    }
+    line += segment.hidden ? segment.code : startOf(segment.text, left);
+  }
+  return line.trimEnd();
+}
+
+/** A node command's verb, whatever follows it. */
+const COMMAND = /(?:^|\s)\/(run|read|write|computer)(?:@[0-9]+)?(?=\s|$)/u;
+
+const verbLabels: Readonly<Record<string, string>> = actionLabels;
+
+/**
+ * Labels a command instead of quoting it, so file contents or arguments
+ * typed for a node never show in the explorer. A group's command is read
+ * after the leading mentions of its `participants`. Where the whole command
+ * cannot be read, its verb is enough: in a `partial` text, which may end
+ * before what makes it a command, and after a mention that names no
+ * participant any more, such as a bot renamed since.
+ */
+function commandLabel(
+  text: string,
+  participants: readonly Participant[] | undefined,
+  partial: boolean,
+): string | null {
+  const body = unmentioned(text, participants).trimStart();
+  const action = parseAction(body);
   if (action !== null) {
     return actionLabels[action.verb];
   }
-  const command = parseChannelCommand(text);
-  return command === null ? null : channelLabels[command.verb];
+  const command = parseChannelCommand(body);
+  if (command !== null) {
+    return channelLabels[command.verb];
+  }
+  const unread = participants !== undefined && body.startsWith("@");
+  if (!partial && !unread) {
+    return null;
+  }
+  const match = COMMAND.exec(body);
+  return match !== null && (unread || match.index === 0)
+    ? (verbLabels[match[1] ?? ""] ?? null)
+    : null;
 }
 
 function stateOf(items: readonly Item[]): ChatState {
@@ -89,41 +141,192 @@ function stateOf(items: readonly Item[]): ChatState {
   return outcome.kind === "error" ? "blocked" : "done";
 }
 
+/** Who can speak in one chat, and what each is called. */
+interface Speakers {
+  readonly who: Pick<Engine, "deviceId">;
+  /** Names of the bots that lead a group's replies; null in a direct chat. */
+  readonly names: ReadonlyMap<number, string> | null;
+  readonly participants: readonly Participant[] | undefined;
+}
+
+/** `line`, or how many images there are where it is empty but some are. */
+function orImages(line: string, images: number): string {
+  return line === "" && images > 0 ? imagesLabel(images) : line;
+}
+
 /**
- * The latest chat message or reply of one chat; the state tells what its
- * bot is doing. Tool calls, approvals, outcomes, and notes are not
- * previewed. A group's replies are led by `names` of the bot that spoke;
- * null for a direct chat. A group's commands are read after the leading
- * mentions of its `participants`, so a message to several members never
- * quotes a command's arguments either; a mention by ID shows the bot's name.
+ * A device's message with `images` on one line, led by who sent it, or null
+ * when nothing of it shows; a mention by ID shows the bot's name. `partial`
+ * when `text` may be only the start of the message.
  */
-function previewOf(
-  items: readonly Item[],
-  who: Pick<Engine, "deviceId">,
-  names: ReadonlyMap<number, string> | null,
-  participants: readonly Participant[] | undefined,
+function messageLine(
+  text: string,
+  images: number,
+  actorId: bigint,
+  { who, participants }: Speakers,
+  partial: boolean,
 ): string | null {
+  const line = orImages(
+    commandLabel(text, participants, partial) ??
+      oneLine(shownMentions(text, participants)),
+    images,
+  );
+  if (line === "") {
+    return null;
+  }
+  const actor = actorName(actorId, who);
+  return `${actor.charAt(0).toLocaleUpperCase()}${actor.slice(1)}: ${line}`;
+}
+
+/**
+ * A bot's words, or the `images` it sent without any, on one line, led by
+ * its name in a group; null without either.
+ */
+function replyLine(
+  text: string,
+  images: number,
+  botId: bigint,
+  { names }: Speakers,
+): string | null {
+  const line = orImages(oneLine(text), images);
+  if (line === "") {
+    return null;
+  }
+  const name = names?.get(Number(botId));
+  return name === undefined ? line : `${oneLine(name)}: ${line}`;
+}
+
+/** When the entry `key` was logged: the time of the event it is named by. */
+function timeOf(events: readonly ChatEvent[], key: string): number {
+  const cursor = BigInt(key);
+  return Number(
+    events.findLast((event) => event.cursor === cursor)?.createdAtMs ?? 0n,
+  );
+}
+
+/** What the engine's chat list tells of a chat's latest message. */
+function listed(message: ChatRoom["lastMessage"], speakers: Speakers): Latest {
+  if (message === undefined) {
+    return NOTHING;
+  }
+  const images = message.imageCount ?? 0;
+  const preview =
+    message.kind === "user"
+      ? messageLine(message.text, images, message.actorId, speakers, true)
+      : replyLine(message.text, images, message.botId, speakers);
+  return preview === null
+    ? NOTHING
+    : { preview, createdAtMs: Number(message.createdAtMs) };
+}
+
+/**
+ * The reply that finished last in `events`, one chat's log, or null when none
+ * with words did after cursor `after`. As in the engine's list, it is one
+ * message however many tool calls split it: the start of the whole reply,
+ * dated by its `assistant` event. Where the log may begin inside the reply,
+ * the engine's `message` for that same event has the start.
+ */
+function finishedReply(
+  events: readonly ChatEvent[],
+  after: bigint,
+  message: ChatRoom["lastMessage"],
+  speakers: Speakers,
+): Latest | null {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event === undefined || event.cursor <= after) {
+      break;
+    }
+    if (event.kind !== "assistant") {
+      continue;
+    }
+    if (
+      message?.cursor === event.cursor &&
+      !events.some(
+        ({ cursor, kind, botId }) =>
+          cursor < event.cursor &&
+          botId === event.botId &&
+          kind !== "assistant_part",
+      )
+    ) {
+      return listed(message, speakers);
+    }
+    const head = replyHead(events, index, event);
+    const preview = replyLine(head, 0, event.botId, speakers);
+    if (preview !== null) {
+      return { preview, createdAtMs: Number(event.createdAtMs) };
+    }
+  }
+  return null;
+}
+
+/**
+ * The latest chat message or reply of a chat, from its `events` and the
+ * `items` they make, or null without one; the state tells what the chat's bot
+ * is doing. Tool calls, approvals, outcomes, and notes are not previewed.
+ *
+ * Finished replies count from when they ended, so one that ended after the
+ * latest user message or after a reply begun later comes first. A reply still
+ * being written, stopped, or failed keeps its place in the timeline.
+ */
+function latestOf(
+  events: readonly ChatEvent[],
+  items: readonly Item[],
+  message: ChatRoom["lastMessage"],
+  speakers: Speakers,
+): Latest | null {
+  const open = openReplies(items);
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
     switch (item?.type) {
       case "user": {
-        const text =
-          commandLabel(unmentioned(item.text, participants)) ??
-          oneLine(shownMentions(item.text, participants));
-        if (text !== "") {
-          const actor = actorName(item.actorId, who);
-          return `${actor.charAt(0).toLocaleUpperCase()}${actor.slice(1)}: ${text}`;
+        const preview = messageLine(
+          item.text,
+          item.images,
+          item.actorId,
+          speakers,
+          false,
+        );
+        if (preview !== null) {
+          return (
+            finishedReply(events, BigInt(item.key), message, speakers) ?? {
+              preview,
+              createdAtMs: timeOf(events, item.key),
+            }
+          );
         }
         break;
       }
+      case "images":
+        return (
+          finishedReply(events, BigInt(item.key), message, speakers) ?? {
+            preview: replyLine(item.text, item.images, item.botId, speakers),
+            createdAtMs: timeOf(events, item.key),
+          }
+        );
       case "reply": {
-        const text = oneLine(item.text);
-        if (item.state === "failed") return "Reply failed";
-        if (text !== "") {
-          const name = names?.get(Number(item.botId));
-          return name === undefined ? text : `${name}: ${text}`;
+        // Words before a tool call are `done` while their turn still runs.
+        const finished =
+          item.state === "done" &&
+          !open.some(
+            ({ botId, turn }) => botId === item.botId && turn === item.turn,
+          );
+        if (finished) {
+          const latest =
+            item.text.trim() === ""
+              ? null
+              : finishedReply(events, 0n, message, speakers);
+          if (latest !== null) return latest;
+          break;
         }
-        if (item.state === "stopped") return "Reply stopped";
+        const preview =
+          item.state === "failed"
+            ? "Reply failed"
+            : (replyLine(item.text, 0, item.botId, speakers) ??
+              (item.state === "stopped" ? "Reply stopped" : null));
+        if (preview !== null) {
+          return { preview, createdAtMs: timeOf(events, item.key) };
+        }
         break;
       }
       default:
@@ -137,7 +340,8 @@ function previewOf(
  * Summaries of every chat, keyed by chat (session) ID, from one pass over
  * the shared log: events are grouped by session first, so each chat's
  * timeline, state, and preview come from its own events only, never from
- * another chat of the same bot.
+ * another chat of the same bot. A chat whose messages are not in the log
+ * previews the one the engine lists with it.
  */
 export function summarize(
   events: readonly ChatEvent[],
@@ -156,25 +360,19 @@ export function summarize(
   return new Map(
     chats.map((chat) => {
       const sessionId = BigInt(chat.id);
+      const own = sessions.get(sessionId) ?? [];
       const participants = participantsOf(chat.botId, chat.members, bots);
-      const items = buildTimeline(
-        sessions.get(sessionId) ?? [],
-        sessionId,
+      const items = buildTimeline(own, sessionId, participants);
+      const speakers: Speakers = {
+        who,
+        // In a group several bots answer; a reply names the one that spoke.
+        names: participants === undefined ? null : names,
         participants,
-      );
-      return [
-        chat.id,
-        {
-          state: stateOf(items),
-          // In a group several bots answer; a reply names the one that spoke.
-          preview: previewOf(
-            items,
-            who,
-            participants === undefined ? null : names,
-            participants,
-          ),
-        },
-      ];
+      };
+      const { preview, createdAtMs } =
+        latestOf(own, items, chat.lastMessage, speakers) ??
+        listed(chat.lastMessage, speakers);
+      return [chat.id, { state: stateOf(items), preview, createdAtMs }];
     }),
   );
 }

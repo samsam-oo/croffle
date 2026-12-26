@@ -41,14 +41,18 @@ export function changeProblem(error: unknown): string {
   return "Could not save the change. Check the connection and try again.";
 }
 
-/** A short reason why Organize filed nothing. */
+/**
+ * A short reason why Organize filed nothing. The engine also groups clearly
+ * related titles without the helper model, so 409 (it has no connected
+ * account) means that this found none either; 503 may have other causes.
+ */
 export function organizeProblem(error: unknown): string {
   if (error instanceof RequestError) {
     switch (error.status) {
       case 409:
-        return "Organizing needs a connected AI account. Check Helper model in Settings > Other and try again.";
+        return "No clearly related chats were found without AI, and the helper model has no connected account. Check Helper model in Settings > Other and try again.";
       case 503:
-        return "The helper model could not organize the chats. Nothing was changed; try again later.";
+        return "The chats could not be organized. Nothing was changed; try again later. If this keeps happening, check Helper model in Settings > Other.";
     }
   }
   return changeProblem(error);
