@@ -1,5 +1,8 @@
+import type { ReactNode } from "react";
+
 import type { Engine } from "../connection";
 import { displayLabels } from "../labels";
+import type { PeopleApi } from "../people/types";
 import { SettingsDialog } from "../settings/SettingsDialog";
 import type { Notifications } from "../settings/useNotifications";
 import type { Telemetry } from "../settings/useTelemetry";
@@ -9,11 +12,13 @@ import { DisconnectDialog } from "./DisconnectDialog";
 import { ThemeToggle } from "./ThemeToggle";
 
 /**
- * The rail footer beside People. Keep the pending node count together with
+ * The rail footer beside Friends. Keep the pending node count together with
  * Settings as the controls spread out. The count opens Nodes directly.
  */
 export function Controls({
   engine,
+  people = null,
+  peopleNotice,
   telemetry,
   notifications,
   aiRevision,
@@ -30,6 +35,8 @@ export function Controls({
   onToggleTheme,
 }: {
   readonly engine: Engine;
+  readonly people?: PeopleApi | null;
+  readonly peopleNotice?: ReactNode;
   readonly telemetry: Telemetry;
   readonly notifications: Notifications;
   readonly aiRevision: bigint;
@@ -62,6 +69,8 @@ export function Controls({
     <>
       <span className="flex items-center">
         <SettingsDialog
+          people={people}
+          peopleNotice={peopleNotice}
           telemetry={telemetry}
           notifications={notifications}
           engineKey={engine.key}
