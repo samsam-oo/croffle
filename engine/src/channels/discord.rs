@@ -1,8 +1,9 @@
 //! Discord adapter. [`Link`] runs one Gateway WebSocket session (identify, or
 //! resume after a reconnect), heartbeats with ACK checks and hands
-//! `MESSAGE_CREATE` events to a [`Handler`]; replies and reactions go through
-//! the REST API. [`Discord`] is the one channel configured by the
-//! environment, `managed` the connections stored in the database.
+//! `MESSAGE_CREATE` and `MESSAGE_UPDATE` events to a [`Handler`]; replies and
+//! reactions go through the REST API. [`Discord`] is the one channel
+//! configured by the environment, `managed` the connections stored in the
+//! database.
 //!
 //! The bot token is sent only to the configured Gateway or a reported resume
 //! URL on a `*.discord.gg` `wss` host, and to the configured REST API.
@@ -24,7 +25,9 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use url::Url;
 use zeroize::Zeroizing;
 
-pub(crate) use managed::{execute, listen, validate};
+pub(crate) use managed::{
+    directory, execute, history, listen, platform_execute, platform_read, prepare, validate,
+};
 
 use super::{Adapter, Command, Incoming, Sink};
 use crate::Fault;
@@ -114,6 +117,11 @@ trait Handler: Send + Sync {
     /// One `MESSAGE_CREATE` event from anyone, this bot (`user`) included.
     /// After an error the session ends, and a resume replays the event.
     async fn message(&self, data: &Value, user: Option<&str>) -> Result<(), Fault>;
+    /// One `MESSAGE_UPDATE` event, which may hold only what changed. Errors
+    /// count as for `message`.
+    async fn edited(&self, _data: &Value) -> Result<(), Fault> {
+        Ok(())
+    }
 }
 
 /// One bot token and the only origins it is sent to.
@@ -159,20 +167,25 @@ impl Link {
         segments: &[&str],
         body: Option<&Value>,
     ) -> Result<Value, Fault> {
+        let mut request = self.request(method, segments)?;
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        outbound::json(request).await
+    }
+
+    /// A signed REST request that is still to be sent.
+    fn request(&self, method: Method, segments: &[&str]) -> Result<reqwest::RequestBuilder, Fault> {
         let mut url = self.api.clone();
         url.path_segments_mut()
             .map_err(|()| Fault::Invalid)?
             .pop_if_empty()
             .extend(segments);
-        let mut request = self
+        Ok(self
             .client
             .request(method, url)
             .header(USER_AGENT, AGENT)
-            .header(AUTHORIZATION, format!("Bot {}", self.token.as_str()));
-        if let Some(body) = body {
-            request = request.json(body);
-        }
-        outbound::json(request).await
+            .header(AUTHORIZATION, format!("Bot {}", self.token.as_str())))
     }
 
     /// Origin of `raw` if it may receive the token: a `wss` host directly
@@ -322,6 +335,7 @@ impl Link {
                     ready_by = None;
                 }
                 Some("MESSAGE_CREATE") => handler.message(data, user.as_deref()).await?,
+                Some("MESSAGE_UPDATE") => handler.edited(data).await?,
                 _ => {}
             }
             // Advanced only after the event is durably handled, so a resume
@@ -383,27 +397,16 @@ impl Handler for Room<'_> {
         if data["channel_id"].as_str() != Some(self.room) {
             return Ok(());
         }
-        let Some(said) = said(data, user) else {
+        let Some(message) = said(data, user) else {
             return Ok(());
-        };
-        let message = Incoming {
-            id: said.id.to_owned(),
-            text: said.text.to_owned(),
         };
         self.sink.accept(Some(message), None).await
     }
 }
 
-/// What a person wrote in one `MESSAGE_CREATE` event.
-struct Said<'a> {
-    id: &'a str,
-    author: &'a str,
-    text: &'a str,
-}
-
-/// The bounded conversation message in `data`, or `None` when it comes from
-/// a bot, a webhook, or this bot itself (`user`).
-fn said<'a>(data: &'a Value, user: Option<&str>) -> Option<Said<'a>> {
+/// The bounded message a person wrote in one `MESSAGE_CREATE` event, or
+/// `None` when it comes from a bot, a webhook, or this bot itself (`user`).
+fn said(data: &Value, user: Option<&str>) -> Option<Incoming> {
     let from = &data["author"];
     let author = from["id"].as_str().filter(|id| snowflake(id))?;
     let id = data["id"].as_str().filter(|id| snowflake(id))?;
@@ -416,7 +419,10 @@ fn said<'a>(data: &'a Value, user: Option<&str>) -> Option<Said<'a>> {
             .as_u64()
             .is_some_and(|kind| TEXT_TYPES.contains(&kind));
     let bounded = !text.trim().is_empty() && text.chars().count() <= MAX_INCOMING_CHARS;
-    (conversation && bounded).then_some(Said { id, author, text })
+    (conversation && bounded).then(|| Incoming {
+        id: id.to_owned(),
+        text: text.to_owned(),
+    })
 }
 
 #[async_trait::async_trait]
@@ -676,6 +682,9 @@ mod tests {
             )
             .await;
             push(&mut peer, message(6, "205", json!({"webhook_id": "55"}))).await;
+            let mut edit = message(7, "201", json!({"content": "edited"}));
+            edit["t"] = json!("MESSAGE_UPDATE");
+            push(&mut peer, edit).await;
             push(&mut peer, message(7, "206", json!({"type": 7}))).await;
             push(
                 &mut peer,

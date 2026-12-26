@@ -11,9 +11,13 @@
 //! The `managed` module serves the connections kept in the database with the
 //! same Web API calls and Socket Mode session.
 
+mod extended;
 mod managed;
+pub(crate) mod stop;
 
-pub(crate) use managed::{execute, listen, validate};
+pub(crate) use extended::{platform_execute, platform_read};
+
+pub(crate) use managed::{agent, directory, execute, history, listen, validate};
 
 use std::ffi::OsString;
 use std::sync::Arc;
@@ -179,10 +183,15 @@ fn unescape(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// Message text as people typed it, bounded; `None` when blank. Withheld
-/// before a cut could hide a credential from later checks.
+/// Message text as people typed it, [`bounded`].
 fn plain(raw: &str) -> Option<String> {
-    let mut text = unescape(raw).replace('\0', "");
+    bounded(&unescape(raw))
+}
+
+/// `text` cut to what a message may hold; `None` when blank. Withheld before
+/// a cut could hide a credential from later checks.
+fn bounded(text: &str) -> Option<String> {
+    let mut text = text.replace('\0', "");
     if text.trim().is_empty() {
         return None;
     }
@@ -256,6 +265,7 @@ fn ok(reply: &Value) -> Result<(), Fault> {
             | "not_in_channel"
             | "is_archived"
             | "missing_scope"
+            | "invalid_types"
             | "restricted_action"
             | "messages_tab_disabled"
             | "not_allowed_token_type"
@@ -268,10 +278,30 @@ fn ok(reply: &Value) -> Result<(), Fault> {
             | "cant_update_message"
             | "cant_delete_message"
             | "edit_window_closed"
-            | "is_inactive",
+            | "is_inactive"
+            | "accesslimited"
+            | "app_access_restricted"
+            | "channel_is_limited_access"
+            | "channel_type_not_supported"
+            | "ekm_access_denied"
+            | "enterprise_is_restricted"
+            | "feature_disabled"
+            | "message_limit_exceeded"
+            | "message_not_owned_by_app"
+            | "not_authorized"
+            | "restricted_action_non_threadable_channel"
+            | "restricted_action_read_only_channel"
+            | "restricted_action_thread_locked"
+            | "restricted_action_thread_only_channel"
+            | "team_access_not_granted",
         ) => Fault::Forbidden,
-        Some("ratelimited") => Fault::Limited,
-        Some("already_reacted" | "no_reaction") => Fault::Conflict,
+        Some("ratelimited" | "rate_limited") => Fault::Limited,
+        Some(
+            "already_reacted"
+            | "no_reaction"
+            | "message_not_in_streaming_state"
+            | "stopped_by_user",
+        ) => Fault::Conflict,
         Some(
             "message_not_found"
             | "thread_not_found"
@@ -280,7 +310,23 @@ fn ok(reply: &Value) -> Result<(), Fault> {
             | "invalid_name"
             | "msg_too_long"
             | "no_text"
-            | "too_many_reactions",
+            | "too_many_reactions"
+            | "invalid_arguments"
+            | "invalid_cursor"
+            | "invalid_blocks"
+            | "invalid_blocks_format"
+            | "invalid_chunks"
+            | "invalid_ts_latest"
+            | "invalid_ts_oldest"
+            | "missing_argument"
+            | "missing_recipient_team_id"
+            | "missing_recipient_user_id"
+            | "msg_blocks_too_long"
+            | "msg_blocks_too_many"
+            | "streaming_mode_mismatch"
+            | "thread_ts_not_allowed"
+            | "thread_ts_required"
+            | "user_not_found",
         ) => Fault::Invalid,
         _ => Fault::Unavailable,
     })
@@ -318,14 +364,27 @@ impl Api {
 
     /// Calls Web API method `name` once and returns its successful reply.
     async fn call(&self, token: &str, name: &str, body: Option<&Value>) -> Result<Value, Fault> {
+        let reply = self.post(token, name, body).await?;
+        ok(&reply)?;
+        Ok(reply)
+    }
+
+    /// Calls Web API method `name` once and returns its reply, which may be
+    /// a refusal, see [`ok`].
+    async fn post(&self, token: &str, name: &str, body: Option<&Value>) -> Result<Value, Fault> {
         let url = self.url.join(name).map_err(|_| Fault::Invalid)?;
         let mut request = self.client.post(url).bearer_auth(token);
         if let Some(body) = body {
             request = request.json(body);
         }
-        let reply = outbound::json(request).await?;
-        ok(&reply)?;
-        Ok(reply)
+        outbound::json(request).await
+    }
+
+    /// Like [`Api::post`], for the methods that read arguments only from a
+    /// form and ignore a JSON body.
+    async fn form(&self, token: &str, name: &str, form: &[(&str, &str)]) -> Result<Value, Fault> {
+        let url = self.url.join(name).map_err(|_| Fault::Invalid)?;
+        outbound::json(self.client.post(url).bearer_auth(token).form(form)).await
     }
 
     /// Asks for a one-use socket URL with the app-level token.

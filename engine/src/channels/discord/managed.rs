@@ -1,15 +1,29 @@
 //! Discord for the connections kept in the database ([`registry`]), many
 //! rooms per bot: [`validate`] names the bot of a token, [`listen`] runs one
-//! Gateway session, and [`execute`] sends one operation.
+//! Gateway session, [`execute`] sends one operation, [`prepare`] opens the
+//! thread of an answer that is still to be written, [`directory()`] lists
+//! readable channels, and [`history()`] reads older messages of one place.
 //!
 //! A room is always a parent channel, a forum included. Which channel a
 //! thread belongs to is asked from the REST API: once per session for
 //! incoming messages, and again for every write, so a connection never
-//! reaches a thread of a channel it does not name.
+//! reaches a thread of a channel it does not allow. IDs of channels,
+//! threads, and direct messages look alike, so a connection open to all
+//! rooms also asks what a channel is before it writes there.
+//!
+//! What other bots and webhooks post, embeds included, and edits are read
+//! only where the rules say so. An edit that Discord reports in part is read
+//! again as a whole.
 //!
 //! [`registry`]: crate::channels::registry
 
+mod directory;
+mod extended;
+mod history;
+
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -17,25 +31,52 @@ use reqwest::Method;
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
-use super::{GATEWAY, HANDSHAKE, Handler, Link, MAX_SAY_CHARS, Session, reaction, said, snowflake};
+use super::{
+    GATEWAY, HANDSHAKE, Handler, Link, MAX_INCOMING_CHARS, MAX_SAY_CHARS, Session, TEXT_TYPES,
+    reaction, snowflake,
+};
+use crate::ai::catalog::invisible;
 use crate::channels::commands::Operation;
-use crate::channels::registry::{Connection, Secrets};
+use crate::channels::registry::{Config, Connection, Secrets};
 use crate::channels::{policy, runtime};
 use crate::http::AppState;
-use crate::{Fault, outbound};
+use crate::{Fault, guard, outbound, risk};
+
+pub(crate) use directory::directory;
+pub(crate) use extended::{platform_execute, platform_read};
+pub(crate) use history::history;
 
 /// Time for one lookup while the Gateway session waits for it.
 const LOOKUP: Duration = Duration::from_secs(5);
-/// Pause before the second and last try of such a lookup.
+/// Pause before the second and last try of such a lookup, or of one for a
+/// thread that could not be started.
 const RETRY: Duration = Duration::from_millis(500);
 /// Channels remembered per session.
 const MAX_CHANNELS: usize = 4096;
+/// Messages whose text is recognized per session.
+const MAX_TEXTS: usize = 4096;
 /// Most messages one text is split into.
 const MAX_PIECES: usize = 10;
+/// Longest name of an author, in characters: that of a webhook. People's
+/// have at most 32.
+const MAX_NAME_CHARS: usize = 80;
 /// Longest name given to a new thread, in characters; Discord takes 100.
 const MAX_TITLE_CHARS: usize = 80;
+/// The name of a thread whose message has no text fit for one.
+const UNTITLED: &str = "대화";
 /// The type of a one-to-one direct message channel.
 const DIRECT: u64 = 1;
+/// The types of what a bot answers to a command, beside [`TEXT_TYPES`].
+const COMMAND_TYPES: [u64; 2] = [20, 23];
+/// What an edit event has unless it holds only a part of the message.
+const WHOLE: [&str; 6] = [
+    "author",
+    "type",
+    "content",
+    "embeds",
+    "mentions",
+    "mention_roles",
+];
 
 static CLIENT: LazyLock<Result<reqwest::Client, Fault>> = LazyLock::new(outbound::client);
 
@@ -52,8 +93,11 @@ fn link(s: &Secrets) -> Result<Link, Fault> {
     // Tests reach their own mock or nothing.
     #[cfg(test)]
     let api = super::TEST_API
-        .try_with(ToString::to_string)
-        .map_err(|_| Fault::Unavailable)?;
+        .try_with(Clone::clone)
+        .ok()
+        .or_else(crate::channels::testing::Loopback::discord)
+        .ok_or(Fault::Unavailable)?
+        .to_string();
     let client = CLIENT.as_ref().map_err(|fault| *fault)?.clone();
     Link::new(client, s.token.clone(), &api, GATEWAY, HANDSHAKE)
 }
@@ -135,13 +179,23 @@ impl Handler for Live<'_> {
     }
 
     async fn message(&self, data: &Value, _user: Option<&str>) -> Result<(), Fault> {
-        match self.intake.incoming(data).await {
+        self.accept(self.intake.incoming(data).await).await
+    }
+
+    async fn edited(&self, data: &Value) -> Result<(), Fault> {
+        self.accept(self.intake.edited(data).await).await
+    }
+}
+
+impl Live<'_> {
+    async fn accept(&self, heard: Result<Option<policy::Incoming>, Fault>) -> Result<(), Fault> {
+        match heard {
             Ok(Some(message)) => runtime::accept(self.state, self.intake.c, message).await,
             Ok(None) => Ok(()),
             // A deleted channel stays unknown, so replaying the event would
             // never end.
             Err(fault) => {
-                tracing::warn!(fault = %fault, "discord channel lookup failed; message dropped");
+                tracing::warn!(fault = %fault, "discord lookup failed; message dropped");
                 Ok(())
             }
         }
@@ -152,9 +206,19 @@ impl Handler for Live<'_> {
 struct Intake<'a> {
     link: &'a Link,
     c: &'a Connection,
-    /// The parent of each thread seen, `None` for other channels. Neither
-    /// ever changes.
-    parents: Mutex<HashMap<String, Option<String>>>,
+    channels: Mutex<HashMap<String, Channel>>,
+    /// A hash of what each message said last, by its ID.
+    texts: Mutex<HashMap<String, u64>>,
+    hasher: RandomState,
+}
+
+/// What the REST API says of a channel; for the uses here it never changes.
+#[derive(Clone)]
+struct Channel {
+    kind: u64,
+    guild: Option<String>,
+    /// Of a thread only.
+    parent: Option<String>,
 }
 
 impl<'a> Intake<'a> {
@@ -162,50 +226,130 @@ impl<'a> Intake<'a> {
         Self {
             link,
             c,
-            parents: Mutex::new(HashMap::new()),
+            channels: Mutex::default(),
+            texts: Mutex::default(),
+            hasher: RandomState::new(),
         }
     }
 
-    /// The message in `data` if an allowed person wrote it in a named room,
-    /// a thread of one, or, with direct messages on, to the bot itself. An
-    /// error means the channel could not be looked up.
+    /// The new message in `data` if someone allowed wrote it in an allowed
+    /// room, a thread of one, or, with direct messages on, to the bot
+    /// itself. An error means something could not be looked up.
     async fn incoming(&self, data: &Value) -> Result<Option<policy::Incoming>, Fault> {
+        self.read(data, false).await
+    }
+
+    /// The edited message in `data`, as [`Self::incoming`], if its rules
+    /// read edits and its text changed. The text may have become empty.
+    async fn edited(&self, data: &Value) -> Result<Option<policy::Incoming>, Fault> {
         let config = &self.c.config;
-        let Some(said) = said(data, Some(&self.c.identity)) else {
+        let (Some(id), Some(channel)) = (id(&data["id"]), id(&data["channel_id"])) else {
             return Ok(None);
         };
-        let Some(channel) = data["channel_id"].as_str().filter(|id| snowflake(id)) else {
+        // Without either, nothing that is read here changed.
+        let changed = ["content", "embeds"]
+            .iter()
+            .any(|key| data.get(key).is_some());
+        if !changed || !self.any(|rules| rules.read_edits) {
+            return Ok(None);
+        }
+        let whole = WHOLE.iter().all(|key| !data[*key].is_null());
+        if whole && !data["guild_id"].is_null() {
+            return self.read(data, true).await;
+        }
+
+        // A part without a server need not be a direct message.
+        let found = self.channel(channel).await?;
+        let direct = found.kind == DIRECT;
+        let rules = if direct {
+            Some(&config.rules).filter(|rules| rules.dm)
+        } else {
+            self.room(channel, &found)
+                .map(|(room, _)| config.rules_for(&room))
+        };
+        if !rules.is_some_and(|rules| rules.read_edits) {
+            return Ok(None);
+        }
+        let mut message = if whole {
+            data.clone()
+        } else {
+            let mut message = self.get(&["channels", channel, "messages", id]).await?;
+            let author = &data["author"]["id"];
+            if message["id"] != id
+                || message["channel_id"] != channel
+                || (!author.is_null() && message["author"]["id"] != *author)
+            {
+                return Err(Fault::Unavailable);
+            }
+            // The REST API does not tell these two.
+            message["member"] = data["member"].clone();
+            message["guild_id"] = data["guild_id"].clone();
+            message
+        };
+        if message["guild_id"].is_null() && !direct {
+            message["guild_id"] = json!(found.guild.ok_or(Fault::Unavailable)?);
+        }
+        self.read(&message, true).await
+    }
+
+    async fn read(&self, data: &Value, edited: bool) -> Result<Option<policy::Incoming>, Fault> {
+        let config = &self.c.config;
+        let me = self.c.identity.as_str();
+        let Some(said) = Post::of(data, me).filter(|said| edited || !said.text.trim().is_empty())
+        else {
+            return Ok(None);
+        };
+        let Some(channel) = id(&data["channel_id"]) else {
             return Ok(None);
         };
         let dm = data["guild_id"].is_null();
-        let roles: Vec<String> = data["member"]["roles"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter(|id| snowflake(id))
-            .map(str::to_owned)
-            .collect();
-        // Checked before any lookup, so strangers cannot cause requests.
-        let allowed = config.users.iter().any(|user| user == said.author)
-            || (!dm && roles.iter().any(|role| config.roles.contains(role)));
-        if !allowed || (dm && !config.rules_for(channel).dm) {
-            return Ok(None);
-        }
-        let parent = if dm {
-            None
+        let mut roles = roles(&data["member"]);
+        let (room, thread) = if dm {
+            let allowed = config.rules.dm
+                && config.allows_user(said.author, &[], true)
+                && (!edited || config.rules.read_edits);
+            if said.bot || said.webhook || !allowed {
+                return Ok(None);
+            }
+            (channel.to_owned(), None)
         } else {
-            self.parent(channel).await?
+            let Some(guild) = id(&data["guild_id"]) else {
+                return Ok(None);
+            };
+            let allows = |roles: &[String]| config.allows_user(said.author, roles, false);
+            // A webhook has no roles; anyone else's are asked for if they
+            // are missing and matter.
+            let unsure = roles.is_none() && !said.webhook && roles_decide(config, said.author);
+            // Checked before any lookup, so strangers cannot cause requests.
+            if !(unsure || allows(roles.as_deref().unwrap_or_default()))
+                || !self.any(|rules| said.read_by(rules))
+            {
+                return Ok(None);
+            }
+            let found = self.channel(channel).await?;
+            let Some((room, thread)) = self.room(channel, &found) else {
+                return Ok(None);
+            };
+            let rules = config.rules_for(&room);
+            if !said.read_by(rules) || (edited && !rules.read_edits) {
+                return Ok(None);
+            }
+            if unsure {
+                let member = timeout(LOOKUP, self.link.member(guild, said.author))
+                    .await
+                    .map_err(|_| Fault::Unavailable)??;
+                if !allows(&member) {
+                    return Ok(None);
+                }
+                roles = Some(member);
+            }
+            (room, thread)
         };
-        let (room, thread) = match parent {
-            Some(parent) => (parent, Some(channel.to_owned())),
-            None => (channel.to_owned(), None),
-        };
-        if !dm && !config.rooms.contains(&room) {
+        // Discord also reports a link preview or a pin as an edit.
+        if self.any(|rules| rules.read_edits) && self.repeats(said.id, &said.text) && edited {
             return Ok(None);
         }
 
-        let me = self.c.identity.as_str();
         let other = |id: &str| id != me && id != said.author;
         let mentions = || {
             data["mentions"]
@@ -219,8 +363,10 @@ impl<'a> Intake<'a> {
             .flatten();
         let replied = answered == Some(me);
         // A reply pings its author without naming them in the text.
-        let named =
-            || said.text.contains(&format!("<@{me}>")) || said.text.contains(&format!("<@!{me}>"));
+        let named = || {
+            said.content.contains(&format!("<@{me}>"))
+                || said.content.contains(&format!("<@!{me}>"))
+        };
         let mentioned = mentions().any(|id| id == me) && (!replied || named());
         let other_mention = mentions().any(other)
             || answered.is_some_and(other)
@@ -232,18 +378,53 @@ impl<'a> Intake<'a> {
             room,
             thread,
             sender: said.author.to_owned(),
-            roles,
-            text: said.text.to_owned(),
+            sender_name: author_name(data),
+            roles: roles.unwrap_or_default(),
+            text: said.text.into_owned(),
+            trigger_bytes: said.trigger_bytes,
             dm,
             mentioned,
             replied,
             other_mention,
+            bot: said.bot,
+            webhook: said.webhook,
+            edited,
+            team: None,
         }))
     }
 
-    /// The parent channel if `channel` is a thread.
-    async fn parent(&self, channel: &str) -> Result<Option<String>, Fault> {
-        if let Some(known) = self.parents().get(channel) {
+    /// Whether the rules of any place pass `test`.
+    fn any(&self, test: impl Fn(&policy::Rules) -> bool) -> bool {
+        let config = &self.c.config;
+        test(&config.rules) || config.overrides.values().any(test)
+    }
+
+    /// The room and, for a thread, the thread that server channel `id` is,
+    /// if the connection allows both.
+    fn room(&self, id: &str, channel: &Channel) -> Option<(String, Option<String>)> {
+        let config = &self.c.config;
+        let (room, thread) = match &channel.parent {
+            Some(parent) => (parent.as_str(), Some(id.to_owned())),
+            None => (id, None),
+        };
+        let allowed = config.allows_room(room)
+            && (!config.all_rooms
+                || (config.allows_room(id) && (thread.is_some() || regular(channel.kind))));
+        allowed.then(|| (room.to_owned(), thread))
+    }
+
+    /// Remembers that message `id` says `text`; whether it did before.
+    fn repeats(&self, id: &str, text: &str) -> bool {
+        let hash = self.hasher.hash_one(text);
+        let mut texts = self.texts.lock().unwrap_or_else(PoisonError::into_inner);
+        if texts.len() >= MAX_TEXTS {
+            texts.clear();
+        }
+        texts.insert(id.to_owned(), hash) == Some(hash)
+    }
+
+    async fn channel(&self, channel: &str) -> Result<Channel, Fault> {
+        if let Some(known) = self.channels().get(channel) {
             return Ok(known.clone());
         }
         let found = match self.lookup(channel).await {
@@ -253,13 +434,17 @@ impl<'a> Intake<'a> {
             }
             found => found,
         }?;
-        let parent = parent(&found)?.map(str::to_owned);
-        let mut parents = self.parents();
-        if parents.len() >= MAX_CHANNELS {
-            parents.clear();
+        let found = Channel {
+            kind: found["type"].as_u64().ok_or(Fault::Unavailable)?,
+            guild: id(&found["guild_id"]).map(str::to_owned),
+            parent: parent(&found)?.map(str::to_owned),
+        };
+        let mut channels = self.channels();
+        if channels.len() >= MAX_CHANNELS {
+            channels.clear();
         }
-        parents.insert(channel.to_owned(), parent.clone());
-        Ok(parent)
+        channels.insert(channel.to_owned(), found.clone());
+        Ok(found)
     }
 
     async fn lookup(&self, channel: &str) -> Result<Value, Fault> {
@@ -268,19 +453,201 @@ impl<'a> Intake<'a> {
             .map_err(|_| Fault::Unavailable)?
     }
 
-    fn parents(&self) -> MutexGuard<'_, HashMap<String, Option<String>>> {
-        self.parents.lock().unwrap_or_else(PoisonError::into_inner)
+    async fn get(&self, path: &[&str]) -> Result<Value, Fault> {
+        timeout(LOOKUP, self.link.call(Method::GET, path, None))
+            .await
+            .map_err(|_| Fault::Unavailable)?
     }
+
+    fn channels(&self) -> MutexGuard<'_, HashMap<String, Channel>> {
+        self.channels.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What someone wrote in one message.
+struct Post<'a> {
+    id: &'a str,
+    author: &'a str,
+    content: &'a str,
+    /// The content and, of a bot or webhook, its embeds.
+    text: Cow<'a, str>,
+    /// Bytes of provider-authored text before file metadata was appended.
+    trigger_bytes: Option<usize>,
+    /// Never together with `webhook`.
+    bot: bool,
+    webhook: bool,
+}
+
+impl<'a> Post<'a> {
+    /// As [`Self::written`], and `None` for messages of the bot `me`, also
+    /// through a webhook of its own.
+    fn of(data: &'a Value, me: &str) -> Option<Self> {
+        Self::written(data).filter(|said| {
+            said.author != me && !((said.bot || said.webhook) && data["application_id"] == me)
+        })
+    }
+
+    /// `None` for system messages and too long ones.
+    fn written(data: &'a Value) -> Option<Self> {
+        let from = &data["author"];
+        let author = id(&from["id"])?;
+        let content = data["content"].as_str()?;
+        // What a bot answers to a command carries its application's ID here.
+        let hooked = !data["webhook_id"].is_null();
+        let webhook = hooked && data["webhook_id"] != data["application_id"];
+        let bot = !webhook && (hooked || from["bot"] == true);
+        let automated = bot || webhook;
+        let kind = data["type"].as_u64()?;
+        let heard = from["system"] != true
+            && (TEXT_TYPES.contains(&kind) || (automated && COMMAND_TYPES.contains(&kind)))
+            && (content.chars().count() <= MAX_INCOMING_CHARS);
+        if !heard {
+            return None;
+        }
+        let source = if automated {
+            with_embeds(content, &data["embeds"])
+        } else {
+            Cow::Borrowed(content)
+        };
+        let trigger_bytes = source.len();
+        let text = with_files(source, &data["attachments"]);
+        let trigger_bytes = (text.len() != trigger_bytes).then_some(trigger_bytes);
+        Some(Self {
+            id: id(&data["id"])?,
+            author,
+            content,
+            text,
+            trigger_bytes,
+            bot,
+            webhook,
+        })
+    }
+
+    /// Whether `rules` read this kind of author.
+    fn read_by(&self, rules: &policy::Rules) -> bool {
+        (!self.bot || rules.read_bots) && (!self.webhook || rules.read_webhooks)
+    }
+}
+
+/// What the author of the message `data` goes by: their display name, else
+/// their username, else their name in the server. Skips a name that is too
+/// long, shows nothing, or looks like a credential.
+fn author_name(data: &Value) -> Option<String> {
+    let author = &data["author"];
+    [
+        &author["global_name"],
+        &author["username"],
+        &data["member"]["nick"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .filter(|name| name.chars().count() <= MAX_NAME_CHARS)
+    .find_map(|name| {
+        let name: String = name.chars().filter(|c| !invisible(*c)).collect();
+        let name = name.trim();
+        (!name.is_empty() && guard::check(name).is_ok()).then(|| name.to_owned())
+    })
+}
+
+/// `content` followed by safe attachment metadata; never includes a URL.
+fn with_files<'a>(text: Cow<'a, str>, attachments: &Value) -> Cow<'a, str> {
+    let Some(files) = attachments.as_array().filter(|files| !files.is_empty()) else {
+        return text;
+    };
+    let text = text.into_owned();
+    let mut out = text;
+    for file in files {
+        let (Some(id), Some(name), Some(size)) = (
+            file["id"].as_str().filter(|v| snowflake(v)),
+            file["filename"].as_str(),
+            file["size"].as_u64(),
+        ) else {
+            continue;
+        };
+        let name: String = name
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("file")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(180)
+            .collect();
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!("[attachment id={id} name={name} size={size}]"));
+    }
+    Cow::Owned(out)
+}
+
+/// `content` followed by the text of the `embeds` its author wrote, one part
+/// per line; link previews are left out.
+fn with_embeds<'a>(content: &'a str, embeds: &Value) -> Cow<'a, str> {
+    let mut text = Cow::Borrowed(content);
+    let mut add = |part: &str| {
+        let part = part.trim();
+        if !part.is_empty() {
+            let text = text.to_mut();
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(part);
+        }
+    };
+    let written = |embed: &&Value| embed["type"].is_null() || embed["type"] == "rich";
+    for embed in embeds.as_array().into_iter().flatten().filter(written) {
+        for part in [
+            &embed["author"]["name"],
+            &embed["title"],
+            &embed["url"],
+            &embed["description"],
+        ] {
+            add(part.as_str().unwrap_or_default());
+        }
+        for field in embed["fields"].as_array().into_iter().flatten() {
+            let name = field["name"].as_str().unwrap_or_default();
+            let value = field["value"].as_str().unwrap_or_default();
+            add(&format!("{name}: {value}"));
+        }
+        add(embed["footer"]["text"].as_str().unwrap_or_default());
+    }
+    text
+}
+
+fn id(value: &Value) -> Option<&str> {
+    value.as_str().filter(|id| snowflake(id))
+}
+
+/// Whether it depends on the roles of `user` if `config` lets them write in
+/// a server.
+fn roles_decide(config: &Config, user: &str) -> bool {
+    let listed = if config.all_users {
+        &config.blocked_roles
+    } else {
+        &config.roles
+    };
+    config.allows_user(user, &[], false) != config.allows_user(user, listed, false)
+}
+
+/// The roles of a server member, `None` if `member` does not tell them.
+fn roles(member: &Value) -> Option<Vec<String>> {
+    let roles = member["roles"].as_array()?;
+    // A missing role could hide a deny overwrite or a blocked role.
+    roles
+        .iter()
+        .map(|role| id(role).map(str::to_owned))
+        .collect()
 }
 
 /// Sends `op` for `c` and answers the ID of the (first) message posted by
 /// `send` and `reply`, else a fixed text.
 ///
-/// The room must be one `c` names or, except for `send`, the direct message
-/// channel of an allowed user; a thread must belong to the room. Anything
-/// else is `Forbidden` and nothing is posted. A `reply` whose thread is its
-/// own message starts that thread, or uses it if it exists. For the other
-/// operations `thread` is where the message already is.
+/// The room must be a channel `c` allows or, for an answer to a direct
+/// message, that of an allowed user; a thread must belong to the room.
+/// Anything else is `Forbidden` and nothing is posted. A `reply` whose thread
+/// is its own message starts that thread, or uses it if it exists; one that is
+/// `prepared` only uses it. For the other operations `thread` is where the
+/// message already is.
 pub(crate) async fn execute(c: &Connection, s: &Secrets, op: &Operation) -> Result<String, Fault> {
     let link = link(s)?;
     match op.op.as_str() {
@@ -317,6 +684,29 @@ pub(crate) async fn execute(c: &Connection, s: &Secrets, op: &Operation) -> Resu
     }
 }
 
+/// Opens the thread of `message`, which says `text`, in `room`, or finds it if
+/// it exists. The room is checked as for [`execute`], and nothing is posted.
+pub(crate) async fn prepare(
+    c: &Connection,
+    s: &Secrets,
+    room: &str,
+    message: &str,
+    text: &str,
+) -> Result<(), Fault> {
+    let link = link(s)?;
+    let op = Operation {
+        op: "reply".to_owned(),
+        channel: room.to_owned(),
+        message: message.to_owned(),
+        thread: Some(message.to_owned()),
+        ..Operation::default()
+    };
+    if place(&link, c, &op).await?.fresh {
+        link.start(room, message, &subject(text)).await?;
+    }
+    Ok(())
+}
+
 /// Where an operation takes effect.
 struct Place<'a> {
     channel: &'a str,
@@ -335,35 +725,52 @@ async fn place<'a>(link: &Link, c: &Connection, op: &'a Operation) -> Result<Pla
         channel,
         fresh: false,
     };
-    let named = c.config.rooms.iter().any(|named| named == room);
-    match op.thread.as_deref() {
-        None if named => Ok(at(room)),
-        None if op.op != "send" && c.config.rules_for(room).dm => {
-            let channel = link.channel(room).await?;
-            let allowed = channel["type"] == DIRECT
-                && channel["recipients"].as_array().is_some_and(|people| {
-                    !people.is_empty()
-                        && people.iter().all(|person| {
-                            person["id"]
-                                .as_str()
-                                .is_some_and(|id| c.config.users.iter().any(|user| user == id))
-                        })
-                });
-            allowed.then(|| at(room)).ok_or(Fault::Forbidden)
+    let config = &c.config;
+    if op.dm {
+        if op.op == "send" || op.thread.is_some() || !config.rules.dm {
+            return Err(Fault::Forbidden);
         }
-        Some(thread) if named => {
-            // A forum post has the ID of its first message, which is in the
-            // post; anywhere else that message is in the room.
-            if thread == op.message && !forum(&link.channel(room).await?) {
-                return Ok(Place {
-                    channel: room,
-                    fresh: true,
-                });
-            }
+        let channel = link.channel(room).await?;
+        let allowed = channel["type"] == DIRECT
+            && channel["recipients"].as_array().is_some_and(|people| {
+                !people.is_empty()
+                    && people.iter().all(|person| {
+                        id(&person["id"]).is_some_and(|id| config.allows_user(id, &[], true))
+                    })
+            });
+        return allowed.then(|| at(room)).ok_or(Fault::Forbidden);
+    }
+    let excluded = |id: &str| config.all_rooms && !config.allows_room(id);
+    if !config.allows_room(room) || op.thread.as_deref().is_some_and(excluded) {
+        return Err(Fault::Forbidden);
+    }
+    match op.thread.as_deref() {
+        None if !config.all_rooms => Ok(at(room)),
+        Some(thread) if op.prepared || thread != op.message => {
             link.thread(thread, room).await?;
             Ok(at(thread))
         }
-        _ => Err(Fault::Forbidden),
+        thread => {
+            let channel = link.channel(room).await?;
+            // What `rooms` does not name may be a thread of an excluded
+            // room, or a direct message.
+            if config.all_rooms && !channel["type"].as_u64().is_some_and(regular) {
+                return Err(Fault::Forbidden);
+            }
+            match thread {
+                None => Ok(at(room)),
+                // A forum post has the ID of its first message, which is in
+                // the post; anywhere else that message is in the room.
+                Some(thread) if forum(&channel) => {
+                    link.thread(thread, room).await?;
+                    Ok(at(thread))
+                }
+                Some(_) => Ok(Place {
+                    channel: room,
+                    fresh: true,
+                }),
+            }
+        }
     }
 }
 
@@ -376,7 +783,7 @@ async fn post(link: &Link, c: &Connection, op: &Operation) -> Result<String, Fau
     let place = place(link, c, op).await?;
     let mut channel = place.channel;
     if place.fresh {
-        link.start(channel, &op.message, &op.text).await?;
+        link.start(channel, &op.message, &title(&op.text)).await?;
         channel = &op.message;
     }
     let mut first = None;
@@ -387,7 +794,7 @@ async fn post(link: &Link, c: &Connection, op: &Operation) -> Result<String, Fau
             "allowed_mentions": {"parse": [], "replied_user": false},
         });
         // A new thread already shows the message it was started from.
-        if reply && !place.fresh && first.is_none() {
+        if reply && !place.fresh && !op.prepared && first.is_none() {
             body["message_reference"] =
                 json!({"message_id": op.message, "fail_if_not_exists": false});
         }
@@ -413,6 +820,15 @@ impl Link {
         }
     }
 
+    /// The roles of `user` in `guild`.
+    async fn member(&self, guild: &str, user: &str) -> Result<Vec<String>, Fault> {
+        let path = ["guilds", guild, "members", user];
+        let member = self.call(Method::GET, &path, None).await?;
+        roles(&member)
+            .filter(|_| member["user"]["id"] == user)
+            .ok_or(Fault::Unavailable)
+    }
+
     /// `Forbidden` unless `id` is a thread of `room`.
     async fn thread(&self, id: &str, room: &str) -> Result<(), Fault> {
         if parent(&self.channel(id).await?)? == Some(room) {
@@ -423,14 +839,23 @@ impl Link {
     }
 
     /// Starts the thread of `message` in `room`, which gets the message's
-    /// ID, or finds the one started before.
-    async fn start(&self, room: &str, message: &str, text: &str) -> Result<(), Fault> {
+    /// ID, or finds the one started before or by another bot meanwhile.
+    async fn start(&self, room: &str, message: &str, name: &str) -> Result<(), Fault> {
         let path = ["channels", room, "messages", message, "threads"];
-        let body = json!({"name": title(text)});
+        let body = json!({"name": name});
         match self.call(Method::POST, &path, Some(&body)).await {
             Ok(made) if made["id"] == message && parent(&made)? == Some(room) => Ok(()),
             Ok(_) => Err(Fault::Unavailable),
-            Err(fault) => self.thread(message, room).await.map_err(|_| fault),
+            Err(fault) => {
+                let found = match self.thread(message, room).await {
+                    Err(Fault::Unavailable | Fault::Limited) => {
+                        sleep(RETRY).await;
+                        self.thread(message, room).await
+                    }
+                    found => found,
+                };
+                found.map_err(|_| fault)
+            }
         }
     }
 }
@@ -449,9 +874,73 @@ fn parent(channel: &Value) -> Result<Option<&str>, Fault> {
     }
 }
 
+/// Whether channels of this type are rooms: text, voice, announcement,
+/// stage, forum, and media channels of a server.
+fn regular(kind: u64) -> bool {
+    matches!(kind, 0 | 2 | 5 | 13 | 15 | 16)
+}
+
 /// A forum or media channel, which holds posts and no messages.
 fn forum(channel: &Value) -> bool {
     matches!(channel["type"].as_u64(), Some(15 | 16))
+}
+
+/// The name of the thread opened on a message that says `text`: the start of
+/// its first line with words, or [`UNTITLED`] if there is none or it may
+/// carry a secret, which would outlive the deletion of the message.
+fn subject(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(plain)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    let kept = !line.is_empty()
+        && guard::check(text).is_ok()
+        && guard::check(&line).is_ok()
+        && !risk::text_sensitive(&line);
+    if kept {
+        title(&line)
+    } else {
+        UNTITLED.to_owned()
+    }
+}
+
+/// `line` without Discord's markup, which a thread name shows as it is
+/// written, and without invisible characters.
+fn plain(line: &str) -> String {
+    let mut text = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(start) = rest.find('<') {
+        text.push_str(&rest[..start]);
+        let tail = &rest[start + 1..];
+        match tail.find(['<', '>']) {
+            Some(end) if tail[end..].starts_with('>') && markup(&tail[..end]) => {
+                text.push(' ');
+                rest = &tail[end + 1..];
+            }
+            _ => {
+                text.push('<');
+                rest = tail;
+            }
+        }
+    }
+    text.push_str(rest);
+    let words = text.split_whitespace().map(|word| {
+        let shown = word.chars().filter(|c| !invisible(*c));
+        shown.collect::<String>()
+    });
+    words
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether `<tag>` is a mention, a custom emoji, or a timestamp.
+fn markup(tag: &str) -> bool {
+    !tag.contains(char::is_whitespace)
+        && ["@", "#", ":", "a:", "t:"]
+            .iter()
+            .any(|start| tag.starts_with(start))
 }
 
 /// The start of the first line of `text`, which is not blank.
@@ -490,8 +979,53 @@ fn pieces(text: &str) -> Result<Vec<&str>, Fault> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::VecDeque;
+    #[test]
+    fn incoming_bot_files_are_safe_metadata_and_file_only_messages_are_readable() {
+        let post = json!({
+            "id": "11", "channel_id": "100", "type": 0, "content": "",
+            "author": {"id": "12", "bot": true},
+            "attachments": [{"id": "13", "filename": "../secretname.png", "size": 42,
+                "url": "https://cdn.discordapp.com/private?ex=secret"}]
+        });
+        let said = Post::written(&post).expect("bot file-only message");
+        assert!(said.text.contains("id=13"));
+        assert!(said.text.contains("name=secretname.png"));
+        assert!(said.text.contains("size=42"));
+        assert!(!said.text.contains("cdn.discordapp.com"));
+        assert!(!said.text.contains("secret?ex"));
+    }
+
+    #[test]
+    fn human_messages_include_file_metadata_without_urls() {
+        let post = json!({
+            "id": "11", "channel_id": "100", "type": 0, "content": "hello",
+            "author": {"id": "12"},
+            "attachments": [{"id": "13", "filename": "image.png", "size": 42,
+                "url": "https://cdn.discordapp.com/private"}]
+        });
+        let said = Post::written(&post).expect("human message");
+        assert_eq!(said.content, "hello");
+        assert_eq!(said.trigger_bytes, Some("hello".len()));
+        assert!(said.text.starts_with("hello"));
+        assert!(
+            said.text
+                .contains("[attachment id=13 name=image.png size=42]")
+        );
+        assert!(!said.text.contains("cdn.discordapp.com"));
+
+        let file_only = json!({
+            "id": "14", "channel_id": "100", "type": 0, "content": "",
+            "author": {"id": "12"},
+            "attachments": [{"id": "15", "filename": "report.pdf", "size": 84,
+                "url": "https://cdn.discordapp.com/private"}]
+        });
+        let said = Post::written(&file_only).expect("human file-only message");
+        assert!(said.content.is_empty());
+        assert_eq!(said.trigger_bytes, Some(0));
+        assert_eq!(said.text, "[attachment id=15 name=report.pdf size=84]");
+    }
     use std::sync::Arc;
 
     use axum::Router;
@@ -505,22 +1039,23 @@ mod tests {
     use crate::channels::discord::TEST_API;
 
     const TOKEN: &str = "test-discord-credential";
-    const BOT: &str = "900";
-    const ROOM: &str = "100";
-    const FORUM: &str = "150";
-    const USER: &str = "7";
-    const ROLE: &str = "70";
+    pub(super) const BOT: &str = "900";
+    pub(super) const ROOM: &str = "100";
+    pub(super) const FORUM: &str = "150";
+    pub(super) const USER: &str = "7";
+    pub(super) const ROLE: &str = "70";
 
-    /// Answers each `METHOD /path` with its statuses and bodies in turn,
-    /// the last one for good, and anything else with 404.
+    /// Answers each `METHOD /path?query` with its statuses and bodies in
+    /// turn, the last one for good, and anything else with 404.
     #[derive(Default)]
-    struct Mock {
+    pub(super) struct Mock {
         answers: Mutex<HashMap<String, VecDeque<(u16, Value)>>>,
         calls: Mutex<Vec<(String, Value)>>,
+        pub(super) raw: Mutex<Vec<(String, String, Vec<u8>)>>,
     }
 
     impl Mock {
-        fn answer(&self, call: &str, status: u16, body: Value) {
+        pub(super) fn answer(&self, call: &str, status: u16, body: Value) {
             let mut answers = self.answers.lock().expect("answers");
             let queue = answers.entry(call.to_owned()).or_default();
             queue.push_back((status, body));
@@ -531,7 +1066,7 @@ mod tests {
             std::mem::take(&mut *self.calls.lock().expect("calls"))
         }
 
-        fn names(&self) -> Vec<String> {
+        pub(super) fn names(&self) -> Vec<String> {
             self.take().into_iter().map(|(call, _)| call).collect()
         }
     }
@@ -543,10 +1078,23 @@ mod tests {
         headers: HeaderMap,
         body: Bytes,
     ) -> (StatusCode, String) {
+        if uri.path() == "/cdnfile" {
+            assert!(!headers.contains_key(header::AUTHORIZATION));
+            return (StatusCode::OK, "verified binary".to_owned());
+        }
         assert_eq!(headers[header::AUTHORIZATION], format!("Bot {TOKEN}"));
         let agent = headers[header::USER_AGENT].to_str().expect("agent");
         assert!(agent.starts_with("DiscordBot (https://"), "{agent}");
-        let call = format!("{method} {}", uri.path());
+        let call = format!("{method} {uri}");
+        mock.raw.lock().expect("raw").push((
+            call.clone(),
+            headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned(),
+            body.to_vec(),
+        ));
         let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
         let mut answers = mock.answers.lock().expect("answers");
         let answer = answers.get_mut(&call).and_then(|queue| {
@@ -570,7 +1118,7 @@ mod tests {
     /// A mock that knows text channels 100 and 101, forum 150, threads 300
     /// (of 100), 301 (of 101) and post 350 (of 150), and the direct message
     /// channels 500 (with user 7) and 501 (with a stranger).
-    async fn mock() -> (Arc<Mock>, Url) {
+    pub(super) async fn mock() -> (Arc<Mock>, Url) {
         let mock = Arc::new(Mock::default());
         for (id, kind, parent) in [
             (ROOM, 0, Value::Null),
@@ -601,7 +1149,7 @@ mod tests {
         (mock, api)
     }
 
-    fn connection() -> Connection {
+    pub(super) fn connection() -> Connection {
         let mut config: crate::channels::registry::Config = serde_json::from_value(json!({
             "name": "test", "provider": "discord", "owner": 1, "enabled": true,
             "rooms": [ROOM, FORUM], "users": [USER], "roles": [ROLE],
@@ -618,7 +1166,7 @@ mod tests {
         }
     }
 
-    fn secrets() -> Secrets {
+    pub(super) fn secrets() -> Secrets {
         Secrets {
             token: TOKEN.into(),
             app_token: String::new(),
@@ -626,10 +1174,40 @@ mod tests {
     }
 
     async fn run(api: &Url, op: Value) -> Result<String, Fault> {
-        let op: Operation = serde_json::from_value(op).expect("operation");
+        run_as(&connection(), api, op).await
+    }
+
+    /// Runs `op`; `dm` in it stands for the field only the engine can set.
+    async fn run_as(c: &Connection, api: &Url, mut op: Value) -> Result<String, Fault> {
+        let dm = op.as_object_mut().and_then(|op| op.remove("dm"));
+        let mut op: Operation = serde_json::from_value(op).expect("operation");
+        op.dm = dm == Some(Value::Bool(true));
         TEST_API
-            .scope(api.clone(), execute(&connection(), &secrets(), &op))
+            .scope(api.clone(), execute(c, &secrets(), &op))
             .await
+    }
+
+    /// Open to everyone everywhere but room 101, thread 302, user 9, and
+    /// role 71, with lists that must not count.
+    pub(super) fn open() -> Connection {
+        let mut c = connection();
+        let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
+        c.config.all_rooms = true;
+        c.config.all_users = true;
+        c.config.rooms = ids(&["101"]);
+        c.config.users = ids(&["9"]);
+        c.config.roles = ids(&["71"]);
+        c.config.blocked_rooms = ids(&["101", "302"]);
+        c.config.blocked_users = ids(&["9"]);
+        c.config.blocked_roles = ids(&["71"]);
+        c
+    }
+
+    async fn linked(api: &Url) -> Link {
+        TEST_API
+            .scope(api.clone(), async { link(&secrets()) })
+            .await
+            .expect("link")
     }
 
     /// A guild message of user 7 in the room, with `extra` fields replaced.
@@ -707,6 +1285,254 @@ mod tests {
         let intake = Intake::new(&link, &c);
         let direct = event(json!({"channel_id": "500", "guild_id": null}));
         assert!(intake.incoming(&direct).await.expect("ignored").is_none());
+    }
+
+    #[tokio::test]
+    async fn an_open_connection_keeps_its_exceptions() {
+        let (mock, api) = mock().await;
+        mock.answer(
+            "GET /channels/302",
+            200,
+            json!({"id": "302", "type": 11, "parent_id": ROOM}),
+        );
+        mock.answer("GET /channels/40", 200, json!({"id": "40", "type": 4}));
+        let link = linked(&api).await;
+        let c = open();
+        let intake = Intake::new(&link, &c);
+        let heard = async |extra| intake.incoming(&event(extra)).await.expect("lookup");
+        let stranger = json!({"id": "8"});
+
+        for ignored in [
+            json!({"author": {"id": "9"}}),
+            json!({"author": stranger, "member": {"roles": [ROLE, "71"]}}),
+            json!({"author": {"id": "9"}, "channel_id": "500", "guild_id": null}),
+        ] {
+            assert!(heard(ignored.clone()).await.is_none(), "{ignored}");
+        }
+        assert!(mock.take().is_empty());
+        for channel in ["101", "301", "302", "40", "500"] {
+            let ignored = heard(json!({"author": stranger, "channel_id": channel})).await;
+            assert!(ignored.is_none(), "{channel}");
+        }
+
+        let message = heard(json!({"author": stranger})).await.expect("room");
+        assert_eq!((message.room.as_str(), message.thread), (ROOM, None));
+        let message = heard(json!({"author": stranger, "channel_id": "300"})).await;
+        let message = message.expect("thread");
+        assert_eq!(message.thread.as_deref(), Some("300"));
+        let direct = json!({"author": stranger, "channel_id": "501", "guild_id": null});
+        assert!(heard(direct).await.expect("direct message").dm);
+        mock.take();
+
+        // Roles that are not told are asked for, and never assumed.
+        let member = "GET /guilds/1/members/8";
+        let unknown = json!({"author": stranger, "member": null});
+        let refused = intake.incoming(&event(unknown.clone())).await;
+        assert_eq!(refused.err(), Some(Fault::Unavailable));
+        for (role, allowed) in [("71", false), (ROLE, true)] {
+            mock.answers.lock().expect("answers").remove(member);
+            mock.answer(member, 200, json!({"user": stranger, "roles": [role]}));
+            assert_eq!(heard(unknown.clone()).await.is_some(), allowed, "{role}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_name_of_the_sender_comes_with_the_message() {
+        let (mock, api) = mock().await;
+        let link = linked(&api).await;
+        let c = connection();
+        let intake = Intake::new(&link, &c);
+        let secret = format!("ghp_{}", "Ab1".repeat(12));
+        let long = "n".repeat(MAX_NAME_CHARS + 1);
+        // The display name, the username, and the name in the server.
+        for (names, expected) in [
+            (json!(["다니엘", "daniel", "Dan"]), Some("다니엘")),
+            (json!([null, "daniel", "Dan"]), Some("daniel")),
+            (json!([null, null, "Dan"]), Some("Dan")),
+            // Names cannot start a line or hide text.
+            (json!([" Dan\n\u{202E}iel ", "x", "y"]), Some("Daniel")),
+            (json!(["\u{200B} ", "daniel", null]), Some("daniel")),
+            (json!([long, "daniel", null]), Some("daniel")),
+            (json!([secret, "daniel", null]), Some("daniel")),
+            (json!([secret, secret, null]), None),
+            (json!([null, null, null]), None),
+        ] {
+            let data = event(json!({
+                "channel_id": "500", "guild_id": null,
+                "author": {"id": USER, "global_name": names[0], "username": names[1]},
+                "member": {"nick": names[2]},
+            }));
+            let heard = intake.incoming(&data).await.expect("no lookup");
+            let heard = heard.expect("direct message");
+            assert_eq!(heard.sender, USER);
+            assert_eq!(heard.sender_name.as_deref(), expected, "{data}");
+        }
+        assert!(mock.take().is_empty(), "a name caused a lookup");
+    }
+
+    #[tokio::test]
+    async fn bots_and_webhooks_are_read_with_their_embeds_where_rules_say_so() {
+        let (mock, api) = mock().await;
+        let link = linked(&api).await;
+        let alert = json!({
+            "content": "", "embeds": [
+                {
+                    "type": "rich", "title": "TypeError in checkout",
+                    "url": "https://sentry.example/1", "description": "x is undefined <@900>",
+                    "fields": [{"name": "Status", "value": "Unresolved"}],
+                    "footer": {"text": "SHOP-1"},
+                },
+                {"type": "link", "title": "Preview of another page"},
+            ],
+        });
+        let text = "TypeError in checkout\nhttps://sentry.example/1\nx is undefined <@900>\n\
+                    Status: Unresolved\nSHOP-1";
+        let with = |extra: Value| {
+            let mut data = event(alert.clone());
+            if let (Some(data), Some(extra)) = (data.as_object_mut(), extra.as_object()) {
+                data.extend(extra.clone());
+            }
+            data
+        };
+        let bot = json!({"author": {"id": "55", "bot": true}});
+        let webhook = json!({"author": {"id": "56", "bot": true}, "webhook_id": "56"});
+        // The answer to a command.
+        let command = json!({
+            "author": {"id": "55", "bot": true}, "webhook_id": "57", "application_id": "57",
+            "type": 20,
+        });
+
+        let mut c = connection();
+        c.config.users.extend(["55".to_owned(), "56".to_owned()]);
+        for (bots, webhooks) in [(false, false), (true, false), (false, true)] {
+            // Only the rules of the room itself count there.
+            let mut own = c.config.rules.clone();
+            own.read_bots = bots;
+            own.read_webhooks = webhooks;
+            c.config.overrides.insert(ROOM.to_owned(), own);
+            let intake = Intake::new(&link, &c);
+            for (extra, read, hook) in [
+                (&bot, bots, false),
+                (&command, bots, false),
+                (&webhook, webhooks, true),
+            ] {
+                let heard = intake.incoming(&with(extra.clone())).await.expect("lookup");
+                assert_eq!(heard.is_some(), read, "{extra}");
+                if let Some(m) = heard {
+                    assert_eq!((m.bot, m.webhook, m.edited), (!hook, hook, false));
+                    assert_eq!(m.text, text);
+                    assert!(!m.mentioned, "an embed mentions nobody");
+                }
+            }
+            let elsewhere = with(json!({
+                "author": {"id": "55", "bot": true}, "channel_id": "350",
+            }));
+            assert!(intake.incoming(&elsewhere).await.expect("lookup").is_none());
+        }
+
+        c.config.overrides.clear();
+        c.config.rules.read_bots = true;
+        c.config.rules.read_webhooks = true;
+        let intake = Intake::new(&link, &c);
+        mock.take();
+        for ignored in [
+            // This bot, also through a webhook of its own.
+            json!({"author": {"id": BOT, "bot": true}}),
+            json!({"author": {"id": "56"}, "webhook_id": "56", "application_id": BOT}),
+            // Not listed.
+            json!({"author": {"id": "58", "bot": true}}),
+            json!({"author": {"id": "58"}, "webhook_id": "58"}),
+            json!({"author": {"id": "55", "bot": true}, "channel_id": "500", "guild_id": null}),
+            // Previews below a person's message are not that person's words.
+            json!({}),
+        ] {
+            let heard = intake.incoming(&with(ignored.clone())).await;
+            assert!(heard.expect("ignored").is_none(), "{ignored}");
+        }
+        assert!(mock.take().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_edit_is_read_once_and_only_where_rules_say_so() {
+        let (mock, api) = mock().await;
+        let link = linked(&api).await;
+        let edit = |text: &str| event(json!({"content": text, "embeds": []}));
+        let mut c = connection();
+        let intake = Intake::new(&link, &c);
+        assert!(intake.edited(&edit("new")).await.expect("off").is_none());
+        assert!(mock.take().is_empty());
+
+        c.config.rules.read_edits = true;
+        let intake = Intake::new(&link, &c);
+        let first = intake.incoming(&event(json!({}))).await.expect("lookup");
+        assert!(!first.expect("message").edited);
+        // Discord added a link preview.
+        let preview = event(json!({"embeds": [{"type": "link", "title": "A page"}]}));
+        assert!(intake.edited(&preview).await.expect("same").is_none());
+        for text in ["new", "hello", ""] {
+            let heard = intake.edited(&edit(text)).await.expect("lookup");
+            let heard = heard.expect("changed");
+            assert!(heard.edited);
+            assert_eq!((heard.id.as_str(), heard.text.as_str()), ("200", text));
+            assert!(intake.edited(&edit(text)).await.expect("same").is_none());
+        }
+        let mut stranger = edit("mine");
+        stranger["author"]["id"] = json!("8");
+        assert!(intake.edited(&stranger).await.expect("ignored").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_partial_edit_is_fetched_as_a_whole() {
+        let (mock, api) = mock().await;
+        let link = linked(&api).await;
+        let mut c = connection();
+        c.config.rules.read_edits = true;
+        c.config.rules.read_webhooks = true;
+        c.config.users.push("56".to_owned());
+        let message = "GET /channels/300/messages/200";
+        let stored = |author: Value, title: &str| {
+            json!({
+                "id": "200", "channel_id": "300", "type": 0, "content": "", "author": author,
+                "webhook_id": author["id"], "embeds": [{"type": "rich", "title": title}],
+                "mentions": [], "mention_roles": [],
+            })
+        };
+        let hook = json!({"id": "56", "bot": true});
+        mock.answer(message, 200, stored(hook.clone(), "Resolved"));
+        mock.answer(message, 200, stored(json!({"id": "58"}), "Not listed"));
+        mock.answer(message, 200, stored(hook, "Someone else's"));
+        let part = json!({"id": "200", "channel_id": "300", "guild_id": "1", "embeds": []});
+
+        let intake = Intake::new(&link, &c);
+        let heard = intake.edited(&part).await.expect("lookup").expect("edit");
+        assert_eq!((heard.room.as_str(), heard.sender.as_str()), (ROOM, "56"));
+        assert_eq!(heard.text, "Resolved");
+        assert!(heard.webhook && heard.edited && !heard.dm);
+        assert_eq!(mock.names(), ["GET /channels/300", message]);
+
+        assert!(intake.edited(&part).await.expect("lookup").is_none());
+        let mut other = part.clone();
+        other["author"] = json!({"id": "7"});
+        assert_eq!(
+            intake.edited(&other).await.err(),
+            Some(Fault::Unavailable),
+            "not the author the event names"
+        );
+        mock.take();
+
+        // Nothing to fetch: a pin, and a room that is not allowed.
+        let pin = json!({"id": "200", "channel_id": "300", "guild_id": "1", "pinned": true});
+        assert!(intake.edited(&pin).await.expect("pin").is_none());
+        let mut elsewhere = part.clone();
+        elsewhere["channel_id"] = json!("301");
+        assert!(intake.edited(&elsewhere).await.expect("room").is_none());
+        assert_eq!(mock.names(), ["GET /channels/301"]);
+
+        // Without a server ID it is still no direct message.
+        let mut unplaced = part;
+        unplaced["guild_id"] = Value::Null;
+        let refused = intake.edited(&unplaced).await;
+        assert_eq!(refused.err(), Some(Fault::Unavailable));
     }
 
     #[tokio::test]
@@ -861,7 +1687,8 @@ mod tests {
             json!({"message_id": "201", "fail_if_not_exists": false})
         );
 
-        let direct = json!({"op": "reply", "channel": "500", "message": "201", "text": "a"});
+        let direct =
+            json!({"op": "reply", "channel": "500", "message": "201", "text": "a", "dm": true});
         assert_eq!(run(&api, direct).await, Ok("402".to_owned()));
         mock.take();
 
@@ -872,11 +1699,20 @@ mod tests {
             (json!({"channel": ROOM, "thread": "301"}), Fault::Forbidden),
             (json!({"channel": ROOM, "thread": "101"}), Fault::Forbidden),
             (json!({"channel": "101", "thread": "301"}), Fault::Forbidden),
-            // The direct message of a stranger, and one with a thread.
-            (json!({"channel": "501"}), Fault::Forbidden),
-            (json!({"channel": "500", "thread": "300"}), Fault::Forbidden),
+            // The direct message of a stranger, one with a thread, and a
+            // room that is none.
+            (json!({"channel": "501", "dm": true}), Fault::Forbidden),
+            (
+                json!({"channel": "500", "thread": "300", "dm": true}),
+                Fault::Forbidden,
+            ),
+            (json!({"channel": ROOM, "dm": true}), Fault::Forbidden),
             // Direct messages are only answered.
-            (json!({"channel": "500", "op": "send"}), Fault::Forbidden),
+            (json!({"channel": "500"}), Fault::Forbidden),
+            (
+                json!({"channel": "500", "op": "send", "dm": true}),
+                Fault::Forbidden,
+            ),
             (json!({"channel": "../100"}), Fault::Invalid),
             (json!({"channel": ROOM, "thread": "@me"}), Fault::Invalid),
             (json!({"channel": ROOM, "message": "x"}), Fault::Invalid),
@@ -891,6 +1727,59 @@ mod tests {
         }
         let calls = mock.names();
         assert!(calls.iter().all(|call| call.starts_with("GET ")));
+    }
+
+    #[tokio::test]
+    async fn an_open_connection_writes_to_rooms_that_are_not_excluded() {
+        let (mock, api) = mock().await;
+        mock.answer(
+            "GET /channels/302",
+            200,
+            json!({"id": "302", "type": 11, "parent_id": ROOM}),
+        );
+        for channel in [ROOM, "300", "501"] {
+            let post = format!("POST /channels/{channel}/messages");
+            mock.answer(&post, 200, json!({"id": "400"}));
+        }
+        let c = open();
+        let run = async |target: Value| {
+            let mut op = json!({"op": "reply", "message": "201", "text": "a"});
+            if let (Some(op), Some(target)) = (op.as_object_mut(), target.as_object()) {
+                op.extend(target.clone());
+            }
+            run_as(&c, &api, op).await
+        };
+        for target in [
+            json!({"channel": ROOM}),
+            json!({"channel": ROOM, "thread": "300"}),
+            json!({"channel": "501", "dm": true}),
+        ] {
+            assert_eq!(run(target.clone()).await, Ok("400".to_owned()), "{target}");
+        }
+        mock.take();
+        mock.answer(
+            "GET /channels/502",
+            200,
+            json!({"id": "502", "type": 1, "recipients": [{"id": "9"}]}),
+        );
+        for target in [
+            json!({"channel": "101"}),
+            json!({"channel": "101", "thread": "301"}),
+            json!({"channel": ROOM, "thread": "301"}),
+            json!({"channel": ROOM, "thread": "302"}),
+            // A thread or a direct message passed off as a room, also with
+            // the thread of the message answered.
+            json!({"channel": "301"}),
+            json!({"channel": "301", "thread": "201"}),
+            json!({"channel": "501"}),
+            json!({"channel": "501", "thread": "201"}),
+            // The direct message of an excluded user.
+            json!({"channel": "502", "dm": true}),
+        ] {
+            let refused = run(target.clone()).await;
+            assert_eq!(refused, Err(Fault::Forbidden), "{target}");
+        }
+        assert!(mock.names().iter().all(|call| call.starts_with("GET ")));
     }
 
     #[tokio::test]
@@ -919,7 +1808,12 @@ mod tests {
         assert_eq!(run(&api, reply.clone()).await, Err(Fault::Unavailable));
         assert_eq!(
             mock.names(),
-            ["GET /channels/100", start, "GET /channels/201"]
+            [
+                "GET /channels/100",
+                start,
+                "GET /channels/201",
+                "GET /channels/201"
+            ]
         );
 
         // Refused because it exists already.
@@ -941,6 +1835,114 @@ mod tests {
                 "POST /channels/350/messages"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_thread_is_prepared_before_there_is_an_answer() {
+        let (mock, api) = mock().await;
+        let start = "POST /channels/100/messages/201/threads";
+        let prepare = async |c: &Connection, room: &str, message: &str| {
+            let s = secrets();
+            let prepared = prepare(c, &s, room, message, "<@900> help\nme");
+            TEST_API.scope(api.clone(), prepared).await
+        };
+        let c = connection();
+        let thread = json!({"id": "201", "type": 11, "parent_id": ROOM});
+        mock.answer(start, 201, thread.clone());
+        mock.answer(start, 429, Value::Null);
+        assert_eq!(prepare(&c, ROOM, "201").await, Ok(()));
+        assert_eq!(
+            mock.take(),
+            [
+                ("GET /channels/100".to_owned(), Value::Null),
+                (start.to_owned(), json!({"name": "help"})),
+            ]
+        );
+
+        // Another bot is just starting it.
+        mock.answer("GET /channels/201", 404, Value::Null);
+        mock.answer("GET /channels/201", 200, thread);
+        assert_eq!(prepare(&c, ROOM, "201").await, Ok(()));
+        mock.take();
+
+        // Not created, and what has the ID is a thread of another room.
+        let other = "POST /channels/100/messages/301/threads";
+        mock.answer(other, 403, Value::Null);
+        assert_eq!(
+            prepare(&c, ROOM, "301").await,
+            Err(Fault::Unauthorized),
+            "a thread of another room"
+        );
+        assert_eq!(
+            mock.names(),
+            ["GET /channels/100", other, "GET /channels/301"]
+        );
+
+        for (c, room, message, fault) in [
+            (&c, "101", "201", Fault::Forbidden),
+            (&c, ROOM, "../201", Fault::Invalid),
+            (&open(), ROOM, "302", Fault::Forbidden),
+            (&open(), "300", "201", Fault::Forbidden),
+            (&open(), "501", "201", Fault::Forbidden),
+        ] {
+            assert_eq!(prepare(c, room, message).await, Err(fault), "{room}");
+        }
+        assert!(mock.names().iter().all(|call| call.starts_with("GET ")));
+    }
+
+    #[tokio::test]
+    async fn a_prepared_reply_only_uses_the_verified_thread() {
+        let (mock, api) = mock().await;
+        let c = connection();
+        let reply = async |thread: &str| {
+            let op = Operation {
+                op: "reply".to_owned(),
+                channel: ROOM.to_owned(),
+                message: thread.to_owned(),
+                thread: Some(thread.to_owned()),
+                text: "a".to_owned(),
+                prepared: true,
+                ..Operation::default()
+            };
+            TEST_API
+                .scope(api.clone(), execute(&c, &secrets(), &op))
+                .await
+        };
+        mock.answer("POST /channels/300/messages", 200, json!({"id": "400"}));
+        assert_eq!(reply("300").await, Ok("400".to_owned()));
+        let calls = mock.take();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "GET /channels/300");
+        assert_eq!(calls[1].0, "POST /channels/300/messages");
+        assert!(calls[1].1["message_reference"].is_null());
+
+        // Of another room, or deleted since: nothing is started or posted.
+        assert_eq!(reply("301").await, Err(Fault::Forbidden));
+        assert_eq!(reply("201").await, Err(Fault::Unavailable));
+        assert_eq!(mock.names(), ["GET /channels/301", "GET /channels/201"]);
+    }
+
+    #[test]
+    fn a_thread_is_named_after_its_message_without_markup_or_secrets() {
+        let secret = format!("ghp_{}", "a1B2".repeat(9));
+        for (text, name) in [
+            ("<@900> Is it  down?\nmore", "Is it down?"),
+            ("<@!900>\n\n <@&70> in <#100> <a:wave:12> now", "in now"),
+            ("a < b and <b> <@900", "a < b and <b> <@900"),
+            ("he\u{200b}llo\u{202e}", "hello"),
+            ("", UNTITLED),
+            ("<@900> <:ok:12> \u{200b}", UNTITLED),
+            ("the password is changed", UNTITLED),
+            (format!("use {secret}").as_str(), UNTITLED),
+            (format!("deploy this\n{secret}").as_str(), UNTITLED),
+            (
+                format!("use ghp_\u{200b}{}", &secret[4..]).as_str(),
+                UNTITLED,
+            ),
+        ] {
+            assert_eq!(subject(text), name, "{text}");
+        }
+        assert_eq!(subject(&"가".repeat(200)), "가".repeat(MAX_TITLE_CHARS));
     }
 
     #[tokio::test]
@@ -972,7 +1974,7 @@ mod tests {
         for (target, place) in [
             (json!({"channel": ROOM, "thread": "300"}), "300"),
             (json!({"channel": FORUM, "thread": "350"}), "350"),
-            (json!({"channel": "500"}), "500"),
+            (json!({"channel": "500", "dm": true}), "500"),
         ] {
             let call = format!("POST /channels/{place}/typing");
             mock.answer(&call, 204, Value::Null);
@@ -983,7 +1985,7 @@ mod tests {
         }
         for target in [
             json!({"channel": ROOM, "thread": "301"}),
-            json!({"channel": "501"}),
+            json!({"channel": "501", "dm": true}),
         ] {
             let mut typing = target;
             typing["op"] = json!("typing");
