@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="850" height="420" viewBox="0 0 850 420" text-anchor="middle"
+     font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="16" font-weight="600">
+  <title>Croffle — W1D Soft Bite in five solid colors</title>
+  <desc>Light and dark background variants of Mono, Cobalt, Violet, Teal and Coral, with hex values.</desc>
+  <defs>
+    <symbol id="w1d" viewBox="0 0 96 96">
+      <g transform="rotate(-9 48 48)" fill="currentColor" fill-rule="evenodd">
+        <path d="
+          M48 10
+          C53.5 10 55.5 12.5 59 12.5 S64.5 10 70 10
+          C80 10 86 16 86 26
+          C86 29.5 85 31.5 84 34.5
+          Q82.5 39 79 38.5
+          C74.5 37.85 70.5 38.25 69.25 42
+          Q69 42.75 68 42.75
+          C64.5 42.75 62 45.5 62 48.5
+          C62 50.5 63.25 52.25 64.75 53.25
+          Q65.5 53.75 65.25 54.5
+          C64.25 57.5 67.25 59 71 59
+          C75 59 75.5 63.5 72 64.5
+          C66.75 66 64.5 66 63.5 72
+          C62 81 57 86 48 86
+          C42.5 86 40.5 83.5 37 83.5 S31.5 86 26 86
+          C16 86 10 80 10 70
+          C10 64.5 12.5 62.5 12.5 59 S10 53.5 10 48
+          C10 39 15 34 24 32.5
+          C30 31.5 31.5 30 32.5 24
+          C34 15 39 10 48 10 Z
+          M44 19 h8 q3 0 3 3 v8 q0 3 -3 3 h-8 q-3 0 -3 -3 v-8 q0 -3 3 -3 Z
+          M66 19 h8 q3 0 3 3 v8 q0 3 -3 3 h-8 q-3 0 -3 -3 v-8 q0 -3 3 -3 Z
+          M22 41 h8 q3 0 3 3 v8 q0 3 -3 3 h-8 q-3 0 -3 -3 v-8 q0 -3 3 -3 Z
+          M44 41 h8 q3 0 3 3 v8 q0 3 -3 3 h-8 q-3 0 -3 -3 v-8 q0 -3 3 -3 Z
+          M22 63 h8 q3 0 3 3 v8 q0 3 -3 3 h-8 q-3 0 -3 -3 v-8 q0 -3 3 -3 Z
+          M44 63 h8 q3 0 3 3 v8 q0 3 -3 3 h-8 q-3 0 -3 -3 v-8 q0 -3 3 -3 Z"/>
+      </g>
+    </symbol>
+  </defs>
+  <g id="light" fill="#171717">
+    <rect width="850" height="210" fill="#FAFAF9"/>
+    <use xlink:href="#w1d" x="25" y="17" width="120" height="120" color="#171717"/>
+    <use xlink:href="#w1d" x="195" y="17" width="120" height="120" color="#315BE7"/>
+    <use xlink:href="#w1d" x="365" y="17" width="120" height="120" color="#7646D9"/>
+    <use xlink:href="#w1d" x="535" y="17" width="120" height="120" color="#007D72"/>
+    <use xlink:href="#w1d" x="705" y="17" width="120" height="120" color="#D84450"/>
+    <text x="85" y="157">Mono</text>
+    <text x="255" y="157">Cobalt</text>
+    <text x="425" y="157">Violet</text>
+    <text x="595" y="157">Teal</text>
+    <text x="765" y="157">Coral</text>
+    <g font-family="monospace" font-size="13" font-weight="400" fill="#525252">
+      <text x="85" y="179">#171717</text>
+      <text x="255" y="179">#315BE7</text>
+      <text x="425" y="179">#7646D9</text>
+      <text x="595" y="179">#007D72</text>
+      <text x="765" y="179">#D84450</text>
+    </g>
+  </g>
+  <g id="dark" transform="translate(0 210)" fill="#F5F5F5">
+    <rect width="850" height="210" fill="#171717"/>
+    <use xlink:href="#w1d" x="25" y="17" width="120" height="120" color="#F5F5F5"/>
+    <use xlink:href="#w1d" x="195" y="17" width="120" height="120" color="#83A6FF"/>
+    <use xlink:href="#w1d" x="365" y="17" width="120" height="120" color="#B29AFF"/>
+    <use xlink:href="#w1d" x="535" y="17" width="120" height="120" color="#48D5BC"/>
+    <use xlink:href="#w1d" x="705" y="17" width="120" height="120" color="#FF818B"/>
+    <text x="85" y="157">Mono</text>
+    <text x="255" y="157">Cobalt</text>
+    <text x="425" y="157">Violet</text>
+    <text x="595" y="157">Teal</text>
+    <text x="765" y="157">Coral</text>
+    <g font-family="monospace" font-size="13" font-weight="400" fill="#BDBDBD">
+      <text x="85" y="179">#F5F5F5</text>
+      <text x="255" y="179">#83A6FF</text>
+      <text x="425" y="179">#B29AFF</text>
+      <text x="595" y="179">#48D5BC</text>
+      <text x="765" y="179">#FF818B</text>
+    </g>
+  </g>
+</svg>
