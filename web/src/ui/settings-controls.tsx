@@ -1,48 +1,6 @@
-import { ChevronsUpDownIcon } from "lucide-react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { cn } from "./cn";
-
-export type SettingsSelectProps = Omit<ComponentProps<"select">, "className">;
-
-/**
- * A compact native select for a settings row, on the same soft fill as
- * `Input`. Native, so it gets the platform picker on touch. Give it an
- * `aria-label` when the row label is its only visible name. The chevron is
- * absolutely positioned in a flex box, so it is centered without offsets.
- *
- * It is as wide as the chosen option (`field-sizing: content`), not the
- * longest one, and never wider than its box: a long choice truncates.
- * Browsers without `field-sizing` keep the native width, still capped by the
- * box. Spacing is in rem, so the padding and chevron follow text zoom.
- */
-export function SettingsSelect(props: SettingsSelectProps) {
-  return (
-    <span className="relative inline-flex max-w-full min-w-0 items-center">
-      <select
-        data-slot="settings-select"
-        className="
-          field-sizing-content min-h-8 max-w-full min-w-0 cursor-pointer
-          appearance-none truncate rounded-lg bg-input py-1 pr-6 pl-3 text-base
-          text-foreground transition-colors duration-150 ease-standard
-          hover:bg-muted
-          focus-visible:outline-2 focus-visible:outline-offset-2
-          focus-visible:outline-ring
-          disabled:cursor-not-allowed disabled:opacity-50
-          aria-invalid:inset-ring-2 aria-invalid:inset-ring-destructive
-          pointer-coarse:min-h-11 pointer-coarse:text-lg
-        "
-        {...props}
-      />
-      <ChevronsUpDownIcon
-        aria-hidden="true"
-        className="
-          pointer-events-none absolute right-2 size-4 text-muted-foreground
-        "
-      />
-    </span>
-  );
-}
 
 /**
  * An on/off switch (`role="switch"`) that applies at once. The label is its
@@ -87,7 +45,7 @@ export function Switch({
         className={cn(
           `
             inline-flex h-6 w-10 items-center rounded-full p-0.5
-            transition-colors duration-150 ease-standard
+            transition-colors duration-200 ease-standard
           `,
           checked
             ? `
@@ -106,7 +64,7 @@ export function Switch({
           data-slot="switch-thumb"
           className={cn(
             `
-              h-5 w-5 rounded-full shadow-sm transition duration-200
+              h-5 w-5 rounded-full shadow-sm switch-thumb duration-200
               ease-standard
             `,
             checked

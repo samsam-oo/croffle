@@ -9,12 +9,15 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 
 import { Button } from "./button";
 import { cn } from "./cn";
@@ -25,6 +28,9 @@ import {
   SettingsDialogContent,
 } from "./dialog";
 import { Input } from "./input";
+import { SettingsJumpContext, type SettingsTarget } from "./settings-target";
+import { matchesShortcut, shortcutAria, shortcutLabel } from "./shortcuts";
+import { useEdgeBack } from "./useEdgeBack";
 
 /** A setting Settings search can find; `id` is the DOM id of its element. */
 export interface SettingsShellItem {
@@ -63,15 +69,21 @@ export interface SettingsShellSubpages {
   readonly entries: readonly SettingsShellSubpage[];
 }
 
-/** A page of Settings: a section, or one of the pages it has of its own. */
+/**
+ * A page of Settings: a section, or one of the pages it has of its own, and
+ * the setting on it to show.
+ */
 export interface SettingsShellPlace {
   readonly section: string;
   readonly subpage: number | null;
+  /** The DOM id of a setting to scroll to and highlight, or null. */
+  readonly item: string | null;
 }
 
 /**
  * Shows another place, or the list with null: `push` when the user went
- * there, `replace` when it only names the page already shown.
+ * there, `replace` when it only names the page already shown. The user may
+ * also choose the place already shown, which returns its page to the start.
  */
 type PlaceChange = (
   place: SettingsShellPlace | null,
@@ -107,7 +119,7 @@ interface Entry {
 /**
  * Where focus goes once the next render has committed: the page, the
  * search, or a rail entry by key, either back from a page on a phone (the
- * rail scrolled back to where it was) or revealed by a search.
+ * rail stays scrolled where it was) or revealed by a search.
  */
 type FocusRequest =
   "page" | "search" | { readonly entry: string; readonly back: boolean };
@@ -120,9 +132,11 @@ interface View {
   /** The rail entry last opened, to return focus to and mark in results. */
   readonly entryKey: string | null;
   /** A fresh object per jump, so opening the same result again re-runs it. */
-  readonly target: { readonly id: string } | null;
-  /** Whether the place came from outside, such as with Back or Forward. */
+  readonly target: SettingsTarget | null;
+  /** Whether another page came from outside, such as with Back or Forward. */
   readonly moved: boolean;
+  /** Whether a finger moved the page off the list, which then stays put. */
+  readonly swiped?: boolean;
 }
 
 /** The split layout starts at the `md` breakpoint. */
@@ -130,15 +144,26 @@ const WIDE = "(min-width: 48rem)";
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 /** How long the highlight stays; matches the animation in tokens.css. */
 const HIGHLIGHT_MS = 1600;
-/** How long a search jump waits for a page that loads its rows later. */
+/**
+ * How long a jump waits for a setting to show, and again for as long as the
+ * page says it is still loading (`aria-busy`).
+ */
 const TARGET_WAIT_MS = 10_000;
 /**
- * Scroll distance after which the page title moves into the toolbar: the
- * height of the page title, which starts right under the toolbar.
+ * Room above the first item of the rail and the page, and kept around what
+ * scrolls into view, so the scroll edge does not clip a focus outline (2px
+ * wide, 2px out). Matches `pt-1` on both scrollers, `scroll-py-1` on the
+ * rail, and `settings-scroll` on the page.
  */
-const TITLE_SCROLL = 32;
+const FOCUS_ROOM = 4;
+/**
+ * Scroll distance after which the page title moves into the toolbar: the
+ * height of the page title and the room above it.
+ */
+const TITLE_SCROLL = 32 + FOCUS_ROOM;
+/** What a jump focuses; a link to the setting itself is not its control. */
 const FOCUSABLE =
-  'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+  'button:not(:disabled), [href]:not([data-settings-link]), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 /**
  * Shown for a section's page that was removed while chosen, instead of
  * another page of the section.
@@ -186,16 +211,57 @@ function useWide(): boolean {
   );
 }
 
-function samePlace(
+/** Whether Settings and what it opens use their phone layout, below `md`. */
+export function usePhoneLayout(): boolean {
+  return !useWide();
+}
+
+/**
+ * Whether `value` was ever other than at first, so that what shows from the
+ * start does not animate on its own beside what holds it.
+ */
+function useChanged(value: boolean): boolean {
+  const [first] = useState(value);
+  const [changed, setChanged] = useState(false);
+  if (!changed && value !== first) {
+    setChanged(true);
+  }
+  return changed;
+}
+
+/** Whether both are the same page, whatever setting they show on it. */
+function samePage(
   a: SettingsShellPlace | null,
   b: SettingsShellPlace | null,
 ): boolean {
   return a?.section === b?.section && a?.subpage === b?.subpage;
 }
 
-/** The key of the rail entry that opens `place`. */
-function placeKey({ section, subpage }: SettingsShellPlace): string {
+function samePlace(
+  a: SettingsShellPlace | null,
+  b: SettingsShellPlace | null,
+): boolean {
+  return samePage(a, b) && a?.item === b?.item;
+}
+
+/** The key of the rail entry that opens the page of `place`. */
+function pageKey({
+  section,
+  subpage,
+}: Pick<SettingsShellPlace, "section" | "subpage">): string {
   return subpage === null ? section : `${section}#${String(subpage)}`;
+}
+
+/** The key of the entry that opens `place`: a search result or a page's. */
+function placeKey(place: SettingsShellPlace): string {
+  return place.item === null
+    ? pageKey(place)
+    : `${place.section}/${place.item}`;
+}
+
+/** A new jump to the setting `place` shows, if it shows one. */
+function targetOf(place: SettingsShellPlace | null): SettingsTarget | null {
+  return place === null || place.item === null ? null : { id: place.item };
 }
 
 function sectionEntry(section: SettingsShellSection): Entry {
@@ -214,7 +280,7 @@ function subpageEntry(
   subpage: SettingsShellSubpage,
 ): Entry {
   return {
-    key: placeKey({ section: section.id, subpage: subpage.id }),
+    key: pageKey({ section: section.id, subpage: subpage.id }),
     section,
     item: null,
     subpage: subpage.id,
@@ -263,7 +329,7 @@ function search(
         continue;
       }
       found.push({
-        key: `${section.id}/${item.id}`,
+        key: placeKey({ section: section.id, subpage: null, item: item.id }),
         section,
         item,
         subpage: null,
@@ -412,6 +478,7 @@ function RailBranch({
   const countId = useId();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(open);
+  const toggled = useChanged(open);
   const Icon = section.icon;
   const { count } = section;
   const holdsCurrent = current !== null;
@@ -432,7 +499,7 @@ function RailBranch({
     }
     const railBox = rail.getBoundingClientRect();
     const hidden = list.getBoundingClientRect().bottom - railBox.bottom;
-    const room = button.getBoundingClientRect().top - railBox.top;
+    const room = button.getBoundingClientRect().top - railBox.top - FOCUS_ROOM;
     if (hidden > 0 && room > 0) {
       rail.scrollTop += Math.min(hidden, room);
     }
@@ -493,10 +560,13 @@ function RailBranch({
       {!open ? null : subpages.entries.length === 0 ? (
         <p
           id={listId}
-          className="
-            ml-6 px-3 py-2 text-sm text-muted-foreground
-            max-md:px-4
-          "
+          className={cn(
+            `
+              ml-6 px-3 py-2 text-sm text-muted-foreground
+              max-md:px-4
+            `,
+            toggled && "animate-fade-in",
+          )}
         >
           {subpages.loading === true ? LOADING : subpages.empty}
         </p>
@@ -504,7 +574,10 @@ function RailBranch({
         <ul
           id={listId}
           aria-label={subpages.label}
-          className="flex flex-col gap-0.5 pt-0.5 pl-6"
+          className={cn(
+            "flex flex-col gap-0.5 pt-0.5 pl-6",
+            toggled && "animate-fade-in",
+          )}
         >
           {subpages.entries.map((subpage) => {
             const entry = subpageEntry(section, subpage);
@@ -564,17 +637,25 @@ function RailBranch({
  * the first page), and `onPlaceChange` asks for another. Both together let
  * the caller keep the place, such as in the address; a place it changes by
  * itself, as Back does, shows without remounting the page pane. A field left
- * that way is blurred first, like on a click, so its blur commit runs.
+ * that way is blurred first, like on a click, so its blur commit runs. An
+ * equal place in a new object says that only something inside its page
+ * changed. Its `item` is a setting on the page, shown like a search result's
+ * whenever the place comes to name it; choosing a page in the rail names none.
  * Without them every opening starts on the first page or the list.
  *
  * From `md` up it is a 960×680 window with the first section shown. Below
  * `md` it is a full-screen list that opens one page at a time, with "Back to
  * settings" returning to the list where it was scrolled and to the entry
- * used. Opened with a `place` it starts on that page instead, on every
- * width, with focus on the page's title. Search (also Ctrl+F or ⌘F) matches
- * setting titles and keywords; opening a result shows its page, scrolls to
- * the element whose DOM id is the item's id (waiting for it when the page
- * loads it later), highlights it briefly, and focuses its first control.
+ * used. In the iOS app a swipe from the left edge does the same, and on the
+ * list closes the window. Opened with a `place` it starts on that page
+ * instead, on every width, with focus on the page's title. Search (also
+ * Ctrl+F or ⌘F, shown in the empty field) matches setting titles and
+ * keywords; opening a result
+ * shows its page, scrolls to the element whose DOM id is the item's id
+ * (waiting for it when the page loads it later), highlights it briefly, and
+ * focuses its first control. The page itself can do the same, learn which
+ * setting was jumped to, and name one the user opened there, with
+ * `SettingsJumpContext`.
  *
  * A section with `subpages` (such as one page per bot) is a disclosure in
  * the rail, closed at first, that opens and closes the indented list of its
@@ -625,7 +706,8 @@ export function SettingsShell({
         } else if (mediaMatches(WIDE, true)) {
           first = body?.querySelector<HTMLElement>("[data-settings-search]");
         }
-        (first ?? body)?.focus();
+        // The page may have scrolled to what a link opens on it.
+        (first ?? body)?.focus({ preventScroll: true });
       }}
       onEscapeKeyDown={(event) => {
         const { target: origin } = event;
@@ -649,9 +731,12 @@ export function SettingsShell({
         Choose a section or search for a setting.
       </DialogDescription>
       {place === undefined ? (
-        <OwnPlaceBody sections={sections}>{children}</OwnPlaceBody>
+        <OwnPlaceBody panelRef={contentRef} sections={sections}>
+          {children}
+        </OwnPlaceBody>
       ) : (
         <SettingsBody
+          panelRef={contentRef}
           sections={sections}
           place={place}
           onPlaceChange={onPlaceChange}
@@ -665,26 +750,36 @@ export function SettingsShell({
 
 /** Keeps the place itself, until the window closes. */
 function OwnPlaceBody({
+  panelRef,
   sections,
   children,
 }: {
+  readonly panelRef: RefObject<HTMLDivElement | null>;
   readonly sections: readonly SettingsShellSection[];
   readonly children: (id: string, subpageId?: number) => ReactNode;
 }) {
   const [place, setPlace] = useState<SettingsShellPlace | null>(null);
   return (
-    <SettingsBody sections={sections} place={place} onPlaceChange={setPlace}>
+    <SettingsBody
+      panelRef={panelRef}
+      sections={sections}
+      place={place}
+      onPlaceChange={setPlace}
+    >
       {children}
     </SettingsBody>
   );
 }
 
 function SettingsBody({
+  panelRef,
   sections,
   place,
   onPlaceChange,
   children,
 }: {
+  /** The whole window, which a swipe back on the list moves off the app. */
+  readonly panelRef: RefObject<HTMLDivElement | null>;
   readonly sections: readonly SettingsShellSection[];
   readonly place: SettingsShellPlace | null;
   readonly onPlaceChange: PlaceChange;
@@ -695,9 +790,13 @@ function SettingsBody({
   const [start] = useState(place === null ? "list" : "page");
   const [view, setView] = useState<View>(() => ({
     place,
-    page: place ?? { section: sections[0]?.id ?? "", subpage: null },
+    page: place ?? {
+      section: sections[0]?.id ?? "",
+      subpage: null,
+      item: null,
+    },
     entryKey: place === null ? null : placeKey(place),
-    target: null,
+    target: targetOf(place),
     moved: false,
   }));
   /** The sections whose lists of pages, if they have one, are open. */
@@ -709,17 +808,21 @@ function SettingsBody({
 
   const searchRef = useRef<HTMLInputElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
+  const detailRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const railScroll = useRef(0);
+  const closeRef = useRef<HTMLButtonElement>(null);
   const focusRequest = useRef<FocusRequest | null>(null);
-  /** The view whose focus was settled last. */
+  /** The view and the place whose focus was settled last. */
   const settledView = useRef(view);
+  const settledPlace = useRef(place);
   /** Back or Forward took the focus out of the page it was in. */
   const leftPage = useRef(false);
   const searchHintId = useId();
 
   /** Below md: the page is open instead of the list. */
   const detailOpen = view.place !== null;
+  /** Below md: the list and a page have traded places in this opening. */
+  const traded = useChanged(detailOpen);
   const { entryKey, target } = view;
   const shown =
     sections.find(({ id }) => id === view.page.section) ?? sections[0];
@@ -734,6 +837,9 @@ function SettingsBody({
   const shownSubpage = shown?.subpages?.entries.find(
     ({ id }) => id === subpage,
   );
+  /** The page chosen is still to come, or gone. */
+  const pageMissing =
+    shown?.subpages !== undefined && shownSubpage === undefined;
   const pageShown = wide || detailOpen;
   const trimmed = query.trim();
   const results = trimmed === "" ? null : search(sections, trimmed);
@@ -757,14 +863,16 @@ function SettingsBody({
   // A place not asked for below, such as from Back or a link. Those asked for
   // are already in the view when they arrive, in the same render.
   if (!samePlace(view.place, place)) {
+    const moved = !samePage(view.place, place);
+    const named = targetOf(place);
     setView({
       place,
       page: place ?? view.page,
       entryKey: place === null ? view.entryKey : placeKey(place),
-      target: null,
-      moved: true,
+      target: named === null ? null : { ...named, by: "history" },
+      moved,
     });
-    if (place !== null) {
+    if (place !== null && moved) {
       setScrolled(false);
       setBranch(place.section, true);
     }
@@ -776,7 +884,11 @@ function SettingsBody({
     if (shownSection === undefined || (place === null && !wide)) {
       return;
     }
-    const named = { section: shownSection, subpage };
+    const named = {
+      section: shownSection,
+      subpage,
+      item: place?.section === shownSection ? place.item : null,
+    };
     if (!samePlace(place, named)) {
       onPlaceChange(named, "replace");
     }
@@ -786,9 +898,6 @@ function SettingsBody({
   // out of its field and commit it. Capturing runs before the place changes.
   useEffect(() => {
     const leave = () => {
-      if (place === null && railRef.current !== null) {
-        railScroll.current = railRef.current.scrollTop;
-      }
       const focused = document.activeElement;
       if (
         focused instanceof HTMLElement &&
@@ -802,7 +911,7 @@ function SettingsBody({
     return () => {
       window.removeEventListener("popstate", leave, true);
     };
-  }, [place]);
+  }, []);
 
   const open = (entry: Entry) => {
     const { section, item } = entry;
@@ -824,37 +933,85 @@ function SettingsBody({
     if (subpages !== undefined) {
       setBranch(section.id, true);
     }
-    if (!detailOpen && railRef.current !== null) {
-      railScroll.current = railRef.current.scrollTop;
-    }
     if (section.id !== shownSection || chosen !== subpage) {
       setScrolled(false);
     }
-    const next = { section: section.id, subpage: chosen };
+    const next = {
+      section: section.id,
+      subpage: chosen,
+      item: item?.id ?? null,
+    };
     setView({
       place: next,
       page: next,
       entryKey: entry.key,
-      target: item === null ? null : { id: item.id },
+      target: targetOf(next),
       moved: false,
     });
     if (!wide && item === null) {
       focusRequest.current = "page";
     }
-    if (!samePlace(place, next)) {
-      onPlaceChange(next, "push");
-    }
+    onPlaceChange(next, "push");
   };
 
-  const showList = (focus: FocusRequest) => {
+  /**
+   * What the page may do: show one of its settings like a search result, or
+   * only name one the user opened there, which leaves the scroll and the
+   * focus alone.
+   */
+  const jumps = useMemo(() => {
+    const show = (shownTarget: SettingsTarget | null) => {
+      if (shownSection === undefined) {
+        return;
+      }
+      const next = {
+        section: shownSection,
+        subpage,
+        item: shownTarget?.id ?? null,
+      };
+      setView({
+        place: next,
+        page: next,
+        entryKey: placeKey(next),
+        target: shownTarget,
+        moved: false,
+      });
+      onPlaceChange(next, "push");
+    };
+    return {
+      target,
+      jump: (id: string) => {
+        show({ id });
+      },
+      name: (id: string | null) => {
+        show(id === null ? null : { id, by: "page" });
+      },
+    };
+  }, [target, shownSection, subpage, onPlaceChange]);
+
+  const showList = (focus: FocusRequest, swiped = false) => {
     focusRequest.current = focus;
-    setView({ ...view, place: null, moved: false });
+    setView({ ...view, place: null, target: null, moved: false, swiped });
     onPlaceChange(null, "push");
   };
 
-  const back = () => {
-    showList({ entry: entryKey ?? "", back: true });
+  const back = (swiped: boolean) => {
+    showList({ entry: entryKey ?? "", back: true }, swiped);
   };
+
+  // One swipe goes one step: from a page to the list, from there out.
+  useEdgeBack(detailRef, !wide && detailOpen, () => {
+    flushSync(() => {
+      back(true);
+    });
+  });
+  useEdgeBack(panelRef, !wide && !detailOpen, () => {
+    // The dialog around the shell closes only through its close button,
+    // whether it keeps its own state or the caller does.
+    flushSync(() => {
+      closeRef.current?.click();
+    });
+  });
 
   const focusSearch = () => {
     if (pageShown && !wide) {
@@ -867,9 +1024,17 @@ function SettingsBody({
 
   // Focus moves after the layout it depends on has rendered.
   useLayoutEffect(() => {
-    if (settledView.current !== view) {
+    const viewChanged = settledView.current !== view;
+    if (viewChanged || settledPlace.current !== place) {
       settledView.current = view;
-      if (view.moved && (!wide || leftPage.current)) {
+      settledPlace.current = place;
+      // Back inside one page takes the focus only if the page did not.
+      const refocus =
+        viewChanged && view.moved
+          ? !wide || leftPage.current
+          : leftPage.current &&
+            scrollRef.current?.contains(document.activeElement) !== true;
+      if (refocus) {
         focusRequest.current =
           view.place === null && !wide
             ? { entry: view.entryKey ?? "", back: true }
@@ -891,10 +1056,6 @@ function SettingsBody({
       (title ?? scroller)?.focus({ preventScroll: true });
       return;
     }
-    const restore = request === "search" || request.back;
-    if (restore && rail !== null) {
-      rail.scrollTop = railScroll.current;
-    }
     if (request === "search") {
       searchRef.current?.focus();
       searchRef.current?.select();
@@ -903,28 +1064,34 @@ function SettingsBody({
     const entries = rail?.querySelectorAll<HTMLElement>(
       "[data-settings-entry]",
     );
-    const used = [...(entries ?? [])].find(
-      (element) => element.dataset["settingsEntry"] === request.entry,
-    );
-    (used ?? entries?.[0])?.focus({ preventScroll: restore });
+    const entryOf = (key: string) =>
+      [...(entries ?? [])].find(
+        (element) => element.dataset["settingsEntry"] === key,
+      );
+    // A search result is listed only while its search is.
+    const used = entryOf(request.entry) ?? entryOf(pageKey(view.page));
+    (used ?? entries?.[0])?.focus({ preventScroll: request.back });
   });
 
   // The page pane stays mounted across sections and their pages, so pages
   // that share state (such as the two AI pages) keep it; a change of page
-  // starts at the top and fades the new page in instead of remounting.
+  // starts at the top and fades the new page in instead of remounting, unless
+  // the whole pane is arriving from the list below md, which fades it already.
+  // There even the page shown before starts at the top again.
   const shownId =
     shownSubpage === undefined
       ? shown?.id
       : `${shown?.id ?? ""}#${String(shownSubpage.id)}`;
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
-    if (scroller === null) {
+    if (scroller === null || !pageShown) {
       return;
     }
     scroller.scrollTop = 0;
     if (
       typeof scroller.animate === "function" &&
-      !mediaMatches(REDUCED_MOTION, false)
+      !mediaMatches(REDUCED_MOTION, false) &&
+      scroller.parentElement?.getAnimations().length === 0
     ) {
       // The values of --animate-fade-in in tokens.css.
       scroller.animate(
@@ -932,14 +1099,20 @@ function SettingsBody({
         { duration: 150, easing: "cubic-bezier(0, 0, 0.2, 1)" },
       );
     }
-  }, [shownId]);
+  }, [shownId, pageShown]);
 
-  // A search jump: find the setting (now or once it renders and is no longer
-  // busy loading), then reveal it. A setting that never appears (a failed
-  // load) stops the wait after TARGET_WAIT_MS.
+  // A jump: find the setting (now or once it renders and is no longer busy
+  // loading), then reveal it. A setting that never appears (a failed load)
+  // stops the wait, which starts only once its page is there. One the user
+  // opened on the page is in view already, with the focus.
   useEffect(() => {
     const scroller = scrollRef.current;
-    if (target === null || scroller === null) {
+    if (
+      target === null ||
+      target.by === "page" ||
+      pageMissing ||
+      scroller === null
+    ) {
       return;
     }
     let found: HTMLElement | null = null;
@@ -956,12 +1129,27 @@ function SettingsBody({
       found = element;
       element.setAttribute("data-settings-highlight", "");
       if (typeof element.scrollIntoView === "function") {
+        /** What the page's tabs, if it has some, cover at the top. */
+        const covered =
+          Number.parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0;
         element.scrollIntoView({
-          block: "center",
+          // A setting taller than the page shows from its start.
+          block:
+            element.offsetHeight > scroller.clientHeight - covered
+              ? "start"
+              : "center",
           behavior: mediaMatches(REDUCED_MOTION, false) ? "auto" : "smooth",
         });
       }
-      focusTarget(element);
+      // After Back the page may have returned the focus to what was used.
+      const focused = document.activeElement;
+      if (
+        focused === null ||
+        !element.contains(focused) ||
+        focused.matches("[data-settings-link]")
+      ) {
+        focusTarget(element);
+      }
       fade = window.setTimeout(() => {
         element.removeAttribute("data-settings-highlight");
       }, HIGHLIGHT_MS);
@@ -973,9 +1161,14 @@ function SettingsBody({
         window.clearTimeout(giveUp);
       }
     });
-    const giveUp = window.setTimeout(() => {
-      observer.disconnect();
-    }, TARGET_WAIT_MS);
+    const stopUnlessLoading = () => {
+      if (scroller.querySelector('[aria-busy="true"]') === null) {
+        observer.disconnect();
+      } else {
+        giveUp = window.setTimeout(stopUnlessLoading, TARGET_WAIT_MS);
+      }
+    };
+    let giveUp = window.setTimeout(stopUnlessLoading, TARGET_WAIT_MS);
     if (!reveal()) {
       observer.observe(scroller, {
         childList: true,
@@ -990,7 +1183,7 @@ function SettingsBody({
       window.clearTimeout(fade);
       found?.removeAttribute("data-settings-highlight");
     };
-  }, [target]);
+  }, [target, pageMissing]);
 
   const moveInRail = (event: KeyboardEvent<HTMLElement>) => {
     const entries = [
@@ -1069,12 +1262,7 @@ function SettingsBody({
       data-settings-start={start}
       tabIndex={-1}
       onKeyDown={(event) => {
-        if (
-          (event.metaKey || event.ctrlKey) &&
-          !event.altKey &&
-          !event.shiftKey &&
-          event.key.toLowerCase() === "f"
-        ) {
+        if (matchesShortcut(event.nativeEvent, "searchSettings")) {
           event.preventDefault();
           focusSearch();
         }
@@ -1085,15 +1273,20 @@ function SettingsBody({
         md:flex-row
       "
     >
+      {/* Below md the list and the page share one place, the hidden one kept
+          laid out: the list keeps its scroll and shows under a swipe back. */}
       <div
         data-slot="settings-rail"
         className={cn(
           `
-            flex min-h-0 w-full flex-1 flex-col bg-sidebar
+            edge-back-under flex min-h-0 w-full flex-1 flex-col bg-sidebar
+            max-md:absolute max-md:inset-0 max-md:safe-inset
             md:settings-rail-compact md:flex-none
             lg:settings-rail
           `,
-          detailOpen && "max-md:hidden",
+          detailOpen
+            ? "max-md:invisible"
+            : traded && view.swiped !== true && "max-md:animate-pane-back",
         )}
       >
         <div
@@ -1113,7 +1306,7 @@ function SettingsBody({
         </div>
         <div
           className="
-            shrink-0 px-4 pb-2
+            shrink-0 px-4 pb-1
             md:px-3
           "
         >
@@ -1129,7 +1322,7 @@ function SettingsBody({
               type="search"
               aria-label="Search settings"
               data-settings-search=""
-              aria-keyshortcuts="Control+F Meta+F"
+              aria-keyshortcuts={shortcutAria("searchSettings")}
               aria-describedby={searchHintId}
               placeholder="Search"
               autoComplete="off"
@@ -1139,6 +1332,10 @@ function SettingsBody({
               data-settings-escape={query === "" ? undefined : ""}
               onChange={(event) => {
                 setQuery(event.target.value);
+                // Another list: it starts at its first entry.
+                if (railRef.current !== null) {
+                  railRef.current.scrollTop = 0;
+                }
               }}
               onKeyDown={(event) => {
                 if (event.key === "Escape" && query !== "") {
@@ -1150,12 +1347,31 @@ function SettingsBody({
                   moveInRail(event);
                 }
               }}
-              className="
-                bg-sidebar-raised pl-10
-                hover:bg-sidebar-raised
-                focus-visible:bg-sidebar-raised
-              "
+              className={cn(
+                `
+                  bg-sidebar-raised pl-10
+                  hover:bg-sidebar-raised
+                  focus-visible:bg-sidebar-raised
+                `,
+                query === "" &&
+                  `
+                    pr-16
+                    pointer-coarse:pr-3
+                  `,
+              )}
             />
+            {query === "" ? (
+              <kbd
+                aria-hidden="true"
+                className="
+                  pointer-events-none absolute right-3 font-sans text-xs
+                  text-muted-foreground
+                  pointer-coarse:hidden
+                "
+              >
+                {shortcutLabel("searchSettings")}
+              </kbd>
+            ) : null}
           </div>
           <p id={searchHintId} role="status" className="sr-only">
             {resultsLabel}
@@ -1166,7 +1382,8 @@ function SettingsBody({
           data-slot="settings-nav"
           onKeyDown={moveInRail}
           className="
-            min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4
+            min-h-0 flex-1 scroll-py-1 overflow-y-auto overscroll-contain px-4
+            pt-1 pb-4
             md:px-3 md:pb-3
           "
         >
@@ -1236,10 +1453,16 @@ function SettingsBody({
         </div>
       </div>
       <div
+        ref={detailRef}
         data-slot="settings-detail"
         className={cn(
-          "flex min-h-0 min-w-0 flex-1 flex-col",
-          !detailOpen && "max-md:hidden",
+          `
+            flex min-h-0 min-w-0 flex-1 flex-col
+            data-edge-back:shadow-md
+            max-md:absolute max-md:inset-0 max-md:bg-background
+            max-md:safe-inset
+          `,
+          detailOpen ? traded && "max-md:animate-pane-in" : "max-md:invisible",
         )}
       >
         <div
@@ -1252,7 +1475,9 @@ function SettingsBody({
             variant="ghost"
             size="sm"
             aria-label="Back to settings"
-            onClick={back}
+            onClick={() => {
+              back(false);
+            }}
             className="
               gap-0.5 pr-3 pl-1 text-sm text-foreground
               md:hidden
@@ -1283,40 +1508,43 @@ function SettingsBody({
               setScrolled(event.currentTarget.scrollTop > TITLE_SCROLL);
             }}
             className="
-              min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6
+              min-h-0 flex-1 settings-scroll overflow-y-auto overscroll-contain
+              px-4 pt-1 pb-6
               focus:outline-none
               md:px-6
             "
           >
-            {shown.subpages === undefined ? (
-              children(shown.id)
-            ) : shownSubpage === undefined ? (
-              <p className="py-10 text-center text-sm text-muted-foreground">
-                {shown.subpages.loading === true
-                  ? LOADING
-                  : shown.subpages.entries.length === 0
-                    ? shown.subpages.empty
-                    : UNAVAILABLE}
-              </p>
-            ) : (
-              children(shown.id, shownSubpage.id)
-            )}
+            <SettingsJumpContext value={jumps}>
+              {shown.subpages === undefined ? (
+                children(shown.id)
+              ) : shownSubpage === undefined ? (
+                <p className="py-10 text-center text-sm text-muted-foreground">
+                  {shown.subpages.loading === true
+                    ? LOADING
+                    : shown.subpages.entries.length === 0
+                      ? shown.subpages.empty
+                      : UNAVAILABLE}
+                </p>
+              ) : (
+                children(shown.id, shownSubpage.id)
+              )}
+            </SettingsJumpContext>
           </div>
         )}
       </div>
-      <DialogClose asChild>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Close"
-          className="
-            absolute top-2 right-2 z-sticky
-            pointer-coarse:top-0 pointer-coarse:right-0
-          "
-        >
-          <XIcon aria-hidden="true" className="size-4" />
-        </Button>
-      </DialogClose>
+      <div
+        className="
+          absolute top-2 right-2 z-sticky flex
+          max-md:edge-top max-md:edge-right
+          pointer-coarse:top-0 pointer-coarse:right-0
+        "
+      >
+        <DialogClose ref={closeRef} asChild>
+          <Button variant="ghost" size="icon" aria-label="Close">
+            <XIcon aria-hidden="true" className="size-4" />
+          </Button>
+        </DialogClose>
+      </div>
     </div>
   );
 }

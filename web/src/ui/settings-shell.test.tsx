@@ -1,8 +1,8 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BotIcon, PaletteIcon, UsersIcon } from "lucide-react";
-import { useEffect, useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { useContext, useEffect, useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   Button,
@@ -10,14 +10,17 @@ import {
   DialogTrigger,
   Input,
   SettingsGroup,
+  SettingsJumpContext,
   SettingsPage,
   SettingsRow,
   SettingsSection,
   SettingsShell,
   Switch,
+  type SettingsShellPlace,
   type SettingsShellSection,
   type SettingsShellSubpage,
 } from "./index";
+import { ACROSS, RETURNED, swipeFromEdge } from "../test/swipe";
 
 const SECTIONS: readonly SettingsShellSection[] = [
   {
@@ -326,7 +329,7 @@ describe("SettingsShell", () => {
       <Dialog defaultOpen>
         <SettingsShell
           sections={SECTIONS}
-          place={{ section, subpage: null }}
+          place={{ section, subpage: null, item: null }}
           onPlaceChange={vi.fn()}
         >
           {(id) => <Page id={id} />}
@@ -348,6 +351,37 @@ describe("SettingsShell", () => {
     expect(mounted).toHaveBeenCalledTimes(1);
   });
 
+  it("moves the focus to what Back shows inside the same page", async () => {
+    const shell = (detail: string | null) => (
+      <Dialog defaultOpen>
+        <SettingsShell
+          sections={SECTIONS}
+          place={{ section: "accounts", subpage: null, item: null }}
+          onPlaceChange={vi.fn()}
+        >
+          {() => (
+            <SettingsPage
+              key={detail}
+              title={detail ?? "All accounts"}
+              description="An account, or all of them."
+            >
+              {detail === null ? null : <Input aria-label="Account name" />}
+            </SettingsPage>
+          )}
+        </SettingsShell>
+      </Dialog>
+    );
+    const user = userEvent.setup();
+    const { rerender } = render(shell("First"));
+    await user.click(screen.getByRole("textbox", { name: "Account name" }));
+
+    act(() => {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    rerender(shell(null));
+    expect(screen.getByRole("heading", { name: "All accounts" })).toHaveFocus();
+  });
+
   it("shows the list first on phones and returns to it", async () => {
     stubPhone();
     const user = userEvent.setup();
@@ -365,6 +399,292 @@ describe("SettingsShell", () => {
     await user.click(screen.getByRole("button", { name: "Back to settings" }));
     expect(entry).toHaveFocus();
     expect(entry).not.toHaveAttribute("aria-current");
+  });
+
+  it("starts a page at its top again when a phone reopens it", async () => {
+    stubPhone();
+    const user = userEvent.setup();
+    render(<Harness />);
+    const entry = screen.getByRole("button", { name: "Appearance" });
+    await user.click(entry);
+    const page = screen
+      .getByRole("heading", { name: "Appearance" })
+      .closest('[data-slot="settings-scroll"]');
+    if (page === null) throw new Error("the page has no scroller");
+    page.scrollTop = 300;
+
+    await user.click(screen.getByRole("button", { name: "Back to settings" }));
+    await user.click(entry);
+    expect(page.scrollTop).toBe(0);
+  });
+
+  describe("in the iOS app", () => {
+    beforeEach(() => {
+      document.documentElement.dataset["croffleIos"] = "true";
+      stubPhone();
+    });
+
+    afterEach(() => {
+      delete document.documentElement.dataset["croffleIos"];
+    });
+
+    it("goes back one step with each swipe, from a page to the list and out", async () => {
+      const user = userEvent.setup();
+      render(<Harness />);
+      const dialog = screen.getByRole("dialog", { name: "Settings" });
+      const entry = screen.getByRole("button", { name: "AI Accounts" });
+      const list = entry.closest('[data-slot="settings-rail"]');
+      await user.click(entry);
+      const page = screen
+        .getByRole("heading", { name: "AI Accounts" })
+        .closest<HTMLElement>('[data-slot="settings-detail"]');
+      if (page === null) throw new Error("the page has no pane");
+
+      swipeFromEdge(page, RETURNED);
+      expect(entry).toHaveAttribute("aria-current", "page");
+      swipeFromEdge(page, ACROSS);
+      expect(entry).not.toHaveAttribute("aria-current");
+      expect(entry).toHaveFocus();
+      expect(page).toHaveClass("max-md:invisible");
+      // The finger brought the list; the back button moves it in.
+      expect(list).not.toHaveClass("max-md:animate-pane-back");
+      await user.click(entry);
+      await user.click(
+        screen.getByRole("button", { name: "Back to settings" }),
+      );
+      expect(list).toHaveClass("max-md:animate-pane-back");
+
+      swipeFromEdge(dialog, RETURNED);
+      expect(dialog).toBeInTheDocument();
+      swipeFromEdge(dialog, ACROSS);
+      expect(dialog).not.toBeInTheDocument();
+    });
+  });
+});
+
+describe("SettingsShell settings in the place", () => {
+  /** Longer than a jump waits for a page that does not say it is loading. */
+  const LONG_MS = 25_000;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("asks for the place of a result, and of the page chosen after it", async () => {
+    const asked = vi.fn();
+    function Placed() {
+      const [place, setPlace] = useState<SettingsShellPlace | null>({
+        section: "accounts",
+        subpage: null,
+        item: null,
+      });
+      return (
+        <Dialog defaultOpen>
+          <SettingsShell
+            sections={SECTIONS}
+            place={place}
+            onPlaceChange={(next, mode) => {
+              asked(next, mode);
+              setPlace(next);
+            }}
+          >
+            {(id) =>
+              id === "accounts" ? <AccountsPage /> : <AppearancePage />
+            }
+          </SettingsShell>
+        </Dialog>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Placed />);
+    const field = screen.getByRole("searchbox", { name: "Search settings" });
+    await user.type(field, "dark{Enter}");
+    expect(asked).toHaveBeenLastCalledWith(
+      { section: "appearance", subpage: null, item: "theme" },
+      "push",
+    );
+    const theme = document.getElementById("theme");
+    expect(theme).toHaveAttribute("data-settings-highlight");
+
+    await user.clear(field);
+    await user.click(screen.getByRole("button", { name: "Appearance" }));
+    expect(asked).toHaveBeenLastCalledWith(
+      { section: "appearance", subpage: null, item: null },
+      "push",
+    );
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(theme).not.toHaveAttribute("data-settings-highlight");
+  });
+
+  it("names a setting opened on the page without moving to it", async () => {
+    const asked = vi.fn();
+    function Folds() {
+      const jumps = useContext(SettingsJumpContext);
+      return (
+        <SettingsPage title="Appearance" description="A folded setting.">
+          <SettingsSection id="fold" title="Fold">
+            <Button>First control</Button>
+            <Button
+              onClick={() => {
+                jumps?.name("fold");
+              }}
+            >
+              Open
+            </Button>
+            <Button
+              onClick={() => {
+                jumps?.name(null);
+              }}
+            >
+              Fold
+            </Button>
+          </SettingsSection>
+        </SettingsPage>
+      );
+    }
+    function Placed() {
+      const [place, setPlace] = useState<SettingsShellPlace | null>({
+        section: "appearance",
+        subpage: null,
+        item: null,
+      });
+      return (
+        <Dialog defaultOpen>
+          <SettingsShell
+            sections={SECTIONS}
+            place={place}
+            onPlaceChange={(next, mode) => {
+              asked(next?.item, mode);
+              setPlace(next);
+            }}
+          >
+            {() => <Folds />}
+          </SettingsShell>
+        </Dialog>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Placed />);
+    const press = (name: string) =>
+      user.click(screen.getByRole("button", { name }));
+
+    await press("Open");
+    expect(screen.getByRole("button", { name: "Open" })).toHaveFocus();
+    expect(document.getElementById("fold")).not.toHaveAttribute(
+      "data-settings-highlight",
+    );
+
+    await press("Fold");
+    expect(screen.getByRole("button", { name: "Fold" })).toHaveFocus();
+    expect(asked.mock.calls).toEqual([
+      ["fold", "push"],
+      [null, "push"],
+    ]);
+  });
+
+  it.each([
+    ["taller than the page from its start", 900, "start"],
+    ["that fits in the middle", 100, "center"],
+  ])("shows a setting %s", (_, height, block) => {
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(
+      height,
+    );
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
+    // jsdom has no layout, so it does not have this either.
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    try {
+      render(
+        <Dialog defaultOpen>
+          <SettingsShell
+            sections={SECTIONS}
+            place={{ section: "appearance", subpage: null, item: "theme" }}
+            onPlaceChange={vi.fn()}
+          >
+            {() => <AppearancePage />}
+          </SettingsShell>
+        </Dialog>,
+      );
+      expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ block }));
+      expect(screen.getByRole("switch", { name: "Dark theme" })).toHaveFocus();
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
+  });
+
+  it("waits for as long as the page it is on is still to come", () => {
+    vi.useFakeTimers();
+    const shell = (bots: readonly SettingsShellSubpage[]) => (
+      <Dialog defaultOpen>
+        <SettingsShell
+          sections={[
+            {
+              id: "bot-settings",
+              title: "Bot settings",
+              group: "Intelligence",
+              icon: BotIcon,
+              items: [],
+              subpages: {
+                label: "Bots",
+                empty: "No bots yet.",
+                loading: bots.length === 0,
+                entries: bots,
+              },
+            },
+          ]}
+          place={{ section: "bot-settings", subpage: 3, item: "order" }}
+          onPlaceChange={vi.fn()}
+        >
+          {(_, subpageId) => <BotPage id={subpageId} />}
+        </SettingsShell>
+      </Dialog>
+    );
+    const { rerender } = render(shell([]));
+    act(() => {
+      vi.advanceTimersByTime(LONG_MS);
+    });
+
+    rerender(shell(BOTS));
+    expect(screen.getByRole("region", { name: "Bot 3" })).toBeVisible();
+    expect(document.getElementById("order")).toHaveAttribute(
+      "data-settings-highlight",
+    );
+    expect(screen.getByRole("button", { name: "Change" })).toHaveFocus();
+  });
+
+  it("waits for as long as the setting says it is loading", async () => {
+    vi.useFakeTimers();
+    const shell = (busy: boolean) => (
+      <Dialog defaultOpen>
+        <SettingsShell
+          sections={SECTIONS}
+          place={{ section: "accounts", subpage: null, item: "accounts" }}
+          onPlaceChange={vi.fn()}
+        >
+          {() => (
+            <SettingsPage title="AI Accounts" description="Accounts.">
+              <SettingsSection id="accounts" title="Accounts" busy={busy}>
+                <SettingsGroup>
+                  <SettingsRow label="Work" control={<Button>Add</Button>} />
+                </SettingsGroup>
+              </SettingsSection>
+            </SettingsPage>
+          )}
+        </SettingsShell>
+      </Dialog>
+    );
+    const { rerender } = render(shell(true));
+    act(() => {
+      vi.advanceTimersByTime(LONG_MS);
+    });
+    const accounts = document.getElementById("accounts");
+    expect(accounts).not.toHaveAttribute("data-settings-highlight");
+
+    rerender(shell(false));
+    // The change reaches the shell in a microtask.
+    await act(() => Promise.resolve());
+    expect(accounts).toHaveAttribute("data-settings-highlight");
+    expect(screen.getByRole("button", { name: "Add" })).toHaveFocus();
   });
 });
 

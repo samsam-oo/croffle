@@ -14,6 +14,10 @@
   glance (item 1); after building a UI, review whether it really is,
   and fix it if not (item 2); record this in an ADR. The review steps
   and the two examples are drafted.
+- Superseded in part by:
+  [0092](0092-default-model-in-settings-and-for-a-new-bot.md) (proposed):
+  the card and the quick switch of items 4 and 5 are removed. The review
+  stands; the text below keeps both examples as history.
 
 ## Context
 
@@ -65,8 +69,8 @@ screen itself has to explain.
    behind a quiet "Add account" while any account is listed. What a
    choice saves is unchanged.
 
-Current wording of both examples is in
-[docs/ai-engines.md](../ai-engines.md#connect-ai-from-chat).
+What replaced both examples is in
+[docs/ai-engines.md](../ai-engines.md#signing-in-and-the-default-model).
 
 ## Alternatives considered
 

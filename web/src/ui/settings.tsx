@@ -1,6 +1,10 @@
-import { useId, type ReactNode } from "react";
+import { Link2 } from "lucide-react";
+import { useContext, useId, type ReactNode } from "react";
 
+import { buttonVariants } from "./button";
 import { cn } from "./cn";
+import { SettingsJumpContext } from "./settings-target";
+import { Tooltip } from "./tooltip";
 
 /**
  * Settings page layout. Every Settings screen is one `SettingsPage` holding
@@ -13,6 +17,7 @@ export function SettingsPage({
   description,
   action,
   scope,
+  tabs,
   children,
 }: {
   readonly title: string;
@@ -24,6 +29,11 @@ export function SettingsPage({
    * full width under the title.
    */
   readonly scope?: ReactNode;
+  /**
+   * The tabs that choose what the page shows, above its content; they stay
+   * in view while it scrolls.
+   */
+  readonly tabs?: ReactNode;
   readonly children: ReactNode;
 }) {
   const titleId = useId();
@@ -33,8 +43,20 @@ export function SettingsPage({
       aria-labelledby={titleId}
       className="flex flex-col gap-5"
     >
-      <header className="flex flex-wrap items-start gap-x-4 gap-y-2">
-        <div className="flex min-w-0 flex-1 basis-1/2 flex-col gap-1">
+      {/* On a phone the title and the action share a line, and the
+          description takes the whole width under both. */}
+      <header
+        className="
+          flex flex-wrap items-start gap-x-4 gap-y-2
+          max-sm:items-center max-sm:gap-y-1
+        "
+      >
+        <div
+          className="
+            flex min-w-0 flex-1 basis-1/2 flex-col gap-1
+            max-sm:contents
+          "
+        >
           <h3
             id={titleId}
             data-slot="settings-page-title"
@@ -42,11 +64,17 @@ export function SettingsPage({
             className="
               text-2xl font-semibold wrap-break-word text-foreground
               focus:outline-none
+              max-sm:min-w-0 max-sm:flex-1 max-sm:basis-24
             "
           >
             {title}
           </h3>
-          <p className="text-base leading-normal text-muted-foreground">
+          <p
+            className="
+              text-base leading-normal text-muted-foreground
+              max-sm:order-1 max-sm:basis-full
+            "
+          >
             {description}
           </p>
         </div>
@@ -54,11 +82,80 @@ export function SettingsPage({
           <div className="flex shrink-0 items-center gap-2">{action}</div>
         )}
         {scope === undefined ? null : (
-          <div className="min-w-0 basis-full">{scope}</div>
+          <div
+            className="
+              min-w-0 basis-full
+              max-sm:order-1
+            "
+          >
+            {scope}
+          </div>
         )}
       </header>
+      {/* Its height is in `settings-scroll`; the margins keep the room around
+          it as it is and cover the focus outlines that scroll under it. */}
+      {tabs === undefined ? null : (
+        <div
+          data-slot="settings-tabs"
+          className="sticky -top-1 z-sticky -m-1 bg-background p-1"
+        >
+          {tabs}
+        </div>
+      )}
       <div className="flex flex-col gap-4">{children}</div>
     </section>
+  );
+}
+
+/**
+ * The link to one setting, beside its title. A press reveals the setting `id`
+ * and puts it in the address; held with a key such as Ctrl, or copied from
+ * the browser's menu, it is an ordinary link to `href`. A jump to the setting
+ * focuses the control after it (`data-settings-link`).
+ */
+function SettingsLink({
+  href,
+  id,
+  title,
+}: {
+  readonly href: string;
+  readonly id: string;
+  /** What the setting is called, for the link's name. */
+  readonly title: string;
+}) {
+  const jumps = useContext(SettingsJumpContext);
+  return (
+    <Tooltip label={`Link to ${title}`}>
+      {(trigger) => (
+        <a
+          {...trigger}
+          href={href}
+          data-settings-link=""
+          onClick={(event) => {
+            if (
+              jumps === null ||
+              event.altKey ||
+              event.ctrlKey ||
+              event.metaKey ||
+              event.shiftKey
+            ) {
+              return;
+            }
+            event.preventDefault();
+            jumps.jump(id);
+          }}
+          className={cn(
+            buttonVariants({ variant: "ghost", size: "icon" }),
+            `
+              -my-1
+              pointer-coarse:-my-3
+            `,
+          )}
+        >
+          <Link2 aria-hidden="true" className="size-4" />
+        </a>
+      )}
+    </Tooltip>
   );
 }
 
@@ -70,6 +167,7 @@ export function SettingsSection({
   title,
   description,
   id,
+  href,
   busy,
   children,
 }: {
@@ -77,6 +175,8 @@ export function SettingsSection({
   readonly description?: ReactNode;
   /** DOM id that Settings search can jump to. */
   readonly id?: string | undefined;
+  /** The address that opens it at `id`; shows a link beside the title. */
+  readonly href?: string | undefined;
   /**
    * Its controls are still loading: Settings search waits until it is not
    * busy before revealing and focusing it.
@@ -85,6 +185,15 @@ export function SettingsSection({
   readonly children: ReactNode;
 }) {
   const titleId = useId();
+  const heading =
+    title === undefined ? null : (
+      <h4
+        id={titleId}
+        className="px-1 text-base font-semibold wrap-break-word text-foreground"
+      >
+        {title}
+      </h4>
+    );
   return (
     <section
       id={id}
@@ -93,15 +202,13 @@ export function SettingsSection({
       aria-busy={busy === true ? true : undefined}
       className="flex scroll-m-6 flex-col gap-2 rounded-xl"
     >
-      {title === undefined ? null : (
-        <h4
-          id={titleId}
-          className="
-            px-1 text-base font-semibold wrap-break-word text-foreground
-          "
-        >
-          {title}
-        </h4>
+      {title === undefined || href === undefined || id === undefined ? (
+        heading
+      ) : (
+        <div className="flex items-center gap-1">
+          {heading}
+          <SettingsLink href={href} id={id} title={title} />
+        </div>
       )}
       <div className="flex flex-col gap-2">{children}</div>
       {description === undefined ? null : (
@@ -145,7 +252,8 @@ export function SettingsGroup({
 /**
  * One setting: what it is on the left, its value and control on the right.
  * The label is plain content, not a `<label>`, so the control carries its
- * own accessible name. On narrow screens the control wraps under the label.
+ * own accessible name. On narrow screens a control too wide to stay beside
+ * the label wraps under it (`settings-row-text`).
  */
 export function SettingsRow({
   label,
@@ -168,7 +276,7 @@ export function SettingsRow({
         rounded-xl px-3 py-1
       "
     >
-      <div className="flex min-w-0 flex-1 basis-24 flex-col gap-0.5">
+      <div className="settings-row-text flex min-w-0 flex-col gap-0.5">
         <div className="text-base font-medium wrap-break-word text-foreground">
           {label}
         </div>
@@ -178,7 +286,12 @@ export function SettingsRow({
           </div>
         )}
       </div>
-      <div className="ml-auto flex max-w-full min-w-0 items-center gap-2">
+      <div
+        className="
+          ml-auto flex max-w-full min-w-0 items-center gap-2
+          max-sm:empty:hidden
+        "
+      >
         {control}
       </div>
     </div>

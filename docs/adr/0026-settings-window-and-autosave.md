@@ -38,6 +38,17 @@
   [0076](0076-channel-connections-owned-by-one-bot.md) (proposed): the
   Connections group of item 1 gains "Channels", which answers the open
   question of where channels go. The rest of this ADR stands.
+- Amended in part by: [0105](0105-custom-select-menus.md) (proposed):
+  `SettingsSelect` in item 2 is no longer a native select but opens
+  croffle's own menu. The rest of this ADR stands.
+- Amended in part by:
+  [0107](0107-phone-notifications-without-an-account.md) (proposed): in
+  item 1 the General group gains "Notifications" and Connections loses
+  "OLLO"; the search in item 4 follows. The rest of this ADR stands.
+- Amended in part by:
+  [0114](0114-choose-the-server-in-the-iphone-and-mac-app.md) (proposed):
+  the Connections group of item 1 gains "Server", in the iPhone and Mac app
+  only. The rest of this ADR stands.
 - Note: on 2026-12-20 the project owner directed (summarized;
   owner-directed, not drafted defaults):
   - a more refined, more detailed Settings: a larger dialog laid out like
