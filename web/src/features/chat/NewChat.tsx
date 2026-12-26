@@ -170,7 +170,12 @@ export function NewChat({
               mx-auto flex w-full thread-width flex-col gap-3 pt-3 safe-bottom
               new-chat-short:gap-2 new-chat-short:pt-1
             `,
-            editing ? "my-auto shrink-0" : "flex-1 justify-end",
+            editing
+              ? `
+                mt-12 shrink-0
+                new-chat-short:mt-0
+              `
+              : "flex-1 justify-end",
           )}
         >
           <h2

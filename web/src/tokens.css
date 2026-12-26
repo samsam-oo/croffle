@@ -617,9 +617,9 @@
   }
 }
 
-/* Leave room for the draft below; filtering doesn't move the search field. */
+/* Cap the list for long rosters; a short list leaves the draft close by. */
 @utility recipient-results {
-  height: clamp(10rem, var(--viewport-height) - 25rem, 22rem);
+  max-height: clamp(10rem, var(--viewport-height) - 25rem, 22rem);
 }
 
 /* Keep search, results and the action together above the phone keyboard. */
