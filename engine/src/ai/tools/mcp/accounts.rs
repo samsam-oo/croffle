@@ -2,7 +2,7 @@
 //!
 //! Each account the turn's bot is assigned is one target under its own ID.
 //! Two things come before a call: which account the user means, when the bot
-//! has several of the app (see [`choices`]), and then the bot's `commands`
+//! has several of the app (see [`choices`]), and then the bot's `mcp`
 //! approval like any other `/mcp` call. The first is asked in every mode,
 //! and never in an automatic turn, whose call ends with `Conflict`.
 //!
@@ -19,8 +19,7 @@ use tokio::time::{self, MissedTickBehavior};
 use super::super::{Context, DECISION_POLL, running, schedule};
 use super::*;
 use crate::integrations::choices::{self, Standing};
-use crate::integrations::provider::Client;
-use crate::integrations::{CONNECTED, Target, registry, vault};
+use crate::integrations::{CONNECTED, Target, client, registry};
 
 /// Start of every account ID, which no MCP server ID has.
 const PREFIX: &str = "app_";
@@ -37,7 +36,9 @@ user chose another account, changed the choice, or this automatic turn has nobod
 again and prepare a new call for a selected account; when none is selected, say which app needs \
 an account choice. forbidden means the user refused or the account changed. unauthorized means \
 its connection must be fixed in Settings. unavailable on a call means its outcome is unknown: \
-never repeat it blindly.";
+never repeat it blindly. A query is matched by the provider: give only a few general words for \
+the task, never names or content. unavailable on tools with query says nothing about the \
+account: read its tools without query.";
 
 /// Whether `id` names an account rather than an MCP server.
 pub(super) fn named(id: &str) -> bool {
@@ -94,8 +95,24 @@ pub(super) async fn tools(
 ) -> Result<Value, Fault> {
     // First, as the key of a replaced or removed profile is gone.
     live(context, context.device, target, None).await?;
-    let client = client(target)?;
+    let client = client(&target.profile)?;
     let outcome = client.tools(target, page).await;
+    signed_in(context, target, outcome).await
+}
+
+/// The tools of `target` that its provider finds for `query`, as one MCP
+/// `tools/list` page without a next one: vetted candidates in the
+/// provider's order, still to be ranked. `truncated` when there were more
+/// than it looks at.
+pub(super) async fn search(
+    context: &Context<'_>,
+    target: &Target,
+    query: &str,
+) -> Result<Value, Fault> {
+    // First, as the key of a replaced or removed profile is gone.
+    live(context, context.device, target, None).await?;
+    let client = client(&target.profile)?;
+    let outcome = client.search(target, query).await;
     signed_in(context, target, outcome).await
 }
 
@@ -152,18 +169,13 @@ pub(super) async fn execute(
     let read_only = Some(choices::read_only(target, &call.name));
     // First, as the key of a replaced or removed profile is gone.
     live(context, device, target, read_only).await?;
-    let client = client(target)?;
+    let client = client(&target.profile)?;
     let outcome = client.prepare(target, &call.name).await;
     let prepared = signed_in(context, target, outcome).await?;
     live(context, device, target, read_only).await?;
     client
         .execute(prepared, Value::Object(call.arguments))
         .await
-}
-
-/// The provider client of the profile of `target`, with its stored key.
-fn client(target: &Target) -> Result<Client, Fault> {
-    Client::new(&target.profile, vault::read(&target.profile)?)
 }
 
 /// Passes on what the provider answered before any call. A connection it no
@@ -265,7 +277,7 @@ pub(super) fn approval_text(target: &Target, call: &Call) -> Result<String, Faul
 }
 
 /// The display name of an app key, such as `Gmail`.
-fn app_name(app: &str) -> String {
+pub(super) fn app_name(app: &str) -> String {
     let known = match app {
         "github" => "GitHub",
         "gitlab" => "GitLab",
