@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="96" height="96" viewBox="0 0 96 96">
+  <title>croffle — Golden Tilt · 36°</title>
+  <defs>
+    <linearGradient id="honey" gradientUnits="userSpaceOnUse" x1="17" y1="29" x2="79" y2="67">
+      <stop stop-color="#F0A133"/>
+      <stop offset="0.17" stop-color="#FFC45A"/>
+      <stop offset="0.49" stop-color="#ED962A"/>
+      <stop offset="0.79" stop-color="#DA7621"/>
+      <stop offset="1" stop-color="#BF581B"/>
+    </linearGradient>
+    <linearGradient id="crust" gradientUnits="userSpaceOnUse" x1="17" y1="29" x2="79" y2="67">
+      <stop stop-color="#C56B20"/>
+      <stop offset="0.55" stop-color="#A94A15"/>
+      <stop offset="1" stop-color="#803214"/>
+    </linearGradient>
+    <g id="bake" transform="translate(48 48) scale(1 .78) rotate(36) translate(-48 -48)" fill="none" stroke-width="8.5" stroke-linecap="round">
+      <path d="
+        M26 26.5 Q22 22.5 26 18.5 L32.5 12 Q36 8.5 39.5 12 L54 26.5
+        M44 44 L52 52
+        M70 69.5 Q74 73.5 70 77.5 L63.5 84 Q60 87.5 56.5 84 L42 69.5"/>
+      <path d="
+        M56.5 10.25 L67.75 21.5 Q71.75 25.5 67.75 29.5 L56.75 40.5
+        M40 31 L27 44 Q23 48 27 52
+        M56 65 L69 52 Q73 48 69 44
+        M39.5 85.75 L28.25 74.5 Q24.25 70.5 28.25 66.5 L39.25 55.5"/>
+    </g>
+  </defs>
+  <g id="golden">
+    <use xlink:href="#bake" y="1.8" stroke="url(#crust)"/>
+    <use xlink:href="#bake" stroke="url(#honey)"/>
+  </g>
+</svg>

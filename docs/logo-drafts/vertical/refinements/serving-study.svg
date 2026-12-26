@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="970" height="360" viewBox="0 0 970 360" font-family="Arial, Helvetica, sans-serif" fill="#352119">
+  <title>croffle — Toast, Tilt, Plated</title>
+  <defs>
+    <linearGradient id="caramel" gradientUnits="userSpaceOnUse" x1="26" y1="10" x2="70" y2="86">
+      <stop stop-color="#F5B342"/>
+      <stop offset="0.5" stop-color="#E48A25"/>
+      <stop offset="1" stop-color="#BB571C"/>
+    </linearGradient>
+    <g id="imprint" fill="none" stroke-width="8.5" stroke-linecap="round">
+      <path d="
+        M26 26.5 Q22 22.5 26 18.5 L32.5 12 Q36 8.5 39.5 12 L54 26.5
+        M44 44 L52 52
+        M70 69.5 Q74 73.5 70 77.5 L63.5 84 Q60 87.5 56.5 84 L42 69.5"/>
+      <path d="
+        M56.5 10.25 L67.75 21.5 Q71.75 25.5 67.75 29.5 L56.75 40.5
+        M40 31 L27 44 Q23 48 27 52
+        M56 65 L69 52 Q73 48 69 44
+        M39.5 85.75 L28.25 74.5 Q24.25 70.5 28.25 66.5 L39.25 55.5"/>
+    </g>
+    <radialGradient id="dish-shadow">
+      <stop offset="0.62" stop-color="#403732" stop-opacity="0.22"/>
+      <stop offset="0.8" stop-color="#403732" stop-opacity="0.16"/>
+      <stop offset="0.91" stop-color="#403732" stop-opacity="0.055"/>
+      <stop offset="1" stop-color="#403732" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="dish-wall" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#D4D5D5"/>
+      <stop offset="0.17" stop-color="#EBEBE8"/>
+      <stop offset="0.45" stop-color="#CDCFD0"/>
+      <stop offset="0.82" stop-color="#ABAFB4"/>
+      <stop offset="1" stop-color="#CFD1D2"/>
+    </linearGradient>
+    <linearGradient id="dish-edge" x1="0.24" y1="0.07" x2="0.76" y2="0.93">
+      <stop stop-color="#FFFFFD"/>
+      <stop offset="0.48" stop-color="#F7F7F4"/>
+      <stop offset="0.84" stop-color="#DBDDE0"/>
+      <stop offset="1" stop-color="#C5C9CD"/>
+    </linearGradient>
+    <radialGradient id="dish-rim">
+      <stop offset="0.85" stop-color="#F8F8F5"/>
+      <stop offset="0.91" stop-color="#FDFCF8"/>
+      <stop offset="0.96" stop-color="#FFFEFB"/>
+      <stop offset="0.985" stop-color="#F6F6F2"/>
+      <stop offset="1" stop-color="#E9EAE8"/>
+    </radialGradient>
+    <linearGradient id="dish-fillet" x1="0.18" y1="0.12" x2="0.82" y2="0.88">
+      <stop stop-color="#C7BCAC"/>
+      <stop offset="0.42" stop-color="#EAE6DE"/>
+      <stop offset="1" stop-color="#D0C7BA"/>
+    </linearGradient>
+    <linearGradient id="dish-slope" x1="0.2" y1="0.1" x2="0.8" y2="0.9">
+      <stop stop-color="#D4D8DC"/>
+      <stop offset="0.32" stop-color="#E4E6E6"/>
+      <stop offset="0.68" stop-color="#FAFAF8"/>
+      <stop offset="1" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <radialGradient id="dish-well">
+      <stop stop-color="#FFFEFA"/>
+      <stop offset="0.7" stop-color="#FAF9F5"/>
+      <stop offset="0.82" stop-color="#F5F5F1"/>
+      <stop offset="0.86" stop-color="#F5F5F1" stop-opacity="0.85"/>
+      <stop offset="0.93" stop-color="#F5F5F1" stop-opacity="0"/>
+      <stop offset="0.95" stop-color="#F8F8F5" stop-opacity="0.08"/>
+      <stop offset="0.985" stop-color="#F8F8F5" stop-opacity="0.92"/>
+      <stop offset="1" stop-color="#F8F8F5"/>
+    </radialGradient>
+  <g id="dish-plate">
+    <ellipse cx="73.5" cy="68" rx="70" ry="52" fill="url(#dish-shadow)"/>
+    <ellipse cx="73" cy="72" rx="58" ry="46" fill="url(#dish-shadow)"/>
+    <ellipse cx="72" cy="61.6" rx="67.4" ry="52.6" fill="url(#dish-wall)"/>
+    <ellipse cx="72" cy="59" rx="68" ry="53" fill="url(#dish-edge)" stroke="#D5D6D5" stroke-opacity="0.65" stroke-width="0.45"/>
+    <ellipse cx="72" cy="59" rx="66.8" ry="52.1" fill="url(#dish-rim)"/>
+    <ellipse cx="72" cy="59" rx="63.9" ry="49.8" fill="none" stroke="url(#dish-fillet)" stroke-width="0.6"/>
+    <ellipse cx="72" cy="59" rx="56.6" ry="44.15" fill="url(#dish-slope)"/>
+    <ellipse cx="72" cy="59" rx="56.6" ry="44.15" fill="url(#dish-well)"/>
+  </g>
+    <linearGradient id="honey" gradientUnits="userSpaceOnUse" x1="17" y1="29" x2="79" y2="67">
+      <stop stop-color="#F0A133"/>
+      <stop offset="0.17" stop-color="#FFC45A"/>
+      <stop offset="0.49" stop-color="#ED962A"/>
+      <stop offset="0.79" stop-color="#DA7621"/>
+      <stop offset="1" stop-color="#BF581B"/>
+    </linearGradient>
+    <linearGradient id="crust" gradientUnits="userSpaceOnUse" x1="17" y1="29" x2="79" y2="67">
+      <stop stop-color="#C56B20"/>
+      <stop offset="0.55" stop-color="#A94A15"/>
+      <stop offset="1" stop-color="#803214"/>
+    </linearGradient>
+    <g id="bake" transform="translate(48 48) scale(1 .78) rotate(36) translate(-48 -48)" fill="none" stroke-width="8.5" stroke-linecap="round">
+      <path d="
+        M26 26.5 Q22 22.5 26 18.5 L32.5 12 Q36 8.5 39.5 12 L54 26.5
+        M44 44 L52 52
+        M70 69.5 Q74 73.5 70 77.5 L63.5 84 Q60 87.5 56.5 84 L42 69.5"/>
+      <path d="
+        M56.5 10.25 L67.75 21.5 Q71.75 25.5 67.75 29.5 L56.75 40.5
+        M40 31 L27 44 Q23 48 27 52
+        M56 65 L69 52 Q73 48 69 44
+        M39.5 85.75 L28.25 74.5 Q24.25 70.5 28.25 66.5 L39.25 55.5"/>
+    </g>
+  <g id="golden">
+    <use xlink:href="#bake" y="1.8" stroke="url(#crust)"/>
+    <use xlink:href="#bake" stroke="url(#honey)"/>
+  </g>
+    <g id="served">
+    <use xlink:href="#dish-plate"/>
+    <g transform="translate(72 57) scale(1.05) translate(-48 -48)">
+      <use xlink:href="#bake" y="3.5" stroke="#6B3413" opacity="0.14"/>
+      <use xlink:href="#golden"/>
+    </g>
+  </g>
+  </defs>
+  <rect width="970" height="360" fill="#F8EFDD"/>
+  <g text-anchor="middle" font-size="18" font-weight="bold">
+    <text x="135" y="44" fill="#806754"><tspan font-size="13" letter-spacing="1">16G</tspan> <tspan dx="4">Toast · 12°</tspan></text>
+    <text x="412" y="44"><tspan font-size="13" letter-spacing="1" fill="#A05D2D">16H</tspan> <tspan dx="4">Tilt · 36°</tspan></text>
+    <text x="762" y="44"><tspan font-size="13" letter-spacing="1" fill="#A05D2D">16I</tspan> <tspan dx="4">Plated</tspan></text>
+  </g>
+  <use xlink:href="#imprint" stroke="url(#caramel)" opacity="0.78" transform="translate(135 198) scale(2.05) rotate(12) translate(-48 -48)"/>
+  <use xlink:href="#golden" transform="translate(412 196) scale(3.2) translate(-48 -48)"/>
+  <use xlink:href="#served" transform="translate(762 198) scale(2.35) translate(-72 -59)"/>
+</svg>
