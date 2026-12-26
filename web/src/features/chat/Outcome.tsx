@@ -2,7 +2,7 @@ import { CircleAlert, CircleCheck, SquareTerminal } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { PlainText } from "./PlainText";
-import { errorMessage } from "./text";
+import { browserErrorMessage, errorMessage } from "./text";
 import type { Outcome as OutcomeData } from "./timeline";
 import { agentErrorMessage } from "./tool";
 
@@ -29,19 +29,30 @@ export function Outcome({
   outcome,
   actor,
   connection = false,
+  defaultBrowser = false,
+  mcpFailure = false,
 }: {
   readonly outcome: OutcomeData;
   /** Who the action ran for, already named; without it, no one is. */
   readonly actor?: string;
   /** It answers a write through a connection in Settings. */
   readonly connection?: boolean;
+  /** It answers an action in the default browser, which is on no node. */
+  readonly defaultBrowser?: boolean;
+  /** It tells that the MCP tool called ran and failed. */
+  readonly mcpFailure?: boolean;
 }) {
+  if (mcpFailure) {
+    return <ErrorLine>The MCP tool reported a failure.</ErrorLine>;
+  }
   if (outcome.kind === "error") {
     return (
       <ErrorLine>
         {connection
           ? agentErrorMessage(outcome.text)
-          : errorMessage(outcome.text, outcome.channel)}
+          : defaultBrowser
+            ? browserErrorMessage(outcome.text)
+            : errorMessage(outcome.text, outcome.channel)}
       </ErrorLine>
     );
   }

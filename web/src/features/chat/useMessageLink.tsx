@@ -182,7 +182,7 @@ export function useMessageLink(): {
           {notice === "" ? null : (
             <p
               className="
-                animate-fade-in rounded-full bg-primary px-4 py-2 text-sm
+                animate-rise-in rounded-full bg-primary px-4 py-2 text-sm
                 font-medium text-primary-foreground shadow-md
               "
             >

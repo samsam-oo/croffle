@@ -78,7 +78,10 @@ export type ActionVerb = TypedVerb | "browser";
 /** A node action as written in chat, parsed for display only. */
 export interface Action {
   readonly verb: ActionVerb;
-  /** Node chosen with `@<node-id>`, or null when the engine picks one. */
+  /**
+   * Node chosen with `@<node-id>`; null when the engine picks one, or for
+   * `browser`, when it is the default browser, which is on no node.
+   */
   readonly node: string | null;
   /** Command, path, Computer Use object, or browser operation. */
   readonly target: string;
@@ -137,8 +140,11 @@ export function parseAction(text: string): Action | null {
   return { verb, node: nodeId, target, contents: null };
 }
 
-/** `/browser@<node-id>` with the operation's name, or its JSON to approve. */
-const BROWSER_CALL = /^\/browser@([1-9]\d*) ([a-z_]+|\{.*\})$/su;
+/**
+ * `/browser`, or `/browser@<node-id>` for the browser of a node, with the
+ * operation's name, or its JSON to approve.
+ */
+const BROWSER_CALL = /^\/browser(?:@([1-9]\d*))? ([a-z_]+|\{.*\})$/su;
 
 /**
  * Parses the text of an `ai_tool` or `approval_requested` event: a node
@@ -147,9 +153,14 @@ const BROWSER_CALL = /^\/browser@([1-9]\d*) ([a-z_]+|\{.*\})$/su;
  */
 export function parseCall(text: string): Action | null {
   const [, node, target] = BROWSER_CALL.exec(text) ?? [];
-  return node === undefined || target === undefined
+  return target === undefined
     ? parseAction(text)
-    : { verb: "browser", node, target, contents: null };
+    : { verb: "browser", node: node ?? null, target, contents: null };
+}
+
+/** Whether `action` runs in the default browser, which is on no node. */
+export function onDefaultBrowser(action: Action | null): boolean {
+  return action?.verb === "browser" && action.node === null;
 }
 
 /** Chat platforms the engine can link one room each of. */
@@ -242,6 +253,14 @@ export function handoffText(
       );
 }
 
+/** How many images a message has: "1 image", "3 images". */
+export function imagesLabel(count: number): string {
+  return `${String(count)} ${count === 1 ? "image" : "images"}`;
+}
+
+/** Images from the web to show in the chat, which waits for approval. */
+const IMAGES_SEND = /^\/images send(?=\s|$)/u;
+
 /** A bot's write through a connection in Settings that waits for approval. */
 const CONNECTION_WRITE =
   /^\/(?:(discord|slack) (send|reply|react|unreact)|webhook send)(?=\s|$)/u;
@@ -254,12 +273,15 @@ const connectionLabels: Readonly<Record<string, string>> = {
 };
 
 /**
- * What an `approval_requested` text asks to send through a connection, and
- * where; null when it is something else.
+ * What an `approval_requested` text asks to send through a connection, or as
+ * images to this chat, and where; null when it is something else.
  */
 export function parseConnectionWrite(
   text: string,
 ): { readonly label: string; readonly where: string } | null {
+  if (IMAGES_SEND.test(text)) {
+    return { label: "Get images from the web", where: "and send them here" };
+  }
   const match = CONNECTION_WRITE.exec(text);
   if (match === null) {
     return null;
@@ -300,13 +322,29 @@ export function replyErrorMessage(code: string): string {
     case "limited":
       return "Every account in this bot's order is rate limited or out of quota.";
     case "unauthorized":
-      return "No AI account could answer. Choose an account or sign in under Connect AI.";
+      return "No AI account could answer. Check AI Accounts and the bot’s default model in Settings.";
     case "unavailable":
       return "The reply was interrupted before it finished.";
     case "interrupted":
       return "The reply stopped because the engine restarted.";
+    case "runaway":
+      return "The reply was stopped because it called tools too many times.";
     default:
       return `Failed (${code}).`;
+  }
+}
+
+/** Why an action in the default browser failed; no node has a part in it. */
+export function browserErrorMessage(code: string): string {
+  switch (code) {
+    case "unavailable":
+      return "Unavailable. The default browser is not running or did not answer.";
+    case "forbidden":
+      return "Not allowed.";
+    case "limited":
+      return "The default browser is busy. Try again shortly.";
+    default:
+      return errorMessage(code);
   }
 }
 

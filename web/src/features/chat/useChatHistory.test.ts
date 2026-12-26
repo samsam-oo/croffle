@@ -102,6 +102,7 @@ function engineWith(overrides: Partial<Engine> = {}): Engine {
     log: 1,
     bots: [],
     nodes: [],
+    defaultBrowser: false,
     devices: [],
     events: [],
     tail: 0n,

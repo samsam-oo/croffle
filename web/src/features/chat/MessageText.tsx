@@ -1,4 +1,9 @@
-import { useMemo, type KeyboardEvent, type MouseEvent } from "react";
+import {
+  useMemo,
+  type KeyboardEvent,
+  type MouseEvent,
+  type TouchEvent,
+} from "react";
 
 import { cn } from "../../ui";
 import { Markdown } from "./Markdown";
@@ -7,15 +12,18 @@ import { PlainText } from "./PlainText";
 
 /** What may ask a message for its Quick actions, or press it ahead of them. */
 export type MessageMenuEvent =
-  MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>;
+  | MouseEvent<HTMLElement>
+  | KeyboardEvent<HTMLElement>
+  | TouchEvent<HTMLElement>;
 
 /**
  * A chat message's text bubble, as selectable Markdown, or as plain text
  * when `literal` (a node command, shown exactly as the engine reads it but
  * for the mentions before it, which name who they are to). It takes focus so
  * that its Quick actions open from the keyboard (Shift+F10 or the Menu key)
- * as well as by right click; presses go along too, so the
- * selection a right click finds is the one from before it. Each event comes
+ * as well as by right click or a long press; presses go along too, so the
+ * selection a right click finds is the one from before it. While a finger
+ * rests on it, its text cannot be selected (`data-held`). Each event comes
  * with the message's text as written, not as shown. `length` shows only the
  * start of a Markdown text that is still being revealed; meanwhile the
  * bubble is marked busy, so assistive technology waits for the whole piece.
@@ -63,6 +71,7 @@ export function MessageText({
       aria-busy={revealing || undefined}
       data-revealing={revealing || undefined}
       onPointerDown={open}
+      onTouchStart={open}
       onContextMenu={open}
       onKeyDown={open}
       className={cn(
@@ -70,6 +79,7 @@ export function MessageText({
           transition-shadow duration-300
           focus-visible:outline-2 focus-visible:outline-offset-2
           focus-visible:outline-ring
+          data-held:select-none
         `,
         // Focus moves here with the link; its outline sits on the ring.
         linked &&

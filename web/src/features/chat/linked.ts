@@ -2,7 +2,7 @@ import type { ChatEvent } from "../connection";
 import type { Item, Reply } from "./timeline";
 
 /** An entry with a link of its own: what someone wrote, a bot included. */
-type Message = Extract<Item, { readonly type: "user" | "reply" }>;
+type Message = Extract<Item, { readonly type: "user" | "reply" | "images" }>;
 
 /** Event kinds after a turn's start that a reply cut at the front can go by. */
 const REPLY: Readonly<Record<string, true>> = {
@@ -32,7 +32,9 @@ export function messageAt(
   const key = cursor.toString();
   const named = items.findLast(
     (item): item is Message =>
-      (item.type === "user" || item.type === "reply") &&
+      (item.type === "user" ||
+        item.type === "reply" ||
+        item.type === "images") &&
       (item.key === key || item.key === `0${key}`),
   );
   if (named !== undefined) {

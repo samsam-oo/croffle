@@ -1,7 +1,9 @@
 import type { ChatEvent } from "../connection";
+import { parseResolved, type Resolved } from "./asking/resolved";
 import { recipientsOf, unmentioned, type Participant } from "./mention";
 import { parseAction, parseChannelCommand } from "./text";
-import { quiet, toolKind } from "./tool";
+import { quiet, toolKind, type ToolKind } from "./tool";
+import { parseToolLabel, type ToolDetail } from "./toolDetail";
 
 /** Outcome of a node action or a channel command: its output, or an engine error code. */
 export interface Outcome {
@@ -79,6 +81,19 @@ export type Item =
       readonly botId: bigint;
       /** A node command the engine runs, not chat for the AI. */
       readonly command: boolean;
+      /** How many images it has; with some, `text` may be empty. */
+      readonly images: number;
+    }
+  | {
+      /** Images a bot sent, a message of its own among its words and steps. */
+      readonly type: "images";
+      readonly key: string;
+      /** The bot that sent them. */
+      readonly botId: bigint;
+      /** Their caption; may be empty. */
+      readonly text: string;
+      /** How many there are, at least one. */
+      readonly images: number;
     }
   | {
       readonly type: "note";
@@ -88,6 +103,18 @@ export type Item =
       readonly actorId: bigint;
     }
   | Reply
+  | {
+      /**
+       * What a bot asked the user, once closed, at the place it asked. Open
+       * questions are no items: the engine lists them (see `useAsking`).
+       */
+      readonly type: "ask";
+      readonly key: string;
+      readonly botId: bigint;
+      readonly resolved: Resolved;
+      /** Who answered. */
+      readonly actorId: bigint;
+    }
   | ({ readonly type: "outcome"; readonly key: string } & Outcome)
   | {
       readonly type: "automation";
@@ -109,8 +136,16 @@ export type Item =
       readonly key: string;
       /** The bot whose turn ran it. */
       readonly botId: bigint;
+      /** What it did, without the `detail` the engine logs after it. */
       readonly action: string;
+      /** What it acted on, when the engine logged that. */
+      readonly detail?: ToolDetail;
       readonly outcome: Outcome | null;
+      /**
+       * Milliseconds from its event to that of its outcome; left out when
+       * either has no time or the outcome may be another step's.
+       */
+      readonly elapsedMs?: number;
       /**
        * Its turn went on past it or ended, so no outcome is still coming
        * for it: some tools log none.
@@ -177,6 +212,27 @@ interface Owed {
   doubtful: boolean;
 }
 
+/**
+ * Times the latest step of a bot's turn, and keeps the outcomes of steps that
+ * overlapped. Outcomes do not name their step, so one is timed only when no
+ * earlier step could still have logged it: after steps that overlapped, not
+ * until each of them has answered.
+ */
+interface Clock {
+  /** Where the steps are that ran since none owed an outcome, or `QUIET`. */
+  readonly steps: number[];
+  /** The outcomes logged since then, in order. */
+  readonly outcomes: Outcome[];
+  /** When the latest step was logged, or 0 when that is not known. */
+  began: bigint;
+  /** The kinds of outcome that can only be that of the latest step. */
+  readonly sole: Set<Outcome["kind"]>;
+  /** Whether a step that logs nothing but a failure may still log one. */
+  faults: boolean;
+  /** Whether a failure may have been such a step's: nothing is timed then. */
+  lost: boolean;
+}
+
 /** Stands for the place of a quiet step, which is not among the items. */
 const QUIET = -1;
 
@@ -239,11 +295,11 @@ interface Turn {
  * words arrive. A message of white space alone never shows before a step:
  * the next one goes on in its place, under its key.
  *
- * A quiet step (see `quiet`) is part of how the bot replies, not news for
- * the conversation: while it runs and once it answers it shows nothing and
- * splits nothing, so the words around it stay one message. It shows, and
- * splits the reply like any call, only when it fails or its turn is
- * stopped, fails, or is cut off before it answers.
+ * A quiet step (see `quiet`) brings in others, whose own replies then show:
+ * while it runs and once it answers it shows nothing and splits nothing, so
+ * the words around it stay one message. It shows, and splits the reply like
+ * any call, only when it fails or its turn is stopped, fails, or is cut off
+ * before it answers. Memory steps show like every other call.
  *
  * Members addressed together answer in concurrent turns whose events
  * interleave in the log. Every turn event names its bot, so each turn, its
@@ -263,8 +319,14 @@ export function buildTimeline(
   participants?: readonly Participant[],
 ): readonly Item[] {
   // Null marks a place kept right after a tool call or approval for the
-  // words that follow it; places never used are dropped at the end.
+  // words that follow it, or for a question until its end is known; places
+  // never used are dropped at the end.
   const items: (Item | null)[] = [];
+  // The place and key of each question asked, by its request ID.
+  const asked = new Map<
+    string,
+    { readonly index: number; readonly key: string }
+  >();
   const approvals = new Map<bigint, number>();
   // The automatic trigger of the latest batch of turns, or -1.
   let trigger = -1;
@@ -282,6 +344,8 @@ export function buildTimeline(
   const tools = new Map<bigint, number>();
   // What each bot's steps still owe, also in a turn cut off at the front.
   const owing = new Map<bigint, Owed>();
+  // Each bot's clock, kept as long as what its steps owe.
+  const clocks = new Map<bigint, Clock>();
   // The empty place right below each chat message, by its cursor, and the
   // bot it asked: a turn that takes the message in goes on there.
   const below = new Map<string, { index: number; readonly botId: bigint }>();
@@ -393,6 +457,120 @@ export function buildTimeline(
     }
     current.pending.length = 0;
   };
+  /**
+   * Starts timing the step at `index`, logged at `began`; `answers` tells
+   * whether the engine logs more of it than a failure.
+   */
+  const start = (
+    botId: bigint,
+    index: number,
+    answers: boolean,
+    began: bigint,
+  ) => {
+    const clock: Clock = clocks.get(botId) ?? {
+      steps: [],
+      outcomes: [],
+      began,
+      sole: new Set(),
+      faults: false,
+      lost: false,
+    };
+    clocks.set(botId, clock);
+    clock.began = began;
+    clock.sole.clear();
+    if (clock.outcomes.length >= clock.steps.length) {
+      clock.steps.length = 0;
+      clock.outcomes.length = 0;
+      if (!clock.lost && !clock.faults) {
+        clock.sole.add("error");
+      }
+      if (!clock.lost && answers) {
+        clock.sole.add("result");
+      }
+    }
+    if (answers) {
+      clock.steps.push(index);
+    } else {
+      clock.faults = true;
+    }
+  };
+  /**
+   * Notes an outcome of the bot's steps, logged at `ended`. Returns how long
+   * the latest step took when the outcome is surely its own.
+   */
+  const stop = (
+    botId: bigint,
+    outcome: Outcome,
+    ended: bigint,
+  ): { readonly elapsedMs?: number } => {
+    const clock = clocks.get(botId);
+    if (clock === undefined) {
+      return {};
+    }
+    const own = clock.sole.has(outcome.kind);
+    clock.sole.clear();
+    clock.outcomes.push(outcome);
+    if (outcome.kind === "error") {
+      clock.lost ||= !own && clock.faults;
+      clock.faults &&= !own;
+    }
+    return own && clock.began > 0n && ended >= clock.began
+      ? { elapsedMs: Number(ended - clock.began) }
+      : {};
+  };
+  /** Whether the step at `index` is a memory step that logs `ok` once done. */
+  const remembers = (index: number): boolean => {
+    const call = items[index];
+    return call?.type === "tool" && call.detail?.scope !== undefined;
+  };
+  /**
+   * Gives steps that overlapped a memory step their outcomes once all are in
+   * and it is certain whose each is: they are the same, or all but one are
+   * `ok` and that one is a result, which a memory step never logs, with one
+   * other step to have logged it. Else none of the steps has a known outcome.
+   */
+  const share = ({ steps, outcomes, faults }: Clock) => {
+    const complete = outcomes.length === steps.length;
+    const failure = outcomes.find(({ kind }) => kind === "error");
+    const ok = outcomes.find(
+      ({ kind, text }) => kind === "result" && text === "ok",
+    );
+    const others = outcomes.filter(
+      ({ kind, text }) => kind !== "result" || text !== "ok",
+    );
+    const known =
+      complete &&
+      (failure === undefined
+        ? others.length === 0 ||
+          (others.length === 1 &&
+            steps.filter((index) => !remembers(index)).length === 1)
+        : !faults &&
+          outcomes.every(
+            ({ kind, text }) => kind === "error" && text === failure.text,
+          ));
+    if (!complete && failure === undefined) {
+      return;
+    }
+    for (const index of steps) {
+      const call = items[index];
+      if (call?.type !== "tool") {
+        continue;
+      }
+      const [other] = others;
+      const own = remembers(index) ? (ok ?? other) : (other ?? ok);
+      if (known && own !== undefined) {
+        const channel = parseChannelCommand(call.action) !== null;
+        items[index] = {
+          ...call,
+          outcome: { ...own, channel },
+          unclear: false,
+        };
+      } else {
+        const settled = call.settled || complete;
+        items[index] = { ...call, outcome: null, settled, unclear: true };
+      }
+    }
+  };
   /** Marks steps whose results cannot be told apart. */
   const blur = (steps: readonly number[]) => {
     for (const index of steps) {
@@ -403,8 +581,12 @@ export function buildTimeline(
     }
   };
   /** Notes what the step just logged at `index` owes, or may still log. */
-  const owe = (botId: bigint, index: number, action: string) => {
-    const { shell, silent } = toolKind(action);
+  const owe = (
+    botId: bigint,
+    index: number,
+    action: string,
+    { shell, silent }: ToolKind,
+  ) => {
     const owed: Owed = owing.get(botId) ?? {
       steps: [],
       shell: false,
@@ -416,7 +598,8 @@ export function buildTimeline(
     owing.set(botId, owed);
     if (silent) {
       owed.stray.add("error");
-      // The notes of a chat go by the name of memory, and do log a result.
+      // The notes of a chat go by the name of memory, and always logged a
+      // result; older engines logged none for the other memory steps.
       if (action.startsWith("/memory ")) {
         owed.stray.add("result");
       }
@@ -520,12 +703,15 @@ export function buildTimeline(
     current.segments.push(current.last);
   };
   /**
-   * Adds a tool call or approval of the open turn, ending the words before
-   * it, and keeps a place after it for the words that follow; returns where
-   * `item` went.
+   * Adds a tool call, approval, question, or images of the open turn, ending
+   * the words before it, and keeps a place after it for the words that
+   * follow; returns where `item` went, null for a place kept.
    */
-  const separate = (current: Turn, item: Item): number => {
-    settle(current);
+  const separate = (current: Turn, item: Item | null): number => {
+    // Images and questions may come in while a step still runs.
+    if (item !== null && item.type !== "images" && item.type !== "ask") {
+      settle(current);
+    }
     const segment = current.last;
     if (current.split === null && !current.splitBefore) {
       if (arrived(current) > segment.start) {
@@ -638,6 +824,7 @@ export function buildTimeline(
     turns.delete(botId);
     tools.delete(botId);
     owing.delete(botId);
+    clocks.delete(botId);
   };
   const failed: Partial<Reply> = { state: "failed", code: "" };
 
@@ -668,7 +855,16 @@ export function buildTimeline(
             ? undefined
             : recipientsOf(text, participants);
         const command = parseAction(typed) !== null && (to?.length ?? 1) === 1;
-        items.push({ type: kind, key, kind, text, actorId, botId, command });
+        items.push({
+          type: kind,
+          key,
+          kind,
+          text,
+          actorId,
+          botId,
+          command,
+          images: event.imageCount,
+        });
         if (!command) {
           items.push(null);
           below.set(key, { index: items.length - 1, botId });
@@ -699,6 +895,7 @@ export function buildTimeline(
           end(key, botId, failed);
         }
         owing.delete(botId);
+        clocks.delete(botId);
         begin(key, event.cursor, botId, true, trigger);
         break;
       case "ai_delta": {
@@ -823,35 +1020,57 @@ export function buildTimeline(
         end(key, botId, { state: "failed", code: text });
         break;
       }
+      case "assistant_images": {
+        const images: Item = {
+          type: "images",
+          key,
+          botId,
+          text,
+          images: event.imageCount,
+        };
+        const current = turns.get(botId);
+        if (current === undefined) {
+          items.push(images);
+        } else {
+          separate(current, images);
+        }
+        break;
+      }
       case "ai_tool": {
+        const { action, detail } = parseToolLabel(text);
         const call: Tool = {
           type: "tool",
           key,
           botId,
-          action: text,
+          action,
+          ...(detail === null ? {} : { detail }),
           outcome: null,
           settled: false,
           interrupted: null,
           unclear: false,
         };
         const current = turns.get(botId);
+        let index = QUIET;
         if (current === undefined) {
           items.push(call);
-          tools.set(botId, items.length - 1);
-          owe(botId, items.length - 1, text);
-        } else if (quiet(text)) {
+          index = items.length - 1;
+          tools.set(botId, index);
+        } else if (quiet(action)) {
           // A quiet step splits nothing while it runs or once it answers:
           // the words go on in the same message.
           settle(current);
           current.quiet = call;
           tools.delete(botId);
-          owe(botId, QUIET, text);
         } else {
-          const index = separate(current, call);
+          index = separate(current, call);
           tools.set(botId, index);
           current.pending.push(index);
-          owe(botId, index, text);
         }
+        const kind = toolKind(action);
+        // A memory step answers only where the engine names its scope.
+        const answers = !kind.silent || detail?.scope !== undefined;
+        start(botId, index, answers, event.createdAtMs);
+        owe(botId, index, action, kind);
         break;
       }
       case "approval_requested": {
@@ -874,6 +1093,39 @@ export function buildTimeline(
         }
         break;
       }
+      case "ask_requested": {
+        const current = turns.get(botId);
+        if (current === undefined) {
+          items.push(null);
+          asked.set(text, { index: items.length - 1, key });
+        } else {
+          asked.set(text, { index: separate(current, null), key });
+        }
+        break;
+      }
+      case "ask_resolved": {
+        const resolved = parseResolved(text);
+        if (resolved === null) {
+          break;
+        }
+        const place = asked.get(resolved.requestId);
+        const ask: Item = {
+          type: "ask",
+          key: place?.key ?? key,
+          botId,
+          resolved,
+          actorId,
+        };
+        const current = turns.get(botId);
+        if (place !== undefined) {
+          items[place.index] = ask;
+        } else if (current === undefined) {
+          items.push(ask);
+        } else {
+          separate(current, ask);
+        }
+        break;
+      }
       case "approval_approved":
       case "approval_denied": {
         const approve = kind === "approval_approved";
@@ -892,20 +1144,46 @@ export function buildTimeline(
         const at = approvalId === 0n ? tools.get(botId) : undefined;
         const call = at === undefined ? undefined : items[at];
         const waiting = (step?.quiet ?? null) === null ? at : QUIET;
-        if (approvalId === 0n && withheld(botId, kind, waiting)) {
+        const answer: Outcome = { kind, text, actorId, channel: false };
+        const timed =
+          approvalId === 0n ? stop(botId, answer, event.createdAtMs) : {};
+        const hidden = approvalId === 0n && withheld(botId, kind, waiting);
+        const clock = approvalId === 0n ? clocks.get(botId) : undefined;
+        if (
+          clock !== undefined &&
+          clock.steps.length > 1 &&
+          clock.outcomes.length <= clock.steps.length &&
+          clock.steps.some(remembers)
+        ) {
+          share(clock);
+          if (clock.outcomes.length === clock.steps.length) {
+            tools.delete(botId);
+            owing.delete(botId);
+            if (step !== undefined) {
+              step.quiet = null;
+            }
+          }
+          break;
+        }
+        if (hidden) {
           break;
         }
         if (step !== undefined && step.quiet !== null) {
           if (kind === "error") {
-            const outcome = { kind, text, actorId, channel: false };
-            separate(step, { ...step.quiet, outcome });
+            separate(step, { ...step.quiet, outcome: answer, ...timed });
           }
           step.quiet = null;
           break;
         }
         if (at !== undefined && call?.type === "tool") {
+          const { agent, silent } = toolKind(call.action);
+          if (agent && silent && kind === "result" && text !== "ok") {
+            // A memory or document step answers `ok` at most: this is the
+            // late result of a step that ran at the same time.
+            break;
+          }
           const channel = parseChannelCommand(call.action) !== null;
-          items[at] = { ...call, outcome: { kind, text, actorId, channel } };
+          items[at] = { ...call, outcome: { ...answer, channel }, ...timed };
           tools.delete(botId);
           break;
         }
@@ -915,7 +1193,7 @@ export function buildTimeline(
           approval?.type === "approval"
             ? parseChannelCommand(approval.action) !== null
             : channelCommand;
-        const outcome = { kind, text, actorId, channel };
+        const outcome = { ...answer, channel };
         if (approvalId === 0n || !update(approvalId, { outcome })) {
           const item: Item = { type: "outcome", key, ...outcome };
           // A tool call refused before it was logged still ends the words
