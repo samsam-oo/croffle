@@ -1516,9 +1516,22 @@ installation. No update command is exposed to the engine's page.
 
 For [direct Mac builds](../README.md#native-app-updates), only a menu
 action contacts the release feed. The engine supplies neither feed nor
-key. Use a dedicated HTTPS origin for the feed and archives; no redirects.
-The host sees request metadata and controls availability. Protect the
-Tauri signing key separately from the host: anyone with it could sign a
+key. Custom feeds and archives must share an HTTPS origin; no redirects.
+Use a dedicated host. GitHub Releases is the only redirect exception:
+
+- On `https://github.com`, the latest feed may redirect once to a tagged
+  release in the same repository with the same asset name. Archive URLs
+  must name that repository and the exact tag `v<feed version>`. Use
+  simple unescaped tag and asset names (ASCII letters, digits, `.`, `_`,
+  `-`), no credentials, query or fragment.
+- Either asset may redirect to
+  `https://release-assets.githubusercontent.com/github-production-release-asset/…`
+  with a signed query. That response must be final. Never put expiring
+  download links in the feed or logs.
+
+Hosts see request metadata and control availability. The feed itself
+is not signed. Protect the Tauri signing key separately from the host:
+anyone with it could sign a
 replacement app, including the bundled node. Use separate feeds and keys
 for different bundle identities. A signed version must match the offered
 version. Tauri verification does not replace Developer ID signing and

@@ -4,7 +4,7 @@
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use reqwest::{Client, StatusCode, redirect};
@@ -43,6 +43,85 @@ fn release_url(url: &Url) -> bool {
         && url.fragment().is_none()
 }
 
+fn simple_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+const ASSET_HOST: &str = "release-assets.githubusercontent.com";
+
+fn github_path(url: &Url) -> Option<&str> {
+    (release_url(url)
+        && url.host_str() == Some("github.com")
+        && url.port().is_none()
+        && url.query().is_none())
+    .then(|| url.path())
+}
+
+fn tagged_asset<'a>(repository: &str, url: &'a Url) -> Option<(&'a str, &'a str)> {
+    let (tag, name) = github_path(url)?
+        .strip_prefix(repository)?
+        .strip_prefix("/releases/download/")?
+        .split_once('/')?;
+    (simple_name(tag) && simple_name(name)).then_some((tag, name))
+}
+
+fn signed_asset(url: &Url) -> bool {
+    release_url(url)
+        && url.host_str() == Some(ASSET_HOST)
+        && url.port().is_none()
+        && url
+            .path()
+            .strip_prefix("/github-production-release-asset/")
+            .is_some_and(|path| path.split('/').all(simple_name))
+        && url.query().is_some_and(|query| {
+            query.split('&').any(|param| {
+                param
+                    .strip_prefix("sig=")
+                    .is_some_and(|sig| !sig.is_empty())
+            })
+        })
+}
+
+/// Only GitHub can hand off a release asset to its CDN. Each transition
+/// consumes a hop; neither the manifest nor the CDN can choose a new origin.
+#[derive(Clone, Copy)]
+enum Redirects<'a> {
+    Latest { repository: &'a str, name: &'a str },
+    Asset,
+    None,
+}
+
+impl<'a> Redirects<'a> {
+    fn feed(endpoint: &'a Url) -> Option<Self> {
+        match endpoint.host_str()? {
+            "github.com" => {
+                let (repository, name) =
+                    github_path(endpoint)?.split_once("/releases/latest/download/")?;
+                let (owner, repo) = repository.strip_prefix('/')?.split_once('/')?;
+                (simple_name(owner) && simple_name(repo) && simple_name(name))
+                    .then_some(Self::Latest { repository, name })
+            }
+            ASSET_HOST => None,
+            _ => release_url(endpoint).then_some(Self::None),
+        }
+    }
+
+    fn follow(self, target: &Url) -> Option<Self> {
+        match self {
+            Self::Latest { repository, name }
+                if tagged_asset(repository, target).is_some_and(|(_, asset)| asset == name) =>
+            {
+                Some(Self::Asset)
+            }
+            Self::Latest { .. } | Self::Asset if signed_asset(target) => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
 fn valid_key(key: &str) -> bool {
     BASE64_STANDARD.decode(key).is_ok_and(|decoded| {
         std::str::from_utf8(&decoded)
@@ -70,10 +149,18 @@ impl Channel {
         self.step.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn allows(&self, package: &Url) -> bool {
-        release_url(package)
-            && package.host() == self.endpoint.host()
-            && package.port() == self.endpoint.port()
+    fn package(&self, package: &Url, version: &str) -> Option<Redirects<'_>> {
+        match Redirects::feed(&self.endpoint)? {
+            Redirects::Latest { repository, .. } => {
+                let (tag, _) = tagged_asset(repository, package)?;
+                (tag.strip_prefix('v') == Some(version)).then_some(Redirects::Asset)
+            }
+            Redirects::None => (release_url(package)
+                && package.host() == self.endpoint.host()
+                && package.port() == self.endpoint.port())
+            .then_some(Redirects::None),
+            Redirects::Asset => None,
+        }
     }
 
     fn advance(&self, from: Step, to: Step) -> bool {
@@ -111,7 +198,7 @@ pub(crate) fn configure(app: &AppHandle) {
     let Ok(endpoint) = Url::parse(endpoint) else {
         return;
     };
-    if !release_url(&endpoint) || !valid_key(key) {
+    if Redirects::feed(&endpoint).is_none() || !valid_key(key) {
         return;
     }
 
@@ -193,7 +280,8 @@ async fn run(app: &AppHandle, channel: &Channel) -> Result<bool, &'static str> {
         .connect_timeout(Duration::from_secs(10))
         .build()
         .map_err(|_| CHECK_FAILED)?;
-    let manifest = fetch(&client, channel.endpoint.clone(), 15, 128 * 1024)
+    let feed = Redirects::feed(&channel.endpoint).ok_or(CHECK_FAILED)?;
+    let manifest = fetch(&client, channel.endpoint.clone(), feed, 15, 128 * 1024)
         .await
         .ok_or(CHECK_FAILED)?;
     // Feed bounded bytes to Tauri's own platform and version selection.
@@ -206,10 +294,10 @@ async fn run(app: &AppHandle, channel: &Channel) -> Result<bool, &'static str> {
             .await;
         return Ok(false);
     };
-    if !channel.allows(&update.download_url)
-        || update.version.len() > 128
-        || update.signature.trim().is_empty()
-    {
+    let redirects = channel
+        .package(&update.download_url, &update.version)
+        .ok_or(CHECK_FAILED)?;
+    if update.version.len() > 128 || update.signature.trim().is_empty() {
         return Err(CHECK_FAILED);
     }
     let answer = AsyncMessageDialog::new()
@@ -230,9 +318,15 @@ async fn run(app: &AppHandle, channel: &Channel) -> Result<bool, &'static str> {
         return Ok(false);
     }
     desktop::refresh_menu(app);
-    let package = fetch(&client, update.download_url.clone(), 300, 512 * 1024 * 1024)
-        .await
-        .ok_or(INSTALL_FAILED)?;
+    let package = fetch(
+        &client,
+        update.download_url.clone(),
+        redirects,
+        300,
+        512 * 1024 * 1024,
+    )
+    .await
+    .ok_or(INSTALL_FAILED)?;
     if !channel.advance(Step::Downloading, Step::Installing) {
         return Ok(false);
     }
@@ -248,16 +342,43 @@ async fn run(app: &AppHandle, channel: &Channel) -> Result<bool, &'static str> {
 
 /// The updater's built-in requests buffer arbitrary lengths. Bound both
 /// responses before parsing the static feed or verifying the package.
-async fn fetch(client: &Client, url: Url, seconds: u64, limit: usize) -> Option<Vec<u8>> {
-    let mut response = client
-        .get(url)
-        .timeout(Duration::from_secs(seconds))
-        .send()
-        .await
-        .ok()?;
-    if response.status() != StatusCode::OK
-        || response.content_length().is_some_and(|n| n > limit as u64)
-    {
+async fn fetch(
+    client: &Client,
+    mut url: Url,
+    mut redirects: Redirects<'_>,
+    seconds: u64,
+    limit: usize,
+) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut response = loop {
+        let response = client
+            .get(url)
+            .timeout(deadline.checked_duration_since(Instant::now())?)
+            .send()
+            .await
+            .ok()?;
+        match response.status() {
+            StatusCode::OK => break response,
+            StatusCode::MOVED_PERMANENTLY
+            | StatusCode::FOUND
+            | StatusCode::SEE_OTHER
+            | StatusCode::TEMPORARY_REDIRECT
+            | StatusCode::PERMANENT_REDIRECT => {
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)?
+                    .to_str()
+                    .ok()?;
+                url = Url::parse(location).ok()?;
+                if url.as_str() != location {
+                    return None;
+                }
+                redirects = redirects.follow(&url)?;
+            }
+            _ => return None,
+        }
+    };
+    if response.content_length().is_some_and(|n| n > limit as u64) {
         return None;
     }
     let mut bytes = Vec::new();
@@ -312,11 +433,113 @@ mod tests {
             "https://releases.example.com/app#fragment",
             "file:///app",
         ] {
-            assert!(!channel.allows(&Url::parse(url).expect("url")), "{url}");
+            assert!(
+                channel
+                    .package(&Url::parse(url).expect("url"), "1.0.0")
+                    .is_none(),
+                "{url}"
+            );
         }
         let same =
             Url::parse("https://releases.example.com:443/v1/croffle.app.tar.gz").expect("url");
-        assert!(channel.allows(&same));
+        let package = channel.package(&same, "1.0.0").expect("same origin");
+        let feed = Redirects::feed(&channel.endpoint).expect("custom feed");
+        for redirects in [feed, package] {
+            assert!(redirects.follow(&same).is_none());
+            assert!(redirects.follow(&url(CDN)).is_none());
+        }
+    }
+
+    const FEED: &str = "https://github.com/example/fork/releases/latest/download/latest.json";
+    const TAGGED: &str = "https://github.com/example/fork/releases/download/v1.2.3/latest.json";
+    const CDN: &str = "https://release-assets.githubusercontent.com/github-production-release-asset/123/abc-456?sp=r&sig=example%2Bvalue%3D";
+
+    fn url(text: &str) -> Url {
+        Url::parse(text).expect("test URL")
+    }
+
+    #[test]
+    fn github_packages_are_tagged_assets_of_the_configured_repository() {
+        let mut channel = channel(Step::Idle);
+        channel.endpoint = url(FEED);
+        let archive = url(
+            "https://github.com/example/fork/releases/download/v1.2.3/croffle-arm64.app.tar.gz",
+        );
+        let package = channel.package(&archive, "1.2.3").expect("release archive");
+        assert!(package.follow(&url(TAGGED)).is_none());
+        let final_hop = package.follow(&url(CDN)).expect("asset download");
+        assert!(final_hop.follow(&url(CDN)).is_none());
+        assert!(channel.package(&archive, "1.2.4").is_none());
+
+        for rejected in [
+            FEED,
+            CDN,
+            "https://github.com/other/fork/releases/download/v1.2.3/app",
+            "https://github.com/example/forked/releases/download/v1.2.3/app",
+            "https://github.com/example/fork/releases/download/1.2.3/app",
+            "https://github.com/example/fork/releases/download/v1.2.3/path/app",
+            "https://github.com/example/fork/releases/download/v1.2.3/path%2Fapp",
+            "https://github.com/example/fork/releases/download/v1.2.3/app?next=other",
+            "https://github.com/example/fork/releases/download/v1.2.3/app#fragment",
+            "https://user@github.com/example/fork/releases/download/v1.2.3/app",
+            "https://github.com:444/example/fork/releases/download/v1.2.3/app",
+            "http://github.com/example/fork/releases/download/v1.2.3/app",
+        ] {
+            assert!(
+                channel.package(&url(rejected), "1.2.3").is_none(),
+                "{rejected}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_same_feed_asset_may_intervene_before_the_final_signed_download() {
+        let endpoint = url(FEED);
+        let feed = Redirects::feed(&endpoint).expect("latest release");
+        let tagged = feed.follow(&url(TAGGED)).expect("tagged release");
+        for rejected in [
+            FEED,
+            "https://github.com/example/other/releases/download/v1.2.3/latest.json",
+            "https://github.com/example/fork/releases/download/v1.2.3/other.json",
+            "https://github.com/example/fork/releases/download/a%2Fb/latest.json",
+            "https://github.com/example/fork/releases/download/v1.2.3/latest.json?other",
+        ] {
+            assert!(feed.follow(&url(rejected)).is_none(), "{rejected}");
+        }
+        assert!(tagged.follow(&url(TAGGED)).is_none());
+        for redirects in [feed, tagged] {
+            let last = redirects.follow(&url(CDN)).expect("final download");
+            assert!(last.follow(&url(CDN)).is_none());
+            assert!(last.follow(&url(TAGGED)).is_none());
+            for rejected in [
+                "https://release-assets.githubusercontent.com.example.com/github-production-release-asset/a?sig=x",
+                "http://release-assets.githubusercontent.com/github-production-release-asset/a?sig=x",
+                "https://release-assets.githubusercontent.com:444/github-production-release-asset/a?sig=x",
+                "https://user@release-assets.githubusercontent.com/github-production-release-asset/a?sig=x",
+                "https://release-assets.githubusercontent.com/github-production-release-asset/a?sig=x#f",
+                "https://release-assets.githubusercontent.com/elsewhere/a?sig=x",
+                "https://release-assets.githubusercontent.com/github-production-release-asset/a%2Fb?sig=x",
+                "https://release-assets.githubusercontent.com/github-production-release-asset/a?other=sig=x",
+                "https://release-assets.githubusercontent.com/github-production-release-asset/a?sig=",
+            ] {
+                assert!(redirects.follow(&url(rejected)).is_none(), "{rejected}");
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_github_feeds_do_not_fall_back_to_custom_origin_rules() {
+        for rejected in [
+            CDN,
+            TAGGED,
+            "https://github.com/example/fork/releases/latest/download/latest.json?x",
+            "https://github.com/example/fork/releases/latest/download/path/latest.json",
+            "https://github.com:444/example/fork/releases/latest/download/latest.json",
+            "https://github.com/example%2Fother/fork/releases/latest/download/latest.json",
+            "http://github.com/example/fork/releases/latest/download/latest.json",
+        ] {
+            assert!(Redirects::feed(&url(rejected)).is_none(), "{rejected}");
+        }
     }
 
     #[test]

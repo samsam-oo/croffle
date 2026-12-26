@@ -192,8 +192,9 @@ tied to a single bot: one node holds separate sessions for several bots.
     [0174](docs/adr/0174-native-app-updates.md)): iPhone and Android can
     offer a store update below the engine release's minimum for that
     platform (both `0.0.0` for now). Direct Mac builds can opt into
-    signed updates from the menu bar. Store flows and replacement on a
-    real Mac are unverified;
+    signed updates from the menu bar using GitHub Releases or a custom
+    HTTPS feed. Packaging is local only; store flows, GitHub delivery
+    and replacement on a real Mac are unverified;
   - the app reads its key store before it redeems a pairing link, so a
     refused store leaves the link unused; if saving
     the new key fails, it revokes the new device, and if that revoke

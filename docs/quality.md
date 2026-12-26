@@ -940,12 +940,18 @@ Host checks alone cannot demonstrate store delivery or bundle replacement.
    code, decline Immediate, then accept and interrupt it. Check resume
    without the engine, completion and the new version. Without Immediate,
    check the optional link to the correct Play listing.
-3. On a Mac use a disposable installed copy and a test signing key.
+3. From `native/`, run `bash -n macos/package-update.sh` and
+   `node --test macos/github-feed.test.mjs`. On a Mac check the generated
+   feed against the signed app's version and architectures. Install from
+   a test disk image into Applications. Use a disposable copy and test key.
    Check no automatic request, no updater without configuration and no
-   install on cancel. Try a redirect, wrong key, altered archive and
-   mismatched signed version. None should replace the app. Confirm a valid
-   upgrade, then check restart, version, pairing and the linked node's
-   saved start choice. Repeat with the current version: no reinstall.
+   install on cancel. Try a custom feed redirect, a GitHub redirect to
+   another repository, a wrong key, an altered archive and a
+   mismatched signed version. None should replace the app. With an authorized
+   test release, check the latest feed and versioned archive through GitHub's
+   asset redirects. Confirm an upgrade, then check restart, version, pairing
+   and the linked node's saved start choice. Repeat with the current version:
+   no reinstall.
 
 ### Android pairing and push
 
