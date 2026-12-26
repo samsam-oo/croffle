@@ -912,6 +912,8 @@ async fn handoffs_follow_their_own_category_of_the_bots_policy() {
         "soul",
         "skills",
         "schedules",
+        "mcp",
+        "mcp_setup",
     ];
     setup.store_approvals(setup.bot, &manual).await;
     let sent = unasked(&setup, main, &send(alpha, "Check A."))

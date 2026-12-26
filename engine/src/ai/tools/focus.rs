@@ -1,10 +1,18 @@
 //! What one AI turn last saw and where it works: the guard of its inputs,
-//! the reminders that lead it back to its window or tab, and the images it
-//! need not get twice.
+//! the reminders that lead it back to its window or tab, and the last image
+//! it got, which it need not get twice and may show in its chat or send to a
+//! channel.
 //!
 //! A [`Focus`] lives in memory for one turn and ends with it. It keeps node,
-//! process, window, and tab numbers, times, and digests, never a title, an
-//! address, typed text, or an image, and nothing of it is logged.
+//! process, window, and tab numbers, times, and that one image, never a
+//! title, an address, or typed text, and nothing of it is logged or stored.
+//! Beside that it holds the MCP tools the turn already searched
+//! ([`Catalogs`]).
+//!
+//! The image is known by the cursor of the call that captured it, which the
+//! turn is told with it ([`Focus::screenshot`]). The next image it gets
+//! takes its place. An identical one that is left out does not: the first
+//! cursor stays the valid one, and the turn is told it again.
 //!
 //! On a node's screen:
 //!
@@ -32,11 +40,14 @@ use std::fmt::Write as _;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
-use sha2::{Digest as _, Sha256};
 
+use super::mcp::Catalogs;
 use crate::Fault;
 use crate::nodes::ToolOutput;
+use crate::nodes::browser::Target;
 use crate::nodes::observe::{Action, Observation, Window};
 
 /// How long a look at a window or the desktop holds for inputs.
@@ -47,18 +58,19 @@ const REFUSED: &str = "error: conflict. Nothing was sent.";
 const UNCHANGED: &str =
     "The image is identical to the last one you received, so it is not repeated.";
 
-type Digest = [u8; 32];
-
 /// What one AI turn last saw and where it works, for all its tool calls.
 #[derive(Default)]
-pub struct Focus(Mutex<State>);
+pub struct Focus {
+    state: Mutex<State>,
+    pub(super) catalogs: Catalogs,
+}
 
 #[derive(Default)]
 struct State {
     /// By node, once an action of the turn went to its screen.
     screens: HashMap<i64, Screen>,
-    /// The bot's browsers, by node.
-    browsers: HashMap<i64, Browser>,
+    /// The bot's browsers, the default one and those on nodes.
+    browsers: HashMap<Target, Browser>,
     /// The last image the turn received.
     image: Option<Image>,
 }
@@ -89,7 +101,7 @@ struct Browser {
     tab: Option<Tab>,
 }
 
-/// A browser tab as its node names it.
+/// A browser tab as its browser names it.
 #[derive(Clone, Copy)]
 struct Tab {
     id: u32,
@@ -99,20 +111,23 @@ struct Tab {
 /// An image the turn received.
 struct Image {
     source: Source,
-    digest: Digest,
+    /// Of the first event of the call that captured it.
+    cursor: i64,
+    /// The image bytes in standard base64.
+    data: String,
 }
 
-/// What an image shows: the node, and what was captured there.
+/// What an image shows: the node or browser, and what was captured there.
 #[derive(PartialEq)]
 enum Source {
     Screen(i64, Observation),
     /// With the tab's ID, if known.
-    Browser(i64, Option<u32>),
+    Browser(Target, Option<u32>),
 }
 
 impl Focus {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Why `action` must not run on the screen of `node` now; `None` when
@@ -121,31 +136,48 @@ impl Focus {
         self.state().refuse(node, action, Instant::now())
     }
 
-    /// Notes the `outcome` of `action`, which ran on the screen of `node`,
-    /// adds a reminder to its text where one helps, and leaves out an image
-    /// the turn already has.
+    /// Notes the `outcome` of `action`, which ran on the screen of `node`
+    /// as the call whose first event is `cursor`, adds a reminder to its
+    /// text where one helps, and leaves out an image the turn already has.
+    /// The text also names the image for [`Focus::screenshot`].
     pub(super) fn settle(
         &self,
         node: i64,
         action: &Action,
+        cursor: i64,
         outcome: &mut Result<ToolOutput, Fault>,
     ) {
-        self.state().settle(node, action, outcome, Instant::now());
+        self.state()
+            .settle(node, action, cursor, outcome, Instant::now());
     }
 
-    /// [`Focus::refuse`] for the browser action `kind` on `node`.
-    pub(super) fn refuse_browser(&self, node: i64, kind: &str) -> Option<String> {
-        self.state().refuse_browser(node, kind)
+    /// [`Focus::refuse`] for the action `kind` in the browser `target`.
+    pub(super) fn refuse_browser(&self, target: Target, kind: &str) -> Option<String> {
+        self.state().refuse_browser(target, kind)
     }
 
-    /// [`Focus::settle`] for the browser action `kind` on `node`.
+    /// [`Focus::settle`] for the action `kind` in the browser `target`.
     pub(super) fn settle_browser(
         &self,
-        node: i64,
+        target: Target,
         kind: &str,
+        cursor: i64,
         outcome: &mut Result<ToolOutput, Fault>,
     ) {
-        self.state().settle_browser(node, kind, outcome);
+        self.state().settle_browser(target, kind, cursor, outcome);
+    }
+
+    /// The bytes, as captured, of the last image the turn received, which
+    /// the call at `cursor` captured. `Conflict` for any other cursor: that
+    /// image was replaced, or this turn never got it.
+    pub(super) fn screenshot(&self, cursor: i64) -> Result<Vec<u8>, Fault> {
+        let state = self.state();
+        let image = state
+            .image
+            .as_ref()
+            .filter(|image| image.cursor == cursor)
+            .ok_or(Fault::Conflict)?;
+        STANDARD.decode(&image.data).map_err(|_| Fault::Unavailable)
     }
 }
 
@@ -206,6 +238,7 @@ impl State {
         &mut self,
         node: i64,
         action: &Action,
+        cursor: i64,
         outcome: &mut Result<ToolOutput, Fault>,
         now: Instant,
     ) {
@@ -288,13 +321,13 @@ impl State {
                 remind(output, &note);
             }
             if let Action::Observe(observation) = action {
-                self.unrepeated(output, || Source::Screen(node, observation.clone()));
+                self.keep(output, cursor, || Source::Screen(node, observation.clone()));
             }
         }
     }
 
-    fn refuse_browser(&self, node: i64, kind: &str) -> Option<String> {
-        let browser = self.browsers.get(&node)?;
+    fn refuse_browser(&self, target: Target, kind: &str) -> Option<String> {
+        let browser = self.browsers.get(&target)?;
         (browser.moved && matches!(kind, "click" | "fill")).then(|| {
             format!(
                 "{REFUSED} Your refs may be from before the page changed: take a snapshot and \
@@ -303,9 +336,15 @@ impl State {
         })
     }
 
-    fn settle_browser(&mut self, node: i64, kind: &str, outcome: &mut Result<ToolOutput, Fault>) {
+    fn settle_browser(
+        &mut self,
+        target: Target,
+        kind: &str,
+        cursor: i64,
+        outcome: &mut Result<ToolOutput, Fault>,
+    ) {
         let done = succeeded(outcome);
-        let browser = self.browsers.entry(node).or_default();
+        let browser = self.browsers.entry(target).or_default();
         if matches!(outcome, Err(Fault::Conflict)) {
             // Nothing was sent, but the user may have changed the page.
             browser.lost = true;
@@ -358,26 +397,35 @@ impl State {
             if let Some(note) = note {
                 remind(output, &note);
             }
-            self.unrepeated(output, || Source::Browser(node, tab));
+            self.keep(output, cursor, || Source::Browser(target, tab));
         }
     }
 
-    /// Takes the image out of `output` when it is, byte for byte, the last
-    /// one the turn received and shows the same `source`.
-    fn unrepeated(&mut self, output: &mut ToolOutput, source: impl FnOnce() -> Source) {
+    /// Keeps the image of `output`, which only a successful capture has, as
+    /// the last one under `cursor` and tells the turn how to send it. One
+    /// that is, byte for byte, the last one already and shows the same
+    /// `source` is taken out instead, and the last one keeps its cursor.
+    fn keep(&mut self, output: &mut ToolOutput, cursor: i64, source: impl FnOnce() -> Source) {
         let Some(image) = &output.image else {
             return;
         };
-        let (source, digest) = (source(), digest(&image.data));
-        if let Some(last) = &self.image
+        let source = source();
+        let mime = image.mime;
+        let note = if let Some(last) = &self.image
             && last.source == source
-            && last.digest == digest
+            && last.data == image.data
         {
             output.image = None;
-            remind(output, UNCHANGED);
-            return;
-        }
-        self.image = Some(Image { source, digest });
+            format!("{UNCHANGED} {}", sending(last.cursor, mime))
+        } else {
+            self.image = Some(Image {
+                source,
+                cursor,
+                data: image.data.clone(),
+            });
+            sending(cursor, mime)
+        };
+        remind(output, &note);
     }
 }
 
@@ -411,8 +459,21 @@ fn remind(output: &mut ToolOutput, note: &str) {
     output.text.push_str(note);
 }
 
-fn digest(text: &str) -> Digest {
-    Sha256::digest(text).into()
+/// How the turn shows the image captured at `cursor` in its chat or sends it
+/// to a channel.
+fn sending(cursor: i64, mime: &str) -> String {
+    let (format, end) = if mime == "image/jpeg" {
+        ("JPEG", "jpg")
+    } else {
+        ("PNG", "png")
+    };
+    format!(
+        "This image is screenshot {cursor} ({format}). Only if the user asks to see it or have \
+         it sent, do so with one call, in this turn and before you take another image: in an \
+         app chat /images {{\"images\":[{{\"screenshot\":{cursor}}}]}}; for Discord or Slack, \
+         give /discord or /slack upload the file {{\"name\":\"screen.{end}\",\
+         \"screenshot\":{cursor}}}."
+    )
 }
 
 /// The tab a browser action's answer names. Only its numbers are read: the
@@ -451,6 +512,8 @@ mod tests {
     struct Turn {
         state: State,
         now: Instant,
+        /// Of the last call; each has its own.
+        cursor: i64,
     }
 
     impl Turn {
@@ -458,6 +521,7 @@ mod tests {
             Self {
                 state: State::default(),
                 now: Instant::now(),
+                cursor: 0,
             }
         }
 
@@ -471,18 +535,22 @@ mod tests {
         fn ran(&mut self, node: i64, action: &str, text: &str, data: Option<&str>) -> ToolOutput {
             let action = classify(action).expect("action");
             let mut outcome = Ok(output(text, data));
-            self.state.settle(node, &action, &mut outcome, self.now);
+            self.cursor += 1;
+            self.state
+                .settle(node, &action, self.cursor, &mut outcome, self.now);
             outcome.expect("output")
         }
 
         fn browsed(&mut self, kind: &str, text: &str) -> ToolOutput {
             let mut outcome = Ok(output(text, None));
-            self.state.settle_browser(1, kind, &mut outcome);
+            self.cursor += 1;
+            self.state
+                .settle_browser(Target::Default, kind, self.cursor, &mut outcome);
             outcome.expect("output")
         }
 
         fn refuses_browser(&self, kind: &str) -> bool {
-            self.state.refuse_browser(1, kind).is_some()
+            self.state.refuse_browser(Target::Default, kind).is_some()
         }
     }
 
@@ -590,7 +658,7 @@ mod tests {
         turn.ran(1, LOOK, "tree", Some("c"));
         let input = classify(TYPE).expect("action");
         let mut outcome = Err(Fault::Unavailable);
-        turn.state.settle(1, &input, &mut outcome, turn.now);
+        turn.state.settle(1, &input, 9, &mut outcome, turn.now);
         assert!(turn.refuses(1, TYPE) && turn.refuses(1, PLAIN));
 
         // Meaning the desktop takes a screenshot of it.
@@ -602,7 +670,7 @@ mod tests {
     fn the_working_window_is_named_again_with_later_looks_elsewhere() {
         let mut turn = Turn::new();
         assert_eq!(turn.ran(1, LIST, "[]", None).text, "[]");
-        assert_eq!(turn.ran(1, SHOT, "{}", Some("a")).text, "{}");
+        assert_eq!(turn.ran(1, SHOT, "{}", None).text, "{}");
         turn.ran(1, LOOK, "tree", Some("a"));
         turn.ran(1, TYPE, "ok", None);
         // Only looked at: the turn still works in the first one.
@@ -621,7 +689,11 @@ mod tests {
         assert!(turn.ran(1, LOOK, "one", Some("a")).image.is_some());
         let again = turn.ran(1, LOOK, "two", Some("a"));
         assert!(again.image.is_none() && again.observation);
-        assert_eq!(again.text, format!("two\n\n[croffle] {UNCHANGED}"));
+        assert!(
+            again
+                .text
+                .starts_with(&format!("two\n\n[croffle] {UNCHANGED}"))
+        );
         assert!(!turn.refuses(1, CLICK), "the turn has these pixels");
 
         // Other pixels, another window, another node, another crop.
@@ -645,17 +717,136 @@ mod tests {
     #[test]
     fn a_browser_screenshot_is_left_out_only_for_its_own_tab() {
         let mut turn = Turn::new();
-        let shot = |turn: &mut Turn| {
+        let shot = |turn: &mut Turn, target| {
             let mut outcome = Ok(output("{}", Some("a")));
-            turn.state.settle_browser(1, "screenshot", &mut outcome);
+            turn.cursor += 1;
+            turn.state
+                .settle_browser(target, "screenshot", turn.cursor, &mut outcome);
             outcome.expect("output").image.is_some()
         };
-        assert!(shot(&mut turn));
-        assert!(!shot(&mut turn));
+        assert!(shot(&mut turn, Target::Default));
+        assert!(!shot(&mut turn, Target::Default));
         let landed = json!({ "ok": true, "tab": "t2", "index": 1 }).to_string();
         turn.browsed("tab", &landed);
-        assert!(shot(&mut turn));
-        assert!(!shot(&mut turn));
+        assert!(shot(&mut turn, Target::Default));
+        assert!(!shot(&mut turn, Target::Default));
+        // The same picture from a node's browser is another browser's.
+        assert!(shot(&mut turn, Target::Node(1)));
+        assert!(!shot(&mut turn, Target::Node(1)));
+    }
+
+    /// The node's answer to `action` with the image `bytes`, as call `cursor`.
+    fn captured(
+        focus: &Focus,
+        action: &str,
+        cursor: i64,
+        mime: &'static str,
+        bytes: &[u8],
+    ) -> ToolOutput {
+        let action = classify(action).expect("action");
+        let mut outcome = Ok(output("{}", Some(&STANDARD.encode(bytes))));
+        if let Ok(ToolOutput {
+            image: Some(image), ..
+        }) = &mut outcome
+        {
+            image.mime = mime;
+        }
+        focus.settle(1, &action, cursor, &mut outcome);
+        outcome.expect("output")
+    }
+
+    /// The upload file an answer names, as the JSON the turn would send.
+    fn offered(output: &ToolOutput) -> serde_json::Value {
+        let (_, note) = output.text.rsplit_once("the file ").expect("an offer");
+        let end = note.find('}').expect("an object");
+        serde_json::from_str(&note[..=end]).expect("JSON")
+    }
+
+    /// The `/images` request an answer names, as the JSON the turn would send.
+    fn shows(output: &ToolOutput) -> serde_json::Value {
+        let (_, note) = output.text.rsplit_once("/images ").expect("an offer");
+        let (request, _) = note.split_once(';').expect("its end");
+        serde_json::from_str(request).expect("JSON")
+    }
+
+    #[test]
+    fn only_the_last_image_of_its_own_turn_can_be_sent_as_captured() {
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\xff";
+        const JPEG: &[u8] = &[0xff, 0xd8, 0xff, 0xe0, 0x00, 0xff, 0xd9];
+        let focus = Focus::default();
+        assert_eq!(focus.screenshot(0), Err(Fault::Conflict));
+
+        let desktop = captured(&focus, SHOT, 40, "image/png", PNG);
+        assert!(desktop.text.starts_with("{}\n\n[croffle] "));
+        assert_eq!(
+            offered(&desktop),
+            json!({ "name": "screen.png", "screenshot": 40 })
+        );
+        assert_eq!(focus.screenshot(40).as_deref(), Ok(PNG));
+        assert_eq!(focus.screenshot(40).as_deref(), Ok(PNG), "again");
+        assert_eq!(focus.screenshot(41), Err(Fault::Conflict));
+        assert_eq!(Focus::default().screenshot(40), Err(Fault::Conflict));
+
+        // Answers without an image, failed ones included, replace nothing.
+        let look = classify(LOOK).expect("action");
+        for mut outcome in [
+            Ok(output("error: gone", None)),
+            Err(Fault::Unavailable),
+            Ok(output("tree", None)),
+        ] {
+            focus.settle(1, &look, 50, &mut outcome);
+            assert_eq!(focus.screenshot(50), Err(Fault::Conflict));
+            assert_eq!(focus.screenshot(40).as_deref(), Ok(PNG));
+        }
+
+        // Another capture does, one of a browser too.
+        let window = captured(&focus, LOOK, 60, "image/jpeg", JPEG);
+        assert_eq!(
+            offered(&window),
+            json!({ "name": "screen.jpg", "screenshot": 60 })
+        );
+        assert_eq!(focus.screenshot(40), Err(Fault::Conflict));
+        assert_eq!(focus.screenshot(60).as_deref(), Ok(JPEG));
+        let mut outcome = Ok(output("{}", Some(&STANDARD.encode(PNG))));
+        focus.settle_browser(Target::Default, "screenshot", 70, &mut outcome);
+        assert_eq!(
+            offered(&outcome.expect("output")),
+            json!({ "name": "screen.png", "screenshot": 70 })
+        );
+        assert_eq!(focus.screenshot(60), Err(Fault::Conflict));
+        assert_eq!(focus.screenshot(70).as_deref(), Ok(PNG));
+    }
+
+    #[test]
+    fn an_image_left_out_as_identical_keeps_the_first_cursor() {
+        let focus = Focus::default();
+        captured(&focus, SHOT, 40, "image/png", b"same");
+        let again = captured(&focus, SHOT, 50, "image/png", b"same");
+        assert!(again.image.is_none() && again.text.contains(UNCHANGED));
+        assert_eq!(offered(&again)["screenshot"], 40);
+        assert_eq!(shows(&again), json!({ "images": [{ "screenshot": 40 }] }));
+        assert_eq!(focus.screenshot(40).as_deref(), Ok(&b"same"[..]));
+        assert_eq!(focus.screenshot(50), Err(Fault::Conflict));
+
+        // The same picture of something else is a new one.
+        let window = captured(&focus, LOOK, 60, "image/png", b"same");
+        assert!(window.image.is_some());
+        assert_eq!(offered(&window)["screenshot"], 60);
+        assert_eq!(focus.screenshot(40), Err(Fault::Conflict));
+    }
+
+    #[test]
+    fn a_snapshot_holds_for_its_own_browser_alone() {
+        let mut turn = Turn::new();
+        turn.browsed("open", "done");
+        let refuses = |turn: &Turn, target| turn.state.refuse_browser(target, "click").is_some();
+        let mut outcome = Ok(output("@e1", None));
+        turn.state
+            .settle_browser(Target::Node(1), "snapshot", 9, &mut outcome);
+        assert!(refuses(&turn, Target::Default));
+        assert!(!refuses(&turn, Target::Node(1)));
+        turn.browsed("snapshot", "@e1");
+        assert!(!refuses(&turn, Target::Default));
     }
 
     #[test]
@@ -685,7 +876,8 @@ mod tests {
         });
         turn.browsed("click", &landed.to_string());
         let mut outcome = Err(Fault::Conflict);
-        turn.state.settle_browser(1, "click", &mut outcome);
+        turn.state
+            .settle_browser(Target::Default, "click", 9, &mut outcome);
         assert_eq!(outcome, Err(Fault::Conflict));
         assert!(turn.refuses_browser("click"));
 

@@ -57,8 +57,13 @@
   bring in others without a mention), only items 1 and 6: a turn that
   alone answers the user's message may call other members with
   `/room call`, which has no use in a direct chat, and gets short
-  excerpts of the other members' SOUL to judge whom. The rest of this
-  ADR stands.
+  excerpts of the other members' SOUL to judge whom. Its item 10 also
+  replaces item 4 here (the owner directed on 2026-12-22 that a group
+  chat offer no model choice): no bot in a group, the lead and a bot
+  mentioned alone included, has an account, model, effort, or Fast mode
+  choice; each answers with its own saved default model, and a message
+  carrying a choice is refused with `invalid`. The rest of this ADR
+  stands.
 - Note (2026-12-20): Consequences said that other members' tool answers
   reach the answering bot as transcript. They do not: the room
   transcript holds only the users' messages and the text of finished
@@ -67,6 +72,10 @@
 - Note: [0074](0074-flat-chats-folders-and-a-helper-model.md)
   (proposed) removes the `/chat` action for every chat; a helper run
   names new group chats like direct ones. The rest of this ADR stands.
+- Superseded in part by:
+  [0092](0092-default-model-in-settings-and-for-a-new-bot.md) (proposed):
+  the Connect AI card of item 4 is removed; the button to Settings in its
+  place belongs to the addressed bot in the same way.
 
 ## Context
 

@@ -23,6 +23,9 @@
   item 6: when the message was logged before the turn that took it in
   started, the app moves it down to where the turn took it in. The rest
   of this ADR stands.
+- Amended in part by: [0098](0098-connected-apps-chat-with-the-bot.md)
+  (proposed): a connected app's message never steers a running reply, and
+  nothing steers the reply to it. The text below is unchanged.
 - Builds on: [0003](0003-transport-and-wire-format.md) (new event kinds
   appear without a schema change),
   [0047](0047-chat-explorer-and-group-chats.md), 0063, and 0064 (group

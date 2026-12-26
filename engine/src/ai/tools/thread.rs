@@ -20,7 +20,7 @@
 //! [`crate::documents`]), also after its notes were cleared.
 //!
 //! The next message of each provider session receives changed notes (module
-//! `ai::context`). They are logged only as the quiet `/memory` steps of
+//! `ai::context`). They are logged only as the `/memory` steps of
 //! [`label`], never with their text.
 
 use serde::Deserialize;
@@ -62,6 +62,7 @@ macro_rules! cause {
         )
     };
 }
+pub(super) use cause;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -84,9 +85,9 @@ struct Clear {
 /// documents.
 pub(super) fn label(op: &str) -> &'static str {
     if op == "read" {
-        "/memory read"
+        r#"/memory read {"scope":"thread"}"#
     } else {
-        "/memory edit"
+        r#"/memory edit {"scope":"thread"}"#
     }
 }
 

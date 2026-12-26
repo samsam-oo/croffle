@@ -13,7 +13,7 @@ use croffle_engine::chat::schedule;
 use croffle_engine::documents::idle;
 use serde_json::{Value, json};
 
-use super::{Env, answer, ending, entry, failed, tool_log};
+use super::{Env, answer, ending, entry, failed, memory, tool_log};
 use crate::fakes::{CODEX_ALPHA, TOKEN_A};
 
 const NOTE: &str = "- 이 채팅의 암호명은 <OSPREY>";
@@ -119,25 +119,30 @@ async fn chat(env: &Env, bot: i64, members: &[i64]) -> i64 {
 #[tokio::test(flavor = "multi_thread")]
 async fn notes_reach_later_messages_of_their_chat() {
     let env = Env::start("codex").await;
-    let (answers, log) = run(
-        &env,
-        env.session,
-        "keep this here only",
-        &[
-            read(),
-            write(0, NOTE),
-            write(0, "stale"),
-            write(1, " \n"),
-            write(1, &"가".repeat(1366)),
-            write(1, "a\0b"),
-            thread(json!({"op": "read", "version": 1})),
-            thread(json!({"op": "read", "session_id": env.session})),
-            thread(json!({"op": "delete"})),
-            thread(json!({"op": "clear", "version": 0})),
-            write(1, NOTE),
-        ],
-    )
-    .await;
+    let actions = [
+        read(),
+        write(0, NOTE),
+        write(0, "stale"),
+        write(1, " \n"),
+        write(1, &"가".repeat(1366)),
+        write(1, "a\0b"),
+        thread(json!({"op": "read", "version": 1})),
+        thread(json!({"op": "read", "session_id": env.session})),
+        thread(json!({"op": "delete"})),
+        thread(json!({"op": "clear", "version": 0})),
+        write(1, NOTE),
+    ];
+    // Exercise invalid requests across turns, not as a retry loop.
+    let (mut answers, mut log) = run(&env, env.session, "keep this here only", &actions[..5]).await;
+    for (text, batch, expected) in [
+        ("one", &actions[5..8], Some(notes(1, NOTE))),
+        ("two", &actions[8..], None),
+    ] {
+        let (more, events) = run(&env, env.session, text, batch).await;
+        assert_eq!(noted(&env.prompt("codex"), text), expected);
+        answers.extend(more);
+        log.extend(events);
+    }
     assert_eq!(answer(&answers[0]), notes(0, ""));
     assert_eq!(answer(&answers[1]), notes(1, NOTE));
     let codes = [
@@ -145,8 +150,8 @@ async fn notes_reach_later_messages_of_their_chat() {
     ];
     assert_eq!(answers[2..10], codes.map(failed));
     assert_eq!(answer(&answers[10]), notes(1, NOTE), "nothing changed");
-    let edit = |kind: &str, text: &str| [entry("ai_tool", "/memory edit"), entry(kind, text)];
-    let look = |kind: &str, text: &str| [entry("ai_tool", "/memory read"), entry(kind, text)];
+    let edit = |kind: &str, text: &str| [memory("edit", "thread"), entry(kind, text)];
+    let look = |kind: &str, text: &str| [memory("read", "thread"), entry(kind, text)];
     assert_eq!(
         log,
         [
@@ -163,8 +168,6 @@ async fn notes_reach_later_messages_of_their_chat() {
         .concat()
     );
 
-    assert_eq!(next(&env, env.session, "one").await, Some(notes(1, NOTE)));
-    assert_eq!(next(&env, env.session, "two").await, None);
     env.fakes.plan("codex", TOKEN_A, "lost");
     assert_eq!(next(&env, env.session, "three").await, Some(notes(1, NOTE)));
 

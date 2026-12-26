@@ -31,8 +31,13 @@
   bring in others without a mention), only items 7 and 8: the reply's
   turn may also call members with `/room call`, they join those its
   leading mentions name in the one follow-up wave, and the guidance
-  prefers a call. The rest of this ADR stands.
-- Note (2026-12-22): the user asked that only the account and model
+  prefers a call. Its item 10 also amends items 10 and 11 here (the
+  owner directed on 2026-12-22 that a group chat offer no model choice):
+  a single addressed member no longer keeps a choice either, every
+  group message carrying one is refused with `invalid`, and nothing
+  stands in the picker's place. The rest of this ADR stands.
+- Note (2026-12-22, before the owner's direction on model choice above):
+  the user asked that only the account and model
   choice stand under the message field, in existing and new chats. The
   "To …" line and "Each bot answers with its own saved model." of item
   11 are gone; with several addressees nothing stands there. The hint

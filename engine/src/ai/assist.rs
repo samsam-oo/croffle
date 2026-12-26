@@ -88,7 +88,7 @@ impl Ai {
         let limit = self.settings.max.min(DEADLINE);
         let mut last = Fault::Unauthorized;
         for attempt in &attempts {
-            match self.one_shot(pool, attempt, prompt, limit).await {
+            match self.one_shot(pool, attempt, prompt, limit, None).await {
                 Ok(reply) => return Ok(reply),
                 Err(Stop::Final(fault)) => return Err(fault),
                 Err(Stop::SignedOut) => last = Fault::Unauthorized,
