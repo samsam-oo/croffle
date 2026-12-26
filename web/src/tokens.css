@@ -2,7 +2,7 @@
  * Design tokens (ADR 0013) and the Tailwind entry point. Only the tokens
  * below exist. Seeded once from the tweakcn preset "vercel"
  * (https://tweakcn.com/r/themes/vercel.json, 2026-12-19); not a dependency.
- * Surfaces are separated by tone, not borders (owner decision 2026-12-20).
+ * Surfaces are separated by tone, with a quiet outline around wide chats.
  * The light theme is a white canvas with neutral gray layers; bot replies
  * sit in light gray bubbles (owner decision 2026-12-20).
  */
@@ -380,15 +380,27 @@
 }
 
 /*
- * A pane header's top padding, as `pt-*`, less the title bar already above
- * it (`edge-top`): in the macOS app the header's row starts right under the
- * window buttons, everywhere else this is plain `pt-*`.
+ * A pane header's top padding, as `pt-*`, less the title bar already
+ * reserved above it. Everywhere outside the macOS app this is plain `pt-*`.
  */
 @utility titlebar-pt-* {
   padding-top: max(
     0px,
     var(--spacing) * --value(integer) - var(--titlebar-height)
   );
+}
+
+/*
+ * The wide chat frame reaches into the title bar reserved by `edge-top`.
+ * Keep the same gap above, right and below, with the rest of the drag
+ * strip inside the frame, above any content. Leave notch insets alone.
+ */
+@utility chat-frame-inset {
+  --frame-gap: calc(var(--spacing) * 2);
+  margin-top: calc(var(--frame-gap) - var(--titlebar-height));
+  margin-right: var(--frame-gap);
+  margin-bottom: var(--frame-gap);
+  padding-top: max(0px, var(--titlebar-height) - var(--frame-gap));
 }
 
 /* The height of the window's drag strip (WindowDragStrip). */
