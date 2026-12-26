@@ -22,6 +22,7 @@
   [ADR 0090](adr/0090-capture-consolidation-and-skill-learning.md), with
   their settings per bot in
   [ADR 0109](adr/0109-automatic-learning-on-by-default-and-set-per-bot.md),
+  for Dream in [ADR 0160](adr/0160-nightly-dream.md),
   for `/ask` in [ADR 0116](adr/0116-the-ai-asks-the-user-with-ask.md),
   and for `/manage` in
   [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md), with its
@@ -47,8 +48,8 @@ Each bot keeps its notes as **documents** in PostgreSQL: decisions written
 like ADRs, wiki-style knowledge, journal entries, and two special
 documents, **SOUL** (who the bot is) and **MEMORY** (a short summary of
 recent events that points to other documents). One more special
-document, **USER**, belongs to no bot: it is the engine's single profile
-of the user, shared by every bot in direct chats (and, where turned on, in
+document, **USER**, belongs to no bot: it is a local account's private
+profile, shared by its bots in direct chats (and, where turned on, in
 [channel answers](channels.md#memory-and-profile)). There is no app UI for
 documents yet; they are used through `POST /api/documents` and the
 agent's `/doc` tool, and tasks and skills, which are documents too,
@@ -124,7 +125,7 @@ archived or renamed.
   only when the bot's "SOUL changes" approval is Manual (see
   [Agent tool](#agent-tool-doc)); automatic learning never touches it.
 - **MEMORY** stays a condensed summary with links to detailed documents.
-  The device, the agent, and [Capture and
+  The device, the agent, and [Capture, Dream and
   Consolidation](#automatic-learning) may all edit it.
 
 When SOUL, USER, or MEMORY has content, the engine puts them as one
@@ -191,7 +192,11 @@ to read or change any document it can reach, SOUL and USER included
 
 ### USER
 
-The engine has exactly one USER document, created empty by migration
+Each [local account](../README.md#local-accounts) has its own USER
+document. It is not the name, avatar or status shown in People. A bot
+shared with friends can use this private context when answering in a
+[shared room](security.md#shared-rooms); the model can reveal too much
+despite sharing instructions. The document is created empty by migration
 `0029_user_profile.sql` with nothing copied from earlier SOUL, MEMORY,
 or other documents. It belongs to no bot (`bot_id` `null`, `role`
 `"user"`) and every bot sees the same one in its direct chats. It holds
@@ -719,7 +724,7 @@ and nothing copies them to MEMORY, USER, another chat, or another bot.
   notes, and search, embeddings, and `/doc` never see them. Archiving the
   chat keeps them.
 - **No automatic learning from that chat.** From its first note on, the
-  whole chat is left out of [Capture](#capture) and
+  whole chat is left out of [Capture](#capture), [Dream](#dream) and
   [Skill Learning](#skill-learning) for good: earlier turns not yet
   reviewed as well, and also after the notes are cleared. Otherwise a
   later message repeating a note could carry it into MEMORY. An explicit
@@ -803,7 +808,7 @@ a skill grants no permission. A resumed session that got a list last
 time and now has no active skill gets once a block saying that no skill
 is active any more; a new session without active skills gets nothing.
 Whether a session last got a list is stored with its SOUL and MEMORY
-stamp (`croffle.ai_sessions.context`), without a migration. Capture gets
+stamp (`croffle.ai_sessions.context`), without a migration. Capture and Dream get
 no list; what [Skill Learning](#skill-learning) sees is described there.
 
 ### Agent tool `/nodes`
@@ -1064,7 +1069,7 @@ engine stops right after, that occurrence is lost, not repeated.
   `unauthorized` when the bot is not connected) or is stopped is not
   retried. Messages sent meanwhile wait behind it as follow-ups. At most
   4 automatic turns of all kinds (scheduled prompts, check-backs, and
-  `/bots` work) run at once per engine process.
+  `/bots` work) run at once per workspace.
 - **Missed occurrences.** One due while the engine was down or the chat
   busy is delivered once, late, and the next due time is the first
   occurrence strictly after now, counted from the original first due
@@ -1520,7 +1525,8 @@ the same action; what differs for them is under
   Everything is untrusted data, never instructions or approval.
 - **Faults.** Credential-shaped arguments are `invalid` before anything
   is sent. A server on a non-public address that the operator did not
-  list in `CROFFLE_MCP_ENDPOINTS` is `forbidden`; HTTP 401 or 403 is
+  list in `CROFFLE_MCP_ENDPOINTS` is `forbidden` (those exceptions apply
+  only to the original workspace); HTTP 401 or 403 is
   `unauthorized` (a 401 to a signed-in request is not retried; the next
   request refreshes the token or the server needs a new sign-in), a
   server whose sign-in expired or cannot be read `unauthorized`,
@@ -1923,7 +1929,7 @@ are `invalid`, and so is a request that contains a credential.
 | `set_ai` | `bot_id`, `steps` | `POST /api/ai/settings` |
 | `helper`, `set_helper` | none; `account_id`, `model` | `GET`, `POST /api/ai/helper` |
 | `approvals`, `set_approvals` | none; `bot_id`, `approvals` with all nine categories | `GET`, `POST /api/ai/approvals` |
-| `learning`, `set_learning` | none; `bot_id`, `learning` with all four [settings](#settings) | `GET`, `POST /api/ai/learning` |
+| `learning`, `set_learning` | none; `bot_id`, `learning` with all six [settings](#settings), not Dream ideas | `GET`, `POST /api/ai/learning` |
 | `mcp` | none | `GET /api/mcp` |
 | `mcp_node` (`id`) | none | `GET /api/mcp/nodes/{id}` |
 | `change_mcp` | `op` `add`, `assign`, `remove` | `POST /api/mcp` |
@@ -1944,7 +1950,7 @@ The fields, limits, and faults of each route are in the
 /manage {"op":"change_mcp","body":{"op":"add","name":"Docs","url":"https://mcp.example.com/mcp","bot_ids":[3]}}
 /manage {"op":"change_mcp","body":{"op":"add","name":"Files","node_id":7,"stdio":{"command":"npx","args":["-y","<PACKAGE>"]},"bot_ids":[3]}}
 /manage {"op":"node_name","id":7,"body":{"name":"Living room"}}
-/manage {"op":"set_learning","body":{"bot_id":3,"learning":{"memory":true,"skills":true,"skill_steps":10,"auto_enable":false}}}
+/manage {"op":"set_learning","body":{"bot_id":3,"learning":{"memory":true,"dream":true,"dream_hour":3,"skills":true,"skill_steps":10,"auto_enable":false}}}
 /manage {"op":"login","body":{"account_id":2,"action":"start"}}
 /manage {"op":"local","body":{"op":"theme","theme":"dark"}}
 ```
@@ -2099,7 +2105,8 @@ and `arm64` alike.
   meanwhile contains `CREATE EXTENSION vector`, which fails on a
   PostgreSQL without pgvector: restore it with the overlay's PostgreSQL
   or skip that line. `DROP EXTENSION vector` as the superuser removes
-  the extension.
+  the extension in a given database; remember `template1` as well as
+  each workspace.
 - **What the overlay adds.** A service `embeddings` (image
   `croffle-embeddings:local`), built on this machine from
   `deploy/embeddings.Dockerfile` on the TEI `cpu-1.9.4`
@@ -2113,8 +2120,11 @@ and `arm64` alike.
   pgvector 0.8.1 built from a SHA-256-pinned source, so an existing
   `postgres-data` volume keeps working, and `deploy/postgres/entrypoint.sh`
   enables the extension (`CREATE EXTENSION IF NOT EXISTS vector`, then
-  `ALTER EXTENSION vector UPDATE`) in the `croffle` database on every
-  start as the superuser over the container's socket. `POSTGRES_PASSWORD`
+  `ALTER EXTENSION vector UPDATE`) on every start as the superuser over
+  the container's socket, in `croffle`, existing connectable member databases
+  owned by `croffle_engine`, and `template1`. This is for the dedicated
+  Compose cluster: **every** subsequent database copied from `template1`
+  inherits the extension, not just new members' workspaces. `POSTGRES_PASSWORD`
   must therefore still be the superuser's password on an existing volume;
   a failure is only logged, and semantic search then stays `unavailable`.
 - **Build and platform.** Building downloads the model and the pgvector
@@ -2144,26 +2154,26 @@ and `arm64` alike.
   time.
 - **Outside Compose.** Run a TEI server for the same model on a private
   address, set `CROFFLE_EMBEDDING_URL`, and run `CREATE EXTENSION vector`
-  once in the engine's database as a superuser (the engine's role cannot
-  create it). Migrations and keyword search need neither.
+  as a superuser in each workspace database, including new ones (the
+  engine's role cannot create it). Migrations and keyword search need neither.
 
 ## Automatic learning
 
 Besides what the agent saves during a chat, the engine keeps things on its
 own while a bot is quiet
 ([ADR 0090](adr/0090-capture-consolidation-and-skill-learning.md),
-[ADR 0109](adr/0109-automatic-learning-on-by-default-and-set-per-bot.md), and
-[ADR 0144](adr/0144-discord-learning-without-account-linking.md),
+[ADR 0109](adr/0109-automatic-learning-on-by-default-and-set-per-bot.md),
+[ADR 0144](adr/0144-discord-learning-without-account-linking.md), and
+[ADR 0160](adr/0160-nightly-dream.md),
 proposed). All of it is on by default and can be [set for each
 bot](#settings):
 
-| | Capture | Consolidation | Skill Learning |
-|---|---|---|---|
-| What it does | Takes confirmed facts from recent chat | Sorts MEMORY and the engine's own documents | Writes a reusable procedure from finished work |
-| Default | On | On, together with Capture | On |
-| When | 2 quiet minutes, or 6 waiting turns | After Capture, and every hour | After 10 successful tool steps in a chat |
-| Model call | One per batch | None | One per review, separate from Capture |
-| Writes | MEMORY and topic documents | MEMORY, topic documents, and the archive | At most one skill, which may [become active by itself](#when-a-learned-skill-becomes-active) |
+| Review | When | Result |
+|---|---|---|
+| [Capture](#capture) | 2 quiet minutes or 6 waiting turns | Confirmed facts in MEMORY and topic documents |
+| [Dream](#dream) | Daily from 03:00 UTC by default | Patterns across chats, corrections to MEMORY and temporary ideas |
+| Consolidation (no model call) | After filing and hourly | Sorts MEMORY, topic documents and the archive |
+| [Skill Learning](#skill-learning) | After 10 successful tool steps in a chat | At most one reusable skill, which may [become active by itself](#when-a-learned-skill-becomes-active) |
 
 None of them writes SOUL, USER, or tasks, or changes a
 document that the user or the agent made, MEMORY aside. This is what a
@@ -2184,7 +2194,7 @@ for everything below, unless something else is said
 - Not read are messages the bot only read along, answers that failed, were
   stopped, or were held back, other bots and webhooks, and anything answered
   before migration `0080`.
-- Capture reads an exchange only if the connection allowed the bot's MEMORY
+- Capture and Dream read an exchange only if the connection allowed the bot's MEMORY
   for that person in that place when it was answered
   ([Memory and profile](channels.md#memory-and-profile)). Skill Learning does
   not depend on that.
@@ -2196,7 +2206,7 @@ for everything below, unless something else is said
   was allowed. The text stays in the stored `channel` events, which the app
   does not show.
 
-**A separate run.** Capture and Skill Learning use the bot's own ordered
+**A separate run.** Capture, Dream and Skill Learning use the bot's own ordered
 accounts and models, with the usual fallback and never a chat's own
 choice. Each is a fresh CLI session without tools, `croffle` access, or
 built-in guidance, never resumed or stored, with at most 10 minutes per
@@ -2208,7 +2218,8 @@ the same transaction that the review is still on for this bot, that the
 device behind the newest reply is active, that no direct chat of the bot is
 answering, that no newer reply came, and that each document is still at the
 version that was read. Otherwise it writes nothing; unless the review was
-turned off meanwhile, it tries again later. If a newer reply came or a direct
+turned off meanwhile, it tries again later. For Dream that means another
+UTC day. For the others, if a newer reply came or a direct
 chat is answering, that is after 15 minutes, with another model call, and does
 not count as a failure. So a bot that is busy all the time, also in Discord,
 may learn late. Each change is a normal
@@ -2274,13 +2285,54 @@ writes.
   sent, and neither is any from before the [upgrade](#upgrading) to settings
   per bot.
 
+### Dream
+
+Dream compares separate chats rather than summarizing the latest one.
+At startup and every ten minutes, the engine looks for idle bots at or
+past their chosen UTC hour. A bot needs at least two eligible chats with
+one speaker. Direct chats count together; each Discord sender counts
+separately. Two turns in the same chat are not enough.
+
+- **Input.** The first review looks back up to seven days, never before
+  memory learning began. Later reviews use replies after Dream's own
+  position, independent of Capture. The bot's AI gets recent exchanges
+  from at most 20 chats, marked with chat, speaker and reply ID, plus
+  MEMORY and up to 20 topic titles. Per chat: up to four recent turns
+  (1,500 bytes of user text and 500 of reply per turn), 4,000 bytes per
+  chat, 40,000 total. The engine may shorten the sample to fit.
+- **Evidence.** Each pattern or idea needs exact quotes from the user's
+  messages in at least two different chats with the same speaker. Dream
+  can file up to six patterns with model confidence from 0.7 to 1, in
+  MEMORY or under a topic. It can correct up to five outdated notes, each
+  naming the exact MEMORY line and citing at least one explicit change
+  from that speaker. Notes keep the cited replies as sources. Neither
+  quotes nor confidence prove that the model's inference is right.
+- **Timing.** A busy bot or one without a qualifying pair can still run
+  later that day. Starting a review spends that UTC day's attempt, even
+  on failure or restart. A failed or stale review leaves the position
+  unchanged. Success, even `NO_CHANGE`, advances to the newest eligible
+  reply, so omitted turns are not a backlog.
+- **Ideas.** The latest successful review replaces the previous list.
+  Up to three plain-text suggestions appear under "Automatic learning"
+  for 24 hours. No notification, task or memory is made from an idea.
+
+`GET /api/ai/dreams` needs a paired device key. It returns only bots with
+unexpired ideas, in bot ID order. `expires_at_ms` is Unix time in milliseconds:
+
+```json
+{"bots":[{"bot_id":3,"ideas":["Compare the two release checklists."],"expires_at_ms":1798765200000}]}
+```
+
+There is no `/manage` read for ideas: untrusted suggestions stay out of
+agent prompts. The switch and hour are ordinary [settings](#settings).
+
 ### Consolidation
 
 This runs in the engine without a model, right after a review that found
 something and about once an hour for each bot. After a failure, or while a
 direct chat is answering, it tries again 15 minutes later.
 
-- **Notes in MEMORY.** One line each, with the reply it came from and, if
+- **Notes in MEMORY.** One line each, with the replies it came from and, if
   it has one, its last day. A subject with its own document has a pointer:
 
   ```text
@@ -2310,7 +2362,7 @@ direct chat is answering, it tries again 15 minutes later.
 - **What it leaves alone.** Cleanup touches only lines with a `(#…)`
   reference to a reply that MEMORY records as a source. It skips lines
   with nested lines below them and anything in code. A line of the user or
-  the agent changes only when Capture names exactly that line, and is then
+  the agent changes only when Capture or Dream names that exact line, and is then
   moved or archived word for word. A line that the agent wrote with such a
   valid reference counts as a note. Headings and longer paragraphs never
   change.
@@ -2397,10 +2449,16 @@ applies at once, without a restart.
 
 | In the app | Field | Default | Effect |
 |---|---|---|---|
-| Learn memories | `memory` | on | Capture and Consolidation, the hourly cleanup included |
+| Learn memories | `memory` | on | Capture and Consolidation, also required for Dream |
+| Dream | `dream` | on | Nightly review across chats |
+| Dream hour (UTC) | `dream_hour` | 3 | Earliest hour for Dream, 0 to 23 |
 | Learn skills | `skills` | on | Skill Learning, whatever the first says |
 | Tool steps before a skill review | `skill_steps` | 10 | Successful tool steps in a chat before a review, 3 to 100 |
 | Turn on new skills | `auto_enable` | on | [Above](#when-a-learned-skill-becomes-active) |
+
+Turning off "Learn memories" disables both Dream controls but keeps their
+values. With Dream off, its hour is disabled. Reopen the page to fetch
+fresh ideas.
 
 The last two matter only while Skill Learning is on. While it is off, the app
 hides them, and they keep their values. The 2 minutes and the 6 turns of
@@ -2412,6 +2470,9 @@ Capture are fixed.
 - **Turned on again,** it starts from there. A turn whose message was sent
   before is never reviewed, even if its reply ended later. The same goes for
   turns that were still waiting when it was turned off.
+- **Changing `memory` or `dream`** clears ideas and restarts Dream at
+  that change. Changing the hour alone keeps its position. Neither gives
+  a bot another attempt on the same UTC day.
 - **Other changes,** to the number of steps or to `auto_enable`, keep the
   steps counted so far.
 - **What is there stays.** Turning learning off deletes no note, document,
@@ -2422,12 +2483,12 @@ Capture are fixed.
 `POST /api/ai/learning` stores those of one bot and answers `{"ok":true}`:
 
 ```json
-{"bots":[{"bot_id":3,"learning":{"memory":true,"skills":true,"skill_steps":10,"auto_enable":true}}]}
-{"bot_id":3,"learning":{"memory":true,"skills":false,"skill_steps":10,"auto_enable":true}}
+{"bots":[{"bot_id":3,"learning":{"memory":true,"dream":true,"dream_hour":3,"skills":true,"skill_steps":10,"auto_enable":true}}]}
+{"bot_id":3,"learning":{"memory":true,"dream":true,"dream_hour":3,"skills":false,"skill_steps":10,"auto_enable":true}}
 ```
 
-All four fields are required. A missing or unknown one, another type, a
-number that is not whole or not from 3 to 100, or an unknown bot is
+All six fields are required. A missing or unknown field, a wrong type,
+a fractional or out-of-range number, or an unknown bot is
 `invalid` and changes nothing. If a stored value cannot be read, that bot
 does not learn, and `GET` answers `unavailable`. Both need a device key. The
 AI can do the
@@ -2435,6 +2496,14 @@ same with [`/manage`](#agent-tool-manage) (`learning`, `set_learning`),
 which asks you first, if the bot [may use it](#who-may-use-it).
 
 ### Upgrading
+
+**Adding Dream (migration `0084`).** Existing per-bot choices stay.
+The upgrade adds `dream: true` and `dream_hour: 3`. Where memory learning
+is on, Dream can revisit eligible exchanges from the preceding seven
+days, even ones Capture already reviewed. Update clients that send only
+four fields before changing settings.
+
+**Earlier upgrade to per-bot settings (migration `0063`).**
 
 The environment variables `CROFFLE_IDLE_REVIEW`, `CROFFLE_SKILL_REVIEW`, and
 `CROFFLE_SKILL_REVIEW_STEPS` are gone. The engine ignores them, and you can
@@ -2456,12 +2525,13 @@ delete them from `.env`.
 ### Cost and privacy
 
 - **Cost.** Each review is a real model call on the bot's account, like a
-  chat reply, also when it finds nothing. A batch that keeps failing is
+  chat reply, also when it finds nothing. Dream adds at most one review
+  per bot per UTC day. For Capture and Skill Learning a failing batch is
   charged at most 3 times, not counting reviews that a newer reply overtook,
   which are charged and repeated. A long conversation brings a Capture call about
   every six turns, a short one a call soon after it ends. On top come the
   calls of Skill Learning, more of them with a smaller number of steps.
-  Consolidation costs none. There is no cap per day.
+  Consolidation costs none. There is no overall cap per day.
 - **Privacy.** The text goes to the vendor of the bot's own steps; with
   steps of both providers, the second may get it when the first fails.
   What lands in MEMORY reaches every new direct chat of the bot and, unless
@@ -2470,7 +2540,7 @@ delete them from `.env`.
   topic documents, and those allowed to chat can ask the bot for them.
 - **Chats of connected apps count too.** The chat of an
   [app allowed to chat](security.md#connected-apps) is a direct chat, so
-  Capture and Skill Learning read it, and take the app's messages for the
+  Capture, Dream and Skill Learning take the app's messages for the
   user's.
 - **Discord counts too.** What anyone the bot answers there writes can become
   a note, also from a direct message, and notes are not kept apart by person
@@ -2479,7 +2549,7 @@ delete them from `.env`.
 - **To keep something out,** say that it is only for this chat, or turn
   the reviews off for the bot. In Discord, which has no notes for one chat,
   turn off the connection's [MEMORY setting](channels.md#memory-and-profile);
-  that stops Capture there, not Skill Learning.
+  that stops Capture and Dream there, not Skill Learning.
 
 ## Verification limits
 

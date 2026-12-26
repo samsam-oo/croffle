@@ -31,8 +31,10 @@ this up in the app under Settings → Connections → Channels, or
   sender; the steps for their sites follow their public documentation.
 - Risks: [security.md](security.md#channel-connections). Read it before
   you let people in.
-- The older way, one room per platform through environment variables, is
-  separate and still works. It is the only one for Telegram:
+- These settings belong to your [local account](../README.md#local-accounts).
+  The older way, one room per platform through environment variables, is
+  separate and belongs only to the **original** workspace, even after an
+  ownership transfer. It is the only one for Telegram:
   [README](../README.md#channels-and-telemetry-optional-mock-tested-only).
 
 ## How it works
@@ -787,11 +789,14 @@ model calls on the bot's AI account.
 | | Answers that failed, were stopped, or were not posted |
 | | Other bots and webhooks |
 | | Slack: there the bot keeps only what it notes itself while answering |
-| | What was said before the upgrade to this version |
+| | What was said before Discord learning was added (migration `0080`) |
 
 - **Notes from Discord carry the ID of whoever said it,** so that the bot can
   keep several people apart. They go into the bot's MEMORY and its documents,
   not into your USER profile.
+- **[Dream](documents.md#dream)** can compare separate conversations with
+  the same Discord sender each night. It can update notes and show the
+  owner ideas in bot settings. It does not post ideas to Discord.
 - **They are not private to that person or channel.** What somebody tells the
   bot in a direct message can come up in its other chats, in the app and with
   others in Discord and Slack. Tell the people who use it.

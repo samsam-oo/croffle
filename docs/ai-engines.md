@@ -12,6 +12,13 @@ proposed); the
 security boundaries and risks are in
 [docs/security.md](security.md#m6-ai-clis-and-accounts).
 
+Here “account” means a **provider login**, not a [local croffle
+account](../README.md#local-accounts). Each local user signs in separately.
+Their bots, models, settings, credentials and fallback choices are private
+to that workspace. The original workspace keeps the AI home below; others
+use `user-<USER_ID>/` inside it. The OS identity and volume are shared:
+[trust the operator and CLI programs](security.md#local-accounts).
+
 **Status.** Every automated test runs against fake CLI programs that
 speak the same protocols. Since M7, the
 [sign-in start check](#real-sign-in-start-check-script) can start and
@@ -519,15 +526,17 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   chat or in Discord, or once
   six turns wait, the engine runs a separate one-shot review, **Capture**,
   through the bot's steps and models (no tools, no session resume). It
-  keeps confirmed facts in MEMORY and documents. After ten successful
+  keeps confirmed facts in MEMORY and documents. [Dream](documents.md#dream)
+  compares chats at most once a day to find patterns, correct notes and
+  offer ideas without acting on them. After ten successful
   tool steps in a chat, **Skill Learning** makes a call of its own and may
   write a skill. Each call uses the account's quota like a chat reply, even
-  when nothing changes. Both are on by default and set per bot under
+  when nothing changes. All three are on by default and set per bot under
   Settings → Bot settings → the bot → "Automatic learning" (step 8
   [below](#settings--ai-accounts-and-bot-settings)); see
   [documents.md](documents.md#automatic-learning).
 - **Helper model.** New chats are named, and "Organize" files chats into
-  folders, by one engine-wide account and model chosen in Settings →
+  folders, by one account and model per workspace chosen in Settings →
   Other → Helper model
   ([ADR 0074](adr/0074-flat-chats-folders-and-a-helper-model.md),
   proposed), not by a bot's model order. "Automatic" takes the first
@@ -575,7 +584,7 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   accounts; once all delegated turns have ended, the source chat runs
   one report turn. A delegation therefore costs up to five turns of
   quota. At most 4 automatic turns of all kinds (scheduled prompts,
-  check-backs, and bot work) run at once per engine process.
+  check-backs, and bot work) run at once per workspace.
 
 ### Without Docker
 
@@ -1114,7 +1123,9 @@ when you press Enter or leave it
    proposed; reference in [documents.md](documents.md#settings)): "Learn
    memories", "Learn skills", and, while that one is on, "Tool steps before
    a skill review" (3 to 100, saved on Enter or when you leave the field)
-   and "Turn on new skills". All are on by default, with 10 steps.
+   and "Turn on new skills". Dream needs "Learn memories" and has its own
+   switch and hour (0 to 23 UTC). Look here for read-only ideas from the
+   last 24 hours. Defaults are all on, 03:00 UTC and 10 steps.
    While the bot's "Skills" approval is Manual, new skills wait as disabled
    drafts whatever "Turn on new skills" says, and the page says so. Turning
    "Learn skills" off hides the two fields and keeps their values. Each
