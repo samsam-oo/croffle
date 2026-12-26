@@ -31,40 +31,16 @@ refused() {
 	fi
 }
 
-# Fresh install. Downgrade only the two settings changed by the upgrade,
-# leaving a real table behind to check that existing data survives.
+# The administrator uses the socket and the engine uses TCP.
+[ "$(admin "SELECT rolcreatedb AND NOT rolsuper AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls FROM pg_roles WHERE rolname='croffle_engine'")" = t ]
+PGPASSWORD=$CROFFLE_DB_PASSWORD refused psql -Xw -U croffle_engine -d croffle -c 'SELECT 1'
 engine croffle 'CREATE TABLE saved AS SELECT 42 AS answer'
-[ "$(admin "SELECT rolcreatedb FROM pg_roles WHERE rolname='croffle_engine'")" = t ]
-cp "$PGDATA/pg_hba.conf" /tmp/fresh
-admin 'ALTER ROLE croffle_engine NOCREATEDB'
-cat > /tmp/old <<'EOF'
-# TYPE  DATABASE  USER            ADDRESS  METHOD
-local   all       postgres           scram-sha-256
-host    croffle   croffle_engine  samenet  scram-sha-256
-EOF
-cp /tmp/old "$PGDATA/pg_hba.conf"
-pg_ctl -w -l /tmp/server.log restart
-
-# A custom authentication policy or extra privilege must block both changes.
-echo '# operator change' >> "$PGDATA/pg_hba.conf"
-cp "$PGDATA/pg_hba.conf" /tmp/custom
-refused sh /checks/upgrade-members.sh
-cmp /tmp/custom "$PGDATA/pg_hba.conf"
-[ "$(admin "SELECT rolcreatedb FROM pg_roles WHERE rolname='croffle_engine'")" = f ]
-cp /tmp/old "$PGDATA/pg_hba.conf"
-admin 'ALTER ROLE croffle_engine CREATEROLE'
-refused sh /checks/upgrade-members.sh
-cmp /tmp/old "$PGDATA/pg_hba.conf"
-admin 'ALTER ROLE croffle_engine NOCREATEROLE'
-
-sh /checks/upgrade-members.sh
-cmp /tmp/fresh "$PGDATA/pg_hba.conf"
 [ "$(engine croffle 'SELECT answer FROM saved')" = 42 ]
 member=croffle_user_0123456789abcdef0123456789abcdef
 engine croffle "CREATE DATABASE $member"
 engine "$member" 'CREATE TABLE private_data (id int)'
-sh /checks/upgrade-members.sh
 engine "$member" 'INSERT INTO private_data VALUES (1)'
+[ "$(engine "$member" 'SELECT id FROM private_data')" = 1 ]
 refused engine croffle 'CREATE ROLE other'
 PGPASSWORD=$POSTGRES_PASSWORD refused psql -Xw -h 127.0.0.1 -U postgres -d croffle -c 'SELECT 1'
 # Ensure denials are due to authentication rules rather than missing DBs.

@@ -3,7 +3,6 @@
 # Must stay executable (git mode 100755): the image executes it instead of
 # sourcing it, so `set -eu` does not leak into the entrypoint.
 # The engine owns the primary database and creates a database per member.
-# On existing volumes use deploy/postgres/upgrade-members.sh instead.
 #   - only those database names admit the engine over the Compose network;
 #   - the superuser may connect only through the socket inside the container.
 set -eu

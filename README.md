@@ -680,25 +680,24 @@ See [security limits](docs/security.md#local-accounts).
    the AI volume and the [engine secret key](#the-engines-secret-key)
    (keep the key separately). Do not mix old and new engines against the
    same data. The new version migrates the original account at startup.
-2. **New Compose volumes** have the required permissions. For an **existing
-   stock Compose volume**, leave PostgreSQL running with the engine stopped
-   and use the same project, environment and overlays as usual, from the
-   repository root. The current `POSTGRES_PASSWORD` must still work.
-   Run only the command for your installation, then start it normally:
+2. **New Compose volumes** have the required permissions. On an **older
+   stock volume** (including `pnpm dev`), the engine cannot grant itself
+   access. **Do not delete the volume.** With the engine stopped, have
+   the PostgreSQL administrator check the existing cluster. Only on a
+   dedicated croffle cluster, grant the stock engine login the missing
+   privilege with `ALTER ROLE croffle_engine CREATEDB;`. This lets it
+   create databases cluster-wide.
 
-   ```sh
-   # Regular Compose
-   docker compose --env-file .env -f deploy/compose.yaml exec -T postgres sh \
-     < deploy/postgres/upgrade-members.sh
+   Back up the active `pg_hba.conf` (`SHOW hba_file;`). Keep the original
+   database rule and add this member rule alongside it if missing:
 
-   # Or the pnpm dev stack
-   docker compose -p croffle-hot --env-file .env.hot -f deploy/compose.dev.yaml \
-     exec -T postgres sh < deploy/postgres/upgrade-members.sh
+   ```text
+   host    /^croffle_user_[0-9a-f]{32}$    croffle_engine    samenet    scram-sha-256
    ```
 
-   This grants `CREATEDB` to `croffle_engine` and allows connections to
-   the member databases in `pg_hba.conf`. If the helper refuses a custom
-   setup, review its permissions manually. **Do not delete the volume.**
+   Check `pg_hba_file_rules` for errors, reload with
+   `SELECT pg_reload_conf();` and verify PostgreSQL accepted the rules
+   before restarting the engine. For custom rules use step 3 instead.
 3. **Other PostgreSQL setups:** keep `DATABASE_URL` pointing at the
    original database. To invite users the engine's login role must be
    able to migrate that database, create databases (`CREATEDB`) and
