@@ -38,11 +38,16 @@
 //! and need none of its variables: any number per provider, each stored by
 //! `registry` with its own sponsor and access lists and served by
 //! `runtime`. Neither kind can use the other's rooms, tokens, or grants.
+//! `history` reads older messages of their conversations from the provider,
+//! for an AI that was allowed to.
 
 pub(crate) mod api;
 pub(crate) mod commands;
 pub(crate) mod conversation;
+pub(crate) mod directory;
 pub mod discord;
+pub(crate) mod history;
+pub(crate) mod platform;
 pub(crate) mod policy;
 pub(crate) mod registry;
 pub(crate) mod runtime;

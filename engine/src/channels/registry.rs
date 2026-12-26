@@ -5,17 +5,23 @@
 //! croffle bot, its [owner](Config::owner). Who may write to it, where it
 //! reads and writes, and what other bots may do with it is its [`Config`];
 //! [`policy::Rules`] only choose among messages the lists admit. An empty
-//! list admits nothing.
+//! list admits nothing; only [`all_rooms`](Config::all_rooms) and
+//! [`all_users`](Config::all_users) open a connection to everything but
+//! their own lists of exceptions. [`Config::allows_room`] and
+//! [`Config::allows_user`] alone tell which lists count.
 //!
 //! The provider and the platform bot's identity never change; another
 //! platform bot is a new connection. The owner may change, except of an
-//! outgoing webhook, and the secrets and grants stay as they are: being the
-//! owner grants nothing. The new owner gets nothing of the previous one. The
-//! same transaction turns [`memory`](policy::Rules::memory) and
-//! [`user_profile`](policy::Rules::user_profile) off in every rule, releases
-//! the followed conversations, deletes the quotable messages, and drops the
-//! waiting ones. What recognizes a message delivered again stays, and so do
-//! the previous owner's conversations with their events, under that bot.
+//! outgoing webhook, and the secrets and grants stay as they are. On Discord
+//! and Slack, only the owner may read retained messages; grants continue to
+//! control other bots' send, react, and history permissions. The rules stay
+//! as they are set, also whose answers use notes: with
+//! [`memory`](policy::Rules::memory) those are the new owner's own MEMORY.
+//! Only [`platform_history`](policy::Rules::platform_history) goes off in
+//! every rule. The same transaction releases the followed conversations,
+//! deletes the quotable messages, and drops the waiting ones. What recognizes
+//! a message delivered again stays, and so do the previous owner's
+//! conversations with their events, under that bot.
 //!
 //! The sponsor is the active device that created the connection, and nothing
 //! passes through the connection once that device is no longer paired.
@@ -67,7 +73,7 @@ pub(crate) const DIR: &str = "channels";
 /// Advisory lock key of the registry's writers.
 const LOCK: i64 = i64::from_be_bytes(*b"crofchan");
 const MAX_CONNECTIONS: usize = 32;
-/// Most rooms, users, or roles of one connection, each.
+/// Most IDs in one list, and most rooms with rules of their own.
 const MAX_IDS: usize = 128;
 const MAX_INSTRUCTIONS_BYTES: usize = 8 * 1024;
 /// Largest configuration as JSON, in bytes; the table allows for the spaces
@@ -76,7 +82,8 @@ const MAX_CONFIG_BYTES: usize = 64 * 1024;
 /// Longest token, signing secret, or webhook URL, in bytes.
 const MAX_SECRET_BYTES: usize = 4096;
 const MAX_IDENTITY_BYTES: usize = 64;
-/// Most messages per minute a connection can be set to take.
+/// Most messages per minute a connection can be set to take, in all or from
+/// one user.
 const MAX_RATE: u32 = 120;
 const DEFAULT_RATE: u32 = 20;
 
@@ -110,16 +117,38 @@ pub(crate) struct Config {
     /// The bot that answers; never changes for `outgoing`.
     pub(crate) owner: i64,
     pub(crate) enabled: bool,
+    /// Take messages from and send to every channel the platform bot can
+    /// reach except `blocked_rooms`, instead of `rooms` only.
+    pub(crate) all_rooms: bool,
+    /// Let everyone write to the bot except `blocked_users` and
+    /// `blocked_roles`, instead of `users` and `roles` only.
+    pub(crate) all_users: bool,
     /// Channel IDs messages are taken from and sent to. Direct messages
-    /// need no room, only [`policy::Rules::dm`].
+    /// need no room, only [`policy::Rules::dm`]. This list and the next two
+    /// are kept, but admit nobody, while their switch above is on.
     pub(crate) rooms: Vec<String>,
-    /// User IDs that may write to the bot.
+    /// User IDs that may write to the bot. On Slack also the IDs of apps
+    /// (`B…`), whose messages the rules can let in.
     pub(crate) users: Vec<String>,
     /// Discord roles whose members may, too.
     pub(crate) roles: Vec<String>,
+    /// The exceptions, of the same kinds of IDs. They are kept, but bar
+    /// nobody, while their switch above is off.
+    pub(crate) blocked_rooms: Vec<String>,
+    pub(crate) blocked_users: Vec<String>,
+    /// Discord does not tell the roles of who writes a direct message; only
+    /// `blocked_users` bars someone there.
+    pub(crate) blocked_roles: Vec<String>,
     /// What bots may do on their own; without a grant, nothing, also for
     /// the owner.
     pub(crate) grants: Vec<Grant>,
+    /// Fine-grained channel platform permissions, scoped to each bot.
+    #[serde(
+        default,
+        deserialize_with = "permissions",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub(crate) permissions: BTreeMap<i64, BTreeMap<String, bool>>,
     pub(crate) rules: policy::Rules,
     /// Rules of single rooms, by room ID, in place of `rules`.
     pub(crate) overrides: BTreeMap<String, policy::Rules>,
@@ -127,6 +156,8 @@ pub(crate) struct Config {
     pub(crate) instructions: String,
     /// Most messages taken per minute.
     pub(crate) rate: u32,
+    /// Most of them from one user; 0 sets no limit of its own.
+    pub(crate) user_rate: u32,
 }
 
 /// What one bot may do with a connection.
@@ -138,8 +169,11 @@ pub(crate) struct Grant {
     pub(crate) send: bool,
     #[serde(default)]
     pub(crate) react: bool,
+    /// Read older messages of the allowed channels from the platform, also
+    /// ones from before the connection; never direct messages. Apart from
+    /// [`policy::Rules::platform_history`]. Discord and Slack only.
     #[serde(default)]
-    pub(crate) read: bool,
+    pub(crate) history: bool,
 }
 
 /// The credentials of a connection. Serialize them only into the vault.
@@ -168,22 +202,107 @@ impl Default for Config {
             provider: String::new(),
             owner: 0,
             enabled: false,
+            all_rooms: false,
+            all_users: false,
             rooms: Vec::new(),
             users: Vec::new(),
             roles: Vec::new(),
+            blocked_rooms: Vec::new(),
+            blocked_users: Vec::new(),
+            blocked_roles: Vec::new(),
             grants: Vec::new(),
+            permissions: BTreeMap::new(),
             rules: policy::Rules::default(),
             overrides: BTreeMap::new(),
             instructions: String::new(),
             rate: DEFAULT_RATE,
+            user_rate: 0,
         }
     }
 }
 
 impl Config {
+    /// Whether `bot` has an explicit channel permission for `node`.
+    /// The most specific matching rule wins; an explicit false is meaningful.
+    pub(crate) fn permits(&self, bot: i64, node: &str) -> bool {
+        let rules = self.permissions.get(&bot);
+        if let Some(value) = rules.and_then(|rules| rules.get(node)) {
+            return *value;
+        }
+
+        let mut best: Option<(&str, bool)> = None;
+        for (key, value) in rules.into_iter().flatten() {
+            if key == "*" {
+                best = Some((key, *value));
+            } else if let Some(prefix) = key.strip_suffix(".*")
+                && node.starts_with(prefix)
+                && node.as_bytes().get(prefix.len()) == Some(&b'.')
+                && best.is_none_or(|(current, _)| current == "*" || current.len() < prefix.len())
+            {
+                best = Some((key, *value));
+            }
+        }
+        if let Some((_, value)) = best {
+            return value;
+        }
+
+        let grant = self.grants.iter().find(|grant| grant.bot == bot);
+        match node {
+            "files.source.node"
+            | "files.source.image"
+            | "files.source.url"
+            | "files.source.inline" => true,
+            "files.upload" | "messages.rich" => {
+                bot == self.owner || grant.is_some_and(|grant| grant.send)
+            }
+            "files.read" | "messages.link" | "channels.info" => {
+                bot == self.owner || grant.is_some_and(|grant| grant.history)
+            }
+            _ => bot == self.owner,
+        }
+    }
+
+    /// Whether the user configured any permission for `bot`.
+    pub(crate) fn has_permissions(&self, bot: i64) -> bool {
+        self.permissions
+            .get(&bot)
+            .is_some_and(|rules| !rules.is_empty())
+    }
+
     /// The rules for messages of `room`.
     pub(crate) fn rules_for(&self, room: &str) -> &policy::Rules {
         self.overrides.get(room).unwrap_or(&self.rules)
+    }
+
+    /// Whether messages may be taken from and sent to the channel `room`,
+    /// the parent of a thread. On Discord the ID of a thread or a direct
+    /// message looks the same as a channel's: with `all_rooms`, a caller
+    /// whose ID the platform did not report as a server channel has to look
+    /// it up first.
+    pub(crate) fn allows_room(&self, room: &str) -> bool {
+        let listed = |rooms: &[String]| rooms.iter().any(|id| id == room);
+        if self.all_rooms {
+            room_id(&self.provider, room) && !listed(&self.blocked_rooms)
+        } else {
+            listed(&self.rooms)
+        }
+    }
+
+    /// Whether `sender`, who has `roles` on Discord, may write to the bot in
+    /// an allowed room or, with `dm`, directly. Whether direct messages and
+    /// messages of other bots are taken at all is up to the rules.
+    pub(crate) fn allows_user(&self, sender: &str, roles: &[String], dm: bool) -> bool {
+        let named = |users: &[String], listed: &[String]| {
+            users.iter().any(|id| id == sender)
+                || (self.provider == "discord"
+                    && !dm
+                    && roles.iter().any(|role| listed.contains(role)))
+        };
+        if self.all_users {
+            user_id(&self.provider, sender) && !named(&self.blocked_users, &self.blocked_roles)
+        } else {
+            named(&self.users, &self.roles)
+        }
     }
 
     /// The configuration as it is stored, with its name trimmed; `Invalid`
@@ -191,34 +310,52 @@ impl Config {
     /// in the transaction that stores it.
     fn checked(mut self) -> Result<Self, Fault> {
         self.name = checked_name(&self.name)?.to_owned();
+        let provider = self.provider.as_str();
         // Webhooks have no rooms, users, or roles.
-        let (room, user, role): (Shape, Shape, Shape) = match self.provider.as_str() {
-            "discord" => (snowflake, snowflake, snowflake),
-            "slack" => (
-                |id| slack_id(id, b"CG"),
-                |id| slack_id(id, b"UW"),
-                |_| false,
-            ),
-            "incoming" | "outgoing" => (|_| false, |_| false, |_| false),
-            _ => return Err(Fault::Invalid),
+        let access_ok = match provider {
+            "discord" | "slack" => true,
+            "incoming" | "outgoing" => !self.all_rooms && !self.all_users && self.user_rate == 0,
+            _ => false,
         };
+        let history_ok = matches!(provider, "discord" | "slack")
+            || !self.grants.iter().any(|grant| grant.history);
+        let permissions_ok = matches!(provider, "discord" | "slack") || self.permissions.is_empty();
+        let role = |id: &str| provider == "discord" && snowflake(id);
         let instructions_ok = self.instructions.len() <= MAX_INSTRUCTIONS_BYTES
             && !self
                 .instructions
                 .chars()
                 .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'));
-        if !ids(&self.rooms, room)
-            || !ids(&self.users, user)
-            || !ids(&self.roles, role)
-            || !self.overrides.keys().all(|id| self.rooms.contains(id))
+        if !access_ok
+            || !history_ok
+            || !permissions_ok
+            || self.permissions.len() > MAX_IDS
+            || self.permissions.iter().any(|(bot, rules)| {
+                *bot <= 0 || rules.len() > MAX_IDS || !rules.keys().all(|key| permission_key(key))
+            })
+            || ![&self.rooms, &self.blocked_rooms]
+                .into_iter()
+                .all(|list| ids(list, |id| room_id(provider, id)))
+            || ![&self.users, &self.blocked_users]
+                .into_iter()
+                .all(|list| ids(list, |id| user_id(provider, id)))
+            || ![&self.roles, &self.blocked_roles]
+                .into_iter()
+                .all(|list| ids(list, role))
+            || self.overrides.len() > MAX_IDS
+            || !self.overrides.keys().all(|id| self.allows_room(id))
             || !(1..=MAX_RATE).contains(&self.rate)
+            || self.user_rate > MAX_RATE
             || !instructions_ok
         {
             return Err(Fault::Invalid);
         }
         guard::check(&self.instructions)?;
         for rules in std::iter::once(&self.rules).chain(self.overrides.values()) {
-            rules.validate(&self.provider)?;
+            rules.validate(provider)?;
+            if !ids(&rules.memory_users, |id| person_id(provider, id)) {
+                return Err(Fault::Invalid);
+            }
             rules
                 .keywords
                 .iter()
@@ -249,6 +386,56 @@ impl Secrets {
         } else {
             Err(Fault::Invalid)
         }
+    }
+}
+
+/// Fill only absent base rules of a new or explicitly opted-in Slack or
+/// Discord connection. Invalid config/rules shapes are left for normal
+/// deserialization to reject; room overrides and every explicit choice stay
+/// untouched.
+pub(crate) fn open_answer_defaults(config: &mut serde_json::Value) {
+    let Some(object) = config.as_object_mut() else {
+        return;
+    };
+    let Some(provider) = object.get("provider").and_then(serde_json::Value::as_str) else {
+        return;
+    };
+    if provider != "discord" && provider != "slack" {
+        return;
+    }
+
+    if !object.contains_key("rules") {
+        object.insert("rules".to_owned(), serde_json::json!({}));
+    }
+    let Some(serde_json::Value::Object(rules)) = object.get_mut("rules") else {
+        return;
+    };
+    let memory_in_rooms = rules.get("memory_in_rooms").is_some()
+        || matches!(
+            rules
+                .get("memory_scope")
+                .and_then(serde_json::Value::as_str),
+            Some("selected")
+        );
+    for (key, value) in [
+        ("memory", serde_json::Value::Bool(true)),
+        ("user_profile", serde_json::Value::Bool(true)),
+        ("memory_scope", serde_json::Value::String("all".to_owned())),
+        ("context", serde_json::json!(40)),
+        ("retention", serde_json::json!(2_592_000)),
+        ("read_bots", serde_json::Value::Bool(true)),
+        ("read_webhooks", serde_json::Value::Bool(true)),
+        ("read_edits", serde_json::Value::Bool(true)),
+        ("live_updates", serde_json::Value::Bool(true)),
+        ("platform_history", serde_json::Value::Bool(true)),
+        ("app_tools", serde_json::Value::Bool(true)),
+    ] {
+        rules.entry(key).or_insert(value);
+    }
+    if !memory_in_rooms {
+        rules
+            .entry("memory_in_rooms")
+            .or_insert(serde_json::Value::Bool(true));
     }
 }
 
@@ -316,7 +503,7 @@ pub(crate) async fn pin(
 /// connection `id` last read at `revision`, for `device`.
 ///
 /// Secrets are first proven at the provider; without new ones, a changed
-/// connection keeps its own. Another owner starts afresh, see the module.
+/// connection keeps its own. For what another owner changes, see the module.
 /// `Conflict` when the connection was changed or removed meanwhile, for
 /// another provider or platform bot than it has, for another owner of an
 /// outgoing webhook, and for a name or platform bot another connection of
@@ -478,9 +665,9 @@ async fn change(
     changed.map(|()| next)
 }
 
-/// Replaces the revision before `next` by it, without anything of a previous
-/// owner. With `resealed` secrets, `device` takes over from a sponsor that is
-/// no longer active.
+/// Replaces the revision before `next` by it, without the messages recorded
+/// for a previous owner. With `resealed` secrets, `device` takes over from a
+/// sponsor that is no longer active.
 async fn update_row(
     pool: &PgPool,
     device: i64,
@@ -499,8 +686,7 @@ async fn update_row(
             rules, overrides, ..
         } = &mut next.config;
         for rules in std::iter::once(rules).chain(overrides.values_mut()) {
-            rules.memory = false;
-            rules.user_profile = false;
+            rules.platform_history = false;
         }
     }
     let sponsored: bool = sqlx::query_scalar(
@@ -566,13 +752,66 @@ fn distinct(stored: &[Connection], connection: &Connection) -> Result<(), Fault>
 async fn bots(tx: &mut Transaction<'_, Postgres>, config: &Config) -> Result<(), Fault> {
     let granted = config.grants.iter().map(|grant| grant.bot).collect();
     // Apart, so that a new owner never counts against the most grants.
-    for bots in [granted, vec![config.owner]] {
+    let permission_bots = config.permissions.keys().copied().collect();
+    for bots in [granted, permission_bots, vec![config.owner]] {
         mcp::bots(tx, Some(bots)).await?;
     }
     Ok(())
 }
 
-/// A transaction holding the registry lock, for the active `device`.
+fn permissions<'de, D>(deserializer: D) -> Result<BTreeMap<i64, BTreeMap<String, bool>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let entries = BTreeMap::<String, BTreeMap<String, bool>>::deserialize(deserializer)?;
+    if entries.len() > MAX_IDS
+        || entries
+            .values()
+            .any(|rules| rules.len() > MAX_IDS || !rules.keys().all(|key| permission_key(key)))
+    {
+        return Err(serde::de::Error::custom("invalid channel permissions"));
+    }
+    entries
+        .into_iter()
+        .map(|(id, rules)| {
+            let bot = id
+                .parse::<i64>()
+                .ok()
+                .filter(|bot| *bot > 0 && bot.to_string() == id)
+                .ok_or_else(|| serde::de::Error::custom("invalid permission bot ID"))?;
+            Ok((bot, rules))
+        })
+        .collect()
+}
+
+/// Strict lowercase dotted permission names. A `*` is allowed alone or
+/// only as the final segment, and only as `.*`; segments use lowercase
+/// ASCII letters, digits, and underscores.
+fn permission_key(key: &str) -> bool {
+    if key == "*" {
+        return true;
+    }
+    let Some(name) = key.strip_suffix(".*") else {
+        return permission_name(key);
+    };
+    !name.is_empty() && permission_name(name)
+}
+
+fn permission_name(name: &str) -> bool {
+    let mut segments = name.split('.');
+    let Some(first) = segments.next() else {
+        return false;
+    };
+    std::iter::once(first).chain(segments).all(|segment| {
+        !segment.is_empty()
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    })
+}
+
+/// A transaction holding the registry lock, for the active `device`. End it
+/// with [`commit`].
 async fn begin(pool: &PgPool, device: i64) -> Result<Transaction<'static, Postgres>, Fault> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
@@ -583,7 +822,8 @@ async fn begin(pool: &PgPool, device: i64) -> Result<Transaction<'static, Postgr
     Ok(tx)
 }
 
-/// Commits a change with its event.
+/// Commits a change with its event. It has to have raised the revision of
+/// the connection it is about.
 async fn commit(mut tx: Transaction<'_, Postgres>, device: i64) -> Result<(), Fault> {
     let event = v1::Event {
         kind: settings::EVENT_KIND.to_owned(),
@@ -694,14 +934,36 @@ async fn tidy(pool: &PgPool, generations: &[&str]) {
     }
 }
 
-/// Whether an ID has the shape of its platform.
-type Shape = fn(&str) -> bool;
-
-/// At most [`MAX_IDS`] distinct IDs of `shape`.
-fn ids(ids: &[String], shape: Shape) -> bool {
+/// At most [`MAX_IDS`] distinct IDs that are `valid`.
+fn ids(ids: &[String], valid: impl Fn(&str) -> bool) -> bool {
     ids.len() <= MAX_IDS
-        && ids.iter().all(|id| shape(id))
+        && ids.iter().all(|id| valid(id))
         && ids.iter().collect::<HashSet<_>>().len() == ids.len()
+}
+
+/// Whether `id` has the shape of a channel ID of `provider`; on Slack never
+/// that of a direct message.
+fn room_id(provider: &str, id: &str) -> bool {
+    match provider {
+        "discord" => snowflake(id),
+        "slack" => slack_id(id, b"CG"),
+        _ => false,
+    }
+}
+
+/// Whether `id` has the shape of the ID of who writes at `provider`: a
+/// person, or a bot or app.
+pub(super) fn user_id(provider: &str, id: &str) -> bool {
+    person_id(provider, id) || (provider == "slack" && slack_id(id, b"B"))
+}
+
+/// Whether `id` has the shape of a person's user ID at `provider`.
+pub(super) fn person_id(provider: &str, id: &str) -> bool {
+    match provider {
+        "discord" => snowflake(id),
+        "slack" => slack_id(id, b"UW"),
+        _ => false,
+    }
 }
 
 /// A Discord ID: a positive 64-bit number in its only decimal form.
@@ -784,14 +1046,132 @@ mod tests {
     }
 
     #[test]
+    fn open_answer_defaults_preserve_opt_outs_scopes_and_invalid_shapes() {
+        let mut value = json!({
+            "provider": "slack",
+            "rules": {
+                "memory": false, "context": 0, "app_tools": false,
+                "memory_scope": "selected", "memory_users": ["U12345678"]
+            },
+            "overrides": {"C12345678": {"memory": false}}
+        });
+        open_answer_defaults(&mut value);
+        let rules = value["rules"].as_object().expect("rules remain an object");
+        assert_eq!(rules["memory"], false);
+        assert_eq!(rules["context"], 0);
+        assert_eq!(rules["app_tools"], false);
+        assert!(rules.get("memory_in_rooms").is_none());
+        assert_eq!(rules["read_webhooks"], true);
+        assert_eq!(rules["memory_scope"], "selected");
+        assert_eq!(value["overrides"]["C12345678"]["memory"], false);
+
+        let mut webhook = json!({"provider": "incoming"});
+        open_answer_defaults(&mut webhook);
+        assert!(webhook.get("rules").is_none());
+
+        let mut malformed = json!({"provider": "discord", "rules": []});
+        let original = malformed.clone();
+        open_answer_defaults(&mut malformed);
+        assert_eq!(malformed, original);
+    }
+
+    #[test]
+    fn permissions_are_specific_and_api_obeys_the_same_globs() {
+        let config = config(json!({
+            "name": "Home", "provider": "discord", "owner": 1,
+            "permissions": {
+                "2": {
+                    "*": true,
+                    "messages.*": false,
+                    "messages.rich": true,
+                    "api.*": false,
+                    "messages.edit": true
+                },
+                "4": {"*": true}
+            }
+        }));
+        assert!(config.permits(2, "files.upload"));
+        assert!(!config.permits(2, "messages.delete"));
+        assert!(config.permits(2, "messages.rich"));
+        assert!(config.permits(2, "messages.edit"));
+        assert!(!config.permits(2, "api.get"));
+        assert!(!config.permits(2, "api.get.messages.history"));
+        assert!(!config.permits(3, "files.upload"));
+        assert!(config.has_permissions(2));
+        assert!(!config.has_permissions(3));
+        assert!(config.permits(4, "api.get.guilds.id.roles"));
+
+        for bad in [
+            json!({"name":"Home","provider":"discord","permissions":{"0":{"*":true}}}),
+            json!({"name":"Home","provider":"discord","permissions":{"01":{"*":true}}}),
+            json!({"name":"Home","provider":"discord","permissions":{"2":{"messages..edit":true}}}),
+            json!({"name":"Home","provider":"discord","permissions":{"2":{"messages.*.edit":true}}}),
+        ] {
+            assert!(serde_json::from_value::<Config>(bad).is_err());
+        }
+        let webhook_config = self::config(json!({
+            "name": "Hook", "provider": "incoming", "permissions": {"2": {"*": true}}
+        }));
+        assert_eq!(webhook_config.checked().err(), Some(Fault::Invalid));
+    }
+
+    #[test]
+    fn permission_defaults_inherit_grants() {
+        let mut config = discord("Home", 1);
+        config.grants.push(Grant {
+            bot: 2,
+            send: true,
+            react: false,
+            history: false,
+        });
+        config.grants.push(Grant {
+            bot: 3,
+            send: false,
+            react: false,
+            history: true,
+        });
+        assert!(config.permits(1, "files.upload"));
+        assert!(config.permits(1, "files.read"));
+        assert!(config.permits(1, "messages.edit"));
+        assert!(config.permits(1, "api.get"));
+        assert!(config.permits(2, "files.upload"));
+        assert!(config.permits(2, "messages.rich"));
+        assert!(!config.permits(2, "files.read"));
+        assert!(config.permits(3, "files.read"));
+        assert!(config.permits(3, "messages.link"));
+        assert!(config.permits(3, "channels.info"));
+        assert!(!config.permits(3, "messages.edit"));
+        assert!(!config.permits(3, "api.get"));
+        assert!(config.permits(3, "files.source.node"));
+    }
+
+    #[test]
+    fn permissions_round_trip_with_canonical_positive_bot_ids() {
+        let config = config(json!({
+            "name": "Home", "provider": "discord",
+            "permissions": {"42": {"files.upload": true}}
+        }));
+        let value = serde_json::to_value(&config).expect("serialize");
+        assert_eq!(value["permissions"]["42"]["files.upload"], true);
+        assert_eq!(
+            serde_json::from_value::<Config>(value)
+                .expect("deserialize")
+                .permissions,
+            config.permissions
+        );
+    }
+
+    #[test]
     fn omitted_settings_allow_nothing_and_unknown_ones_are_refused() {
         let config = config(json!({ "name": " Home ", "provider": "discord" }));
         assert!(!config.enabled && config.rate == DEFAULT_RATE);
         assert!(config.rooms.is_empty() && config.users.is_empty() && config.grants.is_empty());
+        assert!(!config.all_rooms && !config.all_users && config.user_rate == 0);
+        assert!(!config.allows_room(ROOM) && !config.allows_user("7", &[], false));
         assert_eq!(config.checked().expect("valid").name, "Home");
 
         let grant: Grant = serde_json::from_value(json!({ "bot": 1 })).expect("a grant");
-        assert!(!grant.send && !grant.react && !grant.read);
+        assert!(!grant.send && !grant.react && !grant.history);
         for bad in [
             json!({ "everyone": true }),
             json!({ "grants": [{ "send": true }] }),
@@ -822,7 +1202,28 @@ mod tests {
             "slack",
             json!({ "rooms": ["C0TESTROOM", "G0TESTROOM"], "users": ["U0TESTUSER", "W0TESTUSER"] })
         ));
+        assert!(valid(
+            "discord",
+            json!({
+                "all_rooms": true, "all_users": true, "user_rate": MAX_RATE,
+                "blocked_rooms": [ROOM], "blocked_users": ["7"], "blocked_roles": ["8"],
+                "rules": { "memory_scope": "selected", "memory_users": ["9"] },
+            })
+        ));
+        assert!(valid(
+            "slack",
+            json!({ "users": ["B0TESTAPP"], "blocked_users": ["B0TESTAPP"] })
+        ));
         assert!(valid("incoming", json!({ "instructions": "Sum it up.\n" })));
+        let history = json!({ "grants": [{ "bot": 1, "history": true }] });
+        for (provider, expected) in [
+            ("discord", true),
+            ("slack", true),
+            ("incoming", false),
+            ("outgoing", false),
+        ] {
+            assert_eq!(valid(provider, history.clone()), expected, "{provider}");
+        }
         for (provider, extra) in [
             ("telegram", json!({})),
             ("discord", json!({ "rooms": ["../../users/@me"] })),
@@ -837,6 +1238,29 @@ mod tests {
             ("outgoing", json!({ "users": ["7"] })),
             ("discord", json!({ "rate": 0 })),
             ("discord", json!({ "rate": MAX_RATE + 1 })),
+            ("discord", json!({ "user_rate": MAX_RATE + 1 })),
+            // Exceptions are checked also while they do not count.
+            ("discord", json!({ "blocked_rooms": ["all"] })),
+            ("discord", json!({ "blocked_users": ["*"] })),
+            ("discord", json!({ "blocked_roles": ["8", "8"] })),
+            ("slack", json!({ "blocked_rooms": ["D0TESTROOM"] })),
+            ("slack", json!({ "blocked_roles": ["8"] })),
+            ("incoming", json!({ "all_users": true })),
+            ("outgoing", json!({ "all_rooms": true })),
+            ("incoming", json!({ "user_rate": 1 })),
+            (
+                "slack",
+                json!({ "rules": { "memory_scope": "selected", "memory_users": ["B0TESTAPP"] } }),
+            ),
+            (
+                "discord",
+                json!({
+                    "rooms": [ROOM],
+                    "overrides": {
+                        ROOM: { "memory_scope": "selected", "memory_users": ["everyone"] },
+                    },
+                }),
+            ),
             ("incoming", json!({ "instructions": "a\u{0}b" })),
             (
                 "incoming",
@@ -860,10 +1284,59 @@ mod tests {
         assert!(config.clone().checked().is_ok());
         config.overrides.insert(OTHER_ROOM.to_owned(), rules);
         assert_eq!(
-            config.checked().err(),
+            config.clone().checked().err(),
             Some(Fault::Invalid),
             "not in `rooms`"
         );
+        config.all_rooms = true;
+        assert!(config.clone().checked().is_ok(), "every room is reached");
+        config.blocked_rooms.push(OTHER_ROOM.to_owned());
+        assert_eq!(config.checked().err(), Some(Fault::Invalid), "blocked");
+    }
+
+    #[test]
+    fn only_the_lists_of_the_chosen_access_count() {
+        let mut config = config(json!({
+            "name": "Home", "provider": "discord",
+            "rooms": [ROOM], "users": ["7"], "roles": ["70"],
+            "blocked_rooms": [ROOM], "blocked_users": ["7"], "blocked_roles": ["70"],
+        }));
+        let role = ["70".to_owned()];
+        assert!(config.allows_room(ROOM) && !config.allows_room(OTHER_ROOM));
+        assert!(config.allows_user("7", &[], false) && config.allows_user("7", &[], true));
+        assert!(config.allows_user("8", &role, false));
+        assert!(!config.allows_user("8", &role, true), "a role in a DM");
+        assert!(!config.allows_user("8", &[], false));
+
+        config.all_rooms = true;
+        assert!(!config.allows_room(ROOM) && config.allows_room(OTHER_ROOM));
+        assert!(!config.allows_user("8", &[], false), "rooms admit nobody");
+        config.all_users = true;
+        for dm in [false, true] {
+            assert!(!config.allows_user("7", &[], dm));
+            assert!(config.allows_user("8", &[], dm));
+        }
+        assert!(!config.allows_user("8", &role, false), "a blocked role");
+        for made_up in ["", "all", "*", "08", "webhook"] {
+            assert!(!config.allows_room(made_up), "{made_up:?}");
+            assert!(!config.allows_user(made_up, &[], false), "{made_up:?}");
+        }
+    }
+
+    #[test]
+    fn everything_on_slack_is_neither_a_direct_message_nor_a_webhook() {
+        let mut config = config(json!({
+            "name": "Home", "provider": "slack", "all_rooms": true, "all_users": true,
+        }));
+        assert!(config.allows_room("C0TESTROOM") && config.allows_room("G0TESTROOM"));
+        assert!(!config.allows_room("D0TESTROOM") && !config.allows_room(ROOM));
+        assert!(config.allows_user("U0TESTUSER", &[], true));
+        assert!(config.allows_user("B0TESTAPP", &[], false));
+        config.blocked_users.push("B0TESTAPP".to_owned());
+        assert!(!config.allows_user("B0TESTAPP", &[], false));
+
+        config.provider = "incoming".to_owned();
+        assert!(!config.allows_room("hook") && !config.allows_user("webhook", &[], false));
     }
 
     #[test]
@@ -972,20 +1445,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn another_owner_gets_the_connection_without_what_the_last_one_had() {
+    async fn another_owner_keeps_the_settings_but_not_the_recorded_messages() {
         const ALL: [i64; 5] = [1, 1, 1, 2, 1];
         let database = Database::create().await;
         let pool = &database.pool;
         let (sponsor, device) = (database.pair().await, database.pair().await);
         let (owner, next) = (bot(pool, sponsor).await, bot(pool, sponsor).await);
         let home = |answering: i64, private: bool| {
-            let rules = json!({ "context": 3, "memory": private, "user_profile": private });
+            let rules = json!({
+                "context": 3, "memory": private, "user_profile": private,
+                "platform_history": private,
+            });
             config(json!({
                 "name": "Home", "provider": "discord", "owner": answering, "enabled": true,
                 "rooms": [ROOM, OTHER_ROOM], "users": ["7"], "rules": rules,
                 "overrides": { ROOM: rules },
                 // Stays with the first owner; the next one is granted nothing.
-                "grants": [{ "bot": owner, "send": true, "react": false, "read": true }],
+                "grants": [{
+                    "bot": owner, "send": true, "react": false, "history": true,
+                }],
             }))
         };
         let first = insert(pool, sponsor, home(owner, true), token("one"), "10")
@@ -1014,10 +1492,16 @@ mod tests {
         assert!(kept.config.rules.memory && kept.config.rules_for(ROOM).user_profile);
         assert_eq!(recorded(pool, &first).await, ALL, "nothing was changed");
 
-        // What the request says about the private notes does not count.
+        // Notes stay on as set; what the request says about the platform's
+        // history does not count.
         let second = edit(1, home(next, true)).await.expect("hand over");
         let stored = get(pool, &first.id).await.expect("get");
-        let expected = serde_json::to_value(home(next, false)).expect("serialize");
+        let mut expected = home(next, true);
+        expected.rules.platform_history = false;
+        for rules in expected.overrides.values_mut() {
+            rules.platform_history = false;
+        }
+        let expected = serde_json::to_value(expected).expect("serialize");
         for c in [&second, &stored] {
             assert_eq!(
                 (c.revision, c.sponsor, c.identity.as_str()),
@@ -1031,7 +1515,7 @@ mod tests {
         assert_eq!(recorded(pool, &own).await, ALL, "another connection");
         assert_eq!(current(pool, &first).await, Err(Fault::Conflict));
 
-        // The new owner may turn them on, which forgets nothing.
+        // It can be turned on for the new owner, which forgets nothing.
         sqlx::query("DELETE FROM croffle.channel_inbox WHERE connection_id = $1")
             .bind(&first.id)
             .execute(pool)
@@ -1045,6 +1529,7 @@ mod tests {
         record(pool, &second, ROOM).await;
         let third = edit(2, home(next, true)).await.expect("change");
         assert!(third.config.rules.memory && third.config.rules_for(ROOM).user_profile);
+        assert!(third.config.rules_for(ROOM).platform_history);
         assert_eq!(recorded(pool, &first).await, ALL);
         database.drop().await;
     }
@@ -1134,7 +1619,7 @@ mod tests {
             bot: other + 1,
             send: true,
             react: false,
-            read: false,
+            history: false,
         }];
         assert_eq!(edit(2, unknown).await.err(), Some(Fault::Invalid), "grant");
 

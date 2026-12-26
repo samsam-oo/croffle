@@ -12,7 +12,7 @@
 //!   - `{"op":"save","id"?:"…","revision"?:n,"config":{…},"secrets"?:{…}}`:
 //!     adds a connection, or with `id` and its current `revision` changes
 //!     one, whose stored secrets stay unless new ones are sent;
-//!   - `{"op":"remove","id":"…","revision":n}`; both answer what `GET`
+//!   - `{"op":"remove","id":"…","revision":n}`; these two answer what `GET`
 //!     does, after the change;
 //!   - `{"op":"test","id":"…","revision":n,"message":{…}}`: what the stored
 //!     rules of an enabled connection decide for a message. Nothing is sent
@@ -59,7 +59,7 @@ enum Op {
         id: Option<String>,
         #[serde(default)]
         revision: Option<i64>,
-        config: Box<Config>,
+        config: Box<serde_json::Value>,
         #[serde(default)]
         secrets: Option<Secrets>,
     },
@@ -126,7 +126,8 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Response, Fault>
             secrets,
         } => {
             let entered = secrets.is_some();
-            registry::save(pool, device, id.as_deref(), revision, *config, secrets)
+            let config = save_config(*config, id.is_none() && revision.is_none())?;
+            registry::save(pool, device, id.as_deref(), revision, config, secrets)
                 .await
                 .map_err(|fault| match fault {
                     // The device was just verified: the platform refused.
@@ -138,6 +139,13 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Response, Fault>
     }
     state.events.notify();
     Ok(respond(StatusCode::OK, &overview(state).await?))
+}
+
+fn save_config(mut config: serde_json::Value, create: bool) -> Result<Config, Fault> {
+    if create {
+        registry::open_answer_defaults(&mut config);
+    }
+    serde_json::from_value(config).map_err(|_| Fault::Invalid)
 }
 
 /// What connection `id` at `revision` does with `message`, without sending
@@ -169,4 +177,72 @@ async fn overview(state: &AppState) -> Result<Overview, Fault> {
         enabled: registry::enabled(),
         connections,
     })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_new_chat_configs_get_missing_open_defaults() {
+        let sparse = serde_json::json!({"provider": "discord"});
+        let created = save_config(sparse.clone(), true).expect("valid new config");
+        assert!(created.rules.memory && created.rules.user_profile);
+        assert_eq!(created.rules.memory_scope, "all");
+        assert!(created.rules.memory_in_rooms);
+        assert_eq!(created.rules.context, 40);
+        assert_eq!(created.rules.retention, 2_592_000);
+        assert!(
+            created.rules.read_bots
+                && created.rules.read_webhooks
+                && created.rules.read_edits
+                && created.rules.live_updates
+                && created.rules.platform_history
+                && created.rules.app_tools
+        );
+
+        let updated = save_config(sparse, false).expect("valid saved config");
+        assert!(!updated.rules.memory && !updated.rules.user_profile);
+        assert_eq!(updated.rules.memory_scope, "listed");
+        assert!(!updated.rules.memory_in_rooms);
+        assert_eq!(updated.rules.context, 10);
+        assert_eq!(updated.rules.retention, 0);
+    }
+
+    #[test]
+    fn explicit_opt_outs_restricted_scopes_and_webhooks_stay_closed() {
+        let opted_out = save_config(
+            serde_json::json!({
+                "provider": "slack",
+                "rules": {
+                    "memory": false, "user_profile": false, "memory_in_rooms": false,
+                    "context": 0, "retention": 0, "read_bots": false,
+                    "read_webhooks": false, "read_edits": false, "live_updates": false,
+                    "platform_history": false, "app_tools": false
+                }
+            }),
+            true,
+        )
+        .expect("valid config");
+        assert!(!opted_out.rules.memory && !opted_out.rules.user_profile);
+        assert!(!opted_out.rules.memory_in_rooms);
+        assert_eq!(opted_out.rules.context, 0);
+        assert_eq!(opted_out.rules.retention, 0);
+        assert!(!opted_out.rules.read_webhooks && !opted_out.rules.platform_history);
+        assert!(!opted_out.rules.app_tools);
+
+        let restricted = save_config(
+            serde_json::json!({"provider": "discord", "rules": {"memory_scope": "selected"}}),
+            true,
+        )
+        .expect("valid restricted scope");
+        assert_eq!(restricted.rules.memory_scope, "selected");
+        assert!(!restricted.rules.memory_in_rooms);
+
+        let webhook =
+            save_config(serde_json::json!({"provider": "incoming"}), true).expect("valid webhook");
+        assert!(!webhook.rules.memory && !webhook.rules.user_profile);
+        assert!(!webhook.rules.read_webhooks && !webhook.rules.platform_history);
+        assert!(!webhook.rules.app_tools);
+        assert_eq!(webhook.rules.context, 10);
+    }
 }
