@@ -3,7 +3,8 @@
 //! review, those of people on Discord included, and names the lasting facts
 //! in them. The engine checks each fact against the person's own words and
 //! files it in the bot's MEMORY or in a topic document (module
-//! `consolidate`). [`learning`] is the separate review that drafts skills.
+//! `consolidate`). [`learning`] drafts skills and [`dream`] looks for
+//! patterns across conversations, each in a separate review.
 //!
 //! The event log is the durable queue and `croffle.idle_reviews` holds each
 //! bot's position in it (`cursor`, the last reviewed reply: an `assistant`
@@ -195,7 +196,8 @@ and source numbers. Never move headings, links to documents, or notes about a pe
 
 /// A table of the turns of `$bot` with a reply after `$after` and up to
 /// `$last` that a review may read: `source`, the cursor of the reply, its
-/// `created_at_ms`, the `request` it answered, the `reply` (its first part
+/// `session` and `created_at_ms`, the `request` it answered and its
+/// `requested_at_ms`, the `reply` (its first part
 /// when it was `split`), and on Discord the `sender`. `$tail` ends the query
 /// of each of the two kinds of turns, whose row is `w`, so that a limit
 /// bounds both.
@@ -217,7 +219,8 @@ and source numbers. Never move headings, links to documents, or notes about a pe
 macro_rules! turns {
     ($bot:literal, $since:literal, $after:literal, $last:literal, $tail:literal) => {
         concat!(
-            "((SELECT w.* FROM (SELECT a.cursor AS source, a.created_at_ms, \
+            "((SELECT w.* FROM (SELECT a.cursor AS source, a.session_id AS session, \
+                 a.created_at_ms, COALESCE(q.created_at_ms, u.created_at_ms) AS requested_at_ms, \
                  COALESCE(q.text, u.text) AS request, COALESCE(p.text, a.text) AS reply, \
                  p.text IS NOT NULL AS split, NULL::text AS sender \
              FROM croffle.events a \
@@ -225,13 +228,13 @@ macro_rules! turns {
                  WHERE e.bot_id = a.bot_id AND e.kind = 'ai_started' \
                    AND e.session_id = a.session_id AND e.cursor < a.cursor \
                  ORDER BY e.cursor DESC LIMIT 1) t ON true \
-             LEFT JOIN LATERAL (SELECT e.text FROM croffle.events e \
+             LEFT JOIN LATERAL (SELECT e.text, e.created_at_ms FROM croffle.events e \
                  WHERE t.text = '' AND e.bot_id = a.bot_id AND e.kind = 'user' \
                    AND e.session_id = a.session_id AND e.cursor < t.cursor \
                    AND e.cursor > ",
             $since,
             " ORDER BY e.cursor DESC LIMIT 1) u ON true \
-             LEFT JOIN LATERAL (SELECT e.text FROM croffle.events e \
+             LEFT JOIN LATERAL (SELECT e.text, e.created_at_ms FROM croffle.events e \
                  WHERE e.cursor = CASE WHEN t.text !~ '^[1-9][0-9]{0,18}$' THEN NULL \
                                        WHEN t.text::numeric <= 9223372036854775807 \
                                        THEN t.text::bigint END \
@@ -255,7 +258,8 @@ macro_rules! turns {
             direct!("a"),
             ") w",
             $tail,
-            ") UNION ALL (SELECT w.* FROM (SELECT d.reply_cursor AS source, a.created_at_ms, \
+            ") UNION ALL (SELECT w.* FROM (SELECT d.reply_cursor AS source, \
+                 a.session_id AS session, a.created_at_ms, m.created_at_ms AS requested_at_ms, \
                  CASE WHEN d.request_cursor > ",
             $since,
             " THEN substr(m.text, strpos(m.text, chr(10)) + 1) END AS request, \
@@ -276,6 +280,8 @@ macro_rules! turns {
         )
     };
 }
+
+pub mod dream;
 
 /// Runs a [`pass`] every 30 seconds until the engine stops, and after it the
 /// cleanup of filed notes, which keeps its own slower pace.
@@ -568,6 +574,20 @@ struct Batch {
     end: i64,
 }
 
+/// Titles only, never content: the review may name these topics.
+async fn topics(db: impl PgExecutor<'_>, bot: i64) -> Result<Vec<String>, Fault> {
+    Ok(sqlx::query_scalar(
+        "SELECT title FROM croffle.documents \
+         WHERE bot_id = $1 AND status NOT IN ('archived', 'superseded') \
+           AND metadata @> '{\"kind\": \"topic\", \"learned\": true}' \
+         ORDER BY updated_at DESC, id DESC LIMIT $2",
+    )
+    .bind(bot)
+    .bind(MAX_TOPICS)
+    .fetch_all(db)
+    .await?)
+}
+
 impl Batch {
     async fn load(pool: &PgPool, claim: &Claim, memory: &str) -> Result<Self, Fault> {
         type Row = (
@@ -598,17 +618,7 @@ impl Batch {
         .fetch_all(pool)
         .await?;
 
-        // Titles only, never content: the review may name these topics.
-        let topics: Vec<String> = sqlx::query_scalar(
-            "SELECT title FROM croffle.documents \
-             WHERE bot_id = $1 AND status NOT IN ('archived', 'superseded') \
-               AND metadata @> '{\"kind\": \"topic\", \"learned\": true}' \
-             ORDER BY updated_at DESC, id DESC LIMIT $2",
-        )
-        .bind(claim.bot)
-        .bind(MAX_TOPICS)
-        .fetch_all(pool)
-        .await?;
+        let topics = topics(pool, claim.bot).await?;
 
         let mut prompt = format!(
             "{INSTRUCTIONS}\nCurrent MEMORY:\n{}\n\nExisting topics, newest first, one JSON \
@@ -839,7 +849,7 @@ fn prove(proposed: Proposed, turns: &[Turn], memory: &str) -> Option<Fact> {
         return None;
     }
     Some(Fact {
-        source: proposed.source,
+        sources: vec![proposed.source],
         text: match &turn.speaker {
             Some(speaker) => attributed(speaker, text),
             None => text.to_owned(),

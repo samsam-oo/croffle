@@ -14,6 +14,7 @@
 //! no test runs a real CLI or uses a real credential.
 
 mod capture;
+mod dream;
 mod guides;
 mod learning;
 mod services;

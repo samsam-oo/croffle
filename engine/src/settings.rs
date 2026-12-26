@@ -55,10 +55,11 @@
 //! What a bot learns on its own is read fresh too. Writers of a bot's
 //! `bot.<id>.learning` and `bot.<id>.approvals` serialize on
 //! [`lock_learning`], which a review holds while it commits a skill, so
-//! neither changes under that commit. Turning `memory` or `skills` either
-//! way also restarts the reviews it switches at the `settings_changed` event
+//! neither changes under that commit. Turning `memory`, `dream`, or `skills`
+//! either way restarts the affected reviews at the `settings_changed` event
 //! of the change, in the same transaction: a running review can no longer
-//! commit, and what was said until then is never reviewed.
+//! commit, and what was said until then is never reviewed. Dream depends on
+//! both `memory` and `dream`; changing just the hour keeps its progress.
 //!
 //! How often a bot asks ([`Asking`]) is read when a turn starts, so a change
 //! applies from the bot's next turn on. It only guides the model and never
@@ -370,6 +371,17 @@ pub struct Learning {
     /// Whether a new learned skill is enabled at once, provided the bot's
     /// `skills` approvals are automatic.
     pub auto_enable: bool,
+    /// Whether Dream compares chats while memory learning is on.
+    pub dream: bool,
+    /// First hour of the UTC day when Dream may run (0 to 23).
+    pub dream_hour: i64,
+}
+
+impl Learning {
+    /// Dream reviews only turns eligible for automatic memory learning.
+    pub fn dream_enabled(self) -> bool {
+        self.memory && self.dream
+    }
 }
 
 impl Default for Learning {
@@ -379,6 +391,8 @@ impl Default for Learning {
             skills: true,
             skill_steps: 10,
             auto_enable: true,
+            dream: true,
+            dream_hour: 3,
         }
     }
 }
@@ -805,13 +819,7 @@ impl Key {
                 canonical(&ai)?
             }
             Self::BotApprovals(_) => canonical(&typed::<Approvals>(value)?)?,
-            Self::BotLearning(_) => {
-                let learning: Learning = typed(value)?;
-                if !SKILL_STEPS.contains(&learning.skill_steps) {
-                    return Err(Fault::Invalid);
-                }
-                canonical(&learning)?
-            }
+            Self::BotLearning(_) => canonical(&typed_learning(value)?)?,
             Self::BotAsking(_) => canonical(&typed::<Asking>(value)?)?,
             Self::BotPermissions(_) => canonical(&typed_permissions(value)?)?,
             Self::Channels => {
@@ -837,6 +845,18 @@ impl Key {
 
 fn typed<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, Fault> {
     T::deserialize(value).map_err(|_| Fault::Invalid)
+}
+
+/// Both writes and stored choices require the full object, never a positional array.
+fn typed_learning(value: &Value) -> Result<Learning, Fault> {
+    if !value.is_object() {
+        return Err(Fault::Invalid);
+    }
+    let learning: Learning = typed(value)?;
+    if !SKILL_STEPS.contains(&learning.skill_steps) || !(0..=23).contains(&learning.dream_hour) {
+        return Err(Fault::Invalid);
+    }
+    Ok(learning)
 }
 
 /// Only an object: a derived struct would also read `[true]` as a grant.
@@ -884,8 +904,8 @@ fn valid_room(room: &str) -> bool {
 /// `bot.<id>.permissions` only for an existing bot.
 /// `ai.first_sign_in` is the engine's own and `Invalid` here.
 ///
-/// A `bot.<id>.learning` that turns `memory` or `skills` restarts the
-/// reviews it switches, and a `bot.<id>.permissions` that does not keep
+/// A `bot.<id>.learning` that turns `memory`, `dream`, or `skills` restarts
+/// the affected reviews, and a `bot.<id>.permissions` that does not keep
 /// `manage` on closes the bot's pending `/manage` requests (see the module
 /// docs).
 pub async fn put(
@@ -987,6 +1007,7 @@ pub async fn put(
 struct Restart {
     bot: i64,
     memory: bool,
+    dream: bool,
     skills: bool,
 }
 
@@ -1001,9 +1022,11 @@ impl Restart {
         let new: Learning = typed(new)?;
         let stored = current(tx, &learning_key(bot)).await?;
         let old = effective_learning(stored.map(|(value, _)| value)).ok();
+        let memory = old.is_none_or(|old| old.memory != new.memory);
         Ok(Self {
             bot,
-            memory: old.is_none_or(|old| old.memory != new.memory),
+            memory,
+            dream: memory || old.is_some_and(|old| old.dream != new.dream),
             skills: old.is_none_or(|old| old.skills != new.skills),
         })
     }
@@ -1017,6 +1040,17 @@ impl Restart {
             sqlx::query(
                 "INSERT INTO croffle.idle_reviews (bot_id) VALUES ($1) \
                  ON CONFLICT (bot_id) DO UPDATE SET attempts = 0",
+            )
+            .bind(self.bot)
+            .execute(&mut **tx)
+            .await?;
+        }
+        if self.dream {
+            // Clear the claim and ideas, but keep the day even across off/on.
+            sqlx::query(
+                "INSERT INTO croffle.dream_reviews (bot_id) VALUES ($1) \
+                 ON CONFLICT (bot_id) DO UPDATE \
+                 SET claim = NULL, claim_expires = NULL, ideas = '{}', ideas_until = NULL",
             )
             .bind(self.bot)
             .execute(&mut **tx)
@@ -1045,6 +1079,15 @@ impl Restart {
                  SET cursor = $2, seen = $2, since = $2, seen_at = now(), attempts = 0, \
                      retry_at = NULL, claim = NULL, claim_expires = NULL \
                  WHERE bot_id = $1",
+            )
+            .bind(self.bot)
+            .bind(cursor)
+            .execute(&mut **tx)
+            .await?;
+        }
+        if self.dream {
+            sqlx::query(
+                "UPDATE croffle.dream_reviews SET cursor = $2, since = $2 WHERE bot_id = $1",
             )
             .bind(self.bot)
             .bind(cursor)
@@ -1267,10 +1310,7 @@ fn effective_learning(stored: Option<Value>) -> Result<Learning, Fault> {
     let Some(value) = stored else {
         return Ok(Learning::default());
     };
-    Learning::deserialize(value)
-        .ok()
-        .filter(|learning| SKILL_STEPS.contains(&learning.skill_steps))
-        .ok_or(Fault::Unavailable)
+    typed_learning(&value).map_err(|_| Fault::Unavailable)
 }
 
 /// How often `bot` asks the user: its stored choice, else the default.

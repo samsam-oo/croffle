@@ -767,15 +767,19 @@ async fn learning_is_read_and_changed_for_one_bot_once_approved() {
         let entry = bots.iter().find(|entry| entry["bot_id"] == bot);
         entry.expect("the bot's settings")["learning"].clone()
     };
-    let defaults =
-        json!({ "memory": true, "skills": true, "skill_steps": 10, "auto_enable": true });
+    let defaults = json!({
+        "memory": true, "skills": true, "skill_steps": 10, "auto_enable": true,
+        "dream": true, "dream_hour": 3,
+    });
     let get = json!({ "op": "learning" });
     let listed = run(&setup, &get).await;
     assert_eq!(of(&listed, setup.bot), defaults);
     assert_eq!(of(&listed, alpha), defaults);
 
-    let chosen =
-        json!({ "memory": false, "skills": true, "skill_steps": 25, "auto_enable": false });
+    let chosen = json!({
+        "memory": false, "skills": true, "skill_steps": 25, "auto_enable": false,
+        "dream": false, "dream_hour": 0,
+    });
     let set = |learning: &Value| json!({ "op": "set_learning", "body": { "bot_id": alpha, "learning": learning } });
     let asked = Asked::new(&setup, &set(&chosen)).await;
     assert_eq!(of(&read(&setup, "/api/ai/learning").await, alpha), defaults);
@@ -785,8 +789,9 @@ async fn learning_is_read_and_changed_for_one_bot_once_approved() {
     assert_eq!(of(&listed, setup.bot), defaults);
     assert_eq!(read(&setup, "/api/ai/learning").await, listed);
 
-    // A field left out is refused, never put back to its default.
-    let asked = Asked::new(&setup, &set(&json!({ "skill_steps": 30 }))).await;
+    // An older four-field write cannot silently turn Dream back on.
+    let old = json!({ "memory": true, "skills": true, "skill_steps": 30, "auto_enable": true });
+    let asked = Asked::new(&setup, &set(&old)).await;
     let device = Some(setup.other.key.as_str());
     let refused = send(&setup, device, &approval(asked.approval)).await;
     assert_eq!(refused.status, 400, "{refused:?}");

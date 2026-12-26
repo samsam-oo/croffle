@@ -34,6 +34,7 @@ use crate::support::{self, Harness, RawResponse, TestDb};
 const JSON: &str = "Content-Type: application/json";
 const APPROVALS: &str = "/api/ai/approvals";
 const LEARNING: &str = "/api/ai/learning";
+const DREAMS: &str = "/api/ai/dreams";
 const PERMISSIONS: &str = "/api/ai/permissions";
 /// The nine kinds of action a bot's approvals decide, as the API names
 /// them.
@@ -59,6 +60,8 @@ const BEFORE_STEPS: i64 = 17;
 const BEFORE_AUTO: i64 = 18;
 /// Last migration before what a bot learns became its own setting.
 const BEFORE_LEARNING: i64 = 62;
+/// Last migration with the four-field automatic learning setting.
+const BEFORE_DREAM: i64 = 83;
 /// Fixed answer time, so the upgrade check compares exact values.
 const ANSWERED_AT: &str = "2026-01-02 03:04:05+00";
 /// Shaped like a provider API key, which must never be stored. Built at run
@@ -1631,7 +1634,10 @@ async fn damaged_stored_approvals_fail_closed() {
 }
 
 fn learned(memory: bool, skills: bool, steps: i64, enable: bool) -> Value {
-    json!({ "memory": memory, "skills": skills, "skill_steps": steps, "auto_enable": enable })
+    json!({
+        "memory": memory, "skills": skills, "skill_steps": steps, "auto_enable": enable,
+        "dream": true, "dream_hour": 3,
+    })
 }
 
 async fn get_learning(harness: &Harness, key: &str) -> RawResponse {
@@ -1665,7 +1671,9 @@ async fn every_bot_learns_by_default_and_keeps_its_own_choice() {
         learning_listing(&[(first, &default), (second, &default)])
     );
 
-    let custom = learned(true, false, 3, false);
+    let mut custom = learned(true, false, 3, false);
+    custom["dream"] = json!(false);
+    custom["dream_hour"] = json!(0);
     set_learning(&harness, &key, second, &custom)
         .await
         .assert_json(200, r#"{"ok":true}"#);
@@ -1684,6 +1692,8 @@ async fn every_bot_learns_by_default_and_keeps_its_own_choice() {
             skills: false,
             skill_steps: 3,
             auto_enable: false,
+            dream: false,
+            dream_hour: 0,
         })
     );
     assert_eq!(
@@ -1721,16 +1731,35 @@ async fn learning_writes_are_strict_and_refusals_leave_no_trace() {
         .await
         .assert_json(405, r#"{"error":"method_not_allowed"}"#);
 
-    let mut learnings = vec![json!(null), json!(true), json!({})];
-    for field in ["memory", "skills", "skill_steps", "auto_enable"] {
+    let mut learnings = vec![
+        json!(null),
+        json!(true),
+        json!({}),
+        json!([false, false, 10, false, true, 3]),
+        json!({"memory": false, "skills": false, "skill_steps": 10, "auto_enable": false}),
+    ];
+    for field in [
+        "memory",
+        "skills",
+        "skill_steps",
+        "auto_enable",
+        "dream",
+        "dream_hour",
+    ] {
         let mut missing = off.clone();
         missing.as_object_mut().expect("object").remove(field);
         learnings.push(missing);
-        for value in [json!(null), json!("true"), json!(2), json!([])] {
+        let invalid_number = if field == "dream_hour" { -1 } else { 2 };
+        for value in [json!(null), json!("true"), json!(invalid_number), json!([])] {
             let mut wrong = off.clone();
             wrong[field] = value;
             learnings.push(wrong);
         }
+    }
+    for hour in [json!(true), json!(24), json!("3"), json!(3.0), json!(3.5)] {
+        let mut wrong = off.clone();
+        wrong["dream_hour"] = hour;
+        learnings.push(wrong);
     }
     for steps in [json!(0), json!(-3), json!(101), json!(10.0), json!(10.5)] {
         let mut wrong = off.clone();
@@ -1753,7 +1782,7 @@ async fn learning_writes_are_strict_and_refusals_leave_no_trace() {
         json!({ "bot_id": bot + 1000, "learning": off }).to_string(),
         json!({ "bot_id": bot, "learning": off, "memory": true }).to_string(),
         format!(
-            r#"{{"bot_id":{bot},"learning":{{"memory":true,"memory":false,"skills":false,"skill_steps":10,"auto_enable":false}}}}"#
+            r#"{{"bot_id":{bot},"learning":{{"memory":true,"memory":false,"skills":false,"skill_steps":10,"auto_enable":false,"dream":true,"dream_hour":3}}}}"#
         ),
     ]);
     for body in &bodies {
@@ -1766,8 +1795,10 @@ async fn learning_writes_are_strict_and_refusals_leave_no_trace() {
         setting_changes(&pool).await.is_empty(),
         "nothing was announced"
     );
-    for steps in [3, 100] {
-        set_learning(&harness, &key, bot, &learned(true, true, steps, true))
+    for (steps, hour) in [(3, 0), (100, 23)] {
+        let mut valid = learned(true, true, steps, true);
+        valid["dream_hour"] = json!(hour);
+        set_learning(&harness, &key, bot, &valid)
             .await
             .assert_json(200, r#"{"ok":true}"#);
     }
@@ -1794,6 +1825,14 @@ async fn memory_position(pool: &PgPool, bot: i64) -> Option<Position> {
     .fetch_optional(pool)
     .await
     .expect("read the memory position")
+}
+
+async fn dream_position(pool: &PgPool, bot: i64) -> (i64, i64) {
+    sqlx::query_as("SELECT since, cursor FROM croffle.dream_reviews WHERE bot_id = $1")
+        .bind(bot)
+        .fetch_one(pool)
+        .await
+        .expect("read the Dream position")
 }
 
 async fn skill_positions(pool: &PgPool, bot: i64) -> Vec<Position> {
@@ -1887,6 +1926,7 @@ async fn turning_learning_restarts_only_its_own_reviews() {
     assert_eq!(skill_positions(&pool, owner).await, reviewed);
 
     let skills_off = store_learning(&pool, device, owner, learned(false, false, 3, false)).await;
+    assert_eq!(dream_position(&pool, owner).await, (memory_off, memory_off));
     assert_eq!(
         memory_position(&pool, owner).await,
         Some(fresh(0, memory_off))
@@ -1910,6 +1950,7 @@ async fn turning_learning_restarts_only_its_own_reviews() {
     assert_eq!(skill_positions(&pool, owner).await, restarted);
     store_learning(&pool, device, owner, learned(true, true, 3, false)).await;
     assert_eq!(memory_position(&pool, owner).await, Some(fresh(0, both_on)));
+    assert_eq!(dream_position(&pool, owner).await, (both_on, both_on));
     assert_eq!(skill_positions(&pool, owner).await, restarted);
 
     assert_eq!(memory_position(&pool, other).await, running);
@@ -1927,6 +1968,85 @@ async fn turning_learning_restarts_only_its_own_reviews() {
 }
 
 #[tokio::test]
+async fn only_paired_devices_can_read_fresh_dream_ideas_and_switching_off_discards_them() {
+    let harness = Harness::start().await;
+    let pool = &harness.pool;
+    let (device, key) = pair(&harness, Kind::Device).await;
+    let (_, node_key) = pair(&harness, Kind::Node).await;
+    let first = bot(pool, device).await;
+    let expired = bot(pool, device).await;
+    let empty = bot(pool, device).await;
+    let last = bot(pool, device).await;
+    sqlx::query(
+        "INSERT INTO croffle.dream_reviews \
+            (bot_id, since, cursor, last_day, claim, claim_expires, ideas, ideas_until) \
+         VALUES ($1, 2, 7, DATE '2026-01-02', nextval('croffle.idle_claims'), \
+                 now() + interval '1 hour', ARRAY['one', 'two'], '2100-01-01 00:00:00.123+00'), \
+                ($2, 0, 0, NULL, NULL, NULL, ARRAY['expired'], now()), \
+                ($3, 0, 0, NULL, NULL, NULL, '{}', now() + interval '1 hour'), \
+                ($4, 0, 0, NULL, NULL, NULL, ARRAY['three'], '2100-01-01 00:00:00+00')",
+    )
+    .bind(first)
+    .bind(expired)
+    .bind(empty)
+    .bind(last)
+    .execute(pool)
+    .await
+    .expect("store ideas");
+
+    let addr = harness.addr();
+    support::request(addr, "GET", DREAMS, &[])
+        .await
+        .assert_json(401, r#"{"error":"unauthorized"}"#);
+    support::request(addr, "GET", DREAMS, &[&bearer(&node_key)])
+        .await
+        .assert_json(403, r#"{"error":"forbidden"}"#);
+    support::request(addr, "POST", DREAMS, &[&bearer(&key)])
+        .await
+        .assert_json(405, r#"{"error":"method_not_allowed"}"#);
+
+    let mut policy = learned(true, true, 10, true);
+    policy["dream_hour"] = json!(0);
+    store_learning(pool, device, first, policy.clone()).await;
+    assert_eq!(dream_position(pool, first).await, (2, 7));
+    let claimed: bool =
+        sqlx::query_scalar("SELECT claim IS NOT NULL FROM croffle.dream_reviews WHERE bot_id = $1")
+            .bind(first)
+            .fetch_one(pool)
+            .await
+            .expect("read claim");
+    assert!(claimed);
+    let remaining = json!({"bot_id": last, "ideas": ["three"], "expires_at_ms": 4102444800000_i64});
+    let listed = support::request(addr, "GET", DREAMS, &[&bearer(&key)]).await;
+    assert_eq!(
+        parsed(&listed, 200),
+        json!({"bots": [
+            {"bot_id": first, "ideas": ["one", "two"], "expires_at_ms": 4102444800123_i64},
+            remaining,
+        ]})
+    );
+
+    for dream in [false, true] {
+        policy["dream"] = json!(dream);
+        let cursor = store_learning(pool, device, first, policy.clone()).await;
+        assert_eq!(dream_position(pool, first).await, (cursor, cursor));
+        assert_eq!(memory_position(pool, first).await, None);
+        let cleared: bool = sqlx::query_scalar(
+            "SELECT claim IS NULL AND claim_expires IS NULL AND ideas = '{}' AND ideas_until IS NULL \
+                    AND last_day = DATE '2026-01-02' FROM croffle.dream_reviews WHERE bot_id = $1",
+        )
+        .bind(first)
+        .fetch_one(pool)
+        .await
+        .expect("read reset");
+        assert!(cleared);
+        let listed = support::request(addr, "GET", DREAMS, &[&bearer(&key)]).await;
+        assert_eq!(parsed(&listed, 200), json!({"bots": [remaining]}));
+    }
+    harness.finish().await;
+}
+
+#[tokio::test]
 async fn damaged_stored_learning_fails_closed_and_starts_over_when_saved() {
     let harness = Harness::start().await;
     let pool = harness.pool.clone();
@@ -1935,8 +2055,12 @@ async fn damaged_stored_learning_fails_closed_and_starts_over_when_saved() {
     let intact = bot(&pool, device).await;
     let mut extra = learned(true, true, 10, true);
     extra["model"] = json!("");
+    let mut bad_hour = learned(true, true, 10, true);
+    bad_hour["dream_hour"] = json!(24);
     for value in [
         json!({ "memory": true }),
+        json!([true, true, 10, true, true, 3]),
+        bad_hour,
         extra,
         learned(true, true, 2, true),
         learned(true, true, 101, true),
@@ -1965,6 +2089,7 @@ async fn damaged_stored_learning_fails_closed_and_starts_over_when_saved() {
         .assert_json(200, r#"{"ok":true}"#);
     let saved = events(&pool).await.pop().expect("an event").cursor;
     assert_eq!(memory_position(&pool, damaged).await, Some(fresh(0, saved)));
+    assert_eq!(dream_position(&pool, damaged).await, (saved, saved));
     assert_eq!(skill_positions(&pool, damaged).await, [fresh(chat, saved)]);
     assert_eq!(
         parsed(&get_learning(&harness, &key).await, 200),
@@ -2337,10 +2462,59 @@ async fn chat_from_before_the_learning_settings_is_never_reviewed_for_memory() {
     db::migrate(&pool).await.expect("upgrade");
     for bot in [stale, missing] {
         assert_eq!(memory_position(&pool, bot).await, Some(fresh(0, newest)));
+        assert_eq!(dream_position(&pool, bot).await, (newest, newest));
     }
     assert_eq!(
         skill_positions(&pool, stale).await,
         [(chat, 1, 2, 1, 7, 2, true, true)]
     );
+    teardown(test_db, pool).await;
+}
+
+#[tokio::test]
+async fn dream_upgrade_keeps_old_choices_and_starts_at_the_memory_consent_boundary() {
+    let test_db = TestDb::create().await;
+    let pool = test_db.pool().await;
+    db::migrator()
+        .run_to(BEFORE_DREAM, &pool)
+        .await
+        .expect("migrate before Dream");
+    let device = device(&pool, "device", 1).await;
+    let custom = bot(&pool, device).await;
+    let untouched = bot(&pool, device).await;
+    let damaged = bot(&pool, device).await;
+    let mut old = json!({
+        "memory": false, "skills": true, "skill_steps": 42, "auto_enable": false,
+    });
+    store_legacy(&pool, &learning_key(custom), &old, Some(device)).await;
+    old["dream"] = json!(false);
+    store_legacy(&pool, &learning_key(damaged), &old, Some(device)).await;
+    sqlx::query("INSERT INTO croffle.idle_reviews (bot_id, since, cursor) VALUES ($1, 5, 9)")
+        .bind(custom)
+        .execute(&pool)
+        .await
+        .expect("store memory position");
+
+    db::migrate(&pool).await.expect("upgrade");
+    assert_eq!(dream_position(&pool, custom).await, (5, 5));
+    assert_eq!(dream_position(&pool, untouched).await, (0, 0));
+    assert_eq!(
+        settings::learning(&pool, custom).await,
+        Ok(Learning {
+            memory: false,
+            skill_steps: 42,
+            auto_enable: false,
+            ..Learning::default()
+        })
+    );
+    assert_eq!(
+        settings::learning(&pool, untouched).await,
+        Ok(Learning::default())
+    );
+    assert_eq!(
+        settings::learning(&pool, damaged).await,
+        Err(Fault::Unavailable)
+    );
+    assert!(events(&pool).await.is_empty());
     teardown(test_db, pool).await;
 }

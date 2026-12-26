@@ -9,7 +9,8 @@
 //! and writes through `documents::review_write`:
 //!
 //! - A note is one list item, `- <text> (until YYYY-MM-DD) (#<source>)`, the
-//!   deadline only when it has one. A fact without a topic is a note in
+//!   deadline only when it has one. Several replies are cited together,
+//!   e.g. `(#1, #2)`. A fact without a topic is a note in
 //!   MEMORY, one with a topic a note in that topic's document, to which
 //!   MEMORY points once: `- <Topic>: (doc <id>) (#<source>)`.
 //! - Topic and archive documents carry the metadata
@@ -27,6 +28,7 @@
 //! changes only when a fact names it as replaced or a move names it.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -47,7 +49,7 @@ const NOTES_BYTES: usize = 1024;
 const MEMORY_MAX: usize = 8 * 1024;
 const MAX_LINKS: usize = 256;
 /// Most sources the store takes per write.
-const MAX_SOURCES: usize = 64;
+pub(super) const MAX_SOURCES: usize = 64;
 /// Longest title, in characters, and most aliases the store takes.
 const MAX_TITLE: usize = 180;
 const MAX_ALIASES: usize = 16;
@@ -68,8 +70,8 @@ const ARCHIVE: &str = "Archived notes";
 
 /// A checked fact to keep.
 pub(super) struct Fact {
-    /// Cursor of the reply of the turn it comes from.
-    pub(super) source: i64,
+    /// Distinct reply cursors of the turns it comes from, at least one.
+    pub(super) sources: Vec<i64>,
     /// One line, without bullet or citation.
     pub(super) text: String,
     /// Subject whose document takes it; MEMORY without one.
@@ -323,7 +325,7 @@ impl Shelf {
             let until = fact.until.as_deref().or(said.until);
             let line = |lead: &str| {
                 let until = until.map_or(String::new(), |until| format!(" (until {until})"));
-                format!("{lead}{}{until} (#{})", said.text, fact.source)
+                format!("{lead}{}{until} {}", said.text, Citations(&fact.sources))
             };
             let spot = fact
                 .replaces
@@ -347,11 +349,15 @@ impl Shelf {
                 let grown = self.memory.bytes() - old.len() + new.len();
                 if over || topic.is_some() {
                     if spot.alone {
-                        let gone = self.memory.retire(spot.at, Why::Replaced(fact.source));
+                        let gone = self
+                            .memory
+                            .retire(spot.at, Why::Replaced(fact.sources.clone()));
                         self.archive("MEMORY", vec![gone]);
                     }
                 } else if (spot.alone && !indented(old)) || grown <= MEMORY_MAX {
-                    let gone = self.memory.retired(spot.at, Why::Replaced(fact.source));
+                    let gone = self
+                        .memory
+                        .retired(spot.at, Why::Replaced(fact.sources.clone()));
                     self.memory.lines[spot.at] = new;
                     self.archive("MEMORY", vec![gone]);
                     continue;
@@ -369,8 +375,8 @@ impl Shelf {
                 let at = self.topic(topic);
                 let page = &mut self.pages[at];
                 page.insert(line("- "));
-                page.sources.insert(fact.source);
-                page.point = page.point.max(Some(fact.source));
+                page.sources.extend(&fact.sources);
+                page.point = page.point.max(fact.sources.iter().copied().max());
             } else {
                 self.memory.insert(line("- "));
             }
@@ -552,12 +558,15 @@ impl Shelf {
                 .rposition(|page| page.kind == Kind::Archive);
             let at = self.open_page(found, Kind::Archive, ARCHIVE, "Replaced and expired notes");
             let today = &self.today;
+            let mut cited = note(&line).map_or_else(Vec::new, |said| self.citable(&said.cited));
             let why = match why {
                 Why::Expired => format!("Expired on {today}"),
-                Why::Replaced(by) => format!("Replaced on {today} by (#{by})"),
+                Why::Replaced(by) => {
+                    cited.extend(self.citable(&by));
+                    format!("Replaced on {today} by {}", Citations(&by))
+                }
             };
             let heading = heading.map_or(String::new(), |heading| format!(", {heading:?}"));
-            let cited = note(&line).map_or_else(Vec::new, |said| self.citable(&said.cited));
             let page = &mut self.pages[at];
             if page.lines.last().is_some_and(|last| !last.is_empty()) {
                 page.lines.push(String::new());
@@ -622,8 +631,8 @@ enum Kind {
 /// Why a note no longer holds.
 enum Why {
     Expired,
-    /// By the note with this source.
-    Replaced(i64),
+    /// By the note with these sources.
+    Replaced(Vec<i64>),
 }
 
 /// A note taken out because it no longer holds.
@@ -888,14 +897,16 @@ impl Page {
                 kept.insert(key, at);
                 continue;
             };
-            let same = note(&self.lines[first]).is_some_and(|first| first.until == said.until);
-            if same {
+            let Some(previous) = note(&self.lines[first]) else {
+                continue;
+            };
+            if previous.until == said.until {
                 gone.push((at, None));
             } else if *source >= managed[&first] {
-                gone.push((first, Some(Why::Replaced(*source))));
+                gone.push((first, Some(Why::Replaced(said.cited))));
                 kept.insert(key, at);
             } else {
-                gone.push((at, Some(Why::Replaced(managed[&first]))));
+                gone.push((at, Some(Why::Replaced(previous.cited))));
             }
         }
         gone.sort_unstable_by_key(|(at, _)| *at);
@@ -980,6 +991,22 @@ impl Page {
         self.linked = self.links.len();
         self.sources.clear();
         Ok(changed)
+    }
+}
+
+/// A note and its archive entry use the same citation group.
+struct Citations<'a>(&'a [i64]);
+
+impl fmt::Display for Citations<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("(")?;
+        for (index, source) in self.0.iter().enumerate() {
+            if index != 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "#{source}")?;
+        }
+        f.write_str(")")
     }
 }
 
@@ -1168,7 +1195,7 @@ mod tests {
 
     fn fact(source: i64, text: &str) -> Fact {
         Fact {
-            source,
+            sources: vec![source],
             text: text.to_owned(),
             topic: None,
             until: None,
@@ -1247,6 +1274,47 @@ mod tests {
             "Replaced on 2026-12-22 by (#7), from MEMORY, \"Team\":\n* Lead is  Kim (#3)\n\n\
              Replaced on 2026-12-22 by (#8), from MEMORY, \"Team\":\n* Office in Seoul"
         );
+    }
+
+    #[test]
+    fn replacing_a_note_keeps_both_sets_of_sources() {
+        let mut shelf = shelf("");
+        let mut old = fact(2, "Ships on Monday");
+        old.sources.push(3);
+        shelf.merge(&[old], &[]);
+        let line = "- Ships on Monday (#2, #3)";
+        assert_eq!(tidied(&mut shelf), line);
+
+        let mut new = fact(9, "Ships on Friday");
+        new.sources.push(6);
+        new.replaces = Some(line.to_owned());
+        new.topic = Some("Release".to_owned());
+        shelf.merge(&[new], &[]);
+        assert_eq!(shelf.memory.render(), "");
+        assert_eq!(page(&shelf, "Release"), "- Ships on Friday (#9, #6)");
+        let topic = &shelf.pages[shelf.pages.len() - 1];
+        assert_eq!(topic.sources, BTreeSet::from([6, 9]));
+        assert_eq!(topic.point, Some(9));
+        assert_eq!(
+            page(&shelf, ARCHIVE),
+            format!("Replaced on 2026-12-22 by (#9, #6), from MEMORY:\n{line}")
+        );
+        assert_eq!(shelf.pages[0].sources, BTreeSet::from([2, 3, 6, 9]));
+    }
+
+    #[test]
+    fn cleanup_checks_every_source_and_uses_the_newest_for_changed_deadlines() {
+        let newer = "- Freeze (until 2026-12-31) (#9, #2)";
+        let older = "- Freeze (until 2026-12-30) (#4, #5)";
+        let unknown = "- Private (until 2026-12-21) (#3, #500)";
+        for lines in [[newer, older, unknown], [older, newer, unknown]] {
+            let mut shelf = shelf(&lines.join("\n"));
+            assert_eq!(tidied(&mut shelf), format!("{newer}\n{unknown}"));
+            assert_eq!(
+                page(&shelf, ARCHIVE),
+                format!("Replaced on 2026-12-22 by (#9, #2), from MEMORY:\n{older}")
+            );
+        }
     }
 
     #[test]

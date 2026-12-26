@@ -40,6 +40,7 @@ async fn initialize(env: &Env) {
 async fn configure(env: &Env, bot: i64, skills: bool, steps: i64, auto_enable: bool) {
     let learning = json!({
         "memory": true, "skills": skills, "skill_steps": steps, "auto_enable": auto_enable,
+        "dream": true, "dream_hour": 3,
     });
     env.post(
         "/api/ai/learning",
@@ -713,6 +714,7 @@ async fn answered_discord_work_becomes_a_skill() {
     let switch = async |skills: bool| {
         let learning = json!({
             "memory": false, "skills": skills, "skill_steps": STEPS, "auto_enable": true,
+            "dream": true, "dream_hour": 3,
         });
         env.post(
             "/api/ai/learning",

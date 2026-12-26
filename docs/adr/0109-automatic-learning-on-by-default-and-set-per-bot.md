@@ -37,6 +37,9 @@
   the exclusion of channel conversations taken over from 0090: answered
   exchanges with people in Discord count too, under the same settings per
   bot. The text below is unchanged.
+- Superseded in part by [0160](0160-nightly-dream.md) (proposed):
+  items 2 and 7 now require six fields, including `dream` and `dream_hour`.
+  Dream also follows the memory switch in item 5.
 - Unchanged: what 0090 says about what is read, sent, checked, and written,
   the exclusions, `/thread`, and what the agent does itself with `/skill`,
   whose new skills stay disabled until enabled.
