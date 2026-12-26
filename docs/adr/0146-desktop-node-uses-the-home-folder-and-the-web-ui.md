@@ -31,6 +31,9 @@
   [0149](0149-desktop-node-starts-again-with-the-app.md) (proposed; user
   direction of the same day), in item 3 only: a node that was turned on starts
   again when the app is opened, without a new confirmation, until "Stop node".
+- Superseded in part by [0165](0165-people-and-node-controls.md) (proposed),
+  item 3 only: the desktop app draws the confirmation in a separate local
+  window instead of using an operating system alert.
 - Amended in part by:
   [0153](0153-set-up-the-screen-with-the-node-on-a-mac.md) (proposed), items 2
   and 3: on a Mac the dialog also shows what the screen still needs from macOS,

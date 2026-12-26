@@ -11,13 +11,9 @@ import { NodeStatus } from "./NodeStatus";
 import { ThemeToggle } from "./ThemeToggle";
 
 /**
- * The app-wide actions at the foot of the rail: settings and the theme,
- * with Disconnect set apart at the end. Nodes waiting for approval show as a
- * count beside Settings that opens them there. The theme stays as a shortcut
- * beside Settings, which holds it, the nodes, the paired devices, and the
- * archived chats too. The macOS and Windows apps also show the node on this
- * computer here. Changing nodes, revoking, and restoring need the engine; the
- * rest stay usable offline.
+ * The rail footer beside People. Keep the pending node count together with
+ * Settings as the controls spread out. The count opens Nodes directly.
+ * Only the macOS and Windows apps show the node on this computer.
  */
 export function Controls({
   engine,
@@ -66,47 +62,43 @@ export function Controls({
     disabled: engine.status !== "online",
   };
   return (
-    <div
-      role="group"
-      aria-label="App controls"
-      className="flex flex-wrap items-center gap-1"
-    >
-      <SettingsDialog
-        telemetry={telemetry}
-        notifications={notifications}
-        engineKey={engine.key}
-        bots={engine.bots}
-        aiRevision={aiRevision}
-        approvalsRevision={approvalsRevision}
-        permissionsRevision={permissionsRevision}
-        askingRevision={askingRevision}
-        learningRevision={learningRevision}
-        mcpRevision={mcpRevision}
-        integrationsRevision={integrationsRevision}
-        channelsRevision={channelsRevision}
-        botId={botId}
-        onAccountsChanged={onAccountsChanged}
-        theme={theme}
-        onToggleTheme={onToggleTheme}
-        nodesEngine={engine}
-        deviceProps={deviceProps}
-        tree={engine.tree}
-        changeTree={engine.changeTree}
-        online={engine.status === "online"}
-      />
-      <ThemeToggle theme={theme} onToggle={onToggleTheme} />
-      {inDesktopApp() ? <NodeStatus /> : null}
-      <span className="ml-auto">
-        <DisconnectDialog
-          node={
-            linked === undefined
-              ? null
-              : (displayLabels(devices, deviceName).get(linked.id) ??
-                deviceName(linked))
-          }
-          onDisconnect={engine.disconnect}
+    <>
+      <span className="flex items-center">
+        <SettingsDialog
+          telemetry={telemetry}
+          notifications={notifications}
+          engineKey={engine.key}
+          bots={engine.bots}
+          aiRevision={aiRevision}
+          approvalsRevision={approvalsRevision}
+          permissionsRevision={permissionsRevision}
+          askingRevision={askingRevision}
+          learningRevision={learningRevision}
+          mcpRevision={mcpRevision}
+          integrationsRevision={integrationsRevision}
+          channelsRevision={channelsRevision}
+          botId={botId}
+          onAccountsChanged={onAccountsChanged}
+          theme={theme}
+          onToggleTheme={onToggleTheme}
+          nodesEngine={engine}
+          deviceProps={deviceProps}
+          tree={engine.tree}
+          changeTree={engine.changeTree}
+          online={engine.status === "online"}
         />
       </span>
-    </div>
+      <ThemeToggle theme={theme} onToggle={onToggleTheme} />
+      {inDesktopApp() ? <NodeStatus /> : null}
+      <DisconnectDialog
+        node={
+          linked === undefined
+            ? null
+            : (displayLabels(devices, deviceName).get(linked.id) ??
+              deviceName(linked))
+        }
+        onDisconnect={engine.disconnect}
+      />
+    </>
   );
 }

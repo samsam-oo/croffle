@@ -1012,7 +1012,14 @@ export function Workspace({
               </div>
             }
           />
-          <div className="shrink-0 px-3 pt-2 safe-bottom">
+          <div
+            role="group"
+            aria-label="App controls"
+            className="
+              flex rail-controls shrink-0 items-center justify-around px-2 pt-2
+              safe-bottom
+            "
+          >
             {people.entry}
             {controls(peoplePane ? undefined : composing ? lead?.id : bot?.id)}
           </div>

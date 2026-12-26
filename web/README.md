@@ -15,7 +15,8 @@ first for a pre-existing development volume. A pairing change replaces the
 stored key for that origin; device preferences such as the theme can
 survive it. Never identify a workspace by a bot, device or session number.
 
-**People** (`/chats/people`) opens in the main pane, not a dialog.
+The friends icon beside Settings at the foot of Chats opens **People**
+(`/chats/people`) in the main pane, not a dialog.
 `GET` and `POST /api/accounts` cover the current profile, pairing and
 membership; `/api/social` covers local contacts, bot sharing and opening
 a shared chat. The app talks only to its own engine. Local and independent
@@ -195,17 +196,19 @@ with that device
 On every
 client, Settings → Devices leads from the device to its node and Settings →
 Nodes back, and revoking the device removes both. In that app, which marks
-the page with `data-croffle-desktop`, a button beside the theme at the foot of
-the chat list shows the node's state as a colored dot, green while it runs.
-Its name and tooltip say it in words, such as "Node: Running". It opens the
-dialog "Node on this computer", made of the shared UI parts and the bot access
-list of Settings, to set up, start, change, and stop the node. The node entry
-in the app's menu opens the same dialog through the event `croffle-show-node`,
+the page with `data-croffle-desktop`, the Node button at the foot of Chats
+shows this computer's state and opens its dashboard. Like the Nodes list
+and details in Settings, the dashboard puts the current state and available
+actions first. Only the desktop dashboard offers local setup, start,
+restart and stop. The Node entry in the app's menu opens the same dialog
+through the event `croffle-show-node`,
 also before the page is paired. The app gives the page four commands:
 `computer_info`, `computer_start`, `computer_stop`, and `computer_cancel`.
-Starting and cancelling wait for a confirmation of the operating system, which
-the page can neither answer nor word; `cancelled` means that the user declined
-and is no error. The page never learns the home folder's path, only
+Manual starts, restarts, access changes and removing an unfinished setup
+require a separate review window bundled with the desktop app
+([ADR 0165](../docs/adr/0165-people-and-node-controls.md), proposed).
+The page can neither word nor answer the review. `cancelled` is not an
+error. The page never learns the home folder's path, only
 `home_available` and `needs_review`, and sends only scopes and bots. The state
 comes as `data-croffle-node` with a `croffle-node` event on each change. The
 app also tells the page when its window is hidden and shown again

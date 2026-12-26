@@ -736,20 +736,30 @@ export function SettingsDialog({
         )}
       </Tooltip>
       {pending === 0 ? null : (
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-label={`${String(pending)} pending ${pending === 1 ? "node" : "nodes"}`}
-          className="px-1"
-          onClick={() => {
-            navigate("settings", NODES_ID);
-          }}
+        <Tooltip
+          label={`${String(pending)} pending ${pending === 1 ? "node" : "nodes"}`}
+          align="start"
         >
-          <Badge variant="warning">
-            <Monitor aria-hidden="true" className="size-4" />
-            {pending}
-          </Badge>
-        </Button>
+          {(trigger) => (
+            <Button
+              {...trigger}
+              variant="ghost"
+              size="icon"
+              onClick={() => {
+                navigate("settings", NODES_ID);
+              }}
+            >
+              <Badge
+                variant="warning"
+                className="
+                  min-w-5 justify-center rounded-full px-1 tabular-nums
+                "
+              >
+                {pending > 99 ? "99+" : pending}
+              </Badge>
+            </Button>
+          )}
+        </Tooltip>
       )}
       {/* Gone at once when closed, so it never names a page after that. */}
       {open ? (

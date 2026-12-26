@@ -791,7 +791,10 @@ describe("People", () => {
       return Promise.reject(new TypeError("offline"));
     });
     render(<App />);
-    await screen.findByRole("button", { name: /People.*1 pending/u });
+    const controls = within(
+      screen.getByRole("group", { name: "App controls" }),
+    );
+    await controls.findByRole("button", { name: /People.*1 pending/u });
     // The group lead is Inbox. A group is not the owner's private chat.
     expect(screen.queryByDisplayValue("Private suggestion")).toBeNull();
     await user.click(chatRow("Research", "General"));
@@ -825,7 +828,9 @@ describe("People", () => {
       return directory(path);
     });
     render(<App />);
-    await user.click(screen.getByRole("button", { name: "People" }));
+    const people = screen.getByRole("button", { name: "People" });
+    await user.click(people);
+    expect(people).toHaveAttribute("aria-current", "page");
     expect(screen.queryByRole("dialog")).toBeNull();
     const pane = within(screen.getByRole("main"));
     expect(pane.getByRole("heading", { name: "People" })).toBeVisible();

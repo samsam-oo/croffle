@@ -563,8 +563,9 @@ chats and existing rooms. It keeps the earlier People ID and name if
 present, otherwise starts as **Owner**. Its initial handle is `@owner`.
 You don't have to create a profile or set a password.
 
-Open **People** at the foot of Chats. Choose your profile to change your
-name, local `@username`, picture or status and **Save profile**. A handle
+Open **People** with the friends icon beside **Settings** at the foot of
+Chats. Choose your profile to change your name, local `@username`, picture
+or status and **Save profile**. A handle
 is 3–32 letters (`a`–`z`), digits or underscores, stored in lowercase.
 It's how friends find you here, not a way to sign in. Your profile is
 separate from what your bots remember about you in [USER](docs/documents.md#user).
@@ -1300,7 +1301,8 @@ CROFFLE_ENGINE_ORIGIN=http://127.0.0.1:8080 target/debug/croffle-native
 
 **Menu bar and tray (Mac and Windows).** The app has an icon in the Mac's menu
 bar or in the Windows notification area. Closing the window hides the app and
-ends any screen or browser view open in it; notifications go on. "Open
+ends any screen or browser view open in it; notifications go on. The first
+time, a separate croffle window explains where to find the app. "Open
 croffle" in the icon's menu brings the window back, "Quit croffle" ends the
 app. The app does not start at login. If the system gives it no icon, closing
 the window quits. Between the two is the state of the
@@ -2614,14 +2616,16 @@ The current
 version has not been verified on real macOS or Windows.
 
 1. [Pair the app](#pairing-and-operator-commands) with your engine as usual.
-2. Click the dot beside the theme button at the foot of the chat list. Its
-   tooltip says "Node: Off", as does the entry in the menu of the croffle
-   icon. Both open the same dialog, "Node on this computer".
+2. Choose **Node** at the foot of the chat list or in the croffle icon's
+   menu. Both open the same dashboard for this computer, with its current
+   state and the next action above the access settings.
 3. Turn off what you do not want. Shell, Files, Screen, Browser, and MCP are
    on, and so is "All", which stands for every bot including future ones.
    There is no folder to choose: the node uses your home folder.
-4. Choose "Allow and start", then agree in the confirmation of macOS or
-   Windows. It repeats what you allow. Without your agreement nothing changes.
+4. Choose "Allow and start". Check the server, permissions and bots in
+   croffle's separate review window. It comes with the desktop app, not
+   from the server or the operating system. Confirm only if the details
+   match. Closing the review changes nothing.
 
 > **Shell is full access.** With it, every allowed bot and every paired device
 > can do on this computer whatever you can, without asking each time unless
@@ -2629,9 +2633,7 @@ version has not been verified on real macOS or Windows.
 > through MCP are not limited to the home folder. To let bots only work with
 > files, leave just Files on.
 
-Before it starts, the dialog sums up in one line what you allow; the
-confirmation of macOS or Windows has the details. Allowed does not always mean
-available. Only for Screen on a Mac does the dialog show
+Allowed does not always mean available. For Screen on a Mac, the dashboard shows
 [what is still missing](#allow-the-screen-on-a-mac):
 
 | | Works when |
@@ -2656,9 +2658,8 @@ smaller one, run
 turn Files off here; neither helps while Shell is on. If your home folder
 cannot be used, the node does not start and the dialog offers "Try again".
 
-**Later** the same dot is green while the node runs, its tooltip names the
-state, such as "Node: Running", and clicking it opens the dialog with
-"Start node" or "Stop node". Starting it there asks for the confirmation
+**Later** the Node button shows the state, such as "Node: Running".
+Open it for "Start node" or "Stop node". Starting it there asks for confirmation
 again; stopping never does, and works while the server is out of reach. No
 other device and no bot can start it. "Quit croffle" stops it too, also when
 the page does not load. Closing the dialog, or "Cancel" after changing the
@@ -2688,7 +2689,7 @@ you start it again. "Quit croffle" alone does not turn it off for next time.
 | Take something away from another device | "Edit access" of the node in Settings → Connections → Nodes. What you did not allow on this computer stays off, whatever is granted there. |
 | Stop sharing for good | Revoke the node in Settings → Connections → Nodes. The app stays paired. |
 | Remove the computer and its node | Revoke the device in Settings → Connections → Devices, from any paired device |
-| Finish or cancel a setup that stopped halfway | Open the dialog: "Allow and start" or "Cancel setup" |
+| Finish or cancel a setup that stopped halfway | Choose "Allow and start" or "Cancel setup". Review the start or removal of the unfinished node in the desktop app. |
 
 A node set up in an earlier version with another folder, such as
 `croffle-work`, needs one review before it runs again. The dialog shows its
@@ -2716,14 +2717,18 @@ does nothing for the other:
 | Take over | Your own mouse and keyboard from another device | Accessibility for croffle |
 | Computer Use | Bots seeing and controlling the screen | Both, for CuaDriver |
 
-1. Choose "Allow" beside a row and agree. System Settings opens; turn the
-   switch on there. croffle cannot do that for you.
+1. For Live view or Take over, choose "Allow" and review the request in
+   croffle's separate window. This does not grant macOS access. Respond to
+   any macOS prompt and turn the switch on in System Settings.
 2. For Computer Use, first choose "Get Cua Driver" if it is missing. It opens
-   [Cua's installation page](https://cua.ai/docs/cua-driver/quickstart);
-   croffle installs nothing. The app has to be in `/Applications`, unmodified,
+   [Cua's installation page](https://cua.ai/docs/cua-driver/quickstart)
+   directly in your browser, without a review. croffle installs nothing.
+   The app has to be in `/Applications`, unmodified,
    and at version 0.78.0 or later. "Update Cua Driver" means that yours is
    older. Read Cua's install script before you run it: it may also connect the
    driver to other AI apps on this Mac.
+   Once installed, starting the driver to set up its permissions requires
+   a separate confirmation in croffle.
 3. Come back to croffle. The rows are checked again by themselves.
 
 You can start the node before any of this is done, and set it up later with
