@@ -867,6 +867,35 @@ timestamps ([ADR 0164](adr/0164-dream-evidence-and-ideas.md), proposed).
   disabled skill. Check schedule delivery, normal tool approvals, and
   revocation of the confirming device.
 
+### App icon badges
+
+For proposed [ADR 0170](adr/0170-unread-messages-on-app-icons.md), check
+signed iOS, Android and macOS builds. Report the OS and, on Android, the
+launcher and whether it shows a number, a dot or neither. Host tests
+cannot establish what the icon shows. On Android 7 expect alerts only.
+
+1. With notifications off or permission denied, check that new messages
+   and resume neither set a badge nor prompt. Enable notifications and
+   allow badges. Compare the icon with Chats for direct, group and shared
+   messages. Include pinned chats once; exclude archived and inaccessible
+   chats, initial history and this device's own messages. Read down to zero.
+2. With the page asleep and again with the app closed, deliver an
+   authenticated reply push. Check that it increases the estimate, unlike
+   a question, approval, generic alert or tampered push. Resume and check
+   that the live total replaces the estimate, even at zero. Start a new
+   page and check that replay does not restore the count.
+3. With a nonzero count, separately disable notifications, disconnect and,
+   where supported, switch servers. Check that each clears the count and
+   a late push from the old registration cannot restore it.
+4. On Apple devices, test with system badges off and on independently of
+   alerts. With the signed extension, repeat an authenticated reply after
+   clearing the count; it must not restore the badge. Also test live
+   updates in a local-only Mac build.
+5. On Android 8 or later check that the silent “Unread messages” notification
+   opens only the app, dismissal drops the estimate and zero removes only
+   that notification. Try disabling its channel and delivering the same
+   authenticated reply twice; the duplicate must not add to the count.
+
 ### Android pairing and push
 
 From `native/`, run `node --test android/setup.test.mjs`. After

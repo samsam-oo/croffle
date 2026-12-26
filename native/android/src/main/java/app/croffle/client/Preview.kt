@@ -58,6 +58,16 @@ internal class Preview private constructor(private val record: JSONObject) {
 
     fun encode(): String = record.toString()
 
+    /** Redelivery must neither count twice nor invalidate the first tap.
+     * Only commit this draft together with an authenticated alert's ticket. */
+    fun remember(id: String): Boolean {
+        val recent = record.optJSONArray("received") ?: JSONArray().also { record.put("received", it) }
+        for (i in 0 until recent.length()) if (recent.getString(i) == id) return false
+        if (recent.length() >= MAX_TICKETS) recent.remove(0)
+        recent.put(id)
+        return true
+    }
+
     fun issue(session: String): String {
         val ticket = randomHex(16)
         if (tickets.length() >= MAX_TICKETS) tickets.remove(0)
@@ -97,7 +107,7 @@ internal class Notice private constructor(val id: String, private val kind: Stri
     val genericBody: String
         get() = if (kind == "answer_needed") "Answer needed." else "Reply finished."
 
-    class Alert(val session: String, val title: String?, val body: String?)
+    class Alert(val session: String, val title: String?, val body: String?, val reply: Boolean)
 
     fun open(binding: String, key: String): Alert? {
         val value = sealed ?: return null
@@ -137,11 +147,12 @@ internal class Notice private constructor(val id: String, private val kind: Stri
             if (!bindingFormat.matches(request) || question.opt("mode") !is String) return null
         }
         // Older envelopes authenticated a destination without any text.
-        if (alert.isNull("title") && alert.isNull("body")) return Alert(session, null, null)
+        val reply = kind == "reply_finished"
+        if (alert.isNull("title") && alert.isNull("body")) return Alert(session, null, null, reply)
         val title = alert.opt("title") as? String ?: return null
         val body = alert.opt("body") as? String ?: return null
         if (!visible(title, 96) || !visible(body, 120)) return null
-        return Alert(session, title, body)
+        return Alert(session, title, body, reply)
     }
 
     companion object {

@@ -9,17 +9,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import java.io.IOException
-import java.security.GeneralSecurityException
-import java.security.ProviderException
-import org.json.JSONException
 import org.json.JSONObject
 
 /** Called on workers by the Firebase service and the native plugin. Use the
  * storage lock across read/modify/write and posting, so clearing the key also
  * retires in-flight previews. Only the latest plain tap waits for the page. */
 internal object Alerts {
-    private const val CHANNEL = "messages"
+    private const val LEGACY_CHANNEL = "messages"
+    private const val CHANNEL = "alerts"
+    private const val UNREAD = "unread"
     private const val PREVIEW = "preview"
     private const val OPEN = "app.croffle.client.OPEN."
     private const val TICKET = "app.croffle.client.ticket"
@@ -33,9 +31,22 @@ internal object Alerts {
         val manager = manager(context)
         val existing = manager.getNotificationChannel(CHANNEL)
         if (existing != null) return existing.importance != NotificationManager.IMPORTANCE_NONE
-        manager.createNotificationChannel(NotificationChannel(
-            CHANNEL, "Replies and questions", NotificationManager.IMPORTANCE_HIGH
-        ))
+        // Android won't change showBadge on an existing channel. Keep old
+        // alerts and their taps intact, and carry forward mute/sound choices.
+        val old = manager.getNotificationChannel(LEGACY_CHANNEL)
+        if (old?.importance == NotificationManager.IMPORTANCE_NONE) return false
+        val alerts = NotificationChannel(
+            CHANNEL, "Chat alerts", old?.importance ?: NotificationManager.IMPORTANCE_HIGH
+        )
+        if (old != null) {
+            alerts.setSound(old.sound, old.audioAttributes)
+            alerts.vibrationPattern = old.vibrationPattern
+            alerts.enableVibration(old.shouldVibrate())
+            alerts.lightColor = old.lightColor
+            alerts.enableLights(old.shouldShowLights())
+        }
+        alerts.setShowBadge(false)
+        manager.createNotificationChannel(alerts)
         return true
     }
 
@@ -58,8 +69,12 @@ internal object Alerts {
     fun clear(context: Context) {
         synchronized(Secrets) {
             pending = null
-            Secrets.write(context, PREVIEW, null)
             val manager = manager(context)
+            try {
+                Secrets.write(context, PREVIEW, null)
+            } finally {
+                manager.cancel(UNREAD, 1)
+            }
             for (notice in manager.activeNotifications) {
                 if (notice.tag?.startsWith(OPEN) == true) manager.cancel(notice.tag, notice.id)
             }
@@ -72,25 +87,57 @@ internal object Alerts {
         return Preview.restore(saved).takeIf { it.matches(active.origin, active.binding) }
     }
 
-    /** Failure to authenticate a preview or securely save its destination
-     * leaves a generic notice. An unreadable registration never reaches here. */
-    private fun prepare(context: Context, active: Registration, notice: Notice, intent: Intent): Notice.Alert? {
-        try {
-            val preview = current(context, active) ?: return null
-            val alert = notice.open(preview.binding, preview.key) ?: return null
-            val ticket = preview.issue(alert.session)
-            Secrets.write(context, PREVIEW, preview.encode())
-            intent.putExtra(TICKET, ticket)
-            return alert
-        } catch (_: IOException) {
-            return null
-        } catch (_: GeneralSecurityException) {
-            return null
-        } catch (_: ProviderException) {
-            return null
-        } catch (_: JSONException) {
-            return null
+    /** Android 8+ launchers derive badges from active notifications. Keep a
+     * single silent count, independent of the alerts and their tap tickets. */
+    fun setUnreadCount(context: Context, count: Long) {
+        if (Build.VERSION.SDK_INT < 26) return
+        val manager = manager(context)
+        synchronized(Secrets) {
+            if (count == 0L || !manager.areNotificationsEnabled() ||
+                registration(context) == null || !ensureChannel(context)
+            ) {
+                manager.cancel(UNREAD, 1)
+                return
+            }
+            postUnread(context, manager, count)
         }
+    }
+
+    private fun postUnread(context: Context, manager: NotificationManager, count: Long) {
+        if (Build.VERSION.SDK_INT < 26) return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        var channel = manager.getNotificationChannel(UNREAD)
+        if (channel == null) {
+            val unread = NotificationChannel(UNREAD, "Unread messages", NotificationManager.IMPORTANCE_LOW)
+            unread.setShowBadge(manager.getNotificationChannel(LEGACY_CHANNEL)?.canShowBadge() != false)
+            unread.setSound(null, null)
+            unread.enableVibration(false)
+            manager.createNotificationChannel(unread)
+            channel = manager.getNotificationChannel(UNREAD)
+        }
+        if (channel == null || !channel.canShowBadge() || channel.importance == NotificationManager.IMPORTANCE_NONE) {
+            manager.cancel(UNREAD, 1)
+            return
+        }
+        val open = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val click = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE)
+        val number = count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val summary = NotificationCompat.Builder(context, UNREAD)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle(if (number == 1) "1 unread message" else "$number unread messages")
+            .setNumber(number)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setContentIntent(click)
+            .setAutoCancel(true)
+            .setShowWhen(false)
+            .setLocalOnly(true)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .build()
+        manager.notify(UNREAD, 1, summary)
     }
 
     fun receive(context: Context, data: Map<String, String>) {
@@ -101,14 +148,24 @@ internal object Alerts {
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
         synchronized(Secrets) {
+            if (CrofflePlugin.foreground) return
             val active = registration(context) ?: return
             if (!ensureChannel(context)) return
-            // No URL, text, key or destination in the intent. Distinct actions
-            // keep alerts independent, replacing a redelivery of the same ID.
+            // No URL, text, key or destination in the intent.
             val tag = OPEN + notice.id
             val intent = Intent(context, MainActivity::class.java).setAction(tag)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            val alert = prepare(context, active, notice, intent)
+            // An unreadable or unauthenticated preview gets generic text
+            // but no route or count. A duplicate keeps the original alert.
+            val alert = accessStore {
+                val preview = current(context, active) ?: return@accessStore null
+                if (!preview.remember(notice.id)) return
+                val opened = notice.open(preview.binding, preview.key) ?: return@accessStore null
+                val ticket = preview.issue(opened.session)
+                Secrets.write(context, PREVIEW, preview.encode())
+                intent.putExtra(TICKET, ticket)
+                opened
+            }
             val click = PendingIntent.getActivity(context, 0, intent,
                 PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
             val body = alert?.body ?: notice.genericBody
@@ -124,6 +181,12 @@ internal object Alerts {
                 .setOnlyAlertOnce(true)
                 .build()
             manager.notify(tag, 1, notification)
+            if (Build.VERSION.SDK_INT >= 26 && alert?.reply == true && !CrofflePlugin.foreground) {
+                // The OS keeps the estimate through process death. Dismissing
+                // it drops the estimate; the next page total always replaces it.
+                val previous = manager.activeNotifications.firstOrNull { it.tag == UNREAD }
+                postUnread(context, manager, (previous?.notification?.number ?: 0) + 1L)
+            }
         }
     }
 

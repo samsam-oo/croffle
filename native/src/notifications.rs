@@ -188,8 +188,11 @@ pub trait Phone: Sync {
         binding: &str,
     ) -> impl Future<Output = Result<Option<String>, Failure>> + Send;
 
-    /// Forgets the extension key and any tap awaiting a page.
+    /// Forgets the extension key, pending taps and the app icon's count.
     fn clear_preview(&self) -> impl Future<Output = Result<(), Failure>> + Send;
+
+    /// Replaces the app icon's count without asking for permission. Zero clears it.
+    fn set_unread_count(&self, count: u32) -> impl Future<Output = Result<(), Failure>> + Send;
 
     /// Removes and returns the oldest tap or typed response.
     fn take_open(&self) -> impl Future<Output = Result<Option<Open>, Failure>> + Send;
@@ -516,6 +519,9 @@ pub struct Notifications<P> {
     serial: Mutex<()>,
     /// Tells running and waiting actions that notifications are turned off.
     stopped: Notify,
+    /// Disconnect must order its clear after any in-flight badge write, but
+    /// cannot wait for `serial`: a gateway revocation may be in progress.
+    badge_blocked: Mutex<bool>,
 }
 
 impl<P: Phone> Notifications<P> {
@@ -525,6 +531,7 @@ impl<P: Phone> Notifications<P> {
             gateway,
             serial: Mutex::new(()),
             stopped: Notify::new(),
+            badge_blocked: Mutex::new(false),
         }
     }
 
@@ -595,6 +602,25 @@ impl<P: Phone> Notifications<P> {
         .await
     }
 
+    /// Only this engine's opt-in, including a local-only Mac choice, can put
+    /// a count on the icon. Clearing also works with a locked credential store.
+    pub async fn set_unread_count(&self, engine: &EngineOrigin, count: u32) -> Result<(), Failure> {
+        // Dropping the bridge future cannot cancel a write sent to the OS.
+        // Let teardown clear the icon after that write finishes.
+        let _serial = self.serial.lock().await;
+        if count == 0 {
+            return self.phone.set_unread_count(0).await;
+        }
+        if !self.load(engine).await?.enabled() {
+            return Err(Failure::Denied);
+        }
+        let blocked = self.badge_blocked.lock().await;
+        if *blocked {
+            return Err(Failure::Denied);
+        }
+        self.phone.set_unread_count(count).await
+    }
+
     /// Check against the native opt-in before the page sees even a chat
     /// number or the user's words. The page independently checks the current
     /// paired device. Entries of another pairing are dropped unseen; a
@@ -628,8 +654,11 @@ impl<P: Phone> Notifications<P> {
 
     /// Disconnect clears the key even when the gateway request to disable
     /// notifications is still in flight or the registration record is lost.
+    /// No stale page can put its count back before a new opt-in.
     pub async fn disconnect(&self) -> Result<(), Failure> {
         self.stopped.notify_waiters();
+        let mut blocked = self.badge_blocked.lock().await;
+        *blocked = true;
         self.phone.clear_preview().await
     }
 
@@ -680,6 +709,9 @@ impl<P: Phone> Notifications<P> {
         }
         self.check(gateway)?;
         let send_token = self.remote_token(&mut record, action, now).await?;
+        if action == Action::Enable {
+            *self.badge_blocked.lock().await = false;
+        }
         Ok(Settings {
             send_token: Some(send_token),
             local: false,
@@ -933,6 +965,9 @@ impl<P: Mac> Notifications<P> {
                 self.save(&record)?;
             }
             let _ = self.revoke_retired(&mut record).await;
+            if action == Action::Enable {
+                *self.badge_blocked.lock().await = false;
+            }
             Ok(Settings {
                 send_token: None,
                 local: true,
@@ -980,11 +1015,13 @@ mod tests {
         /// Lets `proof` wait forever, announcing it through `waiting`.
         push_lost: AtomicBool,
         waiting: Notify,
+        revoke_pending: AtomicBool,
     }
 
     #[derive(Default)]
     struct State {
         denied: bool,
+        unread_count: u32,
         presented: Vec<Alert>,
         preview: Option<(String, String)>,
         pending: VecDeque<Open>,
@@ -1088,6 +1125,9 @@ mod tests {
         }
 
         async fn request(&self, request: Request) -> Result<Response, Failure> {
+            if request.method == "DELETE" && self.revoke_pending.load(Ordering::Relaxed) {
+                return std::future::pending().await;
+            }
             let mut state = self.state();
             let path = request
                 .url
@@ -1167,6 +1207,15 @@ mod tests {
             let mut state = self.state();
             state.preview = None;
             state.pending.clear();
+            state.unread_count = 0;
+            Ok(())
+        }
+
+        async fn set_unread_count(&self, count: u32) -> Result<(), Failure> {
+            if count != 0 {
+                self.permission(false).await?;
+            }
+            self.state().unread_count = count;
             Ok(())
         }
 
@@ -1986,6 +2035,82 @@ mod tests {
         ] {
             assert_eq!(shown(refused.clone()), None, "{refused}");
         }
+    }
+
+    #[test]
+    fn unread_count_needs_opt_in_but_clearing_needs_no_permission_or_store() {
+        let phone = phone();
+        let app = app(&phone);
+        let set = |count| block_on(app.notifications.set_unread_count(&app.engine, count));
+        assert_eq!(set(4), Err(Failure::Denied));
+        run(&app, Action::Enable, NOW).expect("enable");
+        set(4).expect("badge");
+        assert_eq!(phone.state().unread_count, 4);
+        phone.state().denied = true;
+        assert_eq!(set(2), Err(Failure::Denied));
+        phone.state().keychain_locked = true;
+        set(0).expect("clear even when locked");
+        assert_eq!(phone.state().unread_count, 0);
+        assert_eq!(phone.state().asked, 1);
+    }
+
+    #[test]
+    fn disconnect_clears_the_badge_without_waiting_for_a_gateway_revocation() {
+        let phone = phone();
+        let app = app(&phone);
+        run(&app, Action::Enable, NOW).expect("enable");
+        phone.state().unreachable = vec!["DELETE /v1/notifications/registrations"];
+        run(&app, Action::Enable, NOW).expect("replace registration offline");
+        let notifications = &app.notifications;
+        block_on(notifications.set_unread_count(&app.engine, 2)).expect("badge");
+
+        // On launch, adoption retries revoking the first registration. Its
+        // gateway request stalls, but every local operation here is ready.
+        phone.revoke_pending.store(true, Ordering::Relaxed);
+        block_on(async {
+            tokio::select! {
+                biased;
+                () = notifications.adopt(&app.engine) => panic!("expected pending revocation"),
+                result = notifications.disconnect() => result.expect("disconnect"),
+                () = std::future::ready(()) => panic!("disconnect waited for the gateway"),
+            }
+        });
+        assert_eq!(phone.state().unread_count, 0);
+        assert_eq!(
+            block_on(notifications.set_unread_count(&app.engine, 3)),
+            Err(Failure::Denied)
+        );
+    }
+
+    #[test]
+    fn local_mac_badge_cannot_be_restored_after_disable_disconnect_or_server_change() {
+        let phone = phone();
+        let mac = Notifications::new(&phone, None);
+        let engine = app(&phone).engine;
+        let other = EngineOrigin::parse("https://other.example.com").expect("engine");
+        let run = |action| block_on(mac.run_mac(&engine, action, "", NOW));
+        let set = |count| block_on(mac.set_unread_count(&engine, count));
+        run(Action::Enable).expect("local");
+        set(5).expect("badge");
+        run(Action::Disable).expect("disable");
+        assert_eq!(set(6), Err(Failure::Denied));
+        assert_eq!(phone.state().unread_count, 0);
+
+        run(Action::Enable).expect("local");
+        set(2).expect("badge");
+        block_on(mac.disconnect()).expect("disconnect");
+        assert_eq!(set(3), Err(Failure::Denied));
+        assert_eq!(phone.state().unread_count, 0);
+
+        run(Action::Enable).expect("local");
+        set(1).expect("badge");
+        block_on(mac.adopt(&other));
+        assert_eq!(
+            block_on(mac.set_unread_count(&other, 1)),
+            Err(Failure::Denied)
+        );
+        assert_eq!(phone.state().unread_count, 0);
+        assert!(phone.state().requests.is_empty());
     }
 
     #[test]

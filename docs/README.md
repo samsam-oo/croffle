@@ -186,7 +186,8 @@ an MCP server by asking the bot in Discord or Slack, with approval and
 sign-in in the app (not run against either), and an
 optional [notification](../README.md#notifications-optional) for a finished
 reply, waiting question, or waiting approval (live on Mac and in HTTP tabs, Apple push on
-iPhone and for a closed Mac app, Web Push in HTTPS browsers; automatic
+iPhone and for a closed Mac app, FCM on Android, Web Push in HTTPS browsers;
+unread badges on iOS, Android and macOS app icons where supported; automatic
 previews and a click to open the chat; a reply or the answer to a simple
 question typed right in a Mac alert or an HTTP tab's notice; not verified on real
 devices or push services), and images in chat, several at once, sent to the AI and shown by it
@@ -388,6 +389,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0165](adr/0165-people-and-node-controls.md) | People and Node controls | proposed; People beside Settings and a Node redesign including alerts requested 2026-12-26; separate app-owned review window drafted; supersedes 0146 item 3 in part |
 | [0166](adr/0166-bot-profile-and-memory-browser.md) | Bot profile and memory browser | proposed; private profile and memory browsing requested 2026-12-26; identity editing, map, sources, revisions, read-only skills and Forget drafted; supersedes 0031, 0039, 0060, 0090 and 0109 in part and extends 0164 |
 | [0169](adr/0169-unread-messages-on-folders.md) | Unread messages on folders | proposed; replaces the chat count in 0126 item 3 with the unread message total |
+| [0170](adr/0170-unread-messages-on-app-icons.md) | Unread messages on app icons | proposed; per-page Chats total on iOS, Android and macOS, with a best-effort estimate from authenticated reply pushes |
 
 
 ## Adding an ADR

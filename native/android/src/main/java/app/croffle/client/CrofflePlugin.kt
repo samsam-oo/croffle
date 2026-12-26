@@ -114,6 +114,12 @@ class CrofflePlugin(activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun setUnreadCount(invoke: Invoke) = stored(invoke) {
+        Alerts.setUnreadCount(context, invoke.getArgs().getLong("count"))
+        invoke.resolve()
+    }
+
+    @Command
     fun clearPreview(invoke: Invoke) = stored(invoke) {
         Alerts.clear(context)
         invoke.resolve()
@@ -173,7 +179,7 @@ class CrofflePlugin(activity: Activity) : Plugin(activity) {
 }
 
 // Neither IPC nor the OS log may see store errors, untrusted extras or secret values.
-internal inline fun <T : Any> accessStore(work: () -> T): T? = try {
+internal inline fun <T> accessStore(work: () -> T): T? = try {
     work()
 } catch (_: IOException) {
     null

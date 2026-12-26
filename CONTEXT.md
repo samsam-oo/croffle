@@ -159,8 +159,8 @@ tied to a single bot: one node holds separate sessions for several bots.
     system's window buttons (directed by the owner on 2026-12-22).
     For notifications the shell offers `macos_notifications` and
     `macos_notify` on Mac, `ios_notifications` on iPhone,
-    `android_notifications` on Android, and `notification_key` and
-    `notification_open` on all three (below).
+    `android_notifications` on Android, and `notification_key`,
+    `notification_open` and `set_unread_count` on all three (below).
     iOS also has two commands, `ios_theme` and `ios_haptic`, that match the area
     around the page and the keyboard to the page's theme and play one of
     four haptics; on iOS the shell also removes the
@@ -1496,7 +1496,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   used only for chats without a message among the events the app
   holds. In both views a badge counts finished replies and other devices'
   messages that came in while the chat was not being read, since the page
-  was opened; the counts are neither stored nor shared between devices.
+  was opened; per-chat counts stay in page memory and are not shared
+  between devices.
   Open and closed folders show the total unread messages in the chats
   listed inside, not the number of chats (proposed
   [0169](docs/adr/0169-unread-messages-on-folders.md)).
@@ -2409,6 +2410,15 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
   a waiting approval of any turn, not for reminders themselves, nor otherwise
   for bot assignments or channel conversations.
+  - **App icons** (proposed [0170](docs/adr/0170-unread-messages-on-app-icons.md)):
+    on iOS, Android and macOS, with notifications enabled and system
+    permission, the badge uses the unread total for accessible, unarchived
+    direct chats, group chats and shared rooms. While the page sleeps or
+    is closed, delivered authenticated reply pushes can increase the
+    estimate. On resume the page replaces it; a new page starts at zero.
+    Android 8 or later requires an active “Unread messages” notification
+    and may show only a dot. Older Android versions have alerts only.
+    Real-device badge behavior is unverified.
   - An approval alert says "Approval needed" and names the bot, never the
     action, and only leads to the request: to its chat, or for one from
     Discord or Slack to "Channel approvals" (session `0`; the hidden chat's
@@ -2948,6 +2958,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Device management in the app | proposed | Implemented in M4 as a default ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): any active device lists devices and revokes any of them, itself included. Whether every device should hold that power is open. |
 | Device list details and removal on revoke | proposed | Directed by the owner on 2026-12-20 ([0042](docs/adr/0042-device-list-details.md)): details that tell devices apart, such as an IP address or device information; a cleaner Devices list; revoked devices not listed at all and deleted from the database. Drafted, not owner-approved: the added fields and writing them at pairing and at each authenticated `/ws` or `/node` connection, the fixed client labels, keeping only the latest values, the number-only `croffle.actors` table for history, idempotent revoke of a removed number, migration `0023` deleting earlier revoked rows, turning an older engine's revoke into deletion, the `{"id"}` revoke answer, the CLI output, and the layout. Whether every device should see the others' addresses is open. |
 | Android native shell | proposed | Owner-approved direction: fail closed without a secure store (2026-12-20), implement Android pairing and push (2026-12-26). Drafted: Android Keystore, fixed HTTPS engine, data-only FCM through the notification gateway ([0161](docs/adr/0161-android-pairing-and-push.md)). No real Android verification. |
+| Unread messages on app icons | proposed | Requested for iOS, Android and macOS on 2026-12-26 ([0170](docs/adr/0170-unread-messages-on-app-icons.md)). Drafted: use the device's notification choice, the page's total and a temporary estimate from authenticated reply pushes. No engine read positions. |
 | Pairing request kind | proposed | `POST /api/pair` takes exactly `{"token","kind"}` with `kind` `device` or `node`, mandatory, no aliases or compatibility mode. A token of the other kind gets the same `401` as an invalid one, counts against the rate limits, stays unused, and creates no credential; clients still check the returned kind ([0020](docs/adr/0020-pairing-request-expected-kind.md)). Pre-release breaking change shipped with every client at once; awaiting owner acceptance. |
 | Stored device key lifetime | open | Device keys persist until revoked; expiry, rotation, or a local unlock before use are not decided ([0007](docs/adr/0007-pairing-and-authentication.md)). |
 | M5 services | proposed | Defaults used by the M5 code ([0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md)). Directed by the owner on 2026-12-20: no inbound webhooks or history polling (Slack Socket Mode, Discord Gateway, Telegram long polling, bounded reconnects); replies and reactions to the linked room allowed by default, approval only for risky text; unknown targets fail closed; channel text never causes actions, messages, or AI instructions; one linked room per platform, with a risky approval bound to that room across restarts and room changes. Approved as defaults: the optional OLLO login and generic approval push (removed since, see Phone notifications), and telemetry preselected on with nothing sent before the first answer or without an operator-set endpoint. Since 2026-12-20 replies and reactions are sent only by the AI agent ([0023](docs/adr/0023-agent-channel-tools.md)), and the default egress, telemetry storage, and channel settings of [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md) apply. The ADR is not accepted. |

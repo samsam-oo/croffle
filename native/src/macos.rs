@@ -91,6 +91,10 @@ impl Mac for MacPlugin {
 }
 
 impl Phone for MacPlugin {
+    async fn set_unread_count(&self, count: u32) -> Result<(), Failure> {
+        perform(Operation::Unread(count)).await
+    }
+
     async fn push_token(&self, ask: bool) -> Result<PushToken, Failure> {
         let (answer, token) = call(Operation::Token(ask), String::new()).await?;
         let environment = match answer {

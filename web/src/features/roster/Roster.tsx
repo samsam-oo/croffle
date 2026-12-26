@@ -74,7 +74,7 @@ import { TreeDialogs, type TreeDialog } from "./TreeDialogs";
 import { LiftedRow, TreeRow, type QuickEvent } from "./TreeRow";
 import { useCompactChats } from "./useCompactChats";
 import { useTreeDrag } from "./useTreeDrag";
-import { useUnread } from "./useUnread";
+import { useUnread, useUnreadBadge } from "./useUnread";
 
 /** How long a notice stays that leaves nothing to do. */
 const BRIEF_MS = 3000;
@@ -190,6 +190,7 @@ export function Roster({
   selectedId,
   shared,
   readingId = selectedId,
+  appBadge,
   asking = NO_CHATS,
   selectedRef,
   searchRef,
@@ -215,6 +216,7 @@ export function Roster({
   };
   /** The chat whose messages are on screen, by default the open one. */
   readonly readingId?: number | null | undefined;
+  readonly appBadge?: boolean | undefined;
   /** The chats where a bot's question waits for an answer. */
   readonly asking?: ReadonlySet<number> | undefined;
   /** Receives the open chat's row, to return focus to it. */
@@ -310,6 +312,7 @@ export function Roster({
     () => explore(tree, bots, states),
     [tree, bots, states],
   );
+  useUnreadBadge(appBadge, explorer.chats, unread, shared?.threads);
   const names = useMemo(
     () => new Map(bots.map((bot) => [bot.id, bot.name])),
     [bots],

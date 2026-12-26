@@ -12,8 +12,8 @@
 //! one that shows and helps to allow what the screen needs,
 //! on iOS two that match the window to the page's theme and play a haptic,
 //! and on Apple platforms and Android commands for registration, sharing a
-//! preview key with the engine, and taking a notification tap or, on Mac,
-//! a response typed in a notification.
+//! preview key with the engine, setting the app icon's unread count, and
+//! taking a notification tap or, on Mac, a response typed in a notification.
 //! All require the main window showing the engine origin.
 //!
 //! On macOS and Windows the app stays in the menu bar or tray, and the page
@@ -98,7 +98,11 @@ const COMMANDS: [&str; 6] = [
 const SERVER_PERMISSIONS: [&str; 2] = ["allow-show-server-setup", "allow-server-ready"];
 
 #[cfg(any(target_vendor = "apple", target_os = "android"))]
-const NOTIFICATION_PERMISSIONS: [&str; 2] = ["allow-notification-key", "allow-notification-open"];
+const NOTIFICATION_PERMISSIONS: [&str; 3] = [
+    "allow-notification-key",
+    "allow-notification-open",
+    "allow-set-unread-count",
+];
 
 /// The permissions of the launcher.
 #[cfg(target_vendor = "apple")]
@@ -722,6 +726,18 @@ async fn macos_notify(
     while_open(&caller, work).await
 }
 
+/// Reconciles the app icon with the Chats list, including after a wake.
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
+#[tauri::command]
+async fn set_unread_count(
+    caller: EngineCaller,
+    notifications: State<'_, NativeNotifications>,
+    count: u32,
+) -> Result<(), &'static str> {
+    let work = notifications.set_unread_count(&caller.0.engine().origin, count);
+    while_open(&caller, work).await
+}
+
 /// The preview key goes only to the active engine, never the launcher.
 #[cfg(any(target_vendor = "apple", target_os = "android"))]
 #[tauri::command]
@@ -920,6 +936,8 @@ fn start() -> Result<(), String> {
             notification_key,
             #[cfg(any(target_vendor = "apple", target_os = "android"))]
             notification_open,
+            #[cfg(any(target_vendor = "apple", target_os = "android"))]
+            set_unread_count,
             #[cfg(target_os = "android")]
             android_notifications,
             #[cfg(target_os = "ios")]

@@ -11,6 +11,10 @@ private struct HapticArgs: Decodable {
   let kind: Haptic
 }
 
+private struct UnreadArgs: Decodable {
+  let count: UInt32
+}
+
 private struct KeyAnswer: Encodable {
   let key: String?
 }
@@ -70,6 +74,21 @@ class CroffleIosPlugin: Plugin {
         invoke.resolve()
       } else {
         invoke.reject("not played")
+      }
+    }
+  }
+
+  @objc public func setUnreadCount(_ invoke: Invoke) {
+    guard let args = try? invoke.parseArgs(UnreadArgs.self) else {
+      invoke.reject("invalid")
+      return
+    }
+    Task { @MainActor in
+      do {
+        try await push.setUnreadCount(args.count)
+        invoke.resolve()
+      } catch {
+        invoke.reject("unavailable")
       }
     }
   }

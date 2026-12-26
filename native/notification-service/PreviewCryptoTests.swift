@@ -62,6 +62,7 @@ private enum PreviewCryptoTests {
 
     let missing = try file.read()
     precondition(missing == nil && file.clear())
+    try badges(in: file)
     let first = try key(binding, "https://a.example")
     let again = try key(binding, "https://a.example")
     precondition(first.utf8.count == 64 && again == first)
@@ -145,6 +146,13 @@ private enum PreviewCryptoTests {
 
   /// Seals and opens an alert as a push would carry it.
   private static func open(_ kind: String, _ extra: [String: Any]) throws -> PreviewAlert? {
+    let info = try envelope(kind, extra, id: id)
+    return PreviewCrypto.open(info, binding: binding, key: key)
+  }
+
+  private static func envelope(
+    _ kind: String, _ extra: [String: Any], id: String
+  ) throws -> [String: String] {
     var fields: [String: Any] = ["session_id": "7", "binding": binding, "kind": kind]
     fields.merge(extra) { _, new in new }
     var data = try JSONSerialization.data(withJSONObject: fields)
@@ -154,8 +162,49 @@ private enum PreviewCryptoTests {
     let encoded = box.combined!.base64EncodedString()
       .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
       .replacingOccurrences(of: "=", with: "")
-    let info = ["kind": kind, "id": id, "sealed": "v1." + encoded]
-    return PreviewCrypto.open(info, binding: binding, key: key)
+    return ["kind": kind, "id": id, "sealed": "v1." + encoded]
+  }
+
+  private static func badges(in file: PreviewFile) throws {
+    var record = Data(binding.utf8)
+    record.append(Data(count: 32))
+    key.withUnsafeBytes { record.append(contentsOf: $0) }
+    try file.write(record)
+    func deliver(_ info: [String: String]) -> UNMutableNotificationContent {
+      let content = UNMutableNotificationContent()
+      content.userInfo = info
+      file.updateBadge(.push(content))
+      return content
+    }
+    let text = ["title": "Ada", "body": "Done"]
+    let first = try envelope("reply_finished", text, id: id)
+    let second = try envelope("reply_finished", text, id: String(repeating: "b", count: 64))
+    let third = try envelope("reply_finished", text, id: String(repeating: "c", count: 64))
+    let question = try envelope("answer_needed", text, id: id)
+    let approval = try envelope("answer_needed", ["approval": true], id: id)
+    file.updateBadge(.page(4))
+    precondition(deliver(question).badge == nil && deliver(approval).badge == nil)
+    var forged = question
+    forged["kind"] = "reply_finished"
+    precondition(deliver(forged).badge == nil)
+    let shown = deliver(first)
+    precondition(shown.badge == 5 && shown.categoryIdentifier == "croffle.reply")
+    precondition(deliver(first).badge == nil && deliver(second).badge == 6)
+    file.updateBadge(.page(0))
+    precondition(deliver(first).badge == nil && deliver(third).badge == 1)
+
+    // Removal and replacement can't import an earlier total or authorize
+    // the old sender, even if the new server chose the same binding.
+    precondition(file.clear() && deliver(first).badge == nil)
+    record[95] ^= 1
+    try file.write(record)
+    precondition(deliver(first).badge == nil)
+    record[95] ^= 1
+    try file.write(record)
+    precondition(deliver(first).badge == 1)
+    file.updateBadge(.page(.max))
+    precondition(deliver(second).badge == NSNumber(value: UInt32.max))
+    precondition(file.clear())
   }
 
   private static func routingWithoutPreview() throws {

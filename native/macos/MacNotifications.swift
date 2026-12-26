@@ -41,6 +41,9 @@ extension PushNotifications {
     switch operation {
     case .Permission(let ask):
       return (try await authorized(ask: ask) ? .Done : .Denied, "")
+    case .Unread(let count):
+      try await setUnreadCount(count)
+      return (.Done, "")
     case .Token(let ask):
       let result = try await token(ask: ask)
       guard let token = result.token, let environment = result.environment else {

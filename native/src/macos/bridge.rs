@@ -25,6 +25,7 @@ impl MainWindow {
 pub mod ffi {
     enum NotificationOperation {
         Permission(bool),
+        Unread(u32),
         Token(bool),
         ExpectProof,
         Proof,

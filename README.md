@@ -799,8 +799,9 @@ its text (proposed
 [ADR 0103](docs/adr/0103-compact-mode-for-the-chat-list.md)). The choice is
 remembered on this browser or device only. In both views a badge counts
 the bots' new replies, and messages from your other devices, that came in
-since you opened the page; opening the chat clears it. Nothing is counted
-while the page is closed, and a reload starts again at none.
+since you opened the page; opening the chat clears it. A reload starts
+again at none. The [app icon](#notifications-optional) can also show an
+estimate while the app is closed.
 An open or closed folder shows the total unread messages in the chats
 listed inside it, excluding pinned and archived chats. The badge disappears
 when there’s nothing left to read.
@@ -1603,6 +1604,27 @@ without a chat destination can only bring you back to croffle.
 | [Android app](#android) | Firebase Cloud Messaging (FCM) through the gateway while the app is in the background. No push for an event acknowledged in time by this device. |
 | Browser over `https://` | Web Push, even with the tab closed if the browser and system support it. No croffle gateway needed. |
 | Browser over `http://`, **including localhost** | Only a notice inside an open, connected tab. No system permission or alert, and no catch-up notices when you reconnect. |
+
+**App icon badges.** With notifications on and badges allowed by the
+system, the iPhone, Android and Mac apps use the total unread messages in
+Chats, including group chats and shared rooms. Reading a chat reduces the
+total. Turning off notifications, disconnecting or changing servers clears
+it. On Android 8 or later the count needs a silent “Unread messages”
+notification. Tapping it opens the app, not a chat. Dismissing it drops
+the estimate until another reply arrives or the page updates the count.
+Your launcher may show only a dot or no badge at all. Earlier Android
+versions still receive alerts but have no unread badge.
+
+While the app sleeps or is closed, only authenticated reply alerts that
+reach the device can add to the estimate, not questions or approvals.
+When the page resumes, its own total replaces the estimate. A fresh page
+starts at zero. Unread counts do not sync between devices.
+
+On iPhone and Mac, check **Badges** in system notification settings,
+especially if you enabled alerts before upgrading. A Mac with local
+alerts alone can show the live count. For a background estimate on
+either platform you need the signed notification extension and encrypted
+previews described below. Generic pushes do not count.
 
 **Reply or answer from the alert** (proposed
 [ADR 0139](docs/adr/0139-notification-quick-actions.md)):

@@ -140,6 +140,7 @@ final class PushNotifications: NSObject, UNUserNotificationCenterDelegate {
   private var appDelegate: NativeDelegate?
   /// A permission prompt can outlast the setting or server that requested it.
   private var generation = 0
+  private var pageUnread: UInt32?
 
   init(onOpen: ((_ show: Bool) -> Void)? = nil) {
     self.onOpen = onOpen
@@ -161,14 +162,46 @@ final class PushNotifications: NSObject, UNUserNotificationCenterDelegate {
     var status = await center.notificationSettings().authorizationStatus
     guard current == generation else { throw Unavailable() }
     if status == .notDetermined && ask {
-      _ = try await center.requestAuthorization(options: [.alert, .sound])
+      _ = try await center.requestAuthorization(options: [.alert, .sound, .badge])
       status = await center.notificationSettings().authorizationStatus
     }
     guard current == generation else { throw Unavailable() }
+    return Self.allowed(status)
+  }
+
+  private static func allowed(_ status: UNAuthorizationStatus) -> Bool {
     #if os(iOS)
       if status == .ephemeral { return true }
     #endif
     return status == .authorized || status == .provisional
+  }
+
+  /// The shell checks the device opt-in. Badge permission is independent
+  /// of alerts; never request it here, including after a settings change.
+  func setUnreadCount(_ count: UInt32) async throws {
+    let current = generation
+    let center = UNUserNotificationCenter.current()
+    let settings = await center.notificationSettings()
+    guard current == generation else { throw Unavailable() }
+    let allowed = Self.allowed(settings.authorizationStatus) && settings.badgeSetting == .enabled
+    let value = allowed ? count : 0
+    pageUnread = value
+    PreviewCrypto.updateBadge(.page(value))
+    if #available(iOS 16, macOS 13, *) {
+      try await center.setBadgeCount(Int(value))
+    } else {
+      legacyBadge(value)
+    }
+  }
+
+  private func legacyBadge(_ count: UInt32) {
+    #if os(macOS)
+      application.dockTile.badgeLabel = count == 0 ? nil : String(count)
+    #else
+      if application.applicationIconBadgeNumber != Int(count) {
+        application.applicationIconBadgeNumber = Int(count)
+      }
+    #endif
   }
 
   /// Ask for the current token on every sync, as Apple recommends.
@@ -209,9 +242,18 @@ final class PushNotifications: NSObject, UNUserNotificationCenterDelegate {
   }
 
   func clearPreview() throws {
+    generation += 1
+    pageUnread = nil
     pending.clear()
-    UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-    guard PreviewCrypto.clear() else { throw Unavailable() }
+    let cleared = PreviewCrypto.clear()
+    let center = UNUserNotificationCenter.current()
+    center.removeAllDeliveredNotifications()
+    if #available(iOS 16, macOS 13, *) {
+      center.setBadgeCount(0, withCompletionHandler: nil)
+    } else {
+      legacyBadge(0)
+    }
+    guard cleared else { throw Unavailable() }
   }
 
   /// One at a time, until nil.
@@ -252,6 +294,15 @@ final class PushNotifications: NSObject, UNUserNotificationCenterDelegate {
   ) {
     if let challenge = Challenge(notification.request.content.userInfo) {
       DispatchQueue.main.async { self.receive(challenge) }
+    }
+    // A late push can run the extension even for a foreground app. We
+    // suppress its badge below; don't carry its increment into the next one.
+    if notification.request.trigger is UNPushNotificationTrigger,
+      notification.request.content.badge != nil
+    {
+      DispatchQueue.main.async {
+        if let count = self.pageUnread { PreviewCrypto.updateBadge(.page(count)) }
+      }
     }
     #if os(macOS)
       if notification.request.trigger == nil {
