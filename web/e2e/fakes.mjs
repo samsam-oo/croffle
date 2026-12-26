@@ -48,8 +48,8 @@
  *   to stop it. Two of the engine's own prompts, sent outside any chat, are
  *   answered instead of echoed: the one naming a new chat with
  *   `fakeTitle` of its opening message, and the one organizing chats with
- *   one folder `INVOICES.folder` of every title holding `INVOICES.word`,
- *   or none.
+ *   one folder `INVOICES.folder` of every chat whose title, bots, or
+ *   messages hold `INVOICES.word`, or none.
  */
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -99,7 +99,7 @@ export const HOLD = "e2ehold";
 /** The first line of the engine's prompt naming a new chat (ai/assist). */
 const TITLE_PROMPT = "Name a new croffle chat from its opening message.";
 /** The first line of the engine's prompt filing chats into folders. */
-const ORGANIZE_PROMPT = "Organize chat titles into folders.";
+const ORGANIZE_PROMPT = "Organize chats into folders.";
 
 /**
  * The name the fake Claude Code gives a chat opened with `opening`, with
@@ -114,8 +114,9 @@ export function fakeTitle(opening, model = "") {
 const TITLED_CHARS = 50;
 
 /**
- * How the fake Claude Code organizes chats: those whose title holds `word`
- * (in lower case) go into the folder `folder`, every other chat into none.
+ * How the fake Claude Code organizes chats: those whose title, bots, or
+ * messages hold `word` (in lower case) go into the folder `folder`, every
+ * other chat into none.
  */
 export const INVOICES = Object.freeze({ word: "invoice", folder: "Invoices" });
 
@@ -412,7 +413,7 @@ case "$text" in
   [ "\${#opening}" -le ${TITLED_CHARS} ] || exit 1
   text="About $opening\${model:+ on $model}" you= asked= passed= ;;
 '${ORGANIZE_PROMPT}'*)
-  # One line per chat: its number, then its title in JSON.
+  # One line per chat: its number, then what is known of it in JSON.
   picks=$(printf '%s\\n' "$text" | awk '{
     count = split($0, lines, /\\\\n/)
     for (i = 1; i <= count; i++)

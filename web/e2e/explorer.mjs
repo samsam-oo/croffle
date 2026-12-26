@@ -1,19 +1,22 @@
 /**
  * The chat explorer journey of the end-to-end demo (web/e2e/demo.mjs),
  * against its disposable engine with the fake Claude Code of
- * web/e2e/fakes.mjs signed in and `ai.default` on Claude Code, so every bot
- * without its own AI choice answers by echoing what it was sent, and the
- * helper model, on Automatic, names a new chat `fakeTitle` of its first
- * message and organizes the chats about invoices.
+ * web/e2e/fakes.mjs signed in and `ai.default` on Claude Code, so a bot
+ * without its own AI choice, as croffle is when this journey runs alone,
+ * answers with it by echoing what it was sent, and the helper model, on
+ * Automatic, names a new chat `fakeTitle` of its first message and
+ * organizes the chats about invoices.
  *
- * On a wide screen: New chat opens a draft to the bot used last; nothing
+ * On a wide screen: New chat opens a draft to the bots of the open chat, all
+ * of them, the lead first; nothing
  * is made until its first message, which makes the chat, sends, and leaves
  * the focus in its empty message field. The draft keeps its text while
  * another chat is open or another bot is picked. A second bot "Scout" is
- * created with New bot, which opens the draft to it, ready to write in,
- * without a chat in the list, since its unused General stays out of it; it
- * gets one from the draft. A chat renamed by hand ("Trip plans") keeps its
- * name.
+ * created with New bot on an account and a listed model of its own, which
+ * answer for it from its first message on, and opens the draft to it, ready
+ * to write in, without a chat in the list, since its unused General stays
+ * out of it; it gets one from the draft. A chat renamed by hand ("Trip
+ * plans") keeps its name.
  *
  * Chats is one list of every bot's chats and folders, new ones first, in
  * one order: a row dragged with the mouse lands above or below the row it
@@ -27,10 +30,15 @@
  * nothing of it shows: no row or search result. Settings → Archived chats
  * lists both by title with Restore and no way to open them; Restore puts
  * them back in place with their messages and pins. Search then finds chats
- * by title and bot and says when nothing matches. Organize files the
- * related loose chats into a folder "Invoices" by their titles, leaving
+ * by title and bot and says when nothing matches. The hint of a hovered New
+ * chat stands clear of Organize, which takes the next click. Organize first
+ * only asks, growing to the left to show its name:
+ * a double-click starts nothing, and Escape takes the question back.
+ * Pressed again as "Confirm organize", it files the
+ * related loose chats into a folder "Invoices" by their topic, leaving
  * unrelated chats and one moved by hand where they are; Undo takes it
- * back, and a second run on the rest says it found no related chats.
+ * back, and a second run on the rest says it found no related chats, a
+ * notice that goes away by itself.
  *
  * A chat with croffle and Scout is made from the draft too, by adding
  * Scout under To, with no name to give: it goes by its own title, with
@@ -45,29 +53,30 @@
  * and the direct chats never show group messages. Asked to ask Scout (the
  * fake's scripted `RELAY`), croffle replies exactly "@Scout …" and Scout
  * answers the same message in the room as itself with "@croffle …", which
- * starts no third turn. A draft to one named participant has a direct
- * chat's controls for that bot: its account and model button, where a
- * model picked while the draft starts with "@Scout " answers Scout's turns
- * and not the lead's, and commands, so
+ * starts no third turn. No group draft, whoever it is to, offers an account,
+ * model, effort, or Fast mode, and the message field stands where a direct
+ * chat has it, also as a new chat goes from one bot to both; each bot
+ * answers on its own saved AI. A draft to one named participant takes
+ * commands as its direct chat does, so
  * "@Scout /run …" is a node command on Scout's own approvals (Auto, while
  * the full demo has set croffle's to Manual) that asks for no approval,
  * reaches no AI, and brings back the node's output (or, without a node,
  * the unavailable error). "@all" asks every participant at once, lead
- * first: the draft offers no model of its own, a node command to several
+ * first: a node command to several
  * cannot be sent, and each bot answers the one
- * message as itself on its own saved AI (neither on the model picked for
- * Scout in this chat), once, short (the fake's `ROLL_CALL`); a reply
+ * message as itself on its own saved AI, once, short (the fake's `ROLL_CALL`); a reply
  * starting with a mention in such a batch asks no one; and while the batch
  * replies (the fake's `HOLD`), "Stop all replies" stops every reply of it
  * while another message to everyone, queued behind it, is still answered
- * by each. To offers only bots, never that chat or a group of its bots:
- * choosing croffle and Scout again makes another chat, on its own from the
+ * by each. New chat from there is to croffle and Scout at once, both chosen
+ * under To, which offers only bots, never that chat or a group of its bots;
+ * its first message makes another chat, on its own from the
  * first. Neither sees the other's messages, and renaming one ("Team
  * notes") leaves the other's name alone.
  *
  * On a 390px screen: the list fits without sideways scrolling, a group
- * chat opens with focus on Back to chats, its account and model button and
- * participant suggestions stay on screen, a second leading mention is
+ * chat opens with focus on Back to chats, its participant suggestions stay
+ * on screen, a second leading mention is
  * suggested and completed after the first, "@Scout @croffle @all …" goes
  * "To Scout, croffle" and each answers once, Back to chats returns focus to
  * its row,
@@ -78,16 +87,22 @@
  * finger, through Chrome's own touch input: a quick swipe over a row moves
  * nothing (and scrolls the list when it overflows), and a long press lifts
  * a chat that a drag carries onto a folder, with no chat opened and no
- * quick actions shown by the touch. Every move is announced. New chat
- * shows the draft whole on the screen, its recipients too.
+ * quick actions shown by the touch. Every move is announced. A tap on
+ * Organize asks within the screen, and a tap elsewhere takes the question
+ * back. New chat on
+ * the list, with the group chat still the open one, is to both its bots and
+ * shows the draft whole on the screen, its recipients too; a press on
+ * croffle there makes it the only one.
  *
  * A reload on the wide screen then opens the chat used last and shows
  * every move as the engine saved it, and the run ends there with a chat of
  * croffle open.
- * Screenshots (with CROFFLE_E2E_SCREENSHOTS): explorer, explorer-search,
- * explorer-organized, explorer-draft, explorer-recipients, explorer-group,
- * explorer-group-all, explorer-chats, explorer-narrow,
- * explorer-group-narrow, explorer-group-all-narrow, explorer-drag-narrow,
+ * Screenshots (with CROFFLE_E2E_SCREENSHOTS): explorer, explorer-new-bot,
+ * explorer-search, explorer-organize-confirm, explorer-organized,
+ * explorer-draft, explorer-recipients,
+ * explorer-group, explorer-group-all, explorer-chats, explorer-narrow,
+ * explorer-group-narrow, explorer-group-all-narrow,
+ * explorer-organize-confirm-narrow, explorer-drag-narrow,
  * explorer-draft-narrow, explorer-recipients-narrow, settings-archived.
  */
 import {
@@ -99,6 +114,7 @@ import {
   ROLL_CALL,
   fakeTitle,
 } from "./fakes.mjs";
+import { pickOption, selectedLabel } from "./select.mjs";
 
 const STEP_TIMEOUT_MS = 30_000;
 const DESKTOP = { width: 1280, height: 800 };
@@ -107,8 +123,8 @@ const LEAD = "croffle";
 const OTHER = "Scout";
 /** Who a chat with both bots is with, the lead first. */
 const BOTH = `${LEAD}, ${OTHER}`;
-/** The fake Claude Code's model picked for Scout in the group. */
-const SWIFT = CLAUDE_MODELS.find((entry) => entry.id === "e2e-swift");
+/** The fake Claude Code's model Scout is created with. */
+const PLAIN = CLAUDE_MODELS.find((entry) => entry.id === "e2e-plain");
 
 function check(condition, message) {
   if (!condition) {
@@ -238,20 +254,38 @@ async function center(locator, edge) {
 /**
  * Holds a mouse drag over `target` (at its `edge`, if given), nudging the
  * pointer the way a hand does so the page keeps getting drag events, until
- * `probe` holds.
+ * `probe` holds. Rows shift and glide under a drag, so the target is measured
+ * for every move, and `probe` only counts while it is still where the pointer
+ * went.
  */
 async function hoverDrag(page, target, description, probe, edge) {
-  const { x, y } = await center(target, edge);
-  await page.mouse.move(x, y, { steps: 6 });
+  let held = await center(target, edge);
+  await page.mouse.move(held.x, held.y, { steps: 6 });
   let nudge = 1;
   await until(description, async () => {
-    if (await probe()) {
+    const holds = await probe();
+    const now = await center(target, edge);
+    const still =
+      Math.abs(now.x - held.x) <= 1 && Math.abs(now.y - held.y) <= 1;
+    if (holds && still) {
       return true;
     }
+    held = now;
     nudge = -nudge;
-    await page.mouse.move(x + nudge * 2, y);
+    await page.mouse.move(held.x + nudge * 2, held.y);
     return false;
   });
+}
+
+/**
+ * Whether the line on the `edge` of the row `target` itself shows: in its own
+ * list item, not in one of a chat inside it or of the folder around it.
+ */
+async function lineOn(target, edge) {
+  const line = target.locator(
+    `xpath=ancestor::li[1]/span[@data-edge="${edge}"]`,
+  );
+  return (await line.count()) === 1;
 }
 
 /**
@@ -260,14 +294,14 @@ async function hoverDrag(page, target, description, probe, edge) {
  * target shows where it lands; then drops it.
  */
 async function dropBeside(page, source, target, edge) {
-  const line = explorer(page).locator(`[data-edge="${edge}"]`);
   await source.hover();
   await page.mouse.down();
   await hoverDrag(
     page,
     target,
     `a line ${edge === "before" ? "above" : "below"} the row under a drag`,
-    async () => (await line.count()) === 1 && (await marked(source, "source")),
+    async () =>
+      (await lineOn(target, edge)) && (await marked(source, "source")),
     edge,
   );
   await page.mouse.up();
@@ -416,11 +450,56 @@ function chatPicker(page) {
   });
 }
 
+/**
+ * The open group or draft to several bots offers no account, model, effort,
+ * or Fast mode, and has its message field where `rest`, the box of a chat
+ * with one bot, has it.
+ */
+async function noChoices(page, rest, stage) {
+  await none(
+    `${stage}: an AI choice`,
+    page.getByRole("button", { name: /for this chat/ }),
+  );
+  const box = await boxOf(message(page), `${stage}: the message field`);
+  check(
+    Math.abs(box.y - rest.y) <= 0.5 &&
+      Math.abs(box.height - rest.height) <= 0.5,
+    `${stage}: the message field moved or resized (${JSON.stringify(rest)} to ${JSON.stringify(box)})`,
+  );
+}
+
 /** The box of `locator`, which must have one. */
 async function boxOf(locator, what) {
   const box = await locator.boundingBox();
   check(box !== null, `${what} has no box`);
   return box;
+}
+/** The search box stays at the same position and size after a layout change. */
+async function sameBox(locator, original, stage) {
+  const next = await boxOf(locator, `${stage}: the bot search`);
+  check(
+    Math.abs(next.x - original.x) <= 0.5 &&
+      Math.abs(next.y - original.y) <= 0.5 &&
+      Math.abs(next.width - original.width) <= 0.5 &&
+      Math.abs(next.height - original.height) <= 0.5,
+    `${stage}: the bot search moved or resized (${JSON.stringify(original)} to ${JSON.stringify(next)})`,
+  );
+}
+
+/** `button` asks: from its box `closed` it grew left, around its name. */
+async function grownLeft(button, closed) {
+  const label = button.getByText("Organize", { exact: true });
+  await until("Organize to grow left around its name", async () => {
+    const open = await boxOf(button, "Confirm organize");
+    const name = await boxOf(label, "the name of Organize");
+    const right = open.x + open.width;
+    return (
+      Math.abs(right - closed.x - closed.width) <= 0.5 &&
+      closed.x - open.x > closed.width &&
+      name.x >= open.x &&
+      name.x + name.width <= right
+    );
+  });
 }
 
 function conversation(page) {
@@ -595,9 +674,22 @@ async function openDraft(page, stage, names) {
 /** Opens the draft's choice of bots. */
 async function openRecipients(page) {
   await recipient(page).click();
-  return visible(
-    newChatDraft(page).getByRole("group", { name: "Recipients", exact: true }),
-  );
+  return visible(page.getByRole("group", { name: "Recipients", exact: true }));
+}
+
+/** The draft's open `choices` with both bots chosen, croffle leading. */
+async function bothChosen(choices) {
+  for (const [bot, name] of [
+    [LEAD, `${LEAD} Lead`],
+    [OTHER, OTHER],
+  ]) {
+    await visible(
+      choices.getByRole("button", { name, exact: true, pressed: true }),
+    );
+    await visible(
+      choices.getByRole("button", { name: `Remove ${bot}`, exact: true }),
+    );
+  }
 }
 
 /** Adds Scout to the draft to croffle in its open `choices`. */
@@ -606,9 +698,7 @@ async function addOther(page, choices) {
     .getByRole("button", { name: `Add ${OTHER}`, exact: true })
     .click();
   await visible(recipient(page, BOTH));
-  await visible(
-    choices.getByRole("button", { name: `Remove ${OTHER}`, exact: true }),
-  );
+  await bothChosen(choices);
 }
 
 /** Sends the draft to the bot `name` alone. */
@@ -665,14 +755,19 @@ async function renameTo(page, title, next) {
 }
 
 /**
- * Signs in with the fake Claude Code from the Connect AI card of the chat
- * or draft shown on a wide screen, the shortest way to a bot that answers.
+ * Signs in with the fake Claude Code on AI Accounts, opened from the chat
+ * or draft shown on a wide screen, the shortest way to a bot that answers:
+ * the engine's first sign-in connects the bot that chat or draft is to.
  */
 export async function signInClaude(page) {
-  const card = await visible(
-    page.getByRole("region", { name: "Connect AI", exact: true }),
-  );
-  await card
+  const opener = page.getByRole("button", {
+    name: "Sign in to AI in Settings",
+    exact: true,
+  });
+  await opener.click();
+  const settings = await visible(dialog(page, "Settings"));
+  await settings
+    .getByRole("region", { name: "AI Accounts", exact: true })
     .getByRole("button", { name: "Sign in with Claude", exact: true })
     .click();
   const signIn = await visible(dialog(page, "Sign in with Claude"));
@@ -685,12 +780,20 @@ export async function signInClaude(page) {
   await visible(signIn.getByText(/Claude is connected/).first());
   await signIn.getByRole("button", { name: "Done", exact: true }).click();
   await gone(signIn);
-  await gone(card);
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await gone(settings);
+  await visible(
+    page.getByRole("button", {
+      name: "Account and model for this chat: Claude 1 · Auto",
+      exact: true,
+    }),
+  );
+  await gone(opener);
 }
 
 /**
  * The chat explorer journey; `kit` lends the demo's `log`, `axe`,
- * `screenshot` (with its directory `shots`), `settled`,
+ * `screenshot` (with its directory `shots`), `settled`, `inView`,
  * `assertNoHorizontalOverflow`, and the run's `tag`.
  */
 export async function checkChatExplorer(page, kit) {
@@ -719,11 +822,27 @@ export async function checkChatExplorer(page, kit) {
     "the first message did not make exactly one chat",
   );
 
-  // A new bot opens the draft to it alone, ready to write in, and has no
-  // chat to list.
+  // A new bot, on a model chosen with its name, opens the draft to it
+  // alone, ready to write in on that model, and has no chat to list.
   await nav.getByRole("button", { name: "New bot", exact: true }).click();
   const newBot = await visible(dialog(page, "New bot"));
   await newBot.getByRole("textbox", { name: "Bot name" }).fill(OTHER);
+  const account = newBot.getByRole("combobox", {
+    name: "AI account",
+    exact: true,
+  });
+  const ownModel = newBot.getByRole("combobox", { name: "Model", exact: true });
+  check(
+    (await selectedLabel(account)) === "Default" &&
+      (await ownModel.count()) === 0,
+    "New bot starts with an account or model chosen",
+  );
+  await pickOption(account, / \(Claude Code\)$/);
+  await pickOption(ownModel, PLAIN.label);
+  await settled(newBot, "New bot with a model");
+  await fits(page, "New bot with a model");
+  await axe(page, "New bot with a model");
+  await screenshot(page, shots, "explorer-new-bot");
   await newBot.getByRole("button", { name: "Create bot", exact: true }).click();
   await gone(newBot);
   await visible(recipient(page, OTHER)).catch((error) => {
@@ -733,6 +852,11 @@ export async function checkChatExplorer(page, kit) {
   });
   await until("focus on the message to the new bot", () =>
     focused(message(page)),
+  );
+  await until("the new bot's own model in its draft", async () =>
+    ((await chatPicker(page).getAttribute("aria-label")) ?? "").endsWith(
+      ` · ${PLAIN.label}`,
+    ),
   );
   await none("an open chat behind the new bot's draft", selectedRow(page));
   await pause(1_000);
@@ -766,6 +890,9 @@ export async function checkChatExplorer(page, kit) {
     OTHER,
     otherPrivate,
     "a new chat with Scout",
+  );
+  await visible(
+    replies(page, OTHER, `${otherPrivate} (model ${PLAIN.id})`).first(),
   );
   await visible(owned(nav, otherTitle, OTHER).first());
   await openDraft(page, "a draft after using Scout", OTHER);
@@ -879,7 +1006,7 @@ export async function checkChatExplorer(page, kit) {
     chatRow("Trip plans"),
     "a line above the chat in the opened folder",
     async () =>
-      (await nav.locator('[data-edge="before"]').count()) === 1 &&
+      (await lineOn(chatRow("Trip plans"), "before")) &&
       !(await marked(ideas, "drop")),
     "before",
   );
@@ -1007,7 +1134,7 @@ export async function checkChatExplorer(page, kit) {
   await visible(row(travelContents, "Packing list"));
   log("explorer: search finds chats by title and bot");
 
-  // Organize files loose chats by their titles alone, on request: a chat
+  // Organize files loose chats by their topic, on request: a chat
   // moved by hand stays where it was put, even loose, and the rest stay
   // loose. Undo takes it all back; a second run finds nothing more.
   const invoices = [];
@@ -1024,9 +1151,45 @@ export async function checkChatExplorer(page, kit) {
   await dropBeside(page, chatRow(may), chatRow(leadTitle), "after");
   await announced(page, `Moved ${may} below ${leadTitle}.`);
   const organize = nav.getByRole("button", { name: "Organize", exact: true });
+  const confirm = nav.getByRole("button", {
+    name: "Confirm organize",
+    exact: true,
+  });
+  // The pointer often rests on New chat, whose hint opens towards Organize.
+  await nav.getByRole("button", { name: "New chat", exact: true }).hover();
+  const hint = nav.getByRole("tooltip");
+  const hintBox = await boxOf(await visible(hint), "the hint of New chat");
+  const organizeBox = await boxOf(organize, "Organize");
+  check(
+    hintBox.x + hintBox.width <= organizeBox.x ||
+      organizeBox.x + organizeBox.width <= hintBox.x ||
+      hintBox.y + hintBox.height <= organizeBox.y ||
+      organizeBox.y + organizeBox.height <= hintBox.y,
+    "the hint of New chat covers Organize",
+  );
+  await organize.dblclick({ timeout: 5_000 });
+  await visible(confirm);
+  await visible(nav.getByRole("button", { name: "New folder", exact: true }));
+  await visible(
+    nav.getByRole("button", { name: "Chat list options", exact: true }),
+  );
+  await grownLeft(confirm, organizeBox);
+  await none("the hint of New chat over Organize", hint);
+  await fits(page, "the question before Organize");
+  await axe(page, "the question before Organize");
+  await screenshot(page, shots, "explorer-organize-confirm");
+  await page.keyboard.press("Escape");
+  await gone(confirm);
+  await until("focus back on Organize", () => focused(organize));
+  await none("a folder nobody confirmed", row(nav, INVOICES.folder));
+  const confirmed = async () => {
+    await organize.click();
+    await visible(confirm);
+    await confirm.getByText("Organize", { exact: true }).click();
+  };
   const filed = contents(page, INVOICES.folder);
   const organized = async (stage) => {
-    await organize.click();
+    await confirmed();
     await visible(nav.getByText("Organized chats", { exact: true }));
     await expand(chatRow(INVOICES.folder));
     for (const title of [march, april]) {
@@ -1042,23 +1205,36 @@ export async function checkChatExplorer(page, kit) {
     );
   };
   await organized("Organize");
+  // Keep the notice open while the accessibility check and screenshot run.
+  const undoOrganize = nav.getByRole("button", { name: "Undo", exact: true });
+  await undoOrganize.hover();
   await axe(page, "the chat explorer after Organize");
   await screenshot(page, shots, "explorer-organized");
-  await nav.getByRole("button", { name: "Undo", exact: true }).click();
+  await undoOrganize.click();
   await visible(nav.getByText("Organizing undone", { exact: true }));
   await none("the undone folder", row(nav, INVOICES.folder));
   await visible(chatRow(march));
   await visible(chatRow(april));
   await organized("Organize after its Undo");
-  await organize.click();
-  await visible(nav.getByText("No related chats found", { exact: true }));
-  log("explorer: Organize files related loose chats, and Undo takes it back");
+  await confirmed();
+  const unrelated = nav.getByText("No related chats found", { exact: true });
+  await visible(unrelated);
+  await gone(unrelated);
+  log(
+    "explorer: Organize files related loose chats once confirmed, and Undo " +
+      "takes it back",
+  );
 
   // A chat with croffle and Scout, croffle first and so replying by
   // default, made by its first message like any other, with no setup.
+  await visible(chatPicker(page));
+  const directField = await boxOf(message(page), "a direct message field");
   await openDraft(page, "a draft for several bots", LEAD);
+  await visible(chatPicker(page));
+  const draftField = await boxOf(message(page), "the draft's message field");
   const choices = await openRecipients(page);
   await addOther(page, choices);
+  await noChoices(page, draftField, "a draft to two bots");
   await axe(page, "the recipients of a new chat");
   await screenshot(page, shots, "explorer-recipients");
   await page.keyboard.press("Escape");
@@ -1072,11 +1248,10 @@ export async function checkChatExplorer(page, kit) {
   const header = await inGroup(page, groupTitle, "a new chat with two bots");
   const room = conversation(page);
   await listsBoth(header);
-  // The lead's account and model, as in its direct chat.
-  await visible(chatPicker(page));
+  await noChoices(page, directField, "a group chat");
   await none(
-    "Connect AI in a group of signed-in bots",
-    page.getByRole("region", { name: "Connect AI", exact: true }),
+    "a way to set up the AI in a group of connected bots",
+    page.getByRole("button", { name: / in Settings$|^Select model$/ }),
   );
 
   // Without a mention the lead answers from the room, with neither bot's
@@ -1211,38 +1386,16 @@ export async function checkChatExplorer(page, kit) {
     "the relay asked or answered more than once",
   );
 
-  // A model picked while the draft is to Scout is Scout's in this chat, as
-  // in its direct chat: Scout's turn runs on it, the lead's does not.
+  // Addressed to Scout, too, nothing can be chosen: it answers on its own
+  // saved model.
   await message(page).fill(`@${OTHER} `);
-  await chatPicker(page).click();
-  const accounts = await visible(
-    page.getByRole("group", { name: "Accounts for this chat", exact: true }),
-  );
-  await accounts
-    .getByRole("button", { name: / · Claude Code$/ })
-    .first()
-    .click();
-  const models = await visible(
-    page.getByRole("group", { name: /^Models for / }),
-  );
-  await models.getByRole("button", { name: SWIFT.label, exact: true }).click();
-  await gone(models);
-  await until("focus back on the account and model button", () =>
-    focused(chatPicker(page)),
-  );
-  const swiftWord = `e2eswift${tag}`;
-  await send(page, `@${OTHER} ${swiftWord}`);
-  const onSwift = await oneReply(page, OTHER, swiftWord, "Scout's pick");
+  await noChoices(page, directField, "a group draft to Scout");
+  const savedWord = `e2esaved${tag}`;
+  await send(page, `@${OTHER} ${savedWord}`);
+  const onSaved = await oneReply(page, OTHER, savedWord, "Scout's saved model");
   check(
-    onSwift.includes(`${swiftWord} (model ${SWIFT.id}`),
-    "Scout's turn did not run on the model picked for it in the group",
-  );
-  const leadWord = `e2elead${tag}`;
-  await send(page, leadWord);
-  const onLead = await oneReply(page, LEAD, leadWord, "the lead after a pick");
-  check(
-    !onLead.includes(`${leadWord} (model ${SWIFT.id}`),
-    "the model picked for Scout answered for the lead",
+    onSaved.includes(`${savedWord} (model ${PLAIN.id})`),
+    "Scout did not answer the group on its own saved model",
   );
 
   // A command to Scout runs as in Scout's direct chat, on Scout's own
@@ -1286,9 +1439,8 @@ export async function checkChatExplorer(page, kit) {
       "@Scout /run runs on Scout's approvals",
   );
 
-  // Several bots at once. A draft to "@all" offers no model of its own:
-  // each bot answers on its own saved AI. A node command to several is
-  // refused before it is sent.
+  // Several bots at once, each on its own saved AI. A node command to
+  // several is refused before it is sent.
   const multiCommand = `e2emulti${tag}`;
   await message(page).fill(`@all /run printf ${multiCommand}`);
   await visible(
@@ -1308,9 +1460,9 @@ export async function checkChatExplorer(page, kit) {
   );
   const allWord = `${ROLL_CALL}all${tag}`;
   await message(page).fill(`@all ${allWord}`);
-  await none("the account and model button for several bots", chatPicker(page));
+  await noChoices(page, directField, "a group draft to everyone");
   // Each answers the one message as itself, concurrently, on its bot's
-  // saved AI: a model picked in this chat answers neither, Scout included.
+  // saved AI.
   const sent = await items.count();
   await message(page).press("Enter");
   const leadAll = await oneReply(page, LEAD, allWord, "the lead for @all");
@@ -1318,13 +1470,12 @@ export async function checkChatExplorer(page, kit) {
   check(
     leadAll.includes(`${LEAD}: ${allWord}`) &&
       !leadAll.includes(`${OTHER}: `) &&
-      !leadAll.includes(SWIFT.id),
+      !leadAll.includes(PLAIN.id),
     "the lead did not answer @all as itself on its own AI",
   );
   check(
-    otherAll.includes(`${OTHER}: ${allWord}`) &&
-      !otherAll.includes(`${LEAD}: `) &&
-      !otherAll.includes(SWIFT.id),
+    otherAll.includes(`${OTHER}: ${allWord} (model ${PLAIN.id})`) &&
+      !otherAll.includes(`${LEAD}: `),
     "Scout did not answer @all as itself on its own saved AI",
   );
   const sentAll = replies(page, "You", allWord);
@@ -1345,7 +1496,6 @@ export async function checkChatExplorer(page, kit) {
   );
   // The draft, too, for the screenshot.
   await message(page).fill("@all ");
-  await none("the account and model button for @all", chatPicker(page));
   await axe(page, "a group chat answered by every participant");
   await screenshot(page, shots, "explorer-group-all");
   await message(page).fill("");
@@ -1410,26 +1560,25 @@ export async function checkChatExplorer(page, kit) {
       "asks no one; Stop all replies stops the batch and keeps the queue",
   );
 
-  // No group outlives its chat: a draft opened from it goes to its lead
-  // alone, and To offers each bot to pick or add and nothing else, also by
-  // search. Choosing the same bots again makes another chat.
-  await openDraft(page, "a draft after a chat with both bots", LEAD);
+  // A draft opened from a chat with both bots is to both, its lead first.
+  // No group outlives its chat: To offers each bot to pick or take out and
+  // nothing else, also by search, and the draft makes another chat.
+  await openDraft(page, "a draft after a chat with both bots", BOTH);
   const again = await openRecipients(page);
-  for (const bot of [LEAD, OTHER]) {
-    await visible(again.getByRole("button", { name: bot, exact: true }));
-  }
+  await bothChosen(again);
   check(
     (await again.getByRole("button").count()) === 4,
-    "To offers more than picking or adding each of the two bots",
+    "To offers more than picking or taking out each of the two bots",
   );
   await none("groups under To", again.getByText("Groups", { exact: true }));
   const botSearch = again.getByRole("searchbox", { name: "Search bots" });
   await botSearch.fill(groupTitle);
   await visible(again.getByText("No matching bots", { exact: true }));
   await botSearch.fill("");
-  await addOther(page, again);
+  await bothChosen(again);
   await page.keyboard.press("Escape");
   await gone(again);
+  await visible(recipient(page, BOTH));
   const listed = await rowsIn(nav).count();
   const notesWord = `e2enotes${tag}`;
   await send(page, notesWord);
@@ -1438,7 +1587,7 @@ export async function checkChatExplorer(page, kit) {
   await listsBoth(await inGroup(page, notesTitle, second));
   check(
     (await rowsIn(nav).count()) === listed + 1,
-    "choosing the same bots again did not make exactly one more chat",
+    "a draft to the same bots did not make exactly one more chat",
   );
   // Neither bot sees the first chat's messages in the second one.
   const notesAsked = `e2enotesasked${tag}`;
@@ -1479,7 +1628,10 @@ export async function checkChatExplorer(page, kit) {
   );
   await fits(page, "the chat explorer with two chats of the same bots");
   await screenshot(page, shots, "explorer-chats");
-  log("explorer: the same bots chosen again make a chat of their own");
+  log(
+    "explorer: New chat from a chat with both bots is to both and makes a " +
+      "chat of its own",
+  );
 
   // The group's messages stay out of the direct chats.
   for (const [bot, title] of [
@@ -1524,13 +1676,9 @@ export async function checkChatExplorer(page, kit) {
   await visible(
     page.getByRole("button", { name: "Mention a participant", exact: true }),
   );
-  const narrowPicker = await boxOf(
-    await visible(chatPicker(page)),
-    "the account and model button (narrow)",
-  );
-  check(
-    narrowPicker.x >= 0 && narrowPicker.x + narrowPicker.width <= NARROW.width,
-    "the account and model button leaves a phone's screen",
+  await none(
+    "an AI choice in a group (narrow)",
+    page.getByRole("button", { name: /for this chat/ }),
   );
   await fits(page, "a group chat (narrow)");
   await screenshot(page, shots, "explorer-group-narrow");
@@ -1725,6 +1873,24 @@ export async function checkChatExplorer(page, kit) {
     await visible(tripRow);
     await none("drag marks after a swipe", nav.locator('[data-source="true"]'));
 
+    // A tap on Organize only asks, and one elsewhere takes that back.
+    const closed = await boxOf(organize, "Organize (narrow)");
+    await finger.down(organize);
+    await finger.up();
+    await visible(confirm);
+    await visible(nav.getByRole("button", { name: "New folder", exact: true }));
+    await visible(
+      nav.getByRole("button", { name: "Chat list options", exact: true }),
+    );
+    await grownLeft(confirm, closed);
+    await fits(page, "the question before Organize (narrow)");
+    await axe(page, "the question before Organize (narrow)");
+    await screenshot(page, shots, "explorer-organize-confirm-narrow");
+    await finger.down(search);
+    await finger.up();
+    await gone(confirm);
+    await visible(organize);
+
     // A long press lifts the chat, small tremors included; a drag carries
     // it onto Travel.
     await finger.down(tripRow);
@@ -1771,17 +1937,20 @@ export async function checkChatExplorer(page, kit) {
 
   // A new chat on a phone: its draft takes the list's place, whole on the
   // screen, and Back to chats leaves it; its first message makes the chat.
-  await openDraft(page, "a new chat (narrow)");
+  // The group chat is still the open one behind the list, so the draft is
+  // to both its bots until croffle alone is picked.
+  await openDraft(page, "a new chat (narrow)", BOTH);
   await visible(back);
   await fits(page, "the draft of a new chat (narrow)");
-  const narrowField = await boxOf(message(page), "the draft's message field");
-  check(
-    narrowField.y >= 0 && narrowField.y + narrowField.height <= NARROW.height,
-    "the draft's message field leaves a phone's screen",
-  );
+  const draftControls = {
+    "the message field": message(page),
+    Send: page.getByRole("button", { name: "Send message" }),
+  };
+  await kit.inView(page, "a group draft on a phone", draftControls);
   await axe(page, "the draft of a new chat (narrow)");
   await screenshot(page, shots, "explorer-draft-narrow");
   const narrowChoices = await openRecipients(page);
+  await bothChosen(narrowChoices);
   const list = await boxOf(narrowChoices, "the recipients (narrow)");
   check(
     list.x >= 0 &&
@@ -1790,11 +1959,90 @@ export async function checkChatExplorer(page, kit) {
       list.y + list.height <= NARROW.height,
     "the recipients of a new chat leave a phone's screen",
   );
+  const recipientsDialog = dialog(page, "Recipients");
+  await visible(recipientsDialog);
+  await recipientsDialog.evaluate(async (element) => {
+    await Promise.all(
+      element
+        .getAnimations({ subtree: true })
+        .map((animation) => animation.finished),
+    );
+  });
+  const sheetBox = await boxOf(
+    recipientsDialog,
+    "the recipients sheet (narrow)",
+  );
+  check(
+    Math.abs(sheetBox.x) <= 0.5 &&
+      Math.abs(sheetBox.width - NARROW.width) <= 0.5 &&
+      Math.abs(sheetBox.y + sheetBox.height - NARROW.height) <= 0.5,
+    "the recipients sheet is not full-width and flush with the bottom on a phone",
+  );
+  await sameBox(recipientsDialog, sheetBox, "opening the recipients sheet");
+  const narrowBotSearch = narrowChoices.getByRole("searchbox", {
+    name: "Search bots",
+    exact: true,
+  });
+  const searchBox = await boxOf(narrowBotSearch, "the bot search (narrow)");
+  await narrowBotSearch.fill(OTHER);
+  await visible(
+    narrowChoices.getByRole("button", { name: OTHER, exact: true }),
+  );
+  await sameBox(narrowBotSearch, searchBox, "searching for a bot on a phone");
+  await narrowBotSearch.fill("no such bot");
+  await visible(narrowChoices.getByText("No matching bots", { exact: true }));
+  await sameBox(
+    narrowBotSearch,
+    searchBox,
+    "searching with no match on a phone",
+  );
+  await narrowBotSearch.fill("");
+  await bothChosen(narrowChoices);
+  await narrowChoices
+    .getByRole("button", { name: `Remove ${OTHER}`, exact: true })
+    .click();
+  await visible(
+    narrowChoices.getByRole("button", { name: `Add ${OTHER}`, exact: true }),
+  );
+  await sameBox(narrowBotSearch, searchBox, "removing a bot on a phone");
+  await narrowChoices
+    .getByRole("button", { name: `Add ${OTHER}`, exact: true })
+    .click();
+  await visible(
+    narrowChoices.getByRole("button", { name: `Remove ${OTHER}`, exact: true }),
+  );
+  await bothChosen(narrowChoices);
+  await sameBox(narrowBotSearch, searchBox, "adding a bot on a phone");
   await fits(page, "the recipients of a new chat (narrow)");
   await axe(page, "the recipients of a new chat (narrow)");
   await screenshot(page, shots, "explorer-recipients-narrow");
-  await narrowChoices.getByRole("button", { name: LEAD, exact: true }).click();
+  await recipientsDialog
+    .getByRole("button", { name: "Close", exact: true })
+    .click();
   await gone(narrowChoices);
+  await visible(recipient(page, BOTH));
+  const reopenedChoices = await openRecipients(page);
+  await reopenedChoices
+    .getByRole("button", { name: `${LEAD} Lead`, exact: true })
+    .click();
+  await gone(reopenedChoices);
+  await visible(recipient(page, LEAD));
+  // Shrink the visible area after focusing, before a click can scroll
+  // Send into view on our behalf.
+  const touch = await touchscreen(page);
+  try {
+    await message(page).focus();
+    await page.setViewportSize({ width: 667, height: 240 });
+    await page.evaluate(() => new Promise(globalThis.requestAnimationFrame));
+    await kit.inView(page, "a draft above a phone keyboard", {
+      ...draftControls,
+      "the account and model": chatPicker(page),
+    });
+    await screenshot(page, shots, "explorer-draft-short");
+  } finally {
+    await page.setViewportSize(NARROW);
+    await touch.close();
+  }
   const gear = fakeTitle("Gear list");
   await send(page, "Gear list");
   await opened(page, LEAD, gear, "a new chat (narrow)", false);
