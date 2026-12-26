@@ -1,0 +1,354 @@
+import { useId, useState } from "react";
+
+import { Button, Input, Slider, Textarea } from "../../../ui";
+import type { Presentation, Question, QuestionType } from "./types";
+import { textAnswer, textOf, valueOf, type WidgetProps } from "./widget";
+
+/** Later years have more than four digits, which no date here takes. */
+const LAST_DATE = "9999-12-31";
+const LAST_DATETIME = "9999-12-31T23:59";
+/** Share of the longest text from which its length shows. */
+const NEARLY_FULL = 0.8;
+const HEX = /^#[0-9a-f]{6}$/u;
+
+function Hint({
+  id,
+  children,
+}: {
+  readonly id: string;
+  readonly children: string | null;
+}) {
+  return children === null ? null : (
+    <p id={id} className="text-xs text-muted-foreground">
+      {children}
+    </p>
+  );
+}
+
+/** How long the text is, once that starts to matter. */
+function lengthHint(text: string, question: Question): string | null {
+  const max = question.validation?.max_length;
+  if (max === undefined || text.length < max * NEARLY_FULL) return null;
+  // Code points, as the engine counts them.
+  return `${String(Array.from(text).length)} of ${String(max)} characters`;
+}
+
+/** A line of text, a place, or a longer text. */
+export function TextInput({
+  question,
+  answer,
+  onChange,
+  presentation,
+}: WidgetProps & { readonly presentation: Presentation }) {
+  const hintId = useId();
+  const text = textOf(answer);
+  const hint = lengthHint(text, question);
+  const place = question.type === "location";
+  const shared = {
+    "aria-label": question.title,
+    "aria-describedby": hint === null ? undefined : hintId,
+    "aria-required": question.required !== false,
+    placeholder:
+      question.placeholder ?? (place ? "Place or address" : undefined),
+    value: text,
+  };
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      {question.type === "textarea" ? (
+        <Textarea
+          {...shared}
+          rows={presentation === "review" ? 6 : 3}
+          className="asking-text"
+          onChange={(event) => {
+            onChange(textAnswer(event.target.value));
+          }}
+        />
+      ) : (
+        <Input
+          {...shared}
+          autoComplete={place ? "street-address" : "off"}
+          onChange={(event) => {
+            onChange(textAnswer(event.target.value));
+          }}
+        />
+      )}
+      <Hint id={hintId}>{hint}</Hint>
+    </div>
+  );
+}
+
+function parseNumber(text: string): number | undefined {
+  const value = text.trim() === "" ? NaN : Number(text);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+function rangeHint({ validation = {}, unit }: Question): string | null {
+  const { min, max } = validation;
+  const end = unit === undefined ? "" : ` ${unit}`;
+  if (min !== undefined && max !== undefined) {
+    return `From ${String(min)} to ${String(max)}${end}`;
+  }
+  if (min !== undefined) return `${String(min)}${end} or more`;
+  return max === undefined ? null : `${String(max)}${end} or less`;
+}
+
+export function NumberInput({ question, answer, onChange }: WidgetProps) {
+  const hintId = useId();
+  const unitId = useId();
+  const value = valueOf(answer);
+  const number = typeof value === "number" ? value : undefined;
+  // As typed ("1.50"), while it still stands for the answer.
+  const [draft, setDraft] = useState("");
+  const text =
+    parseNumber(draft) === number
+      ? draft
+      : number === undefined
+        ? ""
+        : String(number);
+  const { min, max, step } = question.validation ?? {};
+  const hint = rangeHint(question);
+  const described = [
+    question.unit === undefined ? "" : unitId,
+    hint === null ? "" : hintId,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <div
+        className="
+          flex min-w-0 items-center gap-2
+          sm:w-1/2
+        "
+      >
+        <Input
+          type="number"
+          aria-label={question.title}
+          aria-describedby={described === "" ? undefined : described}
+          aria-required={question.required !== false}
+          placeholder={question.placeholder}
+          min={min}
+          max={max}
+          step={step ?? "any"}
+          value={text}
+          onChange={(event) => {
+            const typed = event.target.value;
+            const next = parseNumber(typed);
+            setDraft(typed);
+            onChange(
+              next === undefined
+                ? undefined
+                : { state: "answered", value: next },
+            );
+          }}
+        />
+        {question.unit === undefined ? null : (
+          <span id={unitId} className="shrink-0 text-sm text-muted-foreground">
+            {question.unit}
+          </span>
+        )}
+      </div>
+      <Hint id={hintId}>{hint}</Hint>
+    </div>
+  );
+}
+
+/** A step near the middle, for a slider nobody moved yet. */
+function middle(min: number, max: number, step: number): number {
+  const steps = Math.floor((max - min) / 2 / step);
+  // Without the noise of adding decimals, such as 0.30000000000000004.
+  return Number((min + steps * step).toPrecision(12));
+}
+
+/**
+ * A slider always stands somewhere, so until it is moved or its place
+ * confirmed it counts as no answer.
+ */
+export function SliderInput({ question, answer, onChange }: WidgetProps) {
+  const id = useId();
+  const { min = 0, max = 100, step = 1 } = question.validation ?? {};
+  const value = valueOf(answer);
+  const set = typeof value === "number";
+  const shown = set ? value : middle(min, max, step);
+  const label = (number: number) =>
+    question.unit === undefined
+      ? String(number)
+      : `${String(number)} ${question.unit}`;
+  const change = (next: number) => {
+    onChange({ state: "answered", value: next });
+  };
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <div className="flex min-h-8 flex-wrap items-center gap-2">
+        <output
+          htmlFor={id}
+          className="text-base font-medium text-foreground tabular-nums"
+        >
+          {set ? label(shown) : "Not set"}
+        </output>
+        {set ? null : (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              change(shown);
+              // The button goes away with this answer.
+              document.getElementById(id)?.focus();
+            }}
+          >
+            {`Use ${label(shown)}`}
+          </Button>
+        )}
+      </div>
+      <Slider
+        id={id}
+        aria-label={question.title}
+        aria-valuetext={set ? label(shown) : `Not set, at ${label(shown)}`}
+        min={min}
+        max={max}
+        step={step}
+        value={shown}
+        onChange={(event) => {
+          change(event.target.valueAsNumber);
+        }}
+      />
+      <div
+        aria-hidden="true"
+        className="flex justify-between gap-2 text-xs text-muted-foreground"
+      >
+        <span>{label(min)}</span>
+        <span>{label(max)}</span>
+      </div>
+    </div>
+  );
+}
+
+const MOMENTS: Partial<
+  Record<QuestionType, { readonly type: string; readonly max?: string }>
+> = {
+  date: { type: "date", max: LAST_DATE },
+  time: { type: "time" },
+  datetime: { type: "datetime-local", max: LAST_DATETIME },
+};
+
+/** A date, a time, or both, without a time zone. */
+export function MomentInput({ question, answer, onChange }: WidgetProps) {
+  return (
+    <Input
+      {...MOMENTS[question.type]}
+      aria-label={question.title}
+      aria-required={question.required !== false}
+      value={textOf(answer)}
+      onChange={(event) => {
+        onChange(textAnswer(event.target.value));
+      }}
+      className="sm:w-1/2"
+    />
+  );
+}
+
+export function DateRangeInput({ question, answer, onChange }: WidgetProps) {
+  const id = useId();
+  const value = valueOf(answer);
+  const range =
+    typeof value === "object" && "start" in value
+      ? value
+      : { start: "", end: "" };
+  const change = (start: string, end: string) => {
+    onChange(
+      start === "" && end === ""
+        ? undefined
+        : { state: "answered", value: { start, end } },
+    );
+  };
+  const required = question.required !== false;
+  return (
+    <div
+      className="
+        grid min-w-0 gap-2
+        sm:grid-cols-2
+      "
+    >
+      <div className="flex min-w-0 flex-col gap-1">
+        <label htmlFor={`${id}-start`} className="text-sm text-foreground">
+          Start
+        </label>
+        <Input
+          id={`${id}-start`}
+          type="date"
+          max={LAST_DATE}
+          aria-required={required}
+          value={range.start}
+          onChange={(event) => {
+            change(event.target.value, range.end);
+          }}
+        />
+      </div>
+      <div className="flex min-w-0 flex-col gap-1">
+        <label htmlFor={`${id}-end`} className="text-sm text-foreground">
+          End
+        </label>
+        <Input
+          id={`${id}-end`}
+          type="date"
+          min={range.start === "" ? undefined : range.start}
+          max={LAST_DATE}
+          aria-required={required}
+          value={range.end}
+          onChange={(event) => {
+            change(range.start, event.target.value);
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+/** A typed color as the engine takes it: lowercase, with its `#`. */
+function normalColor(text: string): string {
+  const color = text.trim().toLowerCase();
+  return /^[0-9a-f]{6}$/u.test(color) ? `#${color}` : color;
+}
+
+/** A color by its hex code, typed or taken from the system's picker. */
+export function ColorInput({ question, answer, onChange }: WidgetProps) {
+  const color = textOf(answer);
+  const [draft, setDraft] = useState("");
+  const change = (text: string) => {
+    setDraft(text);
+    onChange(textAnswer(normalColor(text)));
+  };
+  return (
+    <div
+      className="
+        flex min-w-0 items-center gap-2
+        sm:w-1/2
+      "
+    >
+      <Input
+        type="color"
+        aria-label={`Pick a color: ${question.title}`}
+        // The picker needs a full code, so without one it starts at black.
+        value={HEX.test(color) ? color : "#".padEnd(7, "0")}
+        onChange={(event) => {
+          change(event.target.value);
+        }}
+        className="w-12 shrink-0 cursor-pointer p-1"
+      />
+      <Input
+        aria-label={question.title}
+        aria-required={question.required !== false}
+        placeholder={question.placeholder ?? "#rrggbb"}
+        autoCapitalize="none"
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
+        value={normalColor(draft) === color ? draft : color}
+        onChange={(event) => {
+          change(event.target.value);
+        }}
+        className="font-mono"
+      />
+    </div>
+  );
+}
