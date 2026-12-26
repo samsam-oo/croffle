@@ -7,6 +7,9 @@
   revisits the multiple engines alternative only for shared rooms between
   installations. Each installation still has one engine and one owner.
   Each person uses their own engine, not a device paired to a friend's.
+- Superseded in part by [0163](0163-local-accounts-and-friends.md)
+  (proposed): one engine may have several local users, each with a private
+  workspace. There is still one installation owner.
 
 ## Context
 
