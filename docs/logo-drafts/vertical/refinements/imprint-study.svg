@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="750" height="380" viewBox="0 0 750 380" font-family="Arial, Helvetica, sans-serif" fill="#352119" color="#352119">
+  <title>croffle — Imprint, Pocket, Window</title>
+  <defs>
+    <g id="tray">
+      <rect x="-90" width="180" height="48" rx="9" fill="#10142E"/>
+      <rect x="-23" y="10" width="46" height="28" rx="14" fill="#454A70"/>
+    </g>
+    <g id="study-16D"><g fill="none" stroke="currentColor" stroke-width="8.5" stroke-linecap="round">
+    <path d="
+      M26 26.5 Q22 22.5 26 18.5 L32.5 12 Q36 8.5 39.5 12 L54 26.5
+      M44 44 L52 52
+      M70 69.5 Q74 73.5 70 77.5 L63.5 84 Q60 87.5 56.5 84 L42 69.5"/>
+    <path d="
+      M56.5 10.25 L67.75 21.5 Q71.75 25.5 67.75 29.5 L56.75 40.5
+      M40 31 L27 44 Q23 48 27 52
+      M56 65 L69 52 Q73 48 69 44
+      M39.5 85.75 L28.25 74.5 Q24.25 70.5 28.25 66.5 L39.25 55.5"/>
+  </g></g>
+    <g id="study-16E"><g fill="none" stroke="currentColor" stroke-width="7.5" stroke-linecap="round">
+    <path d="
+      M27.25 28.75 L25 26.5 Q21 22.5 25 18.5 L32.25 11.25 Q35.75 7.75 39.25 11.25 L53 25
+      M45 45 L51 51
+      M68.75 67.25 L71 69.5 Q75 73.5 71 77.5 L63.75 84.75 Q60.25 88.25 56.75 84.75 L43 71"/>
+    <path d="
+      M57.25 9.75 L67.75 20.25 Q71.75 24.25 67.75 28.25 L57 39
+      M42 31 L26.5 46.5 Q23.5 49.5 26.5 52.5
+      M54 65 L69.5 49.5 Q72.5 46.5 69.5 43.5
+      M38.75 86.25 L28.25 75.75 Q24.25 71.75 28.25 67.75 L39 57"/>
+  </g></g>
+    <g id="study-16F"><g fill="none" stroke="currentColor" stroke-width="8.5" stroke-linecap="round">
+    <path d="
+      M24.5 24 Q23 21.5 26 18.5 L32.5 12 Q36 8.5 39.5 12 L54 26.5
+      M71.5 72 Q73 74.5 70 77.5 L63.5 84 Q60 87.5 56.5 84 L42 69.5"/>
+    <path stroke-width="7" d="
+      M44.82 38.93 A4.5 4.5 0 0 1 51.18 38.93
+      L57.07 44.82 A4.5 4.5 0 0 1 57.07 51.18
+      L51.18 57.07 A4.5 4.5 0 0 1 44.82 57.07
+      L38.93 51.18 A4.5 4.5 0 0 1 38.93 44.82 Z"/>
+    <path d="
+      M56.5 10.25 L67.75 21.5 Q71.75 25.5 67.75 29.5 L55.25 42
+      M38 29 L26.5 40.5 Q22.5 44.5 25.75 47.75
+      M58 67 L69.5 55.5 Q73.5 51.5 70.25 48.25
+      M39.5 85.75 L28.25 74.5 Q24.25 70.5 28.25 66.5 L40.75 54"/>
+  </g></g>
+  </defs>
+  <rect width="750" height="380" fill="#FCF7EB"/>
+  <g transform="translate(135 0)">
+    <text y="44" text-anchor="middle" font-size="18" font-weight="bold" fill="#806754"><tspan font-size="13" letter-spacing="1" fill="#806754">16D</tspan> <tspan dx="4">Imprint</tspan></text>
+    <use xlink:href="#study-16D" transform="translate(0 171) scale(2.261904761904762) translate(-48 -48)"/>
+    <use xlink:href="#tray" y="296"/>
+    <use xlink:href="#study-16D" color="#FFFFFF" transform="translate(-9 311) scale(0.1875)"/>
+  </g>
+  <g transform="translate(375 0)">
+    <text y="44" text-anchor="middle" font-size="18" font-weight="bold" fill="#352119"><tspan font-size="13" letter-spacing="1" fill="#A05D2D">16E</tspan> <tspan dx="4">Pocket</tspan></text>
+    <use xlink:href="#study-16E" transform="translate(0 171) scale(2.261904761904762) translate(-48 -48)"/>
+    <use xlink:href="#tray" y="296"/>
+    <use xlink:href="#study-16E" color="#FFFFFF" transform="translate(-9 311) scale(0.1875)"/>
+  </g>
+  <g transform="translate(615 0)">
+    <text y="44" text-anchor="middle" font-size="18" font-weight="bold" fill="#352119"><tspan font-size="13" letter-spacing="1" fill="#A05D2D">16F</tspan> <tspan dx="4">Window</tspan></text>
+    <use xlink:href="#study-16F" transform="translate(0 171) scale(2.261904761904762) translate(-48 -48)"/>
+    <use xlink:href="#tray" y="296"/>
+    <use xlink:href="#study-16F" color="#FFFFFF" transform="translate(-9 311) scale(0.1875)"/>
+  </g>
+</svg>
