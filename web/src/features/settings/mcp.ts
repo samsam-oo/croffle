@@ -1,10 +1,12 @@
 /**
  * MCP server routes of the engine's JSON API (`/api/mcp`): the registered
- * remote servers and which bots may use them. Same request rules as the
- * rest of the app (connection/http.ts). An endpoint URL is never a secret:
- * it carries no user, query, or fragment. A server may also be signed in to
- * with OAuth (`/api/mcp/oauth`); the engine keeps those tokens itself and no
- * reply ever carries one.
+ * servers, whether the engine or a paired node calls each one, and which
+ * bots may use them. Same request rules as the rest of the app
+ * (connection/http.ts). An endpoint URL is never a secret: it carries no
+ * user, query, or fragment. Neither is a command a node runs instead, which
+ * every paired device can read. A server the engine calls may also be signed in
+ * to with OAuth (`/api/mcp/oauth`); the engine keeps those tokens itself and
+ * no reply ever carries one.
  */
 import {
   RequestError,
@@ -17,6 +19,7 @@ import {
   text,
   type Json,
 } from "../connection/http";
+import { cancelNativeMcp, startNativeMcp } from "./nativeMcp";
 
 export { RequestError };
 
@@ -30,6 +33,17 @@ export const MAX_URL_BYTES = 1024;
 export const MAX_BOTS = 128;
 /** The longest sign-in or callback URL accepted from the engine. */
 const MAX_LINK_BYTES = 8192;
+/** The longest command with its arguments, in UTF-8 bytes as JSON. */
+const MAX_COMMAND_BYTES = 2048;
+/** The most arguments of a command. */
+const MAX_ARGS = 64;
+/** A program that the node looks up in its own fixed folders. */
+const PROGRAM_NAME = /^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$/u;
+/** The start of a program's full path: POSIX, or a Windows drive. */
+const PROGRAM_PATH = /^(?:\/|[a-zA-Z]:[\\/])/u;
+/** Control characters, and those that hide or reorder text around them. */
+const HIDDEN =
+  /[\p{Cc}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\uFFF9-\uFFFB]/u;
 
 /** A server ID: 32 random lowercase hex digits, never reused. */
 const SERVER_ID = /^[0-9a-f]{32}$/u;
@@ -42,17 +56,41 @@ const encoder = new TextEncoder();
  */
 export type Access = readonly number[] | null;
 
-/**
- * One registered remote MCP server; its name and endpoint never change.
- * Its optional sign-in (`/api/mcp/oauth`) is separate from the
- * registration and never travels with it.
- */
-export interface McpServer {
+/** A program that a node starts, without a shell, to reach a server. */
+export interface StdioCommand {
+  /** A program's name or its full path on the node. */
+  readonly command: string;
+  /** Passed to it exactly as they are. */
+  readonly args: readonly string[];
+}
+
+interface Registration {
   readonly id: string;
   readonly name: string;
-  readonly url: string;
+  /** The paired node that calls it; absent when the engine does. */
+  readonly nodeId?: number;
   readonly botIds: Access;
 }
+
+interface UrlServer extends Registration {
+  /** Its endpoint; on a node also `stdio://<alias>`. */
+  readonly url: string;
+  readonly stdio?: undefined;
+}
+
+interface CommandServer extends Registration {
+  readonly nodeId: number;
+  readonly url?: undefined;
+  /** What its node runs, as entered in the app. */
+  readonly stdio: StdioCommand;
+}
+
+/**
+ * One registered MCP server, reached at a URL or by a command; its name,
+ * caller, and target never change. Its optional sign-in (`/api/mcp/oauth`)
+ * is separate from the registration and never travels with it.
+ */
+export type McpServer = UrlServer | CommandServer;
 
 function bytes(value: string): number {
   return encoder.encode(value).length;
@@ -62,12 +100,7 @@ function server(value: Json): McpServer {
   const fields = record(value);
   const serverId = text(fields["id"]);
   const name = text(fields["name"]);
-  const url = text(fields["url"]);
-  if (
-    !SERVER_ID.test(serverId) ||
-    nameProblem(name) !== null ||
-    bytes(url) > MAX_URL_BYTES
-  ) {
+  if (!SERVER_ID.test(serverId) || nameProblem(name) !== null) {
     throw invalid();
   }
   const raw = fields["bot_ids"];
@@ -79,7 +112,32 @@ function server(value: Json): McpServer {
     }
     botIds = ids;
   }
-  return { id: serverId, name, url, botIds };
+  const rawNode = fields["node_id"];
+  const nodeId = rawNode === undefined ? undefined : id(rawNode);
+  const base = { id: serverId, name, botIds };
+  const stdio = fields["stdio"];
+  if (stdio !== undefined) {
+    if (nodeId === undefined || fields["url"] !== undefined) {
+      throw invalid();
+    }
+    return { ...base, nodeId, stdio: stdioCommand(stdio) };
+  }
+  const url = text(fields["url"]);
+  if (bytes(url) > MAX_URL_BYTES) {
+    throw invalid();
+  }
+  return { ...base, url, ...(nodeId === undefined ? {} : { nodeId }) };
+}
+
+function stdioCommand(value: Json): StdioCommand {
+  const fields = record(value);
+  const command = text(fields["command"]);
+  const raw = fields["args"];
+  const args = raw === undefined ? [] : list(raw, MAX_ARGS).map(text);
+  if (commandProblem(command) !== null || argsProblem(command, args) !== null) {
+    throw invalid();
+  }
+  return { command, args };
 }
 
 function servers(value: Json): McpServer[] {
@@ -133,23 +191,103 @@ export function urlProblem(url: string): string | null {
   return null;
 }
 
+/**
+ * Why an endpoint URL cannot be registered for a node, or null when its
+ * shape can. The node still decides whether it calls the address.
+ */
+export function nodeUrlProblem(url: string): string | null {
+  if (/\s/u.test(url)) {
+    return "Leave out spaces.";
+  }
+  if (/^[a-z][a-z0-9+.-]*:/iu.test(url) && !/^https?:\/\//iu.test(url)) {
+    return "Start the URL with http:// or https://.";
+  }
+  return urlProblem(url);
+}
+
+/**
+ * Why a (trimmed) program cannot be registered, or null when its shape can.
+ * Whether the node has it shows only when a bot uses the server.
+ */
+export function commandProblem(command: string): string | null {
+  if (command === "") {
+    return "Enter the program to run.";
+  }
+  if (HIDDEN.test(command)) {
+    return "Leave out line breaks, tabs, and hidden characters.";
+  }
+  if (PROGRAM_PATH.test(command)) {
+    return command.trim() === command ? null : "Leave out spaces at the end.";
+  }
+  if (PROGRAM_NAME.test(command)) {
+    return null;
+  }
+  if (/^[^\s\\/]+\s/u.test(command)) {
+    return "Enter only the program here, and its arguments below.";
+  }
+  return "Use a program name such as npx, or a full path such as /opt/homebrew/bin/node.";
+}
+
+/**
+ * Why arguments cannot be registered with their program, or null when their
+ * shape can. The engine also refuses what looks like a secret.
+ */
+export function argsProblem(
+  command: string,
+  args: readonly string[],
+): string | null {
+  if (args.length > MAX_ARGS) {
+    return `Use at most ${String(MAX_ARGS)} arguments.`;
+  }
+  if (args.some((arg) => HIDDEN.test(arg))) {
+    return "Leave out tabs and hidden characters.";
+  }
+  if (bytes(JSON.stringify({ command, args })) > MAX_COMMAND_BYTES) {
+    return "Use a shorter command, up to 2048 bytes with its arguments.";
+  }
+  return null;
+}
+
+/** The arguments typed one per line, exactly; empty lines are none. */
+export function splitArgs(lines: string): string[] {
+  return lines.split("\n").filter((line) => line !== "");
+}
+
+/**
+ * A command on one line, only to be read: a part that is empty or has
+ * spaces or quotes is quoted, so that it is plain where each one ends.
+ */
+export function commandText({ command, args }: StdioCommand): string {
+  return [command, ...args]
+    .map((part) => (/^[^\s"']+$/u.test(part) ? part : JSON.stringify(part)))
+    .join(" ");
+}
+
 /** `GET /api/mcp`: every registered server, in registration order. */
 export async function getServers(key: string): Promise<McpServer[]> {
   return servers(await request("GET", "/api/mcp", key));
 }
 
-/** Registers a server; answers the updated list. */
+/**
+ * Registers a server at a URL that the engine calls, or the paired node
+ * `nodeId`, or one that this node runs with a command; answers the updated
+ * list. Nothing runs yet.
+ */
 export async function addServer(
   key: string,
   name: string,
-  url: string,
+  target: string | StdioCommand,
   botIds: Access,
+  nodeId?: number,
 ): Promise<McpServer[]> {
   return servers(
     await request("POST", "/api/mcp", key, {
       op: "add",
       name,
-      url,
+      ...(typeof target === "string"
+        ? { url: target }
+        : { stdio: { command: target.command, args: target.args } }),
+      ...(nodeId === undefined ? {} : { node_id: nodeId }),
       bot_ids: botIds,
     }),
   );
@@ -175,9 +313,11 @@ export async function removeServer(
   key: string,
   serverId: string,
 ): Promise<McpServer[]> {
-  return servers(
+  const left = servers(
     await request("POST", "/api/mcp", key, { op: "remove", id: serverId }),
   );
+  await cancelNativeMcp(serverId);
+  return left;
 }
 
 /**
@@ -234,7 +374,7 @@ function outcome(value: Json | undefined): Outcome {
 }
 
 /** An absolute web URL without user information, or a refusal. */
-function webUrl(value: Json | undefined): URL {
+export function webUrl(value: Json | undefined): URL {
   const raw = text(value);
   if (bytes(raw) > MAX_LINK_BYTES) {
     throw invalid();
@@ -314,17 +454,44 @@ export async function startSignIn(
   return { url: url.href, host: url.host };
 }
 
-/** Ends the sign-in this device started for a server, if one runs. */
+/**
+ * `startSignIn` in an app that can sign in itself (`nativeMcp`): the app opens
+ * the provider's page in the system's browser, so there is no link. A sign-in
+ * whose page did not open ends again.
+ */
+export async function startAppSignIn(
+  key: string,
+  serverId: string,
+  clientId: string,
+  scope: string,
+): Promise<void> {
+  try {
+    await startNativeMcp({
+      id: serverId,
+      ...(clientId === "" ? {} : { client_id: clientId }),
+      ...(scope === "" ? {} : { scope }),
+    });
+  } catch (error) {
+    if (error instanceof RequestError && error.code === "open_failed") {
+      await cancelSignIn(key, serverId).catch(() => undefined);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Ends the sign-in this device started for a server, if one runs. The app
+ * stops waiting for the provider's answer even if the engine cannot be told.
+ */
 export async function cancelSignIn(
   key: string,
   serverId: string,
 ): Promise<void> {
-  done(
-    await request("POST", "/api/mcp/oauth", key, {
-      op: "cancel",
-      id: serverId,
-    }),
-  );
+  const [answer] = await Promise.all([
+    request("POST", "/api/mcp/oauth", key, { op: "cancel", id: serverId }),
+    cancelNativeMcp(serverId),
+  ]);
+  done(answer);
 }
 
 /** Forgets a server's sign-in: bots call it without signing in again. */
@@ -338,6 +505,7 @@ export async function disconnectSignIn(
       id: serverId,
     }),
   );
+  await cancelNativeMcp(serverId);
 }
 
 /**
