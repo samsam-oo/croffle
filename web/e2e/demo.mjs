@@ -25,19 +25,22 @@
  * refuses that link as a device link without spending it; pairs the node
  * with it through `croffle-node pair` on stdin with no state variable set,
  * so the state lands on the default path in a 0700 directory as a 0600
- * file; and grants the node in Settings → Nodes, opened straight from the
- * pending badge beside Settings, after which Screen in the chat header
- * offers its Preview and nothing to manage nodes with.
+ * file; and grants the node from its review in Settings → Nodes, opened
+ * straight from the pending badge beside Settings, after which Screen in the
+ * chat header offers its Preview and nothing to manage nodes with.
  * Before that it checks the first run (an empty chat list and the draft of
  * a new chat to the default bot, whose unused General chat shows nowhere),
+ * offering its AI sign-in in Settings under the message field,
  * the first-use usage report question (opted out)
  * and Settings (Appearance shown first with the theme switched from it, the
- * reports switch off, the optional OLLO login absent, the paired devices,
+ * reports switch off, tab notifications off, the paired devices,
  * Bot settings expanding in the section list to list only the only bot; the
  * bot's page, opened from there, keeps its only model as the primary one on
  * Auto, asking for an account when there is none, with no effort, Fast
  * mode, removal, or
- * "Add model", shows its Approvals on Auto, and writes nothing; Helper
+ * "Add model", shows its Approvals on Auto on its tab Access, walks its
+ * tabs General, Access, Channels, and Apps with the arrow keys, and writes
+ * nothing; Helper
  * model on Automatic without a model to pick; Archived chats empty;
  * every section page checked with axe, and search with Ctrl/Cmd-F finding
  * "Model order" and "Approvals" on the chat's bot's page and the pages
@@ -49,9 +52,11 @@
  * message, but gets no reply but a "signed out" failure
  * and the chat offers no account or model, while `/run` output still comes
  * back and a risky `/run` runs at once on the Auto fallback. It then
- * checks the AI sign-in from chat with the fake CLIs of
- * web/e2e/fakes.mjs (the "Getting started" hint, the Connect AI card, no
- * AI switch in the chat header and no account or model to pick; a Codex
+ * checks the first AI sign-in with the fake CLIs of
+ * web/e2e/fakes.mjs (one button "Sign in to AI in Settings" where the
+ * chat's account and model button will be, no sign-in in the chat itself,
+ * no AI switch in the chat header and no account or model to pick; the
+ * button opening Settings on AI Accounts; there a Codex
  * sign-in showing its device code, cancelled with its profile directory
  * gone at once and its account dropped; a Claude Code sign-in on a 390px
  * screen whose wrong code fails readably, then succeeds on retry, giving
@@ -88,7 +93,9 @@
  * model picked again turning Fast mode off, Auto pinning the account, then
  * Default dropping the whole pick), the bot's Approvals set to Manual in
  * Bot settings (one approval customized showing Custom, then Approval mode
- * Manual setting all seven, each saved on its own), after which a denied
+ * Manual setting every kind, each saved on its own), its Automatic learning
+ * on by default, changed and kept when Settings opens again, with a hint
+ * that new skills stay drafts on Manual, after which a denied
  * and an approved risky action, that `/say` and
  * `/react` typed by the user are plain chat that Claude Code answers, that
  * a long `/run` output with a reply after it scrolls inside the chat only
@@ -100,19 +107,31 @@
  * that list and its only Back to settings restoring focus to the bot's
  * entry there, and the bot's page listing the three
  * models with its Approvals on Manual, also on the second device, the
- * Codex and then the Claude Code
+ * Claude Code and then the Codex
  * account each removed after its inline confirmation with its profile
  * directory, taking only its own models out of the bot's page until the
  * bot is back on Auto without an account, while Bot settings lists the
  * default bot on Manual and the explorer's Scout on Auto, switched between
- * directly, with both
- * sign-ins in chat and no
+ * directly; between the two the default bot answers with its Codex model,
+ * and a draft to Scout, left without a model, offers "Select model", whose
+ * dialog opens over the draft on a 320px and a 390px screen with the models
+ * of the signed-in Codex account in one list and nothing chosen, writes
+ * nothing when a model is picked and the dialog cancelled, and after a
+ * failed try, which it does not repeat by itself, saves a Codex model in
+ * place of the accountless model set on Scout's own page, which then shows
+ * it alone; after both,
+ * the chat offers the sign-in in Settings again and no
  * account or model to pick, the live viewer against a loopback mock
- * VNC server (never opened by typed commands; a small view-only preview
- * from Screen in the chat header, floating over the chat without moving it,
- * pinned, dragged and moved with the arrow keys between corners, expanded
- * and minimized in one session, takeover input only while expanded, ended
- * with Shift+Escape, and Stop preview), a second device paired
+ * VNC server (never opened by typed commands; Screen in the chat header
+ * floating a window that is moved and resized before anything connects, and
+ * whose Preview shows the screen, view only, in that same window and place
+ * over the chat without moving it, pinned, dragged to anywhere in the window
+ * down to its lower edge and moved to its edges with the arrow keys, resized
+ * by mouse and keyboard within its bounds, expanded and minimized in one
+ * session and in place, takeover input only after Take over, which only the
+ * large view has, ended with Shift+Escape or by minimizing, Stop preview going
+ * back to the idle window in place, and Close screen, without an option to
+ * turn on or a picture of it in the chat), a second device paired
  * from a `#pair=` link seeing the same conversation and the engine-wide
  * answer, told quietly that the screen is in use until the first stops,
  * then viewing it until it is revoked from the first and gone from both
@@ -129,8 +148,10 @@
  * axe in both themes and on a narrow screen (Settings once its entry
  * animations ended), no horizontal page scrolling on a narrow screen or in
  * Settings, a bot's Screen on a 390px and a 320px screen opened from its
- * chat header, which has no AI switch, rather than from the chat list, its
- * preview floating over the chat and filling the phone once expanded, and
+ * chat header, which has no AI switch, rather than from the chat list,
+ * floating nearly as wide as the phone over the chat before and after
+ * Preview, moved by a finger, also down to the lower edge, within the
+ * screen also on its side, and filling the phone once expanded, and
  * Back to chats closing it, keeping the draft, and returning focus to the
  * chat's row, a node pending again approved on the phone from its badge,
  * the helper model chosen in Settings naming a new chat without answering
@@ -148,9 +169,11 @@
  * leaves the engine origin, carries a key in its URL, or sends a usage
  * report.
  *
- * With CROFFLE_E2E_ONLY=explorer, the run pairs through the form, signs the
- * default bot in with the fake Claude Code from its Connect AI card, runs
- * only the chat explorer journey, and ends.
+ * With CROFFLE_E2E_ONLY=explorer, the run pairs through the form, signs in
+ * to the fake Claude Code in Settings, opened from the first draft, runs
+ * only the chat explorer journey, and ends. With CROFFLE_E2E_ONLY=learning,
+ * it pairs through the form, runs only the Automatic learning check in Bot
+ * settings, and ends; that one needs no croffle-node binary.
  *
  * Everything runs in a private temporary directory that is deleted at the
  * end, also after a failure; every child process gets an empty HOME inside
@@ -169,15 +192,24 @@
  * marked `data-sensitive`) are masked in them. The bot's page in Bot
  * settings is saved without an
  * account (settings-bot-ai-unbound), with every Claude Code account from
- * the first sign-in (settings-bot-ai-automatic, with its effort levels open
- * in settings-bot-ai-effort), and with the three models of its model order
+ * the first sign-in (settings-bot-ai-automatic, with its models open in
+ * settings-bot-ai-model and its effort levels in
+ * settings-bot-ai-effort), with its Automatic learning
+ * (settings-learning, and on a 390px and a 320px screen
+ * settings-learning-390 and settings-learning-320), and with the three
+ * models of its model order
  * (settings-model-order, and on a 390px and a 320px screen
  * settings-model-order-narrow and settings-model-order-320, each followed
  * by the first model's effort levels open in the same name with -effort).
- * A pending node is saved as nodes-pending and nodes-pending-narrow, the
- * viewer as screen-small and takeover, and Screen on a phone as
+ * A pending node is saved as nodes-pending and nodes-pending-narrow, its
+ * review as node-review and node-review-narrow, Screen
+ * before Preview as screen-standby, the viewer as screen-small,
+ * screen-bottom, and takeover, and Screen on a phone as
  * screen-narrow, screen-narrow-small, and screen-narrow-large. The first
- * run is saved as first-run and the helper's page as settings-helper.
+ * run is saved as first-run and the helper's page as settings-helper. The
+ * chat offering its sign-in in Settings is saved as not-connected and
+ * ai-sign-in-narrow, the draft offering "Select model" as ai-set-default,
+ * and its dialog as ai-select-model-narrow.
  * The chat explorer adds its own, listed in web/e2e/explorer.mjs.
  *
  * Exit status: 0 when every check passed, 1 otherwise.
@@ -213,6 +245,14 @@ import {
   validPaneEntry,
 } from "./panes.mjs";
 import { FRAME_COLOR, startMockRfb } from "./rfb.mjs";
+import {
+  closeOptions,
+  openOptions,
+  optionLabels,
+  pickOption,
+  readOptions,
+  selectedLabel,
+} from "./select.mjs";
 
 const REPO = path.resolve(import.meta.dirname, "../..");
 const EXE = process.platform === "win32" ? ".exe" : "";
@@ -250,6 +290,8 @@ const problems = [];
 const diagnostics = [];
 /** Counters per screen relay socket opened by a page. */
 const screenSockets = [];
+/** Counters per socket opened by a page for the AI's live screenshots. */
+const screenshotSockets = [];
 /** @type {Set<{ name: string, child: import("node:child_process").ChildProcess, lines: string[], stopping: boolean }>} */
 const services = new Set();
 /** Closers run in reverse order during cleanup. */
@@ -460,7 +502,11 @@ async function preflight() {
     ["release", "debug"].includes(PROFILE),
     "CROFFLE_E2E_PROFILE must be release or debug",
   );
-  for (const binary of [ENGINE_BIN, NODE_BIN]) {
+  const binaries =
+    process.env.CROFFLE_E2E_ONLY === "learning"
+      ? [ENGINE_BIN]
+      : [ENGINE_BIN, NODE_BIN];
+  for (const binary of binaries) {
     await fs.access(binary, fs.constants.X_OK).catch(() => {
       throw new Error(
         `${path.relative(REPO, binary)} is missing; run cargo build --workspace ${PROFILE === "release" ? "--release " : ""}--locked`,
@@ -515,8 +561,11 @@ function guard(context, origin, label) {
     page.on("request", (request) => inspect("request", request.url()));
     page.on("websocket", (socket) => {
       inspect("websocket", socket.url());
-      if (/^\/api\/nodes\/\d+\/screen$/.test(new URL(socket.url()).pathname)) {
-        countScreenSocket(socket, label);
+      const { pathname } = new URL(socket.url());
+      if (/^\/api\/nodes\/\d+\/screen$/.test(pathname)) {
+        countSocket(socket, label, screenSockets);
+      } else if (/^\/api\/sessions\/\d+\/screenshots$/.test(pathname)) {
+        countSocket(socket, label, screenshotSockets);
       }
     });
     page.on("pageerror", (error) =>
@@ -535,8 +584,11 @@ function guard(context, origin, label) {
   context.on("page", watch);
 }
 
-/** Counts frames and bytes of a screen relay socket, never their content. */
-function countScreenSocket(socket, label) {
+/**
+ * Counts frames and bytes of a socket that starts with `ready` in `sockets`,
+ * never their content.
+ */
+function countSocket(socket, label, sockets) {
   const counts = {
     label,
     sent: 0,
@@ -547,7 +599,7 @@ function countScreenSocket(socket, label) {
     closed: false,
     error: false,
   };
-  screenSockets.push(counts);
+  sockets.push(counts);
   const size = (payload) =>
     typeof payload === "string" ? Buffer.byteLength(payload) : payload.length;
   socket.on("framesent", ({ payload }) => {
@@ -583,7 +635,29 @@ function assertNoProblems(stage) {
   check(problems.length === 0, `${stage}: ${problems.join("; ")}`);
 }
 
+/**
+ * Waits until no finite animation or transition runs in the element `scope`
+ * (`what`). Endless ones, such as a spinner, are not awaited. It polls rather
+ * than awaiting `finished`, which rejects when an animation is canceled, such
+ * as by its element going away.
+ */
+async function animationsEnded(scope, what) {
+  await until(`the animations on ${what} to end`, () =>
+    scope.evaluate((element) =>
+      element
+        .getAnimations({ subtree: true })
+        .every(
+          (animation) =>
+            animation.playState !== "running" ||
+            !Number.isFinite(animation.effect?.getComputedTiming().endTime),
+        ),
+    ),
+  );
+}
+
 async function axe(page, label) {
+  // Half-faded text would fail the contrast rules.
+  await animationsEnded(page.locator("html"), label);
   const result = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
   if (result.violations.length > 0) {
     const report = result.violations
@@ -612,19 +686,21 @@ async function screenshot(page, dir, name) {
 
 /**
  * With PANE_WIDTHS_ENTRY, the only localStorage entries allowed, each
- * optional: the theme here and the bot list's width of panes.mjs.
+ * optional: the theme and Compact Mode here and the bot list's width of
+ * panes.mjs.
  */
 const THEME_ENTRY = "croffle.theme";
+const COMPACT_CHATS_ENTRY = "croffle.compact-chats";
 
 /**
  * What the page keeps in browser storage, without returning any value but
- * the saved theme and bot list width: every IndexedDB record is scanned for
- * CryptoKeys and for anything that looks like a plain 64-hex key;
- * localStorage is listed by entry name.
+ * the saved theme, bot list width, and Compact Mode: every IndexedDB record
+ * is scanned for CryptoKeys and for anything that looks like a plain 64-hex
+ * key; localStorage is listed by entry name.
  */
 function storageSnapshot(page) {
-  const entries = [THEME_ENTRY, PANE_WIDTHS_ENTRY];
-  return page.evaluate(async ([themeEntry, panesEntry]) => {
+  const entries = [THEME_ENTRY, PANE_WIDTHS_ENTRY, COMPACT_CHATS_ENTRY];
+  return page.evaluate(async ([themeEntry, panesEntry, compactEntry]) => {
     const { indexedDB, localStorage, sessionStorage, CryptoKey } = globalThis;
     const hex = /[0-9a-f]{64}/i;
     const latin1 = new TextDecoder("latin1");
@@ -684,6 +760,7 @@ function storageSnapshot(page) {
       localEntries: Object.keys(localStorage),
       theme: localStorage.getItem(themeEntry),
       panes: localStorage.getItem(panesEntry),
+      compact: localStorage.getItem(compactEntry),
       sessionStorage: sessionStorage.length,
     };
   }, entries);
@@ -691,15 +768,19 @@ function storageSnapshot(page) {
 
 /**
  * Web storage holds nothing but the preferences saved on this browser: the
- * theme, as `light` or `dark`, and `theme` when given; and the bot list's
- * width alone, and none when `panes` is null.
+ * theme, as `light` or `dark`, and `theme` when given; the bot list's width
+ * alone, and none when `panes` is null; and Compact Mode only as `false`.
  */
 function assertOnlyPreferences(storage, stage, theme, panes) {
   check(
-    storage.localEntries.every(
-      (entry) => entry === THEME_ENTRY || entry === PANE_WIDTHS_ENTRY,
+    storage.localEntries.every((entry) =>
+      [THEME_ENTRY, PANE_WIDTHS_ENTRY, COMPACT_CHATS_ENTRY].includes(entry),
     ),
-    `${stage}: localStorage holds more than the theme and the bot list's width`,
+    `${stage}: localStorage holds more than the theme, the bot list's width, and Compact Mode`,
+  );
+  check(
+    storage.compact === null || storage.compact === "false",
+    `${stage}: the saved Compact Mode is not false`,
   );
   check(
     storage.panes === null || validPaneEntry(storage.panes),
@@ -844,7 +925,8 @@ function newChatDraft(page) {
 /**
  * The first run: no chat was used, so the list is empty, without the
  * untouched General chat the engine made for the default bot, and the
- * draft of a new chat to that bot is open, without a log or Screen.
+ * draft of a new chat to that bot is open, without a log or Screen, but
+ * with the way to sign in to an AI.
  */
 async function checkFirstRun(page, shots) {
   const draft = newChatDraft(page);
@@ -855,6 +937,7 @@ async function checkFirstRun(page, shots) {
   await countIs("chats in the list before the first one", chatRows(page), 0);
   await countIs("a chat before the first one", conversation(page), 0);
   await countIs("Screen without a chat", screenButton(page), 0);
+  await offersAiSetup(page, SIGN_IN_AI, "the first run");
   await screenshot(page, shots, "first-run");
   log("the first run shows an empty list and the draft of a new chat");
 }
@@ -906,31 +989,66 @@ function screenButton(page) {
   return page.getByRole("button", { name: "Screen", exact: true });
 }
 
-/** Preview in the open Screen popup `popup`. */
-function previewButton(popup) {
-  return popup.getByRole("button", { name: "Preview", exact: true });
+/**
+ * The floating window before Preview, `small` as in `screenViewer`: it shows
+ * no screen, and its empty picture, the `surface`, moves it.
+ */
+function screenStandby(page) {
+  const small = page.getByRole("dialog", { name: "Screen", exact: true });
+  const button = (name) => small.getByRole("button", { name, exact: true });
+  const preview = button("Preview");
+  const close = button("Close screen");
+  const resize = small.getByRole("separator", {
+    name: "Resize screen preview",
+    exact: true,
+  });
+  return {
+    small,
+    surface: button("Move screen preview"),
+    preview,
+    /** The line under Preview that names what it would show. */
+    label: small.getByText(", view only"),
+    close,
+    resize,
+    sources: small.getByRole("group", { name: "Screen source", exact: true }),
+    /** What is in view and takes a press at its middle. */
+    controls: {
+      Preview: preview,
+      "Close screen": close,
+      "Resize screen preview": resize,
+    },
+  };
 }
 
 /**
- * Opens the idle Screen popup from the chat header and returns it; the
- * button says whether it is open and pinned.
+ * Opens the idle window from the chat header, which takes the focus, and
+ * returns it; the button, which it may cover, says it is open and pinned.
  */
 async function openScreen(page, stage) {
-  const opener = await visible(screenButton(page));
+  await visible(screenButton(page));
+  const opener = page.getByRole("button", {
+    name: "Screen",
+    exact: true,
+    includeHidden: true,
+  });
   check(
     (await opener.getAttribute("aria-expanded")) === "false",
     `${stage}: Screen says it is open before it was pressed`,
   );
   await opener.click();
-  const popup = await visible(
-    page.getByRole("dialog", { name: "Screen", exact: true }),
-  );
+  const standby = screenStandby(page);
+  await visible(standby.small);
   check(
     (await opener.getAttribute("aria-expanded")) === "true" &&
       (await opener.getAttribute("aria-pressed")) === "true",
     `${stage}: Screen does not say it is open and pinned`,
   );
-  return popup;
+  await until(`${stage}: focus in the open Screen`, () =>
+    standby.small.evaluate((element) =>
+      element.contains(element.ownerDocument.activeElement),
+    ),
+  );
+  return standby;
 }
 
 /**
@@ -939,6 +1057,15 @@ async function openScreen(page, stage) {
  */
 function screenViewer(page) {
   const button = (name) => page.getByRole("button", { name, exact: true });
+  const pin = button("Pin screen");
+  const expand = button("Expand screen");
+  const stop = button("Stop preview");
+  const close = button("Close screen");
+  const takeOver = button("Take over");
+  const resize = page.getByRole("separator", {
+    name: "Resize screen preview",
+    exact: true,
+  });
   return {
     small: page.getByRole("group", { name: "Screen preview", exact: true }),
     large: page.getByRole("dialog", { name: "Screen preview", exact: true }),
@@ -949,35 +1076,145 @@ function screenViewer(page) {
     }),
     picture: page.getByRole("region", { name: /^Screen of / }),
     live: page.getByRole("status").getByText("Live", { exact: true }),
-    pin: button("Pin screen"),
-    expand: button("Expand screen"),
+    pin,
+    expand,
+    /** The small picture, which moves it. */
+    surface: expand,
+    sources: page.getByRole("group", { name: "Screen source", exact: true }),
+    resize,
     minimize: button("Minimize screen"),
-    takeOver: button("Take over"),
+    takeOver,
     exitTakeover: button("Exit takeover"),
-    stop: button("Stop preview"),
+    /** Goes back to the idle window, which `close` closes as well. */
+    stop,
+    close,
     reconnect: button("Reconnect"),
+    /** What is in view and takes a press at its middle, small and live. */
+    controls: {
+      "Pin screen": pin,
+      "Stop preview": stop,
+      "Close screen": close,
+      "Expand screen": expand,
+      "Resize screen preview": resize,
+    },
   };
 }
 
-/**
- * Previews the screen of the only node from the chat header: the popup gives
- * way to the small viewer, which leaves the focus on Screen. Returns the
- * viewer without waiting for it to be live.
- */
+/** Previews the screen of the only node from the chat header. */
 async function startPreview(page, stage) {
-  const popup = await openScreen(page, stage);
+  const standby = await openScreen(page, stage);
   // A node that just got its grant back is offered once it is online again.
-  await visible(previewButton(popup), NODE_TIMEOUT_MS);
-  await previewButton(popup).click();
-  await gone(popup);
+  await visible(standby.preview, NODE_TIMEOUT_MS);
+  return connectPreview(page, standby, stage);
+}
+
+/**
+ * Presses Preview in the idle window `standby`: the very same element
+ * becomes the small viewer, its picture where and as large as it was, and
+ * takes the focus. Returns the viewer without waiting for it to be live.
+ */
+async function connectPreview(page, standby, stage) {
+  await restingBox(standby.small, `${stage}: the idle window`);
+  const before = await boxOf(standby.surface, `${stage}: the idle picture`);
+  const corner = await standby.small.getAttribute("data-corner");
+  const frame = await standby.small.elementHandle();
+  await standby.preview.click();
+  await gone(standby.small);
   const viewer = screenViewer(page);
   await visible(viewer.small);
   await visible(viewer.picture);
-  await until(`${stage}: focus on Screen after Preview`, () =>
-    focused(screenButton(page)),
+  check(
+    await viewer.small.evaluate((element, idle) => element === idle, frame),
+    `${stage}: Preview replaced the window`,
+  );
+  await frame.dispose();
+  await until(`${stage}: focus on Expand screen after Preview`, () =>
+    focused(viewer.expand),
+  );
+  await restingBox(viewer.small, `${stage}: the viewer`);
+  const after = await boxOf(viewer.surface, `${stage}: the picture`);
+  check(
+    sameBox(before, after) &&
+      (await viewer.small.getAttribute("data-corner")) === corner,
+    `${stage}: Preview moved the picture from ${JSON.stringify(before)} to ${JSON.stringify(after)}`,
   );
   await countIs(`${stage}: the open viewers`, viewer.mounted, 1);
+  await assertNoOptions(viewer.small, `${stage}: the small viewer`);
+  await assertViewOnly(viewer.small, `${stage}: the small viewer`);
   return viewer;
+}
+
+/**
+ * Presses Stop preview in the small `viewer`: its connection ends, and the
+ * very same element is the idle window again, its picture where and as large
+ * as it was and the focus on Preview. Returns that window.
+ */
+async function stopPreview(page, viewer, rfb, stage) {
+  await restingBox(viewer.small, `${stage}: the viewer`);
+  const before = await boxOf(viewer.surface, `${stage}: the picture`);
+  const corner = await viewer.small.getAttribute("data-corner");
+  const frame = await viewer.small.elementHandle();
+  await viewer.stop.click();
+  await assertScreenClosed(page, rfb, stage);
+  const standby = screenStandby(page);
+  await visible(standby.preview);
+  check(
+    await standby.small.evaluate((element, live) => element === live, frame),
+    `${stage}: Stop preview replaced the window`,
+  );
+  await frame.dispose();
+  await until(`${stage}: focus on Preview after Stop preview`, () =>
+    focused(standby.preview),
+  );
+  await restingBox(standby.small, `${stage}: the idle window`);
+  const after = await boxOf(standby.surface, `${stage}: the idle picture`);
+  check(
+    sameBox(before, after) &&
+      (await standby.small.getAttribute("data-corner")) === corner,
+    `${stage}: Stop preview moved the picture from ${JSON.stringify(before)} to ${JSON.stringify(after)}`,
+  );
+  return standby;
+}
+
+/** The viewer `frame` only shows the screen: it has nothing to turn on. */
+async function assertNoOptions(frame, what) {
+  check(
+    (await frame.getByRole("checkbox").count()) === 0,
+    `${what} has a checkbox`,
+  );
+}
+
+/** The small `frame` neither has control nor offers it, for any source. */
+async function assertViewOnly(frame, what) {
+  await countIs(
+    `${what}: controls to take over`,
+    frame.getByRole("button", {
+      name: /^(take (over|control)|exit takeover|return control|cancel takeover)$/i,
+    }),
+    0,
+  );
+}
+
+/**
+ * The open chat of device `label` waits for the AI's live screenshots but
+ * was sent none and shows none: the fake CLIs take none, and what the user
+ * previews is never one.
+ */
+async function assertNoScreenshots(page, label, stage) {
+  const sockets = () =>
+    screenshotSockets.filter((counts) => counts.label === label);
+  await until(`${stage}: the chat to be ready for screenshots`, () =>
+    Promise.resolve(sockets().at(-1)?.ready === true),
+  );
+  check(
+    sockets().every(({ received }) => received <= 1),
+    `${stage}: the engine sent a screenshot the AI never got`,
+  );
+  await countIs(
+    `${stage}: pictures in the chat`,
+    conversation(page).locator("img"),
+    0,
+  );
 }
 
 /** No viewer is left in the page, and the node's VNC server has none. */
@@ -988,23 +1225,805 @@ async function assertScreenClosed(page, rfb, stage) {
   );
 }
 
-/** The small viewer rests in `corner`, wholly inside the window. */
-async function assertCorner(page, viewer, corner, stage) {
-  await until(
-    `${stage}: the viewer at ${corner}`,
-    async () => (await viewer.small.getAttribute("data-corner")) === corner,
-  );
+/** How close the small viewer goes to the window's upper and lower edge. */
+const EDGE_GAP = 8;
+
+/** How close it goes to either side of the window, in CSS px. */
+function sideGap(page) {
+  return (page.viewportSize() ?? DESKTOP).width < 640 ? 12 : 16;
+}
+
+/** How far a viewer in `corner` is from the two edges there. */
+function cornerGaps(page, corner) {
+  const [row, side] = corner.split("-");
+  return { [row]: EDGE_GAP, [side]: sideGap(page) };
+}
+
+/**
+ * The small viewer rests wholly inside the window, as many px from its
+ * edges as `gaps` gives for `top`, `bottom`, `left`, or `right`. Returns its
+ * box.
+ */
+async function assertRests(page, viewer, gaps, stage) {
   const box = await restingBox(viewer.small, `${stage}: the viewer`);
-  check(box !== null, `${stage}: the viewer has no box`);
   await inView(page, stage, { "the viewer": viewer.small });
   const { width, height } = page.viewportSize() ?? DESKTOP;
-  const x = box.x + box.width / 2 < width / 2 ? "left" : "right";
-  const y = box.y + box.height / 2 < height / 2 ? "top" : "bottom";
+  const actual = {
+    top: box.y,
+    bottom: height - box.y - box.height,
+    left: box.x,
+    right: width - box.x - box.width,
+  };
+  for (const [edge, gap] of Object.entries(gaps)) {
+    check(
+      Math.abs(actual[edge] - gap) <= 1,
+      `${stage}: the viewer is ${String(actual[edge])}px from the ${edge}, not ${String(gap)}px`,
+    );
+  }
+  return box;
+}
+
+/** The small viewer rests in the very corner `corner` of the window. */
+function assertCorner(page, viewer, corner, stage) {
+  return assertRests(page, viewer, cornerGaps(page, corner), stage);
+}
+
+/** Whether a press at the middle of `control` reaches it. */
+function uncovered(control) {
+  return control.evaluate((element) => {
+    const { left, top, width, height } = element.getBoundingClientRect();
+    return element.contains(
+      globalThis.document.elementFromPoint(left + width / 2, top + height / 2),
+    );
+  });
+}
+
+/**
+ * The small viewer, or the idle window before it, rests where `gaps` say, as
+ * in `assertRests`, its controls in view, each reachable by a press at its
+ * middle, its picture 16:9, and nothing scrolls sideways. With `width`, it
+ * is that many px wide; in a short window the room decides. Returns its box.
+ */
+async function assertPreviewFits(
+  page,
+  viewer,
+  { width = null, ...gaps },
+  stage,
+) {
+  const box = await assertRests(page, viewer, gaps, stage);
   check(
-    corner === `${y}-${x}`,
-    `${stage}: the viewer is at ${y}-${x}, not ${corner}`,
+    width === null || Math.abs(box.width - width) <= 1,
+    `${stage}: the small viewer is ${String(box.width)}px wide, not ${String(width)}px`,
+  );
+  await inView(page, stage, {
+    ...viewer.controls,
+    "the switch": viewer.sources,
+  });
+  for (const [name, control] of Object.entries(viewer.controls)) {
+    check(await uncovered(control), `${stage}: ${name} is covered`);
+  }
+  const picture = await boxOf(viewer.surface, `${stage}: the picture`);
+  check(
+    Math.abs((picture.width * 9) / 16 - picture.height) <= 1,
+    `${stage}: the picture is ${String(picture.width)}x${String(picture.height)}px, not 16:9`,
+  );
+  await assertNoHorizontalOverflow(page, stage);
+  return box;
+}
+
+/**
+ * The small viewer, as in `assertPreviewFits`, at the very bottom of the
+ * window: nothing keeps room free under its switch, all of which takes a
+ * press there. Returns its box.
+ */
+async function assertAtBottom(page, viewer, place, stage) {
+  const box = await assertPreviewFits(
+    page,
+    viewer,
+    { ...place, bottom: EDGE_GAP },
+    stage,
+  );
+  await assertCompactSwitch(viewer, stage);
+  const { y, height } = await boxOf(viewer.sources, `${stage}: the switch`);
+  const under = (page.viewportSize() ?? DESKTOP).height - y - height;
+  check(
+    under >= EDGE_GAP - 1 && under <= 2 * EDGE_GAP,
+    `${stage}: the switch is ${String(under)}px above the lower edge`,
   );
   return box;
+}
+
+/** The middle of `locator`. */
+async function middleOf(locator, what) {
+  const { x, y, width, height } = await boxOf(locator, what);
+  return { x: x + width / 2, y: y + height / 2 };
+}
+
+/**
+ * Drags the picture of the small viewer to `x`, `y`: by its middle, or by
+ * the point `from`, as before Preview, whose button is in the middle.
+ */
+async function dragPreview(page, viewer, { x, y }, stage, from = null) {
+  const grip =
+    from ?? (await middleOf(viewer.surface, `${stage}: the picture`));
+  await page.mouse.move(grip.x, grip.y);
+  await page.mouse.down();
+  await page.mouse.move(x, y, { steps: 12 });
+  await page.mouse.up();
+  check(
+    (await viewer.small.count()) === 1 &&
+      (await screenViewer(page).large.count()) === 0,
+    `${stage}: dragging it expanded, opened, or closed it`,
+  );
+}
+
+/**
+ * Drags the small viewer as `dragPreview` does. It rests exactly where it is
+ * let go, only kept clear of the window's edges. Returns its box.
+ */
+async function dropPreview(page, viewer, to, stage, from = null) {
+  const before = await restingBox(viewer.small, `${stage}: the viewer`);
+  const grip =
+    from ?? (await middleOf(viewer.surface, `${stage}: the picture`));
+  await dragPreview(page, viewer, to, stage, grip);
+  const after = await restingBox(viewer.small, `${stage}: the dropped viewer`);
+  const { width, height } = page.viewportSize() ?? DESKTOP;
+  const side = sideGap(page);
+  const kept = (value, low, high) => Math.max(low, Math.min(high, value));
+  const x = kept(before.x + to.x - grip.x, side, width - side - before.width);
+  const y = kept(
+    before.y + to.y - grip.y,
+    EDGE_GAP,
+    height - EDGE_GAP - before.height,
+  );
+  check(
+    Math.abs(after.x - x) <= 1 && Math.abs(after.y - y) <= 1,
+    `${stage}: let go at ${String(x)}, ${String(y)}, it rests at ${String(after.x)}, ${String(after.y)}`,
+  );
+  return after;
+}
+
+/** Drags the small viewer on a phone by its middle, `dy` px down. */
+async function nudgePreview(page, viewer, dy, stage) {
+  const { x, y } = await middleOf(viewer.surface, `${stage}: the picture`);
+  // Off the middle, so a phone's width leaves it no doubt about the side.
+  return dropPreview(page, viewer, { x: x + 10, y: y + dy }, stage);
+}
+
+/** Expanded and minimized again, the small viewer is right where it was. */
+async function assertZoomKeepsPlace(page, viewer, stage) {
+  const before = await restingBox(viewer.small, `${stage}: the viewer`);
+  await viewer.expand.click();
+  await visible(viewer.large);
+  await viewer.minimize.click();
+  await visible(viewer.small);
+  const after = await restingBox(
+    viewer.small,
+    `${stage}: the minimized viewer`,
+  );
+  check(
+    sameBox(before, after),
+    `${stage}: minimizing moved the viewer from ${JSON.stringify(before)} to ${JSON.stringify(after)}`,
+  );
+}
+
+/**
+ * Drags the small viewer with a finger, through Chrome's own touch input, by
+ * the middle of `locator`, until its upper edge is at `top` or the finger at
+ * the end of the screen; the page must neither scroll nor cancel it. It rests
+ * exactly where it is let go, only kept clear of the screen's edges.
+ *
+ * Touch also brings the taller touch layout, and a viewer held from the lower
+ * edge then starts higher, so it is measured only while touch is on.
+ */
+async function fingerDrag(page, viewer, locator, top, stage) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", {
+    enabled: true,
+    maxTouchPoints: 1,
+  });
+  try {
+    const before = await restingBox(viewer.small, `${stage}: the viewer`);
+    const { x, y } = await middleOf(locator, `${stage}: what is dragged`);
+    const { width, height } = page.viewportSize() ?? NARROW;
+    const kept = (value, low, high) => Math.max(low, Math.min(high, value));
+    const dy = kept(y + top - before.y, 1, height - 1) - y;
+    const send = (type, touchPoints) =>
+      cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+    await send("touchStart", [{ x, y }]);
+    const steps = 8;
+    for (let step = 1; step <= steps; step += 1) {
+      await send("touchMove", [
+        { x: x + (10 * step) / steps, y: y + (dy * step) / steps },
+      ]);
+      await sleep(16);
+    }
+    await send("touchEnd", []);
+    const after = await restingBox(
+      viewer.small,
+      `${stage}: the dropped viewer`,
+    );
+    const side = sideGap(page);
+    const left = kept(before.x + 10, side, width - side - before.width);
+    const down = kept(
+      before.y + dy,
+      EDGE_GAP,
+      height - EDGE_GAP - before.height,
+    );
+    check(
+      Math.abs(after.x - left) <= 1 && Math.abs(after.y - down) <= 1,
+      `${stage}: let go at ${String(left)}, ${String(down)}, it rests at ${String(after.x)}, ${String(after.y)}`,
+    );
+  } finally {
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await cdp.detach();
+  }
+}
+
+/** A point of the idle picture above Preview, beside every control. */
+async function emptySpot(standby, stage) {
+  const box = await boxOf(standby.surface, `${stage}: the idle picture`);
+  return { x: box.x + box.width * 0.4, y: box.y + box.height * 0.12 };
+}
+
+/** Preview and the line under it lie wholly on the idle picture. */
+async function assertStandbyFits(standby, stage) {
+  const picture = await boxOf(standby.surface, `${stage}: the idle picture`);
+  for (const [name, part] of Object.entries({
+    Preview: standby.preview,
+    "the line under Preview": standby.label,
+  })) {
+    const box = await boxOf(part, `${stage}: ${name}`);
+    check(
+      box.x >= picture.x &&
+        box.y >= picture.y &&
+        box.x + box.width <= picture.x + picture.width &&
+        box.y + box.height <= picture.y + picture.height,
+      `${stage}: ${name} is not wholly on the picture`,
+    );
+  }
+}
+
+/** Runs `use` on the idle window, during which nothing may connect. */
+async function withoutConnecting(page, rfb, stage, use) {
+  const sockets = screenSockets.length;
+  const { connections } = rfb.stats;
+  const result = await use();
+  await sleep(500);
+  check(
+    screenSockets.length === sockets && rfb.stats.connections === connections,
+    `${stage}: it connected before Preview was pressed`,
+  );
+  await countIs(`${stage}: viewers`, screenViewer(page).mounted, 0);
+  return result;
+}
+
+/**
+ * The idle window on the wide screen, opened with the focus on Preview at
+ * the very top right, where the viewer will be: a press beside Preview does
+ * nothing, a drag by the empty picture or the line under Preview puts it
+ * anywhere, the arrow keys take it to the window's edges, its free edge
+ * resizes it, and the other source, which has nothing to show, keeps the
+ * window. Nothing connects meanwhile. Leaves it open inside the window, off
+ * every edge, and returns it with its width and that `spot`.
+ */
+async function checkStandby(page, shots, stage) {
+  const standby = await openScreen(page, stage);
+  await until(`${stage}: focus on Preview`, () => focused(standby.preview));
+  const rests = (width, what, corner = "top-left") =>
+    assertPreviewFits(
+      page,
+      standby,
+      { width, ...cornerGaps(page, corner) },
+      `${stage}, ${what}`,
+    );
+  await rests(320, "opened", "top-right");
+  await assertStandbyFits(standby, stage);
+  await countIs(`${stage}: Screen under it`, screenButton(page), 0);
+  await assertCompactSwitch(standby, stage);
+  await axe(page, stage);
+  await screenshot(page, shots, "screen-standby");
+  const frame = await standby.small.elementHandle();
+
+  for (const { x, y } of [
+    await emptySpot(standby, stage),
+    await middleOf(standby.label, `${stage}: the line under Preview`),
+  ]) {
+    await page.mouse.click(x, y);
+    await rests(320, "pressed beside Preview", "top-right");
+  }
+  const { width, height } = page.viewportSize() ?? DESKTOP;
+  // Anywhere inside, and Screen stays in reach wherever it is not covered.
+  const inside = async (what, to, from) => {
+    const box = await dropPreview(page, standby, to, `${stage}, ${what}`, from);
+    const place = { width: box.width, left: box.x, top: box.y };
+    await assertPreviewFits(page, standby, place, `${stage}, ${what}`);
+    check(
+      await uncovered(screenButton(page)),
+      `${stage}, ${what}: Screen is covered`,
+    );
+    return { box, place };
+  };
+  await inside(
+    "dragged by the line under Preview",
+    { x: width * 0.2, y: height * 0.6 },
+    await middleOf(standby.label, `${stage}: the line under Preview`),
+  );
+  const { place } = await inside(
+    "dragged by the empty picture",
+    { x: width * 0.65, y: height * 0.3 },
+    await emptySpot(standby, stage),
+  );
+
+  await standby.surface.focus();
+  for (const key of ["Enter", "Space"]) {
+    await page.keyboard.press(key);
+    await assertPreviewFits(
+      page,
+      standby,
+      place,
+      `${stage}, ${key} on the empty picture`,
+    );
+  }
+  // An arrow key takes it to the edge on that side and keeps the rest.
+  await page.keyboard.press("ArrowUp");
+  await assertPreviewFits(
+    page,
+    standby,
+    { ...place, top: EDGE_GAP },
+    `${stage}, ArrowUp`,
+  );
+  check(
+    await uncovered(screenButton(page)),
+    `${stage}: Screen beside it is covered`,
+  );
+  await page.keyboard.press("ArrowRight");
+  await rests(320, "ArrowRight", "top-right");
+  await countIs(`${stage}: Screen under it again`, screenButton(page), 0);
+  await page.keyboard.press("ArrowLeft");
+  await rests(320, "ArrowLeft");
+  check(
+    await focused(standby.surface),
+    `${stage}: the arrow keys lost the focus`,
+  );
+
+  // Docked left, its free edge is the right one.
+  await standby.resize.focus();
+  await page.keyboard.press("ArrowRight");
+  await rests(336, "ArrowRight on its edge");
+  const { min, max } = await previewBounds(standby, stage);
+  await page.keyboard.press("End");
+  await rests(max, "End");
+  await page.keyboard.press("Home");
+  await rests(min, "Home");
+  await assertStandbyFits(standby, `${stage}, narrowest`);
+  check(await focused(standby.resize), `${stage}: resizing it lost the focus`);
+  await pullPreview(page, standby, 80, stage);
+  await page.mouse.up();
+  await rests(min + 80, "resized by the mouse");
+  // Escape belongs to the drag, and only then to the window.
+  await pullPreview(page, standby, 40, stage);
+  await rests(min + 120, "while resized");
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await rests(min + 80, "a cancelled resize");
+
+  const choose = (name) =>
+    standby.sources.getByRole("button", { name, exact: true }).click();
+  await choose("Browser");
+  await visible(standby.small.getByText(/^No browser to show\./));
+  await countIs(`${stage}: Preview without a browser`, standby.preview, 0);
+  await assertViewOnly(standby.small, `${stage} without a browser`);
+  await standby.surface.focus();
+  for (const [key, corner] of [
+    ["ArrowDown", "bottom-left"],
+    ["ArrowUp", "top-left"],
+  ]) {
+    await page.keyboard.press(key);
+    const box = await assertCorner(
+      page,
+      standby,
+      corner,
+      `${stage} without a browser, ${key}`,
+    );
+    check(
+      Math.abs(box.width - min - 80) <= 1,
+      `${stage}: it changed its width without a browser`,
+    );
+  }
+  await choose("Computer");
+  await visible(standby.preview);
+  await rests(min + 80, "back on Computer");
+  await assertViewOnly(standby.small, stage);
+  const { box: spot } = await inside(
+    "left inside the window",
+    { x: width * 0.35, y: height * 0.55 },
+    await emptySpot(standby, stage),
+  );
+  check(
+    await standby.small.evaluate((element, first) => element === first, frame),
+    `${stage}: moving, resizing, or switching replaced the window`,
+  );
+  await frame.dispose();
+  return { standby, width: min + 80, spot };
+}
+
+/**
+ * Under a resting mouse the small picture shows neither an expand icon nor
+ * a tooltip, the browser's own (a `title` on it or around it) included.
+ */
+async function assertPlainPicture(page, viewer, stage) {
+  await viewer.expand.hover();
+  await sleep(1_000);
+  check(
+    await viewer.expand.evaluate(
+      (element) =>
+        element.closest("[title]") === null &&
+        element.querySelector("svg, [title]") === null,
+    ),
+    `${stage}: the picture has a title or an icon`,
+  );
+  await countIs(
+    `${stage}: tooltips over the picture`,
+    page.getByRole("tooltip"),
+    0,
+  );
+}
+
+/**
+ * The switch under the small picture is compact and centered there, yet each
+ * choice takes a press over the full 32px height of a control, past what is
+ * drawn.
+ */
+async function assertCompactSwitch(viewer, stage) {
+  const group = await boxOf(viewer.sources, `${stage}: the switch`);
+  check(
+    group.width <= 140 && group.height <= 30,
+    `${stage}: the switch is ${String(group.width)}x${String(group.height)}px`,
+  );
+  const picture = await boxOf(viewer.surface, `${stage}: the picture`);
+  const off = group.x + group.width / 2 - picture.x - picture.width / 2;
+  check(
+    Math.abs(off) <= 1,
+    `${stage}: the switch is ${String(off)}px off the middle of the picture`,
+  );
+  for (const name of ["Computer", "Browser"]) {
+    const choice = viewer.sources.getByRole("button", { name, exact: true });
+    check(
+      await choice.evaluate((element) => {
+        const { left, top, bottom, width, height } =
+          element.getBoundingClientRect();
+        return (
+          height > 31.5 &&
+          [top + 1, bottom - 1].every((y) =>
+            element.contains(
+              globalThis.document.elementFromPoint(left + width / 2, y),
+            ),
+          )
+        );
+      }),
+      `${stage}: ${name} is hard to press`,
+    );
+  }
+}
+
+/** Presses the resize control and moves the mouse by `dx`, still held. */
+async function pullPreview(page, viewer, dx, stage) {
+  const grip = await boxOf(viewer.resize, `${stage}: the resize control`);
+  const x = grip.x + grip.width / 2;
+  const y = grip.y + grip.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, y, { steps: 6 });
+}
+
+/** The smallest and largest width the resize control says it allows. */
+async function previewBounds(viewer, stage) {
+  const [min, max] = await Promise.all(
+    ["aria-valuemin", "aria-valuemax"].map(async (name) =>
+      Number(await viewer.resize.getAttribute(name)),
+    ),
+  );
+  check(min > 0 && max > min, `${stage}: the resize control has no bounds`);
+  return { min, max };
+}
+
+/**
+ * Resizes the small viewer, live at the upper right of the wide window and
+ * `initial` px wide: its free edge follows the mouse and the arrow keys on
+ * either side of the window, Escape during a drag and a double click undo,
+ * Home and End stop at its bounds, and the width outlasts the large view.
+ * None of it expands the viewer or moves the edges it rests at. Leaves it as
+ * it was.
+ */
+async function checkPreviewResize(page, viewer, initial, stage) {
+  const rests = (width, what, corner = "top-right") =>
+    assertPreviewFits(
+      page,
+      viewer,
+      { width, ...cornerGaps(page, corner) },
+      `${stage}, ${what}`,
+    );
+  const before = await rests(initial, "before resizing");
+  await viewer.resize.focus();
+  await page.keyboard.press("ArrowLeft");
+  const wider = await rests(initial + 16, "ArrowLeft");
+  check(
+    Math.abs(wider.x + wider.width - before.x - before.width) <= 1,
+    `${stage}: resizing moved the edge it rests on`,
+  );
+  await page.keyboard.press("ArrowRight");
+  await rests(initial, "ArrowRight");
+  const { min, max } = await previewBounds(viewer, stage);
+  await page.keyboard.press("End");
+  await rests(max, "End");
+  await page.keyboard.press("Home");
+  await rests(min, "Home");
+  check(await focused(viewer.resize), `${stage}: resizing lost the focus`);
+
+  await pullPreview(page, viewer, -80, stage);
+  await page.mouse.up();
+  await rests(min + 80, "dragged");
+  await pullPreview(page, viewer, -40, stage);
+  await rests(min + 120, "while dragged");
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await rests(min + 80, "a cancelled drag");
+  await pullPreview(page, viewer, 200, stage);
+  await page.mouse.up();
+  await rests(min, "dragged past its bounds");
+  await pullPreview(page, viewer, -80, stage);
+  await page.mouse.up();
+  await rests(min + 80, "dragged back");
+
+  await viewer.expand.click();
+  await visible(viewer.large);
+  await countIs(`${stage}: resizing the large viewer`, viewer.resize, 0);
+  await viewer.minimize.click();
+  await visible(viewer.small);
+  await rests(min + 80, "minimized");
+
+  // On the other side its free edge, and so the direction, is the other one.
+  await viewer.expand.focus();
+  await page.keyboard.press("ArrowLeft");
+  await rests(min + 80, "at the left", "top-left");
+  await viewer.resize.focus();
+  await page.keyboard.press("ArrowRight");
+  await rests(min + 96, "ArrowRight at the left", "top-left");
+  await pullPreview(page, viewer, 40, stage);
+  await page.mouse.up();
+  await rests(min + 136, "dragged at the left", "top-left");
+  await viewer.expand.focus();
+  await page.keyboard.press("ArrowRight");
+  await rests(min + 136, "back at the right");
+  await viewer.resize.dblclick();
+  await rests(initial, "reset");
+}
+
+/**
+ * The small viewer on a phone, below the chat's header: nearly as wide as the
+ * screen, 12px clear on each side, and clear of that header, so Back to chats
+ * stays usable; made smaller by hand, which leaves it room to go sideways,
+ * and put back; within the screen also on its side, whatever was chosen, and
+ * back in its place upright. Leaves it as it was.
+ */
+async function checkPhonePreview(page, viewer, stage) {
+  const portrait = page.viewportSize() ?? NARROW;
+  // The second is short and still under the 640px where phone widths end.
+  const landscapes = [
+    { width: portrait.height, height: portrait.width },
+    { width: 568, height: 320 },
+  ];
+  const full = portrait.width - 24;
+  const toChats = page.getByRole("button", {
+    name: "Back to chats",
+    exact: true,
+  });
+  const { y: top } = await restingBox(viewer.small, `${stage}: the viewer`);
+  const rests = async (width, what) => {
+    const box = await assertPreviewFits(
+      page,
+      viewer,
+      { width, top },
+      `${stage}, ${what}`,
+    );
+    check(
+      (await uncovered(toChats)) && (await uncovered(screenButton(page))),
+      `${stage}, ${what}: the small viewer covers the chat's header`,
+    );
+    return box;
+  };
+  const box = await rests(full, "by default");
+  check(
+    Math.abs(box.x - 12) <= 1,
+    `${stage}: the small viewer is not 12px from the edge`,
+  );
+  const lies = async (what) => {
+    for (const landscape of landscapes) {
+      await page.setViewportSize(landscape);
+      await assertPreviewFits(
+        page,
+        viewer,
+        {},
+        `${stage}, ${what} (${String(landscape.width)}px)`,
+      );
+    }
+    await page.setViewportSize(portrait);
+  };
+  await lies("on its side");
+  // A large phone or a small window is filled as well.
+  await page.setViewportSize({ width: 600, height: portrait.height });
+  await rests(576, "in a 600px wide window");
+  await page.setViewportSize(portrait);
+  await rests(full, "upright again");
+  const { min } = await previewBounds(viewer, stage);
+  await pullPreview(page, viewer, 60, stage);
+  await page.mouse.up();
+  await rests(full - 60, "dragged");
+  await viewer.resize.press("Home");
+  await rests(min, "Home");
+  await lies("narrowest and on its side");
+  await rests(min, "narrowest and upright again");
+  // In the left half, its free edge is the right one.
+  const home = await middleOf(viewer.surface, `${stage}: the picture`);
+  const inside = `${stage}, narrowest and dropped inside`;
+  const { x: left, y: down } = await dropPreview(
+    page,
+    viewer,
+    { x: portrait.width * 0.35, y: portrait.height * 0.45 },
+    inside,
+  );
+  await assertPreviewFits(
+    page,
+    viewer,
+    { width: min, left, top: down },
+    inside,
+  );
+  await assertCompactSwitch(viewer, inside);
+  await viewer.resize.press("ArrowRight");
+  await assertPreviewFits(
+    page,
+    viewer,
+    { width: min + 16, left, top: down },
+    `${inside}, ArrowRight`,
+  );
+  await viewer.resize.press("Home");
+  await dropPreview(page, viewer, home, `${stage}, dragged back`);
+  await rests(min, "dragged back");
+  await viewer.resize.press("End");
+  await rests(full, "End");
+  await lies("widest and on its side");
+  await rests(full, "widest and upright again");
+  await viewer.resize.dblclick();
+  await rests(full, "reset");
+}
+
+/**
+ * The idle window on a phone, opened with the focus on Preview: as wide and
+ * as clear of the chat's header as the viewer will be, moved over the header
+ * and off it again by a finger, and down to the lower edge of the screen,
+ * resized, and within the screen also on its side. Leaves it as it was and
+ * returns its box.
+ */
+async function checkPhoneStandby(page, standby, stage) {
+  await until(`${stage}: focus on Preview`, () => focused(standby.preview));
+  const portrait = page.viewportSize() ?? NARROW;
+  const full = portrait.width - 24;
+  const toChats = page.getByRole("button", {
+    name: "Back to chats",
+    exact: true,
+  });
+  const rests = (what, place = {}) =>
+    assertPreviewFits(
+      page,
+      standby,
+      { width: full, ...place },
+      `${stage}, ${what}`,
+    );
+  const clear = async (what) => {
+    check(
+      (await uncovered(toChats)) && (await uncovered(screenButton(page))),
+      `${stage}, ${what}: it covers the chat's header`,
+    );
+  };
+  const below = await rests("opened");
+  check(
+    Math.abs(below.x - 12) <= 1 && below.y > EDGE_GAP + 1,
+    `${stage}: it is not 12px from the edge and below the header`,
+  );
+  await clear("opened");
+  await assertStandbyFits(standby, stage);
+
+  const finger = (top, what) =>
+    fingerDrag(page, standby, standby.label, top, `${stage}, ${what}`);
+  await finger(below.y - 60, "a finger up");
+  await rests("moved up by a finger", { top: below.y - 60 });
+  await countIs(`${stage}: Screen under it`, screenButton(page), 0);
+  await finger(below.y, "a finger down");
+  await rests("moved down by a finger", { top: below.y });
+  await clear("moved down by a finger");
+  await finger(portrait.height, "a finger to the lower edge");
+  await assertAtBottom(
+    page,
+    standby,
+    { width: full },
+    `${stage}, moved to the lower edge by a finger`,
+  );
+  await clear("moved to the lower edge by a finger");
+  await finger(below.y, "a finger back up");
+  await rests("moved back up by a finger", { top: below.y });
+
+  await standby.resize.press("Home");
+  const { min } = await previewBounds(standby, stage);
+  await rests("Home", { width: min });
+  await assertStandbyFits(standby, `${stage}, narrowest`);
+  await standby.resize.dblclick();
+  await rests("reset", { top: below.y });
+
+  for (const landscape of [
+    { width: portrait.height, height: portrait.width },
+    { width: 568, height: 320 },
+  ]) {
+    await page.setViewportSize(landscape);
+    await rests(`on its side (${String(landscape.width)}px)`, { width: null });
+  }
+  await page.setViewportSize(portrait);
+  await rests("upright again", { top: below.y });
+  return below;
+}
+
+/**
+ * On a phone the small viewer, at rest below the chat's header, stays where
+ * it is dragged, over the header or further down, also through the large
+ * view, and the arrow keys take it to the very top and bottom. Only over the
+ * header does it cover that. Leaves it below the header.
+ */
+async function checkPhoneTop(page, viewer, stage) {
+  const toChats = page.getByRole("button", {
+    name: "Back to chats",
+    exact: true,
+  });
+  const rests = (what, place = {}) =>
+    assertPreviewFits(page, viewer, place, `${stage}, ${what}`);
+  const below = await rests("before it was moved");
+  check(
+    below.y > EDGE_GAP + 1 && (await uncovered(toChats)),
+    `${stage}: it covers the header before it was moved`,
+  );
+  await nudgePreview(page, viewer, -60, `${stage}, dragged up`);
+  await rests("dragged up", { top: below.y - 60 });
+  await countIs(`${stage}: Screen under it`, screenButton(page), 0);
+  await assertZoomKeepsPlace(page, viewer, `${stage}, dragged up`);
+  await nudgePreview(page, viewer, 60, `${stage}, dragged back down`);
+  await rests("dragged back down", { top: below.y });
+  check(
+    (await uncovered(toChats)) && (await uncovered(screenButton(page))),
+    `${stage}: the chat's header is covered after a drag down`,
+  );
+  const { height } = page.viewportSize() ?? NARROW;
+  const middle = await nudgePreview(
+    page,
+    viewer,
+    Math.round(height * 0.25),
+    `${stage}, dragged to the middle`,
+  );
+  await rests("dragged to the middle", { top: middle.y });
+  await assertZoomKeepsPlace(page, viewer, `${stage}, in the middle`);
+
+  await viewer.expand.focus();
+  await page.keyboard.press("ArrowUp");
+  await rests("ArrowUp", { top: EDGE_GAP });
+  await page.keyboard.press("ArrowDown");
+  await assertAtBottom(page, viewer, {}, `${stage}, ArrowDown`);
+  check(
+    await uncovered(toChats),
+    `${stage}: Back to chats is covered from the lower edge`,
+  );
+  await page.keyboard.press("ArrowUp");
+  await rests("ArrowUp from below", { top: EDGE_GAP });
+  check(await focused(viewer.expand), `${stage}: the arrow keys lost focus`);
+  await nudgePreview(page, viewer, below.y - EDGE_GAP, stage);
+  await rests("left below the header", { top: below.y });
 }
 
 /** The one canvas of `picture` shows the colour the mock screen paints. */
@@ -1032,44 +2051,161 @@ async function assertPicture(picture, stage) {
 }
 
 /**
- * Presses the middle of `picture` with the mouse: while view-only it is
- * inert, so whatever takes the press there gets it, not the canvas.
+ * Presses the middle of `picture` with the mouse, once it stopped growing:
+ * while view-only it is inert, so whatever takes the press there gets it,
+ * not the canvas.
  */
 async function pressPicture(page, picture) {
-  const box = await boxOf(picture, "the viewer's picture");
+  const box = await restingBox(picture, "the viewer's picture");
+  check(box !== null, "the viewer's picture has no box");
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 }
 
 /**
+ * The viewer sends the node nothing more after `how`, neither typing nor the
+ * mouse moving over the picture. What was sent before that may still arrive.
+ */
+async function assertInputEnded(page, viewer, stats, how, stage) {
+  await sleep(500);
+  const ended = { pointer: stats.pointerEvents, keys: stats.keyEvents };
+  await page.keyboard.press("c");
+  const over = await middleOf(viewer.picture, `${stage}: the picture`);
+  await page.mouse.move(over.x, over.y);
+  await page.mouse.move(over.x + 20, over.y + 20, { steps: 4 });
+  await sleep(500);
+  check(
+    stats.pointerEvents === ended.pointer && stats.keyEvents === ended.keys,
+    `${stage}: the viewer sent input after ${how}`,
+  );
+}
+
+/**
+ * The small viewer, live on the wide window and `initial` px wide, stays
+ * wherever it is let go: inside the window, through the large view, and in a
+ * window that gets lower, and at the very bottom, over the message field
+ * `rest`, where it is resized from the edge it rests at. The arrow keys then
+ * take it back to the upper right, where it is left.
+ */
+async function checkFreePlace(page, viewer, initial, rest, shots, stage) {
+  const { width, height } = page.viewportSize() ?? DESKTOP;
+  const inside = `${stage}, dropped inside`;
+  const { x: left, y: top } = await dropPreview(
+    page,
+    viewer,
+    { x: width * 0.3, y: height * 0.42 },
+    inside,
+  );
+  const place = { width: initial, left, top };
+  await assertPreviewFits(page, viewer, place, inside);
+  await assertZoomKeepsPlace(page, viewer, inside);
+  await page.setViewportSize({ width, height: 420 });
+  await assertPreviewFits(
+    page,
+    viewer,
+    { left, bottom: EDGE_GAP },
+    `${inside} of a lower window`,
+  );
+  await page.setViewportSize({ width, height });
+  await assertPreviewFits(page, viewer, place, `${inside}, high again`);
+
+  const bottom = `${stage}, dropped at the bottom`;
+  const low = await dropPreview(
+    page,
+    viewer,
+    { x: width * 0.45, y: height - 1 },
+    bottom,
+  );
+  const lies = (what, wide = initial) =>
+    assertAtBottom(page, viewer, { width: wide, left: low.x }, what);
+  await lies(bottom);
+  check(
+    low.y + low.height > rest.y &&
+      low.x < rest.x + rest.width &&
+      low.x + low.width > rest.x,
+    `${bottom}: it stops above the message field`,
+  );
+  await assertFieldStays(page, rest, bottom);
+  await screenshot(page, shots, "screen-bottom");
+  await assertZoomKeepsPlace(page, viewer, bottom);
+  await viewer.resize.focus();
+  await page.keyboard.press("ArrowRight");
+  await lies(`${bottom}, ArrowRight on its edge`, initial + 16);
+  await page.keyboard.press("End");
+  await lies(
+    `${bottom}, End on its edge`,
+    (await previewBounds(viewer, bottom)).max,
+  );
+  await viewer.resize.dblclick();
+  await lies(`${bottom}, reset`);
+
+  // An arrow key takes it to the edge on that side and keeps the rest.
+  await viewer.expand.focus();
+  for (const [key, gaps] of [
+    ["ArrowUp", { left: low.x, top: EDGE_GAP }],
+    ["ArrowRight", cornerGaps(page, "top-right")],
+    ["ArrowDown", cornerGaps(page, "bottom-right")],
+    ["ArrowUp", cornerGaps(page, "top-right")],
+  ]) {
+    await page.keyboard.press(key);
+    await assertRests(page, viewer, gaps, `${stage}, ${key}`);
+    check(await focused(viewer.expand), `${stage}: ${key} lost the focus`);
+  }
+}
+
+/**
  * The live screen of the node beside the wide chat, through the engine and
- * node to the mock VNC server: Screen → Preview floats a small view-only
- * picture at the upper right that moves nothing in the chat and leaves its
- * message field usable; it starts pinned, which Screen and Pin screen both
- * switch, and can be dragged to another corner and moved with the arrow
- * keys. Expand screen, by key or click, shows the same
- * session large, still view-only until Take over; Escape then belongs to
- * the node, and Shift+Escape or Exit takeover ends the input. Stop preview
- * closes it, with focus back on Screen. Both sizes pass axe.
+ * node to the mock VNC server: Screen floats an idle window, moved and
+ * resized before Preview connects it in place. The small view-only
+ * picture, back at the very top right, moves nothing in the chat and leaves
+ * its message field usable; it starts pinned, which Screen and Pin screen
+ * both switch, and can be dragged anywhere, moved with the arrow keys, and
+ * resized. A press on the picture, by key or click, shows the same session
+ * large. Only that offers Take over; Escape then belongs to the node, and
+ * Shift+Escape, Exit takeover, or Minimize screen ends the input.
+ * Stop preview goes back to the idle window in place, whose Preview connects
+ * again, and Close screen closes it, with focus back on Screen. Both sizes
+ * pass axe, neither has an option to turn on, and nothing of the preview
+ * shows in the chat.
  */
 async function checkScreen(page, rfb, shots) {
   const stage = "the screen viewer";
   const { stats } = rfb;
   const opened = stats.connections;
   const rest = await boxOf(messageField(page), "the message field");
-  const viewer = await startPreview(page, stage);
+  const {
+    standby,
+    width: chosen,
+    spot,
+  } = await withoutConnecting(page, rfb, `${stage} before Preview`, () =>
+    checkStandby(page, shots, `${stage} before Preview`),
+  );
+  const viewer = await connectPreview(page, standby, stage);
   await visible(viewer.live);
+  await assertPreviewFits(
+    page,
+    viewer,
+    { width: chosen, left: spot.x, top: spot.y },
+    `${stage}, live where it was idle`,
+  );
+  // Back to where and how wide it starts, which the rest goes on from.
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowUp");
+  await assertCorner(page, viewer, "top-right", `${stage}, moved back`);
+  await viewer.resize.dblclick();
   const { picture } = viewer;
   await assertPicture(picture, stage);
-  const box = await assertCorner(page, viewer, "top-right", stage);
-  check(
-    box.width >= 240 && box.width <= 360,
-    `${stage}: the small viewer is ${String(Math.round(box.width))}px wide`,
+  const box = await assertPreviewFits(
+    page,
+    viewer,
+    { width: 320, ...cornerGaps(page, "top-right") },
+    stage,
   );
+  await assertCompactSwitch(viewer, stage);
+  // It lies over Screen, which shows no sliver beside it and takes no focus.
+  await countIs(`${stage}: Screen under it`, screenButton(page), 0);
   await assertFieldStays(page, rest, stage);
-  check(
-    (await viewer.takeOver.count()) === 0,
-    `${stage}: the small viewer offers Take over`,
-  );
+  // Live, it still has nothing to take control with.
+  await assertViewOnly(viewer.small, `${stage}, live`);
   // The chat stays usable, and the viewer takes no focus from it.
   const field = messageField(page);
   await field.click();
@@ -1080,8 +2216,18 @@ async function checkScreen(page, rfb, shots) {
     `${stage}: the message field cannot be used beside it`,
   );
   await field.fill("");
+  await assertPlainPicture(page, viewer, stage);
   await axe(page, `${stage} (small)`);
   await screenshot(page, shots, "screen-small");
+
+  // A drag of the picture moves it without expanding it, off the header.
+  const { width, height } = page.viewportSize() ?? DESKTOP;
+  await dropPreview(
+    page,
+    viewer,
+    { x: width * 0.2, y: height * 0.6 },
+    `${stage}, dragged`,
+  );
 
   const pinned = async (on) =>
     (await viewer.pin.getAttribute("aria-pressed")) === String(on) &&
@@ -1097,30 +2243,10 @@ async function checkScreen(page, rfb, shots) {
   await viewer.pin.click();
   await until(`${stage}: pinned`, () => pinned(true));
 
-  // A drag of the picture moves it without expanding it; the arrow keys
-  // move it corner by corner, keeping the focus.
-  const grip = await boxOf(viewer.expand, `${stage}: Expand screen`);
-  const from = { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 };
-  const { width, height } = page.viewportSize() ?? DESKTOP;
-  await page.mouse.move(from.x, from.y);
-  await page.mouse.down();
-  await page.mouse.move(width * 0.2, height * 0.8, { steps: 12 });
-  await page.mouse.up();
-  await assertCorner(page, viewer, "bottom-left", `${stage}, dragged`);
-  check(
-    (await viewer.large.count()) === 0,
-    `${stage}: dragging it expanded it`,
-  );
-  await viewer.expand.focus();
-  for (const [key, corner] of [
-    ["ArrowRight", "bottom-right"],
-    ["ArrowUp", "top-right"],
-  ]) {
-    await page.keyboard.press(key);
-    await assertCorner(page, viewer, corner, `${stage}, ${key}`);
-    check(await focused(viewer.expand), `${stage}: ${key} lost the focus`);
-  }
+  await checkFreePlace(page, viewer, box.width, rest, shots, stage);
+  await checkPreviewResize(page, viewer, box.width, `${stage} resized`);
 
+  await viewer.expand.focus();
   await page.keyboard.press("Enter");
   await visible(viewer.large);
   await until(`${stage}: focus on the large viewer`, () =>
@@ -1128,6 +2254,7 @@ async function checkScreen(page, rfb, shots) {
   );
   await visible(viewer.live);
   await visible(viewer.takeOver);
+  await assertNoOptions(viewer.large, `${stage} (large)`);
   await assertPicture(picture, `${stage} (large)`);
   await pressPicture(page, picture);
   await sleep(1_000);
@@ -1141,18 +2268,27 @@ async function checkScreen(page, rfb, shots) {
   await until(`${stage}: focus on Expand screen after Escape`, () =>
     focused(viewer.expand),
   );
+  await assertViewOnly(viewer.small, `${stage}, made small again`);
+  await assertInputEnded(page, viewer, stats, "Escape", stage);
   check(
-    (await viewer.takeOver.count()) === 0,
-    `${stage}: the viewer made small again offers Take over`,
+    stats.pointerEvents === 0 && stats.keyEvents === 0,
+    `${stage}: the viewer made small again is in control`,
   );
 
   await viewer.expand.click();
   await visible(viewer.large);
   await viewer.takeOver.click();
   await visible(viewer.exitTakeover);
+  // Take over alone sends the keyboard there, before any press on it.
+  const { keyEvents } = stats;
+  await page.keyboard.press("a");
+  await until("a key pressed and released on the mock screen", () =>
+    Promise.resolve(stats.keyEvents === keyEvents + 2),
+  );
+  const pressed = stats.pointerPresses;
   await pressPicture(page, picture);
   await until("takeover pointer input on the mock screen", () =>
-    Promise.resolve(stats.pointerPresses > 0),
+    Promise.resolve(stats.pointerPresses > pressed),
   );
   const typed = stats.keyEvents;
   await page.keyboard.press("Escape");
@@ -1187,19 +2323,51 @@ async function checkScreen(page, rfb, shots) {
   await until(`${stage}: focus on Take over after Exit takeover`, () =>
     focused(viewer.takeOver),
   );
+  await assertInputEnded(page, viewer, stats, "Exit takeover", stage);
+  // Made small while in control, it gives that up and keeps the pin.
+  await viewer.takeOver.click();
+  await visible(viewer.exitTakeover);
   await viewer.minimize.click();
   await visible(viewer.small);
   await until(`${stage}: focus on Expand screen after Minimize`, () =>
     focused(viewer.expand),
+  );
+  await assertCorner(page, viewer, "top-right", `${stage}, minimized`);
+  await assertViewOnly(viewer.small, `${stage}, minimized in control`);
+  await assertInputEnded(page, viewer, stats, "Minimize screen", stage);
+  check(
+    (await viewer.pin.getAttribute("aria-pressed")) === "true",
+    `${stage}: taking over or minimizing unpinned it`,
   );
   check(
     stats.connections === opened + 1,
     `${stage}: resizing or taking over opened another session`,
   );
 
-  await viewer.stop.click();
+  // Moved first, so that going back to where it starts would show, or any
+  // room kept free below it.
+  const low = await dropPreview(
+    page,
+    viewer,
+    { x: width * 0.7, y: height - 1 },
+    `${stage}, before stopping`,
+  );
+  const place = { width: low.width, left: low.x };
+  const again = await withoutConnecting(page, rfb, `${stage}, stopped`, () =>
+    stopPreview(page, viewer, rfb, stage),
+  );
+  await assertAtBottom(page, again, place, `${stage}, stopped`);
+  await connectPreview(page, again, `${stage}, previewed again`);
+  await visible(viewer.live);
+  await assertAtBottom(page, viewer, place, `${stage}, previewed again`);
+  await assertPicture(picture, `${stage}, previewed again`);
+  check(
+    stats.connections === opened + 2,
+    `${stage}: Preview after Stop preview did not open one session`,
+  );
+  await viewer.close.click();
   await assertScreenClosed(page, rfb, stage);
-  await until(`${stage}: focus on Screen after Stop preview`, () =>
+  await until(`${stage}: focus on Screen after Close screen`, () =>
     focused(screenButton(page)),
   );
   check(
@@ -1208,9 +2376,10 @@ async function checkScreen(page, rfb, shots) {
       (await page
         .getByRole("dialog", { name: "Screen", exact: true })
         .count()) === 0,
-    `${stage}: Stop preview left Screen open or pinned`,
+    `${stage}: Close screen left Screen open or pinned`,
   );
   await assertFieldStays(page, rest, `${stage}, closed`);
+  await assertNoScreenshots(page, "device 1", stage);
   check(stats.failure === null, `mock VNC: ${String(stats.failure)}`);
   check(stats.frames > 0, "the viewer requested no framebuffer");
 }
@@ -1218,13 +2387,15 @@ async function checkScreen(page, rfb, shots) {
 /**
  * Two devices on one screen: while the first views the node, the second is
  * told so quietly, without an alert, and does not try again by itself nor
- * disturb the first. Once the first stops, Reconnect shows the screen on
+ * disturb the first. Once the first closes, Reconnect shows the screen on
  * the second, whose viewer is left open.
  */
 async function checkBusyScreen(page, secondPage, rfb) {
   const stage = "a screen in use";
   const first = await startPreview(page, `${stage} (device 1)`);
   await visible(first.live);
+  // Closed at the lower edge before, it opens where it starts.
+  await assertCorner(page, first, "top-right", `${stage} (device 1)`);
   const sockets = () =>
     screenSockets.filter((counts) => counts.label === "device 2").length;
   const { connections } = rfb.stats;
@@ -1247,7 +2418,7 @@ async function checkBusyScreen(page, secondPage, rfb) {
     (await first.live.isVisible()) && rfb.stats.open === 1,
     `${stage}: device 2 ended the viewer of device 1`,
   );
-  await first.stop.click();
+  await first.close.click();
   await assertScreenClosed(page, rfb, `${stage} (device 1)`);
   await second.reconnect.click();
   await visible(second.live);
@@ -1262,9 +2433,13 @@ async function checkBusyScreen(page, secondPage, rfb) {
  * Screen on a narrow screen, from the chat list and back to it: the open
  * chat's row opens it with focus on Back to chats; the chat header holds
  * Screen beside Back to chats, both in view on one row, and no AI switch.
- * Screen opens its popup over the chat, which stays shown, and Close screen
- * returns the focus. Preview floats a small live picture of the node;
- * Expand screen fills the phone with it, and Minimize screen puts it back.
+ * Screen floats its idle window over the chat, which stays shown, and Close
+ * screen returns the focus. Moved up over the header before Preview, it
+ * stays there with a live picture of the node, nearly as
+ * wide as the phone, which can be made smaller;
+ * a tap on the picture fills the phone with it, and Minimize screen puts it
+ * back; it can be moved up over the header, off it again, and down to the
+ * lower edge.
  * Back to chats closes the viewer and its connection and returns focus to
  * the row; the chat opened again has its draft and no viewer. With `audit`,
  * each step passes axe and is saved as `shot`, `shot`-small, and
@@ -1319,10 +2494,13 @@ async function checkScreenNav(
   const draft = `e2e draft ${stage}`;
   await field.fill(draft);
 
-  const popup = await openScreen(page, stage);
-  await visible(previewButton(popup), NODE_TIMEOUT_MS);
-  await restingBox(popup, `${stage}: the Screen popup`);
-  await inView(page, stage, { "the Screen popup": popup });
+  const idle = `${stage} before Preview`;
+  const standby = screenStandby(page);
+  const below = await withoutConnecting(page, rfb, idle, async () => {
+    await openScreen(page, idle);
+    await visible(standby.preview, NODE_TIMEOUT_MS);
+    return checkPhoneStandby(page, standby, idle);
+  });
   await looked("Screen", "");
   check(
     (await chat.isVisible()) &&
@@ -1331,34 +2509,51 @@ async function checkScreenNav(
         .count()) === 0,
     `${stage}: Screen left the chat`,
   );
-  await popup
-    .getByRole("button", { name: "Close screen", exact: true })
-    .click();
-  await gone(popup);
+  await standby.close.click();
+  await gone(standby.small);
   await until(`${stage}: focus back on Screen`, () => focused(opener));
 
-  const viewer = await startPreview(page, stage);
+  await openScreen(page, stage);
+  await visible(standby.preview);
+  await standby.surface.focus();
+  await page.keyboard.press("ArrowUp");
+  const raised = { top: EDGE_GAP };
+  await assertPreviewFits(page, standby, raised, `${idle}, ArrowUp`);
+  const viewer = await connectPreview(page, standby, stage);
   await visible(viewer.live);
-  const small = await assertCorner(page, viewer, "top-right", stage);
-  const { width, height } = page.viewportSize() ?? NARROW;
-  check(
-    small.width < Math.min(320, width),
-    `${stage}: the small viewer is as wide as on a desktop`,
+  await assertPreviewFits(
+    page,
+    viewer,
+    raised,
+    `${stage}, live over the header`,
   );
+  await nudgePreview(page, viewer, below.y - EDGE_GAP, stage);
+  await checkPhonePreview(page, viewer, `${stage} small viewer`);
   await looked("small viewer", "-small");
+  const { width, height } = page.viewportSize() ?? NARROW;
   await viewer.expand.click();
   await visible(viewer.large);
+  // It zooms open to a stage as large as the screen, at most 8px clear, whose
+  // picture has the full width and at least the height that 16:9 needs.
   const large = await restingBox(viewer.large, `${stage}: the large viewer`);
   check(
-    large !== null &&
-      Math.abs(large.width - width) <= 1 &&
-      Math.abs(large.height - height) <= 1,
+    large.x <= 9 &&
+      large.y <= 9 &&
+      large.x + large.width >= width - 9 &&
+      large.y + large.height >= height - 9,
     `${stage}: the expanded viewer does not fill the screen`,
   );
+  const shown = await boxOf(viewer.picture, `${stage}: the large picture`);
+  check(
+    shown.width >= width - 17 && shown.height >= (shown.width * 9) / 16 - 1,
+    `${stage}: the large picture is ${String(shown.width)}x${String(shown.height)}px`,
+  );
+  await assertNoOptions(viewer.large, `${stage}: the large viewer`);
   await inView(page, `${stage} large viewer`, {
     "Minimize screen": viewer.minimize,
     "Take over": viewer.takeOver,
     "Stop preview": viewer.stop,
+    "Close screen": viewer.close,
   });
   await looked("large viewer", "-large");
   await viewer.minimize.click();
@@ -1366,6 +2561,7 @@ async function checkScreenNav(
   await until(`${stage}: focus on Expand screen after Minimize`, () =>
     focused(viewer.expand),
   );
+  await checkPhoneTop(page, viewer, `${stage} small viewer`);
 
   await toChats.click();
   await until(`${stage}: focus back on the chat's row`, () => focused(row));
@@ -1397,11 +2593,27 @@ async function checkPendingNarrow(page, shots) {
   const stage = "a pending node (narrow)";
   const settings = await openSettings(page);
   const entry = nodeEntry(await settings.show("Nodes"));
-  await openNodeDetails(entry, stage);
-  await entry.getByRole("button", { name: "Withdraw", exact: true }).click();
-  await entry
-    .getByRole("button", { name: "Withdraw scopes", exact: true })
+  const details = await openNodeDialog(page, entry, "Details", stage);
+  const withdraw = details.dialog.getByRole("button", {
+    name: "Withdraw",
+    exact: true,
+  });
+  await withdraw.click();
+  const confirm = details.dialog.getByRole("button", {
+    name: "Withdraw scopes",
+    exact: true,
+  });
+  await confirm.click();
+  // The details stay, with nothing left to withdraw.
+  await gone(confirm, NODE_TIMEOUT_MS);
+  await gone(withdraw);
+  await visible(
+    details.dialog.getByRole("button", { name: "Revoke", exact: true }),
+  );
+  await details.dialog
+    .getByRole("button", { name: "Close", exact: true })
     .click();
+  await nodeDialogClosed(details, stage);
   await visible(
     entry.getByText("Pending approval", { exact: true }),
     NODE_TIMEOUT_MS,
@@ -1413,7 +2625,7 @@ async function checkPendingNarrow(page, shots) {
   await assertDialogFits(dialog, stage);
   await axe(page, stage);
   await screenshot(page, shots, "nodes-pending-narrow");
-  await approveNode(page, nodes);
+  await approveNode(page, nodes, stage, shots, "node-review-narrow");
   await close();
   // The badge that opened Settings is gone; the button beside it stays.
   await until(`${stage}: focus on Settings after closing it`, () =>
@@ -1435,9 +2647,18 @@ async function revokeNode(page, env, id, node, rfb) {
       (entry) => entry.kind === "node" && entry.id === id,
     );
   const settings = await openSettings(page);
-  const entry = await visible(nodeEntry(await settings.show("Nodes")));
-  await openNodeDetails(entry, "revoking the node");
-  const revoke = entry.getByRole("button", { name: "Revoke", exact: true });
+  const nodes = await settings.show("Nodes");
+  const entry = await visible(nodeEntry(nodes));
+  const details = await openNodeDialog(
+    page,
+    entry,
+    "Details",
+    "revoking the node",
+  );
+  const revoke = details.dialog.getByRole("button", {
+    name: "Revoke",
+    exact: true,
+  });
   const confirm = page.getByRole("dialog", { name: /^Revoke .+\?$/ });
   await revoke.click();
   await visible(confirm);
@@ -1452,22 +2673,31 @@ async function revokeNode(page, env, id, node, rfb) {
   await revoke.click();
   await visible(confirm);
   await confirm.getByRole("button", { name: "Revoke", exact: true }).click();
-  // While the confirmation is open, the entry under it has no role.
   await gone(confirm);
+  // The details leave with the node. While they are open, the list under
+  // them has no role.
+  await gone(details.dialog, NODE_TIMEOUT_MS);
+  await visible(nodes);
   await gone(entry, NODE_TIMEOUT_MS);
   await until(
     "the engine to list the revoked node no more",
     async () => !(await listed()),
   );
   await settings.close();
-  const popup = await openScreen(page, "without a node");
-  await visible(popup.getByText("No nodes yet", { exact: true }));
+  const standby = await openScreen(page, "without a node");
+  await visible(standby.small.getByText("No nodes yet", { exact: true }));
   check(
-    (await previewButton(popup).count()) === 0,
+    (await standby.preview.count()) === 0,
     "Screen offers a preview without a node",
   );
+  await standby.surface.focus();
+  await page.keyboard.press("ArrowDown");
+  await assertCorner(page, standby, "bottom-right", "without a node");
   await page.keyboard.press("Escape");
-  await gone(popup);
+  await gone(standby.small);
+  await until("focus back on Screen without a node", () =>
+    focused(screenButton(page)),
+  );
   await assertScreenClosed(page, rfb, "without a node");
   log("the node was revoked in Settings and its screen is gone");
 }
@@ -1526,22 +2756,14 @@ async function assertNoHorizontalOverflow(page, stage) {
  * the entry fade and slide, have ended; endless ones are not awaited.
  */
 async function settled(dialog, stage) {
-  const overlay = await dialog.evaluate(async (element) => {
-    const scrim = element.closest('[data-slot="dialog-overlay"]');
-    if (scrim === null) {
-      return false;
-    }
-    await Promise.all(
-      scrim
-        .getAnimations({ subtree: true })
-        .filter((animation) =>
-          Number.isFinite(animation.effect?.getComputedTiming().endTime),
-        )
-        .map((animation) => animation.finished),
-    );
-    return true;
-  });
+  const overlay = await dialog.evaluate(
+    (element) => element.closest('[data-slot="dialog-overlay"]') !== null,
+  );
   check(overlay, `${stage}: the dialog has no overlay`);
+  await animationsEnded(
+    dialog.locator('xpath=ancestor::*[@data-slot="dialog-overlay"][1]'),
+    stage,
+  );
 }
 
 /** Neither the dialog nor its scrolling overlay scrolls sideways. */
@@ -1562,12 +2784,12 @@ async function assertDialogFits(dialog, stage) {
 /** The Settings sections, in the order of the section list. */
 const SETTINGS_SECTIONS = [
   "Appearance",
+  "Notifications",
   "Privacy",
   "Bot settings",
   "AI Accounts",
   "Nodes",
   "Devices",
-  "OLLO",
   "Helper model",
   "Archived chats",
 ];
@@ -1584,13 +2806,48 @@ function nodeEntry(nodes) {
     .getByRole("listitem");
 }
 
-/** Opens the closed details of a node's `entry`, which hold its removals. */
-async function openNodeDetails(entry, stage) {
-  const details = entry.getByRole("button", { name: "Details", exact: true });
-  await details.click();
-  await until(
-    `${stage}: the node's details to open`,
-    async () => (await details.getAttribute("aria-expanded")) === "true",
+/** The title of the dialog each button of a node's entry opens. */
+const NODE_DIALOGS = {
+  Details: "Details",
+  "Edit access": "Edit access",
+  Review: "Review access",
+};
+
+/**
+ * Opens a dialog of the node in `entry` with its `button`, from the keyboard
+ * with `keyboard`. Returns the `dialog`, a sheet on a narrow screen, and its
+ * `opener`.
+ */
+async function openNodeDialog(
+  page,
+  entry,
+  button,
+  stage,
+  { keyboard = false } = {},
+) {
+  const opener = await visible(
+    entry.getByRole("button", { name: button, exact: true }),
+  );
+  if (keyboard) {
+    await opener.focus();
+    await page.keyboard.press("Enter");
+  } else {
+    await opener.click();
+  }
+  const dialog = await visible(
+    page.getByRole("dialog", {
+      name: new RegExp(`^${NODE_DIALOGS[button]} · `, "u"),
+    }),
+  );
+  await settled(dialog, `${stage}: ${button}`);
+  return { dialog, opener };
+}
+
+/** A node's dialog closed alone, leaving Settings with its button focused. */
+async function nodeDialogClosed({ dialog, opener }, stage) {
+  await gone(dialog);
+  await until(`${stage}: focus back on the node's button`, () =>
+    focused(opener),
   );
 }
 
@@ -1602,10 +2859,48 @@ function pendingBadge(page) {
 }
 
 /**
+ * Settings opened straight on the page `title`, a section or a bot, from
+ * elsewhere in the app: a wide screen marks its entry in the section list,
+ * a narrow one shows the page alone, where Back to settings leads to the
+ * list. Returns the dialog, that page as `shown`, and `close`.
+ */
+async function settingsAt(page, title, stage) {
+  const dialog = await visible(
+    page.getByRole("dialog", { name: "Settings", exact: true }),
+  );
+  const shown = await visible(
+    dialog.getByRole("region", { name: title, exact: true }),
+  );
+  const narrow =
+    (page.viewportSize()?.width ?? DESKTOP.width) < SETTINGS_SPLIT_WIDTH;
+  await countIs(
+    `${stage}: Back to settings`,
+    dialog.getByRole("button", { name: "Back to settings", exact: true }),
+    narrow ? 1 : 0,
+  );
+  if (!narrow) {
+    check(
+      (await dialog
+        .getByRole("navigation", { name: "Settings sections", exact: true })
+        .getByRole("button", { name: new RegExp(`^${title}\\b`, "u") })
+        .getAttribute("aria-current")) === "page",
+      `${stage}: the Settings list does not mark ${title} as shown`,
+    );
+  }
+  return {
+    dialog,
+    shown,
+    async close() {
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      await gone(dialog);
+    },
+  };
+}
+
+/**
  * Opens Settings from the badge of the one pending node: straight on Nodes,
- * also on a narrow screen, where Back to settings leads to the list. The
- * Settings button beside it keeps its name. Returns the dialog, its Nodes
- * page, and `close`.
+ * also on a narrow screen. The Settings button beside it keeps its name.
+ * Returns the dialog, its Nodes page, and `close`.
  */
 async function openPendingNodes(page, stage) {
   const badge = await visible(
@@ -1623,61 +2918,61 @@ async function openPendingNodes(page, stage) {
     }),
   });
   await badge.click();
-  const dialog = await visible(
-    page.getByRole("dialog", { name: "Settings", exact: true }),
-  );
-  const nodes = await visible(
-    dialog.getByRole("region", { name: "Nodes", exact: true }),
-  );
-  const narrow =
-    (page.viewportSize()?.width ?? DESKTOP.width) < SETTINGS_SPLIT_WIDTH;
-  await countIs(
-    `${stage}: Back to settings`,
-    dialog.getByRole("button", { name: "Back to settings", exact: true }),
-    narrow ? 1 : 0,
-  );
-  if (!narrow) {
-    check(
-      (await dialog
-        .getByRole("navigation", { name: "Settings sections", exact: true })
-        .getByRole("button", { name: /^Nodes\b/ })
-        .getAttribute("aria-current")) === "page",
-      `${stage}: the Settings list does not mark Nodes as shown`,
-    );
-  }
-  return {
-    dialog,
-    nodes,
-    async close() {
-      await dialog.getByRole("button", { name: "Close", exact: true }).click();
-      await gone(dialog);
-    },
-  };
+  const { dialog, shown, close } = await settingsAt(page, "Nodes", stage);
+  return { dialog, nodes: shown, close };
 }
 
 /**
- * Approves the pending node on the Nodes page `nodes` with every scope
- * it starts with, and waits until it is approved, shows those scopes, and
- * the badge is gone.
+ * Approves the pending node on the Nodes page `nodes` from its review, saved
+ * as the screenshot `shot`, with what it starts with, every scope and every
+ * bot, and waits until it is approved, shows just that, and the badge is
+ * gone. Its entry offers the review but no approval.
  */
-async function approveNode(page, nodes) {
+async function approveNode(page, nodes, stage, shots, shot) {
   const entry = nodeEntry(nodes);
   await visible(entry.getByText("Pending approval", { exact: true }));
-  for (const scope of ["Shell", "Files", "Screen"]) {
+  check(
+    (await entry.getByRole("button", { name: "Approve node" }).count()) === 0,
+    `${stage}: the node list approves without a review`,
+  );
+  const { dialog } = await openNodeDialog(page, entry, "Review", stage);
+  await assertNoHorizontalOverflow(page, `${stage}: the review`);
+  await assertDialogFits(dialog, `${stage}: the review`);
+  await axe(page, `${stage}: the review`);
+  await screenshot(page, shots, shot);
+  const scopes = ["Shell", "Files", "Screen", "Browser", "MCP"];
+  for (const scope of scopes) {
     check(
-      await entry.getByRole("checkbox", { name: scope }).isChecked(),
+      await dialog.getByRole("checkbox", { name: scope }).isChecked(),
       `scope ${scope} is not preselected`,
     );
   }
-  await entry.getByRole("button", { name: "Approve node" }).click();
-  await visible(entry.getByText("Approved", { exact: true }), NODE_TIMEOUT_MS);
+  check(
+    await dialog
+      .getByRole("group", { name: "Bot access", exact: true })
+      .getByRole("checkbox", { name: "All", exact: true })
+      .isChecked(),
+    "a new node does not start with every bot",
+  );
+  await dialog.getByRole("button", { name: "Approve node" }).click();
+  // Only the engine's own report of the grant closes the review.
+  await gone(dialog, NODE_TIMEOUT_MS);
+  await visible(entry.getByText("Approved", { exact: true }));
+  await until(`${stage}: focus on Edit access after approving`, () =>
+    focused(entry.getByRole("button", { name: "Edit access", exact: true })),
+  );
   const allowed = entry.getByRole("group", {
     name: "Allowed scopes",
     exact: true,
   });
-  for (const scope of ["Shell", "Files", "Screen"]) {
+  for (const scope of scopes) {
     await visible(allowed.getByText(scope, { exact: true }));
   }
+  await visible(
+    entry
+      .getByRole("group", { name: "Allowed bots", exact: true })
+      .getByText("All bots, including new ones", { exact: true }),
+  );
   // Settings covers the badge, which is then hidden from the roles.
   await gone(
     page.getByRole("button", {
@@ -1692,11 +2987,6 @@ function focused(locator) {
   return locator.evaluate(
     (element) => element === element.ownerDocument.activeElement,
   );
-}
-
-/** The label of the chosen option of a native select. */
-function selectedLabel(select) {
-  return select.evaluate((element) => element.selectedOptions[0]?.label ?? "");
 }
 
 /** The bot the engine creates, whose chat the demo mostly uses. */
@@ -2004,14 +3294,70 @@ async function openSettings(page) {
 }
 
 /**
- * The page of the bot `name`, opened from Bot settings, once its choices
- * are loaded: its "Model order" and "Approvals" sections are shown, with
- * no archived chats and no switch to another bot.
+ * The tabs of a bot's page, in order, each with a section it always shows
+ * and no other tab does.
+ */
+const BOT_TABS = Object.freeze([
+  { name: "General", section: "Model order" },
+  { name: "Access", section: "Approvals" },
+  { name: "Channels", section: "Channel permissions" },
+  { name: "Apps", section: "Connected apps" },
+]);
+
+/** The tab `name` of a bot's page. */
+function botTab(bot, name) {
+  return bot
+    .getByRole("tablist", { name: "Bot settings", exact: true })
+    .getByRole("tab", { name, exact: true });
+}
+
+/** Of the tabs of a bot's page, only `name` is chosen and shows its part. */
+async function assertBotTab(bot, name, stage) {
+  await until(
+    `${stage}: the tab ${name}`,
+    async () =>
+      (await botTab(bot, name).getAttribute("aria-selected")) === "true",
+  );
+  for (const tab of BOT_TABS) {
+    const section = bot.getByRole("region", { name: tab.section, exact: true });
+    if (tab.name === name) {
+      await visible(section);
+    } else {
+      check(
+        (await botTab(bot, tab.name).getAttribute("aria-selected")) ===
+          "false" && (await section.count()) === 0,
+        `${stage}: the tab ${tab.name} shows besides ${name}`,
+      );
+    }
+  }
+}
+
+/** Shows the tab `name` of a bot's page, unless it is shown already. */
+async function showBotTab(bot, name, stage) {
+  const tab = await visible(botTab(bot, name));
+  if ((await tab.getAttribute("aria-selected")) !== "true") {
+    await tab.click();
+  }
+  await assertBotTab(bot, name, stage);
+}
+
+/**
+ * The page of the bot `name`, opened from Bot settings on its tab General,
+ * once its choices are loaded: "Model order" and "Automatic learning" are
+ * shown, with no archived chats and no switch to another bot.
  */
 async function botPage(settings, name = DEFAULT_BOT) {
   const bot = await settings.bot(name);
+  await countIs(
+    `the tabs of ${name}'s page`,
+    bot
+      .getByRole("tablist", { name: "Bot settings", exact: true })
+      .getByRole("tab"),
+    BOT_TABS.length,
+  );
+  await assertBotTab(bot, "General", `${name}'s page`);
   await visible(bot.getByRole("heading", { name: "Model order", exact: true }));
-  await visible(approvalsOf(bot).mode);
+  await visible(learningOf(bot).memories);
   check(
     (await bot
       .getByRole("region", { name: "Archived chats", exact: true })
@@ -2037,6 +3383,8 @@ function helperFields(helper) {
 /** The approval kinds of a bot's Approvals, in order, as labelled there. */
 const APPROVAL_KINDS = Object.freeze([
   "Commands and files",
+  "MCP tools",
+  "MCP setup",
   "Computer use",
   "Channel messages",
   "SOUL changes",
@@ -2046,9 +3394,10 @@ const APPROVAL_KINDS = Object.freeze([
 ]);
 
 /**
- * The Approvals section of a bot's page: "Approval mode" sets every kind
- * at once and shows Custom while they differ; "Customize approvals" opens
- * a select for each kind.
+ * The Approvals section on the tab Access of a bot's page: "Approval mode"
+ * sets every kind at once and shows Custom while they differ, except that
+ * Auto neither sets nor needs MCP setup, which starts on Manual; a select
+ * for each kind is under it.
  */
 function approvalsOf(bot) {
   const section = bot.getByRole("region", { name: "Approvals", exact: true });
@@ -2056,44 +3405,38 @@ function approvalsOf(bot) {
   return {
     section,
     mode: select("Approval mode"),
-    customize: section.getByRole("button", {
-      name: "Customize approvals",
-      exact: true,
-    }),
     kind: select,
   };
 }
 
 /**
- * The Approvals of `bot` show `mode` (Auto, Manual, or Custom), with Custom
- * offered only then and never as a choice. With `kinds` (each kind's Auto
- * or Manual), "Customize approvals" is opened if it is not and each kind
- * shows its own mode.
+ * The Approvals of `bot`, on its tab Access, which stays shown, show `mode`
+ * (Auto, Manual, or Custom), with Custom offered only then and never as a
+ * choice, and each kind its own mode: that of `kinds`, or without it `mode`,
+ * but MCP setup Manual.
  */
-async function assertApprovals(bot, mode, stage, kinds = null) {
+async function assertApprovals(
+  bot,
+  mode,
+  stage,
+  kinds = APPROVAL_KINDS.map((kind) =>
+    kind === "MCP setup" ? "Manual" : mode,
+  ),
+) {
+  await showBotTab(bot, "Access", stage);
   const approvals = approvalsOf(bot);
   await until(`${stage}: Approval mode ${mode}`, async () => {
     await visible(approvals.mode);
     return (await selectedLabel(approvals.mode)) === mode;
   });
-  const custom = await approvals.mode.evaluate((element) =>
-    [...element.options]
-      .filter((option) => option.label === "Custom")
-      .map((option) => option.disabled),
+  const custom = (await readOptions(approvals.mode)).filter(
+    (option) => option.label === "Custom",
   );
   check(
-    mode === "Custom" ? custom.length === 1 && custom[0] : custom.length === 0,
+    mode === "Custom"
+      ? custom.length === 1 && custom[0].disabled
+      : custom.length === 0,
     `${stage}: Approval mode offers Custom ${mode === "Custom" ? "as a choice" : "while every approval is the same"}`,
-  );
-  if (kinds === null) {
-    return;
-  }
-  if ((await approvals.customize.getAttribute("aria-expanded")) !== "true") {
-    await approvals.customize.click();
-  }
-  check(
-    (await approvals.customize.getAttribute("aria-expanded")) === "true",
-    `${stage}: Customize approvals does not say it is open`,
   );
   for (const [index, kind] of APPROVAL_KINDS.entries()) {
     const select = await visible(approvals.kind(kind));
@@ -2106,24 +3449,49 @@ async function assertApprovals(bot, mode, stage, kinds = null) {
 }
 
 /**
- * Runs `action` on the Approvals of `bot` and waits for the approval write
- * it starts: the engine must accept it and the section must then say
+ * The Automatic learning section of a bot's page; `steps` and `enable` show
+ * only while "Learn skills" is on.
+ */
+function learningOf(bot) {
+  const section = bot.getByRole("region", {
+    name: "Automatic learning",
+    exact: true,
+  });
+  const toggle = (name) => section.getByRole("switch", { name, exact: true });
+  return {
+    section,
+    memories: toggle("Learn memories"),
+    skills: toggle("Learn skills"),
+    steps: section.getByRole("textbox", {
+      name: "Tool steps before a skill review",
+      exact: true,
+    }),
+    enable: toggle("Turn on new skills"),
+    manualHint: section.getByText(
+      "Skills is on Manual, so new skills wait as drafts too.",
+      { exact: true },
+    ),
+  };
+}
+
+/**
+ * Runs `action` on the `section` of a bot's page and waits for the write to
+ * `path` it starts: the engine must accept it and the section must then say
  * "Saved.", without a "Not saved" alert.
  */
-async function approvalsSaved(page, bot, stage, action) {
-  const { section } = approvalsOf(bot);
+async function sectionSaved(page, section, path, stage, action) {
   const answer = page
     .waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        new URL(response.url()).pathname === "/api/ai/approvals",
+        new URL(response.url()).pathname === path,
       { timeout: STEP_TIMEOUT_MS },
     )
     .catch((error) => error);
   await action();
   const response = await answer;
   if (response instanceof Error) {
-    throw new Error(`${stage}: no approval write`, { cause: response });
+    throw new Error(`${stage}: no write to ${path}`, { cause: response });
   }
   const refused = section.getByRole("alert").filter({ hasText: /^Not saved/ });
   if (!response.ok()) {
@@ -2133,15 +3501,15 @@ async function approvalsSaved(page, bot, stage, action) {
     );
   }
   await visible(section.getByRole("status").filter({ hasText: /^Saved\.$/ }));
-  check((await refused.count()) === 0, `${stage}: Approvals say Not saved`);
+  check((await refused.count()) === 0, `${stage}: the section says Not saved`);
 }
 
 /**
  * Runs `action` on a bot's page and waits for the AI settings write it
  * starts: the engine must accept it and the page, outside its Approvals,
- * must then say "Saved."; a refused write fails with the page's "Not
- * saved" reason. The response is awaited from before the action so a quick
- * write is not missed.
+ * Permissions, Asking, and Automatic learning, must then say "Saved."; a
+ * refused write fails with the page's "Not saved" reason. The response is
+ * awaited from before the action so a quick write is not missed.
  */
 async function autosaved(page, bot, stage, action) {
   const answer = page
@@ -2169,7 +3537,11 @@ async function autosaved(page, bot, stage, action) {
       .getByRole("status")
       .filter({ hasText: /^Saved\.$/ })
       .evaluateAll((statuses) =>
-        statuses.some((status) => status.closest("#approvals") === null),
+        statuses.some(
+          (status) =>
+            status.closest("#approvals, #permissions, #asking, #learning") ===
+            null,
+        ),
       ),
   );
   check((await refused.count()) === 0, `${stage}: the page says Not saved`);
@@ -2211,6 +3583,7 @@ const CLAUDE_FAST = CLAUDE_MODELS.find((entry) => entry.fast);
 const CLAUDE_PLAIN = CLAUDE_MODELS.find(
   (entry) => entry.efforts.length === 0 && !entry.fast,
 );
+const CODEX_DEFAULT = CODEX_MODELS.find((entry) => entry.default);
 const CODEX_FAST = CODEX_MODELS.find((entry) => entry.fast);
 const CLAUDE_TOP = CLAUDE_FAST?.efforts.at(-1) ?? "";
 const CODEX_TOP = CODEX_FAST?.efforts.at(-1) ?? "";
@@ -2220,6 +3593,7 @@ check(
     !CLAUDE_DEFAULT.efforts.includes(CLAUDE_TOP) &&
     CLAUDE_FAST?.efforts.includes("high") === true &&
     CLAUDE_PLAIN !== undefined &&
+    CODEX_DEFAULT?.fast === false &&
     CODEX_FAST !== undefined,
   "the fake catalogs lack the models the demo picks",
 );
@@ -2311,15 +3685,6 @@ function choiceNames(group) {
     );
 }
 
-/** The labels of the enabled options of a native select, in order. */
-function optionLabels(select) {
-  return select.evaluate((element) =>
-    Array.from(element.options)
-      .filter((option) => !option.disabled)
-      .map((option) => option.label),
-  );
-}
-
 /**
  * `read()` gives exactly the `expected` choices, in order, once the models
  * the CLI reports have loaded.
@@ -2366,16 +3731,7 @@ function sameBox(a, b) {
 
 /** The box of the open popup `group` (`what`) once it stopped moving in. */
 async function restingBox(group, what) {
-  await group.evaluate((element) =>
-    Promise.all(
-      element
-        .getAnimations({ subtree: true })
-        .filter((animation) =>
-          Number.isFinite(animation.effect?.getComputedTiming().endTime),
-        )
-        .map((animation) => animation.finished),
-    ),
-  );
+  await animationsEnded(group, what);
   let area = null;
   await until(`${what} to settle`, async () => {
     const before = await group.boundingBox();
@@ -2992,16 +4348,18 @@ async function assertCompactSteps(bot, count, stage) {
  * reports switch is off; Bot settings expands to list only the only bot;
  * the bot's page, opened from it and without a switch to another bot,
  * lists the models of `steps` in order, compact, each effort opening its
- * levels as `assertEfforts` checks, shows the Approval mode `approval`, and
- * stays shown while Bot settings collapses and expands again; the AI
+ * levels as `assertEfforts` checks; the arrow keys walk its tabs, whose
+ * names are never cut short, Access showing the Approval mode `approval`;
+ * the page stays shown while Bot settings collapses and expands again; the AI
  * accounts page, the Nodes page (listing no node, or with `node` the
- * approved one, whose details open and close with Enter), and the
+ * approved one, whose details and access open with Enter in dialogs that
+ * Escape and Cancel close into the list, which Back then leaves), and the
  * paired devices with this one are shown, nothing revocable until this
  * device's details are opened with Enter, showing the full dates it last
- * connected and paired and its whole address, and closed again; the OLLO login
- * is absent; Helper model is on Automatic, offering the signed-in accounts
- * of `steps` and no model; and Archived chats is empty. Each page, also
- * Devices with those details open, fits and
+ * connected and paired and its whole address, and closed again; Notifications
+ * offers alerts in this tab; Helper model is on Automatic, offering the
+ * signed-in accounts of `steps` and no model; and Archived chats is empty.
+ * Each page, also Devices with those details open, fits and
  * passes axe, also the section list of a narrow screen and the expanded
  * Bot settings; the bot's page is saved as the screenshot `shot`, if
  * given. With `search`, Bot settings is collapsed, Ctrl/Cmd-F focuses the
@@ -3030,10 +4388,10 @@ async function checkSettings(
 ) {
   const settings = await openSettings(page);
   const { dialog } = settings;
-  const fits = async (stage) => {
-    await settled(dialog, stage);
+  const fits = async (stage, shown = dialog) => {
+    await settled(shown, stage);
     await assertNoHorizontalOverflow(page, stage);
-    await assertDialogFits(dialog, stage);
+    await assertDialogFits(shown, stage);
     await axe(page, stage);
   };
   if (settings.narrow) {
@@ -3083,7 +4441,6 @@ async function checkSettings(
   await fits(`${label}: the bots of Bot settings`);
   const bot = await botPage(settings);
   await assertSteps(bot, steps, label);
-  await assertApprovals(bot, approval, label);
   await fits(`${label}: ${DEFAULT_BOT}'s settings`);
   await assertCompactSteps(bot, steps.length, `${label}: the model order`);
   if (shot !== null) {
@@ -3102,6 +4459,27 @@ async function checkSettings(
         },
       );
     }
+  }
+  // The arrow keys walk the bot's tabs, each showing its own part.
+  for (const [index, { name }] of BOT_TABS.entries()) {
+    const stage = `${label}: ${DEFAULT_BOT}'s tab ${name}`;
+    const tab = botTab(bot, name);
+    if (index > 0) {
+      await botTab(bot, BOT_TABS[index - 1].name).focus();
+      await page.keyboard.press("ArrowRight");
+      await until(`${stage} from the keyboard`, () => focused(tab));
+      await assertBotTab(bot, name, stage);
+      if (name === "Access") {
+        await assertApprovals(bot, approval, stage);
+      }
+      await fits(stage);
+    }
+    check(
+      await tab.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+      `${stage}: its name is cut short`,
+    );
   }
   // Collapsing Bot settings keeps the bot's page, which expanding it again
   // marks as shown.
@@ -3123,33 +4501,57 @@ async function checkSettings(
       `${label}: Nodes lists a node before one paired`,
     );
   } else {
-    // A node's details open from the keyboard and hold its removals.
+    // The list holds no removal and no form: each opens from the keyboard
+    // in a dialog of its own.
     const entry = await visible(nodeEntry(nodes));
     await visible(entry.getByText("Approved", { exact: true }));
-    const details = entry.getByRole("button", { name: "Details", exact: true });
+    const removals = { name: /^(Withdraw|Revoke)/ };
     check(
-      (await details.getAttribute("aria-expanded")) === "false",
-      `${label}: a node's details start open`,
+      (await entry.getByRole("button", removals).count()) === 0 &&
+        (await entry.getByRole("checkbox").count()) === 0,
+      `${label}: the node list offers Withdraw, Revoke, or scopes to choose`,
     );
-    const removals = entry.getByRole("button", { name: /^(Withdraw|Revoke)/ });
+    const inList = () => new URL(page.url()).pathname === "/settings/nodes";
+    const details = await openNodeDialog(page, entry, "Details", label, {
+      keyboard: true,
+    });
+    await visible(
+      details.dialog.getByText("Online", { exact: true }),
+      NODE_TIMEOUT_MS,
+    );
+    await countIs(
+      `${label}: Withdraw and Revoke in the details`,
+      details.dialog.getByRole("button", removals),
+      2,
+    );
+    await fits(`${label}: a node's details`, details.dialog);
+    await page.keyboard.press("Escape");
+    await nodeDialogClosed(details, `${label}: Escape in a node's details`);
+    check(inList(), `${label}: closed details stay in the address`);
+
+    const access = await openNodeDialog(page, entry, "Edit access", label, {
+      keyboard: true,
+    });
     check(
-      (await removals.count()) === 0,
-      `${label}: Nodes offers Withdraw or Revoke before the details are opened`,
+      await access.dialog
+        .getByRole("button", { name: "Save access", exact: true })
+        .isDisabled(),
+      `${label}: unchanged access can be saved`,
     );
-    await details.focus();
-    await page.keyboard.press("Enter");
-    await until(
-      `${label}: the node's details to open`,
-      async () => (await details.getAttribute("aria-expanded")) === "true",
-    );
-    await visible(entry.getByText("Online", { exact: true }), NODE_TIMEOUT_MS);
-    await countIs(`${label}: Withdraw and Revoke in the details`, removals, 2);
-    await fits(`${label}: Nodes (open)`);
-    await page.keyboard.press("Enter");
-    await until(
-      `${label}: the node's details to close`,
-      async () => (await details.getAttribute("aria-expanded")) === "false",
-    );
+    await fits(`${label}: a node's access`, access.dialog);
+    await access.dialog
+      .getByRole("button", { name: "Cancel", exact: true })
+      .click();
+    await nodeDialogClosed(access, `${label}: Cancel in a node's access`);
+    check(inList(), `${label}: a canceled form stays in the address`);
+
+    // The closed dialogs left no entry behind: Back leaves the list.
+    await page.goBack();
+    await nodes.waitFor({ state: "hidden", timeout: STEP_TIMEOUT_MS });
+    await page.goForward();
+    await visible(nodes);
+    await visible(entry);
+    check(inList(), `${label}: Forward does not return to the node list`);
   }
 
   const paired = await settings.show("Devices");
@@ -3218,17 +4620,18 @@ async function checkSettings(
   await page.keyboard.press("Enter");
   await gone(mine.getByRole("button", { name: /^Revoke/ }));
 
-  const ollo = await settings.show("OLLO");
-  await visible(
-    ollo.getByText(
-      "Not set up on this engine. croffle works fully without it.",
-    ),
+  const notifications = await settings.show("Notifications");
+  await visible(notifications.getByText(/while this tab is open/));
+  const alerts = await visible(
+    notifications.getByRole("switch", {
+      name: "Notify about finished replies and questions",
+    }),
   );
   check(
-    (await dialog.getByLabel("One-time code").count()) === 0,
-    `${label}: OLLO login offered without an OLLO endpoint`,
+    (await alerts.isEnabled()) && !(await alerts.isChecked()),
+    `${label}: tab notifications must be opt-in`,
   );
-  await fits(`${label}: OLLO`);
+  await fits(`${label}: Notifications`);
 
   const helper = await settings.show("Helper model");
   const labels = [
@@ -3270,7 +4673,7 @@ async function checkSettings(
     await page.keyboard.press("ControlOrMeta+f");
     await until("Ctrl/Cmd-F focusing the search", () => focused(field));
     // Results replace the section list while a query is typed.
-    await field.fill("ollo");
+    await field.fill("push");
     await sections.waitFor({ state: "hidden", timeout: STEP_TIMEOUT_MS });
     await page.keyboard.press("Escape");
     await visible(sections);
@@ -3302,6 +4705,7 @@ async function checkSettings(
     await until("focus on the model order found by search", async () =>
       (await account.isEnabled()) ? focused(account) : within(),
     );
+    await assertBotTab(found, "General", `${label}: the model order found`);
     const results = dialog.getByRole("list", {
       name: "Search results",
       exact: true,
@@ -3338,6 +4742,7 @@ async function checkSettings(
     await until("focus on the approvals found by search", async () =>
       (await mode.isVisible()) ? focused(mode) : within(),
     );
+    await assertBotTab(found, "Access", `${label}: the approvals found`);
     await page.keyboard.press("ControlOrMeta+f");
     await until("Ctrl/Cmd-F focusing the search once more", () =>
       focused(field),
@@ -3430,9 +4835,10 @@ async function checkMissingTool(page, aiHome, shots) {
   await screenshot(page, shots, "settings-ai");
 
   await ai.getByRole("button", { name: "Add account", exact: true }).click();
-  await ai
-    .getByRole("combobox", { name: "Provider", exact: true })
-    .selectOption({ label: "Claude Code" });
+  await pickOption(
+    ai.getByRole("combobox", { name: "Provider", exact: true }),
+    "Claude Code",
+  );
   await ai
     .getByRole("textbox", { name: "Account name", exact: true })
     .fill("E2E account");
@@ -3476,8 +4882,7 @@ function chatTitle(page, bot) {
 
 /**
  * The chat header of `bot` (the `header` holding its title, not the
- * conversation or the Connect AI card under it) neither switches nor names
- * the bot's AI.
+ * conversation under it) neither switches nor names the bot's AI.
  */
 async function assertNoHeaderAi(page, bot, stage) {
   check(bot !== "", `${stage}: no bot to check the chat header of`);
@@ -3500,8 +4905,8 @@ async function assertNoHeaderAi(page, bot, stage) {
 /**
  * No line in the page repeats a finished sign-in: its dialog's success
  * step already said so, and the chat's account and model button shows
- * what the chat answers with. Checked once that button is ready, which a
- * sign-in from chat reaches only after it would have added such a line.
+ * what the chat answers with. Checked once that button is ready, which the
+ * chat reaches only after it would have added such a line.
  */
 async function assertNoSignInNotice(page, stage) {
   check(
@@ -3534,6 +4939,41 @@ function chatPicker(page, shown) {
       ? { name: new RegExp(`^${CHAT_PICKER}`, "u") }
       : { name: `${CHAT_PICKER}${shown}`, exact: true },
   );
+}
+
+/** What stands in for the chat's picker while no signed-in account answers. */
+const SIGN_IN_AI = "Sign in to AI in Settings";
+const SELECT_MODEL = "Select model";
+
+/** The button `name` that stands in for the chat's picker. */
+function aiSetupButton(page, name) {
+  return page.getByRole("button", { name, exact: true });
+}
+
+/**
+ * While no signed-in account answers the open chat or draft, its message
+ * form offers `name` alone, wholly in view, in place of an account and
+ * model to pick, and nothing outside Settings signs in to an AI. `name` is
+ * SELECT_MODEL while some account is signed in, else SIGN_IN_AI.
+ */
+async function offersAiSetup(page, name, stage) {
+  const button = await visible(
+    page
+      .getByRole("form", { name: /^Message / })
+      .getByRole("button", { name, exact: true }),
+  );
+  await countIs(
+    `${stage}: buttons to set up the AI`,
+    page.getByRole("button", { name: / in Settings$|^Select model$/ }),
+    1,
+  );
+  await countIs(`${stage}: an account and model to pick`, chatPicker(page), 0);
+  await countIs(
+    `${stage}: sign-ins outside Settings`,
+    page.getByRole("button", { name: /^Sign in with / }),
+    0,
+  );
+  await inView(page, stage, { [name]: button });
 }
 
 /** The chat's account choices, open above its button. */
@@ -3580,6 +5020,7 @@ async function assertFieldStays(page, rest, stage) {
  * trigger's middle. Returns the menu's box.
  */
 async function assertFloats(page, menu, trigger, { left = false, stage }) {
+  await animationsEnded(menu, stage);
   const form = messageField(page).locator("xpath=ancestor::form[1]");
   const [box, anchor, frame] = await Promise.all([
     boxOf(menu, `${stage}: the menu`),
@@ -3808,11 +5249,13 @@ async function checkChatMenus(
 }
 
 /**
- * Signs in from chat with the fake CLIs: the "Getting started" hint, the
- * Connect AI card, no AI switch in the chat header and no account or model
- * to pick; a Codex sign-in that shows its device page and code and is
+ * The first sign-in with the fake CLIs, from a chat no AI answers yet: it
+ * offers "Sign in to AI in Settings" alone, with no AI switch in its header
+ * and no account or model to pick, which opens Settings on AI Accounts. A
+ * Codex sign-in there shows its device page and code and is
  * cancelled (its new profile directory is gone when the dialog says so,
- * and closing drops its account); then, on a phone-sized screen, a Claude
+ * and closing drops its account, so the chat still offers the sign-in);
+ * then, on a phone-sized screen, the same way leads to a Claude
  * Code sign-in whose wrong code fails readably and whose retry succeeds.
  * This first sign-in gives the bot without a provider Claude Code: nothing
  * in chat repeats the dialog's success, and the chat's account and model
@@ -3827,25 +5270,15 @@ async function connectAi(page, context, origin, aiHome, shots) {
   const label = await conversation(page).getAttribute("aria-label");
   const bot = label?.replace(/^Conversation with /, "") ?? "";
   check(bot !== "", "the conversation names no bot");
-  const hint = page.getByRole("region", {
-    name: "Getting started",
-    exact: true,
-  });
-  const card = page.getByRole("region", { name: "Connect AI", exact: true });
-  await visible(hint);
-  await visible(card);
-  await visible(
-    card.getByText(`Sign in so ${bot} can answer.`, { exact: true }),
-  );
+  await offersAiSetup(page, SIGN_IN_AI, "before any sign-in");
   await assertNoHeaderAi(page, bot, "before any sign-in");
-  check(
-    (await chatPicker(page).count()) === 0,
-    "the chat offers an account and model before any sign-in",
-  );
+  await axe(page, "a chat without an AI");
 
   // Codex on a wide screen: the device page and code, copied with the
   // dialog's button, then cancelled.
-  await card
+  await aiSetupButton(page, SIGN_IN_AI).click();
+  let settings = await settingsAt(page, "AI Accounts", "signing in from chat");
+  await settings.shown
     .getByRole("button", { name: "Sign in with ChatGPT (Codex)", exact: true })
     .click();
   const codex = await visible(signInDialog(page, "ChatGPT (Codex)"));
@@ -3892,22 +5325,34 @@ async function connectAi(page, context, origin, aiHome, shots) {
   );
   await codex.getByRole("button", { name: "Close", exact: true }).click();
   await gone(codex);
-  await visible(card);
+  await visible(settings.shown.getByText("No accounts yet.", { exact: true }));
   await assertNoSignInValues(page, "after the cancelled Codex sign-in");
-  log("a Codex sign-in from chat showed its code and was cancelled");
+  await settings.close();
+  await offersAiSetup(page, SIGN_IN_AI, "after the cancelled sign-in");
+  log("a Codex sign-in showed its code and was cancelled");
 
-  // Claude Code on a phone, which shows the open chat: from the list, the
-  // hint opens the chat with the card.
-  await page.setViewportSize(NARROW);
+  // Claude Code on a phone, from the chat opened from the list.
+  for (const [viewport, stage] of [
+    [SMALLEST, "a chat without an AI (320px)"],
+    [NARROW, "a chat without an AI (narrow)"],
+  ]) {
+    await page.setViewportSize(viewport);
+    await offersAiSetup(page, SIGN_IN_AI, stage);
+    await assertNoHorizontalOverflow(page, stage);
+  }
   await backToChats(page);
-  await hint
-    .getByRole("button", { name: "Show Connect AI", exact: true })
-    .click();
-  await visible(card);
-  await assertNoHorizontalOverflow(page, "the Connect AI card (narrow)");
-  await axe(page, "the Connect AI card (narrow)");
-  await screenshot(page, shots, "connect-card-narrow");
-  await card
+  await chatList(page).locator('button[aria-current="true"]').click();
+  await visible(conversation(page));
+  await axe(page, "a chat without an AI (narrow)");
+  await screenshot(page, shots, "ai-sign-in-narrow");
+  await aiSetupButton(page, SIGN_IN_AI).click();
+  settings = await settingsAt(
+    page,
+    "AI Accounts",
+    "signing in from chat (narrow)",
+  );
+  await assertNoHorizontalOverflow(page, "AI Accounts from chat (narrow)");
+  await settings.shown
     .getByRole("button", { name: "Sign in with Claude", exact: true })
     .click();
   const claude = await visible(signInDialog(page, "Claude"));
@@ -3953,6 +5398,8 @@ async function connectAi(page, context, origin, aiHome, shots) {
   await screenshot(page, shots, "sign-in-claude-done-narrow");
   await claude.getByRole("button", { name: "Done", exact: true }).click();
   await gone(claude);
+  await visible(row(settings.shown, "Claude 1"));
+  await settings.close();
 
   // The profile is private and holds the fake CLI's credential file.
   const profiles = await profileDirs(aiHome);
@@ -3978,12 +5425,12 @@ async function connectAi(page, context, origin, aiHome, shots) {
   );
   await assertNoSignInNotice(page, "after the Claude Code sign-in");
   await assertNoHeaderAi(page, bot, "after the Claude Code sign-in");
-  await gone(card);
-  await gone(hint);
+  await gone(aiSetupButton(page, SIGN_IN_AI));
+  await gone(aiSetupButton(page, SELECT_MODEL));
   await assertNoSignInValues(page, "after the Claude Code sign-in");
   await axe(page, "the chat with Claude Code connected");
   await screenshot(page, shots, "connected");
-  log("Claude Code signed in from chat and became the default");
+  log("Claude Code signed in from the chat's way to Settings, as the default");
 
   // The chat's accounts follow Settings (Default) and offer adding one.
   await noSettingsWrite(page, "the chat's accounts after sign-in", async () => {
@@ -4064,17 +5511,22 @@ async function act(ai, label, name) {
 }
 
 /**
- * Sends no AI settings or approval write while `action` runs and for a
- * moment after it, which a request at any time in between would break.
+ * Sends no AI settings, approval, permission, asking, or learning write while
+ * `action` runs and for a moment after it, which a request at any time in
+ * between would break.
  */
 async function noSettingsWrite(page, stage, action) {
   let writes = 0;
   const count = (request) => {
     if (
       request.method() === "POST" &&
-      ["/api/ai/settings", "/api/ai/approvals"].includes(
-        new URL(request.url()).pathname,
-      )
+      [
+        "/api/ai/settings",
+        "/api/ai/approvals",
+        "/api/ai/permissions",
+        "/api/ai/asking",
+        "/api/ai/learning",
+      ].includes(new URL(request.url()).pathname)
     ) {
       writes += 1;
     }
@@ -4100,9 +5552,10 @@ async function addCodexAccount(page, tools, aiHome) {
   const settings = await openSettings(page);
   const ai = await settings.show("AI Accounts");
   await ai.getByRole("button", { name: "Add account", exact: true }).click();
-  await ai
-    .getByRole("combobox", { name: "Provider", exact: true })
-    .selectOption({ label: "Codex" });
+  await pickOption(
+    ai.getByRole("combobox", { name: "Provider", exact: true }),
+    "Codex",
+  );
   await ai
     .getByRole("textbox", { name: "Account name", exact: true })
     .fill("E2E Codex");
@@ -4147,7 +5600,7 @@ async function heldUnsaved(page, bot, stage, reason, action) {
 }
 
 /**
- * AI settings after the chat sign-in. AI Accounts lists only the signed-in
+ * AI settings after the first sign-in. AI Accounts lists only the signed-in
  * account (the cancelled one was dropped) under its provider; from its
  * actions it is checked, a rename is cancelled with Escape, and it is
  * renamed inline with Enter. The bot's page answers with every Claude Code
@@ -4223,6 +5676,15 @@ async function checkAiSettings(page, tools, aiHome, shots) {
     [AUTO, ...CLAUDE_MODELS.map((entry) => entry.label), CUSTOM],
     "the model of a Claude Code account",
   );
+  const models = await openOptions(first.model);
+  await restingBox(models, "the open models");
+  await axe(page, "the open models");
+  await screenshot(page, shots, "settings-bot-ai-model");
+  await closeOptions(models);
+  check(
+    (await settings.dialog.isVisible()) && (await focused(first.model)),
+    "Escape on the models closed Settings or lost the focus",
+  );
   await assertEfforts(
     first,
     [AUTO, ...CLAUDE_DEFAULT.efforts.map(effortName)],
@@ -4235,7 +5697,7 @@ async function checkAiSettings(page, tools, aiHome, shots) {
   await axe(page, "Bot settings with Claude Code");
   await screenshot(page, shots, "settings-bot-ai-automatic");
   await autosaved(page, bot, "a listed model with Fast mode", () =>
-    first.model.selectOption({ label: CLAUDE_FAST.label }),
+    pickOption(first.model, CLAUDE_FAST.label),
   );
   await assertSteps(
     bot,
@@ -4283,7 +5745,7 @@ async function checkAiSettings(page, tools, aiHome, shots) {
   // Custom… opens the field with the current model; an invalid ID is
   // refused when the field is left and nothing is written.
   await noSettingsWrite(page, "an invalid custom model", async () => {
-    await first.model.selectOption({ label: CUSTOM });
+    await pickOption(first.model, CUSTOM);
     const field = await visible(first.custom);
     await until("focus on the custom model field", () => focused(field));
     check(
@@ -4407,7 +5869,7 @@ async function checkAiSettings(page, tools, aiHome, shots) {
     pickIn(second.account, second.accounts, CODEX_ACCOUNT, second.model),
   );
   await autosaved(page, bot, "a listed Codex model", () =>
-    second.model.selectOption({ label: CODEX_FAST.label }),
+    pickOption(second.model, CODEX_FAST.label),
   );
   await autosaved(page, bot, "Fast mode on the Codex model", () =>
     second.fast.click(),
@@ -4442,7 +5904,7 @@ async function checkAiSettings(page, tools, aiHome, shots) {
       await pickIn(third.account, third.accounts, CLAUDE_ACCOUNT);
     },
   );
-  await third.model.selectOption({ label: CUSTOM });
+  await pickOption(third.model, CUSTOM);
   await until("focus on the third custom model field", () =>
     focused(third.custom),
   );
@@ -4555,7 +6017,7 @@ async function checkHelperModel(page, tag, shots) {
   let helper = await settings.show("Helper model");
   let { account, model } = helperFields(helper);
   await helperSaved(page, helper, "the helper on Codex", () =>
-    account.selectOption({ label: CODEX_ACCOUNT }),
+    pickOption(account, CODEX_ACCOUNT),
   );
   await assertOptions(
     model,
@@ -4563,7 +6025,7 @@ async function checkHelperModel(page, tag, shots) {
     "the helper's Codex models",
   );
   await helperSaved(page, helper, "the helper on Claude Code", () =>
-    account.selectOption({ label: CLAUDE_ACCOUNT }),
+    pickOption(account, CLAUDE_ACCOUNT),
   );
   await assertOptions(
     model,
@@ -4575,7 +6037,7 @@ async function checkHelperModel(page, tag, shots) {
     "the helper kept a model of another account",
   );
   await helperSaved(page, helper, "a helper model", () =>
-    model.selectOption({ label: CLAUDE_PLAIN.label }),
+    pickOption(model, CLAUDE_PLAIN.label),
   );
   await settled(settings.dialog, "Helper model with an account");
   await assertDialogFits(settings.dialog, "Helper model with an account");
@@ -4611,7 +6073,7 @@ async function checkHelperModel(page, tag, shots) {
       (await selectedLabel(model)) === CLAUDE_PLAIN.label,
   );
   await helperSaved(page, helper, "the helper on Automatic", () =>
-    account.selectOption({ label: HELPER_AUTOMATIC }),
+    pickOption(account, HELPER_AUTOMATIC),
   );
   await gone(model);
   await settings.close();
@@ -4659,21 +6121,236 @@ async function removeAccount(
   await settings.assertBots(bots, stage);
   for (const [index, name] of bots.entries()) {
     const bot = await botPage(settings, name);
-    await assertApprovals(bot, approvals[name], `${stage}: ${name}`);
     if (index === 0) {
       await assertSteps(bot, steps, stage);
       await settled(settings.dialog, stage);
       await axe(page, stage);
     }
+    await assertApprovals(bot, approvals[name], `${stage}: ${name}`);
   }
   await settings.close();
   log(`${label} was removed with its profile directory and its models`);
 }
 
 /**
+ * Opens the dialog "Select model" from the draft to the bot `name`: it opens
+ * over the draft, on the same address, fits the screen with its buttons in
+ * view, takes the focus, names the bot, and lists the models of the one
+ * signed-in account, CODEX_ACCOUNT, under its name with none chosen, so
+ * nothing to save. Returns the dialog and its controls.
+ */
+async function openModelDialog(page, name, stage) {
+  const address = page.url();
+  await aiSetupButton(page, SELECT_MODEL).click();
+  const dialog = await visible(
+    page.getByRole("dialog", { name: SELECT_MODEL, exact: true }),
+  );
+  const named = (role, label) =>
+    dialog.getByRole(role, { name: label, exact: true });
+  const list = named("radiogroup", "Account and model");
+  const account = list.getByRole("group", { name: CODEX_ACCOUNT, exact: true });
+  const fields = {
+    dialog,
+    /** The choice `label` of the account. */
+    model: (label) => account.getByRole("radio", { name: label, exact: true }),
+    /** The chosen models, of any account. */
+    chosen: dialog.getByRole("radio", { checked: true }),
+    save: named("button", "Set default"),
+    cancel: named("button", "Cancel"),
+  };
+  const labels = [AUTO, ...CODEX_MODELS.map((entry) => entry.label)];
+  for (const label of labels) {
+    await visible(fields.model(label));
+  }
+  await countIs(
+    `${stage}: models in the dialog`,
+    dialog.getByRole("radio"),
+    labels.length,
+  );
+  await countIs(`${stage}: accounts in the dialog`, list.getByRole("group"), 1);
+  await visible(dialog.getByText(name).first());
+  await until(`${stage}: focus in the dialog`, () =>
+    dialog.evaluate((element) =>
+      element.contains(element.ownerDocument.activeElement),
+    ),
+  );
+  check(
+    (await fields.save.isDisabled()) && (await fields.chosen.count()) === 0,
+    `${stage}: the dialog opens with a model chosen`,
+  );
+  check(page.url() === address, `${stage}: the dialog opened another page`);
+  await settled(dialog, stage);
+  await assertModelDialogFits(page, fields, stage);
+  return fields;
+}
+
+/** The dialog "Select model" fits the screen, its buttons in view. */
+async function assertModelDialogFits(page, { dialog, save, cancel }, stage) {
+  await assertDialogFits(dialog, stage);
+  await assertNoHorizontalOverflow(page, stage);
+  await inView(page, stage, {
+    Close: dialog.getByRole("button", { name: "Close", exact: true }),
+    Cancel: cancel,
+    "Set default": save,
+  });
+}
+
+/** `label` alone is chosen in the dialog "Select model", ready to save. */
+async function assertModelChosen(fields, label, stage) {
+  await until(
+    `${stage}: ${label} alone to be chosen`,
+    async () =>
+      (await fields.model(label).isChecked()) &&
+      (await fields.chosen.count()) === 1 &&
+      (await fields.save.isEnabled()),
+  );
+}
+
+/**
+ * With only the Codex account left, which the bot `name` has no model on:
+ * a draft to it offers "Select model", whose dialog changes nothing when a
+ * model is picked, by a press or an arrow key, and then cancelled. An order
+ * set on the bot's own page that no account answers (every Claude Code
+ * account, of which there are none) leaves the offer in place. The dialog
+ * then saves a Codex model, on a second try after the first could not reach
+ * the engine, which keeps the choice and is not repeated by itself, without
+ * leaving the draft or its text: the draft shows that model, and the bot's
+ * page has it alone, in place of the one nothing answered. The draft also
+ * follows a change made there. Ends on the chat that was open before.
+ */
+async function checkSetDefault(page, name, shots) {
+  const before = page.url();
+  await chatList(page)
+    .getByRole("button", { name: "New chat", exact: true })
+    .click();
+  const draft = await visible(newChatDraft(page));
+  await draft.getByRole("button", { name: /^To / }).click();
+  await draft
+    .getByRole("group", { name: "Recipients", exact: true })
+    .getByRole("button", { name, exact: true })
+    .click();
+  await visible(draft.getByRole("button", { name: `To ${name}`, exact: true }));
+  const text = "e2e kept draft";
+  await messageField(page).fill(text);
+  const address = page.url();
+  const stage = `${name} without a model`;
+  await offersAiSetup(page, SELECT_MODEL, stage);
+  await axe(page, stage);
+  await screenshot(page, shots, "ai-set-default");
+
+  // Cancelled on the smallest phone, with a model already picked.
+  await page.setViewportSize(SMALLEST);
+  await offersAiSetup(page, SELECT_MODEL, `${stage} (320px)`);
+  await noSettingsWrite(page, `${stage}: a cancelled choice`, async () => {
+    const unsaved = await openModelDialog(page, name, `${stage} (320px)`);
+    await unsaved.model(AUTO).click();
+    await assertModelChosen(unsaved, AUTO, `${stage} (320px)`);
+    await page.keyboard.press("ArrowDown");
+    await assertModelChosen(
+      unsaved,
+      CODEX_MODELS[0].label,
+      `${stage} (320px), by keyboard`,
+    );
+    await assertModelDialogFits(page, unsaved, `${stage} (320px)`);
+    await axe(page, `Select model for ${name} (320px)`);
+    await unsaved.cancel.click();
+    await gone(unsaved.dialog);
+    await until("focus back on Select model", () =>
+      focused(aiSetupButton(page, SELECT_MODEL)),
+    );
+  });
+
+  // The bot's own page still has no account; one is chosen there that
+  // cannot answer yet.
+  await page.setViewportSize(DESKTOP);
+  let settings = await openSettings(page);
+  let bot = await botPage(settings, name);
+  await assertSteps(bot, UNBOUND, stage);
+  const unbound = step(bot, 1);
+  await autosaved(page, bot, `${name} without a Claude Code account`, () =>
+    pickIn(unbound.account, unbound.accounts, ALL_CLAUDE),
+  );
+  await assertSteps(
+    bot,
+    [{ account: ALL_CLAUDE, model: AUTO }],
+    `${name} without a Claude Code account`,
+  );
+  await settings.close();
+
+  await page.setViewportSize(NARROW);
+  const narrow = `${name} on a model nothing answers (narrow)`;
+  await offersAiSetup(page, SELECT_MODEL, narrow);
+  const fields = await openModelDialog(page, name, narrow);
+  await fields.model(CODEX_DEFAULT.label).click();
+  await assertModelChosen(fields, CODEX_DEFAULT.label, narrow);
+  await screenshot(page, shots, "ai-select-model-narrow");
+  await page.route("**/api/ai/settings", (route) => route.abort(), {
+    times: 1,
+  });
+  await fields.save.click();
+  const failure = fields.dialog.getByRole("alert");
+  await visible(failure);
+  const failed = `Select model for ${name} after a failure (narrow)`;
+  await noSettingsWrite(page, failed, async () => {
+    await assertModelChosen(fields, CODEX_DEFAULT.label, failed);
+    await assertModelDialogFits(page, fields, failed);
+    await inView(page, failed, { "the failure": failure });
+    await axe(page, failed);
+  });
+  const [saved] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === "/api/ai/settings",
+      { timeout: STEP_TIMEOUT_MS },
+    ),
+    fields.save.click(),
+  ]);
+  check(
+    saved.ok(),
+    `the engine refused ${name}'s default model with ${String(saved.status())}`,
+  );
+  const sent = saved.request().postDataJSON();
+  check(
+    sent.default_model?.model === CODEX_DEFAULT.id &&
+      Array.isArray(sent.expected_steps) &&
+      !("steps" in sent),
+    `${name}'s default model was not sent as one choice for the shown order`,
+  );
+  await gone(fields.dialog);
+  await visible(chatPicker(page, `E2E Codex · ${CODEX_DEFAULT.label}`));
+  await gone(aiSetupButton(page, SELECT_MODEL));
+  check(
+    page.url() === address && (await messageField(page).inputValue()) === text,
+    `choosing ${name}'s default model left its draft or lost the text`,
+  );
+  check(
+    !(await chatOnly(page)),
+    `${name}'s default model was set for the draft only`,
+  );
+
+  await page.setViewportSize(DESKTOP);
+  settings = await openSettings(page);
+  bot = await botPage(settings, name);
+  await assertSteps(
+    bot,
+    [{ account: CODEX_ACCOUNT, model: CODEX_DEFAULT.label }],
+    `${name}'s default model`,
+  );
+  await autosaved(page, bot, `${name} back on Auto`, () =>
+    pickOption(step(bot, 1).model, AUTO),
+  );
+  await settings.close();
+  await visible(chatPicker(page, `E2E Codex · ${AUTO}`));
+  await page.goto(before);
+  await ready(page);
+  log(`${name} got its default model from its draft, without leaving it`);
+}
+
+/**
  * The default bot, which has no stored approval policy and so follows the
  * engine's Auto fallback, set to Manual in Bot settings: its Approvals
- * show Auto, opening "Customize approvals" writes nothing, one kind on
+ * show Auto for every kind but MCP setup, which writes nothing, one kind on
  * Manual makes the mode Custom, and Approval mode Manual then sets every
  * kind at once, each change saved on its own and still shown when
  * Settings is opened again.
@@ -4681,27 +6358,27 @@ async function removeAccount(
 async function setManualApprovals(page) {
   let settings = await openSettings(page);
   let bot = await botPage(settings);
-  const auto = APPROVAL_KINDS.map(() => "Auto");
-  const manual = APPROVAL_KINDS.map(() => "Manual");
   await noSettingsWrite(page, "opening the approvals", () =>
-    assertApprovals(bot, "Auto", "approvals on the Auto fallback", auto),
+    assertApprovals(bot, "Auto", "approvals on the Auto fallback"),
   );
   const approvals = approvalsOf(bot);
-  await approvalsSaved(page, bot, "Channel messages on Manual", () =>
-    approvals.kind("Channel messages").selectOption({ label: "Manual" }),
+  const saved = (stage, action) =>
+    sectionSaved(page, approvals.section, "/api/ai/approvals", stage, action);
+  await saved("Channel messages on Manual", () =>
+    pickOption(approvals.kind("Channel messages"), "Manual"),
   );
   await assertApprovals(
     bot,
     "Custom",
     "one approval on Manual",
     APPROVAL_KINDS.map((kind) =>
-      kind === "Channel messages" ? "Manual" : "Auto",
+      kind === "Channel messages" || kind === "MCP setup" ? "Manual" : "Auto",
     ),
   );
-  await approvalsSaved(page, bot, "Approval mode Manual", () =>
-    approvals.mode.selectOption({ label: "Manual" }),
+  await saved("Approval mode Manual", () =>
+    pickOption(approvals.mode, "Manual"),
   );
-  await assertApprovals(bot, "Manual", "every approval on Manual", manual);
+  await assertApprovals(bot, "Manual", "every approval on Manual");
   await settled(settings.dialog, "approvals on Manual");
   await assertDialogFits(settings.dialog, "approvals on Manual");
   await axe(page, "approvals on Manual");
@@ -4709,9 +6386,117 @@ async function setManualApprovals(page) {
 
   settings = await openSettings(page);
   bot = await botPage(settings);
-  await assertApprovals(bot, "Manual", "approvals reopened", manual);
+  await assertApprovals(bot, "Manual", "approvals reopened");
   await settings.close();
   log(`${DEFAULT_BOT}'s approvals were set to Manual in Bot settings`);
+}
+
+/**
+ * The default bot, whose learning nobody changed: everything is on with 10
+ * tool steps, and the hint about drafts shows only with `manual` approvals.
+ * Each change is saved on its own and still there when Settings opens again;
+ * turning skills off hides their two choices and keeps them. A step count out
+ * of range is refused without a write. Ends with everything as it was.
+ */
+async function checkLearning(page, shots, manual) {
+  const stage = "automatic learning";
+  let settings = await openSettings(page);
+  let learning = learningOf(await botPage(settings));
+  const saved = (name, action) =>
+    sectionSaved(page, learning.section, "/api/ai/learning", name, action);
+  const shows = async (name, { memories, steps, enable }) => {
+    await visible(learning.steps);
+    check(
+      (await learning.memories.isChecked()) === memories &&
+        (await learning.skills.isChecked()) &&
+        (await learning.steps.inputValue()) === steps &&
+        (await learning.enable.isChecked()) === enable,
+      `${name}: Automatic learning shows other values`,
+    );
+  };
+
+  const defaults = { memories: true, steps: "10", enable: true };
+  await shows(`${stage} by default`, defaults);
+  await until(`${stage}: the hint about Manual approvals`, async () => {
+    const hints = await learning.manualHint.count();
+    return hints === (manual ? 1 : 0);
+  });
+  await learning.section.scrollIntoViewIfNeeded();
+  await settled(settings.dialog, stage);
+  await assertDialogFits(settings.dialog, stage);
+  await axe(page, stage);
+  await screenshot(page, shots, "settings-learning");
+  // On a phone the step count stays small and leaves its label the room.
+  const before = page.viewportSize() ?? DESKTOP;
+  for (const viewport of [NARROW, SMALLEST]) {
+    const size = `${stage} (${String(viewport.width)}px)`;
+    await page.setViewportSize(viewport);
+    await visible(learning.steps);
+    await learning.steps.scrollIntoViewIfNeeded();
+    const field = await learning.steps.boundingBox();
+    check(
+      field !== null && field.width >= 72 && field.width <= 88,
+      `${size}: the step count is ${String(field?.width)}px wide`,
+    );
+    await assertDialogFits(settings.dialog, size);
+    await screenshot(
+      page,
+      shots,
+      `settings-learning-${String(viewport.width)}`,
+    );
+  }
+  await page.setViewportSize(before);
+  await visible(learning.steps);
+
+  await noSettingsWrite(page, "a refused step count", async () => {
+    await learning.steps.fill("2");
+    await learning.steps.press("Enter");
+    await visible(
+      learning.section
+        .getByRole("alert")
+        .filter({ hasText: "Enter a whole number from 3 to 100." }),
+    );
+    await learning.steps.press("Escape");
+    check(
+      (await learning.steps.inputValue()) === "10",
+      "Escape does not restore the saved step count",
+    );
+  });
+
+  await saved("Learn memories off", () => learning.memories.click());
+  await saved("25 tool steps", async () => {
+    await learning.steps.fill("25");
+    await learning.steps.press("Enter");
+  });
+  await saved("Turn on new skills off", () => learning.enable.click());
+  await saved("Learn skills off", () => learning.skills.click());
+  await gone(learning.steps);
+  await gone(learning.enable);
+  await settings.close();
+
+  settings = await openSettings(page);
+  learning = learningOf(await botPage(settings));
+  check(
+    !(await learning.skills.isChecked()) &&
+      (await learning.steps.count()) === 0,
+    `${stage}: Learn skills is on again, or shows its choices while off`,
+  );
+  await saved("Learn skills on again", () => learning.skills.click());
+  await shows(`${stage} reopened`, {
+    memories: false,
+    steps: "25",
+    enable: false,
+  });
+
+  await saved("Learn memories on", () => learning.memories.click());
+  await saved("10 tool steps", async () => {
+    await learning.steps.fill("10");
+    await learning.steps.press("Enter");
+  });
+  await saved("Turn on new skills on", () => learning.enable.click());
+  await shows(`${stage} as before`, defaults);
+  await settings.close();
+  log(`${DEFAULT_BOT}'s automatic learning was changed and kept`);
 }
 
 async function send(page, text) {
@@ -5092,6 +6877,7 @@ function explorerKit(shots, tag) {
     axe,
     screenshot,
     settled,
+    inView,
     assertNoHorizontalOverflow,
   };
 }
@@ -5143,7 +6929,7 @@ async function demo(work) {
   cleanups.push(() => rfb.close());
   diagnostics.push(() =>
     Promise.resolve(
-      `mock VNC: ${JSON.stringify(rfb.stats)}; screen sockets: ${JSON.stringify(screenSockets)}`,
+      `mock VNC: ${JSON.stringify(rfb.stats)}; screen sockets: ${JSON.stringify(screenSockets)}; screenshot sockets: ${JSON.stringify(screenshotSockets)}`,
     ),
   );
 
@@ -5218,15 +7004,18 @@ async function demo(work) {
     assertNoProblems("after the chat explorer");
     return;
   }
+  if (process.env.CROFFLE_E2E_ONLY === "learning") {
+    await checkLearning(page, shots, false);
+    assertNoProblems("after automatic learning");
+    return;
+  }
   await checkSettings(page, "settings", {
     appearance: true,
     search: true,
     steps: UNBOUND,
     approval: "Auto",
   });
-  log(
-    "usage reports opted out; Settings shows no OLLO login and the bot without an account",
-  );
+  log("usage reports opted out; Settings shows the bot without an account");
   await checkUnbound(page, shots);
   await checkMissingTool(page, aiHome, shots);
 
@@ -5315,7 +7104,13 @@ async function demo(work) {
   await settled(pendingNodes.dialog, "Settings from the badge");
   await axe(page, "Settings > Nodes with a pending node");
   await screenshot(page, shots, "nodes-pending");
-  await approveNode(page, pendingNodes.nodes);
+  await approveNode(
+    page,
+    pendingNodes.nodes,
+    "the paired app",
+    shots,
+    "node-review",
+  );
   await pendingNodes.close();
 
   // The bot has no provider yet: the first message, sent from the draft of
@@ -5324,17 +7119,14 @@ async function demo(work) {
   // Without an AI to name it, the chat goes by its message.
   const chat = conversation(page);
   const unanswered = `e2e unanswered ${tag}`;
-  check(
-    (await chatPicker(page).count()) === 0,
-    "a bot without a provider offers an account and model for the chat",
-  );
+  await offersAiSetup(page, SIGN_IN_AI, "a draft without a provider");
   await send(page, unanswered);
   await visible(chat);
   await gone(newChatDraft(page));
   await visible(
     chat
       .getByText(
-        "No AI account could answer. Choose an account or sign in under Connect AI.",
+        "No AI account could answer. Check AI Accounts and the bot’s default model in Settings.",
       )
       .first(),
   );
@@ -5346,33 +7138,33 @@ async function demo(work) {
   );
   await countIs("the one chat", chatRows(page), 1);
   await visible(chatRows(page, unanswered));
-  check(
-    (await chatPicker(page).count()) === 0,
-    "a chat without a provider offers an account and model",
-  );
+  await offersAiSetup(page, SIGN_IN_AI, "a chat without a provider");
   await screenshot(page, shots, "not-connected");
   log("the first message made a chat and failed as signed out");
 
   // Only a connected node with the Screen scope offers its preview. The
-  // chat's popup has nothing to manage nodes with, stays while the chat is
-  // used, and closes with Escape on its button.
+  // idle window has nothing to manage nodes with, stays while the chat is
+  // used, and, moved off its button, closes with Escape there.
   const idle = await openScreen(page, "the approved node");
-  await visible(previewButton(idle), NODE_TIMEOUT_MS);
+  await visible(idle.preview, NODE_TIMEOUT_MS);
   check(
-    await previewButton(idle).isEnabled(),
+    await idle.preview.isEnabled(),
     "Preview of the online node is disabled",
   );
   check(
-    (await idle
+    (await idle.small
       .getByRole("button", { name: /add node|approve|scopes|withdraw|revoke/i })
       .count()) === 0,
     "Screen in the chat manages nodes",
   );
   await messageField(page).click();
-  check(await idle.isVisible(), "a press on the chat closed Screen");
+  check(await idle.small.isVisible(), "a press on the chat closed Screen");
+  await idle.surface.focus();
+  await page.keyboard.press("ArrowDown");
+  await assertCorner(page, idle, "bottom-right", "the approved node");
   await screenButton(page).focus();
   await page.keyboard.press("Escape");
-  await gone(idle);
+  await gone(idle.small);
   await until("focus back on Screen after Escape", () =>
     focused(screenButton(page)),
   );
@@ -5617,6 +7409,7 @@ async function demo(work) {
   // Manual in Bot settings applies to the bot's next action: a risky action
   // is denied first, then approved; only the approved one reaches the node.
   await setManualApprovals(page);
+  await checkLearning(page, shots, true);
   const removal = "/run rm -f e2e-keep.txt";
   const pending = chat.getByRole("article", {
     name: "Approval needed",
@@ -5679,7 +7472,7 @@ async function demo(work) {
   await assertScreenClosed(page, rfb, "before Preview");
   await checkScreen(page, rfb, shots);
   await assertKeyStored(page, "after the screen viewer");
-  log("viewer showed the mock screen; input only after takeover");
+  log("viewer showed the mock screen; input only after takeover, large");
 
   // Device 2 pairs from a #pair= link, sees the shared conversation, and is
   // revoked from device 1.
@@ -5882,35 +7675,40 @@ async function demo(work) {
   // Only the default bot was set to Manual; Scout, added by the chat
   // explorer, stays on the Auto fallback.
   const approvals = { [DEFAULT_BOT]: "Manual", Scout: "Auto" };
-  await removeAccount(page, aiHome, "E2E Codex", {
+  await removeAccount(page, aiHome, "E2E Claude", {
     profiles: 1,
-    steps: MODEL_ORDER.filter((entry) => entry.account !== CODEX_ACCOUNT),
+    steps: MODEL_ORDER.filter((entry) => entry.account !== CLAUDE_ACCOUNT),
     approvals,
   });
-  await removeAccount(page, aiHome, "E2E Claude", {
+  // The next model of the order answers, so its chat asks for nothing;
+  // Scout's only model is gone, though an account is still signed in.
+  await visible(chatPicker(page, `E2E Codex · ${CODEX_FAST.label}`));
+  await gone(aiSetupButton(page, SELECT_MODEL));
+  await checkSetDefault(page, "Scout", shots);
+  await removeAccount(page, aiHome, "E2E Codex", {
     profiles: 0,
     steps: UNBOUND,
     approvals,
   });
-  // Without accounts, chat offers both sign-ins, with no account or model
-  // to pick and nothing about the AI in its header.
+  // Without accounts, chat leads to both sign-ins in Settings, with no
+  // account or model to pick and nothing about the AI in its header.
   const botName = (
     await conversation(page).getAttribute("aria-label")
   )?.replace(/^Conversation with /, "");
-  const reconnect = await visible(
-    page.getByRole("region", { name: "Connect AI", exact: true }),
-  );
+  await offersAiSetup(page, SIGN_IN_AI, "without accounts");
+  await assertNoHeaderAi(page, botName ?? "", "without accounts");
+  await aiSetupButton(page, SIGN_IN_AI).click();
+  const signIns = await settingsAt(page, "AI Accounts", "without accounts");
   for (const provider of ["Claude", "ChatGPT (Codex)"]) {
     await visible(
-      reconnect.getByRole("button", {
+      signIns.shown.getByRole("button", {
         name: `Sign in with ${provider}`,
         exact: true,
       }),
     );
   }
-  await gone(chatPicker(page));
-  await assertNoHeaderAi(page, botName ?? "", "without accounts");
-  log("without accounts the chat offers both sign-ins and no account to pick");
+  await signIns.close();
+  log("without accounts the chat leads to both sign-ins in Settings");
   await revokeNode(page, engineEnv, nodeId, node, rfb);
 
   // Disconnect forgets the key on this browser but keeps its theme, also
