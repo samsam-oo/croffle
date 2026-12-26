@@ -3,43 +3,40 @@
 //! [`MAX_CONNECT_BYTES`]) takes `{"op":"…","bot_id":n,…}` with one of these:
 //!
 //! - `get`: changes nothing;
-//! - `profile` with `name`, `description`, and `capabilities`: how the bot
-//!   introduces itself to connected agents;
 //! - `permissions` with `id` and `scopes`: what a connection may do from now
-//!   on, never more than the user allowed when it was connected;
-//! - `disconnect` with `id`: ends a connection and deletes its items;
-//! - `share` with `title` and `body`, and `unshare` with `id`: the notes any
-//!   connection of the bot with `knowledge:read` can read;
+//!   on, never more than the user allowed when it was connected. Turning
+//!   `knowledge:read` on also needs `"enable_knowledge":true`, and turning
+//!   `questions:ask` on, a full chat with the bot, `"enable_chat":true`, so
+//!   a page that still shows one as on cannot bring it back with another
+//!   change. Turning `questions:ask` off stops what the app has running or
+//!   waiting in its chat, even when it is turned on again at once;
+//! - `disconnect` with `id`: ends a connection, stops its chat the same way,
+//!   and deletes its items. The chat itself stays in the chat list;
 //! - `send` with `grant_id` and `text`: a message to a connected agent;
 //! - `reply` with `id` and `text`: the same, answering one of its items. A
 //!   task takes one reply, its result;
-//! - `dismiss` with `id`: declines a pending item;
-//! - `publish` with `id` and `title`: shares pending information as a note.
+//! - `dismiss` with `id`: declines a pending item.
 //!
 //! Every answer is the bot's state after the request: `{"url":"…"|null,
-//! "profile":{"name":"…","description":"…","capabilities":["…"]},
 //! "grants":[{"id":n,"client_name":"…","scopes":["…"],
 //! "allowed_scopes":["…"],"last_used_ms":n|null}],
-//! "notes":[{"id":n,"title":"…","body":"…"}],
 //! "items":[{"id":n,"grant_id":n,"kind":"…","text":"…","reply_to":n|null,
 //! "status":"…","created_ms":n}]}`, each list newest first. `url` is the MCP
 //! endpoint, `null` when this origin cannot serve it. `items` holds at most
 //! [`MAX_ITEMS`]; pending ones displace handled ones.
 //!
 //! The route needs `Authorization: Bearer <key>` of an active device.
-//! `invalid` for text out of bounds or credential-shaped, and for an ID the
-//! bot does not have; `conflict` for an item that was already handled;
-//! `limited` past [`MAX_NOTES`]. Nothing here acts on what an agent sent:
+//! `invalid` for an unknown bot, for text out of bounds or
+//! credential-shaped, and for an ID the bot does not have; `conflict` for an
+//! item that was already handled. Nothing here acts on what an agent sent:
 //! it is only shown, and the user decides.
-
-use std::ops::RangeInclusive;
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::api::{device, read_json_within, respond};
 use crate::documents::Unique;
@@ -47,18 +44,8 @@ use crate::http::{self, AppState, MAX_CONNECT_BYTES};
 use crate::ingress::ClientAddr;
 use crate::{Fault, guard};
 
-/// Longest profile name and capability, in bytes.
-const MAX_NAME_BYTES: usize = 64;
-/// Longest profile description, in bytes.
-const MAX_DESCRIPTION_BYTES: usize = 1024;
-/// Most capabilities of a profile.
-const MAX_CAPABILITIES: usize = 16;
-/// Longest note title, in bytes.
-const MAX_TITLE_BYTES: usize = 128;
-/// Longest note body and message, in bytes.
+/// Longest message, in bytes.
 const MAX_TEXT_BYTES: usize = 8192;
-/// Most shared notes of one bot.
-const MAX_NOTES: i64 = 64;
 /// Most items in one answer.
 const MAX_ITEMS: i64 = 100;
 
@@ -67,23 +54,15 @@ const MAX_ITEMS: i64 = 100;
 enum Op {
     // Braces, so that unknown fields are refused here too.
     Get {},
-    Profile {
-        name: String,
-        description: String,
-        capabilities: Vec<String>,
-    },
     Permissions {
         id: i64,
         scopes: Vec<String>,
+        #[serde(default)]
+        enable_knowledge: bool,
+        #[serde(default)]
+        enable_chat: bool,
     },
     Disconnect {
-        id: i64,
-    },
-    Share {
-        title: String,
-        body: String,
-    },
-    Unshare {
         id: i64,
     },
     Reply {
@@ -97,26 +76,13 @@ enum Op {
     Dismiss {
         id: i64,
     },
-    Publish {
-        id: i64,
-        title: String,
-    },
 }
 
 #[derive(Serialize)]
 struct Overview {
     url: Option<String>,
-    profile: Profile,
     grants: Vec<Connection>,
-    notes: Vec<Note>,
     items: Vec<Item>,
-}
-
-#[derive(Serialize, sqlx::FromRow)]
-struct Profile {
-    name: String,
-    description: String,
-    capabilities: Vec<String>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -126,13 +92,6 @@ struct Connection {
     scopes: Vec<String>,
     allowed_scopes: Vec<String>,
     last_used_ms: Option<i64>,
-}
-
-#[derive(Serialize, sqlx::FromRow)]
-struct Note {
-    id: i64,
-    title: String,
-    body: String,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -152,12 +111,11 @@ struct Incoming {
     id: i64,
     grant_id: i64,
     kind: String,
-    text: String,
     status: String,
 }
 
 /// `POST /api/connect`.
-pub(super) async fn handle(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -184,29 +142,6 @@ pub(super) async fn handle(State(state): State<AppState>, request: Request) -> R
     }
 }
 
-/// What `bot` tells connected agents about itself, as
-/// `{"name":"…","description":"…","capabilities":["…"]}`. `Invalid` for an
-/// unknown bot.
-pub(super) async fn profile(pool: &PgPool, bot: i64) -> Result<Value, Fault> {
-    let profile = read_profile(pool, bot).await?;
-    serde_json::to_value(profile).map_err(|_| Fault::Unavailable)
-}
-
-async fn read_profile(executor: impl PgExecutor<'_>, bot: i64) -> Result<Profile, Fault> {
-    sqlx::query_as(
-        "SELECT coalesce(p.name, b.name) AS name, \
-                coalesce(p.description, '') AS description, \
-                coalesce(p.capabilities, '{}') AS capabilities \
-         FROM croffle.bots b \
-         LEFT JOIN croffle.connect_profiles p ON p.bot_id = b.id \
-         WHERE b.id = $1",
-    )
-    .bind(bot)
-    .fetch_optional(executor)
-    .await?
-    .ok_or(Fault::Invalid)
-}
-
 async fn run(
     pool: &PgPool,
     device: i64,
@@ -215,7 +150,13 @@ async fn run(
     url: Option<String>,
 ) -> Result<Overview, Fault> {
     let mut tx = pool.begin().await?;
-    if !matches!(op, Op::Get {}) {
+    if matches!(op, Op::Get {}) {
+        sqlx::query_scalar::<_, i32>("SELECT 1 FROM croffle.bots WHERE id = $1")
+            .bind(bot)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(Fault::Invalid)?;
+    } else {
         lock(&mut tx, device, bot).await?;
         change(&mut tx, bot, op).await?;
     }
@@ -245,28 +186,15 @@ async fn lock(tx: &mut Transaction<'_, Postgres>, device: i64, bot: i64) -> Resu
 async fn change(tx: &mut Transaction<'_, Postgres>, bot: i64, op: Op) -> Result<(), Fault> {
     match op {
         Op::Get {} => Ok(()),
-        Op::Profile {
-            name,
-            description,
-            capabilities,
-        } => set_profile(tx, bot, &name, &description, &capabilities).await,
-        Op::Permissions { id, scopes } => set_scopes(tx, bot, id, &scopes).await,
+        Op::Permissions {
+            id,
+            scopes,
+            enable_knowledge,
+            enable_chat,
+        } => set_scopes(tx, bot, id, &scopes, enable_knowledge, enable_chat).await,
         Op::Disconnect { id } => {
             let deleted =
                 sqlx::query("DELETE FROM croffle.connect_grants WHERE id = $1 AND bot_id = $2")
-                    .bind(id)
-                    .bind(bot)
-                    .execute(&mut **tx)
-                    .await?;
-            found(deleted.rows_affected())
-        }
-        Op::Share { title, body } => {
-            let body = checked(&body, 1..=MAX_TEXT_BYTES, true)?;
-            share(tx, bot, &title, body).await
-        }
-        Op::Unshare { id } => {
-            let deleted =
-                sqlx::query("DELETE FROM croffle.connect_notes WHERE id = $1 AND bot_id = $2")
                     .bind(id)
                     .bind(bot)
                     .execute(&mut **tx)
@@ -290,53 +218,21 @@ async fn change(tx: &mut Transaction<'_, Postgres>, bot: i64, op: Op) -> Result<
             let item = incoming(tx, bot, id).await?;
             settle(tx, &item, "declined").await
         }
-        Op::Publish { id, title } => {
-            let item = incoming(tx, bot, id).await?;
-            if item.kind != "information" {
-                return Err(Fault::Invalid);
-            }
-            settle(tx, &item, "done").await?;
-            share(tx, bot, &title, &item.text).await
-        }
     }
-}
-
-async fn set_profile(
-    tx: &mut Transaction<'_, Postgres>,
-    bot: i64,
-    name: &str,
-    description: &str,
-    capabilities: &[String],
-) -> Result<(), Fault> {
-    if capabilities.len() > MAX_CAPABILITIES {
-        return Err(Fault::Invalid);
-    }
-    let capabilities = capabilities
-        .iter()
-        .map(|capability| checked(capability, 1..=MAX_NAME_BYTES, false))
-        .collect::<Result<Vec<_>, _>>()?;
-    sqlx::query(
-        "INSERT INTO croffle.connect_profiles (bot_id, name, description, capabilities) \
-         VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (bot_id) DO UPDATE SET name = EXCLUDED.name, \
-         description = EXCLUDED.description, capabilities = EXCLUDED.capabilities",
-    )
-    .bind(bot)
-    .bind(checked(name, 1..=MAX_NAME_BYTES, false)?)
-    .bind(checked(description, 0..=MAX_DESCRIPTION_BYTES, true)?)
-    .bind(capabilities)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
 }
 
 /// Sets what connection `id` may do. `Invalid` for an unknown or repeated
-/// scope, or one the user did not allow when it was connected.
+/// scope, one the user did not allow when it was connected, or, where it is
+/// off now, `knowledge:read` unless `enable_knowledge` and `questions:ask`
+/// unless `enable_chat`. Turning `questions:ask` off starts a new
+/// `chat_epoch`, which ends every message the app sent before.
 async fn set_scopes(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
     id: i64,
     scopes: &[String],
+    enable_knowledge: bool,
+    enable_chat: bool,
 ) -> Result<(), Fault> {
     let known: Vec<&str> = super::SCOPES
         .iter()
@@ -347,40 +243,22 @@ async fn set_scopes(
         return Err(Fault::Invalid);
     }
     let updated = sqlx::query(
-        "UPDATE croffle.connect_grants SET scopes = $3 \
-         WHERE id = $1 AND bot_id = $2 AND expires_at > now() AND $3 <@ allowed_scopes",
+        "UPDATE croffle.connect_grants \
+         SET scopes = $3, chat_epoch = chat_epoch + CASE \
+             WHEN 'questions:ask' = ANY (scopes) AND 'questions:ask' <> ALL ($3) THEN 1 \
+             ELSE 0 END \
+         WHERE id = $1 AND bot_id = $2 AND expires_at > now() AND $3 <@ allowed_scopes \
+             AND ($4 OR 'knowledge:read' = ANY (scopes) OR 'knowledge:read' <> ALL ($3)) \
+             AND ($5 OR 'questions:ask' = ANY (scopes) OR 'questions:ask' <> ALL ($3))",
     )
     .bind(id)
     .bind(bot)
     .bind(known)
+    .bind(enable_knowledge)
+    .bind(enable_chat)
     .execute(&mut **tx)
     .await?;
     found(updated.rows_affected())
-}
-
-/// Shares `body`, already checked, as a note of `bot`.
-async fn share(
-    tx: &mut Transaction<'_, Postgres>,
-    bot: i64,
-    title: &str,
-    body: &str,
-) -> Result<(), Fault> {
-    let title = checked(title, 1..=MAX_TITLE_BYTES, false)?;
-    let notes: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM croffle.connect_notes WHERE bot_id = $1")
-            .bind(bot)
-            .fetch_one(&mut **tx)
-            .await?;
-    if notes >= MAX_NOTES {
-        return Err(Fault::Limited);
-    }
-    sqlx::query("INSERT INTO croffle.connect_notes (bot_id, title, body) VALUES ($1, $2, $3)")
-        .bind(bot)
-        .bind(title)
-        .bind(body)
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
 }
 
 /// Stores the user's `text` for connection `grant` of `bot` to read.
@@ -398,7 +276,7 @@ async fn send(
     )
     .bind(grant)
     .bind(bot)
-    .bind(checked(text, 1..=MAX_TEXT_BYTES, true)?)
+    .bind(checked(text, MAX_TEXT_BYTES)?)
     .bind(reply_to)
     .execute(&mut **tx)
     .await?;
@@ -413,7 +291,7 @@ async fn incoming(
     id: i64,
 ) -> Result<Incoming, Fault> {
     sqlx::query_as(
-        "SELECT i.id, i.grant_id, i.kind, i.text, i.status FROM croffle.connect_items i \
+        "SELECT i.id, i.grant_id, i.kind, i.status FROM croffle.connect_items i \
          JOIN croffle.connect_grants g ON g.id = i.grant_id \
          WHERE i.id = $1 AND g.bot_id = $2 AND g.expires_at > now() \
              AND i.kind NOT IN ('answer', 'outgoing') \
@@ -448,18 +326,11 @@ async fn overview(
     bot: i64,
     url: Option<String>,
 ) -> Result<Overview, Fault> {
-    let profile = read_profile(&mut **tx, bot).await?;
     let grants: Vec<Connection> = sqlx::query_as(
         "SELECT id, client_name, scopes, allowed_scopes, \
                 floor(extract(epoch FROM last_used_at) * 1000)::bigint AS last_used_ms \
          FROM croffle.connect_grants WHERE bot_id = $1 AND expires_at > now() \
          ORDER BY id DESC",
-    )
-    .bind(bot)
-    .fetch_all(&mut **tx)
-    .await?;
-    let notes = sqlx::query_as(
-        "SELECT id, title, body FROM croffle.connect_notes WHERE bot_id = $1 ORDER BY id DESC",
     )
     .bind(bot)
     .fetch_all(&mut **tx)
@@ -477,13 +348,7 @@ async fn overview(
     .bind(MAX_ITEMS)
     .fetch_all(&mut **tx)
     .await?;
-    Ok(Overview {
-        url,
-        profile,
-        grants,
-        notes,
-        items,
-    })
+    Ok(Overview { url, grants, items })
 }
 
 /// `Invalid` when a statement matched no row: the ID is unknown, gone, or
@@ -495,19 +360,15 @@ fn found(rows: u64) -> Result<(), Fault> {
     Ok(())
 }
 
-/// `text` trimmed, when its length in bytes is in `bytes`, it holds no
-/// control characters except line breaks and tabs with `multiline`, and it
-/// is not credential-shaped; `Invalid` otherwise.
-pub(super) fn checked(
-    text: &str,
-    bytes: RangeInclusive<usize>,
-    multiline: bool,
-) -> Result<&str, Fault> {
+/// `text` trimmed, when it is not empty, has at most `max` bytes, holds no
+/// control characters except line breaks and tabs, and is not
+/// credential-shaped; `Invalid` otherwise.
+pub(super) fn checked(text: &str, max: usize) -> Result<&str, Fault> {
     let text = text.trim();
     let control = text
         .chars()
-        .any(|c| c.is_control() && !(multiline && matches!(c, '\n' | '\r' | '\t')));
-    if control || !bytes.contains(&text.len()) {
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'));
+    if control || text.is_empty() || text.len() > max {
         return Err(Fault::Invalid);
     }
     guard::check(text)?;

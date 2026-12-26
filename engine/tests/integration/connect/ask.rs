@@ -1,0 +1,957 @@
+//! `ask`, with which a connected app chats with its bot, through the real
+//! MCP endpoint: with `questions:ask` alone, a message of the app runs
+//! exactly the turn that the same message typed in croffle would, with the
+//! bot's whole context, tools, and approvals, in one ordinary direct chat
+//! per connection that the user sees, writes in, and stops like any other.
+//! It needs a consent of its own, and ends with it. The turns run on the
+//! fake Claude Code CLI in its chat mode, like those of [`crate::ai`].
+
+use croffle_engine::events::Events;
+use croffle_engine::node_wire::{Frame, SHELL, decode, encode};
+use croffle_engine::nodes;
+use croffle_engine::socket::PROTOCOL;
+use croffle_proto::v1::envelope::Payload;
+use croffle_proto::v1::{self, Envelope};
+use croffle_proto::{MAX_CHAT_TEXT_BYTES, decode_envelope, encode_envelope};
+use futures_util::{SinkExt, StreamExt};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+use super::*;
+use crate::fakes::TOKEN_B;
+
+/// The one permission a chat needs.
+const CHAT: [&str; 1] = ["questions:ask"];
+/// A command the risk classifier gates.
+const RISKY: &str = "/run rm -rf build";
+/// Long enough for the engine to notice that a client hung up.
+const HUNG_UP: Duration = Duration::from_millis(500);
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// What `ask` answers to a message that was answered.
+struct Answer {
+    /// Cursor of the app's message.
+    id: i64,
+    text: String,
+    session: i64,
+}
+
+impl Env {
+    async fn try_ask(&self, access: &str, text: &str) -> Result<Value, String> {
+        self.try_tool(access, "ask", json!({ "text": text })).await
+    }
+
+    async fn ask(&self, access: &str, text: &str) -> Answer {
+        let answer = self
+            .try_ask(access, text)
+            .await
+            .unwrap_or_else(|fault| panic!("ask: {fault}"));
+        let fields = answer.as_object().expect("an answer");
+        assert_eq!(fields.len(), 3, "{answer}");
+        Answer {
+            id: answer["id"].as_i64().expect("message ID"),
+            text: answer["answer"].as_str().expect("answer").to_owned(),
+            session: answer["session_id"].as_i64().expect("chat ID"),
+        }
+    }
+
+    /// Stores the approval policy of `Alpha`: `commands` for risky node
+    /// commands, automatic for everything else.
+    async fn commands(&self, commands: &str) {
+        let approvals = json!({
+            "commands": commands, "computer": "auto", "channels": "auto", "soul": "auto",
+            "skills": "auto", "schedules": "auto", "bots": "auto", "mcp": "auto",
+            "mcp_setup": "auto",
+        });
+        let policy = json!({ "bot_id": self.alpha, "approvals": approvals });
+        let saved = self.post("/api/ai/approvals", &policy).await;
+        assert_eq!(saved.status, 200, "{saved:?}");
+    }
+
+    /// Every chat the device lists.
+    async fn chats(&self) -> Vec<Value> {
+        let bearer = format!("Authorization: Bearer {}", self.key);
+        let addr = self.harness.addr();
+        let response = support::request(addr, "GET", "/api/chat/tree", &[&bearer]).await;
+        body(&response, 200)["chats"]
+            .as_array()
+            .expect("chats")
+            .clone()
+    }
+
+    /// The whole log of the chat `session`.
+    async fn log(&self, session: i64) -> Vec<v1::Event> {
+        let events = Events::new(self.harness.pool.clone());
+        let (mut log, mut cursor) = (Vec::new(), 0);
+        loop {
+            let page = events.page(cursor).await.expect("read events");
+            let Some(last) = page.last() else { return log };
+            cursor = last.cursor;
+            log.extend(page.into_iter().filter(|event| event.session_id == session));
+        }
+    }
+
+    /// Waits until `ready`.
+    async fn until(&self, what: &str, ready: impl AsyncFn() -> bool) {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while !ready().await {
+            assert!(tokio::time::Instant::now() < deadline, "{what} in time");
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Waits until the CLI took up `turns` chat turns.
+    async fn running(&self, turns: usize) {
+        self.until("a turn", async || {
+            self.fakes.lines("threads-claude").len() == turns
+        })
+        .await;
+    }
+
+    /// Waits until the chats hold `messages` messages.
+    async fn said(&self, messages: i64) {
+        self.until("a message", async || {
+            self.count("SELECT count(*) FROM croffle.events WHERE kind = 'user'")
+                .await
+                == messages
+        })
+        .await;
+    }
+
+    /// Changes what the connection `grant` to `Alpha` may do.
+    async fn permit(&self, grant: i64, fields: Value) {
+        let mut change = json!({ "id": grant });
+        for (name, value) in fields.as_object().expect("fields") {
+            change[name] = value.clone();
+        }
+        self.manage(self.alpha, "permissions", change).await;
+    }
+
+    /// Asserts that no turn or approval is left open, and that the CLI of
+    /// the last turn is gone.
+    async fn settled_down(&self) {
+        self.fakes.assert_stopped("claude", "alpha").await;
+        for open in [
+            "SELECT count(*) FROM croffle.sessions WHERE ai_turn IS NOT NULL",
+            "SELECT count(*) FROM croffle.approvals WHERE state = 'pending'",
+        ] {
+            assert_eq!(self.count(open).await, 0, "{open}");
+        }
+    }
+}
+
+/// The kinds of `log`, streamed pieces aside.
+fn kinds(log: &[v1::Event]) -> Vec<&str> {
+    log.iter()
+        .map(|event| event.kind.as_str())
+        .filter(|kind| *kind != "ai_delta")
+        .collect()
+}
+
+/// The kind and text of the last event of `log`.
+fn ending(log: &[v1::Event]) -> (&str, &str) {
+    let last = log.last().expect("events");
+    (&last.kind, &last.text)
+}
+
+/// The user's croffle app, on the socket every device has.
+struct App(Ws);
+
+impl App {
+    /// Connects the paired device, past everything already in the log.
+    async fn open(env: &Env) -> Self {
+        let mut request = format!("ws://{}/ws", env.harness.addr())
+            .into_client_request()
+            .expect("valid client request");
+        request
+            .headers_mut()
+            .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(PROTOCOL));
+        let (ws, _) = connect_async(request).await.expect("upgrade accepted");
+        let events = Events::new(env.harness.pool.clone());
+        let mut app = Self(ws);
+        app.send(Payload::Authenticate(v1::Authenticate {
+            key: env.key.clone(),
+            cursor: events.latest().await.expect("latest cursor"),
+        }))
+        .await;
+        app
+    }
+
+    async fn send(&mut self, payload: Payload) {
+        let envelope = Envelope {
+            payload: Some(payload),
+        };
+        let bytes = encode_envelope(&envelope).expect("valid envelope");
+        self.0
+            .send(Message::Binary(bytes.into()))
+            .await
+            .expect("send to the engine");
+    }
+
+    async fn say(&mut self, session: i64, text: &str) {
+        self.send(Payload::SendChat(v1::SendChat {
+            session_id: session,
+            text: text.to_owned(),
+            model_override: None,
+            image_ids: Vec::new(),
+        }))
+        .await;
+    }
+
+    async fn decide(&mut self, approval: i64, approve: bool) {
+        self.send(Payload::Decide(v1::Decide {
+            approval_id: approval,
+            approve,
+        }))
+        .await;
+    }
+
+    /// The next event of `kind` the app is shown.
+    async fn shown(&mut self, kind: &str) -> v1::Event {
+        loop {
+            let frame = tokio::time::timeout(WAIT, self.0.next())
+                .await
+                .unwrap_or_else(|_| panic!("no {kind} in time"))
+                .expect("socket open")
+                .expect("valid frame");
+            let Message::Binary(bytes) = frame else {
+                continue;
+            };
+            match decode_envelope(&bytes).expect("valid envelope").payload {
+                Some(Payload::Event(event)) if event.kind == kind => return event,
+                Some(Payload::Error(error)) => panic!("{error:?} instead of {kind}"),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// A mock node that may run commands.
+struct Node(Ws);
+
+impl Node {
+    async fn link(env: &Env) -> Self {
+        let (id, key) = pair(&env.harness, Kind::Node).await;
+        nodes::grant(&env.harness.pool, id, SHELL)
+            .await
+            .expect("grant the shell");
+        let (ws, _) = connect_async(format!("ws://{}/node", env.harness.addr()))
+            .await
+            .expect("upgrade accepted");
+        let mut node = Self(ws);
+        node.send(Frame {
+            kind: "auth".to_owned(),
+            text: key,
+            scopes: SHELL,
+            ..Frame::default()
+        })
+        .await;
+        assert_eq!(node.next().await.kind, "ready");
+        node
+    }
+
+    async fn send(&mut self, frame: Frame) {
+        let bytes = encode(&frame).expect("valid frame");
+        self.0
+            .send(Message::Binary(bytes.into()))
+            .await
+            .expect("send frame");
+    }
+
+    async fn next(&mut self) -> Frame {
+        loop {
+            let message = tokio::time::timeout(WAIT, self.0.next())
+                .await
+                .expect("frame in time")
+                .expect("link open")
+                .expect("valid frame");
+            if let Message::Binary(bytes) = message {
+                return decode(&bytes).expect("valid frame");
+            }
+        }
+    }
+
+    /// Takes the next command, which must be `command`, and answers `output`.
+    async fn runs(&mut self, command: &str, output: &str) {
+        let task = self.next().await;
+        let call: Value = serde_json::from_str(&task.text).expect("task is JSON");
+        assert_eq!(
+            call["params"],
+            json!({ "name": "shell", "arguments": { "command": command } })
+        );
+        let content = json!([{ "type": "text", "text": output }]);
+        let result = json!({
+            "jsonrpc": "2.0",
+            "id": task.id,
+            "result": { "content": content, "isError": false },
+        });
+        self.send(Frame {
+            kind: "result".to_owned(),
+            id: task.id,
+            text: result.to_string(),
+            ..Frame::default()
+        })
+        .await;
+    }
+}
+
+/// With `questions:ask` alone, an app reaches everything a direct chat
+/// does: its tools take effect, its chat stands in the list with the whole
+/// exchange, and a message starts the very turn the same message typed in
+/// croffle starts, SOUL, USER, MEMORY, skills, guidance, and tools included.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ask_is_an_ordinary_direct_chat_turn() {
+    const QUESTION: &str = "What is left to do?";
+    let env = Env::start().await;
+    env.sign_in().await;
+    env.remember(env.alpha, "Deploys run on Fridays.").await;
+    let skill = json!({
+        "title": "Release check", "summary": "Before every release.",
+        "content": "Read the changelog first.", "metadata": { "kind": "skill" },
+    });
+    let skill = env.document(env.alpha, "create", skill).await;
+    let context = env.document(env.alpha, "context", json!({})).await;
+    let memory = &context["memory"];
+    let edit = json!({
+        "op": "edit", "id": memory["id"], "version": memory["version"],
+        "content": "Deploys run on Mondays.",
+    });
+    let enable = json!({ "op": "enable", "id": skill["id"], "version": skill["version"] });
+    let task = json!({ "op": "create", "title": "Renew the domain" });
+    let note = json!({ "op": "write", "version": 0, "content": "Only in this chat." });
+    env.fakes.actions(&[
+        format!("/doc {edit}"),
+        format!("/skill {enable}"),
+        format!("/task {task}"),
+        format!("/thread {note}"),
+        r#"/nodes {"op":"list"}"#.to_owned(),
+    ]);
+    env.fakes.plan("claude", TOKEN_A, "tools");
+
+    let worker = env.connect(env.alpha, &CHAT).await;
+    assert_eq!(env.offered(&worker.access).await, ["ask", "get_profile"]);
+    let query = json!({ "query": "deploys" });
+    env.denied(&worker.access, "search_knowledge", query, "forbidden")
+        .await;
+    let before = env.chats().await;
+    let done = env.ask(&worker.access, "Set everything up.").await;
+    assert_eq!(done.text, "tools done");
+
+    // Every call worked, and did what it does in any chat.
+    let calls = env.fakes.lines("tool-claude-alpha");
+    assert_eq!(calls.len(), 5, "{calls:?}");
+    for call in &calls {
+        assert!(!call.contains(r#""isError":true"#), "{call}");
+    }
+    let context = env.document(env.alpha, "context", json!({})).await;
+    assert_eq!(context["memory"]["content"], "Deploys run on Mondays.");
+    let tasks = "SELECT count(*) FROM croffle.documents d \
+         JOIN croffle.bots b ON b.id = d.bot_id AND b.name = 'Alpha' \
+         WHERE d.title = 'Renew the domain' AND d.metadata->>'kind' = 'task'";
+    assert_eq!(env.count(tasks).await, 1);
+    let noted = "SELECT id FROM croffle.sessions WHERE notes = 'Only in this chat.'";
+    assert_eq!(env.count(noted).await, done.session);
+
+    // The chat is new, listed, and holds the exchange; the inbox does not.
+    let chats = env.chats().await;
+    assert_eq!(chats.len(), before.len() + 1, "one chat, made when needed");
+    let chat = chats.last().expect("the new chat");
+    assert_eq!(chat["id"], done.session);
+    assert_eq!(chat["bot_id"], env.alpha);
+    assert_eq!(chat["members"], json!([]));
+    assert_eq!(chat["title"], "MCP · Example Agent");
+    let marked = "SELECT id FROM croffle.sessions WHERE connected_app";
+    assert_eq!(env.count(marked).await, done.session, "the only one marked");
+    assert_eq!(chat["archived"], false);
+    let log = env.log(done.session).await;
+    assert_eq!(log[0].kind, "user");
+    assert_eq!(log[0].cursor, done.id);
+    assert_eq!(log[0].text, "Set everything up.");
+    assert_eq!(log[0].actor_id, env.device);
+    assert_eq!(ending(&log), ("assistant", "tools done"));
+    assert_eq!(env.items().await, 0, "no copy in the inbox");
+
+    // The same message, typed in croffle and asked by an app.
+    env.fakes.plan("claude", TOKEN_A, "reply");
+    // What the engine offered the last turn over MCP: the answers to
+    // `initialize`, `notifications/initialized`, and `tools/list`.
+    let offered = || {
+        let mut answers = env.fakes.lines("mcp-claude-alpha");
+        answers.split_off(answers.len() - 3)
+    };
+    let primary: i64 =
+        sqlx::query_scalar("SELECT id FROM croffle.sessions WHERE bot_id = $1 AND is_primary")
+            .bind(env.alpha)
+            .fetch_one(&env.harness.pool)
+            .await
+            .expect("the bot's own chat");
+    env.fakes.forget_runs();
+    let mut app = App::open(&env).await;
+    app.say(primary, QUESTION).await;
+    app.shown("assistant").await;
+    let (typed, typed_tools) = (env.fakes.runs(), offered());
+    env.fakes.forget_runs();
+    let asker = env.connect(env.alpha, &CHAT).await;
+    let asked = env.ask(&asker.access, QUESTION).await;
+    assert_eq!(asked.text, "Hello from alpha");
+    assert_eq!(env.fakes.runs(), typed);
+    assert_eq!(offered(), typed_tools);
+
+    let [(prompt, guidance)] = typed.as_slice() else {
+        panic!("one turn: {typed:?}");
+    };
+    let context =
+        format!(r#"{{"soul":"{PRIVATE}","user":"{PRIVATE}","memory":"Deploys run on Mondays."}}"#);
+    assert!(prompt.contains(&context), "{prompt}");
+    assert!(prompt.contains("Release check"), "{prompt}");
+    assert!(prompt.ends_with(QUESTION), "{prompt}");
+    assert!(!guidance.is_empty());
+    drop(app);
+    env.finish(&[&worker.access, &asker.access, TOKEN_A]).await;
+}
+
+/// A connection has one chat, which goes on with every message, the user's
+/// own included. Neither another connection to the same bot nor one to
+/// another bot reaches it, and no app can name a chat, a bot, or a device.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_connection_goes_on_in_a_chat_of_its_own() {
+    let env = Env::start().await;
+    env.sign_in().await;
+    env.remember(env.alpha, "Alpha remembers this.").await;
+    env.remember(env.bravo, "Bravo remembers this.").await;
+    let first = env.connect(env.alpha, &CHAT).await;
+    let second = env.connect(env.alpha, &CHAT).await;
+    let bravo = env.connect(env.bravo, &CHAT).await;
+    env.fakes.plan("claude", TOKEN_A, "echo");
+
+    let one = env
+        .ask(&first.access, "The code word is harbor. [[one]]")
+        .await;
+    let two = env.ask(&second.access, "Hello. [[two]]").await;
+    let three = env.ask(&bravo.access, "Hello. [[three]]").await;
+    assert_eq!(
+        [&one.text, &two.text, &three.text],
+        ["echo one", "echo two", "echo three"]
+    );
+    let sessions = BTreeSet::from([one.session, two.session, three.session]);
+    assert_eq!(sessions.len(), 3);
+    for (word, own, foreign) in [
+        ("[[two]]", "Alpha remembers", "Bravo remembers"),
+        ("[[three]]", "Bravo remembers", "Alpha remembers"),
+    ] {
+        let runs = env.fakes.runs();
+        let run = runs.iter().find(|(prompt, _)| prompt.contains(word));
+        let (prompt, _) = run.expect("the turn");
+        assert!(
+            prompt.contains(own) && !prompt.contains(foreign),
+            "{prompt}"
+        );
+    }
+
+    let next = env.ask(&first.access, "Go on. [[four]]").await;
+    assert_eq!(
+        (next.text.as_str(), next.session),
+        ("echo four", one.session)
+    );
+    let turns = env.fakes.lines("threads-claude");
+    let turns: Vec<&str> = turns
+        .iter()
+        .filter_map(|turn| turn.split(' ').nth(1))
+        .collect();
+    assert_eq!(turns, ["start", "start", "start", "resume"]);
+
+    // The user joins in from croffle, and the app's next turn knows.
+    let mut app = App::open(&env).await;
+    app.say(one.session, "The harbor is closed. [[five]]").await;
+    let reply = app.shown("assistant").await;
+    assert_eq!(
+        (reply.session_id, reply.text.as_str()),
+        (one.session, "echo five")
+    );
+    env.fakes.plan("claude", TOKEN_A, "tools");
+    env.fakes
+        .actions(&[r#"/history {"op":"search","q":"harbor"}"#.to_owned()]);
+    let recalled = async |access: &str| {
+        env.ask(access, "Look back.").await;
+        let answer = env.fakes.lines("tool-claude-alpha").pop();
+        answer.expect("a history answer")
+    };
+    let own = recalled(&first.access).await;
+    assert!(own.contains("The code word is harbor."), "{own}");
+    assert!(own.contains("The harbor is closed."), "{own}");
+    for access in [&second.access, &bravo.access] {
+        let other = recalled(access).await;
+        assert!(other.contains("results"), "{other}");
+        assert!(!other.contains("code word"), "{other}");
+        assert!(!other.contains("closed"), "{other}");
+    }
+
+    let events = "SELECT count(*) FROM croffle.events";
+    let before = env.count(events).await;
+    for (field, id) in [
+        ("session_id", two.session),
+        ("bot_id", env.bravo),
+        ("device_id", env.device),
+    ] {
+        let mut named = json!({ "text": "Hello." });
+        named[field] = json!(id);
+        env.denied(&first.access, "ask", named, "invalid").await;
+    }
+    assert_eq!(env.count(events).await, before);
+    drop(app);
+    env.finish(&[&first.access, &second.access, &bravo.access, TOKEN_A])
+        .await;
+}
+
+/// Messages sent at the same time wait for each other as in any chat, and
+/// each is given the answer to itself. A client that hangs up loses its
+/// answer, not its turn: it ends in the chat and runs once.
+#[tokio::test(flavor = "multi_thread")]
+async fn asks_wait_their_turn_and_outlive_their_client() {
+    let env = Env::start().await;
+    env.sign_in().await;
+    let client = env.connect(env.alpha, &CHAT).await;
+    let mut app = App::open(&env).await;
+    env.fakes.plan("claude", TOKEN_A, "echo");
+    env.fakes.hold("[[one]]");
+    let (one, two) = tokio::join!(env.ask(&client.access, "First. [[one]]"), async {
+        env.running(1).await;
+        let (two, ()) = tokio::join!(env.ask(&client.access, "Second. [[two]]"), async {
+            env.said(2).await;
+            env.fakes.open_gate();
+        });
+        two
+    });
+    assert_eq!([&one.text, &two.text], ["echo one", "echo two"]);
+    assert_eq!(one.session, two.session);
+    let log = env.log(one.session).await;
+    assert_eq!(
+        kinds(&log),
+        [
+            "user",
+            "ai_started",
+            "user",
+            "assistant",
+            "ai_started",
+            "assistant"
+        ]
+    );
+    let messages: Vec<(i64, &str)> = log
+        .iter()
+        .filter(|event| event.kind == "user")
+        .map(|event| (event.cursor, event.text.as_str()))
+        .collect();
+    assert_eq!(
+        messages,
+        [(one.id, "First. [[one]]"), (two.id, "Second. [[two]]")]
+    );
+    for answer in ["echo one", "echo two"] {
+        assert_eq!(app.shown("assistant").await.text, answer);
+    }
+
+    std::fs::remove_file(env.fakes.rec().join("gate")).expect("close the gate");
+    env.fakes.hold("[[three]]");
+    tokio::select! {
+        answer = env.try_ask(&client.access, "Third. [[three]]") => {
+            panic!("answered while held: {answer:?}")
+        }
+        () = env.running(3) => {}
+    }
+    tokio::time::sleep(HUNG_UP).await;
+    env.fakes.open_gate();
+    let answer = app.shown("assistant").await;
+    assert_eq!(
+        (answer.session_id, answer.text.as_str()),
+        (one.session, "echo three")
+    );
+    let last = env.ask(&client.access, "Fourth. [[four]]").await;
+    assert_eq!(last.text, "echo four");
+    assert_eq!(env.fakes.lines("threads-claude").len(), 4, "nothing reran");
+    drop(app);
+    env.finish(&[&client.access, TOKEN_A]).await;
+}
+
+/// The app is given the whole reply, however many parts the chat stores it
+/// in, and may send as much as the user can. What the chat refuses, the app
+/// does not get either, and a used-up account is replaced by the next one.
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_and_limits_are_those_of_the_chat() {
+    let env = Env::start().await;
+    let (first, second) = (env.account(TOKEN_A).await, env.account(TOKEN_B).await);
+    env.answer_with(env.alpha, &[first, second]).await;
+    let client = env.connect(env.alpha, &CHAT).await;
+
+    let pieces: Vec<String> = (0..700)
+        .map(|n| format!("{n}번째 문장은 서울에서 시작합니다. "))
+        .chain(["끝.".to_owned()])
+        .collect();
+    let reply = pieces.concat();
+    assert!(reply.len() > 2 * MAX_CHAT_TEXT_BYTES, "{}", reply.len());
+    let pieces: Vec<&str> = pieces.iter().map(String::as_str).collect();
+    env.fakes.deltas(&pieces);
+    env.fakes.plan("claude", TOKEN_A, "deltas");
+    let long = env.ask(&client.access, "Tell me everything.").await;
+    assert!(long.text == reply, "{} bytes", long.text.len());
+    let log = env.log(long.session).await;
+    let parts: Vec<&str> = log
+        .iter()
+        .filter(|event| event.kind == "assistant_part" || event.kind == "assistant")
+        .map(|event| event.text.as_str())
+        .collect();
+    assert!(parts.len() > 2, "{}", parts.len());
+    assert!(parts.concat() == reply, "the chat holds the same reply");
+
+    env.fakes.plan("claude", TOKEN_A, "reply");
+    let longest = "a ".repeat(MAX_CHAT_TEXT_BYTES / 2);
+    let answer = env.ask(&client.access, &longest).await;
+    assert_eq!(answer.text, "Hello from alpha");
+    let events = "SELECT count(*) FROM croffle.events";
+    let before = env.count(events).await;
+    let credential = format!("ghp_{}", "a1B2c3D4e5F6".repeat(3));
+    for refused in [
+        format!("{longest}a"),
+        " \n".to_owned(),
+        format!("Use {credential}"),
+    ] {
+        env.denied(&client.access, "ask", json!({ "text": refused }), "invalid")
+            .await;
+    }
+    assert_eq!(env.count(events).await, before, "nothing was said");
+
+    for (plan, code) in [("leak", "invalid"), ("broken", "unavailable")] {
+        env.answer_with(env.alpha, &[first]).await;
+        env.fakes.plan("claude", TOKEN_A, plan);
+        let refused = env
+            .try_ask(&client.access, "And now?")
+            .await
+            .expect_err("no answer");
+        assert!(refused.starts_with("unavailable"), "{plan}: {refused}");
+        assert!(!refused.contains(TOKEN_A), "{refused}");
+        let log = env.log(long.session).await;
+        assert_eq!(ending(&log), ("ai_failed", code), "{plan}");
+    }
+
+    env.answer_with(env.alpha, &[first, second]).await;
+    env.fakes.plan("claude", TOKEN_A, "limit");
+    let answer = env.ask(&client.access, "Who is there?").await;
+    assert_eq!(answer.text, "Hello from bravo");
+    assert_eq!(answer.session, long.session);
+    env.finish(&[&credential, &client.access, TOKEN_A, TOKEN_B])
+        .await;
+}
+
+/// The bot's approval policy holds for what an app asks: a risky command of
+/// the AI waits for the user in croffle, and so does one the app typed,
+/// which is reported as waiting instead of holding the app up. Allowed, or
+/// with automatic approval, a typed command answers what the node did.
+#[tokio::test(flavor = "multi_thread")]
+async fn risky_commands_follow_the_approval_policy() {
+    let env = Env::start().await;
+    env.sign_in().await;
+    env.commands("manual").await;
+    let client = env.connect(env.alpha, &CHAT).await;
+
+    // Without a node there is nothing to answer, and the chat says so.
+    let refused = env.try_ask(&client.access, "/run ls").await;
+    let refused = refused.expect_err("no node");
+    assert!(refused.starts_with("unavailable"), "{refused}");
+
+    let mut node = Node::link(&env).await;
+    let mut app = App::open(&env).await;
+    env.fakes.plan("claude", TOKEN_A, "tool");
+    env.fakes.action(RISKY);
+    for (approve, outcome) in [(false, "forbidden"), (true, "removed")] {
+        let (answer, ()) = tokio::join!(env.ask(&client.access, "Clean up."), async {
+            let asked = app.shown("approval_requested").await;
+            assert_eq!(asked.text, RISKY);
+            app.decide(asked.approval_id, approve).await;
+            if approve {
+                // The first command to reach the node: a denied one never does.
+                node.runs("rm -rf build", "removed").await;
+            }
+        });
+        assert_eq!(answer.text, "tool done");
+        let told = env.fakes.record("tool-claude-alpha");
+        let told = told.lines().last().unwrap_or_default();
+        assert!(told.contains(outcome), "{told}");
+    }
+
+    // Typed by the app: no AI runs.
+    let turns = env.fakes.lines("threads-claude").len();
+    let waiting = env.try_ask(&client.access, RISKY).await;
+    let waiting = waiting.expect("a pending command");
+    let asked = app.shown("approval_requested").await;
+    assert_eq!(asked.text, RISKY);
+    let log = env.log(asked.session_id).await;
+    let said = log.iter().rfind(|event| event.kind == "user");
+    let said = said.expect("the command in the chat");
+    assert_eq!(said.text, RISKY);
+    assert_eq!(
+        waiting,
+        json!({
+            "id": said.cursor, "answer": "", "session_id": asked.session_id,
+            "status": "approval_pending", "approval_id": asked.approval_id,
+        })
+    );
+    app.decide(asked.approval_id, true).await;
+    node.runs("rm -rf build", "gone").await;
+    let result = app.shown("result").await;
+    assert_eq!(
+        (result.approval_id, result.text.as_str()),
+        (asked.approval_id, "gone")
+    );
+
+    let (listed, ()) = tokio::join!(
+        env.ask(&client.access, "/run ls"),
+        node.runs("ls", "README.md")
+    );
+    assert_eq!(listed.text, "README.md");
+    assert_eq!(listed.session, asked.session_id);
+    env.commands("auto").await;
+    let (removed, ()) = tokio::join!(
+        env.ask(&client.access, RISKY),
+        node.runs("rm -rf build", "gone again")
+    );
+    assert_eq!(removed.text, "gone again");
+    assert_eq!(env.fakes.lines("threads-claude").len(), turns);
+    drop((app, node));
+    env.finish(&[&client.access, TOKEN_A]).await;
+}
+
+/// Managing croffle is for what the user asks in croffle: an app's message
+/// never reaches `/manage`, though the bot has the permission and the same
+/// words typed by the user in that very chat ask for an approval.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_never_gets_its_bot_to_manage_croffle() {
+    let env = Env::start().await;
+    env.sign_in().await;
+    env.commands("auto").await;
+    let permit = json!({ "bot_id": env.alpha, "permissions": { "manage": true } });
+    let saved = env.post("/api/ai/permissions", &permit).await;
+    assert_eq!(saved.status, 200, "{saved:?}");
+    let client = env.connect(env.alpha, &CHAT).await;
+    let mut app = App::open(&env).await;
+    env.fakes.plan("claude", TOKEN_A, "tools");
+    env.fakes
+        .actions(&[r#"/manage {"op":"devices"}"#.to_owned()]);
+    let told = || {
+        let calls = env.fakes.lines("tool-claude-alpha");
+        calls.last().expect("the call's answer").clone()
+    };
+
+    let asked = env.ask(&client.access, "Which devices are paired?").await;
+    assert_eq!(asked.text, "tools done");
+    assert!(told().contains("forbidden"), "{}", told());
+    let approvals = "SELECT count(*) FROM croffle.approvals";
+    assert_eq!(env.count(approvals).await, 0);
+
+    app.say(asked.session, "Which devices are paired?").await;
+    let waiting = app.shown("approval_requested").await;
+    assert_eq!(
+        (waiting.session_id, waiting.text.as_str()),
+        (asked.session, "/manage devices")
+    );
+    app.decide(waiting.approval_id, false).await;
+    app.shown("assistant").await;
+    assert_eq!(env.fakes.lines("tool-claude-alpha").len(), 2);
+    assert!(told().contains("forbidden"), "{}", told());
+    drop(app);
+    env.finish(&[&client.access, TOKEN_A]).await;
+}
+
+/// The user did not write the app's message and may not be there: a
+/// question of the bot is refused at once, so the app gets its reply.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_of_the_bot_never_waits_for_the_user() {
+    let env = Env::start().await;
+    env.sign_in().await;
+    let client = env.connect(env.alpha, &CHAT).await;
+    let prompt = json!({ "title": "Report", "questions": [
+        { "id": "tone", "type": "text", "title": "Which tone?" },
+    ] });
+    env.fakes.plan("claude", TOKEN_A, "tools");
+    env.fakes.actions(&[format!("/ask {prompt}")]);
+    let answer = env.ask(&client.access, "Write the report.").await;
+    assert_eq!(answer.text, "tools done");
+    let told = env.fakes.record("tool-claude-alpha");
+    assert!(told.contains("error: forbidden"), "{told}");
+    let log = env.log(answer.session).await;
+    assert!(
+        !kinds(&log).iter().any(|kind| kind.starts_with("ask_")),
+        "{log:?}"
+    );
+    assert_eq!(env.count("SELECT count(*) FROM croffle.asking").await, 0);
+    env.finish(&[&client.access, TOKEN_A]).await;
+}
+
+/// Stop in croffle ends the turn of an app's message and tells the app so;
+/// the next message is answered, and the stopped one is not run again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_user_can_stop_what_an_app_asked() {
+    let env = Env::start().await;
+    env.sign_in().await;
+    let client = env.connect(env.alpha, &CHAT).await;
+    let mut app = App::open(&env).await;
+    env.fakes.plan("claude", TOKEN_A, "stream");
+    let (stopped, session) = tokio::join!(env.try_ask(&client.access, "Take your time."), async {
+        let turn = app.shown("ai_started").await;
+        app.shown("ai_delta").await;
+        let stop = json!({ "session_id": turn.session_id, "turn": turn.cursor });
+        let stop = env.post("/api/ai/cancel", &stop).await;
+        assert_eq!(stop.status, 200, "{stop:?}");
+        turn.session_id
+    });
+    let stopped = stopped.expect_err("a stopped turn");
+    assert!(stopped.starts_with("conflict"), "{stopped}");
+    assert_eq!(ending(&env.log(session).await), ("ai_cancelled", ""));
+    env.settled_down().await;
+
+    env.fakes.plan("claude", TOKEN_A, "reply");
+    let next = env.ask(&client.access, "Go on.").await;
+    assert_eq!(
+        (next.text.as_str(), next.session),
+        ("Hello from alpha", session)
+    );
+    assert_eq!(env.fakes.lines("threads-claude").len(), 2);
+    drop(app);
+    env.finish(&[&client.access, TOKEN_A]).await;
+}
+
+/// Taking the permission or the whole connection away stops what the app
+/// started, waiting messages and approvals included, even when the
+/// permission is back at once. The chat stays with the user.
+#[tokio::test(flavor = "multi_thread")]
+async fn revoked_access_stops_what_the_app_started() {
+    let env = Env::start().await;
+    env.sign_in().await;
+    env.commands("manual").await;
+    let mut app = App::open(&env).await;
+
+    let gone = env.connect(env.alpha, &CHAT).await;
+    let grant = only_grant(&env.manage(env.alpha, "get", json!({})).await);
+    env.fakes.plan("claude", TOKEN_A, "tool");
+    env.fakes.action(RISKY);
+    let (answer, session) = tokio::join!(env.try_ask(&gone.access, "Clean up."), async {
+        let asked = app.shown("approval_requested").await;
+        env.manage(env.alpha, "disconnect", json!({ "id": grant }))
+            .await;
+        asked.session_id
+    });
+    assert_eq!(answer, Err(r#"{"error":"unauthorized"}"#.to_owned()));
+    env.settled_down().await;
+    let log = env.log(session).await;
+    assert_eq!(ending(&log), ("ai_failed", "unauthorized"));
+    assert!(
+        log.iter()
+            .any(|event| event.kind == "approval_denied" && event.text == "expired")
+    );
+    let chats = env.chats().await;
+    assert!(chats.iter().any(|chat| chat["id"] == session), "{chats:?}");
+    env.locked_out(&gone.access).await;
+
+    // Off and on again before a running turn could look.
+    let kept = env.connect(env.alpha, &CHAT).await;
+    let grant = only_grant(&env.manage(env.alpha, "get", json!({})).await);
+    env.fakes.plan("claude", TOKEN_A, "echo");
+    env.fakes.hold("[[one]]");
+    let (one, two) = tokio::join!(env.try_ask(&kept.access, "First. [[one]]"), async {
+        env.running(2).await;
+        let (two, ()) = tokio::join!(env.try_ask(&kept.access, "Second. [[two]]"), async {
+            env.said(3).await;
+            env.permit(grant, json!({ "scopes": [] })).await;
+            env.permit(grant, json!({ "scopes": CHAT, "enable_chat": true }))
+                .await;
+        });
+        two
+    });
+    for answer in [one, two] {
+        let answer = answer.expect_err("the permission was taken away");
+        assert!(answer.starts_with("forbidden"), "{answer}");
+    }
+    env.settled_down().await;
+    env.fakes.open_gate();
+    let three = env.ask(&kept.access, "Third. [[three]]").await;
+    assert_eq!(three.text, "echo three");
+    assert_ne!(three.session, session, "a new connection has a new chat");
+    let log = env.log(three.session).await;
+    assert_eq!(
+        kinds(&log),
+        [
+            "user",
+            "ai_started",
+            "user",
+            "ai_failed",
+            "user",
+            "ai_started",
+            "assistant"
+        ]
+    );
+    assert_eq!(env.fakes.lines("threads-claude").len(), 3, "nothing reran");
+    drop(app);
+    env.finish(&[&gone.access, &kept.access, TOKEN_A]).await;
+}
+
+/// An app gets to chat only by an explicit yes, at consent and whenever it
+/// is turned on again: a page that does not know what `questions:ask` means
+/// by now cannot allow it, and nothing else of its request is applied.
+#[tokio::test]
+async fn chatting_needs_a_consent_of_its_own() {
+    let env = Env::start().await;
+    let client = env.register().await;
+    let request = env.request(&client, "questions:ask knowledge:read").await;
+    let allow = |scopes: Value| json!({ "op": "allow", "request": request, "bot_id": env.alpha, "scopes": scopes });
+    let mut refused = allow(json!(CHAT));
+    for confirmed in [None, Some(false)] {
+        if let Some(confirmed) = confirmed {
+            refused["enable_chat"] = json!(confirmed);
+        }
+        let response = env.consent(refused.clone()).await;
+        assert_eq!(response.status, 400, "{refused}: {response:?}");
+    }
+    let grants = "SELECT count(*) FROM croffle.connect_grants";
+    assert_eq!(env.count(grants).await, 0);
+    // The refusals did not use the request up.
+    let mut confirmed = allow(json!(["questions:ask", "knowledge:read"]));
+    confirmed["enable_chat"] = json!(true);
+    let code = param(&env.settled(confirmed).await, "code").expect("authorization code");
+    let app = tokens(&client, &env.exchange(&client, &code, VERIFIER).await);
+    let grant = only_grant(&env.manage(env.alpha, "get", json!({})).await);
+    let held = async || {
+        let view = env.manage(env.alpha, "get", json!({})).await;
+        view["grants"][0]["scopes"].clone()
+    };
+
+    // While it is on, other changes need no confirmation to keep it.
+    env.permit(grant, json!({ "scopes": CHAT })).await;
+    assert_eq!(env.offered(&app.access).await, ["ask", "get_profile"]);
+    env.permit(grant, json!({ "scopes": [] })).await;
+    let text = json!({ "text": "Hello." });
+    env.denied(&app.access, "ask", text.clone(), "forbidden")
+        .await;
+    for stale in [
+        json!({ "id": grant, "scopes": CHAT }),
+        json!({ "id": grant, "scopes": CHAT, "enable_chat": false }),
+        // Each of the two confirmations stands for itself alone.
+        json!({ "id": grant, "scopes": CHAT, "enable_knowledge": true }),
+        json!({ "id": grant, "scopes": ["knowledge:read"], "enable_chat": true }),
+    ] {
+        env.refused(env.alpha, "permissions", stale).await;
+        assert_eq!(held().await, json!([]));
+    }
+    env.permit(grant, json!({ "scopes": CHAT, "enable_chat": true }))
+        .await;
+    assert_eq!(held().await, json!(CHAT));
+
+    // Consent is the ceiling: what was never allowed cannot be turned on.
+    let reader = env.connect(env.bravo, &["messages:read"]).await;
+    let other = only_grant(&env.manage(env.bravo, "get", json!({})).await);
+    let more = json!({ "id": other, "scopes": CHAT, "enable_chat": true });
+    env.refused(env.bravo, "permissions", more).await;
+    env.denied(&reader.access, "ask", text, "forbidden").await;
+    env.finish(&[&app.access, &reader.access]).await;
+}

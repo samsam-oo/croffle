@@ -1,11 +1,14 @@
 //! The inbound MCP server external agents connect to: one `/mcp` URL for
 //! every bot, OAuth with dynamic registration and PKCE, and the bot chosen
 //! by a paired device at consent and nowhere else. Grants see only their
-//! own items and their bot's external profile and shared notes, need a
-//! scope for every other tool, and end with a disconnect, a revoked
-//! device, or a replayed refresh token. Asks run on the fake Claude Code
-//! CLI of [`crate::fakes`]; no test uses a real credential.
+//! own items and their bot's name, need a scope for every other tool, and
+//! end with a disconnect, a revoked device, or a replayed refresh token.
+//! With `knowledge:read` they also search, live and without anything being
+//! copied, that bot's MEMORY and ordinary documents, and never any other
+//! context. Chatting with the bot is [`ask`]'s. No test uses a real
+//! credential.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -13,15 +16,19 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use croffle_engine::ai::Ai;
 use croffle_engine::auth::Kind;
 use croffle_engine::db;
+use croffle_engine::events::Events;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
+use croffle_proto::v1;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use url::{Url, form_urlencoded};
 
 use crate::fakes::{self, Fakes, TOKEN_A};
-use crate::mcp::{bot, pair};
+use crate::mcp::pair;
 use crate::support::{self, Harness, RawResponse, TestDb, TestServer};
+
+mod ask;
 
 const WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(50);
@@ -45,7 +52,8 @@ const SCOPES: [&str; 7] = [
     "tasks:create",
     "tasks:read",
 ];
-/// Text of the bots' own context, which no external agent may ever see.
+/// Text of the context that no search may ever find: every SOUL and USER,
+/// and whatever else a test puts it in.
 const PRIVATE: &str = "private-context-sentinel";
 
 /// An access and refresh token of a grant to `client`.
@@ -79,13 +87,16 @@ impl Env {
         let server = TestServer::serve(app, IngressPolicy::default()).await;
         let harness = Harness { db, pool, server };
         let (device, key) = pair(&harness, Kind::Device).await;
-        let alpha = bot(&harness.pool, device, "Alpha").await;
-        let bravo = bot(&harness.pool, device, "Bravo").await;
-        sqlx::query("UPDATE croffle.documents SET content = $1")
-            .bind(PRIVATE)
-            .execute(&harness.pool)
-            .await
-            .expect("fill the bots' own documents");
+        let alpha = bot(&harness, &key, "Alpha").await;
+        let bravo = bot(&harness, &key, "Bravo").await;
+        sqlx::query(
+            "UPDATE croffle.documents SET content = $1 \
+             WHERE id NOT IN (SELECT memory_document_id FROM croffle.bot_contexts)",
+        )
+        .bind(PRIVATE)
+        .execute(&harness.pool)
+        .await
+        .expect("fill SOUL and USER");
         Self {
             harness,
             fakes,
@@ -96,30 +107,36 @@ impl Env {
         }
     }
 
-    /// Lets `Alpha` answer through the fake Claude account `alpha`.
+    /// Lets both bots answer through the fake Claude account `alpha`.
     async fn sign_in(&self) {
-        let created = body(
-            &self
-                .post(
-                    "/api/ai/accounts",
-                    &json!({ "provider": "claude", "label": "Main" }),
-                )
-                .await,
-            201,
-        );
+        let account = self.account(TOKEN_A).await;
+        for bot in [self.alpha, self.bravo] {
+            self.answer_with(bot, &[account]).await;
+        }
+    }
+
+    /// Adds a Claude account signed in with `token`; answers its ID.
+    async fn account(&self, token: &str) -> i64 {
+        let account = json!({ "provider": "claude", "label": fakes::tag(token) });
+        let created = body(&self.post("/api/ai/accounts", &account).await, 201);
+        let id = created["id"].as_i64().expect("account ID");
         let dir: String = sqlx::query_scalar("SELECT dir FROM croffle.ai_accounts WHERE id = $1")
-            .bind(created["id"].as_i64().expect("account ID"))
+            .bind(id)
             .fetch_one(&self.harness.pool)
             .await
             .expect("read account directory");
-        self.fakes.sign_in("claude", &dir, TOKEN_A);
-        let steps = json!([{ "provider": "claude", "account_id": created["id"], "model": "" }]);
-        let saved = self
-            .post(
-                "/api/ai/settings",
-                &json!({ "bot_id": self.alpha, "steps": steps }),
-            )
-            .await;
+        self.fakes.sign_in("claude", &dir, token);
+        id
+    }
+
+    /// Makes `bot` answer with the first of `accounts` that can.
+    async fn answer_with(&self, bot: i64, accounts: &[i64]) {
+        let steps: Vec<Value> = accounts
+            .iter()
+            .map(|id| json!({ "provider": "claude", "account_id": id, "model": "" }))
+            .collect();
+        let choice = json!({ "bot_id": bot, "steps": steps });
+        let saved = self.post("/api/ai/settings", &choice).await;
         assert_eq!(saved.status, 200, "{saved:?}");
     }
 
@@ -137,7 +154,62 @@ impl Env {
     async fn manage(&self, bot: i64, op: &str, mut fields: Value) -> Value {
         fields["op"] = json!(op);
         fields["bot_id"] = json!(bot);
-        body(&self.post("/api/connect", &fields).await, 200)
+        let view = body(&self.post("/api/connect", &fields).await, 200);
+        let shown: BTreeSet<&str> = view
+            .as_object()
+            .expect("a view")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(shown, BTreeSet::from(["grants", "items", "url"]), "{view}");
+        view
+    }
+
+    /// A document operation of the device on `bot`; answers its result.
+    async fn document(&self, bot: i64, op: &str, mut fields: Value) -> Value {
+        fields["op"] = json!(op);
+        fields["bot_id"] = json!(bot);
+        body(&self.post("/api/documents", &fields).await, 200)
+    }
+
+    /// Creates a document of `bot`; answers it.
+    async fn write(&self, bot: i64, title: &str, content: &str) -> Value {
+        let fields = json!({ "title": title, "content": content });
+        self.document(bot, "create", fields).await
+    }
+
+    /// Applies `changes` to the current version of `document`.
+    async fn rewrite(&self, bot: i64, document: &Value, mut changes: Value) {
+        let id = json!({ "id": document["id"] });
+        let current = self.document(bot, "read", id).await;
+        changes["id"] = current["id"].clone();
+        changes["version"] = current["version"].clone();
+        self.document(bot, "edit", changes).await;
+    }
+
+    /// Replaces the MEMORY of `bot`; answers its ID.
+    async fn remember(&self, bot: i64, text: &str) -> Value {
+        let memory = self.document(bot, "context", json!({})).await["memory"].clone();
+        self.rewrite(bot, &memory, json!({ "content": text })).await;
+        memory["id"].clone()
+    }
+
+    /// Stores a document of `bot` that only the engine itself can make;
+    /// answers its ID.
+    async fn learned(&self, bot: i64, kind: &str, status: &str, content: &str) -> Value {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.documents (bot_id, title, status, metadata, content) \
+             VALUES ($1, 'Learned ' || $2::text, $3, \
+                     jsonb_build_object('kind', $2::text, 'learned', true), $4) RETURNING id",
+        )
+        .bind(bot)
+        .bind(kind)
+        .bind(status)
+        .bind(content)
+        .fetch_one(&self.harness.pool)
+        .await
+        .expect("add an engine-made document");
+        json!(id)
     }
 
     async fn refused(&self, bot: i64, op: &str, mut fields: Value) {
@@ -216,9 +288,12 @@ impl Env {
     /// The code of `client` for `bot`, allowed `scopes`.
     async fn code(&self, client: &str, bot: i64, scopes: &[&str]) -> String {
         let request = self.request(client, "").await;
-        let url = self
-            .settled(json!({ "op": "allow", "request": request, "bot_id": bot, "scopes": scopes }))
-            .await;
+        let mut allow =
+            json!({ "op": "allow", "request": request, "bot_id": bot, "scopes": scopes });
+        if scopes.contains(&"questions:ask") {
+            allow["enable_chat"] = json!(true);
+        }
+        let url = self.settled(allow).await;
         param(&url, "code").expect("authorization code")
     }
 
@@ -308,6 +383,11 @@ impl Env {
             .unwrap_or_else(|answer| panic!("{name}: {answer}"))
     }
 
+    async fn search(&self, access: &str, query: &str) -> Value {
+        self.tool(access, "search_knowledge", json!({ "query": query }))
+            .await
+    }
+
     /// Asserts that a tool call is refused as `fault` and stores nothing.
     async fn denied(&self, access: &str, name: &str, args: Value, fault: &str) {
         let before = self.items().await;
@@ -379,6 +459,25 @@ impl Env {
     }
 }
 
+/// A bot named `name` with its own chat, added by the device with `key`.
+async fn bot(harness: &Harness, key: &str, name: &str) -> i64 {
+    let bearer = format!("Authorization: Bearer {key}");
+    let created = support::request_with_body(
+        harness.addr(),
+        "POST",
+        "/api/bots",
+        &[JSON, &bearer],
+        &json!({ "name": name }).to_string(),
+    )
+    .await;
+    let session = body(&created, 201)["session_id"].as_i64();
+    sqlx::query_scalar("SELECT bot_id FROM croffle.sessions WHERE id = $1")
+        .bind(session.expect("chat ID"))
+        .fetch_one(&harness.pool)
+        .await
+        .expect("read the bot")
+}
+
 /// The consent request that an accepted authorization request opened.
 fn opened(response: &RawResponse) -> String {
     assert_eq!(response.status, 303, "{response:?}");
@@ -443,6 +542,44 @@ fn column<'a>(list: &'a Value, field: &str) -> Vec<&'a Value> {
         .iter()
         .map(|entry| &entry[field])
         .collect()
+}
+
+/// The IDs of the documents a search found, each of them once and with
+/// nothing but its ID, title, and text. A search answers nothing else.
+fn documents(found: &Value) -> BTreeSet<i64> {
+    assert_eq!(found.as_object().expect("a result").len(), 1, "{found}");
+    let list = found["documents"].as_array().expect("documents");
+    let ids: BTreeSet<i64> = list
+        .iter()
+        .map(|document| {
+            let fields = document.as_object().expect("a document");
+            assert_eq!(fields.len(), 3, "{document}");
+            assert!(fields["title"].is_string(), "{document}");
+            assert!(fields["body"].is_string(), "{document}");
+            fields["id"].as_i64().expect("document ID")
+        })
+        .collect();
+    assert_eq!(ids.len(), list.len(), "{found}");
+    ids
+}
+
+/// The IDs of `documents` as [`documents`] answers them.
+fn ids(documents: &[&Value]) -> BTreeSet<i64> {
+    documents
+        .iter()
+        .map(|id| id.as_i64().expect("document ID"))
+        .collect()
+}
+
+/// The text of the document `id` that a search found.
+fn text<'a>(found: &'a Value, id: &Value) -> &'a str {
+    found["documents"]
+        .as_array()
+        .expect("documents")
+        .iter()
+        .find(|document| document["id"] == *id)
+        .and_then(|document| document["body"].as_str())
+        .unwrap_or_else(|| panic!("no document {id}: {found}"))
 }
 
 /// The only grant in a Connected apps view.
@@ -568,8 +705,9 @@ async fn the_device_picks_the_bot_at_consent_only() {
     assert_eq!(again.status, 409, "{again:?}");
 
     let first = tokens(&client, &env.exchange(&client, &code, VERIFIER).await);
+    let bravo = json!({ "name": "Bravo" });
     let profile = env.tool(&first.access, "get_profile", json!({})).await;
-    assert_eq!(profile["name"], "Bravo");
+    assert_eq!(profile, bravo);
     assert_eq!(
         env.offered(&first.access).await,
         ["get_profile", "reply", "send_message"]
@@ -583,7 +721,7 @@ async fn the_device_picks_the_bot_at_consent_only() {
     assert_eq!(named.status, 404, "{named:?}");
     let refreshed = tokens(&client, &env.refresh(&client, &first.refresh).await);
     let profile = env.tool(&refreshed.access, "get_profile", json!({})).await;
-    assert_eq!(profile["name"], "Bravo");
+    assert_eq!(profile, bravo);
 
     // A denial reaches the client as one, without a code.
     let request = env.request(&client, "").await;
@@ -727,8 +865,8 @@ async fn only_the_port_of_a_loopback_address_may_change() {
 }
 
 /// Grants of two bots at the one URL, and two grants of one bot, never
-/// see or answer each other's items, notes, or profile, and the owner
-/// cannot act on one through another bot.
+/// see or answer each other's items, each learns the current name of its
+/// own bot only, and the owner cannot act on one through another bot.
 #[tokio::test]
 async fn grants_at_one_url_are_isolated() {
     let env = Env::start().await;
@@ -741,45 +879,20 @@ async fn grants_at_one_url_are_isolated() {
     assert_eq!(view["url"], RESOURCE);
     let bravo_grant = only_grant(&view);
 
-    let described = json!({
-        "name": "Front desk",
-        "description": "Answers for the shop.",
-        "capabilities": ["orders"],
-    });
-    let view = env.manage(env.alpha, "profile", described.clone()).await;
-    assert_eq!(view["profile"], described);
-    assert_eq!(
-        env.tool(&alpha.access, "get_profile", json!({})).await,
-        described
-    );
-    assert_eq!(
-        env.tool(&bravo.access, "get_profile", json!({})).await,
-        json!({ "name": "Bravo", "description": "", "capabilities": [] })
-    );
-
-    let note = json!({ "title": "Opening hours", "body": "Open on Mondays." });
-    let view = env.manage(env.alpha, "share", note).await;
-    let note = view["notes"][0]["id"].clone();
-    let query = json!({ "query": "Mondays" });
-    let found = env
-        .tool(&alpha.access, "search_knowledge", query.clone())
-        .await;
-    assert_eq!(
-        found["notes"],
-        json!([{ "id": note, "title": "Opening hours", "body": "Open on Mondays." }])
-    );
-    let found = env.tool(&bravo.access, "search_knowledge", query).await;
-    assert_eq!(found["notes"], json!([]));
-    let found = env
-        .tool(
-            &alpha.access,
-            "search_knowledge",
-            json!({ "query": PRIVATE }),
-        )
-        .await;
-    assert_eq!(found["notes"], json!([]), "own documents are not shared");
-    env.refused(env.bravo, "unshare", json!({ "id": note }))
-        .await;
+    for name in ["Alpha", "Front desk"] {
+        sqlx::query("UPDATE croffle.bots SET name = $2 WHERE id = $1")
+            .bind(env.alpha)
+            .bind(name)
+            .execute(&env.harness.pool)
+            .await
+            .expect("name the bot");
+        for (access, name) in [(&alpha.access, name), (&bravo.access, "Bravo")] {
+            assert_eq!(
+                env.tool(access, "get_profile", json!({})).await,
+                json!({ "name": name })
+            );
+        }
+    }
 
     let sent = env
         .tool(&alpha.access, "send_message", json!({ "text": "hello" }))
@@ -848,6 +961,158 @@ async fn grants_at_one_url_are_isolated() {
         0
     );
     env.finish(&[&alpha.access, &bravo.access]).await;
+}
+
+/// A search reads the MEMORY and documents of the grant's own bot as they
+/// are at that moment, without copying them; earlier versions and archived
+/// documents are gone.
+#[tokio::test]
+async fn searches_read_the_live_knowledge_of_one_bot() {
+    const HIDDEN: &str = "metadata-sentinel";
+    let env = Env::start().await;
+    let alpha = env.connect(env.alpha, &["knowledge:read"]).await;
+    let bravo = env.connect(env.bravo, &["knowledge:read"]).await;
+    let nothing = json!({ "documents": [] });
+    assert_eq!(env.search(&alpha.access, "deployment").await, nothing);
+
+    // All of it was written after the app connected.
+    let memory = env
+        .remember(env.alpha, "Deployment runs from the harbor branch.")
+        .await;
+    let plan = json!({
+        "title": "Release plan",
+        "content": "Deployment waits for the staging check.",
+        "tags": ["zeppelin"],
+        "status": "proposed",
+        "metadata": { "kind": "project", "source": HIDDEN },
+    });
+    let plan = env.document(env.alpha, "create", plan).await;
+    let topic = env
+        .learned(
+            env.alpha,
+            "topic",
+            "active",
+            "Deployment happens on Fridays.",
+        )
+        .await;
+    let other_memory = env
+        .remember(env.bravo, "Deployment is a Bravo secret.")
+        .await;
+    let other = env
+        .write(env.bravo, "Bravo plan", "Deployment by hand.")
+        .await;
+    let stored = env.count("SELECT count(*) FROM croffle.documents").await;
+
+    let found = env.search(&alpha.access, "deployment").await;
+    assert_eq!(documents(&found), ids(&[&memory, &plan["id"], &topic]));
+    assert!(text(&found, &memory).contains("the harbor branch"));
+    assert!(text(&found, &plan["id"]).contains("the staging check"));
+    assert!(text(&found, &topic).contains("on Fridays"));
+    assert!(!found.to_string().contains(HIDDEN), "{found}");
+    assert_eq!(env.search(&alpha.access, HIDDEN).await, nothing);
+    // A tag helps to find a document but is not shown.
+    let found = env.search(&alpha.access, "zeppelin").await;
+    assert_eq!(documents(&found), ids(&[&plan["id"]]));
+    assert!(!found.to_string().contains("zeppelin"), "{found}");
+    let found = env.search(&bravo.access, "deployment").await;
+    assert_eq!(documents(&found), ids(&[&other_memory, &other["id"]]));
+    assert_eq!(env.search(&alpha.access, "Bravo").await, nothing);
+    assert_eq!(
+        env.count("SELECT count(*) FROM croffle.documents").await,
+        stored,
+        "reading copies nothing"
+    );
+
+    // The same connection sees every later change, and only the result.
+    env.remember(env.alpha, "Deployment runs from the island branch.")
+        .await;
+    let changes = json!({ "content": "Deployment needs two approvals." });
+    env.rewrite(env.alpha, &plan, changes).await;
+    let added = env
+        .write(env.alpha, "배포 절차", "서울 서버부터 배포합니다.")
+        .await;
+    let found = env.search(&alpha.access, "deployment").await;
+    assert!(text(&found, &memory).contains("the island branch"));
+    assert!(text(&found, &plan["id"]).contains("two approvals"));
+    let found = env.search(&alpha.access, "배포").await;
+    assert_eq!(documents(&found), ids(&[&added["id"]]));
+    for replaced in ["harbor", "staging"] {
+        assert_eq!(env.search(&alpha.access, replaced).await, nothing);
+    }
+    let archived = json!({ "status": "archived" });
+    env.rewrite(env.alpha, &plan, archived).await;
+    assert_eq!(env.search(&alpha.access, "approvals").await, nothing);
+    env.finish(&[&alpha.access, &bravo.access]).await;
+}
+
+/// No search reaches SOUL, USER, tasks, skills, archived or superseded
+/// documents, the engine's private archive, chats, notes of a chat, or a
+/// document with a credential in it, and a long document is quoted only
+/// around what was searched for.
+#[tokio::test]
+async fn searches_leave_other_context_out() {
+    let env = Env::start().await;
+    for (title, status, metadata) in [
+        (
+            "Task",
+            "active",
+            json!({ "kind": "task", "state": "pending", "priority": "normal" }),
+        ),
+        ("Skill", "active", json!({ "kind": "skill" })),
+        ("Old plan", "archived", json!({})),
+        ("Replaced plan", "superseded", json!({})),
+    ] {
+        let fields = json!({
+            "title": title, "summary": "Hidden.", "content": PRIVATE,
+            "status": status, "metadata": metadata,
+        });
+        env.document(env.alpha, "create", fields).await;
+    }
+    for (kind, status) in [
+        ("archive", "archived"),
+        // Still private when somebody changed its status.
+        ("archive", "active"),
+        ("skill", "active"),
+    ] {
+        env.learned(env.alpha, kind, status, PRIVATE).await;
+    }
+    let credential = format!("ghp_{}", "a1B2c3D4e5F6".repeat(3));
+    let keyed = format!("The {PRIVATE} key is {credential}");
+    env.learned(env.alpha, "topic", "active", &keyed).await;
+    let session: i64 = sqlx::query_scalar(
+        "UPDATE croffle.sessions SET notes = $2, notes_version = 1 \
+         WHERE bot_id = $1 RETURNING id",
+    )
+    .bind(env.alpha)
+    .bind(PRIVATE)
+    .fetch_one(&env.harness.pool)
+    .await
+    .expect("keep notes in the chat");
+    let said = v1::Event {
+        kind: "user".to_owned(),
+        bot_id: env.alpha,
+        session_id: session,
+        text: PRIVATE.to_owned(),
+        ..v1::Event::default()
+    };
+    Events::new(env.harness.pool.clone())
+        .append(env.device, said)
+        .await
+        .expect("say something in the chat");
+
+    let reader = env.connect(env.alpha, &["knowledge:read"]).await;
+    let nothing = json!({ "documents": [] });
+    assert_eq!(env.search(&reader.access, PRIVATE).await, nothing);
+    // The one ordinary document with one of these words is found alone.
+    let filler = "lorem ipsum ".repeat(2500);
+    let long = format!("{filler}The sentinel host is Juniper. {filler}");
+    let guide = env.write(env.alpha, "Guide", &long).await;
+    let found = env.search(&reader.access, PRIVATE).await;
+    assert_eq!(documents(&found), ids(&[&guide["id"]]));
+    let excerpt = text(&found, &guide["id"]);
+    assert!(excerpt.contains("The sentinel host is Juniper."));
+    assert!(excerpt.len() <= 4096, "{}", excerpt.len());
+    env.finish(&[&reader.access]).await;
 }
 
 /// Refreshing rotates both tokens; replaying a spent refresh token, a
@@ -949,8 +1214,7 @@ async fn rotated_and_revoked_credentials_stop_working() {
 }
 
 /// The protocol handshake, the tools each scope adds, the refusal of the
-/// rest, a narrowed grant, and information and tasks through the owner's
-/// hands.
+/// rest, a narrowed grant, and tasks through the owner's hands.
 #[tokio::test]
 async fn tools_need_their_scope_and_wait_for_the_owner() {
     let env = Env::start().await;
@@ -1015,6 +1279,10 @@ async fn tools_need_their_scope_and_wait_for_the_owner() {
     ];
     let bare = env.connect(env.bravo, &[]).await;
     assert_eq!(env.offered(&bare.access).await, ["get_profile"]);
+    assert_eq!(
+        env.tool(&bare.access, "get_profile", json!({})).await,
+        json!({ "name": "Bravo" })
+    );
     for (name, args) in &calls {
         env.denied(&bare.access, name, args.clone(), "forbidden")
             .await;
@@ -1032,24 +1300,6 @@ async fn tools_need_their_scope_and_wait_for_the_owner() {
     // Without an AI account there is no answer, and the grant is not blamed.
     env.denied(&full.access, "ask", text.clone(), "unavailable")
         .await;
-
-    // Information reaches the shared notes only when the owner publishes it.
-    let fact = json!({ "text": "Closed in August." });
-    let info = env.tool(&full.access, "submit_information", fact).await["id"].clone();
-    let query = json!({ "query": "August" });
-    let found = env
-        .tool(&full.access, "search_knowledge", query.clone())
-        .await;
-    assert_eq!(found["notes"], json!([]));
-    env.manage(
-        env.alpha,
-        "publish",
-        json!({ "id": info, "title": "Summer" }),
-    )
-    .await;
-    let found = env.tool(&full.access, "search_knowledge", query).await;
-    assert_eq!(column(&found["notes"], "title"), ["Summer"]);
-    assert_eq!(column(&found["notes"], "body"), ["Closed in August."]);
 
     // A task runs nothing: the owner answers or declines it.
     let mut tasks = Vec::new();
@@ -1113,6 +1363,16 @@ async fn tools_need_their_scope_and_wait_for_the_owner() {
     env.denied(&full.access, "reply", result, "invalid").await;
     env.denied(&full.access, "request_task", text, "forbidden")
         .await;
+    // Without any permission left, the name of the bot is all there is.
+    let nothing = json!({ "id": grant, "scopes": [] });
+    env.manage(env.alpha, "permissions", nothing).await;
+    assert_eq!(env.offered(&full.access).await, ["get_profile"]);
+    assert_eq!(
+        env.tool(&full.access, "get_profile", json!({})).await,
+        json!({ "name": "Alpha" })
+    );
+    env.denied(&full.access, "get_inbox", json!({}), "forbidden")
+        .await;
     let bare_grant = only_grant(&env.manage(env.bravo, "get", json!({})).await);
     env.refused(
         env.bravo,
@@ -1123,89 +1383,141 @@ async fn tools_need_their_scope_and_wait_for_the_owner() {
     env.finish(&[&full.access, &bare.access, &credential]).await;
 }
 
-/// An ask answers from the external profile and, only with
-/// `knowledge:read`, the shared notes; its answer is private to the grant,
-/// withheld when credential-shaped, and lost when access ends meanwhile.
-#[tokio::test(flavor = "multi_thread")]
-async fn asks_see_only_shared_context_and_recheck_access() {
+/// Information an app submits waits for the owner, who can answer and
+/// dismiss it. No search finds it, and the operations that once described
+/// the bot to apps or shared notes with them are refused like unknown ones
+/// and change nothing.
+#[tokio::test]
+async fn submitted_information_is_never_shared() {
     let env = Env::start().await;
-    env.sign_in().await;
-    env.manage(
-        env.alpha,
-        "profile",
-        json!({ "name": "Front desk", "description": "Shop profile text.", "capabilities": [] }),
+    let scopes = ["information:write", "messages:read", "knowledge:read"];
+    let app = env.connect(env.alpha, &scopes).await;
+    let submit = async |text: &str| {
+        let fact = json!({ "text": text });
+        env.tool(&app.access, "submit_information", fact).await["id"].clone()
+    };
+    let answered = submit("Closed in August.").await;
+    let dismissed = submit("Open in September.").await;
+    let assert_item = |view: &Value, id: &Value, text: &str, status: &str| {
+        let item = view["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|item| item["id"] == *id)
+            .unwrap_or_else(|| panic!("no item {id}: {view}"));
+        assert_eq!(item["kind"], "information", "{item}");
+        assert_eq!(item["text"], text, "{item}");
+        assert_eq!(item["status"], status, "{item}");
+    };
+    let stored = env.count("SELECT count(*) FROM croffle.documents").await;
+
+    let unknown = json!({ "op": "unknown", "bot_id": env.alpha });
+    let unknown = env.post("/api/connect", &unknown).await;
+    assert_eq!(unknown.status, 400, "{unknown:?}");
+    for mut old in [
+        json!({ "op": "profile", "name": "Desk", "description": "", "capabilities": [] }),
+        json!({ "op": "share", "title": "Hours", "body": "Closed in August." }),
+        json!({ "op": "unshare", "id": 1 }),
+        json!({ "op": "publish", "id": answered, "title": "Summer" }),
+    ] {
+        old["bot_id"] = json!(env.alpha);
+        let response = env.post("/api/connect", &old).await;
+        assert_eq!(response.status, 400, "{old}: {response:?}");
+        assert_eq!(response.body, unknown.body, "{old}");
+    }
+    assert_eq!(
+        env.tool(&app.access, "get_profile", json!({})).await,
+        json!({ "name": "Alpha" })
+    );
+    let view = env.manage(env.alpha, "get", json!({})).await;
+    assert_item(&view, &answered, "Closed in August.", "pending");
+    assert_item(&view, &dismissed, "Open in September.", "pending");
+
+    // An answer does not settle information; dismissing it does, once.
+    let reply = json!({ "id": answered, "text": "Noted." });
+    let view = env.manage(env.alpha, "reply", reply).await;
+    assert_item(&view, &answered, "Closed in August.", "pending");
+    let inbox = env.tool(&app.access, "get_inbox", json!({})).await;
+    assert_eq!(column(&inbox["items"], "text"), ["Noted."]);
+    assert_eq!(column(&inbox["items"], "reply_to"), [&answered]);
+    let dismiss = json!({ "id": dismissed });
+    let view = env.manage(env.alpha, "dismiss", dismiss).await;
+    assert_item(&view, &answered, "Closed in August.", "pending");
+    assert_item(&view, &dismissed, "Open in September.", "declined");
+    let again = json!({ "op": "dismiss", "bot_id": env.alpha, "id": dismissed });
+    let again = env.post("/api/connect", &again).await;
+    assert_eq!(again.status, 409, "{again:?}");
+
+    let nothing = json!({ "documents": [] });
+    for word in ["August", "September", "Noted"] {
+        assert_eq!(env.search(&app.access, word).await, nothing);
+    }
+    assert_eq!(
+        env.count("SELECT count(*) FROM croffle.documents").await,
+        stored,
+        "nothing became a document"
+    );
+    env.finish(&[&app.access, &app.refresh]).await;
+}
+
+/// Taking `knowledge:read` away ends the searches of the token in use at
+/// once, and only an explicit yes brings it back: a page still showing the
+/// earlier permissions cannot restore it by accident.
+#[tokio::test]
+async fn knowledge_is_turned_on_again_only_on_purpose() {
+    let env = Env::start().await;
+    let memory = env.remember(env.alpha, "Daniel ships from Busan.").await;
+    let scopes = ["messages:read", "knowledge:read"];
+    let reader = env.connect(env.alpha, &scopes).await;
+    let grant = only_grant(&env.manage(env.alpha, "get", json!({})).await);
+    let permit = async |scopes: &[&str]| {
+        let scopes = json!({ "id": grant, "scopes": scopes });
+        env.manage(env.alpha, "permissions", scopes).await;
+    };
+    let held = async || {
+        let view = env.manage(env.alpha, "get", json!({})).await;
+        view["grants"][0]["scopes"].clone()
+    };
+    let found = env.search(&reader.access, "ships").await;
+    assert_eq!(documents(&found), ids(&[&memory]));
+
+    permit(&["messages:read"]).await;
+    let query = json!({ "query": "ships" });
+    env.denied(
+        &reader.access,
+        "search_knowledge",
+        query.clone(),
+        "forbidden",
     )
     .await;
-    for (bot, text) in [
-        (env.alpha, "Open on Mondays."),
-        (env.bravo, "Bravo only note."),
+    // Nothing else of a refused request is applied either.
+    for stale in [
+        json!({ "id": grant, "scopes": scopes }),
+        json!({ "id": grant, "scopes": scopes, "enable_knowledge": false }),
+        json!({ "id": grant, "scopes": ["knowledge:read"] }),
     ] {
-        env.manage(bot, "share", json!({ "title": "Hours", "body": text }))
-            .await;
-    }
-    let reader = env
-        .connect(env.alpha, &["questions:ask", "knowledge:read"])
-        .await;
-    let asker = env
-        .connect(env.alpha, &["questions:ask", "messages:read"])
-        .await;
-    let question = json!({ "text": "When are you open?" });
-
-    env.fakes.review("On Mondays.");
-    let answer = env.tool(&reader.access, "ask", question.clone()).await;
-    assert_eq!(answer["answer"], "On Mondays.");
-    assert!(answer["id"].is_i64(), "{answer}");
-    assert_eq!(env.items().await, 2, "the question and its answer");
-    env.tool(&asker.access, "ask", question.clone()).await;
-    let prompts = env.fakes.lines("review-claude-alpha");
-    assert_eq!(prompts.len(), 2);
-    for (prompt, notes) in prompts.iter().zip([true, false]) {
-        assert!(prompt.contains("When are you open?"), "{prompt}");
-        assert!(prompt.contains("Shop profile text."), "{prompt}");
-        assert_eq!(prompt.contains("Open on Mondays."), notes, "{prompt}");
-        assert!(!prompt.contains("Bravo only note."), "{prompt}");
-        assert!(!prompt.contains(PRIVATE), "{prompt}");
+        env.refused(env.alpha, "permissions", stale).await;
+        assert_eq!(held().await, json!(["messages:read"]));
     }
 
-    // A credential-shaped answer never reaches the client or the database.
-    let leaked = format!("ghp_{}", "a1B2c3D4e5F6".repeat(3));
-    env.fakes.review(&format!("Use {leaked}"));
-    env.denied(&reader.access, "ask", question.clone(), "unavailable")
-        .await;
+    // Allowed again on purpose, it reads what the bot knows by now. While
+    // it is on, other changes need no confirmation to keep it.
+    env.remember(env.alpha, "Daniel ships from Jeju.").await;
+    let enable = json!({ "id": grant, "scopes": scopes, "enable_knowledge": true });
+    env.manage(env.alpha, "permissions", enable).await;
+    permit(&["knowledge:read"]).await;
+    assert_eq!(held().await, json!(["knowledge:read"]));
+    permit(&scopes).await;
+    assert_eq!(held().await, json!(scopes));
+    let found = env.search(&reader.access, "ships").await;
+    assert_eq!(text(&found, &memory), "Daniel ships from Jeju.");
 
-    // The grant ends while the AI answers: no answer, nothing stored.
-    env.fakes.review("Too late.");
-    env.fakes.hold_review();
-    let before = env.items().await;
-    let asked = env.fakes.lines("review-claude-alpha").len();
-    let grants = env.manage(env.alpha, "get", json!({})).await["grants"].clone();
-    let grant = grants
-        .as_array()
-        .expect("grants")
-        .iter()
-        .find(|grant| {
-            grant["scopes"]
-                .as_array()
-                .is_some_and(|scopes| scopes.contains(&json!("messages:read")))
-        })
-        .expect("the asker's grant")["id"]
-        .clone();
-    let (answer, ()) = tokio::join!(
-        env.try_tool(&asker.access, "ask", question.clone()),
-        async {
-            let deadline = tokio::time::Instant::now() + WAIT;
-            while env.fakes.lines("review-claude-alpha").len() == asked {
-                assert!(tokio::time::Instant::now() < deadline, "the AI was asked");
-                tokio::time::sleep(POLL).await;
-            }
-            env.manage(env.alpha, "disconnect", json!({ "id": grant }))
-                .await;
-            env.fakes.release_review();
-        }
-    );
-    assert_eq!(answer, Err(r#"{"error":"unauthorized"}"#.to_owned()));
-    // The disconnect removed the grant's earlier question and answer.
-    assert_eq!(env.items().await, before - 2);
-    env.finish(&[&leaked, &reader.access, &asker.access, TOKEN_A])
+    // Consent is the ceiling: what was never allowed cannot be turned on.
+    let other = env.connect(env.bravo, &["messages:read"]).await;
+    let grant = only_grant(&env.manage(env.bravo, "get", json!({})).await);
+    let more = json!({ "id": grant, "scopes": scopes, "enable_knowledge": true });
+    env.refused(env.bravo, "permissions", more).await;
+    env.denied(&other.access, "search_knowledge", query, "forbidden")
         .await;
+    env.finish(&[&reader.access, &other.access]).await;
 }

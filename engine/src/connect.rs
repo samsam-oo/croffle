@@ -10,20 +10,23 @@
 //!   consent, read from the grant ([`Grant`]); nothing in a request can name
 //!   another. A request without a live grant gets `401` with a
 //!   `WWW-Authenticate` challenge naming the metadata below. A failed tool
-//!   is a tool result with `isError`, never a fault's details.
+//!   is a tool result with `isError`, never a fault's details. The messages
+//!   of a batch run one after another; when the app goes away or the
+//!   request runs out of time, those not started never run, while a chat
+//!   already sent goes on.
 //! - `GET /.well-known/oauth-protected-resource/mcp`, also without `/mcp`,
 //!   is the RFC 9728 metadata, `GET /.well-known/oauth-authorization-server`
 //!   the RFC 8414 metadata. Neither names a bot.
 //! - `POST /oauth/register`, `GET /oauth/authorize`, `POST /oauth/token`,
 //!   and `POST /api/connect/consent` are [`oauth`]'s, `POST /api/connect`,
-//!   where devices manage what is shared, is [`manage`]'s, and the tools
-//!   are [`tools`]'.
+//!   where devices manage the connections and their items, is [`manage`]'s,
+//!   and the tools are [`tools`]'.
 //!
 //! Tokens are bound to the exact origin they were requested from
 //! ([`origin`]), which must be HTTPS or a loopback client on a loopback
 //! host.
 
-mod manage;
+pub(crate) mod manage;
 mod oauth;
 mod tools;
 
@@ -36,13 +39,14 @@ use axum::{Extension, Router};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
+use tokio::time;
 
 use crate::Fault;
 use crate::api::{read_json_bytes, respond};
-use crate::http::{self, AppState, MAX_CONNECT_BYTES, method_not_allowed};
+use crate::http::{self, AppState, MAX_CONNECT_BYTES, REQUEST_TIMEOUT, method_not_allowed};
 use crate::ingress::ClientAddr;
 
-pub(crate) use tools::{ASK_TIMEOUT, Asks};
+pub(crate) use tools::ASK_TIMEOUT;
 
 /// Path of the MCP endpoint.
 pub(crate) const MCP_PATH: &str = "/mcp";
@@ -73,9 +77,13 @@ const VERSION_HEADER: HeaderName = HeaderName::from_static("mcp-protocol-version
 const MAX_BATCH: usize = 16;
 
 const INSTRUCTIONS: &str = "Talks to one croffle bot, chosen by its owner. \
-    get_profile describes it. Messages, information, and task requests wait \
-    for the owner, whose answers arrive later through get_inbox and \
-    get_task_status.";
+    get_profile names it. When the owner allowed it, ask is a full, \
+    ongoing chat with the bot, which knows its projects and may carry out \
+    what it is asked, so ask it instead of guessing, and ask only for what \
+    should be done. search_knowledge only searches its memory and \
+    documents. Messages, information, and task requests sent with the \
+    other tools wait for the owner, whose answers arrive later through \
+    get_inbox and get_task_status.";
 
 const PARSE_ERROR: i32 = -32700;
 const INVALID_REQUEST: i32 = -32600;
@@ -288,9 +296,11 @@ async fn mcp(
         }
     };
     let version = version(headers);
-    let bytes = match read_json_bytes(request, MAX_CONNECT_BYTES).await {
-        Ok(bytes) => bytes,
-        Err(response) => return response,
+    let body = read_json_bytes(request, MAX_CONNECT_BYTES);
+    let bytes = match time::timeout(REQUEST_TIMEOUT, body).await {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(response)) => return response,
+        Err(_) => return http::timed_out(),
     };
     let Ok(message) = serde_json::from_slice::<Value>(&bytes) else {
         let reply = Reply::error(Value::Null, PARSE_ERROR, "Parse error");
@@ -467,7 +477,16 @@ async fn call(
                      look like they contain a credential"
                 }
                 Fault::Forbidden => "forbidden: the owner has not allowed this",
-                Fault::Limited => "limited: too many requests, try again later",
+                Fault::Limited | Fault::Runaway => "limited: too many requests, try again later",
+                // A chat may have acted, so repeating it is not suggested.
+                Fault::Conflict if name == tools::ASK => {
+                    "conflict: stopped by the owner, or the command fits several nodes; part of \
+                     the request may already be done"
+                }
+                Fault::Unavailable if name == tools::ASK => {
+                    "unavailable: no answer; part of the request may already be done or still be \
+                     running, so check before asking for it again"
+                }
                 Fault::Conflict => "conflict: not possible right now, try again later",
                 Fault::Unavailable => "unavailable: could not be completed, try again later",
             };

@@ -15,7 +15,10 @@
 //!   "redirect_uri":"…","bots":[{"id":n,"name":"…"}],"scopes":["…"]}`.
 //!   `{"op":"allow","request":"…","bot_id":n,"scopes":["…"]}` (a subset of
 //!   those scopes) and `{"op":"deny","request":"…"}` decide the request once
-//!   and answer `{"redirect_uri":"…"}`, the address to continue at. A
+//!   and answer `{"redirect_uri":"…"}`, the address to continue at. To allow
+//!   `questions:ask`, a full chat with the bot, `allow` also needs
+//!   `"enable_chat":true`, so a page from before it meant that cannot grant
+//!   it; it is `invalid` otherwise and the request stays undecided. A
 //!   request that is unknown, expired, or already decided is `conflict`; a
 //!   bot with [`MAX_GRANTS`] connections is `limited`.
 //! - `POST /oauth/token` exchanges a code, or a refresh token for new tokens.
@@ -374,6 +377,8 @@ enum Consent {
         request: String,
         bot_id: i64,
         scopes: Vec<String>,
+        #[serde(default)]
+        enable_chat: bool,
     },
     Deny {
         request: String,
@@ -450,7 +455,14 @@ pub(super) async fn consent(
             request,
             bot_id,
             scopes,
-        } => allow(&state.pool, device, &origin, &request, bot_id, &scopes).await,
+            enable_chat,
+        } => {
+            if !enable_chat && scopes.iter().any(|scope| scope == "questions:ask") {
+                Err(Fault::Invalid)
+            } else {
+                allow(&state.pool, device, &origin, &request, bot_id, &scopes).await
+            }
+        }
         Consent::Deny { request } => deny(&state.pool, device, &origin, &request).await,
     };
     match decided {
