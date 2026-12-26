@@ -1,0 +1,112 @@
+// Run after `cargo tauri android init`. Keep Tauri's generated Rust build,
+// activity, plugins and signing configuration; edit only gen/android/.
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const project = join(import.meta.dirname, "../gen/android");
+const rootPath = join(project, "build.gradle.kts");
+const appPath = join(project, "app/build.gradle.kts");
+const manifestPath = join(project, "app/src/main/AndroidManifest.xml");
+
+function fail(reason) {
+  throw new Error(`${reason}. Run cargo tauri android init in native/ first.`);
+}
+
+// Replace just our block on upgrades. Refuse unfamiliar templates rather
+// than silently leaving a build without the service or consent defaults.
+function insertBefore(text, anchor, block, xml = false) {
+  const start = xml ? "<!-- croffle begin -->" : "// croffle begin";
+  const end = xml ? "<!-- croffle end -->" : "// croffle end";
+  const first = text.indexOf(start);
+  const last = text.indexOf(end);
+  if (first !== -1 || last !== -1) {
+    if (first === -1 || last < first) fail("Incomplete croffle setup block");
+    text = text.slice(0, first) + text.slice(last + end.length).replace(/^\r?\n/, "");
+  }
+  const at = text.indexOf(anchor);
+  if (at === -1 || at !== text.lastIndexOf(anchor)) fail(`Expected one ${anchor.trim()}`);
+  return `${text.slice(0, at)}${start}\n${block}\n${end}\n${text.slice(at)}`;
+}
+
+if (![rootPath, appPath, manifestPath].every(existsSync)) fail("Missing Android project");
+const root = readFileSync(rootPath, "utf8");
+const app = readFileSync(appPath, "utf8");
+const manifest = readFileSync(manifestPath, "utf8");
+if (
+  !/^\s*namespace\s*=\s*"app\.croffle\.client"\s*$/m.test(app) ||
+  !/^\s*applicationId\s*=\s*"app\.croffle\.client"\s*$/m.test(app) ||
+  /\bapplicationIdSuffix\s*=/.test(app)
+) {
+  fail("Expected Android namespace and applicationId app.croffle.client without a suffix");
+}
+if (!/^\s*minSdk\s*=\s*\d+\s*$/m.test(app)) fail("Expected a numeric minSdk");
+if (
+  !/<application\b/.test(manifest) ||
+  !/<activity\b(?=[^>]*android:name="\.MainActivity")[^>]*android:launchMode="singleTask"/.test(manifest)
+) {
+  fail("Expected Tauri's singleTask MainActivity");
+}
+
+const rootBuild = insertBefore(
+  root,
+  '        classpath("com.android.tools.build:gradle:',
+  '        classpath("com.google.gms:google-services:4.5.0")',
+);
+const appBuild = insertBefore(
+  app.replace(/\bminSdk\s*=\s*(\d+)/, (_, sdk) => `minSdk = ${Math.max(24, Number(sdk))}`),
+  'apply(from = file("tauri.build.gradle.kts"))',
+  `android {
+    sourceSets.getByName("main").java.srcDir("../../../android/src/main/java")
+    sourceSets.getByName("test").java.srcDir("../../../android/src/test/java")
+    buildTypes.getByName("release").proguardFile("../../../android/croffle.pro")
+}
+
+dependencies {
+    implementation("com.google.firebase:firebase-messaging:25.0.2")
+    implementation("com.google.android.gms:play-services-tasks:18.4.0")
+    testImplementation("org.json:json:20250517")
+}
+
+tasks.withType<Test>().configureEach {
+    inputs.file(file("../../../../engine/tests/notification_v1.txt"))
+}
+
+// Pairing-only builds need no Firebase project. For push, let Google's
+// plugin validate the actual variant's application ID and generate resources
+// directly from the ignored file, without copying it into the project.
+if (!providers.environmentVariable("CROFFLE_GATEWAY_URL").orNull.isNullOrEmpty()) {
+    val config = file("../../../android/google-services.json")
+    check(config.isFile) { "Push requires native/android/google-services.json" }
+    apply(plugin = "com.google.gms.google-services")
+    androidComponents.onVariants { variant ->
+        val name = variant.name.replaceFirstChar { it.uppercase() }
+        tasks.named<com.google.gms.googleservices.GoogleServicesTask>("process\${name}GoogleServices") {
+            googleServicesJsonFiles.set(listOf(config))
+        }
+    }
+}`,
+);
+
+const permission = '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />';
+const withPermission = /<uses-permission\b[^>]*android:name="android\.permission\.POST_NOTIFICATIONS"/.test(manifest)
+  ? manifest
+  : manifest.replace(/<application\b/, `${permission}\n    <application`);
+const appManifest = insertBefore(
+  withPermission,
+  "    </application>",
+  `        <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
+        <meta-data android:name="firebase_analytics_collection_enabled" android:value="false" />
+        <meta-data android:name="firebase_data_collection_default_enabled" android:value="false" />
+        <meta-data android:name="firebase_messaging_notification_delegation_enabled" android:value="false" />
+        <service android:name=".CroffleMessagingService" android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>`,
+  true,
+);
+
+// Validate all three files before changing any of them.
+if (root !== rootBuild) writeFileSync(rootPath, rootBuild);
+if (app !== appBuild) writeFileSync(appPath, appBuild);
+if (manifest !== appManifest) writeFileSync(manifestPath, appManifest);
