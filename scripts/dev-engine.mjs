@@ -3,15 +3,16 @@
 // are mounted read-only and Cargo builds into /cache.
 //
 // No arguments: builds the debug engine and runs it, then rebuilds and
-// restarts it whenever its Rust, migration, protobuf, or Cargo sources
-// change. A failed build keeps the last good engine running. A successful
-// build never cuts a reply short: the running engine gets SIGUSR1, keeps
-// serving (follow-ups and approvals included), starts no automatic turn,
-// lets every reply finish (no time limit beyond the engine's own turn
-// limit), and exits once nothing is left; only then does
-// the new build start. Changes saved meanwhile are built while it drains,
-// and the newest successful build is the one started. SIGINT or SIGTERM
-// (Ctrl-C or `docker compose stop`) stops the build and the engine at once.
+// restarts it whenever its Rust, migration, protobuf, or Cargo sources, or
+// the Markdown guides compiled into it, change. A failed build keeps the
+// last good engine running. A successful build never cuts a reply short:
+// the running engine gets SIGUSR1, keeps serving (follow-ups and approvals
+// included), starts no automatic turn, lets every reply finish (no time
+// limit beyond the engine's own turn limit), and exits once nothing is left;
+// only then does the new build start. Changes saved meanwhile are built
+// while it drains, and the newest successful build is the one started.
+// SIGINT or SIGTERM (Ctrl-C or `docker compose stop`) stops the build and
+// the engine at once.
 //
 // `pair [ORIGIN]`: builds once and prints a one-time device pairing link for
 // the development engine, on ORIGIN (default http://127.0.0.1:5173).
@@ -34,7 +35,7 @@ const ENGINE = join(process.env.CARGO_TARGET_DIR, 'debug', 'croffle-engine');
 // directories watched recursively, and files watched through their directory
 // so that editors that save by renaming a new file into place are still seen.
 const SOURCE_DIRS = ['engine/src', 'engine/migrations', 'proto/croffle', 'proto/src'];
-const SOURCE_FILE = /\.(rs|sql|proto)$/;
+const SOURCE_FILE = /\.(rs|sql|proto|md)$/;
 const MANIFESTS = {
   '.': ['Cargo.toml', 'Cargo.lock'],
   engine: ['Cargo.toml', 'build.rs'],

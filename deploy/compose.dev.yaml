@@ -1,10 +1,10 @@
 # Development stack for `pnpm dev` (scripts/dev.mjs), separate from the
-# production stack in compose.yaml: PostgreSQL and a debug engine that
-# scripts/dev-engine.mjs rebuilds and restarts inside the container whenever
-# its Rust, migration, protobuf, or Cargo sources change. Only the Vite dev
-# server runs on the host. `pnpm dev` generates the private env file, .env.hot
-# in the repository root (git-ignored, mode 0600), on first use; it holds the
-# database passwords and nothing else.
+# production stack in compose.yaml: PostgreSQL, the bots' default browser,
+# and a debug engine that scripts/dev-engine.mjs rebuilds and restarts inside
+# the container whenever its Rust, migration, protobuf, or Cargo sources
+# change. Only the Vite dev server runs on the host. `pnpm dev` generates the
+# private env file, .env.hot in the repository root (git-ignored, mode 0600),
+# on first use; it holds the database passwords and nothing else.
 #
 # The engine is published on loopback only, 127.0.0.1:3000 (HTTP and
 # WebSocket); the database is published nowhere and is reached by the engine
@@ -12,35 +12,25 @@
 #
 # Always name the project explicitly. `pnpm dev` and `pnpm dev:pair` set
 # CROFFLE_DEV_UID, CROFFLE_DEV_GID, and CROFFLE_DEV_HOME and prepare that
-# directory; start the database and the engine only through them. To stop
-# everything (Ctrl-C in `pnpm dev` stops the engine; the database and the
-# browser node below keep running), from the repository root:
+# directory; start the services only through them. To stop everything (Ctrl-C
+# in `pnpm dev` stops the engine and the browser; the database keeps
+# running), from the repository root:
 #   docker compose -p croffle-hot --env-file .env.hot -f deploy/compose.dev.yaml \
-#     --profile browser stop
-# Without `--profile browser`, `stop` and `down` leave the browser node
-# running. Data persists on the `croffle-hot_postgres-data` volume;
-# `down --volumes` deletes it. Both passwords apply only when that volume is
-# first created.
+#     stop
+# Data persists on the `croffle-hot_postgres-data` volume, and the bots'
+# cookies and sign-ins on `croffle-hot_browser-profiles`, which is a secret;
+# `down --volumes` deletes both. Both passwords apply only when the database
+# volume is first created.
 #
-# Optional browser node (profile `browser`, never started by `pnpm dev`): the
-# `browser` service of compose.browser.yaml, which describes it, and a
-# private Caddy as its only way to the engine. Neither publishes a port. Set
-# it up once, while `pnpm dev` runs, from the repository root; none of these
-# commands touches the engine or the database container:
-#   dc() { docker compose -p croffle-hot --env-file .env.hot \
-#     -f deploy/compose.dev.yaml --profile browser "$@"; }
-#   dc build browser
-#   dc up -d --no-deps caddy
-#   dc exec -T engine /cache/target/debug/croffle-engine pair node |
-#     dc run --rm -T --no-deps browser pair
-#   dc exec engine /cache/target/debug/croffle-engine grant <ID> browser
-#   dc up -d --no-deps browser
-# `pair` prints the <ID>. Later, `dc stop browser caddy` stops only these two
-# and `dc up -d --no-deps caddy browser` starts them again; while the engine
-# is stopped or restarts, the node keeps trying to reconnect. The node key
-# and the bots' cookies and sign-ins persist on the volumes
-# `croffle-hot_browser-state` and `croffle-hot_browser-profiles`: treat both
-# as secrets; `down --volumes` with the profile deletes them.
+# The default browser is the `browser` service of compose.browser.yaml, which
+# describes it; it needs no pairing and is not a node. `pnpm dev` builds and
+# starts it in the background, and everything else works without it. To
+# rebuild it after a change under node/ or deploy/browser/ while `pnpm dev`
+# runs, without touching the engine or the database container, from the
+# repository root (with XDG_DATA_HOME unset, or as `pnpm dev` had it):
+#   CROFFLE_DEV_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/croffle-hot" \
+#     docker compose -p croffle-hot --env-file .env.hot \
+#     -f deploy/compose.dev.yaml up -d --build --no-deps browser
 #
 # CROFFLE_DEV_HOME (XDG_DATA_HOME or ~/.local/share, plus /croffle-hot; 0700,
 # outside the repository) holds:
@@ -54,7 +44,12 @@
 #               Deleting it while such files exist stops the engine from
 #               starting.
 #   cache/      Cargo's registry and the build output (CARGO_HOME and
-#               CARGO_TARGET_DIR); deleting it only forces a full rebuild.
+#               CARGO_TARGET_DIR); deleting it while `pnpm dev` is stopped
+#               only forces a full rebuild. In it, croffle-browser/ holds the
+#               Unix socket between the engine and the default browser, and
+#               is all the browser gets of this directory. It is writable for
+#               every user (1777), because the browser runs as uid 65532;
+#               the 0700 directories above it keep other host users out.
 #   workspace/  The root Cargo.toml and Cargo.lock, copied there by the
 #               launcher, and the empty directories engine, proto, native,
 #               and node, where those source trees are mounted. The
@@ -146,11 +141,6 @@ services:
       CARGO_PROFILE_DEV_DEBUG: "0"
       # Passed on only when set in the shell that runs Compose.
       # CROFFLE_AI: AI provider for a fresh database (codex or claude).
-      # CROFFLE_IDLE_REVIEW: idle review into MEMORY and topic documents
-      # (after 2 quiet minutes or 6 waiting turns) and the hourly cleanup of
-      # those notes, empty or 1 on, 0 off.
-      # CROFFLE_SKILL_REVIEW: skill learning, 1 on, empty or 0 off, after
-      # CROFFLE_SKILL_REVIEW_STEPS successful tool steps (3 to 100, or 10).
       # CROFFLE_APPROVAL_MODE: for bots without their own approval
       # settings (Settings > Bot settings wins), auto (the engine's
       # default while unset) allows risky actions without asking, manual
@@ -158,19 +148,18 @@ services:
       # CROFFLE_MCP_ENDPOINTS: exact comma-separated MCP server URLs that
       # may be on a loopback or private address; none while unset.
       # CROFFLE_SECRET_KEY: 64-hex key that encrypts the OAuth sign-ins to
-      # MCP servers, integration API keys, and channel secrets under
-      # ai/mcp-oauth, ai/integrations, and ai/channels. While unset or empty
+      # MCP servers, integration API keys, channel secrets, and push
+      # credentials under ai/mcp-oauth, ai/integrations, ai/channels, and
+      # ai/notifications. It also supplies the Web Push key. Unset or empty,
       # the engine uses the key it generated in ai.secrets/. Data encrypted
       # earlier with a key from the shell (CROFFLE_MCP_OAUTH_KEY, no longer
       # read) needs that same value here, on every start. Never put it in
       # .env.hot or the repository.
       CROFFLE_AI:
-      CROFFLE_IDLE_REVIEW:
-      CROFFLE_SKILL_REVIEW:
-      CROFFLE_SKILL_REVIEW_STEPS:
       CROFFLE_APPROVAL_MODE:
       CROFFLE_MCP_ENDPOINTS:
       CROFFLE_SECRET_KEY:
+      CROFFLE_WEB_PUSH_SUBJECT:
       RUST_LOG:
       RUST_BACKTRACE:
     ports:
@@ -260,69 +249,27 @@ services:
     security_opt:
       - no-new-privileges:true
 
-  # Private ingress of the browser node, under the name its entrypoint
-  # forwards http://localhost:8080 to (browser/entrypoint.sh). No dependency
-  # on `engine`, so starting it never starts or recreates the engine; Caddy
-  # looks the engine up for every connection.
-  caddy:
-    profiles:
-      - browser
-    image: caddy:2.11-alpine
-    restart: unless-stopped
-    # The development engine has no CROFFLE_PROXY_KEY and refuses requests
-    # with X-Forwarded-For, which Caddy adds by default; it sees Caddy's
-    # private address as the client. `caddy reverse-proxy` cannot remove a
-    # header, hence a config on stdin.
-    command:
-      - sh
-      - -ec
-      - |
-        exec caddy run --adapter caddyfile --config - <<'EOF'
-        {
-          admin off
-          auto_https off
-          persist_config off
-          servers {
-            protocols h1
-          }
-        }
-
-        http://:8080 {
-          reverse_proxy engine:3000 {
-            header_up -X-Forwarded-For
-          }
-        }
-        EOF
-    user: "65532:65532"
-    networks:
-      - default
-      - browser
-    # Nothing to keep: no certificates, and config autosave is off.
-    tmpfs:
-      - /data:rw,nosuid,nodev,noexec,size=1m,uid=65532,gid=65532,mode=0700
-      - /config:rw,nosuid,nodev,noexec,size=1m,uid=65532,gid=65532,mode=0700
-    read_only: true
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-
-  # Everything else, including `depends_on: caddy`, the sandbox, the volumes,
-  # and `browser` as the only network, comes from the extended service.
+  # Everything else, including the sandbox, the profiles, and `browser` as the
+  # only network, comes from the extended service.
   browser:
     extends:
       file: compose.browser.yaml
       service: browser
-    profiles:
-      - browser
+    volumes:
+      # Replaces the extended service's socket volume, which has the same
+      # target: the engine above already has this directory in its /cache.
+      - type: bind
+        source: ${CROFFLE_DEV_HOME:-/nonexistent/croffle-hot}/cache/croffle-browser
+        target: /cache/croffle-browser
+        bind:
+          create_host_path: false
 
 networks:
-  # Bridge with outbound NAT for the bots' pages, shared only by Caddy and the
-  # browser: it reaches neither the database nor the engine directly. Like
-  # any LAN client it can reach what the host serves, such as Vite on 5173.
+  # Bridge with outbound NAT for the bots' pages; only the browser joins it,
+  # so it reaches neither the database nor the engine directly. Like any LAN
+  # client it can reach what the host serves, such as Vite on 5173.
   browser: {}
 
 volumes:
   postgres-data: {}
-  browser-state: {}
   browser-profiles: {}

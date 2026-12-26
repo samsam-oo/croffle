@@ -8,17 +8,18 @@
  * Every proxied request reaches the engine from the same address (the
  * engine runs in Docker, behind its port published on 127.0.0.1:3000, and
  * sees a private Docker network address), so the engine's address policy
- * (ADR 0015) cannot tell clients apart and is applied here instead: a TCP
- * connection from anything but a loopback, private (RFC 1918), or
- * link-local IPv4 address is closed before it is read, for HTTP and
- * WebSocket alike. The proxy keeps `Host` and `Origin` for the engine's
- * same-origin check and adds no forwarding headers. Vite's host check
- * stays on and also covers the proxied WebSocket upgrades; CORS is off;
+ * (ADR 0015) cannot tell clients apart and is applied here instead, by the
+ * local network plugin of vite.config.ts: a TCP connection from anything
+ * but a loopback, private (RFC 1918), or link-local IPv4 address is closed
+ * before it is read, for HTTP and WebSocket alike. The proxy keeps `Host`
+ * and `Origin` for the engine's same-origin check and adds no forwarding
+ * headers. Vite's host check stays on and also covers the proxied
+ * WebSocket upgrades; CORS is off;
  * files are served only from this directory and the dependency store,
  * with Vite's default deny list (.env files, keys, .git).
  */
 
-import { BlockList, isIP } from "node:net";
+import { isIP } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -26,20 +27,6 @@ import { createServer } from "vite";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const engine = "http://127.0.0.1:3000";
-
-const local = new BlockList();
-local.addSubnet("127.0.0.0", 8);
-local.addSubnet("10.0.0.0", 8);
-local.addSubnet("172.16.0.0", 12);
-local.addSubnet("192.168.0.0", 16);
-local.addSubnet("169.254.0.0", 16);
-
-/** Whether `address` is a loopback, private, or link-local IPv4 address. */
-function isLocal(address) {
-  const family = isIP(address ?? "");
-  // IPv4-mapped IPv6 addresses match the IPv4 subnets.
-  return family !== 0 && local.check(address, family === 4 ? "ipv4" : "ipv6");
-}
 
 /**
  * Vite's default host check (IP literals, localhost, *.localhost), which
@@ -93,25 +80,12 @@ export async function startWeb() {
       },
     },
   });
-  server.httpServer.prependListener("connection", (socket) => {
-    if (!isLocal(socket.remoteAddress)) socket.destroy();
-  });
   try {
     await server.listen();
   } catch (error) {
     await server.close();
     throw error;
   }
-  // Leave out the addresses of public interfaces, which are refused.
-  const urls = server.resolvedUrls;
-  const shown = urls.network.map((url) => isLocal(new URL(url).hostname));
-  server.resolvedUrls = {
-    ...urls,
-    network: urls.network.filter((_, index) => shown[index]),
-    networkInterfaceNames: urls.networkInterfaceNames?.filter(
-      (_, index) => shown[index],
-    ),
-  };
   server.printUrls();
   return server;
 }
