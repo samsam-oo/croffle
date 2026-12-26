@@ -1,15 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="750" height="380" viewBox="0 0 750 380" font-family="Arial, Helvetica, sans-serif" fill="#352119">
-  <title>croffle — Imprint, Toast, Golden</title>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="480" height="344" viewBox="0 0 480 344" font-family="Arial, Helvetica, sans-serif" fill="#171717">
+  <title>croffle — 16D Imprint vs 16G Toast · 12°</title>
   <defs>
-    <linearGradient id="caramel" gradientUnits="userSpaceOnUse" x1="26" y1="10" x2="70" y2="86">
-      <stop stop-color="#F5B342"/>
-      <stop offset="0.5" stop-color="#E48A25"/>
-      <stop offset="1" stop-color="#BB571C"/>
-    </linearGradient>
-    <g id="tray">
-      <rect x="-90" width="180" height="48" rx="9" fill="#10142E"/>
-      <rect x="-23" y="10" width="46" height="28" rx="14" fill="#454A70"/>
-    </g>
     <g id="imprint" fill="none" stroke-width="8.5" stroke-linecap="round">
       <path d="
         M26 26.5 Q22 22.5 26 18.5 L32.5 12 Q36 8.5 39.5 12 L54 26.5
@@ -23,23 +14,18 @@
     </g>
     <use id="toast" xlink:href="#imprint" transform="rotate(12 48 48)"/>
   </defs>
-  <rect width="750" height="380" fill="#FCF7EB"/>
-  <g transform="translate(135 0)">
-    <text y="44" text-anchor="middle" font-size="18" font-weight="bold" fill="#806754"><tspan font-size="13" letter-spacing="1">16D</tspan> <tspan dx="4">Imprint</tspan></text>
-    <use xlink:href="#imprint" stroke="#352119" transform="translate(0 171) scale(2.261904761904762) translate(-48 -48)"/>
-    <use xlink:href="#tray" y="296"/>
-    <use xlink:href="#imprint" stroke="#FFFFFF" transform="translate(-9 311) scale(0.1875)"/>
+  <rect width="480" height="296" fill="#FFFFFF"/>
+  <rect y="296" width="480" height="48"/>
+  <g text-anchor="middle" font-size="18" font-weight="bold">
+    <text x="120" y="44"><tspan font-size="13" letter-spacing="1" fill="#666666">16D</tspan> <tspan dx="4">Imprint</tspan></text>
+    <text x="360" y="44"><tspan font-size="13" letter-spacing="1" fill="#666666">16G</tspan> <tspan dx="4">Toast · 12°</tspan></text>
   </g>
-  <g transform="translate(375 0)">
-    <text y="44" text-anchor="middle" font-size="18" font-weight="bold"><tspan font-size="13" letter-spacing="1" fill="#A05D2D">16G</tspan> <tspan dx="4">Toast · 12°</tspan></text>
-    <use xlink:href="#toast" stroke="#352119" transform="translate(0 171) scale(2.261904761904762) translate(-48 -48)"/>
-    <use xlink:href="#tray" y="296"/>
-    <use xlink:href="#toast" stroke="#FFFFFF" transform="translate(-9 311) scale(0.1875)"/>
+  <g stroke="#171717">
+    <use xlink:href="#imprint" transform="translate(120 171) scale(2.25) translate(-48 -48)"/>
+    <use xlink:href="#toast" transform="translate(360 171) scale(2.25) translate(-48 -48)"/>
   </g>
-  <g transform="translate(615 0)">
-    <text y="44" text-anchor="middle" font-size="18" font-weight="bold"><tspan font-size="13" letter-spacing="1" fill="#A05D2D">16G</tspan> <tspan dx="4">Golden</tspan></text>
-    <use xlink:href="#toast" stroke="url(#caramel)" transform="translate(0 171) scale(2.261904761904762) translate(-48 -48)"/>
-    <use xlink:href="#tray" y="296"/>
-    <use xlink:href="#toast" stroke="url(#caramel)" transform="translate(-9 311) scale(0.1875)"/>
+  <g stroke="#FFFFFF">
+    <use xlink:href="#imprint" transform="translate(111 311) scale(0.1875)"/>
+    <use xlink:href="#toast" transform="translate(351 311) scale(0.1875)"/>
   </g>
 </svg>
