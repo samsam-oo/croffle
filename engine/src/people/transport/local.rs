@@ -228,14 +228,36 @@ pub(super) async fn publish(
     Ok(())
 }
 
-async fn append(db: &mut PgConnection, local: &Local, msg: Message) -> Result<(), Fault> {
-    let Json(mut timeline): Json<Timeline> = sqlx::query_scalar(
+async fn current(db: &mut PgConnection, room: &str) -> Result<Timeline, Fault> {
+    let Json(timeline) = sqlx::query_scalar(
         "SELECT timeline FROM croffle.local_rooms WHERE id = $1 AND status = 'active' FOR UPDATE",
     )
-    .bind(&local.room.id)
-    .fetch_optional(&mut *db)
+    .bind(room)
+    .fetch_optional(db)
     .await?
     .ok_or(Fault::Conflict)?;
+    Ok(timeline)
+}
+
+/// A private app turn's bot already wrote the exact public question the
+/// device approved. Do not run another model over it. The caller holds the
+/// device, turn, both users and both grants through the commit of `chat`.
+pub(crate) async fn post_question(
+    db: &mut PgConnection,
+    room: &str,
+    author: &str,
+    target: String,
+    text: String,
+) -> Result<String, Fault> {
+    let timeline = current(db, room).await?;
+    let message = Message::question(author.to_owned(), Some(target), text, true)?;
+    let id = message.id.clone();
+    append_as(db, timeline, author, message).await?;
+    Ok(id)
+}
+
+async fn append(db: &mut PgConnection, local: &Local, msg: Message) -> Result<(), Fault> {
+    let timeline = current(db, &local.room.id).await?;
     // The member's policy epoch also changes on an edit to its grants.
     // A cached copy or in-flight model result can never authorize itself.
     sqlx::query_scalar::<_, i64>(
@@ -249,6 +271,15 @@ async fn append(db: &mut PgConnection, local: &Local, msg: Message) -> Result<()
     .fetch_optional(&mut *db)
     .await?
     .ok_or(Fault::Conflict)?;
+    append_as(db, timeline, &local.me, msg).await
+}
+
+async fn append_as(
+    db: &mut PgConnection,
+    mut timeline: Timeline,
+    author: &str,
+    msg: Message,
+) -> Result<(), Fault> {
     if msg.via_bot
         && let Some(target) = &msg.target
     {
@@ -264,12 +295,12 @@ async fn append(db: &mut PgConnection, local: &Local, msg: Message) -> Result<()
         )
         .bind(&timeline.id)
         .bind(target)
-        .bind(&local.me)
+        .bind(author)
         .fetch_optional(&mut *db)
         .await?
         .ok_or(Fault::Forbidden)?;
     }
-    if super::append(&mut timeline, &local.me, msg)? {
+    if super::append(&mut timeline, author, msg)? {
         for member in &mut timeline.members {
             member.allow_bots = false;
         }

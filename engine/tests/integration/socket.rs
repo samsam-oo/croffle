@@ -38,6 +38,7 @@ use crate::fakes::{self, Fakes, TOKEN_A, TOKEN_B};
 use crate::support::{self, Harness, TestDb, TestServer, request, request_with_body};
 
 mod accounts;
+mod friends_tools;
 
 /// Longest wait for one frame; covers the revocation poll.
 const WAIT: Duration = Duration::from_secs(15);

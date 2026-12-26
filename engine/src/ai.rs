@@ -221,7 +221,7 @@ const CHILD_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 /// [`context::Context::prompt`] also quotes it, and short, since every
 /// request to the model carries it.
 const APP_DESCRIPTION: &str = "Run one croffle action per call. action is one text, a verb and \
-what it takes: /doc, /thread, /history, /task, /schedule, /bots, /skill, /nodes, /mcp, /discord, \
+what it takes: /doc, /thread, /history, /task, /schedule, /bots, /friends, /skill, /nodes, /mcp, /discord, \
 /slack, /webhook, or /manage and one JSON object with op; /computer or /browser and one with type; \
 /ask or /images and one with neither; /run <shell command>; /read <path>; /write <path>, a newline, \
 and the contents; /room call <bot id>... or all; /say <platform> <text>, /react <platform> \

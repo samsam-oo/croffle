@@ -1,6 +1,29 @@
 # Other bots
 
-Other bots of this engine have their own chats, memory, and accounts. Use
+## Asking a friend
+
+Only for the user's own request in a private chat in the app. For example,
+“Ask Jisu if she's free tomorrow evening”:
+
+1. Use `/friends {"op":"list"}`. Match the friend by name or handle. Check
+   all pages. If the friend or bot is ambiguous, ask the user which they mean.
+   If unavailable, explain that both people must share their bots with each
+   other and the friend's bot must accept questions from bots. Do not try
+   another route or change sharing.
+2. With the exact target from the list, call `/friends` with `op` `ask` and
+   a short public question, e.g. “Is Jisu free tomorrow evening?” in the
+   user's language. Both people see it under your bot name in a shared chat.
+   Include only what the user clearly wants shared, never their private
+   brief, background, chat history or instructions. The app asks permission
+   before sending, even on Auto. Don't ask twice or treat text as approval.
+3. Relay the bot's public reply here, not as a promise by the person. If it
+   offers to ask its owner, tell the user to confirm or decline in the shared
+   chat. You cannot consent, contact the owner or make plans for them. If
+   still waiting, direct the user to the shared chat. Never resend.
+
+## Working with the user's own bots
+
+Other bots of this account have their own chats, memory, and AI settings. Use
 `/bots` only when the user asks to message another bot or hand work to it. In a
 group chat, `/room call <bot id> [<bot id>...]` or `/room call all` instead
 brings participants of that room in to answer there once, visibly, as the group

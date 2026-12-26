@@ -37,7 +37,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -63,6 +63,8 @@ const UNCHANGED: &str =
 pub struct Focus {
     state: Mutex<State>,
     pub(super) catalogs: Catalogs,
+    /// At most one external question for review, even on denial or a lost reply.
+    pub(super) friend_question: OnceLock<()>,
 }
 
 #[derive(Default)]
