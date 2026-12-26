@@ -1,186 +1,194 @@
 /**
- * Screenshots of the live view at the ends of a bot's steps, shown in the
- * chat once the user asks for them there. They are made on this device from
- * the pixels the open viewer already shows, live only in page memory, and
- * never reach the network, any storage, or the AI.
+ * The screenshots the bots of a chat were given as they worked, through the
+ * engine socket `GET /api/sessions/{id}/screenshots` (ADR 0086). The device
+ * key travels only in the first frame. After the engine's binary `ready`
+ * every message is one picture; the engine replays none, and they live only
+ * in the memory of this page.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-import { type Step, sameTarget } from "./lifecycle";
+import { picture } from "../browser/session";
+import { type Engine, PROTOCOL, authenticateFrame } from "../connection";
+import { isReady } from "./screen";
 
 /** Most screenshots kept; the oldest gives way to a new one. */
 export const MAX_SHOTS = 12;
-/** Longest side of a screenshot, in pixels. */
-const MAX_SIDE = 1280;
+/** Time to reach `ready` before an attempt counts as failed. */
+export const CONNECT_TIMEOUT_MS = 15_000;
+/** Wait before the second attempt; doubles for each one after it. */
+export const RETRY_BASE_MS = 1000;
+/**
+ * Attempts in a row before giving up, for an engine without this socket,
+ * until the chat or the page is shown again or the engine reconnects.
+ */
+export const MAX_ATTEMPTS = 3;
+/** Time a connection has to last for the attempts to count anew. */
+export const STEADY_MS = 30_000;
 
-/** The grid of brightness samples two pictures are compared by. */
-const COLUMNS = 32;
-const ROWS = 18;
-/** Difference in brightness, of 255, from which a sample changed. */
-const CHANGED = 16;
-/** Share of changed samples from which a picture is another one. */
-const DISTINCT = 0.05;
-/** Brightness, of 255, up to which every sample means no picture yet. */
-const BLACK = 8;
+/** Bytes before the picture: its cursor and its source. */
+const HEADER = 9;
+/** What a picture shows, by its source byte. */
+const TITLES = ["Computer", "Browser"] as const;
 
-/** What the live view showed when `Step` ended. */
-export interface Shot extends Step {
-  /** What the view was called: the node, for a browser after its bot. */
+const NONE: readonly Shot[] = [];
+
+/** A screenshot as the bot got it. */
+export interface Shot {
+  /** The `ai_tool` or `approval_requested` event of the action it is from. */
+  readonly cursor: bigint;
+  /** "Computer" or "Browser". */
   readonly title: string;
-  /** When it was taken, in `Date.now()` time. */
-  readonly time: number;
-  /** A JPEG `data:` URL; the app's policy allows no `blob:` picture. */
+  /** A `data:` URL; the app's policy allows no `blob:` picture. */
   readonly url: string;
-  /** Its brightness samples, to tell the next one apart. */
-  readonly look: Uint8Array;
 }
 
-/** The brightness samples of `picture`, or null where it cannot be read. */
-function lookOf(picture: HTMLCanvasElement): Uint8Array | null {
-  const grid = document.createElement("canvas");
-  grid.width = COLUMNS;
-  grid.height = ROWS;
-  const context = grid.getContext("2d", { willReadFrequently: true });
-  if (context === null) {
+/** The message `data` with its picture, or null when it is none. */
+function parse(
+  data: unknown,
+): (Omit<Shot, "url"> & { readonly image: Blob }) | null {
+  if (!(data instanceof ArrayBuffer) || data.byteLength < HEADER) {
     return null;
   }
-  context.imageSmoothingQuality = "high";
-  context.drawImage(picture, 0, 0, COLUMNS, ROWS);
-  const { data } = context.getImageData(0, 0, COLUMNS, ROWS);
-  const look = new Uint8Array(COLUMNS * ROWS);
-  for (let index = 0; index < look.length; index += 1) {
-    const at = index * 4;
-    look[index] =
-      ((data[at] ?? 0) * 54 +
-        (data[at + 1] ?? 0) * 183 +
-        (data[at + 2] ?? 0) * 19) >>
-      8;
-  }
-  return look;
+  const header = new DataView(data, 0, HEADER);
+  const cursor = header.getBigInt64(0);
+  const title = TITLES[header.getUint8(8)];
+  const image = picture(new Uint8Array(data, HEADER));
+  return cursor <= 0n || title === undefined || image === null
+    ? null
+    : { cursor, title, image };
 }
 
-function distinct(one: Uint8Array, other: Uint8Array): boolean {
-  let changed = 0;
-  one.forEach((value, index) => {
-    if (Math.abs(value - (other[index] ?? 0)) >= CHANGED) {
-      changed += 1;
+/**
+ * Hands each new screenshot of the chat `sessionId` to `onShot` until the
+ * returned function is called. It is connected only while the page is
+ * visible.
+ */
+function watch(
+  sessionId: bigint,
+  deviceKey: string,
+  onShot: (shot: Shot) => void,
+): () => void {
+  const url = new URL(
+    `/api/sessions/${String(sessionId)}/screenshots`,
+    window.location.href,
+  );
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  let socket: WebSocket | null = null;
+  /** Ends the attempt under way, or starts the next one. */
+  let timer: number | undefined;
+  let failures = 0;
+
+  const close = () => {
+    window.clearTimeout(timer);
+    if (socket !== null) {
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onclose = null;
+      socket.close();
+      socket = null;
     }
-  });
-  return changed >= one.length * DISTINCT;
-}
-
-/** A copy of `source` that is not black and looks like none of `seen`. */
-function take(
-  source: HTMLCanvasElement,
-  seen: readonly Shot[],
-): Pick<Shot, "url" | "look"> | null {
-  if (source.width === 0 || source.height === 0) {
-    return null;
-  }
-  const scale = Math.min(1, MAX_SIDE / Math.max(source.width, source.height));
-  const picture = document.createElement("canvas");
-  picture.width = Math.max(1, Math.round(source.width * scale));
-  picture.height = Math.max(1, Math.round(source.height * scale));
-  const context = picture.getContext("2d");
-  if (context === null) {
-    return null;
-  }
-  context.imageSmoothingQuality = "high";
-  context.drawImage(source, 0, 0, picture.width, picture.height);
-  const look = lookOf(picture);
-  if (
-    look === null ||
-    look.every((value) => value < BLACK) ||
-    !seen.every((shot) => distinct(look, shot.look))
-  ) {
-    return null;
-  }
-  return { url: picture.toDataURL("image/jpeg", 0.8), look };
-}
-
-interface Snapshot {
-  /** The user asked for screenshots; off until then. */
-  readonly on: boolean;
-  /** Steps up to this cursor get no screenshot any more. */
-  readonly after: bigint;
-  /** Oldest first. */
-  readonly shots: readonly Shot[];
-}
-
-const OFF: Snapshot = { on: false, after: 0n, shots: [] };
-
-/** The step screenshots of one chat, and whether the user wants any. */
-export class StepShots {
-  readonly #listeners = new Set<() => void>();
-  #snapshot = OFF;
-
-  readonly get = (): Snapshot => this.#snapshot;
-
-  readonly subscribe = (listener: () => void): (() => void) => {
-    this.#listeners.add(listener);
-    return () => {
-      this.#listeners.delete(listener);
-    };
   };
 
-  /** Turns them on for the steps that end after `cursor`. */
-  start(cursor: bigint) {
-    this.#update({ on: true, after: cursor, shots: [] });
-  }
+  const open = () => {
+    const current = new WebSocket(url.href, PROTOCOL);
+    socket = current;
+    let readyAt: number | null = null;
 
-  /** Turns them off and drops every one taken. */
-  clear() {
-    if (this.#snapshot !== OFF) {
-      this.#update(OFF);
-    }
-  }
+    const lost = () => {
+      close();
+      if (readyAt !== null && Date.now() - readyAt >= STEADY_MS) {
+        failures = 0;
+      }
+      failures += 1;
+      if (failures < MAX_ATTEMPTS) {
+        timer = window.setTimeout(open, RETRY_BASE_MS * 2 ** (failures - 1));
+      }
+    };
 
-  /**
-   * Ends the wait for a picture of `step`: keeps a copy of `picture` if it
-   * shows something new in its turn. Null, or a page out of sight, leaves
-   * the step without one for good.
-   */
-  settle(step: Step, title: string, picture: HTMLCanvasElement | null) {
-    const { on, after, shots } = this.#snapshot;
-    if (!on || step.cursor <= after) {
-      return;
-    }
-    const taken =
-      picture === null || document.visibilityState === "hidden"
-        ? null
-        : take(
-            picture,
-            shots.filter(
-              ({ turn, target }) =>
-                turn === step.turn && sameTarget(target, step.target),
-            ),
-          );
-    this.#update({
-      on,
-      after: step.cursor,
-      shots:
-        taken === null
-          ? shots
-          : [
-              ...shots.slice(1 - MAX_SHOTS),
-              { ...step, ...taken, title, time: Date.now() },
-            ],
-    });
-  }
+    timer = window.setTimeout(lost, CONNECT_TIMEOUT_MS);
+    current.binaryType = "arraybuffer";
+    current.onopen = () => {
+      current.send(authenticateFrame(deviceKey, 0n));
+    };
+    current.onmessage = ({ data }: MessageEvent<unknown>) => {
+      if (readyAt === null) {
+        if (isReady(data)) {
+          window.clearTimeout(timer);
+          readyAt = Date.now();
+        } else {
+          lost();
+        }
+        return;
+      }
+      const shot = parse(data);
+      if (shot === null) {
+        // Not what this page speaks; another attempt would not change it.
+        close();
+        return;
+      }
+      const { cursor, title, image } = shot;
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (socket === current && typeof reader.result === "string") {
+          onShot({ cursor, title, url: reader.result });
+        }
+      };
+      reader.readAsDataURL(image);
+    };
+    current.onclose = lost;
+  };
 
-  #update(next: Snapshot) {
-    this.#snapshot = next;
-    for (const listener of this.#listeners) {
-      listener();
+  const follow = () => {
+    close();
+    failures = 0;
+    if (document.visibilityState !== "hidden") {
+      open();
     }
-  }
+  };
+  follow();
+  document.addEventListener("visibilitychange", follow);
+  return () => {
+    document.removeEventListener("visibilitychange", follow);
+    close();
+  };
 }
 
-/** The step screenshots of `scope`; another scope starts over, turned off. */
-export function useStepShots(scope: string): StepShots {
-  const [held, setHeld] = useState(() => ({ scope, shots: new StepShots() }));
+/** `shots` with `shot`, in the order of their events; only the newest stay. */
+function keep(shots: readonly Shot[], shot: Shot): readonly Shot[] {
+  return [...shots.filter(({ cursor }) => cursor !== shot.cursor), shot]
+    .sort((one, other) => (one.cursor < other.cursor ? -1 : 1))
+    .slice(-MAX_SHOTS);
+}
+
+/**
+ * The newest screenshots the bots of the chat `sessionId` got while it was
+ * open here, oldest first. Another chat, device, or event log starts over;
+ * a lost connection or a hidden page only misses new ones.
+ */
+export function useScreenshots(
+  engine: Engine,
+  sessionId: bigint,
+): readonly Shot[] {
+  const { key, status } = engine;
+  const scope = [key, engine.log ?? 0, sessionId].join(":");
+  const [held, setHeld] = useState({ scope, shots: NONE });
   if (held.scope !== scope) {
-    setHeld({ scope, shots: new StepShots() });
+    setHeld({ scope, shots: NONE });
   }
+  const watching = status === "online" && key !== "" && sessionId > 0n;
+
+  useEffect(() => {
+    if (!watching) {
+      return;
+    }
+    return watch(sessionId, key, (shot) => {
+      setHeld((current) =>
+        current.scope === scope
+          ? { scope, shots: keep(current.shots, shot) }
+          : current,
+      );
+    });
+  }, [watching, sessionId, key, scope]);
+
   return held.shots;
 }
