@@ -44,6 +44,13 @@
   accounts and then the chosen account's models, a model picked there
   runs on that account alone, and the header no longer reads "Not
   connected". The text below is unchanged.
+- Superseded in part by:
+  [0092](0092-default-model-in-settings-and-for-a-new-bot.md) (proposed):
+  the Connect AI card and quick switch in items 2 and 8 are removed; a
+  bot's account is chosen in Settings or when the bot is created.
+- Amended in part by: [0105](0105-custom-select-menus.md) (proposed): the
+  model select of item 7 is no longer native but opens croffle's own
+  menu.
 
 ## Context
 

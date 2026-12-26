@@ -83,6 +83,12 @@
   direction on item 4; the switch itself is unchanged. The "Getting
   started" hint stays, and the open question about storing the success
   message now concerns only the hint. The text below is unchanged.
+- Superseded in part by (2026-12-22):
+  [0092](0092-default-model-in-settings-and-for-a-new-bot.md) (proposed),
+  after the user asked to remove the "Connect AI" screen: the card of
+  item 1, the quick switch that was left of item 5, and the "Getting
+  started" hint of item 6 are gone, and a chat without an answering
+  account points to Settings. The text below is unchanged.
 
 ## Context
 
