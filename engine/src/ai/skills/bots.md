@@ -6,7 +6,7 @@ Only for the user's own request in a private chat in the app. For example,
 “Ask Jisu if she's free tomorrow evening”:
 
 1. Use `/friends {"op":"list"}`. Match the friend by name or handle. Check
-   all pages. If the friend or bot is ambiguous, ask the user which they mean.
+   all pages. If the friend or bot is ambiguous, use `/ask` to clarify which.
    If unavailable, explain that both people must share their bots with each
    other and the friend's bot must accept questions from bots. Do not try
    another route or change sharing.

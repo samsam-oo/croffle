@@ -86,7 +86,7 @@ static TOPICS: [Topic; 14] = [
     ),
     topic!(
         "ask",
-        "Ask the user questions on a card with /ask.",
+        "Ask the user with /ask and keep lasting preferences from answers.",
         [schema::HELP]
     ),
     topic!(

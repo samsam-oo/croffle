@@ -2,8 +2,8 @@
 //! as paired devices send it: the turn that asked, and it alone, gets the
 //! first valid answer of any device; what is refused leaves the card open;
 //! cancelled, expired, and interrupted cards take no more answers; an
-//! automatic turn cannot ask; and only answers the user chose to have
-//! remembered are kept, never those of a group. The same over the CLIs is
+//! automatic turn cannot ask; and only the same private turn can select
+//! answers to keep, never those of a group. The same over the CLIs is
 //! in `ai/asking.rs`. Nested in [`super`] for its [`Setup`].
 
 use super::*;
@@ -18,6 +18,10 @@ const SLACK: i64 = 1000;
 
 fn action(prompt: &Value) -> String {
     format!("/ask {prompt}")
+}
+
+fn remember(id: &str, questions: &[&str]) -> String {
+    action(&json!({ "op": "remember", "request_id": id, "questions": questions }))
 }
 
 fn bearer(key: &str) -> String {
@@ -244,7 +248,7 @@ async fn a_mixed_answer_reaches_the_turn_and_only_a_summary_is_kept() {
     assert_eq!(shown["session_id"], json!(setup.session.to_string()));
     assert_eq!(shown["bot_id"], json!(setup.bot.to_string()));
     assert_eq!(shown["turn"], json!(setup.turn.to_string()));
-    assert_eq!(shown["can_remember"], json!(true));
+    assert!(shown.get("can_remember").is_none());
     let expires = shown["expires_at_ms"].as_i64().expect("expiry");
     assert!(
         (before + DEFAULT_WAIT - SLACK..=after + DEFAULT_WAIT + SLACK).contains(&expires),
@@ -292,11 +296,13 @@ async fn a_mixed_answer_reaches_the_turn_and_only_a_summary_is_kept() {
         .await
         .expect("count approvals");
     assert_eq!(approvals, 0);
-    assert!(remembered(&setup).await.is_empty(), "nobody asked for that");
+    assert!(remembered(&setup).await.is_empty());
 
     // The answers go with the turn; the card stays answered.
     setup.expire(setup.turn).await;
     assert_eq!(stored(&setup, &id).await, ("answered".to_owned(), None));
+    let gone = setup.execute(&remember(&id, &["rhythm"])).await;
+    assert_eq!(gone, Err(Fault::Invalid));
     assert_eq!(resolved(&setup, &id).await, record);
     setup.harness.finish().await;
 }
@@ -320,11 +326,9 @@ async fn the_first_of_two_devices_answers() {
     let won = if first.status == 200 { &daily } else { &weekly };
     assert_eq!(card.result().await, *won);
 
-    // Too late for another answer, a cancellation, or a memory.
-    let mut late = weekly.clone();
-    late["remember"] = json!(["rhythm"]);
+    // Too late for another answer or a cancellation.
     let cancel = json!({ "request_id": id, "status": "cancelled" });
-    for body in [&daily, &weekly, &late, &cancel] {
+    for body in [&daily, &weekly, &cancel] {
         let response = post(&setup, &setup.other.key, body).await;
         assert_eq!(response.status, 409, "{response:?}");
     }
@@ -410,13 +414,9 @@ async fn a_refused_answer_leaves_the_card_open() {
     ];
     for (field, value) in [
         ("session_id", json!(setup.session)),
-        ("remember", json!("rhythm")),
-        ("remember", json!(["stranger"])),
-        ("remember", json!(["rhythm", "rhythm"])),
-        // Nothing the user said is there to remember, and never a file.
-        ("remember", json!(["notes"])),
-        ("remember", json!(["color"])),
-        ("remember", json!(["list"])),
+        // Even a valid answer cannot opt into storage on the device.
+        ("remember", json!(["rhythm"])),
+        ("remember", json!([])),
     ] {
         let mut body = whole.clone();
         body[field] = value;
@@ -482,6 +482,8 @@ async fn cancelled_and_expired_cards_are_no_answers() {
     let record = resolved(&setup, &id).await;
     let closed = |id: &str, status: &str| json!({ "request_id": id, "status": status, "title": "Report", "summary": "" });
     assert_eq!(record, closed(&id, "cancelled"));
+    let cancelled = setup.execute(&remember(&id, &["rhythm"])).await;
+    assert_eq!(cancelled, Err(Fault::Invalid));
 
     // The same turn may ask again; the recommendation never stands in for
     // an answer that does not come.
@@ -495,6 +497,9 @@ async fn cancelled_and_expired_cards_are_no_answers() {
     let response = post(&setup, &setup.other.key, &late).await;
     assert_eq!(response.status, 409, "{response:?}");
     assert_eq!(resolved(&setup, &id).await, closed(&id, "expired"));
+    let expired = setup.execute(&remember(&id, &["rhythm"])).await;
+    assert_eq!(expired, Err(Fault::Invalid));
+    assert!(remembered(&setup).await.is_empty());
     assert!(open(&setup).await.is_empty());
 
     let asked = cards(&setup).await;
@@ -514,6 +519,8 @@ async fn cancelled_and_expired_cards_are_no_answers() {
 async fn a_waiting_card_holds_up_no_other_call_but_a_second_card() {
     let setup = Setup::start().await;
     let card = Card::new(&setup, &pick()).await;
+    let pending = setup.execute(&remember(&card.id, &["rhythm"])).await;
+    assert_eq!(pending, Err(Fault::Invalid));
     let second = setup.execute(&action(&form())).await.expect("told so");
     assert!(second.starts_with("error: conflict"), "{second}");
     let task = setup.execute(r#"/task {"op":"list"}"#).await;
@@ -645,7 +652,7 @@ async fn cards_of_a_group_and_a_direct_chat_stay_apart() {
     let by_lead = Card::of(&setup, (lead, group, turns[0]), &pick()).await;
     let by_member = Card::of(&setup, (member, group, turns[1]), &pick()).await;
     let alone = Card::of(&setup, (member, direct, direct_turn), &pick()).await;
-    let mut shown: Vec<(Value, Value, Value, Value)> = open(&setup)
+    let mut shown: Vec<(Value, Value, Value)> = open(&setup)
         .await
         .into_iter()
         .map(|card| {
@@ -653,33 +660,24 @@ async fn cards_of_a_group_and_a_direct_chat_stay_apart() {
                 card["session_id"].clone(),
                 card["bot_id"].clone(),
                 card["request_id"].clone(),
-                card["can_remember"].clone(),
             )
         })
         .collect();
-    let card = |session: i64, bot: i64, card: &Card, keep: bool| {
+    let card = |session: i64, bot: i64, card: &Card| {
         (
             json!(session.to_string()),
             json!(bot.to_string()),
             json!(card.id),
-            json!(keep),
         )
     };
     let mut expected = vec![
-        card(group, lead, &by_lead, false),
-        card(group, member, &by_member, false),
-        card(direct, member, &alone, true),
+        card(group, lead, &by_lead),
+        card(group, member, &by_member),
+        card(direct, member, &alone),
     ];
     shown.sort_by_key(|card| card.2.to_string());
     expected.sort_by_key(|card| card.2.to_string());
     assert_eq!(shown, expected);
-
-    // What is said in a group is not kept for later.
-    let mut answer = by_member.answer(&picked("daily"));
-    answer["remember"] = json!(["rhythm"]);
-    let refused = post(&setup, device, &answer).await;
-    assert_eq!(refused.status, 400, "{refused:?}");
-    assert!(!by_member.call.is_finished());
 
     // The lead's turn ends first, unanswered.
     let id = by_lead.id.clone();
@@ -708,6 +706,12 @@ async fn cards_of_a_group_and_a_direct_chat_stay_apart() {
     let id = by_member.id.clone();
     let answer = by_member.answer(&picked("daily"));
     assert_eq!(by_member.settle(&setup, &answer).await, answer);
+    // Neither the group nor this same bot in its own chat can save it.
+    let save = remember(&id, &["rhythm"]);
+    let here = setup.spawn_in(member, group, turns[1], &save);
+    assert_eq!(finished(here).await, Err(Fault::Forbidden));
+    let elsewhere = setup.spawn_in(member, direct, direct_turn, &save);
+    assert_eq!(finished(elsewhere).await, Err(Fault::Invalid));
     assert!(!alone.call.is_finished());
     assert!(
         events(&setup, &id)
@@ -736,9 +740,11 @@ async fn an_automatic_turn_cannot_ask() {
         let cursor = appended(&setup, setup.session, cause, "Look at the build.").await;
         let turn = appended(&setup, setup.session, "ai_started", &cursor.to_string()).await;
         setup.update(turn, false, HOUR).await;
-        let told = finished(setup.spawn(turn, &action(&pick()))).await;
-        let told = told.expect("told what to do instead");
-        assert!(told.starts_with("error: forbidden"), "{cause}: {told}");
+        for call in [action(&pick()), remember(&"0".repeat(32), &["rhythm"])] {
+            let told = finished(setup.spawn(turn, &call)).await;
+            let told = told.expect("told what to do instead");
+            assert!(told.starts_with("error: forbidden"), "{cause}: {told}");
+        }
     }
     // A queued message is the user's, though its turn names it too.
     let cursor = appended(&setup, setup.session, "user", "And the docs?").await;
@@ -898,31 +904,48 @@ async fn pictures_and_bots_to_choose_from_are_real() {
     setup.harness.finish().await;
 }
 
-/// Only the answers the user picks are kept, for the bot that asked, and a
-/// new answer to the same question replaces the old one.
+/// The model selects by ID after the answer. No extra event or card is
+/// created, and another selection of the same question replaces its answer.
 #[tokio::test]
-async fn only_answers_marked_to_remember_are_kept() {
+async fn only_answers_the_asking_turn_selects_are_kept() {
     let setup = Setup::start().await;
     let card = Card::new(&setup, &form()).await;
-    let mut answer = card.answer(&filled());
-    answer["remember"] = json!(["rhythm"]);
+    let answer = card.answer(&filled());
     let result = card.settle(&setup, &answer).await;
-    assert_eq!(result["answers"], filled());
-    assert_eq!(result["status"], "answered");
+    assert_eq!(result, answer);
+    assert!(remembered(&setup).await.is_empty());
+
+    let id = result["request_id"].as_str().expect("request ID");
+    let log = setup.log().await;
+    let saved = setup.execute(&remember(id, &["rhythm"])).await;
+    assert_eq!(saved.as_deref(), Ok(r#"{"ok":true}"#));
+    assert_eq!(setup.log().await, log);
+    assert_eq!(cards(&setup).await, 1);
     let kept = remembered(&setup).await;
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!((kept[0].0, kept[0].1.as_str()), (setup.bot, "How often?"));
     assert!(kept[0].2.contains("Once a week"), "{kept:?}");
 
     let card = Card::new(&setup, &form()).await;
-    let mut answer = card.answer(&with(filled(), "rhythm", picked("daily")["rhythm"].clone()));
-    answer["remember"] = json!(["rhythm"]);
-    card.settle(&setup, &answer).await;
+    let answer = card.answer(&with(filled(), "rhythm", picked("daily")["rhythm"].clone()));
+    let result = card.settle(&setup, &answer).await;
+    let id = result["request_id"].as_str().expect("request ID");
+    let saved = setup.execute(&remember(id, &["rhythm", "budget"])).await;
+    assert_eq!(saved.as_deref(), Ok(r#"{"ok":true}"#));
     let kept = remembered(&setup).await;
-    assert_eq!(kept.len(), 1, "{kept:?}");
-    assert!(kept[0].2.contains("Every day"), "{kept:?}");
+    assert_eq!(
+        kept,
+        [
+            (setup.bot, "Budget?".to_owned(), r#""120 EUR""#.to_owned()),
+            (
+                setup.bot,
+                "How often?".to_owned(),
+                r#""Every day""#.to_owned()
+            ),
+        ]
+    );
 
-    // Without the mark a different answer changes nothing.
+    // Without a selection a different answer changes nothing.
     let card = Card::new(&setup, &form()).await;
     let answer = card.answer(&filled());
     card.settle(&setup, &answer).await;
@@ -933,6 +956,107 @@ async fn only_answers_marked_to_remember_are_kept() {
     send(&setup, MODES, Some(&setup.other.key), &forget)
         .await
         .assert_json(200, r#"{"ok":true}"#);
+    assert!(remembered(&setup).await.is_empty());
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn an_invalid_selection_neither_opens_a_card_nor_saves_a_partial_answer() {
+    let setup = Setup::start().await;
+    let mut prompt = form();
+    prompt["questions"]
+        .as_array_mut()
+        .expect("questions")
+        .push(json!({ "id": "long", "title": "Details?", "type": "textarea" }));
+    let card = Card::new(&setup, &prompt).await;
+    let mut answers = filled();
+    answers["long"] = json!({ "state": "answered", "value": "한".repeat(700) });
+    let answer = card.answer(&answers);
+    let result = card.settle(&setup, &answer).await;
+    let id = result["request_id"].as_str().expect("request ID");
+    let log = setup.log().await;
+
+    // Duplicate, unknown, skipped, hidden, delegated, file, and over 2 KiB.
+    for bad in ["rhythm", "unknown", "notes", "why", "color", "list", "long"] {
+        let refused = setup.execute(&remember(id, &["rhythm", bad])).await;
+        assert_eq!(refused, Err(Fault::Invalid), "{bad}");
+    }
+    let selection = json!({ "op": "remember", "request_id": id, "questions": ["rhythm"] });
+    for (field, value) in [
+        ("answers", picked("daily")),
+        ("bot_id", json!(setup.bot)),
+        ("session_id", json!(setup.session)),
+        ("turn", json!(setup.turn)),
+        ("request_id", json!("0".repeat(32))),
+        ("request_id", json!("none")),
+        ("op", json!("save")),
+        ("questions", json!([])),
+        ("questions", json!("rhythm")),
+        ("questions", json!([{"id":"rhythm", "option":"daily"}])),
+    ] {
+        let mut invalid = selection.clone();
+        invalid[field] = value;
+        let refused = setup.execute(&action(&invalid)).await;
+        assert_eq!(refused, Err(Fault::Invalid), "{invalid}");
+    }
+    let twice = format!(
+        r#"/ask {{"op":"remember","request_id":"{id}","questions":[],"questions":["rhythm"]}}"#
+    );
+    assert_eq!(setup.execute(&twice).await, Err(Fault::Invalid));
+    // An operation with even a complete prompt is not a new question.
+    for op in [json!("remember"), json!("save"), Value::Null] {
+        let mut invalid = pick();
+        invalid["op"] = op;
+        let refused = finished(setup.spawn(setup.turn, &action(&invalid))).await;
+        assert_eq!(refused, Err(Fault::Invalid), "{invalid}");
+    }
+    assert!(remembered(&setup).await.is_empty());
+    assert_eq!(setup.log().await, log);
+    assert_eq!(cards(&setup).await, 1);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn remembering_requires_the_original_device_bot_and_live_turn() {
+    let setup = Setup::start().await;
+    let card = Card::new(&setup, &pick()).await;
+    let save = remember(&card.id, &["rhythm"]);
+    let answer = card.answer(&picked("weekly"));
+    assert_eq!(card.settle(&setup, &answer).await, answer);
+
+    // The other device supplied the answer, not the request.
+    let mut context = setup.context();
+    context.device = setup.other.id;
+    let refused = tools::execute(&context, &setup.focus, &save).await;
+    assert!(matches!(refused, Err(Fault::Invalid)));
+    let (bot, session, turn) = setup.chat_of("Another").await;
+    let elsewhere = finished(setup.spawn_in(bot, session, turn, &save)).await;
+    assert_eq!(elsewhere, Err(Fault::Invalid));
+
+    setup.update(setup.turn, true, HOUR).await;
+    assert_eq!(setup.execute(&save).await, Err(Fault::Conflict));
+    setup.update(setup.turn, false, -1.0).await;
+    assert_eq!(setup.execute(&save).await, Err(Fault::Conflict));
+
+    // Even while the answer still exists, the next turn cannot select it.
+    let next = appended(&setup, setup.session, "ai_started", "").await;
+    setup.update(next, false, HOUR).await;
+    assert_eq!(setup.execute(&save).await, Err(Fault::Conflict));
+    assert_eq!(
+        finished(setup.spawn(next, &save)).await,
+        Err(Fault::Invalid)
+    );
+
+    let card = Card::of(&setup, (setup.bot, setup.session, next), &pick()).await;
+    let save = remember(&card.id, &["rhythm"]);
+    let answer = card.answer(&picked("daily"));
+    assert_eq!(card.settle(&setup, &answer).await, answer);
+    Auth::new(setup.pool().clone())
+        .revoke(setup.device.id)
+        .await
+        .expect("revoke the requesting device");
+    let revoked = finished(setup.spawn(next, &save)).await;
+    assert_eq!(revoked, Err(Fault::Unauthorized));
     assert!(remembered(&setup).await.is_empty());
     setup.harness.finish().await;
 }

@@ -20,21 +20,21 @@
 //! - `cancelled` when the user stops the turn, and `interrupted` when the
 //!   turn ends any other way, an engine restart included ([`end`]).
 //!
-//! The answers stay in the row until the turn ends, for the waiting call
-//! alone: they may hold a file. Events carry only the summary.
+//! The answers stay in the row until the turn ends: they may hold a file.
+//! Events carry only the summary. In a private app chat the same turn may
+//! then use `/ask {"op":"remember","request_id":…,"questions":[…]}` to
+//! keep selected answers as preferences, without showing another card.
 //!
 //! - `GET /api/asking` answers `{"requests":[{"request_id","session_id",
-//!   "bot_id","turn","expires_at_ms","prompt","can_remember"}]}`, the open
-//!   cards of running turns, oldest first, IDs as decimal strings.
+//!   "bot_id","turn","expires_at_ms","prompt"}]}`, the open cards of
+//!   running turns, oldest first, IDs as strings.
 //! - `POST /api/asking` takes `{"request_id","status":"answered",
-//!   "answers":{…},"remember"?:["<question id>",…]}` or
+//!   "answers":{…}}` or
 //!   `{"request_id","status":"cancelled"}` and answers `{"ok":true}`. An
 //!   unknown ID or a malformed response is `invalid` and leaves the card
 //!   open; a card that closed or whose turn ended is `conflict`.
 //!
 //! Both need `Authorization: Bearer <key>` of any active device.
-
-use std::collections::HashSet;
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -93,13 +93,15 @@ pub(crate) fn split(action: &str) -> Option<&str> {
     (verb == "/ask").then_some(body)
 }
 
-/// Shows the card of `body` in the turn's chat and waits until it closes;
+/// Remembers selected answers to an earlier card and answers `{"ok":true}`, or
+/// shows the card of `body` in the turn's chat and waits until it closes;
 /// answers `{"request_id","status"}`, with `answers` once answered, or a
 /// text that starts with `error: ` when no card may be shown.
 ///
-/// Faults: `Invalid` for a malformed or credential-shaped prompt, `Limited`
-/// for one too large, `Conflict` once the turn is no longer running, and
-/// `Unauthorized` for a revoked device.
+/// Faults: `Invalid` for a malformed or credential-shaped request or an
+/// ineligible answer, `Limited` for a request too large, `Forbidden` for
+/// remembering outside a private chat, `Conflict` once the turn is no
+/// longer running, and `Unauthorized` for a revoked device.
 pub(super) async fn execute(context: &Context<'_>, body: &str) -> Result<String, Fault> {
     if body.len() > MAX_JSON_ACTION || body.contains('\0') {
         return Err(Fault::Invalid);
@@ -109,7 +111,20 @@ pub(super) async fn execute(context: &Context<'_>, body: &str) -> Result<String,
     if !attended(context).await? {
         return Ok(UNATTENDED.to_owned());
     }
-    let prompt = schema::prepare(context, body).await?;
+    let mut fields = schema::decode(body)?;
+    if let Some(op) = fields.remove("op") {
+        if op != "remember" {
+            return Err(Fault::Invalid);
+        }
+        let request = request_id(&mut fields)?;
+        let questions = schema::selection(fields.remove("questions").ok_or(Fault::Invalid)?)?;
+        if !fields.is_empty() {
+            return Err(Fault::Invalid);
+        }
+        remember(context, &request, &questions).await?;
+        return Ok(r#"{"ok":true}"#.to_owned());
+    }
+    let prompt = schema::prepare(context, fields).await?;
     // Subscribe before asking so that no answer is missed.
     let mut wakes = context.events.subscribe();
     let mut subscribed = true;
@@ -164,6 +179,39 @@ async fn attended(context: &Context<'_>) -> Result<bool, Fault> {
         Err(Fault::Forbidden) => Ok(false),
         Err(fault) => Err(fault),
     }
+}
+
+/// Only the requesting turn may select answers, and only from the validated
+/// submission still held for that turn. Never take answer content from the AI.
+async fn remember(context: &Context<'_>, request: &str, questions: &[String]) -> Result<(), Fault> {
+    let mut tx = context.pool.begin().await?;
+    schedule::lock_devices(&mut tx, &[context.device]).await?;
+    running(&mut *tx, context).await?;
+    if !preferences::eligible(&mut *tx, context.session).await? {
+        return Err(Fault::Forbidden);
+    }
+    // Serialize saves for this bot so concurrent chats respect the same cap.
+    let (prompt, answers): (String, String) = sqlx::query_as(
+        "SELECT a.prompt, a.answers FROM croffle.asking a \
+         JOIN croffle.bots b ON b.id = a.bot_id \
+         WHERE a.request_id = $1 AND a.session_id = $2 AND a.bot_id = $3 \
+           AND a.turn = $4 AND a.requested_by = $5 \
+           AND a.status = 'answered' AND a.answers IS NOT NULL \
+         FOR NO KEY UPDATE OF b",
+    )
+    .bind(request)
+    .bind(context.session)
+    .bind(context.bot)
+    .bind(context.turn)
+    .bind(context.device)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Fault::Invalid)?;
+    let prompt = serde_json::from_str(&prompt).map_err(|_| Fault::Unavailable)?;
+    let answers = serde_json::from_str(&answers).map_err(|_| Fault::Unavailable)?;
+    preferences::remember(&mut tx, context.bot, &prompt, &answers, questions).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Stores the card of `prompt` with its `ask_requested` event and answers
@@ -327,7 +375,6 @@ struct View {
     turn: String,
     expires_at_ms: i64,
     prompt: Value,
-    can_remember: bool,
 }
 
 /// `GET /api/asking`.
@@ -364,7 +411,6 @@ async fn overview(pool: &PgPool) -> Result<Overview, Fault> {
             turn: turn.to_string(),
             expires_at_ms,
             prompt: serde_json::from_str(&prompt).map_err(|_| Fault::Unavailable)?,
-            can_remember: preferences::eligible(pool, session).await?,
         });
     }
     Ok(Overview { requests })
@@ -384,8 +430,6 @@ struct Answers {
     given: Value,
     /// `given` as compact JSON.
     text: String,
-    /// The questions whose answers the bot should keep.
-    remember: Vec<String>,
 }
 
 impl Submission {
@@ -395,11 +439,7 @@ impl Submission {
         let Ok(Unique(Value::Object(mut body))) = serde_json::from_slice(body) else {
             return Err(Fault::Invalid);
         };
-        let request = string(&mut body, "request_id")?;
-        let hex = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
-        if request.len() != 2 * ID_BYTES || !request.bytes().all(hex) {
-            return Err(Fault::Invalid);
-        }
+        let request = request_id(&mut body)?;
         let answers = match string(&mut body, "status")?.as_str() {
             CANCELLED => None,
             ANSWERED => Some(Answers::take(&mut body)?),
@@ -417,29 +457,23 @@ impl Answers {
         let Some(Value::Object(given)) = body.remove("answers") else {
             return Err(Fault::Invalid);
         };
-        let remember: Vec<String> = match body.remove("remember") {
-            None => Vec::new(),
-            Some(ids) => serde_json::from_value(ids).map_err(|_| Fault::Invalid)?,
-        };
-        let mut seen = HashSet::new();
-        let kept = remember.iter().all(|id| {
-            seen.insert(id.as_str())
-                && given
-                    .get(id)
-                    .is_some_and(|answer| answer["state"] == ANSWERED)
-        });
         let given = Value::Object(given);
         let text = given.to_string();
-        if !kept || text.len() > MAX_ANSWERS {
+        if text.len() > MAX_ANSWERS {
             return Err(Fault::Invalid);
         }
         guard::check(&text)?;
-        Ok(Self {
-            given,
-            text,
-            remember,
-        })
+        Ok(Self { given, text })
     }
+}
+
+fn request_id(body: &mut Map<String, Value>) -> Result<String, Fault> {
+    let request = string(body, "request_id")?;
+    let hex = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    if request.len() != 2 * ID_BYTES || !request.bytes().all(hex) {
+        return Err(Fault::Invalid);
+    }
+    Ok(request)
 }
 
 fn string(body: &mut Map<String, Value>, name: &str) -> Result<String, Fault> {
@@ -488,14 +522,7 @@ async fn settle(pool: &PgPool, device: i64, submission: Submission) -> Result<()
             .await?
             .ok_or(Fault::Invalid)?;
     let mut tx = pool.begin().await?;
-    // The share lock holds off a revocation until the answer is stored.
-    sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM croffle.devices WHERE id = $1 AND kind = 'device' FOR SHARE",
-    )
-    .bind(device)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(Fault::Unauthorized)?;
+    schedule::lock_devices(&mut tx, &[device]).await?;
     turn_runs(&mut *tx, session, bot, turn).await?;
     let (title, prompt): (String, String) = sqlx::query_as(
         "SELECT title, prompt FROM croffle.asking \
@@ -507,19 +534,9 @@ async fn settle(pool: &PgPool, device: i64, submission: Submission) -> Result<()
     .ok_or(Fault::Conflict)?;
     let (status, summary, text) = match answers {
         None => (CANCELLED, String::new(), None),
-        Some(Answers {
-            given,
-            text,
-            remember,
-        }) => {
+        Some(Answers { given, text }) => {
             let prompt: Value = serde_json::from_str(&prompt).map_err(|_| Fault::Unavailable)?;
             let summary = schema::validate(&prompt, &given)?;
-            if !remember.is_empty() {
-                if !preferences::eligible(&mut *tx, session).await? {
-                    return Err(Fault::Invalid);
-                }
-                preferences::remember(&mut tx, bot, &prompt, &given, &remember).await?;
-            }
             (ANSWERED, summary, Some(text))
         }
     };
@@ -554,18 +571,16 @@ mod tests {
         assert_eq!(cancelled.expect("cancelled").answers, None);
         let answers = json!({ "a": { "state": "answered", "option": "x" } });
         let answered = json!({
-            "request_id": REQUEST, "status": "answered", "answers": answers, "remember": ["a"],
+            "request_id": REQUEST, "status": "answered", "answers": answers,
         });
         let given = parse(&answered).expect("answered").answers.expect("given");
-        assert_eq!(
-            (given.given, given.remember),
-            (answers.clone(), vec!["a".to_owned()])
-        );
+        assert_eq!(given.given, answers);
         for bad in [
             json!({ "request_id": REQUEST, "status": "answered" }),
             json!({ "request_id": REQUEST, "status": "expired" }),
             json!({ "request_id": REQUEST, "status": "cancelled", "answers": answers }),
             json!({ "request_id": REQUEST, "status": "cancelled", "remember": ["a"] }),
+            json!({ "request_id": REQUEST, "status": "answered", "answers": answers, "remember": ["a"] }),
             json!({ "request_id": REQUEST, "status": "answered", "answers": answers, "bot_id": 1 }),
             json!({ "request_id": REQUEST.to_uppercase(), "status": "cancelled" }),
             json!({ "status": "cancelled" }),
@@ -575,27 +590,6 @@ mod tests {
         let twice =
             format!(r#"{{"request_id":"{REQUEST}","status":"answered","status":"cancelled"}}"#);
         assert_eq!(Submission::parse(twice.as_bytes()), Err(Fault::Invalid));
-    }
-
-    #[test]
-    fn only_given_answers_are_remembered_once() {
-        let answers = json!({
-            "a": { "state": "answered", "option": "x" },
-            "b": { "state": "skipped" },
-        });
-        for remember in [
-            json!(["b"]),
-            json!(["c"]),
-            json!(["a", "a"]),
-            json!("a"),
-            json!([1]),
-        ] {
-            let body = json!({
-                "request_id": REQUEST, "status": "answered",
-                "answers": answers, "remember": remember,
-            });
-            assert_eq!(parse(&body), Err(Fault::Invalid), "{remember}");
-        }
     }
 
     #[test]

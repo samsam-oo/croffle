@@ -1111,7 +1111,8 @@ when you press Enter or leave it
    "Autonomous", "Balanced" (the default), or "Collaborative". A change saves
    at once with `POST /api/ai/asking`, applies from the bot's next reply, and
    does not change its approvals. "Forget remembered answers" deletes, after
-   asking, every answer you had this bot remember.
+   confirmation, every preference the bot saved from question cards in
+   private direct chats, not the summaries in chat history.
 8. **Automatic learning.** Below "Asking", "Automatic learning" sets
    what the bot learns by itself, from its direct chats and from Discord
    ([ADR 0109](adr/0109-automatic-learning-on-by-default-and-set-per-bot.md)

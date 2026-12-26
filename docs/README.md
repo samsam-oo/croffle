@@ -399,6 +399,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0174](adr/0174-native-app-updates.md) | Native app updates | proposed; per-engine minimum iOS and Android versions for optional store updates, manual signed updates on directly distributed Macs |
 | [0175](adr/0175-server-warning-above-both-panes.md) | Server warning above both panes | proposed; moves the lost connection notice from the chat list to the top of the workspace; amends 0114 item 10 |
 | [0177](adr/0177-apply-desktop-node-access.md) | Apply desktop node access without turning it on | proposed; preserve the start choice, change bots live and check for competing grant edits; amends 0171 and 0117 in part |
+| [0178](adr/0178-question-cards-and-remembered-preferences.md) | Question cards and remembered preferences | proposed; use cards even for single questions, let the bot select lasting preferences without a checkbox and distinguish questions from answers in history; amends 0116 in part |
 
 
 ## Adding an ADR

@@ -13,7 +13,7 @@ const SECRET: &str = concat!("gh", "p_0123456789abcdefghijABCDEFGHIJ012345");
 
 /// The stored prompt of `body`, for one that needs nothing of the engine.
 fn stored(body: &Value) -> Result<Value, Fault> {
-    Prompt::parse(&body.to_string())?.finish()
+    Prompt::parse(decode(&body.to_string())?)?.finish()
 }
 
 /// A prompt with these questions, each titled by its ID unless it has a
@@ -352,7 +352,7 @@ fn no_prompt_holds_or_asks_for_a_credential() {
     )]))
     .to_string()
     .replace("ghp_", "gh\\u0070_");
-    assert!(matches!(Prompt::parse(&body), Err(Fault::Invalid)));
+    assert!(matches!(decode(&body), Err(Fault::Invalid)));
 }
 
 #[test]
@@ -474,9 +474,9 @@ fn no_text_around_an_open_answer_asks_for_a_credential() {
 #[test]
 fn a_repeated_key_or_too_large_a_request_is_refused() {
     let twice = r#"{"title":"A","questions":[{"id":"q","id":"r","type":"text","title":"T"}]}"#;
-    assert!(matches!(Prompt::parse(twice), Err(Fault::Invalid)));
+    assert!(matches!(decode(twice), Err(Fault::Invalid)));
     let large = " ".repeat(MAX_BODY + 1);
-    assert!(matches!(Prompt::parse(&large), Err(Fault::Limited)));
+    assert!(matches!(decode(&large), Err(Fault::Limited)));
 }
 
 #[test]
@@ -754,7 +754,7 @@ fn pictures_are_within_the_gallery_they_are_bound_to() {
     let prompt = asking(json!([{ "id": "look", "type": "image_select", "options": [
         { "id": "a", "label": "Left", "image": 0 }, { "id": "b", "label": "Right", "image": 1 },
     ] }]));
-    let mut prompt = Prompt::parse(&prompt.to_string()).expect("a prompt");
+    let mut prompt = Prompt::parse(decode(&prompt.to_string()).expect("fields")).expect("a prompt");
     assert_eq!(prompt.questions[0].gallery(7, 1), Err(Fault::Invalid));
     assert_eq!(prompt.questions[0].gallery(7, 2), Ok(()));
     let shown = prompt.finish().expect("a prompt");
@@ -852,9 +852,9 @@ async fn nodes_to_choose_from_are_those_open_to_the_bot() {
             json!([{ "id": "where", "type": "entity_select", "entity": "node",
                         "recommended": recommended }]),
         )
-        .to_string()
     };
-    let prompt = prepare(&context, &ask(&nodes[3])).await.expect("a prompt");
+    let fields = decode(&ask(&nodes[3]).to_string()).expect("fields");
+    let prompt = prepare(&context, fields).await.expect("a prompt");
     assert_eq!(
         prompt["questions"][0]["options"],
         json!([
@@ -862,7 +862,8 @@ async fn nodes_to_choose_from_are_those_open_to_the_bot() {
             { "id": nodes[3], "label": "Lab", "description": "Offline" },
         ])
     );
-    let closed = prepare(&context, &ask(&nodes[1])).await;
+    let fields = decode(&ask(&nodes[1]).to_string()).expect("fields");
+    let closed = prepare(&context, fields).await;
     assert_eq!(closed, Err(Fault::Invalid));
     drop(state);
     database.drop().await;

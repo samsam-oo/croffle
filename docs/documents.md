@@ -1582,6 +1582,10 @@ bot's next reply and does not touch its approvals.
 | Balanced (default) | When the answer matters to the result and it cannot find it out |
 | Collaborative | Also about preferences and choices along the way |
 
+Mode guides whether to ask, not how. In eligible app turns, use `/ask` rather
+than prose for any question to the user, even a single casual question or one
+the user explicitly requested. Do not add questions just to use a card.
+
 This is guidance for the model, not a limit the engine enforces. In every mode
 the bot is told to look things up first, not to ask twice, to put independent
 questions on one card, and to give a reason with a recommendation.
@@ -1594,13 +1598,25 @@ questions on one card, and to give a reason with a recommendation.
 
 #### Remembered answers
 
-In a direct chat the user can mark single answers to be remembered. The bot
-then gets them in the user's later direct chats with it, not in group chats,
-Discord, Slack, connected apps, or automatic runs, and no other bot gets them.
-Files, answers over 2 KiB, and answers that were delegated or skipped cannot
-be remembered. Answering the same question again with the mark replaces the
-earlier answer. Nothing is remembered without it, and this does not depend on
-[automatic learning](#automatic-learning).
+After an answer, only the asking bot in the same active private direct app
+turn may save a lasting, non-sensitive preference for later chats. For example,
+if the user says PostgreSQL is their usual choice, not just for this project,
+use the returned `request_id` and the question ID (not the option ID):
+
+```text
+/ask {"op":"remember","request_id":"<returned ID>","questions":["db"]}
+```
+
+The engine takes the answer from the resolved card, not from the model.
+Success returns `{"ok":true}` without another card or event. The user does
+not tick a box. Skip one-off or sensitive answers. Files, answers over 2 KiB,
+and delegated or skipped questions cannot be saved. Saving the same question
+again replaces its previous answer.
+
+Only that bot gets these preferences in later private direct app chats, not
+in groups, Discord, Slack, connected apps or automatic runs. This is separate
+from [automatic learning](#automatic-learning) and from the summary in chat
+history ([ADR 0178](adr/0178-question-cards-and-remembered-preferences.md), proposed).
 
 A bot keeps its 64 newest answers, in words instead of the card's IDs. The
 newest that fit in 8 KiB come with each message as a `<croffle-answers>` block,

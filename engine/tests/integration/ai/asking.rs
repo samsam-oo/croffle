@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 use super::{
     Env, POLL, Turn, WAIT, connect, encode, pair_device, read_until, send_chat, wait_until,
 };
-use crate::fakes::TOKEN_A;
+use crate::fakes::{TOKEN_A, escaped};
 use crate::support::{RawResponse, request};
 
 const ASKING: &str = "/api/asking";
@@ -323,8 +323,8 @@ fn given(env: &Env) -> String {
     env.fakes.record("turn-claude-alpha") + &env.fakes.record("skill-claude-alpha")
 }
 
-/// A remembered answer comes back in the bot's own direct chats alone:
-/// not in a group it answers in, and not to another bot.
+/// The bot keeps just one answer from the result of its call. Only its own
+/// direct chats get that answer, and only until the user forgets it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_remembered_answer_stays_in_the_bots_direct_chats() {
     let env = env_on("claude").await;
@@ -351,15 +351,32 @@ async fn a_remembered_answer_stays_in_the_bots_direct_chats() {
     let room = chat(json!([env.bot, bea]), "Team").await;
 
     env.fakes.plan("claude", TOKEN_A, "tools");
-    env.fakes.actions(&[ask()]);
+    env.fakes.actions(&[ask(), "@next".to_owned()]);
     let before = env.events.latest().await.expect("latest cursor");
     let task = env.spawn("Set up the report");
     let card = card(&env, env.session, before).await;
-    assert_eq!(card["can_remember"], json!(true));
+    let tone = "Lighthearted for this edition only";
     let mut answer = answered(&card);
-    answer["remember"] = json!(["rhythm"]);
+    answer["answers"]["tone"] = json!({"state": "answered", "value": tone});
     take(&env, &answer).await;
+
+    wait_until(|| env.fakes.record("tool-claude-alpha").ends_with('\n')).await;
+    let result: Value = serde_json::from_str(&results(&env, "claude")[0]).expect("ask result");
+    assert_eq!(result, answer);
+    let remember = json!({
+        "op": "remember", "request_id": result["request_id"], "questions": ["rhythm"],
+    });
+    env.fakes.action(&escaped(&format!("/ask {remember}")));
+    env.fakes.open_gate();
     assert_eq!(done(task).await, Ok(()));
+    let replies = results(&env, "claude");
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    let saved: Value = serde_json::from_str(&replies[1]).expect("remember result");
+    assert_eq!(saved, json!({"ok": true}));
+    let turn = Turn::after(&env.events, before, env.session).await;
+    turn.assert_reply("tools done");
+    assert_eq!(turn.texts("ask_requested").len(), 1);
+    assert_eq!(closed(&turn.events), [json!("answered")]);
     assert!(!given(&env).contains(LABEL), "not known before");
 
     env.fakes.plan("claude", TOKEN_A, "reply");
@@ -373,12 +390,24 @@ async fn a_remembered_answer_stays_in_the_bots_direct_chats() {
         let given = given(&env);
         assert!(given.contains("And the next report?"), "{given}");
         assert_eq!(given.contains(LABEL), told, "session {session}: {given}");
+        assert!(!given.contains(tone), "session {session}: {given}");
     }
+
+    env.post(
+        "/api/ai/asking",
+        &json!({"bot_id": env.bot, "forget": true}),
+    )
+    .await
+    .assert_json(200, r#"{"ok":true}"#);
+    env.say_in(second, "Another report").await;
+    let prompt = given(&env);
+    assert!(prompt.contains("Another report"), "{prompt}");
+    assert!(!prompt.contains(LABEL), "{prompt}");
     env.finish(&[]).await;
 }
 
-/// The asking mode guides the next turn of its bot, and Balanced, the
-/// default, adds nothing to a plain message.
+/// Balanced needs no user prompt block. The card action stays in the
+/// guidance in every mode, including on resumed turns.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_asking_mode_guides_the_next_turn() {
     let env = env_on("claude").await;
@@ -404,6 +433,7 @@ async fn the_asking_mode_guides_the_next_turn() {
             .expect("prompt text")
             .to_owned();
         assert!(prompt.ends_with("Plan my week"), "{prompt}");
+        assert!(env.fakes.record("skill-claude-alpha").contains("/ask"));
         seen.push(prompt);
     }
     assert_eq!(seen[0], "Plan my week");
