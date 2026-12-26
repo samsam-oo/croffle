@@ -12,7 +12,8 @@
 //! session's prompt or waking reminder waits for a later pass. Each
 //! occurrence is delivered once, also
 //! across concurrent engines and restarts. Missed repetitions collapse into
-//! the next future occurrence, counted from the original due time. Inside a
+//! the next future occurrence, counted from the original due time or, for
+//! cron, the next match of the expression. Inside a
 //! scheduled turn of manual mode, risky actions still wait for a device,
 //! and in either mode schedules cannot be changed. In auto mode a user's
 //! reminder is bound to the requesting device without a pending request.
@@ -755,6 +756,33 @@ async fn scheduled_turns_bypass_no_approval() {
     env.finish().await;
 }
 
+/// Nobody may be there to answer a scheduled turn: a question of its AI is
+/// refused at once instead of holding the turn, and shows no card.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_turn_asks_nobody_and_goes_on() {
+    let env = Env::start().await;
+    env.add("prompt", "Write the weekly report", -1, "once", None)
+        .await;
+    let prompt = json!({"title": "Report", "questions": [
+        {"id": "tone", "type": "text", "title": "Which tone?"}
+    ]});
+    env.fakes.plan("codex", TOKEN_A, "tools");
+    env.fakes.actions(&[format!("/ask {prompt}")]);
+    let before = env.latest().await;
+    assert_eq!(env.pass().await, 1);
+    let events = env.after(before).await;
+    assert_eq!(kinds(&events).last(), Some(&"assistant"), "{events:?}");
+    assert!(
+        !kinds(&events).iter().any(|kind| kind.starts_with("ask_")),
+        "{events:?}"
+    );
+    let answers = env.answers();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert!(answers[0].1.starts_with("error: forbidden"), "{answers:?}");
+    assert_eq!(env.count("croffle.asking").await, 0);
+    env.finish().await;
+}
+
 /// A reminder that a user asked for through `/schedule` and a device
 /// approved is due `after_seconds` after the approval and remembers the
 /// turn that asked. It is not delivered before then. When due, its note is
@@ -1202,6 +1230,64 @@ async fn missed_waking_repetitions_check_back_once() {
     assert_eq!(env.pass().await, 0, "nothing more is due");
     assert_eq!(env.after(before).await.len(), events.len());
     assert_eq!(env.fakes.tuning("codex").len(), 1, "run once");
+    env.finish().await;
+}
+
+/// A cron reminder the bot created through `/schedule` that missed several
+/// matches, as while the engine was down, checks back once after the
+/// restart and moves to the first match of its expression after now.
+#[tokio::test(flavor = "multi_thread")]
+async fn missed_cron_matches_check_back_once() {
+    let env = Env::start_in(ApprovalMode::Auto).await;
+    // Daily at an hour 11 to 12 hours ahead, so that no match falls into
+    // the test itself.
+    let hour: i32 = sqlx::query_scalar(
+        "SELECT extract(hour FROM (now() + interval '12 hours') AT TIME ZONE 'Asia/Seoul')::int",
+    )
+    .fetch_one(&env.pool)
+    .await
+    .expect("read clock");
+    let cron = format!("0 {hour} * * *");
+    let asked = "Remind me every day to water the plants.";
+    let create = json!({"op": "create", "kind": "reminder", "text": "Water the plants",
+                        "repeat": "cron", "cron": cron, "zone": "Asia/Seoul"});
+    env.fakes.plan("codex", TOKEN_A, "tools");
+    env.fakes.actions(&[format!("/schedule {create}")]);
+    assert_eq!(joined(env.send(asked)).await, Ok(()));
+    let answers = env.answers();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert!(answers[0].0, "created: {answers:?}");
+    let created: Value = serde_json::from_str(&answers[0].1).expect("JSON answer");
+    let id = created["id"].as_i64().expect("schedule ID");
+    let due_at = env.due(id).await.expect("stored");
+    assert_eq!(env.pass().await, 0, "not due yet");
+
+    // Three matches passed while no engine ran.
+    env.advance(id, 3 * DAY).await;
+    env.fakes.plan("codex", TOKEN_A, "reply");
+    let mark = env.latest().await;
+    chat::recover(&env.pool).await.expect("recover");
+    let restarted = env.engine();
+    assert_eq!(
+        schedule::pass(&restarted, &Channels::default()).await,
+        Ok(1)
+    );
+    let events = env.after(mark).await;
+    woke(&env, &events, env.device, "Water the plants");
+    assert_eq!(kinds(&events).last(), Some(&"assistant"), "{events:?}");
+    let prompt = env.prompt();
+    assert!(
+        prompt.contains(&format!("(repeat cron \"{cron}\"")),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("\n\nApproved note:\nWater the plants"),
+        "{prompt}"
+    );
+    assert!(quotes(&prompt, asked), "{prompt}");
+    assert_eq!(env.due(id).await, Some(due_at), "the next match after now");
+    assert_eq!(env.pass().await, 0, "nothing more is due");
+    assert_eq!(env.after(mark).await.len(), events.len());
     env.finish().await;
 }
 
