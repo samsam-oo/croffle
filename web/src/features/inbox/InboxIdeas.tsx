@@ -1,5 +1,5 @@
 import { ChevronRight, Lightbulb } from "lucide-react";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import {
   Button,
@@ -28,8 +28,8 @@ import {
 import { loadPolicies } from "../ai/policyAutosave";
 import type { Bot, Engine } from "../connection";
 import { botLabels } from "../labels";
+import { oneLine } from "../roster/summary";
 import { Problem } from "../settings/Problem";
-import { oneLine } from "./summary";
 
 const REFRESH_MS = 5 * 60_000;
 
@@ -41,15 +41,22 @@ interface Group {
 }
 
 /** Neither a pending read nor an open editor belongs to the next pairing. */
-export function ChatListIdeas({ engine }: { readonly engine: Engine }) {
+export function InboxIdeas({
+  engine,
+  fallback = null,
+}: {
+  readonly engine: Engine;
+  readonly fallback?: ReactNode;
+}) {
   if (engine.status !== "online" || !engine.key || engine.bots.length === 0) {
-    return null;
+    return fallback;
   }
   return (
     <AvailableIdeas
       key={engine.key}
       engineKey={engine.key}
       bots={engine.bots}
+      fallback={fallback}
     />
   );
 }
@@ -57,15 +64,19 @@ export function ChatListIdeas({ engine }: { readonly engine: Engine }) {
 const AvailableIdeas = memo(function AvailableIdeas({
   engineKey,
   bots,
+  fallback,
 }: {
   readonly engineKey: string;
   readonly bots: readonly Bot[];
+  readonly fallback: ReactNode;
 }) {
   const [batches, setBatches] = useState<ReadonlyMap<number, IdeaBatch>>(
     () => new Map(),
   );
   const [now, setNow] = useState(Date.now);
-  const [failed, setFailed] = useState(false);
+  const [status, setStatus] = useState<"loading" | "ready" | "failed">(
+    "loading",
+  );
   const [attempt, setAttempt] = useState(0);
   const names = useMemo(() => botLabels(bots), [bots]);
 
@@ -82,10 +93,10 @@ const AvailableIdeas = memo(function AvailableIdeas({
           if (mine !== version) return;
           setBatches(next);
           setNow(Date.now());
-          setFailed(false);
+          setStatus("ready");
         },
         () => {
-          if (mine === version) setFailed(true);
+          if (mine === version) setStatus("failed");
         },
       );
     };
@@ -148,30 +159,38 @@ const AvailableIdeas = memo(function AvailableIdeas({
   const first = groups[0];
   return (
     <Dialog>
-      {first !== undefined && (
-        <div className="px-3 py-1">
+      {first !== undefined ? (
+        <div>
+          <h3 className="px-2 py-2 text-sm font-semibold text-muted-foreground">
+            Ideas
+          </h3>
           <DialogTrigger asChild>
             <Button
               variant="ghost"
-              className="
-                w-full justify-start rounded-xl bg-sidebar-raised px-3 py-2
-                text-left text-foreground
-              "
+              className="w-full rounded-xl p-3 text-left text-foreground"
             >
-              <Lightbulb aria-hidden="true" className="size-5 shrink-0" />
-              <span className="min-w-0 flex-1">
-                <span className="block font-semibold">
+              <span
+                aria-hidden="true"
+                className="
+                  flex h-8 w-8 shrink-0 items-center justify-center rounded-full
+                  bg-muted text-muted-foreground
+                "
+              >
+                <Lightbulb className="size-4" />
+              </span>
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="text-base">
                   {count === 1
-                    ? "Review idea"
+                    ? "Review 1 idea"
                     : `Review ${String(count)} ideas`}
                 </span>
-                <span className="flex text-xs">
-                  <span className="max-w-1/3 shrink-0 truncate">
+                <span className="flex font-normal text-muted-foreground">
+                  <bdi className="max-w-1/3 shrink-0 truncate">
                     {first.name}
-                  </span>
-                  <span className="truncate font-normal text-muted-foreground">
+                  </bdi>
+                  <bdi className="truncate">
                     : {oneLine(first.batch.ideas[0] ?? "")}
-                  </span>
+                  </bdi>
                 </span>
               </span>
               <ChevronRight
@@ -181,6 +200,15 @@ const AvailableIdeas = memo(function AvailableIdeas({
             </Button>
           </DialogTrigger>
         </div>
+      ) : status === "loading" && fallback !== null ? (
+        <p
+          role="status"
+          className="py-8 text-center text-sm text-muted-foreground"
+        >
+          Loading ideas…
+        </p>
+      ) : (
+        fallback
       )}
       <DialogContent>
         <DialogHeader>
@@ -190,7 +218,7 @@ const AvailableIdeas = memo(function AvailableIdeas({
         <Review
           engineKey={engineKey}
           groups={groups}
-          failed={failed}
+          failed={status === "failed"}
           remove={remove}
           refresh={() => {
             setAttempt((n) => n + 1);

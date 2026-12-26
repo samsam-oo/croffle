@@ -39,6 +39,8 @@ import { reveal } from "../chat/text";
 import { NEW_SESSION, useNewChat } from "../chat/useNewChat";
 import { CreateBotDialog } from "../bots/CreateBotDialog";
 import { useCreateBot } from "../bots/useCreateBot";
+import type { Item } from "../inbox/api";
+import { CriticalCard } from "../inbox/CriticalCard";
 import { Inbox, InboxButton } from "../inbox/Inbox";
 import { ChatNotifications } from "../inbox/preferences";
 import { useInbox } from "../inbox/useInbox";
@@ -864,6 +866,11 @@ export function Workspace({
       window.removeEventListener("popstate", onTravel);
     };
   }, []);
+  const openInboxItem = (item: Item) => {
+    newBot.forget();
+    if (!item.read) inbox.markRead([item.id]);
+    open(item);
+  };
   const openChat = (id: number | string, focusComposer = false) => {
     newBot.forget();
     const target = typeof id === "number" ? String(id) : `shared/${id}`;
@@ -1116,6 +1123,9 @@ export function Workspace({
               for a row or two between them, the rail scrolls as a whole. */}
           <Roster
             engine={engine}
+            critical={
+              <CriticalCard items={inbox.items} onOpen={openInboxItem} />
+            }
             ai={ai}
             tree={tree ?? NO_TREE}
             selectedId={selectedId}
@@ -1229,11 +1239,7 @@ export function Workspace({
                 engine={engine}
                 asking={asking}
                 back={back}
-                onOpen={(item) => {
-                  newBot.forget();
-                  if (!item.read) inbox.markRead([item.id]);
-                  open(item);
-                }}
+                onOpen={openInboxItem}
               />
             </PaneContent>
           ) : peoplePane ? (

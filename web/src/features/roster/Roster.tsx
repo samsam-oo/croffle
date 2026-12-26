@@ -50,7 +50,6 @@ import {
   type QuickAction,
 } from "../../ui";
 import { ChatAvatar } from "./ChatAvatar";
-import { ChatListIdeas } from "./ChatListIdeas";
 import { ChatListOptions } from "./ChatListOptions";
 import { OrganizeButton } from "./OrganizeButton";
 import { RowGlide } from "./RowGlide";
@@ -203,6 +202,7 @@ export function Roster({
   onCreateBot,
   onReveal,
   above,
+  critical,
   below,
 }: {
   readonly engine: Engine;
@@ -238,6 +238,8 @@ export function Roster({
   readonly onReveal?: (() => void) | undefined;
   /** Scrolls in above the list, under the header. */
   readonly above?: ReactNode;
+  /** One pending decision above the chats, outside search results. */
+  readonly critical?: ReactNode;
   /** Scrolls in below the list, at the bottom when the list is short. */
   readonly below?: ReactNode;
 }) {
@@ -1047,9 +1049,7 @@ export function Roster({
         )}
       >
         {above}
-        <div hidden={results !== null} className="shrink-0">
-          <ChatListIdeas engine={engine} />
-        </div>
+        {results === null && critical}
         <div
           className={cn(
             "flex flex-1 flex-col px-2 pt-1",

@@ -405,8 +405,10 @@ the project owner has not accepted yet; it is not a requirement.
 | [0178](adr/0178-question-cards-and-remembered-preferences.md) | Question cards and remembered preferences | proposed; use cards even for single questions, let the bot select lasting preferences without a checkbox and distinguish questions from answers in history; amends 0116 in part |
 | [0179](adr/0179-windows-app.md) | Windows app | proposed; server choice and pairing in WebView2, unsigned x64 installers from a manual workflow; extends 0114, 0124, and 0152 and amends 0018 and 0138 on Windows; not verified on Windows |
 | [0180](adr/0180-member-invitations-in-settings.md) | Member invitations in Settings | proposed; only the owner and admins invite from Settings → Administration → Members, the recipient chooses both names at first pairing; supersedes 0167 in part, extends 0163 and 0168 and amends 0020; superseded in part by 0183 (proposed) |
-| [0181](adr/0181-ideas-in-the-chat-list.md) | Ideas in the chat list | proposed; one preview opens current ideas across bots without alerts or automatic actions; extends 0164 |
+| [0181](adr/0181-ideas-in-the-chat-list.md) | Ideas in the chat list | proposed; grouped review across bots without alerts or automatic actions; extends 0164; placement superseded by 0184 |
+| [0182](adr/0182-workspace-navigation.md) | Workspace navigation | proposed; Back, Forward, Recent pages, and chat search in a toolbar above both panes on wide screens; supersedes 0027 and 0126 in part |
 | [0183](adr/0183-first-owner-setup.md) | First owner setup | proposed; the operator's first device link lets the owner choose both names and pair in the original workspace; supersedes 0180 in part, extends 0163 and amends 0020 |
+| [0184](adr/0184-inbox-ideas-and-chat-blockers.md) | Inbox ideas and chat blockers | proposed; quiet Ideas in All and at most one pending bot decision above Pinned; extends 0172 and supersedes 0181 for placement |
 
 
 ## Adding an ADR

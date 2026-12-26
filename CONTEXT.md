@@ -1054,9 +1054,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   two retries. It compares separate episodes for one speaker, even in
   one chat, with related learned notes as context. It can correct MEMORY,
   merge equivalent notes with their sources and retire old weak patterns.
-  [Ideas](docs/documents.md#ideas) appear for up to 24 hours. Open the
-  chat list preview to review current ideas across bots (proposed
-  [0181](docs/adr/0181-ideas-in-the-chat-list.md)). A device
+  [Ideas](docs/documents.md#ideas) appear for up to 24 hours. Review them
+  grouped by bot in [Inbox](README.md#inbox) → All. A device
   paired to that account can defer or dismiss one, or review and confirm
   a recurring prompt or a disabled skill draft. `/manage` covers only the
   settings. See [Dream](docs/documents.md#dream) for limits and consent.
@@ -2425,6 +2424,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   and keeps pending items first even when read. Read marks sync across
   that account's devices. A focused conversation counts as read; Inbox
   itself does not mark the list read. Neither view needs alerts enabled.
+  In All with Unread only off, Ideas sit between Needs attention and
+  recent activity, without alerts, badges, read marks or pending counts.
+  Above Pinned, the chat list previews only a pending approval, bot
+  question or connected-account choice: the newest unread one, otherwise
+  the newest still pending (proposed
+  [0184](docs/adr/0184-inbox-ideas-and-chat-blockers.md)).
 - Notifications (owner direction, 2026-12-23; proposed
   [0127](docs/adr/0127-notifications-on-mac-iphone-and-web.md),
   [0130](docs/adr/0130-notification-previews-and-opening-the-chat.md) and

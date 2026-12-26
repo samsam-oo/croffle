@@ -3166,6 +3166,89 @@ describe("the page in the address", () => {
     expect(screen.getByRole("button", { name: "Open Inbox" })).toBeVisible();
   });
 
+  it("opens a blocking approval from Chats and keeps it there until resolved, not just read", async () => {
+    const user = userEvent.setup();
+    const approval: Item = {
+      id: "approval:9",
+      kind: "approval",
+      at: 1000,
+      title: "A linked channel",
+      body: "A decision is needed",
+      session: "0",
+      cursor: "8",
+      target: "9",
+      room: null,
+      count: 1,
+      pending: true,
+      read: false,
+    };
+    const reply: Item = {
+      ...approval,
+      id: "reply:21:10",
+      kind: "reply",
+      at: 2000,
+      title: "Travel plans",
+      body: "A reservation",
+      session: "21",
+      cursor: "10",
+      target: null,
+      pending: false,
+    };
+    const writes: unknown[] = [];
+    let pending = true;
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+      if (path !== "/api/inbox")
+        return Promise.reject(new TypeError("offline"));
+      if (typeof init.body === "string") {
+        writes.push(JSON.parse(init.body));
+        return Promise.resolve(Response.json({ ok: true }));
+      }
+      return Promise.resolve(
+        Response.json({
+          items: [reply, { ...approval, pending, read: writes.length > 0 }],
+        }),
+      );
+    });
+    const request = create(EventSchema, {
+      cursor: 8n,
+      sessionId: 0n,
+      kind: "approval_requested",
+      approvalId: 9n,
+      text: "/run date",
+    });
+    fake.set(makeEngine({ events: [request] }));
+    openAt("/chats");
+    const shortcut = { name: /^Approval waiting A linked channel/u };
+    const button = await screen.findByRole("button", shortcut);
+    expect(screen.queryByText("A reservation")).toBeNull();
+    expect(writes).toEqual([]);
+    await user.click(button);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Channel approvals",
+    });
+    expect(within(dialog).getByRole("article")).toHaveTextContent("date");
+    expect(writes).toEqual([{ read: [approval.id] }]);
+
+    await travel(-1);
+    expect(screen.getByRole("button", shortcut)).toBeVisible();
+    pending = false;
+    update({
+      events: [
+        request,
+        create(EventSchema, {
+          cursor: 11n,
+          sessionId: 0n,
+          kind: "approval_approved",
+          approvalId: 9n,
+        }),
+      ],
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", shortcut)).toBeNull();
+    });
+    expect(screen.queryByText("A reservation")).toBeNull();
+  });
+
   it("keeps channel actions off Inbox and opens only the requested approval", async () => {
     const user = userEvent.setup();
     const approval: Item = {
@@ -3200,7 +3283,8 @@ describe("the page in the address", () => {
     });
     fake.set(engine);
     openAt("/chats/inbox");
-    const item = await screen.findByRole("button", {
+    const inbox = await screen.findByRole("region", { name: "Inbox" });
+    const item = await within(inbox).findByRole("button", {
       name: /A linked channel/u,
     });
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();

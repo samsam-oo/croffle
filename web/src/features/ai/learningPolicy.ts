@@ -114,7 +114,7 @@ async function readIdeas(key: string): Promise<Batches> {
   return found;
 }
 
-// A settings action also refreshes the chat list. Share that read while
+// A settings action also refreshes Ideas in Inbox. Share that read while
 // in flight, never a cached result from before a write or a foregrounding.
 const pending = new Map<string, Promise<Batches>>();
 
