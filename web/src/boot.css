@@ -8,46 +8,97 @@
 html.dark .boot {
   --boot-background: oklch(0.209 0 0);
   --boot-foreground: oklch(0.945 0 0);
+  --boot-muted: oklch(0.74 0 0);
+  --boot-spark: oklch(0.86 0.125 86);
 }
 
 .boot {
   --boot-background: oklch(1 0 0);
   --boot-foreground: oklch(0.205 0 0);
+  --boot-muted: oklch(0.488 0.011 286);
+  --boot-spark: oklch(0.72 0.155 73);
   position: fixed;
   inset: 0;
   box-sizing: border-box;
   display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 0.75rem;
-  padding-top: max(3rem, env(safe-area-inset-top));
-  padding-right: max(1.5rem, env(safe-area-inset-right));
-  padding-bottom: max(3rem, env(safe-area-inset-bottom));
-  padding-left: max(1.5rem, env(safe-area-inset-left));
+  grid-template-columns: minmax(0, 1fr);
+  overflow: auto;
+  padding-top: max(2rem, env(safe-area-inset-top));
+  padding-right: max(1.25rem, env(safe-area-inset-right));
+  padding-bottom: max(2rem, env(safe-area-inset-bottom));
+  padding-left: max(1.25rem, env(safe-area-inset-left));
   background: var(--background, var(--boot-background));
   color: var(--foreground, var(--boot-foreground));
-  font:
-    400 0.875rem/1.5 ui-sans-serif,
-    system-ui,
-    sans-serif;
+  font: 400 1rem/1.5 var(--font-sans, ui-sans-serif, system-ui, sans-serif);
   text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.boot-message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: min(100%, 32rem);
+  margin: auto;
+}
+
+.boot-art {
+  display: block;
+  width: min(100%, 20rem, 72vh);
+  height: auto;
+  margin-bottom: 1.5rem;
+}
+
+.boot h1 {
+  margin: 0;
+  font-size: clamp(1.625rem, 5vw, 1.875rem);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.035em;
 }
 
 .boot p {
-  max-width: 24rem;
-  margin: 0;
+  margin: 0.5rem 0 0;
+  color: var(--muted-foreground, var(--boot-muted));
 }
 
-.boot .boot-name {
-  font-size: 1.5rem;
+.boot-retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  box-sizing: border-box;
+  min-height: 2.75rem;
+  margin-top: 1.5rem;
+  padding: 0.5rem 1.25rem;
+  border-radius: var(--radius-lg, 0.75rem);
+  background: var(--primary, var(--boot-foreground));
+  color: var(--primary-foreground, var(--boot-background));
+  font-size: 0.9375rem;
   font-weight: 600;
-  line-height: 1.25;
-  letter-spacing: -0.025em;
+  text-decoration: none;
 }
 
-.boot a {
-  color: inherit;
-  text-decoration: underline;
+.boot-retry svg {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+}
+
+.boot-retry:focus-visible {
+  outline: 2px solid var(--ring, var(--boot-foreground));
+  outline-offset: 4px;
+}
+
+@media (hover: hover) {
+  .boot-retry:hover {
+    opacity: 0.88;
+  }
+}
+
+.boot-retry:active {
+  opacity: 0.78;
 }
 
 /* React leaves #root empty when it cannot render the app. */
@@ -55,8 +106,13 @@ html.dark .boot {
   display: none;
 }
 
-#root:empty + .boot-problem {
+#root:empty + .boot-problem:not([hidden]) {
   display: grid;
+}
+
+.boot[hidden],
+.boot [hidden] {
+  display: none;
 }
 
 /*
@@ -101,6 +157,16 @@ html[data-croffle-mac="true"] .boot-drag {
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .boot-retry {
+    transition:
+      opacity 150ms ease-out,
+      translate 150ms ease-out;
+  }
+
+  .boot-retry:active {
+    translate: 0 1px;
+  }
+
   .boot-progress {
     background: color-mix(in oklab, currentColor 24%, transparent);
   }
@@ -126,6 +192,21 @@ html[data-croffle-mac="true"] .boot-drag {
 }
 
 @media (forced-colors: active) {
+  .boot-art {
+    --boot-background: Canvas;
+    --boot-spark: Highlight;
+    forced-color-adjust: none;
+    color: CanvasText;
+  }
+
+  .boot-retry {
+    border: 1px solid LinkText;
+  }
+
+  .boot-retry:focus-visible {
+    outline-color: Highlight;
+  }
+
   .boot-progress {
     forced-color-adjust: none;
     color: Highlight;
