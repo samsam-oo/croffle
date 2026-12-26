@@ -78,6 +78,7 @@ function setup(
     ],
     busy: false,
     account: vi.fn(),
+    roster: vi.fn(),
     social: vi.fn().mockResolvedValue(undefined),
   };
   const drafts = new Map<bigint, string>();

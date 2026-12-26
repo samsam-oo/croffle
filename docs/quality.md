@@ -1010,8 +1010,11 @@ For [ADR 0159](adr/0159-independent-accounts.md),
 [ADR 0187](adr/0187-bring-your-bot-to-new-chat.md),
 [ADR 0188](adr/0188-choose-who-answers-in-a-room.md),
 [ADR 0190](adr/0190-several-people-and-bots-in-one-chat.md),
-[ADR 0192](adr/0192-share-bots-when-starting-a-chat.md) and
-[ADR 0193](adr/0193-ask-a-friends-bot-one-to-one.md) (proposed), distinguish
+[ADR 0192](adr/0192-share-bots-when-starting-a-chat.md),
+[ADR 0193](adr/0193-ask-a-friends-bot-one-to-one.md),
+[ADR 0195](adr/0195-share-bots-in-friends.md),
+[ADR 0196](adr/0196-ask-several-of-a-friends-bots.md) and
+[ADR 0198](adr/0198-add-people-and-bots-to-a-chat.md) (proposed), distinguish
 protocol and storage checks from judgments about the model. Use synthetic
 identities, isolated PostgreSQL databases, loopback transport and fake AI
 output. Report which scenarios were actually exercised:
@@ -1096,27 +1099,69 @@ output. Report which scenarios were actually exercised:
   people gain access, not their bots. Existing rules must survive. Try
   mixed `share` and `shares`, stale or duplicate grants and one bot with
   a missing grant from another owner. No partial grants or room.
+- As a member other than the starter, [add people and bots](security.md#adding-people-and-bots)
+  together after a post. Check the audience, full-history warning and
+  explicit grants on a narrow screen and by keyboard. Cancel, then confirm.
+  No vote. Check the same room ID, all earlier posts on a new member's
+  device, no private drafts or rules there, and the original owners'
+  instructions intact. Earlier posts, including a batch, must not count
+  as new for that member in Inbox or Chats. Check the next incoming post
+  does. Add a second bot with a lower ID and the same name:
+  old questions, answers and pending decisions must keep their identities.
+- Race two additions from the same `known` roster. Only one can succeed.
+  Try a missing or false `history`, removals, duplicates, over-limit lists,
+  missing mutual friendship, another owner's missing grant and stale
+  grants. Check no partial access or roster change. Try both operations
+  as an outsider and against a closed room and an independent room.
+- From private Ask, add a second bot of the same friend. Verify the same
+  history for the requester but no earlier question in the new bot's input.
+  Deny the owner both roster access and additions. Try an existing target
+  set, another person and a caller bot: no merging or widening by `expand`.
+  Cancel then confirm a separate group with the original bots and owner.
+  Verify the private transcript stays out of the shared room and the
+  original chat remains private.
 - In Friends, check both directions of sharing with the keyboard and at
   320 px. Ask a friend's bot. Only already shared bots of yours should
   offer management, with instructions hidden until requested. Edit one,
   cancel and confirm allowing bot questions separately, then limit or
   revoke after a warning. Check affected rooms close, history and other
   grants survive, and a stale edit cannot restore revoked access.
+- In **Share bots**, start with nothing selected. Cancel, change friends
+  and refresh after a grant changes elsewhere. Check only unshared bots
+  can be added. Grant one, then several. No room, bot questions or
+  instructions should be added. Check immediate access from the other
+  account. Try empty, duplicate, oversized, stale and partly unauthorized
+  `grant` lists. No partial additions or changes to existing permissions.
 - In Friends, **Ask** as **Myself** with no bot of your own. Check bot
   and owner attribution, keyboard use and a narrow screen. Plain text,
   follow-ups and literal `@all` must reach only that bot. Reopen with
   **Ask**. Keep histories separate from **Message**, **New chat** with
   the same friend and bot, asking as your bot and a second requester.
-- Exercise the [one-to-one API](security.md#one-to-one-with-a-friends-bot)
+- In **Ask multiple bots**, choose two, then eight from one friend.
+  Reorder to reopen; change one to get a separate history. Revoke one
+  during selection. Never silently ask a different set or fall back to a
+  shared room on `400`. Check plain text and `@all` ask all selected bots,
+  leading mentions ask a subset and plain posts in shared rooms ask none.
+- Exercise the [private Ask API](security.md#one-to-one-with-a-friends-bot)
   independently of the UI. Try `direct: false`, `null`, missing access,
-  extra members, a caller bot, lists, grants and a nonempty title.
-  Try untargeted, wrong-target, delegated, multi-target and owner posts,
+  extra members, a caller bot, mixed selectors, duplicate or out-of-range
+  lists, grants and a nonempty title. Try a batch in a one-bot chat, an
+  ambiguous target in a multi-bot chat and a batch with one wrong bot.
+  Try untargeted, wrong-target, delegated and owner posts,
   forged retries, owner closure and use over the independent exchange.
   Reject them without granting access or starting a turn.
 - Compare both accounts through open, answer, offer and cancel, including
   on another device after restart. No owner chat, transcript, search hit,
   Inbox activity, unread count or notification, even for a literal
   mention. Check API responses and cache validators, not just the UI.
+- In private Ask, give two bots distinct questions and fake answers.
+  Follow up with `@all`. Inspect each model input for its own earlier
+  exchange and the absence of the other's question and answer. Repeat
+  after a batch with distinct answers. Check both appear to the requester.
+- Ask several bots together. Confirm one offer and check that the owner's
+  review lists only that bot, not the other selections. Confirm a second
+  and resolve in reverse order. Check separate pending counts, replies
+  and standing rules. No decision should affect a sibling question.
 - Confirm just one offer. Only that question and review details should
   reach the owner. Open the pending item from Inbox, never a transcript.
   Use a unique earlier message in the fake AI's suggested answer and

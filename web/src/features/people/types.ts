@@ -62,10 +62,25 @@ export interface ChatMember {
   bot_ids?: readonly number[];
 }
 
+/** The exact bots for a local account, including a lone bot's ID. */
+export interface Seat {
+  user: string;
+  bot_ids: readonly number[];
+}
+
 export type SocialAction =
   | { op: "request"; username: string }
   | { op: "accept" | "reject" | "remove" | "block" | "unblock"; user: string }
+  | { op: "grant"; user: string; bot_ids: readonly number[] }
   | { op: "share"; user: string; sharing: readonly Readonly<Grant>[] }
+  | {
+      op: "expand";
+      room: string;
+      known: readonly Readonly<Seat>[];
+      members: readonly Readonly<Seat>[];
+      grants: readonly { bot_id: number; users: readonly string[] }[];
+      history: true;
+    }
   | {
       op: "chat";
       /** Ask one friend's bot as yourself, without opening a group chat. */
@@ -87,7 +102,11 @@ export interface PeopleApi {
   contacts: Contact[];
   busy: boolean;
   account: (action: AccountAction) => Promise<{ token?: string }>;
-  social: (action: SocialAction) => Promise<void>;
+  roster: (room: string) => Promise<Seat[]>;
+  social: (
+    action: SocialAction,
+    reportError?: (message: string) => void,
+  ) => Promise<void>;
 }
 
 export const MAX_ROOM_BOTS = 8;
@@ -96,6 +115,8 @@ export interface Member extends Profile {
   bot: string | null;
   allow_bots: boolean;
   bots?: SharedBot[];
+  /** Number of posts already in this local chat when this person joined. */
+  joined_after?: number;
 }
 
 /** A single bot is addressed by the owner's ID alone, even in local rooms. */

@@ -41,6 +41,10 @@ enum Change {
     Unblock {
         user: String,
     },
+    Grant {
+        user: String,
+        bot_ids: Vec<i64>,
+    },
     Share {
         user: String,
         sharing: Vec<Object<Grant>>,
@@ -59,6 +63,30 @@ enum Change {
         #[serde(default, deserialize_with = "nonempty")]
         shares: Vec<Object<BotShare>>,
     },
+    Roster {
+        room: String,
+    },
+    Expand {
+        room: String,
+        known: Vec<Object<Seat>>,
+        members: Vec<Object<Seat>>,
+        grants: Vec<Object<RoomGrant>>,
+        history: bool,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Seat {
+    user: String,
+    bot_ids: Vec<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoomGrant {
+    bot_id: i64,
+    users: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -140,6 +168,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 #[serde(untagged)]
 enum Receipt {
     Room { room: String },
+    Roster { members: Vec<Seat> },
     Done {},
 }
 
@@ -179,6 +208,12 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
         Change::Remove { user } => edit(writer.control(), &me, &user, REMOVE).await?,
         Change::Block { user } => edit(writer.control(), &me, &user, BLOCK).await?,
         Change::Unblock { user } => edit(writer.control(), &me, &user, UNBLOCK).await?,
+        Change::Grant { user, mut bot_ids } => {
+            validate_bots(&mut bot_ids)?;
+            lock_pair(writer.control(), &me, Some(&user), None).await?;
+            let names = bot_names(&mut writer, &bot_ids).await?;
+            grant(writer.control(), &me, &[user], &bot_ids, &names, "").await?;
+        }
         Change::Share { user, sharing } => share(&mut writer, &me, &user, sharing).await?,
         Change::Chat {
             members,
@@ -211,9 +246,66 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
                 people::chat_bots(state, writer.control(), members, bots, title, direct).await?;
             receipt = Receipt::Room { room };
         }
+        Change::Roster { room } => {
+            if !valid_id(&room) {
+                return Err(Fault::Invalid);
+            }
+            let members = people::roster(writer.control(), &room, &me)
+                .await?
+                .into_iter()
+                .map(|(user, bot_ids)| Seat { user, bot_ids })
+                .collect();
+            receipt = Receipt::Roster { members };
+        }
+        Change::Expand {
+            room,
+            known,
+            members,
+            grants,
+            history,
+        } => {
+            if !history || !valid_id(&room) {
+                return Err(Fault::Invalid);
+            }
+            let known = room_roster(known)?;
+            let members = room_roster(members)?;
+            if !grants.is_empty() {
+                // Check the caller's access before touching grants. Do not lock
+                // the room ahead of users: expand rechecks under the room lock.
+                if people::roster(writer.control(), &room, &me).await? != known {
+                    return Err(Fault::Conflict);
+                }
+                let (_, bots) = members
+                    .iter()
+                    .find(|(user, _)| user == &me)
+                    .ok_or(Fault::Invalid)?;
+                let shares = grants
+                    .into_iter()
+                    .map(|Object(RoomGrant { bot_id, users })| {
+                        Object(BotShare {
+                            bot_id,
+                            users,
+                            rules: String::new(),
+                        })
+                    })
+                    .collect();
+                share_for_chat(&mut writer, &me, &members, bots, shares).await?;
+            }
+            people::expand(state, writer.control(), &room, known, members).await?;
+            receipt = Receipt::Room { room };
+        }
     }
     writer.commit().await?;
     Ok(receipt)
+}
+
+fn room_roster(seats: Vec<Object<Seat>>) -> Result<Vec<(String, Vec<i64>)>, Fault> {
+    let mut members: Vec<_> = seats
+        .into_iter()
+        .map(|Object(Seat { user, bot_ids })| (user, bot_ids))
+        .collect();
+    people::normalize_roster(&mut members)?;
+    Ok(members)
 }
 
 fn selected_bots(bot_id: Option<i64>, mut ids: Vec<i64>) -> Result<Vec<i64>, Fault> {
@@ -224,14 +316,22 @@ fn selected_bots(bot_id: Option<i64>, mut ids: Vec<i64>) -> Result<Vec<i64>, Fau
             _ => Err(Fault::Invalid),
         };
     }
-    if bot_id.is_some() || !(2..=MAX_ROOM_BOTS).contains(&ids.len()) {
+    if bot_id.is_some() || ids.len() < 2 {
+        return Err(Fault::Invalid);
+    }
+    validate_bots(&mut ids)?;
+    Ok(ids)
+}
+
+fn validate_bots(ids: &mut [i64]) -> Result<(), Fault> {
+    if !(1..=MAX_ROOM_BOTS).contains(&ids.len()) {
         return Err(Fault::Invalid);
     }
     ids.sort_unstable();
     if ids[0] <= 0 || ids.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(Fault::Invalid);
     }
-    Ok(ids)
+    Ok(())
 }
 
 /// The room transaction checks every pair of friends and every bot grant,
@@ -344,7 +444,7 @@ fn check_rules(rules: &str) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Both sharing flows lock the caller's bots in ID order after the users.
+/// Lock the caller's bots in ID order after the users.
 async fn bot_names(writer: &mut Writer, ids: &[i64]) -> Result<Vec<String>, Fault> {
     let names: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM croffle.bots WHERE id = ANY($1) ORDER BY id FOR SHARE",
@@ -386,7 +486,7 @@ async fn share_for_chat(
             || users.is_empty()
             || users.len() > members.len()
             || users.iter().enumerate().any(|(i, user)| {
-                users[..i].contains(user) || !members.iter().any(|(id, _)| id == user)
+                user == me || users[..i].contains(user) || !members.iter().any(|(id, _)| id == user)
             })
         {
             return Err(Fault::Invalid);
@@ -407,28 +507,51 @@ async fn share_for_chat(
     .await?;
     let names = bot_names(writer, &ids).await?;
     for (Object(share), name) in shares.into_iter().zip(names) {
-        let (friends, added): (i64, i64) = sqlx::query_as(
-            "WITH recipients AS (SELECT id FROM croffle.social_contacts \
+        grant(
+            writer.control(),
+            me,
+            &share.users,
+            &[share.bot_id],
+            &[name],
+            &share.rules,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Once users and bots are locked, grant every listed bot to every listed
+/// friend. A stale selection rolls back the transaction, never changing policy.
+async fn grant(
+    db: &mut PgConnection,
+    me: &str,
+    users: &[String],
+    ids: &[i64],
+    names: &[String],
+    rules: &str,
+) -> Result<(), Fault> {
+    let (friends, added): (i64, i64) = sqlx::query_as(
+        "WITH recipients AS (SELECT id FROM croffle.social_contacts \
              WHERE me = $1 AND relation = 'friend' AND id = ANY($2)), \
          added AS (INSERT INTO croffle.bot_shares \
              (owner_id, friend_id, bot_id, bot_name, allow_bots, rules) \
-             SELECT $1, id, $3, $4, false, $5 FROM recipients \
+             SELECT $1, id, bot_id, bot_name, false, $5 FROM recipients \
+             CROSS JOIN unnest($3::bigint[], $4::text[]) AS bots(bot_id, bot_name) \
              ON CONFLICT DO NOTHING RETURNING 1) \
          SELECT (SELECT count(*) FROM recipients), (SELECT count(*) FROM added)",
-        )
-        .bind(me)
-        .bind(&share.users)
-        .bind(share.bot_id)
-        .bind(name)
-        .bind(share.rules)
-        .fetch_one(&mut **writer.control())
-        .await?;
-        if friends != share.users.len() as i64 {
-            return Err(Fault::Forbidden);
-        }
-        if added != friends {
-            return Err(Fault::Conflict);
-        }
+    )
+    .bind(me)
+    .bind(users)
+    .bind(ids)
+    .bind(names)
+    .bind(rules)
+    .fetch_one(db)
+    .await?;
+    if friends != users.len() as i64 {
+        return Err(Fault::Forbidden);
+    }
+    if added != friends * ids.len() as i64 {
+        return Err(Fault::Conflict);
     }
     Ok(())
 }

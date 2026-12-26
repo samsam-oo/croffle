@@ -9,6 +9,7 @@ import {
 
 import { Button, cn, Tooltip } from "../../ui";
 import type { Bot, Engine } from "../connection";
+import { invalid } from "../connection/http";
 import type { Item } from "../inbox/api";
 import { ChatNotifications } from "../inbox/preferences";
 import { botLabels } from "../labels";
@@ -22,6 +23,7 @@ import {
   load,
   post,
   problem,
+  roster,
 } from "./api";
 import { Contacts } from "./Contacts";
 import { Delegation } from "./Delegation";
@@ -171,6 +173,7 @@ export function usePeople(
     write: () => Promise<T>,
     explain: (reason: unknown) => string,
     done?: (result: T) => void,
+    reportError: (message: string) => void = setError,
   ): Promise<T> => {
     if (!isMounted() || !online) throw new Error("Disconnected");
     // Compare full addresses. The pane's route is just "new" even when
@@ -192,7 +195,7 @@ export function usePeople(
       if (stillHere()) done?.(result);
       return result;
     } catch (reason) {
-      if (stillHere()) setError(explain(reason));
+      if (stillHere()) reportError(explain(reason));
       throw reason;
     } finally {
       setWorking(false);
@@ -235,7 +238,22 @@ export function usePeople(
               },
               (reason) => directoryProblem(reason, action),
             ),
-          social: async (action) => {
+          roster: async (id) => {
+            if (
+              !isMounted() ||
+              !online ||
+              local?.room.id !== id ||
+              local.me !== users.data?.me.id
+            )
+              throw invalid();
+            const [seats, friends] = await Promise.all([
+              roster(key, local),
+              social.refresh(),
+            ]);
+            if (friends === undefined) throw invalid();
+            return seats;
+          },
+          social: async (action, reportError) => {
             await change(
               async () => {
                 const id = await changeContacts(key, action);
@@ -244,9 +262,33 @@ export function usePeople(
                   action.share === undefined &&
                   action.shares === undefined
                 ) {
-                  await rooms.refresh();
+                  const snapshot = await rooms.refresh();
+                  if (action.direct) {
+                    // A room ID alone does not confirm the requested audience.
+                    const local = snapshot?.rooms.find(
+                      (item) => item.room.id === id,
+                    );
+                    const selected = action.members[0];
+                    const owner = local?.room.members.find(
+                      (member) => member.id === selected?.user,
+                    );
+                    const ids = selected?.bot_ids;
+                    if (
+                      !local?.room.direct ||
+                      local.room.status !== "active" ||
+                      local.bot_id !== null ||
+                      local.me !== users.data?.me.id ||
+                      owner === undefined ||
+                      (ids === undefined
+                        ? owner.bot === null
+                        : owner.bots?.length !== ids.length ||
+                          !owner.bots.every((bot) => ids.includes(bot.id)))
+                    )
+                      throw invalid();
+                  }
                 } else if (
                   action.op === "chat" ||
+                  action.op === "expand" ||
                   action.op === "share" ||
                   action.op === "block" ||
                   action.op === "remove"
@@ -257,8 +299,9 @@ export function usePeople(
               },
               (reason) => directoryProblem(reason, action),
               (id) => {
-                if (id !== null) openThread(id);
+                if (action.op === "chat" && id !== null) openThread(id);
               },
+              reportError,
             );
           },
         };
@@ -506,6 +549,8 @@ export function PeoplePane({
           </>
         ) : (
           <Room
+            api={api}
+            bots={engine.bots}
             thread={thread}
             navigation={navigation}
             notifications={
@@ -569,13 +614,12 @@ export function PeoplePane({
           if (!isDirectReview(local)) return null;
           const { id, members } = local.room;
           const requester = members.find((member) => member.id !== local.me);
-          const bot = roomParticipants(members)[0];
-          return requester && bot
-            ? reviewButton(
-                id,
-                `${memberLabel(requester, members)} → ${bot.label}`,
-              )
-            : null;
+          if (!requester) return null;
+          const bots = roomParticipants(members).map((bot) => bot.label);
+          return reviewButton(
+            id,
+            `${memberLabel(requester, members)} → ${bots.join(", ")}`,
+          );
         })}
     </>
   );

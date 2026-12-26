@@ -79,6 +79,8 @@ pub(super) async fn stamp(state: &AppState) -> Result<Vec<u8>, Fault> {
 // Rank only lightweight pointers. Each actionable request keeps its own
 // identity; a mention is not buried by a subsequent ordinary DM. Use the
 // host's append order even when a poll delivered several posts together.
+// A direct owner sees the confirmed bot's name, not a title that can
+// identify other bots the requester chose.
 const POSTS: &str = "\
     WITH candidates AS ( \
         SELECT room, target, pos, received_at, \
@@ -92,12 +94,17 @@ const POSTS: &str = "\
             CASE WHEN activity IN ('request', 'offer') THEN target END) \
     ), latest AS MATERIALIZED ( \
         SELECT a.*, r.timeline->>'title' AS title, r.timeline->'members' AS members, \
-               r.timeline->'messages'->a.pos AS post, r.bot_id \
+               r.timeline->'messages'->a.pos AS post, r.bot_id, r.direct_owner \
         FROM ranked a JOIN croffle.people_rooms r ON r.id = a.room \
         WHERE a.rank = 1 AND r.me = $1 AND r.status = 'active' \
           AND (NOT r.direct_owner OR a.activity = 'request') \
     ) \
-    SELECT a.room, a.target, a.activity, a.title, a.total, \
+    SELECT a.room, a.target, a.activity, a.total, \
+           CASE WHEN a.direct_owner THEN ( \
+               SELECT coalesce(o->>'bot', b->>'name') FROM jsonb_array_elements(a.members) o \
+               LEFT JOIN LATERAL jsonb_array_elements(o->'bots') b ON b->'id' = p.question->'target_bot' \
+               WHERE o->>'id' = $1 \
+           ) ELSE a.title END AS title, \
            floor(extract(epoch FROM a.received_at) * 1000)::bigint AS at, \
            CASE WHEN a.post->>'via_bot' = 'true' THEN \
                CASE WHEN a.post ? 'author_bot' THEN ( \
@@ -107,14 +114,14 @@ const POSTS: &str = "\
            ELSE m->>'name' END AS sender, \
            CASE WHEN a.activity IN ('reply', 'mention') THEN a.post->>'text' ELSE '' END AS body \
     FROM latest a JOIN LATERAL jsonb_array_elements(a.members) m ON m->>'id' = a.post->>'author' \
-    WHERE a.activity <> 'request' OR (a.bot_id IS NOT NULL AND EXISTS ( \
-        SELECT FROM croffle.people_requests p WHERE p.room = a.room AND p.confirmation = a.target \
-           AND p.decision IS NULL AND p.question->>'target' = $1 \
+    LEFT JOIN croffle.people_requests p ON a.activity = 'request' AND p.room = a.room \
+        AND p.confirmation = a.target AND p.decision IS NULL \
+    WHERE a.activity <> 'request' OR (a.bot_id IS NOT NULL AND p.question->>'target' = $1 \
            AND a.post->>'kind' = 'confirm' AND a.post->>'via_bot' = 'false' \
            AND p.response->>'author' = $1 AND p.response->>'id' = a.post->>'reply_to' \
            AND p.question->>'author' = a.post->>'author' \
            AND p.response->>'author_bot' IS NOT DISTINCT FROM p.question->>'target_bot' \
-    ))";
+    )";
 
 #[derive(sqlx::FromRow)]
 struct Post {

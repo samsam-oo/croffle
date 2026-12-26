@@ -116,6 +116,162 @@ describe("Direct bot conversation", () => {
     },
   };
 
+  const multiple: Local = {
+    ...direct,
+    room: {
+      ...direct.room,
+      members: [
+        { id: "lea", name: "Lea", bot: null, allow_bots: false },
+        {
+          id: "kai",
+          name: "Kai",
+          bot: null,
+          allow_bots: false,
+          bots: [
+            { id: 2, name: "Scout", allow_bots: true },
+            { id: 3, name: "Echo", allow_bots: false },
+            { id: 4, name: "Echo", allow_bots: false },
+          ],
+        },
+      ],
+    },
+  };
+
+  it("asks all selected bots together by default and with @all, never the owner", async () => {
+    const { props, user } = setup();
+    render(<Conversation {...props} local={multiple} />);
+    const field = screen.getByRole("textbox", { name: "Message all 3 bots" });
+    expect(field).toHaveAttribute("placeholder", "Message all 3 bots");
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.queryByText(/everyone/iu)).not.toBeInTheDocument();
+    for (const prefix of ["", "@all "]) {
+      await user.type(field, `${prefix}Friday?{Enter}`);
+      expect(props.run).toHaveBeenCalledExactlyOnceWith({
+        op: "send",
+        room: "room",
+        text: "Friday?",
+        target: null,
+        via_bot: false,
+        targets: [
+          { user: "kai", bot_id: 2 },
+          { user: "kai", bot_id: 3 },
+          { user: "kai", bot_id: 4 },
+        ],
+      });
+      props.run.mockClear();
+      expect(field).toHaveValue("");
+    }
+  });
+
+  it("never widens an ambiguous or failed direct mention to all bots", async () => {
+    const { props, user } = setup();
+    render(<Conversation {...props} local={multiple} />);
+    const field = screen.getByRole("textbox");
+    const send = screen.getByRole("button", { name: "Send message" });
+    for (const value of ["@Echo Friday?", "@Scout @Unknown Friday?", "@all "]) {
+      fireEvent.change(field, { target: { value } });
+      expect(send).toBeDisabled();
+    }
+    await user.clear(field);
+    await user.type(field, "@Ec");
+    await user.click(screen.getByRole("option", { name: "Echo (2) (Kai)" }));
+    await user.keyboard("Friday?");
+    expect(field).toHaveAccessibleDescription(/Asking Echo \(2\) \(Kai\)/u);
+    expect(screen.queryByText(/everyone/iu)).not.toBeInTheDocument();
+    props.run.mockRejectedValueOnce(new Error("offline"));
+    await user.click(send);
+    expect(field).toHaveValue("@Echo (2) Friday?");
+    await user.click(send);
+    const request = {
+      op: "send",
+      room: "room",
+      text: "Friday?",
+      target: "kai",
+      target_bot: 4,
+      via_bot: false,
+    };
+    expect(props.run.mock.calls).toEqual([[request], [request]]);
+    expect(field).toHaveValue("");
+  });
+
+  it("labels each bot’s answer and shows the addressed bots on one question", () => {
+    const { props } = setup();
+    const first = {
+      ...question,
+      via_bot: false,
+      batch: "batch",
+      target_bot: 2,
+    };
+    const second = { ...first, id: "second", target_bot: 4 };
+    const reply: Message = {
+      ...offer,
+      kind: "reply",
+      author_bot: 4,
+      reply_to: second.id,
+      text: "Friday.",
+    };
+    const messages = [
+      first,
+      second,
+      reply,
+      {
+        ...reply,
+        id: "other",
+        author_bot: 2,
+        reply_to: first.id,
+        text: "Monday.",
+      },
+    ];
+    render(
+      <Conversation
+        {...props}
+        local={{ ...multiple, room: { ...multiple.room, messages } }}
+      />,
+    );
+    const mine = screen.getByRole("article", { name: "You" });
+    expect(mine).toHaveTextContent("To Bot Scout · Kai, Bot Echo (2) · Kai");
+    expect(mine).toHaveTextContent(first.text);
+    const echo = screen.getByRole("article", { name: "Bot Echo (2) · Kai" });
+    expect(echo).toHaveTextContent("Echo (2)");
+    expect(echo).toHaveTextContent("Friday.");
+    const scout = screen.getByRole("article", { name: "Bot Scout · Kai" });
+    expect(scout).toHaveTextContent("Scout");
+    expect(scout).toHaveTextContent("Monday.");
+  });
+
+  it("explains the owner’s reply stays with the bot under review", () => {
+    const { props } = setup();
+    const owner = {
+      ...multiple,
+      me: "kai",
+      bot_id: 2,
+      room: {
+        ...multiple.room,
+        members: multiple.room.members.map((member) =>
+          member.bots ? { ...member, bots: member.bots.slice(0, 1) } : member,
+        ),
+      },
+    };
+    const request = {
+      ...pending,
+      requester: "lea",
+      via_bot: false,
+      target_bot: 2,
+    };
+    render(
+      <Inbox
+        {...props}
+        local={owner}
+        pending={[request]}
+        request={request.request}
+      />,
+    );
+    expect(screen.getByText(/Only the bot asked here/u)).toHaveTextContent(
+      "Reply to Lea. Only the bot asked here may use your reply as context.",
+    );
+  });
+
   it("always sends to the bot, including literal leading mentions", async () => {
     const { props, user } = setup();
     render(<Conversation {...props} local={direct} />);
@@ -712,6 +868,8 @@ describe("Shared conversation", () => {
     render(
       <Room
         {...props}
+        api={null}
+        bots={[]}
         local={group}
         thread={{
           id: group.room.id,
@@ -768,6 +926,8 @@ describe("Shared conversation", () => {
       return (
         <Room
           {...props}
+          api={null}
+          bots={[]}
           thread={{
             id: local.room.id,
             title: local.room.title,

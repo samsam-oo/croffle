@@ -3,7 +3,7 @@ import { AvatarStack, ChatAvatar } from "../roster/ChatAvatar";
 import { ProfileAvatar } from "./ProfileAvatar";
 import type { SharedThread } from "./threads";
 
-/** Only a one-to-one bot conversation has no human peer in its audience. */
+/** In direct chats the friend shares the bots but isn't a participant. */
 export function ThreadAvatar({
   thread,
   large = false,

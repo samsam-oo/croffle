@@ -8,19 +8,28 @@ import {
 } from "react";
 
 import { Button, Choice, cn, composes, Input, Textarea } from "../../ui";
+import { BotAvatar } from "../bots/BotAvatar";
 import { PlainText } from "../chat/PlainText";
+import type { Bot } from "../connection";
 import { Conversation } from "./Conversation";
+import { ExpandPicker } from "./ExpandPicker";
 import { Inbox, pendingForBot } from "./Inbox";
 import { ProfileAvatar } from "./ProfileAvatar";
-import { roomBotLabel, roomParticipants } from "./roomMentions";
+import {
+  roomBotLabel,
+  roomParticipants,
+  type RoomParticipant,
+} from "./roomMentions";
 import { ThreadAvatar } from "./ThreadAvatar";
 import type { SharedThread } from "./threads";
 import {
   bytes,
+  isDirectReview,
   memberLabel,
   roomBots,
   roomRules,
   type Member,
+  type PeopleApi,
   type RoomProps,
   type Submit,
 } from "./types";
@@ -355,6 +364,38 @@ function Instructions({
   );
 }
 
+function DirectDetails({
+  bots,
+}: {
+  readonly bots: readonly RoomParticipant[];
+}) {
+  return (
+    <div className="flex flex-col gap-2 text-sm wrap-anywhere">
+      {bots.length > 1 ? (
+        <ul
+          aria-label="Bots in this chat"
+          className="flex flex-wrap gap-x-4 gap-y-2"
+        >
+          {bots.map(({ key, label }) => (
+            <li key={key} className="flex min-w-0 items-center gap-2">
+              <BotAvatar name={label} size="sm" />
+              <bdi className="font-medium">
+                <PlainText text={label} strict />
+              </bdi>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <p className="text-muted-foreground">
+        {bots.length > 1
+          ? "Each bot can use only its own exchanges from this chat. Messages go to all bots unless you start with specific @mentions. Their owner can’t see the chat in croffle."
+          : "You’re chatting one-to-one with this bot. Its owner can’t see the chat in croffle."}{" "}
+        Only questions you choose to share go to them for review.
+      </p>
+    </div>
+  );
+}
+
 function CloseRoom({ local, busy, submit }: Controls) {
   const [confirm, setConfirm] = useState(false);
   const host = local.room.host === local.me;
@@ -402,6 +443,8 @@ function CloseRoom({ local, busy, submit }: Controls) {
 }
 
 export function Room({
+  api,
+  bots: available,
   thread,
   navigation,
   notifications,
@@ -413,6 +456,8 @@ export function Room({
   submit,
   ...props
 }: RoomProps & {
+  readonly api: PeopleApi | null;
+  readonly bots: readonly Bot[];
   readonly thread: SharedThread;
   readonly navigation?: ReactNode;
   readonly notifications?: ReactNode;
@@ -452,7 +497,8 @@ export function Room({
     title.current?.focus();
   }
   const people = room.members.length;
-  const bots = roomParticipants(room.members).length;
+  const participants = roomParticipants(room.members);
+  const bots = participants.length;
   const counts = people > 2 || bots > 0;
   const name = (
     <bdi id={titleId} className="truncate text-lg font-semibold">
@@ -510,6 +556,7 @@ export function Room({
                       truncate text-xs font-normal text-muted-foreground
                     "
                   >
+                    {bots > 1 ? `${String(bots)} bots · ` : null}
                     Shared by{" "}
                     <bdi>
                       <PlainText text={thread.directOwner} strict />
@@ -532,6 +579,15 @@ export function Room({
             </Button>
           )}
         </h2>
+        {active && local.local && owner && !isDirectReview(local) && api ? (
+          <ExpandPicker
+            key={room.id}
+            api={api}
+            local={local}
+            bots={available}
+            busy={busy || api.busy}
+          />
+        ) : null}
         {notifications}
       </header>
       {notice}
@@ -607,11 +663,7 @@ export function Room({
             >
               {expanded ? (
                 room.direct ? (
-                  <p className="text-sm wrap-anywhere text-muted-foreground">
-                    You’re chatting one-to-one with this bot. Its owner can’t
-                    see the chat in croffle. Only questions you choose to share
-                    go to them for review.
-                  </p>
+                  <DirectDetails bots={participants} />
                 ) : (
                   <Members local={local} thread={thread} />
                 )

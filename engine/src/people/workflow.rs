@@ -110,7 +110,11 @@ async fn answer(state: &AppState, room: &str, question: &Message) -> Result<(), 
                 return transport::post_at_revision(state, room, response, Some(local.revision))
                     .await;
             }
-        } else if !claim.expired {
+        } else if !claim.expired
+            && (local.local_policy.is_none() || claim.revision == local.revision)
+        {
+            // Promotion can change the exact question under a running
+            // worker. Its stale claim need not block the room until expiry.
             return Ok(());
         }
         // An old policy no longer authorizes an undelivered answer. Use a
@@ -376,7 +380,11 @@ pub(super) async fn preview(
     text: &str,
 ) -> Result<String, Fault> {
     let local = super::local(state, room).await?;
-    let question = confirmed(&mut *state.pool.acquire().await?, &local, request).await?;
+    let mut question = confirmed(&mut *state.pool.acquire().await?, &local, request).await?;
+    if local.room.direct {
+        // Consent applies to this bot's question, not its other recipients.
+        question.batch = None;
+    }
     let preview = ai::instruct(state, &local, &question, text).await?;
     // A late model result is not a current suggestion after withdrawal,
     // a policy edit, or another device already resolving this request.

@@ -1,4 +1,4 @@
-import { Ban, Ellipsis, MessageCircle, UserMinus } from "lucide-react";
+import { Ban, Check, Ellipsis, MessageCircle, UserMinus } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
 
 import {
@@ -21,9 +21,14 @@ import { BotAvatar } from "../bots/BotAvatar";
 import { reveal } from "../chat/text";
 import type { Bot } from "../connection";
 import { botLabels } from "../labels";
-import { BotAccess } from "./BotAccess";
+import { BotAccess, type Shared } from "./BotAccess";
 import { PersonHeading } from "./ProfileAvatar";
-import type { Contact, PeopleApi, SocialAction } from "./types";
+import {
+  MAX_ROOM_BOTS,
+  type Contact,
+  type PeopleApi,
+  type SocialAction,
+} from "./types";
 
 interface Props {
   readonly api: PeopleApi;
@@ -148,32 +153,198 @@ function botNames(bots: readonly Pick<Bot, "id" | "name">[]) {
   );
 }
 
+type Choice = Omit<Shared, "grant">;
+
+function ShareBots({
+  api,
+  contact,
+  choices,
+}: Pick<Props, "api" | "contact"> & { readonly choices: readonly Choice[] }) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [selected, setSelected] = useState<readonly Choice[] | null>(null);
+  if (selected === null && choices.length === 0) return null;
+
+  // Never silently submit a subset or substitute a newly numbered namesake.
+  const stale =
+    selected?.some(
+      (bot) =>
+        !choices.some(
+          (item) =>
+            item.id === bot.id &&
+            item.name === bot.name &&
+            item.label === bot.label,
+        ),
+    ) ?? false;
+  async function share(selection: readonly Choice[]) {
+    try {
+      await api.social({
+        op: "grant",
+        user: contact.id,
+        bot_ids: selection.map(({ id }) => id),
+      });
+      setSelected((current) => (current === selection ? null : current));
+    } catch {
+      // The workspace reports the error; keep the selection for review.
+    }
+  }
+  return (
+    <>
+      {choices.length > 0 ? (
+        <Button
+          ref={trigger}
+          variant="secondary"
+          className="rounded-full px-6"
+          aria-haspopup="dialog"
+          disabled={api.busy}
+          onClick={() => {
+            setSelected([]);
+          }}
+        >
+          Share bots
+        </Button>
+      ) : null}
+      <Dialog
+        open={selected !== null}
+        onOpenChange={(shown) => {
+          if (!shown) setSelected(null);
+        }}
+      >
+        {selected ? (
+          <DialogContent
+            className="wrap-anywhere"
+            onCloseAutoFocus={(event) => {
+              if (trigger.current?.isConnected) {
+                event.preventDefault();
+                trigger.current.focus({ preventScroll: true });
+              }
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>Share bots with @{contact.username}</DialogTitle>
+              <DialogDescription>
+                Only @{contact.username} can ask, not their bots. Replies use
+                your AI account and may reveal private memory. You can stop
+                sharing anytime.
+              </DialogDescription>
+            </DialogHeader>
+            <div
+              className="
+                flex max-h-1/2 scroll-p-1 flex-col gap-1 overflow-y-auto p-1
+              "
+            >
+              {choices.map((bot) => {
+                const pressed = selected.some(({ id }) => id === bot.id);
+                return (
+                  <Button
+                    key={bot.id}
+                    variant="ghost"
+                    className="
+                      gap-3 text-left whitespace-normal
+                      aria-pressed:bg-secondary aria-pressed:text-foreground
+                      aria-pressed:hover:bg-muted
+                      aria-pressed:hover:text-foreground
+                      aria-pressed:active:bg-secondary
+                    "
+                    aria-pressed={pressed}
+                    disabled={
+                      api.busy ||
+                      stale ||
+                      (!pressed && selected.length >= MAX_ROOM_BOTS)
+                    }
+                    onClick={() => {
+                      setSelected(
+                        pressed
+                          ? selected.filter(({ id }) => id !== bot.id)
+                          : [...selected, bot],
+                      );
+                    }}
+                  >
+                    <BotAvatar name={bot.name} />
+                    <bdi className="min-w-0 flex-1 wrap-anywhere">
+                      {bot.label}
+                    </bdi>
+                    {pressed ? (
+                      <Check aria-hidden="true" className="size-5 shrink-0" />
+                    ) : null}
+                  </Button>
+                );
+              })}
+            </div>
+            {stale && !api.busy ? (
+              <p role="alert">
+                Your selection changed. Cancel and choose again.
+              </p>
+            ) : choices.length > MAX_ROOM_BOTS ? (
+              <p className="text-sm text-muted-foreground">
+                Choose up to {MAX_ROOM_BOTS} bots at a time.
+              </p>
+            ) : null}
+            <DialogFooter>
+              <DialogClose asChild>
+                <Button variant="secondary">Cancel</Button>
+              </DialogClose>
+              <Button
+                disabled={api.busy || stale || selected.length === 0}
+                onClick={() => {
+                  void share(selected);
+                }}
+              >
+                Share
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        ) : null}
+      </Dialog>
+    </>
+  );
+}
+
 function FriendBots({
   api,
   contact,
-  bots,
+  available,
   ask,
-}: Omit<Props, "done"> & {
+}: Pick<Props, "api" | "contact"> & {
+  readonly available: readonly Shared[];
   readonly ask: (remote: number, sending: number | null) => void;
 }) {
   const audience = useId();
   const [sender, setSender] = useState<number | null>(null);
+  const [selected, setSelected] = useState<readonly Choice[] | null>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
   const names = useMemo(() => botNames(contact.bots), [contact.bots]);
-  const mine = useMemo(() => botNames(bots), [bots]);
-  const grants = new Map(contact.sharing.map((grant) => [grant.bot_id, grant]));
-  const available = bots.flatMap(({ id, name }) => {
-    const grant = grants.get(id);
-    return grant ? [{ id, name, grant, label: mine.get(id) ?? name }] : [];
-  });
+  const multiple = sender === null && contact.bots.length >= 2;
   const canDelegate =
     available.length > 0 && contact.bots.some((bot) => bot.allow_bots);
   // A revoked sender must not silently turn a delegated question into my own.
   const missing =
     sender !== null &&
     (!canDelegate || !available.some(({ id }) => id === sender));
+  // A refresh must not shrink the audience or renumber a selected namesake.
+  const stale =
+    selected !== null &&
+    (!multiple ||
+      selected.some(
+        ({ id, name, label }) =>
+          names.get(id) !== label ||
+          !contact.bots.some((bot) => bot.id === id && bot.name === name),
+      ));
+  function askTogether(bots: readonly Choice[]) {
+    const bot_ids = bots.map(({ id }) => id).sort((a, b) => a - b);
+    // Keep the choices available if the workspace reports a refusal.
+    api
+      .social({
+        op: "chat",
+        direct: true,
+        title: "",
+        members: [{ user: contact.id, bot_id: null, bot_ids }],
+        bot_id: null,
+      })
+      .catch(() => undefined);
+  }
   return (
     <>
-      {contact.bots.length > 0 ? (
+      {contact.bots.length > 0 || selected !== null ? (
         <SettingsSection title={`Bots shared by @${contact.username}`}>
           <SettingsGroup layout="list">
             {canDelegate || missing ? (
@@ -181,7 +352,7 @@ function FriendBots({
                 <span className="font-medium">Ask as</span>
                 <SettingsSelect
                   aria-label="Ask as"
-                  disabled={api.busy}
+                  disabled={api.busy || selected !== null}
                   value={sender ?? ""}
                   options={[
                     { value: "", label: "Myself" },
@@ -217,45 +388,143 @@ function FriendBots({
               className="px-1 text-sm wrap-anywhere text-muted-foreground"
             >
               {sender === null
-                ? `Chat 1:1 with the bot using @${contact.username}’s AI. If you confirm a follow-up, @${contact.username} sees that question, not the chat.`
+                ? `Chat privately using @${contact.username}’s AI. If you confirm a follow-up, @${contact.username} sees that question, not the chat.`
                 : `Asking through your bot opens a shared chat. You and @${contact.username} can read every message.`}
             </p>
-            {contact.bots.map(({ id, name, allow_bots }) => {
-              const label = names.get(id) ?? name;
-              const restricted = sender !== null && !allow_bots;
-              return (
+            {multiple || selected !== null ? (
+              <div
+                role="group"
+                aria-label="Ask multiple bots"
+                className="flex flex-col gap-2"
+                onKeyDown={(event) => {
+                  if (selected !== null && event.key === "Escape") {
+                    event.stopPropagation();
+                    setSelected(null);
+                    toggle.current?.focus();
+                  }
+                }}
+              >
                 <Button
-                  key={id}
-                  variant="ghost"
-                  className="
-                    w-full gap-3 rounded-xl px-1 py-2 text-left
-                    whitespace-normal text-foreground
-                  "
+                  ref={toggle}
+                  variant="secondary"
+                  className="self-start rounded-full"
                   aria-describedby={audience}
-                  disabled={api.busy || missing || restricted}
+                  aria-expanded={selected !== null}
+                  disabled={api.busy}
                   onClick={() => {
-                    ask(id, sender);
+                    setSelected(selected === null ? [] : null);
                   }}
                 >
-                  <BotAvatar name={name} size="lg" />
-                  <span className="min-w-0 flex-1 text-base wrap-anywhere">
-                    Ask <bdi>{label}</bdi>
-                  </span>{" "}
-                  <span
-                    className="
-                      shrink-0 rounded-full bg-secondary px-3 py-1
-                      text-secondary-foreground
-                    "
-                  >
-                    {restricted
-                      ? "Only you can ask"
-                      : sender === null
-                        ? "1:1"
-                        : "Shared chat"}
-                  </span>
+                  {selected === null ? "Ask multiple bots" : "Cancel"}
                 </Button>
-              );
-            })}
+                {selected !== null ? (
+                  <>
+                    {stale ? (
+                      <p role="alert" className="text-sm text-destructive">
+                        The available bots changed. Cancel and choose again.
+                      </p>
+                    ) : (
+                      <p className="px-1 text-sm">
+                        Choose at least 2 bots
+                        {contact.bots.length > MAX_ROOM_BOTS
+                          ? ` (up to ${String(MAX_ROOM_BOTS)})`
+                          : ""}
+                        . Messages ask all selected bots unless you start with
+                        @mentions.
+                      </p>
+                    )}
+                    <div
+                      className="
+                        flex max-h-screen flex-col gap-1 overflow-y-auto
+                      "
+                    >
+                      {contact.bots.map(({ id, name }) => {
+                        const label = names.get(id) ?? name;
+                        const pressed = selected.some((bot) => bot.id === id);
+                        return (
+                          <Button
+                            key={id}
+                            variant={pressed ? "secondary" : "ghost"}
+                            className="
+                              shrink-0 gap-3 text-left whitespace-normal
+                            "
+                            aria-pressed={pressed}
+                            disabled={
+                              api.busy ||
+                              stale ||
+                              (!pressed && selected.length >= MAX_ROOM_BOTS)
+                            }
+                            onClick={() => {
+                              setSelected(
+                                pressed
+                                  ? selected.filter((bot) => bot.id !== id)
+                                  : [...selected, { id, name, label }],
+                              );
+                            }}
+                          >
+                            <BotAvatar name={name} />
+                            <bdi className="min-w-0 flex-1 wrap-anywhere">
+                              {label}
+                            </bdi>
+                            {pressed ? (
+                              <Check aria-hidden="true" className="size-4" />
+                            ) : null}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                    <Button
+                      disabled={api.busy || stale || selected.length < 2}
+                      onClick={() => {
+                        askTogether(selected);
+                      }}
+                    >
+                      {selected.length < 2
+                        ? "Start chat"
+                        : `Start chat with ${String(selected.length)} bots`}
+                    </Button>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+            {selected === null
+              ? contact.bots.map(({ id, name, allow_bots }) => {
+                  const label = names.get(id) ?? name;
+                  const restricted = sender !== null && !allow_bots;
+                  return (
+                    <Button
+                      key={id}
+                      variant="ghost"
+                      className="
+                        w-full gap-3 rounded-xl px-1 py-2 text-left
+                        whitespace-normal text-foreground
+                      "
+                      aria-describedby={audience}
+                      disabled={api.busy || missing || restricted}
+                      onClick={() => {
+                        ask(id, sender);
+                      }}
+                    >
+                      <BotAvatar name={name} size="lg" />
+                      <span className="min-w-0 flex-1 text-base wrap-anywhere">
+                        Ask <bdi>{label}</bdi>
+                      </span>{" "}
+                      <span
+                        className="
+                          shrink-0 rounded-full bg-secondary px-3 py-1
+                          text-secondary-foreground
+                        "
+                      >
+                        {restricted
+                          ? "Only you can ask"
+                          : sender === null
+                            ? "1:1"
+                            : "Shared chat"}
+                      </span>
+                    </Button>
+                  );
+                })
+              : null}
           </SettingsGroup>
         </SettingsSection>
       ) : null}
@@ -266,6 +535,23 @@ function FriendBots({
 
 export function ContactDetail({ api, contact, bots, done }: Props) {
   const { id: user, relation } = contact;
+  const { choices, available } = useMemo(() => {
+    const choices: Choice[] = [];
+    const available: Shared[] = [];
+    if (relation === "friend") {
+      const mine = botNames(bots);
+      const grants = new Map(
+        contact.sharing.map((grant) => [grant.bot_id, grant]),
+      );
+      for (const { id, name } of bots) {
+        const grant = grants.get(id);
+        const label = mine.get(id) ?? name;
+        if (grant) available.push({ id, name, grant, label });
+        else choices.push({ id, name, label });
+      }
+    }
+    return { choices, available };
+  }, [bots, contact.sharing, relation]);
   async function act(action: SocialAction) {
     try {
       await api.social(action);
@@ -288,15 +574,18 @@ export function ContactDetail({ api, contact, bots, done }: Props) {
       <PersonHeading person={contact} />
       <div className="flex flex-wrap items-center justify-center gap-2">
         {relation === "friend" ? (
-          <Button
-            className="rounded-full px-6"
-            disabled={api.busy}
-            onClick={() => {
-              chat(null, null);
-            }}
-          >
-            <MessageCircle aria-hidden="true" className="size-4" /> Message
-          </Button>
+          <>
+            <Button
+              className="rounded-full px-6"
+              disabled={api.busy}
+              onClick={() => {
+                chat(null, null);
+              }}
+            >
+              <MessageCircle aria-hidden="true" className="size-4" /> Message
+            </Button>
+            <ShareBots api={api} contact={contact} choices={choices} />
+          </>
         ) : relation === "incoming" ? (
           <>
             <Button
@@ -342,7 +631,12 @@ export function ContactDetail({ api, contact, bots, done }: Props) {
         ) : null}
       </div>
       {relation === "friend" ? (
-        <FriendBots api={api} contact={contact} bots={bots} ask={chat} />
+        <FriendBots
+          api={api}
+          contact={contact}
+          available={available}
+          ask={chat}
+        />
       ) : null}
     </>
   );

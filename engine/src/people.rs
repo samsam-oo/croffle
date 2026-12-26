@@ -32,7 +32,9 @@ use crate::{Fault, api, guard};
 
 pub(crate) use policy::label;
 pub(crate) use transport::refresh;
-pub(crate) use transport::{chat, chat_bots, exchange, post_question};
+pub(crate) use transport::{
+    chat, chat_bots, exchange, expand, normalize_roster, post_question, roster,
+};
 
 pub(crate) const AI_TIMEOUT: Duration = Duration::from_secs(90);
 pub(crate) const MAX_TEXT: usize = 4096;
@@ -51,6 +53,13 @@ struct Profile {
 struct Member {
     id: String,
     name: String,
+    /// Local history preceding admission is visible, not new activity.
+    #[serde(
+        default,
+        deserialize_with = "joined_after",
+        skip_serializing_if = "is_zero"
+    )]
+    joined_after: usize,
     #[serde(deserialize_with = "Option::deserialize")]
     bot: Option<String>,
     allow_bots: bool,
@@ -60,6 +69,22 @@ struct Member {
         skip_serializing_if = "Vec::is_empty"
     )]
     bots: Vec<RoomBot>,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+// Zero is encoded only by omission, so an exchange cannot pass an
+// explicitly supplied local field through the policy check.
+fn joined_after<'de, D: serde::Deserializer<'de>>(de: D) -> Result<usize, D::Error> {
+    Ok(std::num::NonZeroUsize::deserialize(de)?.get())
+}
+
+impl Member {
+    fn has_bots(&self) -> bool {
+        self.bot.is_some() || !self.bots.is_empty()
+    }
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -305,6 +330,37 @@ async fn rules(
     Ok(())
 }
 
+/// Direct owners receive only enough to identify each confirmed request.
+/// The worker marker, title and room rules can also identify other bots.
+fn review_stub(local: &mut Local, pending: &[Pending]) -> bool {
+    if !local.room.direct || local.bot_id.is_none() {
+        return true;
+    }
+    let Some(owner) = local.room.members.iter_mut().find(|m| m.id == local.me) else {
+        return false;
+    };
+    let confirmed = |bot| {
+        pending
+            .iter()
+            .any(|p| p.room == local.room.id && p.target_bot == bot)
+    };
+    local.room.messages.clear();
+    local.rules.clear();
+    local.bot_rules.clear();
+    local.revision = 0;
+    if owner.bot.is_some() {
+        return confirmed(None);
+    }
+    owner.bots.retain(|bot| confirmed(Some(bot.id)));
+    let Some(first) = owner.bots.first() else {
+        return false;
+    };
+    local.bot_id = Some(first.id);
+    local.room.title.clear();
+    local.room.title.push_str("Bot review");
+    true
+}
+
 #[derive(Serialize)]
 struct Overview {
     profile: Profile,
@@ -319,8 +375,8 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
     }
 }
 
-/// A weak validator for the owner's view. Timelines are append-only; the
-/// room version covers roster growth, messages and status. Opening or
+/// A weak validator for the owner's view. The room version covers people,
+/// messages and status; revision also covers bot-only additions. Opening or
 /// deciding a private request may precede its visible effect in the room.
 /// Read the validator *first* so a concurrent change cannot be missed by the
 /// next poll. Unchanged polls never fetch a transcript, draft or rule.
@@ -336,7 +392,8 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
     // during review, unrelated posts must not change the owner's validator
     // or displace a visible room from the closed-room history.
     let visible: Vec<(String, i32, i64, Option<String>)> = sqlx::query_as(
-        "SELECT r.id, CASE WHEN r.direct_owner THEN 0 ELSE r.version END, r.revision, p.confirmation \
+        "SELECT r.id, CASE WHEN r.direct_owner THEN (p.question ? 'target_bot')::int ELSE r.version END, \
+                CASE WHEN r.direct_owner THEN 0 ELSE r.revision END, p.confirmation \
          FROM croffle.people_rooms r LEFT JOIN croffle.people_requests p \
            ON r.status = 'active' AND p.room = r.id AND p.confirmation IS NOT NULL AND p.decision IS NULL \
          WHERE p.confirmation IS NOT NULL OR (NOT r.direct_owner AND (r.status <> 'closed' OR r.id IN ( \
@@ -374,14 +431,7 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
         // Validate the exact consent chain against the full log first. A
         // concurrent decision or closure may already have ended the review.
         let pending = workflow::pending(state, &rooms).await?;
-        rooms.retain_mut(|local| {
-            if !local.room.direct || local.bot_id.is_none() {
-                return true;
-            }
-            local.room.messages.clear();
-            local.rules.clear();
-            pending.iter().any(|request| request.room == local.room.id)
-        });
+        rooms.retain_mut(|local| review_stub(local, &pending));
         api::respond(
             StatusCode::OK,
             &Overview {
@@ -672,7 +722,7 @@ async fn send(state: &AppState, device: i64, request: SendRequest) -> Result<(),
     check_text(&request.text, MAX_TEXT)?;
     let room = &request.room;
     let owner = local(state, room).await?;
-    if owner.room.direct && (owner.bot_id.is_some() || request.targets.is_some()) {
+    if owner.room.direct && owner.bot_id.is_some() {
         return Err(Fault::Forbidden);
     }
     if let Some(targets) = request.targets {

@@ -112,7 +112,7 @@ function Question({
     "editing",
   );
   const [previewed, setPreviewed] = useState(false);
-  const oneToOne = isDirectReview(local);
+  const directReview = isDirectReview(local);
   const locked = busy || step !== "editing";
   const saveRule = mode === "bot" && always;
   const text =
@@ -192,7 +192,7 @@ function Question({
             bot={item.via_bot}
             botId={item.author_bot}
           />{" "}
-          {oneToOne ? (
+          {directReview ? (
             "shared this question for review."
           ) : (
             <>
@@ -209,7 +209,7 @@ function Question({
         <PlainText text={item.question} strict />
       </blockquote>
       <p className="text-sm text-muted-foreground">
-        {oneToOne
+        {directReview
           ? "You can review this question, not the rest of the chat. Your edits stay private until you send a reply."
           : "Private review. Your edits stay here until you send a reply to everyone."}{" "}
         Declining shares no draft or explanation.
@@ -269,10 +269,10 @@ function Question({
           mode === "instructions"
             ? "Private instructions"
             : mode === "direct"
-              ? oneToOne
+              ? directReview
                 ? "Your reply"
                 : "Your reply to everyone"
-              : oneToOne
+              : directReview
                 ? "Bot reply"
                 : "Bot reply to everyone"
         }
@@ -290,7 +290,9 @@ function Question({
       {mode === "bot" ? (
         <Checkbox
           label={
-            oneToOne ? "Always allow in this chat" : "Always allow in this room"
+            directReview
+              ? "Always allow in this chat"
+              : "Always allow in this room"
           }
           checked={always}
           onCheckedChange={setAlways}
@@ -303,14 +305,14 @@ function Question({
             <bdi>
               <PlainText text={bot} strict />
             </bdi>{" "}
-            {oneToOne
-              ? "will send this reply and follow the new rule only in this one-to-one chat."
+            {directReview
+              ? "will send this reply and follow the new rule only in this chat. It won’t apply to other bots."
               : "will send this reply and follow the new rule for everyone in this room, not just the person who asked."}{" "}
             The rule stays private.
           </p>
           <ReviewField
             label={
-              oneToOne
+              directReview
                 ? "Rule to add for this chat"
                 : "Rule to add for this room"
             }
