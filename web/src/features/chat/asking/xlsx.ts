@@ -1,0 +1,412 @@
+/**
+ * The cells of an Excel workbook (.xlsx) as CSV text, read in this page only.
+ * It is a ZIP archive of XML parts. Nothing in it runs or loads anything:
+ * formulas give the value Excel stored last, and links, macros, and pictures
+ * are never looked at. Sheets the user hid are left out. How much is
+ * unpacked is bounded, whatever sizes the archive claims.
+ */
+
+/** Largest workbook read, in bytes. */
+export const MAX_XLSX_BYTES = 2 * 1024 * 1024;
+/** Most bytes unpacked from one workbook. */
+const MAX_UNPACKED = 8 * 1024 * 1024;
+const MAX_PARTS = 2000;
+/** Columns of a sheet, up to XFD. */
+const MAX_COLUMNS = 16_384;
+
+const END_OF_DIRECTORY = 0x06054b50;
+const DIRECTORY_ENTRY = 0x02014b50;
+const LOCAL_ENTRY = 0x04034b50;
+const END_BYTES = 22;
+const MAX_COMMENT = 0xffff;
+const DAY_SECONDS = 86_400;
+
+/** A workbook that cannot be used; the message tells the user why. */
+export class WorkbookError extends Error {}
+
+const DAMAGED = "This Excel file could not be read. Save it as CSV instead.";
+const TOO_COMPLEX =
+  "This Excel file is too large. Save the part to send as CSV.";
+
+type Bytes = Uint8Array<ArrayBuffer>;
+
+interface Part {
+  readonly offset: number;
+  readonly size: number;
+  readonly deflated: boolean;
+}
+
+/** The parts of the archive by lowercase name, as its directory lists them. */
+function directory(bytes: Bytes): ReadonlyMap<string, Part> {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let end = bytes.length - END_BYTES;
+  const first = Math.max(0, end - MAX_COMMENT);
+  while (end >= first && view.getUint32(end, true) !== END_OF_DIRECTORY) {
+    end -= 1;
+  }
+  if (end < first) throw new WorkbookError(DAMAGED);
+  const count = view.getUint16(end + 10, true);
+  if (count > MAX_PARTS) throw new WorkbookError(TOO_COMPLEX);
+  const names = new TextDecoder();
+  const parts = new Map<string, Part>();
+  let at = view.getUint32(end + 16, true);
+  for (let index = 0; index < count; index += 1) {
+    if (view.getUint32(at, true) !== DIRECTORY_ENTRY) {
+      throw new WorkbookError(DAMAGED);
+    }
+    const method = view.getUint16(at + 10, true);
+    const nameLength = view.getUint16(at + 28, true);
+    const name = names.decode(bytes.subarray(at + 46, at + 46 + nameLength));
+    // Encrypted, or packed in a way that Excel does not use.
+    if ((view.getUint16(at + 8, true) & 1) === 1 || ![0, 8].includes(method)) {
+      throw new WorkbookError(DAMAGED);
+    }
+    parts.set(name.toLowerCase(), {
+      offset: view.getUint32(at + 42, true),
+      size: view.getUint32(at + 20, true),
+      deflated: method === 8,
+    });
+    at +=
+      46 +
+      nameLength +
+      view.getUint16(at + 30, true) +
+      view.getUint16(at + 32, true);
+  }
+  return parts;
+}
+
+/** Reads the XML parts of an archive within one budget for all of them. */
+class Package {
+  readonly #bytes: Bytes;
+  readonly #parts: ReadonlyMap<string, Part>;
+  #left = MAX_UNPACKED;
+
+  constructor(bytes: Bytes) {
+    this.#bytes = bytes;
+    this.#parts = directory(bytes);
+  }
+
+  /** The XML of the part `name`, or null when there is none. */
+  async xml(name: string): Promise<Document | null> {
+    const part = this.#parts.get(name.toLowerCase());
+    if (part === undefined) return null;
+    const text = await this.#text(part);
+    // No part has one, and its entities could expand without end.
+    if (/<!DOCTYPE/iu.test(text)) throw new WorkbookError(DAMAGED);
+    const document = new DOMParser().parseFromString(text, "application/xml");
+    if (elements(document, "parsererror").length > 0) {
+      throw new WorkbookError(DAMAGED);
+    }
+    return document;
+  }
+
+  async #text({ offset, size, deflated }: Part): Promise<string> {
+    const bytes = this.#bytes;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+    if (view.getUint32(offset, true) !== LOCAL_ENTRY) {
+      throw new WorkbookError(DAMAGED);
+    }
+    const start =
+      offset +
+      30 +
+      view.getUint16(offset + 26, true) +
+      view.getUint16(offset + 28, true);
+    if (start + size > bytes.length) throw new WorkbookError(DAMAGED);
+    const packed = bytes.subarray(start, start + size);
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    if (!deflated) {
+      this.#take(size);
+      return decoder.decode(packed);
+    }
+    const stream = new DecompressionStream("deflate-raw");
+    const writer = stream.writable.getWriter();
+    // A failure to unpack also rejects the reads below.
+    writer.write(packed).catch(() => undefined);
+    writer.close().catch(() => undefined);
+    const reader = stream.readable.getReader();
+    let text = "";
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return text + decoder.decode();
+        this.#take(value.length);
+        text += decoder.decode(value, { stream: true });
+      }
+    } finally {
+      // Stops unpacking when the budget ran out; otherwise it is over.
+      reader.cancel().catch(() => undefined);
+    }
+  }
+
+  #take(size: number): void {
+    this.#left -= size;
+    if (this.#left < 0) throw new WorkbookError(TOO_COMPLEX);
+  }
+}
+
+/** The elements called `name` in any namespace, in order. */
+function elements(root: Document | Element, name: string): readonly Element[] {
+  return Array.from(root.getElementsByTagNameNS("*", name));
+}
+
+function child(parent: Element, name: string): Element | undefined {
+  return Array.from(parent.children).find(
+    ({ localName }) => localName === name,
+  );
+}
+
+interface Relation {
+  readonly type: string;
+  readonly target: string;
+}
+
+/** What the part `source` refers to within the archive, by relation ID. */
+async function relations(
+  file: Package,
+  source: string,
+): Promise<ReadonlyMap<string, Relation>> {
+  const slash = source.lastIndexOf("/") + 1;
+  const document = await file.xml(
+    `${source.slice(0, slash)}_rels/${source.slice(slash)}.rels`,
+  );
+  const found = new Map<string, Relation>();
+  for (const each of document === null
+    ? []
+    : elements(document, "Relationship")) {
+    if (each.getAttribute("TargetMode") !== "External") {
+      const { pathname } = new URL(
+        each.getAttribute("Target") ?? "",
+        `file:///${source}`,
+      );
+      found.set(each.getAttribute("Id") ?? "", {
+        type: (each.getAttribute("Type") ?? "").split("/").at(-1) ?? "",
+        target: decodeURIComponent(pathname.slice(1)),
+      });
+    }
+  }
+  return found;
+}
+
+/** The text of a string item, without the readings above East Asian text. */
+function richText(item: Element): string {
+  return elements(item, "t")
+    .filter((text) => text.parentElement?.localName !== "rPh")
+    .map((text) => text.textContent)
+    .join("");
+}
+
+/** How a number format shows its number, if not as one. */
+type Moment = "date" | "elapsed" | null;
+
+function builtinFormat(id: number): Moment {
+  if (id === 46) return "elapsed";
+  return (id >= 14 && id <= 22) ||
+    (id >= 27 && id <= 36) ||
+    id === 45 ||
+    id === 47 ||
+    (id >= 50 && id <= 58)
+    ? "date"
+    : null;
+}
+
+function customFormat(code: string): Moment {
+  // Quoted, escaped, and padding characters are shown, not filled in.
+  const plain = code.replace(/"[^"]*"|\\.|[_*]./gu, "");
+  if (/\[(?:h+|m+|s+)\]/iu.test(plain)) return "elapsed";
+  return /[dhmsy]/iu.test(plain.replace(/\[[^\]]*\]/gu, "")) ? "date" : null;
+}
+
+/** The format of each cell style, by its index. */
+function formats(styles: Document | null): readonly Moment[] {
+  if (styles === null) return [];
+  const custom = new Map(
+    elements(styles, "numFmt").map((format) => [
+      format.getAttribute("numFmtId"),
+      customFormat(format.getAttribute("formatCode") ?? ""),
+    ]),
+  );
+  const cells = elements(styles, "cellXfs")[0];
+  return (cells === undefined ? [] : elements(cells, "xf")).map((style) => {
+    const id = style.getAttribute("numFmtId");
+    return custom.get(id) ?? builtinFormat(Number(id ?? 0));
+  });
+}
+
+const two = (value: number) => String(value).padStart(2, "0");
+
+/** The day count `serial` as ISO text; days count from 1900 or 1904. */
+function moment(serial: number, format: Moment, from1904: boolean): string {
+  const seconds = Math.round(serial * DAY_SECONDS);
+  if (format === "elapsed") {
+    const minutes = Math.floor(seconds / 60);
+    return `${String(Math.floor(minutes / 60))}:${two(minutes % 60)}:${two(seconds % 60)}`;
+  }
+  const days = Math.floor(seconds / DAY_SECONDS);
+  // Excel counts a February 29 in 1900, which never was, as day 60.
+  const epoch = from1904
+    ? Date.UTC(1904, 0, 1)
+    : Date.UTC(1899, 11, days < 60 ? 31 : 30);
+  const iso = new Date(epoch + seconds * 1000).toISOString();
+  const time = iso.slice(11, 19);
+  if (days === 0 && !from1904) return time;
+  const date = days === 60 && !from1904 ? "1900-02-29" : iso.slice(0, 10);
+  return seconds % DAY_SECONDS === 0 ? date : `${date} ${time}`;
+}
+
+/** Days up to the end of the year 9999, the last Excel shows. */
+const MAX_DAYS = 2_958_466;
+
+function numberText(text: string, format: Moment, from1904: boolean): string {
+  const value = Number(text);
+  if (text.trim() === "" || !Number.isFinite(value)) return text;
+  if (format !== null && value >= 0 && value < MAX_DAYS) {
+    return moment(value, format, from1904);
+  }
+  // Excel keeps 15 digits; the rest is noise such as 0.30000000000000004.
+  return String(Number(value.toPrecision(15)));
+}
+
+interface Book {
+  readonly strings: readonly string[];
+  readonly formats: readonly Moment[];
+  readonly from1904: boolean;
+}
+
+function cellText(cell: Element, book: Book): string {
+  const type = cell.getAttribute("t");
+  if (type === "inlineStr") {
+    const inline = child(cell, "is");
+    return inline === undefined ? "" : richText(inline);
+  }
+  const value = child(cell, "v")?.textContent;
+  if (value === undefined) {
+    // Never calculated: the formula says more than an empty cell.
+    const formula = child(cell, "f")?.textContent ?? "";
+    return formula === "" ? "" : `=${formula}`;
+  }
+  switch (type) {
+    case "s":
+      return book.strings[Number(value)] ?? "";
+    case "b":
+      return value === "1" ? "TRUE" : "FALSE";
+    case "str":
+    case "e":
+    case "d":
+      return value;
+    default:
+      return numberText(
+        value,
+        book.formats[Number(cell.getAttribute("s") ?? 0)] ?? null,
+        book.from1904,
+      );
+  }
+}
+
+/** The column of a cell reference such as `AB12`, from 0. */
+function columnOf(reference: string): number {
+  let column = 0;
+  for (const letter of /^[A-Z]{1,3}/u.exec(reference)?.[0] ?? "") {
+    column = column * 26 + letter.charCodeAt(0) - 64;
+  }
+  return column - 1;
+}
+
+const quoted = (text: string) =>
+  /[",\r\n]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+
+/** The rows of a sheet with anything in them; stops once past `limit`. */
+function sheetCsv(sheet: Document, book: Book, limit: number): string {
+  let csv = "";
+  for (const row of elements(sheet, "row")) {
+    let line = "";
+    /** Columns written so far. */
+    let width = 0;
+    let next = 0;
+    for (const cell of elements(row, "c")) {
+      const reference = cell.getAttribute("r");
+      const column = reference === null ? next : columnOf(reference);
+      if (column < next || column >= MAX_COLUMNS) {
+        throw new WorkbookError(DAMAGED);
+      }
+      next = column + 1;
+      const text = cellText(cell, book);
+      if (text !== "") {
+        line += ",".repeat(column - Math.max(0, width - 1)) + quoted(text);
+        width = next;
+      }
+    }
+    if (width > 0) {
+      csv += `${line}\n`;
+      if (csv.length > limit) return csv;
+    }
+  }
+  return csv;
+}
+
+/**
+ * The visible sheets of the workbook `bytes` as CSV, each under its name when
+ * there are several. The text may end early once it is longer than `limit`.
+ * Rejects with a `WorkbookError` for what is no workbook or too large.
+ */
+export async function workbookText(
+  bytes: Bytes,
+  limit: number,
+): Promise<string> {
+  if (typeof DecompressionStream === "undefined") {
+    throw new WorkbookError(
+      "This browser cannot read Excel files. Choose a CSV file instead.",
+    );
+  }
+  try {
+    const file = new Package(bytes);
+    const main = [...(await relations(file, "")).values()].find(
+      ({ type }) => type === "officeDocument",
+    )?.target;
+    const workbook = main === undefined ? null : await file.xml(main);
+    if (main === undefined || workbook === null) {
+      throw new WorkbookError(DAMAGED);
+    }
+    const related = await relations(file, main);
+    const partOf = async (type: string) => {
+      const part = [...related.values()].find((each) => each.type === type);
+      return part === undefined ? null : file.xml(part.target);
+    };
+    const strings = await partOf("sharedStrings");
+    const settings = elements(workbook, "workbookPr")[0];
+    const book: Book = {
+      strings: strings === null ? [] : elements(strings, "si").map(richText),
+      formats: formats(await partOf("styles")),
+      from1904: ["1", "true"].includes(
+        settings?.getAttribute("date1904") ?? "",
+      ),
+    };
+
+    const visible = elements(workbook, "sheet").flatMap((sheet) => {
+      const id = Array.from(sheet.attributes).find(
+        ({ localName, namespaceURI }) =>
+          localName === "id" && namespaceURI !== null,
+      )?.value;
+      const part = related.get(id ?? "");
+      return part?.type === "worksheet" &&
+        (sheet.getAttribute("state") ?? "visible") === "visible"
+        ? [{ name: sheet.getAttribute("name") ?? "", target: part.target }]
+        : [];
+    });
+    const texts: string[] = [];
+    let left = limit;
+    for (const { name, target } of visible) {
+      const sheet = await file.xml(target);
+      if (sheet === null) throw new WorkbookError(DAMAGED);
+      const csv = sheetCsv(sheet, book, left);
+      if (csv !== "") {
+        texts.push(visible.length === 1 ? csv : `Sheet: ${name}\n${csv}`);
+        left -= csv.length;
+        if (left < 0) break;
+      }
+    }
+    return texts.join("\n");
+  } catch (error) {
+    // Offsets past the end, bad packing, and bad text all end up here.
+    throw error instanceof WorkbookError ? error : new WorkbookError(DAMAGED);
+  }
+}

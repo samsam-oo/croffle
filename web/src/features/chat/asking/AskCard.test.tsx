@@ -1,0 +1,299 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import { AskCard } from "./AskCard";
+import type { Prompt, Question, Submission } from "./types";
+
+const REQUEST_ID = "0a".repeat(16);
+
+function ask(prompt: Prompt, canRemember = true) {
+  const onSubmit = vi.fn<(submission: Submission) => Promise<void>>(() =>
+    Promise.resolve(),
+  );
+  render(
+    <AskCard
+      request={{
+        request_id: REQUEST_ID,
+        session_id: "10",
+        bot_id: "1",
+        turn: "20",
+        expires_at_ms: Date.now() + 15 * 60_000,
+        prompt,
+        can_remember: canRemember,
+      }}
+      botName="Scout"
+      deviceKey="test-key"
+      onSubmit={onSubmit}
+    />,
+  );
+  return { onSubmit, user: userEvent.setup() };
+}
+
+const button = (name: string) => screen.getByRole("button", { name });
+const group = (name: string) =>
+  within(screen.getByRole("group", { name: new RegExp(`^${name}`, "u") }));
+const radio = (name: string) =>
+  screen.getByRole("radio", { name: new RegExp(`^${name}`, "u") });
+
+const color: Question = {
+  id: "color",
+  type: "single_select",
+  title: "Which color?",
+  options: [
+    { id: "red", label: "Red" },
+    { id: "blue", label: "Blue" },
+  ],
+};
+const note: Question = { id: "note", type: "text", title: "Any note?" };
+const REMEMBER = "Remember my answer for later chats with Scout";
+
+it("holds back an optional file until it is read, instead of skipping it", async () => {
+  const { onSubmit, user } = ask({
+    title: "Data",
+    questions: [
+      { id: "data", type: "file", title: "Which file?", required: false },
+    ],
+  });
+  let finish: (bytes: ArrayBuffer) => void = () => undefined;
+  const slow = new File(["a"], "slow.txt");
+  slow.arrayBuffer = () =>
+    new Promise((resolve) => {
+      finish = resolve;
+    });
+  fireEvent.change(
+    screen.getByLabelText("Which file?", { selector: "input" }),
+    {
+      target: { files: [slow] },
+    },
+  );
+  await user.click(button("Send answer"));
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(screen.getByText(/^This file is not ready/u)).toBeInTheDocument();
+
+  await act(async () => {
+    finish(Uint8Array.from([97]).buffer);
+    await Promise.resolve();
+  });
+  await screen.findByText("1 KB of text");
+  await user.click(button("Send answer"));
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+    request_id: REQUEST_ID,
+    status: "answered",
+    answers: {
+      data: { state: "answered", value: { name: "slow.txt", content: "a" } },
+    },
+  });
+});
+
+describe("a quick reply", () => {
+  const prompt: Prompt = {
+    title: "Which color?",
+    presentation: "quick_reply",
+    questions: [{ ...color, allow_other: true, default: "red" }],
+  };
+
+  it("sends with one tap, remembering only what was ticked before", async () => {
+    const { onSubmit, user } = ask(prompt);
+    expect(
+      screen.queryByRole("button", { name: "Send answer" }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("checkbox", { name: REMEMBER }));
+    await user.click(button("Blue"));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      request_id: REQUEST_ID,
+      status: "answered",
+      answers: { color: { state: "answered", option: "blue" } },
+      remember: ["color"],
+    });
+    expect(await screen.findByText("Answer sent")).toBeInTheDocument();
+    expect(button("Blue")).toBeDisabled();
+  });
+
+  it("takes the user's own words, but not empty ones", async () => {
+    const { onSubmit, user } = ask(prompt, false);
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    await user.click(button("Something else"));
+    await user.click(button("Send answer"));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByText(/Write your answer/u)).toBeInTheDocument();
+
+    await user.type(
+      screen.getByRole("textbox", { name: "Your own answer" }),
+      "Green{Enter}",
+    );
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      request_id: REQUEST_ID,
+      status: "answered",
+      answers: { color: { state: "answered", other: "Green" } },
+    });
+  });
+});
+
+describe("a form", () => {
+  it("sends no answer of a question that is hidden again", async () => {
+    const { onSubmit, user } = ask({
+      title: "Paint",
+      questions: [
+        color,
+        { ...note, visible_when: { question: "color", equals: "red" } },
+      ],
+    });
+    await user.click(radio("Red"));
+    await user.type(group("Any note").getByRole("textbox"), "Two coats");
+    await user.click(radio("Blue"));
+    expect(
+      screen.queryByRole("group", { name: /^Any note/u }),
+    ).not.toBeInTheDocument();
+    await user.click(button("Send answers"));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      request_id: REQUEST_ID,
+      status: "answered",
+      answers: { color: { state: "answered", option: "blue" } },
+    });
+  });
+
+  it("leads to the first question without an answer and sends an optional one as skipped", async () => {
+    const { onSubmit, user } = ask({
+      title: "Paint",
+      questions: [{ ...note, required: false }, color],
+    });
+    await user.click(button("Send answers"));
+    expect(onSubmit).not.toHaveBeenCalled();
+    const missing = screen.getByRole("group", { name: /^Which color/u });
+    expect(missing).toHaveFocus();
+    expect(missing).toHaveAccessibleDescription(/Choose an answer/u);
+
+    await user.click(radio("Red"));
+    await user.click(button("Send answers"));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        answers: {
+          note: { state: "skipped" },
+          color: { state: "answered", option: "red" },
+        },
+      }),
+    );
+  });
+
+  it("lets the bot decide, and comes back to the answer given before", async () => {
+    const { onSubmit, user } = ask({
+      title: "Paint",
+      questions: [{ ...color, allow_delegate: true, default: "blue" }],
+    });
+    expect(radio("Blue")).toBeChecked();
+    await user.click(screen.getByRole("checkbox", { name: REMEMBER }));
+    await user.click(button("Let Scout decide"));
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    // A decision of the bot is nothing to remember.
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    await user.click(button("Let Scout decide"));
+    expect(radio("Blue")).toBeChecked();
+
+    await user.click(button("Let Scout decide"));
+    await user.click(button("Send answer"));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      request_id: REQUEST_ID,
+      status: "answered",
+      answers: { color: { state: "delegated" } },
+    });
+  });
+
+  it("remembers only the ticked answers", async () => {
+    const { onSubmit, user } = ask({
+      title: "Paint",
+      questions: [color, note],
+    });
+    await user.click(radio("Red"));
+    await user.type(group("Any note").getByRole("textbox"), "Matte");
+    await user.click(
+      group("Any note").getByRole("checkbox", { name: REMEMBER }),
+    );
+    await user.click(button("Send answers"));
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({ remember: ["note"] });
+  });
+
+  it("keeps the answers when sending fails, to try again", async () => {
+    const { onSubmit, user } = ask({ title: "Paint", questions: [color] });
+    onSubmit.mockRejectedValueOnce(new Error("The engine is out of reach."));
+    await user.click(radio("Red"));
+    await user.click(button("Send answer"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The engine is out of reach.",
+    );
+    expect(radio("Red")).toBeChecked();
+    await user.click(button("Send answer"));
+    expect(await screen.findByText("Answer sent")).toBeInTheDocument();
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+  });
+
+  it("closes without an answer, whatever was filled in", async () => {
+    const { onSubmit, user } = ask({
+      title: "Paint",
+      questions: [{ ...color, default: "red" }],
+    });
+    await user.click(button("Don't answer"));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      request_id: REQUEST_ID,
+      status: "cancelled",
+    });
+  });
+});
+
+describe("a wizard", () => {
+  it("goes on only from a valid answer and keeps answers on the way back", async () => {
+    const { onSubmit, user } = ask({
+      title: "Paint",
+      presentation: "wizard",
+      questions: [
+        color,
+        { ...note, visible_when: { question: "color", equals: "red" } },
+      ],
+    });
+    expect(button("Send answers")).toBeInTheDocument();
+    await user.click(radio("Red"));
+    expect(screen.getByText("Question 1 of 2")).toBeInTheDocument();
+    await user.click(button("Next"));
+    await waitFor(() => {
+      expect(screen.getByRole("group", { name: /^Any note/u })).toHaveFocus();
+    });
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+
+    await user.click(button("Send answers"));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByText("Answer this question.")).toBeInTheDocument();
+
+    await user.type(group("Any note").getByRole("textbox"), "Matte");
+    await user.click(button("Back"));
+    expect(radio("Red")).toBeChecked();
+    await user.click(button("Next"));
+    expect(group("Any note").getByRole("textbox")).toHaveValue("Matte");
+    await user.click(button("Send answers"));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      request_id: REQUEST_ID,
+      status: "answered",
+      answers: {
+        color: { state: "answered", option: "red" },
+        note: { state: "answered", value: "Matte" },
+      },
+    });
+  });
+
+  it("does not go on from a question without an answer", async () => {
+    const { user } = ask({
+      title: "Paint",
+      presentation: "wizard",
+      questions: [color, note],
+    });
+    await user.click(button("Next"));
+    expect(screen.getByText("Question 1 of 2")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: /^Which color/u })).toHaveFocus();
+  });
+});
