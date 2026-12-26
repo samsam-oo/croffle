@@ -1,6 +1,7 @@
 import { ChevronLeft } from "lucide-react";
 import {
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -9,41 +10,99 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { hasSignedIn, type AiView } from "../ai/ChatAi";
-import { useChatModels } from "../ai/ChatAiModel";
+import { flushSync } from "react-dom";
+import type { AiView } from "../ai/ChatAi";
+import { pickFor, useChatModels } from "../ai/ChatAiModel";
 import {
   primaryTree,
   type Bot,
+  type BotModel,
   type ChatRoom,
   type ChatTree,
   type Engine,
 } from "../connection";
 import { MESSAGES } from "../connection/client";
+import { useAsking } from "../chat/asking/useAsking";
+import { ChannelApprovals } from "../chat/ChannelApprovals";
 import { Conversation } from "../chat/Conversation";
 import { ChatHistories } from "../chat/histories";
+import { useLocalAction } from "../chat/manageLocal";
+import { participantsOf, shownMentions, unmentioned } from "../chat/mention";
 import { NewChat } from "../chat/NewChat";
-import { present } from "../chat/recipients";
-import { useNewChat } from "../chat/useNewChat";
+import {
+  leadFirst,
+  present,
+  sameRecipients,
+  type Recipients,
+} from "../chat/recipients";
+import { reveal } from "../chat/text";
+import { NEW_SESSION, useNewChat } from "../chat/useNewChat";
 import { CreateBotDialog } from "../bots/CreateBotDialog";
 import { useCreateBot } from "../bots/useCreateBot";
 import type { PairingOffer } from "../pairing/usePairingOffer";
+import { usePeople } from "../people/People";
 import { archiveIndex, isUnusedPrimary } from "../roster/explorer";
 import { Roster } from "../roster/Roster";
+import { BROWSER, openTo, SCREEN } from "../screen/scopes";
 import { ScreenPanel } from "../screen/ScreenPanel";
-import { useStepShots } from "../screen/shots";
-import { Button, cn } from "../../ui";
+import { canChangeServer } from "../../server";
+import { Button, cn, useEdgeBack, useWorkspaceShortcut } from "../../ui";
 import { ConnectionStatus } from "./ConnectionStatus";
 import {
+  messagePage,
   navigate,
+  newChatPage,
   parseRouteId,
+  useBrowserMoved,
   useMessageCursor,
+  useNewChatRecipients,
   useRouteParam,
+  useViewerRoute,
+  viewerPage,
 } from "./navigation";
 import { Notice } from "./Notice";
 import { PaneColumns } from "./PaneColumns";
 
 /** Which pane a narrow screen shows; wide screens show both. */
 type View = "list" | "chat";
+
+/** How the open page came in. */
+interface Arrival {
+  readonly page: string | null;
+  /** The view of `page`. */
+  readonly shown: View;
+  readonly wide: boolean;
+  /**
+   * `slide`: a narrow screen traded the list for a chat or back, and the
+   * pane moves in; `fade`: only what the chat pane holds changed; `none`: the
+   * window, the browser's own animation, or a finger brought it.
+   */
+  readonly motion: "slide" | "fade" | "none";
+}
+
+/**
+ * A chat or new chat in the chat pane, keyed by which it is. Whether it fades
+ * in is settled as it opens: a class added later would play over it in use.
+ */
+function PaneContent({
+  fades,
+  children,
+}: {
+  readonly fades: boolean;
+  readonly children: ReactNode;
+}) {
+  const [fading] = useState(fades);
+  return (
+    <div
+      className={cn(
+        "flex min-h-0 flex-1 flex-col",
+        fading && "motion-safe:animate-fade-in",
+      )}
+    >
+      {children}
+    </div>
+  );
+}
 
 /** The side-by-side layout starts at the `lg` breakpoint in tokens.css. */
 const WIDE = "(min-width: 64rem)";
@@ -76,13 +135,15 @@ function useWide(): boolean {
  */
 function EmptyConversation({
   engine,
+  ai,
   loaded,
   onCreateBot,
 }: {
   readonly engine: Engine;
+  readonly ai: AiView;
   /** The engine's tree, and with it its bots, are known. */
   readonly loaded: boolean;
-  readonly onCreateBot: (name: string) => void;
+  readonly onCreateBot: (name: string, model?: BotModel) => void;
 }) {
   if (!loaded || engine.status !== "online" || engine.bots.length > 0) {
     return null;
@@ -99,6 +160,8 @@ function EmptyConversation({
         Create a bot to start a conversation.
       </p>
       <CreateBotDialog
+        engineKey={engine.key}
+        ai={ai}
         onCreate={onCreateBot}
         disabled={false}
         triggerLabel="Create a bot"
@@ -108,26 +171,36 @@ function EmptyConversation({
 }
 
 /**
- * The chat pane for a link to a message whose chat cannot be shown. No other
- * chat stands in for it, which would pass for the one linked.
+ * The chat pane for a link to what cannot be shown: a message or screen whose
+ * chat is gone, or a new chat to bots that are. Nothing else stands in for
+ * it, which would pass for the one linked.
  */
-function MissingMessage() {
+function Unavailable({
+  title,
+  children,
+}: {
+  readonly title: string;
+  /** Why, and where to go on. */
+  readonly children: ReactNode;
+}) {
+  const headingId = useId();
   return (
     <section
-      aria-labelledby="missing-message-heading"
+      aria-labelledby={headingId}
       className="flex flex-1 flex-col items-center justify-center gap-3 p-8"
     >
-      <h2
-        id="missing-message-heading"
-        className="text-lg font-semibold text-foreground"
-      >
-        Message unavailable
+      <h2 id={headingId} className="text-lg font-semibold text-foreground">
+        {title}
       </h2>
-      <p className="text-center text-sm text-muted-foreground">
-        The chat this link points to was deleted or archived.
-      </p>
+      {children}
     </section>
   );
+}
+
+/** Focuses the search field, with its text selected to type over. */
+function focusSearch(field: HTMLInputElement | null) {
+  field?.focus();
+  field?.select();
 }
 
 /** What the rail lists while the engine's tree is still loading. */
@@ -195,9 +268,9 @@ function pickRoom(
 }
 
 /**
- * The bot used last, which a new chat is to unless changed: the one of the
- * chat shown, else of the latest activity anywhere, closed chats included,
- * else the first.
+ * The bot used last, which a new chat is to unless changed or started from a
+ * group chat: the one of the chat shown, else of the latest activity
+ * anywhere, closed chats included, else the first.
  */
 function lastBot(
   active: ActiveRoom | null,
@@ -295,9 +368,14 @@ function Problem({
 }) {
   return (
     <p
+      data-slot="workspace-problem"
       role={tone === "warning" ? "status" : "alert"}
       className={cn(
-        "shrink-0 px-5 py-2 text-center text-sm text-foreground",
+        `
+          shrink-0 edge-top edge-right edge-left px-5 py-2 text-center text-sm
+          text-foreground
+          motion-safe:animate-fade-in
+        `,
         tone === "warning" ? "bg-warning/10" : "bg-destructive/10",
       )}
     >
@@ -317,15 +395,21 @@ function Problem({
  * keeps its scroll position; each chat's unsent draft is kept on this page
  * for the paired engine. The chat header's Browser and Screen are mounted
  * only while that chat shows, so no live view runs out of sight or outlives
- * its chat.
+ * its chat. The pane that comes in moves a little from its side, and a chat
+ * that takes another's place fades in, never both. In the iOS app a swipe
+ * from the left edge moves the chat off the list, like its back button. The
+ * shortcut to search the chats shows the list there first.
  * New chat takes the chat's place, and stands there by itself while there is
  * no chat to show; the chat it creates opens unless the user went elsewhere
- * meanwhile. A bot created here opens it too, to that bot alone.
+ * meanwhile. Started from a group chat, it is to all of that chat's bots. A
+ * bot created here opens it too, to that bot alone.
  * The address says which chat, new chat, or list shows, so a copied link
- * opens the same (see `pageFor`). Until the tree loads it is left as it is,
- * as is a link to a message whose chat cannot be shown, which says so.
- * Until any AI account is signed in, a hint points to the chat's Connect AI
- * card.
+ * opens the same (see `pageFor`). It also names who a new chat is to: each
+ * choice is an entry of its own, and going Back to another one changes who
+ * the draft is to, never its text. A message on its way holds its own there.
+ * Until the tree loads the address is left as it is, as is a link to a
+ * message or screen whose chat cannot be shown, or a new chat to bots that
+ * are all gone, which says so.
  */
 export function Workspace({
   engine,
@@ -342,8 +426,11 @@ export function Workspace({
   readonly chat: OpenChat;
   /** A further pending decision for the rail, such as the usage report question. */
   readonly prompt: ReactNode;
-  /** The app-wide actions at the foot of the rail. */
-  readonly controls: ReactNode;
+  /**
+   * The app-wide actions at the foot of the rail, for the bot of the chat
+   * shown, or the lead of the new chat in its place; undefined without one.
+   */
+  readonly controls: (botId: number | undefined) => ReactNode;
 }) {
   // The chat just created from here, which opens ready to write in.
   const [created, setCreated] = useState<number | null>(null);
@@ -352,6 +439,8 @@ export function Workspace({
   const [asked, setAsked] = useState(0);
   // The chat created here whose first message the engine did not take.
   const [unsent, setUnsent] = useState<number | null>(null);
+  // How often a message field got a draft a bot was allowed to put there.
+  const [prefills, setPrefills] = useState(0);
   // Unsent text and the latest messages per chat session, for this engine
   // only.
   const [drafts, setDrafts] = useState(() => ({
@@ -366,18 +455,23 @@ export function Workspace({
       histories: new ChatHistories(),
     });
   }
-  // Hidden for this page only; it returns until an AI is connected.
-  const [hintDismissed, setHintDismissed] = useState(false);
   const wide = useWide();
   const rosterId = useId();
   const rail = useRef<HTMLDivElement>(null);
   const selectedRow = useRef<HTMLButtonElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  // The list was asked for to search it, so its field takes the focus.
+  const searching = useRef(false);
   const chatPane = useRef<HTMLElement>(null);
   const chatBack = useRef<HTMLButtonElement>(null);
   // The view shown last, once the address settled on one.
   const viewed = useRef<View | null>(null);
   const { status, bots } = engine;
   const { tree, active } = chat;
+  const people = usePeople(
+    engine,
+    active?.room.members.length === 0 ? active.bot : null,
+  );
   const bot = active?.bot ?? null;
   const roomId = active?.room.id ?? null;
   // The chat runs on its own session, with its bot's name and settings.
@@ -388,13 +482,14 @@ export function Workspace({
         : { ...bot, sessionId: BigInt(roomId) },
     [bot, roomId],
   );
-  // For this chat on this device and event log only.
-  const shots = useStepShots(
-    [engine.deviceId, engine.log ?? 0, roomId ?? 0].join(":"),
-  );
-  const hint = !hintDismissed && ai.state !== null && !hasSignedIn(ai.state);
   // Outlives each chat: a model picked for one stays while others are open.
   const models = useChatModels(engine.key, ai.state);
+  // One list of open questions, for the chat shown and the chat list.
+  const asking = useAsking(engine);
+  const askingChats = useMemo(
+    () => new Set(asking.requests.map(({ session_id: id }) => Number(id))),
+    [asking.requests],
+  );
   // Whether the new chat is the page open, for its request's end.
   const drafting = useRef(false);
   const newChat = useNewChat({
@@ -412,14 +507,23 @@ export function Workspace({
       }
     },
   });
+  // Who the unsent new chat is to now, for a choice of its model that had to
+  // wait; null while there is none or its message is on its way.
+  const unsentTo = useRef<Recipients | null>(null);
+  useEffect(() => {
+    unsentTo.current = newChat.sending ? null : newChat.to;
+  }, [newChat.sending, newChat.to]);
   const last = lastBot(active, tree, bots);
   const canStart =
     engine.changeTree !== undefined && tree !== null && last !== undefined;
   const route = useRouteParam("chat");
-  // The chat of the message the address names, if it names one.
+  const named = useNewChatRecipients();
+  // The chat of the message or screen the address names, if it names one.
   const routeId = parseRouteId(route);
-  const cursor = useMessageCursor(BigInt(routeId ?? 0));
-  const linked = cursor === null ? null : routeId;
+  const routeSession = BigInt(routeId ?? 0);
+  const cursor = useMessageCursor(routeSession);
+  const viewer = useViewerRoute(routeSession);
+  const linked = cursor === null && viewer === null ? null : routeId;
   // That chat once it showed: when it goes while open, another takes its
   // place as for any chat, and only a link opened later is unavailable.
   const [visited, setVisited] = useState<number | null>(null);
@@ -435,16 +539,42 @@ export function Workspace({
   }
   // Without a chat to show, the new chat also waits behind the list.
   const fresh = canStart && !missing && (page === "new" || active === null);
-  if (fresh && newChat.to === null && !newChat.sending) {
-    // Opened by a link or by itself: it stays to this bot, whichever is
-    // used elsewhere meanwhile.
-    newChat.begin(last.id);
+  // A message on its way keeps who it is to, whatever page is opened then.
+  const fixed = newChat.sending ? newChat.to : named;
+  const left = present(fixed ?? newChat.to, bots);
+  // Nobody else takes the place of the bots a page names.
+  const nobody = page === "new" && fresh && fixed !== null && left === null;
+  const to = fresh && !nobody ? (left ?? [last.id]) : null;
+  if (to !== null && !newChat.sending && !sameRecipients(to, newChat.to)) {
+    // As the address says. Opened without a name, it stays to this bot,
+    // whichever is used elsewhere meanwhile.
+    newChat.choose(to);
   }
-  const to = fresh ? (present(newChat.to, bots) ?? [last.id]) : null;
   const lead = bots.find((entry) => entry.id === to?.[0]);
   const composing = to !== null && lead !== undefined;
   const shown: View =
     page === "new" || parseRouteId(page) !== null ? "chat" : "list";
+  const browserMoved = useBrowserMoved();
+  const [arrival, setArrival] = useState<Arrival>({
+    page,
+    shown,
+    wide,
+    motion: "fade",
+  });
+  if (arrival.page !== page || arrival.wide !== wide) {
+    let motion: Arrival["motion"] = "fade";
+    if (arrival.wide !== wide || browserMoved) {
+      motion = "none";
+    } else if (!wide && arrival.shown !== shown) {
+      motion = "slide";
+    }
+    setArrival({ page, shown, wide, motion });
+  }
+  const slides = arrival.motion === "slide";
+  // Behind the list of a narrow screen the chat stays mounted, only hidden.
+  const chatVisible = wide || shown === "chat";
+  // The chat in the pane, unless something else stands in its place.
+  const selectedId = composing || missing || nobody ? null : roomId;
   // A lost connection is already shown by the strip; other errors still show.
   const problem = engine.error === MESSAGES.unreachable ? null : engine.error;
 
@@ -453,12 +583,18 @@ export function Workspace({
   }, [page]);
 
   // What stands in for the address takes its place there, and so stays. With
-  // the commit, so it never replaces a page the user opened after it.
+  // the commit, so it never replaces a page the user opened after it. A chat
+  // that shows keeps the message or screen its address names.
+  const here = named === null ? route : newChatPage(named);
+  let settled = page === route ? here : page;
+  if (page === "new" && to !== null) {
+    settled = newChatPage(to);
+  }
   useLayoutEffect(() => {
-    if (page !== route) {
-      navigate("chat", page, "replace");
+    if (settled !== here) {
+      navigate("chat", settled, "replace");
     }
-  }, [page, route]);
+  }, [settled, here]);
 
   // Focus follows a change of the view, never the first one. Wide screens
   // show both, so there it stays put.
@@ -472,32 +608,257 @@ export function Workspace({
       return;
     }
     if (shown === "list") {
-      (selectedRow.current ?? rail.current)?.focus();
+      if (searching.current) {
+        focusSearch(search.current);
+      } else {
+        (selectedRow.current ?? rail.current)?.focus();
+      }
+      searching.current = false;
     } else if (chatPane.current?.contains(document.activeElement) !== true) {
       // A new chat already has the focus in its message field.
       chatBack.current?.focus();
     }
   }, [page, route, shown, wide]);
 
-  const showNew = () => {
-    setAsked((count) => count + 1);
-    navigate("chat", "new");
-  };
-  const startNew = () => {
-    if (!composing && last !== undefined) {
-      newChat.begin(last.id);
+  // The back button's way, with the list already in sight: its arrival is
+  // settled along with the page, so that nothing moves in after the finger.
+  useEdgeBack(chatPane, !wide && shown === "chat", () => {
+    flushSync(() => {
+      setArrival({ page: "list", shown: "list", wide, motion: "none" });
+      navigate("chat", "list");
+    });
+  });
+
+  useWorkspaceShortcut("searchChats", () => {
+    if (wide || shown === "list") {
+      focusSearch(search.current);
+    } else {
+      // Hidden, the field takes no focus yet; the effect above gives it.
+      searching.current = true;
+      navigate("chat", "list");
     }
-    showNew();
+  });
+
+  /** Makes the new chat to `next`, on a page of its own. */
+  const chooseNew = (next: Recipients) => {
+    newChat.choose(next);
+    navigate("chat", newChatPage(next));
+  };
+  /**
+   * Who a new chat is to unless something chose already: everyone in the chat
+   * shown, of which there is none behind a link to what is missing.
+   */
+  const usual = (): Recipients | null =>
+    (active === null || missing || nobody
+      ? null
+      : present(leadFirst(active.bot.id, active.room.members), bots)) ??
+    (last === undefined ? null : [last.id]);
+  const startNew = () => {
+    setAsked((count) => count + 1);
+    // The one on its way, shown, or whose text waits stays to the same bots.
+    let kept = newChat.sending ? newChat.to : to;
+    if (kept === null && drafts.texts.has(NEW_SESSION)) {
+      kept = present(newChat.to, bots);
+    }
+    if (kept !== null) {
+      navigate("chat", newChatPage(kept));
+      return;
+    }
+    const everyone = usual();
+    if (everyone !== null) {
+      chooseNew(everyone);
+    }
   };
   // A message on its way keeps the draft, and who it is to, until it is sent.
   const newBot = useCreateBot(engine, canStart && !newChat.sending, (id) => {
-    newChat.choose([id]);
-    showNew();
+    setAsked((count) => count + 1);
+    chooseNew([id]);
   });
+  // Back and Forward leave for another page, as choosing a chat does.
+  const forgetBot = useEffectEvent(newBot.forget);
+  useEffect(() => {
+    const onTravel = () => {
+      forgetBot();
+    };
+    window.addEventListener("popstate", onTravel);
+    return () => {
+      window.removeEventListener("popstate", onTravel);
+    };
+  }, []);
   const openChat = (id: number) => {
     newBot.forget();
     navigate("chat", String(id));
   };
+
+  // What a bot may do here once this device's user approved it.
+  const revealList = () => {
+    navigate("settings", null, "replace");
+    if (!wide) {
+      navigate("chat", "list");
+    }
+  };
+  /** The chat `id` while it can be shown; throws otherwise. */
+  const showable = (id: number): ActiveRoom => {
+    const found = pickRoom(tree, engine.changeTree !== undefined, bots, id);
+    if (found?.room.id !== id) {
+      throw new Error("That chat is archived or gone.");
+    }
+    return found;
+  };
+  const showPage = (page: string) => {
+    newBot.forget();
+    navigate("settings", null, "replace");
+    navigate("chat", page);
+  };
+  useLocalAction("open_chats", revealList);
+  useLocalAction("open_chat", (action) => {
+    const id = showable(action.chat_id).room.id;
+    showPage(
+      action.cursor === undefined
+        ? String(id)
+        : messagePage(BigInt(id), BigInt(action.cursor)),
+    );
+  });
+  useLocalAction("open_screen", (action) => {
+    const { room, bot: leader } = showable(action.chat_id);
+    const node = engine.nodes.find(({ id }) => id === action.node_id);
+    if (
+      node?.online !== true ||
+      ((node.effective ?? node.scopes) & SCREEN) === 0
+    ) {
+      throw new Error("That node offers no screen now.");
+    }
+    showPage(
+      viewerPage(
+        BigInt(room.id),
+        { nodeId: action.node_id, botId: null },
+        leader.id,
+      ),
+    );
+  });
+  useLocalAction("open_browser", (action) => {
+    const { room, bot: leader } = showable(action.chat_id);
+    const nodeId = action.node_id ?? null;
+    const node = engine.nodes.find(({ id }) => id === nodeId);
+    const offered =
+      nodeId === null
+        ? engine.defaultBrowser
+        : ((node?.effective ?? 0) & BROWSER) !== 0;
+    if (!offered) {
+      throw new Error("That browser is not available now.");
+    }
+    const botId = action.bot_id ?? leader.id;
+    if (botId !== leader.id && !room.members.includes(botId)) {
+      throw new Error("That bot is not in this chat.");
+    }
+    if (node !== undefined && !openTo(node, botId)) {
+      throw new Error("That bot may not use that node.");
+    }
+    showPage(viewerPage(BigInt(room.id), { nodeId, botId }, leader.id));
+  });
+  useLocalAction("new_chat", (action) => {
+    const wanted = action.bot_ids;
+    if (!canStart) {
+      throw new Error("No chat can be started now.");
+    }
+    if (wanted !== undefined && present(wanted, bots) !== wanted) {
+      throw new Error("A bot this chat would be to is gone.");
+    }
+    if (wanted !== undefined && newChat.sending) {
+      throw new Error("Another new chat is still being sent.");
+    }
+    newBot.forget();
+    navigate("settings", null, "replace");
+    if (wanted === undefined) {
+      startNew();
+    } else {
+      setAsked((count) => count + 1);
+      chooseNew(wanted);
+    }
+  });
+  useLocalAction("draft", (action) => {
+    const room =
+      action.chat_id === undefined ? null : showable(action.chat_id).room;
+    let recipients: Recipients | null = null;
+    if (room !== null) {
+      recipients = leadFirst(room.botId, room.members);
+    } else if (canStart && !newChat.sending) {
+      recipients = present(newChat.to, bots) ?? usual();
+    }
+    const leaderId = recipients?.[0];
+    if (recipients === null || leaderId === undefined) {
+      throw new Error("No new chat can be drafted now.");
+    }
+    const sessionId = room === null ? NEW_SESSION : BigInt(room.id);
+    if (drafts.texts.has(sessionId)) {
+      throw new Error("Your unsent message there was kept. Send or clear it.");
+    }
+    const participants =
+      recipients.length > 1
+        ? participantsOf(leaderId, recipients, bots)
+        : undefined;
+    const said = unmentioned(
+      shownMentions(action.text, participants),
+      participants,
+    );
+    // Sent by the user it would run as theirs, without an approval.
+    if (said.trimStart().startsWith("/")) {
+      throw new Error("A bot cannot draft a command for you.");
+    }
+    if (reveal(action.text).some((segment) => segment.hidden)) {
+      throw new Error("The draft has hidden characters, so it was left out.");
+    }
+    drafts.texts.set(sessionId, action.text);
+    if (room === null) {
+      newBot.forget();
+      navigate("settings", null, "replace");
+      setAsked((count) => count + 1);
+      chooseNew(recipients);
+      return;
+    }
+    setPrefills((count) => count + 1);
+    setUnsent((id) => (id === room.id ? null : id));
+    // The chat already open keeps the message or screen it is at.
+    if (page === String(room.id)) {
+      navigate("settings", null, "replace");
+    } else {
+      showPage(String(room.id));
+    }
+  });
+  useLocalAction("chat_model", async (action) => {
+    const wanted = {
+      model: action.model,
+      accountId: action.account_id,
+      effort: action.effort,
+      fast: action.fast,
+    };
+    if (action.chat_id !== undefined) {
+      const { room, bot: answering } = showable(action.chat_id);
+      if (room.members.length > 0) {
+        throw new Error("Bots in a group chat answer with their saved models.");
+      }
+      models.set(
+        { ...answering, sessionId: BigInt(room.id) },
+        await pickFor(engine.key, ai.state, answering.id, wanted),
+      );
+      return;
+    }
+    const kept = newChat.sending ? null : present(newChat.to, bots);
+    const answering = bots.find((entry) => entry.id === kept?.[0]);
+    if (kept === null || answering === undefined) {
+      throw new Error("There is no new chat to choose a model for.");
+    }
+    if (kept.length > 1) {
+      throw new Error("Bots in a group chat answer with their saved models.");
+    }
+    const pick = await pickFor(engine.key, ai.state, answering.id, wanted);
+    // Meanwhile it may have been sent, or be to someone else.
+    if (!sameRecipients(kept, unsentTo.current)) {
+      throw new Error("The new chat changed before its model was chosen.");
+    }
+    models.set({ ...answering, sessionId: NEW_SESSION }, pick);
+    showPage(newChatPage(kept));
+  });
   const back = (
     <Button
       ref={chatBack}
@@ -532,25 +893,35 @@ export function Workspace({
           tabIndex={-1}
           className={cn(
             `
-              col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col bg-sidebar
+              edge-back-under col-start-1 row-start-1 flex min-h-0 min-w-0
+              flex-col edge-top edge-bottom edge-left bg-sidebar
               focus-visible:outline-none
+              max-lg:overflow-x-hidden max-lg:overflow-y-auto max-lg:edge-right
               lg:visible
             `,
-            shown !== "list" && "invisible",
+            shown !== "list"
+              ? "invisible"
+              : slides && "motion-safe:animate-pane-back",
           )}
         >
           {/* The brand and search stay at the top; the rest scrolls as one
               column, so nothing is cut off on a short screen. The list keeps
               its full height and the open questions follow it, at the bottom
-              when the list is short. */}
+              when the list is short. Where a phone's keyboard leaves no room
+              for a row or two between them, the rail scrolls as a whole. */}
           <Roster
             engine={engine}
+            ai={ai}
             tree={tree ?? NO_TREE}
-            selectedId={composing || missing ? null : roomId}
+            selectedId={selectedId}
+            readingId={chatVisible ? selectedId : null}
+            asking={askingChats}
             selectedRef={selectedRow}
+            searchRef={search}
             onSelect={openChat}
             onNewChat={startNew}
             onCreateBot={newBot.create}
+            onReveal={revealList}
             above={
               offer.needsConsent ? (
                 <div className="px-3 pb-2">
@@ -572,8 +943,8 @@ export function Workspace({
                       </>
                     }
                   >
-                    This browser is already paired. Pairing again replaces its
-                    device key.
+                    {canChangeServer() ? "This app" : "This browser"} is already
+                    paired. Pairing again replaces its device key.
                   </Notice>
                 </div>
               ) : null
@@ -585,77 +956,54 @@ export function Workspace({
                   empty:hidden
                 "
               >
-                {hint ? (
-                  <Notice
-                    label="Getting started"
-                    lead="Bots can't answer until you connect an AI."
-                    actions={
-                      <>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => {
-                            setHintDismissed(true);
-                          }}
-                        >
-                          Not now
-                        </Button>
-                        {(roomId === null && !composing) ||
-                        shown === "chat" ? null : (
-                          <Button
-                            size="sm"
-                            className="lg:hidden"
-                            onClick={() => {
-                              if (composing || roomId === null) {
-                                startNew();
-                              } else {
-                                openChat(roomId);
-                              }
-                            }}
-                          >
-                            Show Connect AI
-                          </Button>
-                        )}
-                      </>
-                    }
-                  >
-                    Sign in with Claude or ChatGPT from Connect AI in a chat.
-                  </Notice>
-                ) : null}
                 {prompt}
               </div>
             }
           />
-          <div className="shrink-0 px-3 pt-2 safe-bottom">{controls}</div>
+          <div className="shrink-0 px-3 pt-2 safe-bottom">
+            {people.entry}
+            {controls(composing ? lead.id : bot?.id)}
+          </div>
         </div>
         <main
           ref={chatPane}
           className={cn(
             `
-              col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col
-              bg-background
+              col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col edge-top
+              edge-right edge-bottom bg-background
+              data-edge-back:shadow-md
+              max-lg:edge-left
               lg:visible lg:col-start-2
             `,
-            shown !== "chat" && "invisible",
+            shown !== "chat"
+              ? "invisible"
+              : slides && "motion-safe:animate-pane-in",
           )}
         >
           {composing ? (
-            <NewChat
-              key={asked}
-              engine={engine}
-              draft={newChat}
-              to={to}
-              lead={lead}
-              drafts={drafts.texts}
-              ai={ai}
-              models={models}
-              navigation={back}
-              autoFocus={asked > 0}
-            />
-          ) : missing || active === null || chatBot === null ? (
+            <PaneContent key="new" fades={arrival.motion === "fade"}>
+              <NewChat
+                key={asked}
+                engine={engine}
+                draft={newChat}
+                to={to}
+                lead={lead}
+                drafts={drafts.texts}
+                ai={ai}
+                models={models}
+                navigation={back}
+                wide={wide}
+                autoFocus={asked > 0}
+                onChoose={(next) => {
+                  newBot.forget();
+                  chooseNew(next);
+                }}
+              />
+            </PaneContent>
+          ) : missing || nobody || active === null || chatBot === null ? (
             <>
-              {/* A link to a chat opened on a phone, still loading or to a
-                  message whose chat is gone. */}
+              {/* A link opened on a phone, still loading or to what is
+                  gone. */}
               {wide || shown === "list" ? null : (
                 <div
                   className="
@@ -667,48 +1015,74 @@ export function Workspace({
                 </div>
               )}
               {missing ? (
-                <MissingMessage />
+                <Unavailable
+                  title={
+                    cursor === null
+                      ? "Screen unavailable"
+                      : "Message unavailable"
+                  }
+                >
+                  <p className="text-center text-sm text-muted-foreground">
+                    The chat this link points to was deleted or archived. Choose
+                    another one in the chat list.
+                  </p>
+                </Unavailable>
+              ) : nobody ? (
+                <Unavailable title="Bot unavailable">
+                  <p className="text-center text-sm text-muted-foreground">
+                    No bot this new chat is to exists anymore.
+                  </p>
+                  <Button disabled={newChat.sending} onClick={startNew}>
+                    Choose another bot
+                  </Button>
+                </Unavailable>
               ) : (
                 <EmptyConversation
                   engine={engine}
+                  ai={ai}
                   loaded={tree !== null}
                   onCreateBot={newBot.create}
                 />
               )}
             </>
           ) : (
-            <Conversation
-              key={active.room.id}
-              engine={engine}
-              room={active.room}
-              bot={chatBot}
-              drafts={drafts.texts}
-              histories={drafts.histories}
-              ai={ai}
-              models={models}
-              compose={created === active.room.id}
-              unsent={
-                unsent === active.room.id && drafts.texts.has(chatBot.sessionId)
-              }
-              shots={shots}
-              navigation={back}
-              // Unmounted while a narrow screen shows the list instead, so
-              // no hidden chat shows a screen; keyed with the chat.
-              actions={
-                wide || shown === "chat" ? (
-                  <ScreenPanel
-                    engine={engine}
-                    sessionId={chatBot.sessionId}
-                    bot={active.bot}
-                    members={active.room.members}
-                    shots={shots}
-                  />
-                ) : null
-              }
-            />
+            <PaneContent key={active.room.id} fades={arrival.motion === "fade"}>
+              {people.notice}
+              <Conversation
+                engine={engine}
+                room={active.room}
+                bot={chatBot}
+                drafts={drafts.texts}
+                histories={drafts.histories}
+                asking={asking}
+                ai={ai}
+                models={models}
+                compose={created === active.room.id}
+                prefills={prefills}
+                unsent={
+                  unsent === active.room.id &&
+                  drafts.texts.has(chatBot.sessionId)
+                }
+                visible={chatVisible}
+                navigation={back}
+                // Unmounted while a narrow screen shows the list instead, so
+                // no hidden chat shows a screen; keyed with the chat.
+                actions={
+                  chatVisible ? (
+                    <ScreenPanel
+                      engine={engine}
+                      sessionId={chatBot.sessionId}
+                      bot={active.bot}
+                      members={active.room.members}
+                    />
+                  ) : null
+                }
+              />
+            </PaneContent>
           )}
         </main>
       </PaneColumns>
+      <ChannelApprovals engine={engine} />
     </div>
   );
 }

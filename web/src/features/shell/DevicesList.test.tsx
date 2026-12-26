@@ -472,6 +472,44 @@ describe("DevicesList", () => {
     expect(onRevoke).toHaveBeenCalledExactlyOnceWith(7);
   });
 
+  it("names the linked node that goes with a revoked device, but not the reverse", async () => {
+    const user = userEvent.setup();
+    const onRevoke = renderList([
+      device({ id: 7, client: "Safari on iPhone" }),
+      device({ id: 4108, client: "Safari on macOS" }),
+      device({
+        id: 4109,
+        kind: "node",
+        name: "MacBook",
+        linked_device_id: 4108,
+      }),
+    ]);
+    const list = screen.getByRole("list", { name: "Paired devices" });
+
+    await user.click(header(list, "Safari on macOS"));
+    expect(
+      screen.getByRole("button", { name: "Open node MacBook" }),
+    ).toBeVisible();
+    await user.click(
+      screen.getByRole("button", { name: "Revoke Safari on macOS" }),
+    );
+    const both = screen.getByRole("dialog", {
+      name: "Revoke Safari on macOS?",
+    });
+    expect(both).toHaveAccessibleDescription(/node MacBook .*removed too/);
+    await user.click(within(both).getByRole("button", { name: "Revoke" }));
+    // The engine removes the node itself.
+    expect(onRevoke).toHaveBeenCalledExactlyOnceWith(4108);
+
+    await user.click(header(list, "MacBook"));
+    expect(detail(list, "Device")).toHaveTextContent("Safari on macOS");
+    await user.click(screen.getByRole("button", { name: "Revoke MacBook" }));
+    expect(
+      screen.getByRole("dialog", { name: "Revoke MacBook?" }),
+    ).toHaveAccessibleDescription(/device Safari on macOS stays paired/);
+    expect(document.body).not.toHaveTextContent(/410\d/);
+  });
+
   it("keeps focus in the list when the revoked row leaves", async () => {
     const user = userEvent.setup();
     const listed = [
@@ -541,6 +579,51 @@ describe("DevicesList", () => {
       />,
     );
     expect(own).toHaveFocus();
+  });
+
+  it("drops the confirmation with the details on Back, and keeps it out of the address", async () => {
+    window.history.replaceState(null, "", "/settings/devices");
+    const user = userEvent.setup();
+    const onRevoke = renderList([
+      device({ id: 7, client: "Chrome on macOS" }),
+      device({ id: 8, client: "Firefox on Linux" }),
+    ]);
+    const firefox = header(screen.getByRole("list"), "Firefox on Linux");
+    await user.click(firefox);
+    await user.click(
+      screen.getByRole("button", { name: "Revoke Firefox on Linux" }),
+    );
+    expect(screen.getByRole("dialog")).toBeVisible();
+    expect(window.location.pathname).toBe("/settings/devices/8");
+
+    window.history.back();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(firefox).toHaveAttribute("aria-expanded", "false");
+    window.history.forward();
+    await waitFor(() => {
+      expect(firefox).toHaveAttribute("aria-expanded", "true");
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(onRevoke).not.toHaveBeenCalled();
+  });
+
+  it("leaves the address of a device only once a current list lacks it", () => {
+    window.history.replaceState(null, "", "/settings/devices/8");
+    const list = (devices: readonly Device[], disabled: boolean) => (
+      <DevicesList
+        devices={devices}
+        currentId={7}
+        onRevoke={vi.fn()}
+        disabled={disabled}
+      />
+    );
+    const { rerender } = render(list([], false));
+    rerender(list([device({ id: 7 })], true));
+    expect(window.location.pathname).toBe("/settings/devices/8");
+    rerender(list([device({ id: 7 })], false));
+    expect(window.location.pathname).toBe("/settings/devices");
   });
 
   it("shows loading and disables revoking while busy", async () => {

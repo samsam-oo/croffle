@@ -1,0 +1,310 @@
+import { act, renderHook } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+
+import {
+  currentRoute,
+  navigate,
+  newChatPage,
+  useCleanAddress,
+  useMessageCursor,
+  useNewChatRecipients,
+  useRouteParam,
+  useViewerRoute,
+  viewerPage,
+} from "./navigation";
+
+/** Everything the address names about the chat pages, for the chat 21. */
+function openAt(path: string) {
+  window.history.replaceState(null, "", path);
+  return renderHook(() => ({
+    chat: useRouteParam("chat"),
+    cursor: useMessageCursor(21n),
+    viewer: useViewerRoute(21n),
+    otherViewer: useViewerRoute(2n),
+    recipients: useNewChatRecipients(),
+  })).result;
+}
+
+/** The address after the origin. */
+function address() {
+  const { pathname, search, hash } = window.location;
+  return pathname + search + hash;
+}
+
+/** The IDs 1 to `count`, as a new chat's address lists them. */
+function idsTo(count: number): number[] {
+  return Array.from({ length: count }, (_, index) => index + 1);
+}
+
+describe("the recipients of a new chat", () => {
+  it.each([[[7]], [[9, 7, 8]], [idsTo(64)], [[Number.MAX_SAFE_INTEGER]]])(
+    "are read as they were named: %j",
+    (to) => {
+      const open = openAt(`/chats/${newChatPage(to)}`);
+      expect(open.current.chat).toBe("new");
+      expect(open.current.recipients).toEqual(to);
+    },
+  );
+
+  it("are listed after literal commas, the lead first", () => {
+    expect(newChatPage([7, 3])).toBe("new?bots=7,3");
+    openAt("/chats/21");
+    act(() => {
+      navigate("chat", newChatPage([7, 3]));
+    });
+    expect(address()).toBe("/chats/new?bots=7,3");
+    expect(currentRoute().chat).toBe("new?bots=7,3");
+  });
+
+  it.each([
+    "bots=7,3",
+    "bots=7%2C3",
+    "bots=7%2c3",
+    "foo=x&bots=7,3&bar=y",
+    "bots&bots=7,3",
+    "Bots=9&%62ots=9&bots=7%2C3&",
+  ])("are all that stays of ?%s", (query) => {
+    const open = openAt(`/chats/new?${query}#kept`);
+    const { recipients } = open.current;
+    const entries = window.history.length;
+    expect(recipients).toEqual([7, 3]);
+    expect(currentRoute().chat).toBe("new?bots=7,3");
+
+    renderHook(() => {
+      useCleanAddress();
+    });
+    act(() => {
+      navigate("chat", "new?bots=7,3");
+    });
+    expect(address()).toBe("/chats/new?bots=7,3#kept");
+    expect(window.history.length).toBe(entries);
+    expect(open.current.recipients).toBe(recipients);
+  });
+
+  it("may be left out", () => {
+    expect(newChatPage([])).toBe("new");
+    const open = openAt("/chats/new");
+    expect(open.current.chat).toBe("new");
+    expect(open.current.recipients).toBeNull();
+  });
+
+  it.each([
+    "bots",
+    "bots=",
+    "bots=0",
+    "bots=07",
+    "bots=-7",
+    "bots=+7",
+    "bots=7.0",
+    "bots=%37",
+    "bots=,7",
+    "bots=7,",
+    "bots=7%2C",
+    "bots=7,,9",
+    "bots=7,%209",
+    "bots=7%252C9",
+    "bots=7;9",
+    "bots=7,9,7",
+    "bots=7?from=mail",
+    "bots=9007199254740992",
+    `bots=${idsTo(65).join(",")}`,
+    "bots=7&bots=9",
+    "bots=7&bots=7",
+    "bots=7&bots=",
+    "Bots=7",
+    "%62ots=7",
+    "to=7",
+  ])("are not named by ?%s, which opens a new chat without", (query) => {
+    const open = openAt(`/chats/new?${query}`);
+    expect(open.current.chat).toBe("new");
+    expect(open.current.recipients).toBeNull();
+    expect(currentRoute().chat).toBe("new");
+
+    renderHook(() => {
+      useCleanAddress();
+    });
+    expect(address()).toBe("/chats/new");
+  });
+
+  it.each([
+    "new/",
+    "new/bots/7",
+    "new/bots/7,9",
+    "new%3Fbots=7",
+    "new/screen/3",
+    "21/bots/7",
+  ])("are not named by %s, which opens no new chat", (page) => {
+    const open = openAt(`/chats/${page}`);
+    expect(open.current.chat).toBe(page);
+    expect(open.current.recipients).toBeNull();
+  });
+});
+
+describe("the screen open in a chat", () => {
+  /** The bot that leads the chat 21. */
+  const LEAD = 1;
+
+  it.each([
+    ["21/screen/3", { nodeId: 3, botId: null }, "computer", null],
+    ["21/browser/3", { nodeId: 3, botId: LEAD }, "browser", null],
+    ["21/browser/default", { nodeId: null, botId: LEAD }, "browser", null],
+    ["21/browser/3/bots/7", { nodeId: 3, botId: 7 }, "browser", 7],
+    ["21/browser/default/bots/7", { nodeId: null, botId: 7 }, "browser", 7],
+  ] as const)("is linked as %s", (page, target, source, botId) => {
+    expect(viewerPage(21n, target, LEAD)).toBe(page);
+    const open = openAt(`/chats/${page}`);
+    expect(open.current.chat).toBe("21");
+    expect(open.current.viewer).toEqual({
+      nodeId: target.nodeId,
+      botId,
+      source,
+    });
+    expect(open.current.otherViewer).toBeNull();
+    expect(open.current.cursor).toBeNull();
+  });
+
+  it.each([
+    "21/screen",
+    "21/screen/",
+    "21/screen/0",
+    "21/screen/03",
+    "21/screen/default",
+    "21/screen/3/",
+    "21/screen/3/bots/7",
+    "21/screen/9007199254740992",
+    "21/browser",
+    "21/browser/Default",
+    "21/browser/3/",
+    "21/browser/3/7",
+    "21/browser/3/bots",
+    "21/browser/3/bots/",
+    "21/browser/3/bots/07",
+    "21/browser/3/bots/7/8",
+    "21/browser/3/bots/7,8",
+    "021/screen/3",
+    "new/browser/default",
+  ])("is not named by %s, which opens no chat", (page) => {
+    const open = openAt(`/chats/${page}`);
+    expect(open.current.chat).toBe(page);
+    expect(open.current.viewer).toBeNull();
+  });
+});
+
+describe("a chat page behind Settings", () => {
+  it.each(["new", "new?bots=9,7", "21/browser/3/bots/7", "21/messages/5"])(
+    "stays %s, with the same objects",
+    (page) => {
+      const open = openAt(`/chats/${page}`);
+      const before = open.current;
+
+      act(() => {
+        navigate("settings", "appearance");
+      });
+      expect(address()).toBe("/settings/appearance");
+      expect(currentRoute()).toEqual({ chat: page, settings: "appearance" });
+      expect(open.current.chat).toBe(before.chat);
+      expect(open.current.cursor).toBe(before.cursor);
+      expect(open.current.viewer).toBe(before.viewer);
+      expect(open.current.recipients).toBe(before.recipients);
+
+      act(() => {
+        navigate("settings", null);
+      });
+      expect(address()).toBe(`/chats/${page}`);
+    },
+  );
+
+  it("may change to a new chat, which the settings then close to", () => {
+    const open = openAt("/settings/appearance");
+    act(() => {
+      navigate("chat", newChatPage([7, 3]));
+    });
+    expect(address()).toBe("/settings/appearance");
+    expect(open.current.recipients).toEqual([7, 3]);
+
+    act(() => {
+      navigate("settings", null, "replace");
+    });
+    expect(address()).toBe("/chats/new?bots=7,3");
+  });
+
+  it.each([
+    ["new?foo=x&bots=7%2C3&bar=y", "new?bots=7,3"],
+    ["new?bots=7&bots=3", "new"],
+    ["new?from=mail", "new"],
+    ["21/messages/5?bots=7", "21/messages/5"],
+  ])("is remembered without any other query: %s", (remembered, page) => {
+    const entry = { other: 1, backgroundChat: remembered };
+    const clean = { other: 1, backgroundChat: page };
+    window.history.replaceState(entry, "", "/settings/devices");
+    renderHook(() => {
+      useCleanAddress();
+    });
+    expect(window.history.state).toEqual(clean);
+
+    // As Back and Forward reach an older entry.
+    window.history.replaceState(entry, "", "/settings/devices?from=mail");
+    expect(currentRoute().chat).toBe(page);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(window.history.state).toEqual(clean);
+    expect(address()).toBe("/settings/devices");
+  });
+});
+
+describe("the query of the address", () => {
+  it.each([
+    ["the page already open", "21"],
+    ["another page", "21/screen/3"],
+  ])("goes with opening %s", (_what, page) => {
+    openAt("/chats/21?from=mail&chat=9#kept");
+    act(() => {
+      navigate("chat", page, "replace");
+    });
+    expect(window.location.href).toBe(
+      `${window.location.origin}/chats/${page}#kept`,
+    );
+  });
+
+  it("goes with leaving a new chat", () => {
+    openAt("/chats/new?bots=7,3");
+    act(() => {
+      navigate("chat", "list");
+    });
+    expect(address()).toBe("/chats");
+  });
+
+  it.each(["/", "/chats", "/chats/21/screen/3", "/settings/devices"])(
+    "goes from %s as the app opens there",
+    (path) => {
+      window.history.replaceState(null, "", `${path}?from=mail&bots=7#kept`);
+      renderHook(() => {
+        useCleanAddress();
+      });
+      expect(window.location.href).toBe(
+        `${window.location.origin}${path}#kept`,
+      );
+    },
+  );
+
+  it.each(["/authorize", "/oauth/callback", "/chatsworth"])(
+    "stays at %s, which is no page of the app",
+    (path) => {
+      const link = `${window.location.origin}${path}?state=1&code=2`;
+      window.history.replaceState(null, "", link);
+      renderHook(() => {
+        useCleanAddress();
+      });
+      navigate("chat", null, "replace");
+      expect(window.location.href).toBe(link);
+    },
+  );
+
+  it("leaves the entry and what others keep in it", () => {
+    window.history.replaceState({ other: 1 }, "", "/chats/21?");
+    const entries = window.history.length;
+    navigate("chat", "21");
+    expect(window.location.href).toBe(`${window.location.origin}/chats/21`);
+    expect(window.history.state).toEqual({ other: 1 });
+    expect(window.history.length).toBe(entries);
+  });
+});

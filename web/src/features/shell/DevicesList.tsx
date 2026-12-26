@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import {
   Fragment,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -17,8 +18,10 @@ import {
 } from "react";
 import type { Device, Engine } from "../connection";
 import { displayLabels } from "../labels";
-import { NodeNameField } from "../screen/NodeNameField";
+import { NO_NAME_EDIT, NodeNameField } from "../screen/NodeNameField";
 import { nodeLabel } from "../screen/nodeLabel";
+import { useSettingsDetail } from "../settings/detailRoute";
+import { EntryLink } from "../settings/EntryLink";
 import {
   Badge,
   Button,
@@ -71,7 +74,7 @@ const PLATFORM_SHAPES: Readonly<
 };
 
 /** What a device goes by: a node's name, or a device's client, if any. */
-function deviceName(device: Device): string {
+export function deviceName(device: Device): string {
   return device.kind === "node"
     ? nodeLabel(device)
     : (device.client ?? "Unnamed device");
@@ -165,7 +168,7 @@ function When({
  * only between the date and the time, never inside either, so a time does
  * not lose its AM or PM to the next line.
  */
-function Exact({ time }: { readonly time: number }) {
+export function Exact({ time }: { readonly time: number }) {
   const parts = exact.formatToParts(time);
   const at = parts.findIndex(
     (part) => part.type === "hour" || part.type === "dayPeriod",
@@ -196,7 +199,7 @@ function Exact({ time }: { readonly time: number }) {
  * it stays on one line on phones and ends in an ellipsis instead. Chromium
  * breaks at a `<wbr>` even without wrapping, so those are then hidden.
  */
-function Address({
+export function Address({
   ip,
   clip,
 }: {
@@ -411,9 +414,18 @@ function Fact({
   );
 }
 
+/** What a device and the node its app runs know of each other. */
+interface Link {
+  /** The node linked with this device, by its name in the list. */
+  readonly node: { readonly id: number; readonly name: string } | null;
+  /** The device this node is linked with, likewise. */
+  readonly owner: { readonly name: string; readonly current: boolean } | null;
+}
+
 /**
  * One device: a header that opens its details, a node's name to change, the
- * full times, and Revoke. `label` tells it apart from the other entries.
+ * full times, what it is linked with, and Revoke. `label` tells it apart from
+ * the other entries.
  * On phones every detail is a label and value at either edge, and Revoke
  * takes the full width below. A row closed while its name is not saved yet
  * stays open until it is, so a failure is seen.
@@ -421,6 +433,7 @@ function Fact({
 function DeviceRow({
   device,
   label,
+  link: { node, owner },
   current,
   open,
   disabled,
@@ -430,6 +443,7 @@ function DeviceRow({
 }: {
   readonly device: Device;
   readonly label: string;
+  readonly link: Link;
   readonly current: boolean;
   readonly open: boolean;
   readonly disabled: boolean;
@@ -438,14 +452,29 @@ function DeviceRow({
   readonly onRevoke: () => void;
 }) {
   const details = useId();
-  const [unsaved, setUnsaved] = useState(false);
-  const shown = open || unsaved;
+  const [nameEdit, setNameEdit] = useState(NO_NAME_EDIT);
+  const shown = open || nameEdit.text !== null;
+  const row = useRef<HTMLLIElement>(null);
+  // A link, Back, or Forward may open a row out of view. This runs after the
+  // page's own scroll to the top, and never for a row the user is in.
+  useEffect(() => {
+    const element = row.current;
+    if (
+      open &&
+      element !== null &&
+      !element.contains(document.activeElement) &&
+      typeof element.scrollIntoView === "function"
+    ) {
+      element.scrollIntoView({ block: "nearest" });
+    }
+  }, [open]);
   return (
-    <li className="rounded-xl bg-surface-raised">
+    <li ref={row} className="rounded-xl bg-surface-raised">
       <Button
         variant="ghost"
         aria-expanded={shown}
         aria-controls={shown ? details : undefined}
+        data-settings-opened={open ? "" : undefined}
         className="
           w-full justify-start gap-3 rounded-xl p-3 text-left font-normal
           whitespace-normal text-foreground
@@ -476,6 +505,7 @@ function DeviceRow({
           id={details}
           className="
             flex flex-col gap-2 px-3 pt-2 pb-3 text-sm
+            motion-safe:animate-fade-in
             sm:gap-3 sm:pl-16
           "
         >
@@ -490,11 +520,13 @@ function DeviceRow({
                 <NodeNameField
                   node={device}
                   disabled={disabled}
+                  edit={nameEdit}
+                  onEdit={setNameEdit}
                   onRename={onRename}
-                  onUnsaved={setUnsaved}
                 />
               </Fact>
             ) : null}
+            {owner === null ? null : <Fact label="Device">{owner.name}</Fact>}
             {device.last_connected_at === null ? null : (
               <Fact label="Last connected">
                 <Exact time={device.last_connected_at} />
@@ -504,6 +536,19 @@ function DeviceRow({
               <Exact time={device.paired_at} />
             </Fact>
           </dl>
+          {node === null ? null : (
+            <div
+              className="
+                flex min-w-0 items-center justify-between gap-3
+                sm:justify-start
+              "
+            >
+              <span className="shrink-0 text-muted-foreground">
+                Node on this device
+              </span>
+              <EntryLink section="nodes" id={node.id} name={node.name} />
+            </div>
+          )}
           <Button
             variant="secondary"
             size="sm"
@@ -530,18 +575,33 @@ interface Target {
   readonly label: string;
 }
 
+/** What revoking an entry does, also to what it is linked with. */
+function consequence(own: boolean, { node, owner }: Link): string {
+  const itself = own
+    ? "This is the device you are using. It loses access right away and has to be paired again."
+    : owner === null
+      ? "It loses access right away. To use it again, pair it with a new link."
+      : `It loses access right away. The device ${owner.name} stays paired. To use the node again, set it up from the croffle menu on ${owner.current ? "this" : "that"} computer.`;
+  return node === null
+    ? itself
+    : `${itself} Its node ${node.name} stops and is removed too, for every bot.`;
+}
+
 /**
  * Asks before revoking `target`, shown with the address and times that tell
  * it apart from entries of the same name.
  */
 function ConfirmRevoke({
   target,
+  link,
   own,
   onCancel,
   onConfirm,
   onClosed,
 }: {
   readonly target: Target | null;
+  /** What `target` is linked with now, also when that changed meanwhile. */
+  readonly link: Link;
   readonly own: boolean;
   readonly onCancel: () => void;
   readonly onConfirm: (id: number) => void;
@@ -565,11 +625,7 @@ function ConfirmRevoke({
         >
           <DialogHeader>
             <DialogTitle>{`Revoke ${target.label}?`}</DialogTitle>
-            <DialogDescription>
-              {own
-                ? "This is the device you are using. It loses access right away and has to be paired again."
-                : "It loses access right away. To use it again, pair it with a new link."}
-            </DialogDescription>
+            <DialogDescription>{consequence(own, link)}</DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-2 rounded-xl bg-surface-sunken p-3">
             <div className="flex gap-3">
@@ -613,11 +669,13 @@ function ConfirmRevoke({
 /**
  * Paired devices of this engine, for the Devices page of Settings: this
  * device first, then the others in the engine's order, each a summary that
- * opens its details and Revoke, one at a time. Entries of the same name are
- * numbered in the engine's order. Revoking asks first and is not applied
- * locally: the row leaves once the engine reports it. Closing the
- * confirmation returns focus to the row's Revoke button, or to the list once
- * the row has left.
+ * opens its details and Revoke, one at a time, named in the address. Entries
+ * of the same name are numbered in the engine's order. Revoking asks first
+ * and is not applied locally: the row leaves once the engine reports it. The
+ * confirmation is not part of the address and leaves with the details. Closing
+ * it returns focus to the row's Revoke button, or to the list once the row
+ * has left. A device whose app runs a node leads to that node on the Nodes
+ * page, and revoking it names the node that goes with it.
  */
 export function DevicesList({
   devices,
@@ -637,8 +695,11 @@ export function DevicesList({
   /** Element ID of the list, for a Settings search target. */
   readonly id?: string | undefined;
 }) {
-  const [open, setOpen] = useState<number | null>(null);
+  const { id: routeId, show } = useSettingsDetail("devices");
   const [pending, setPending] = useState<Target | null>(null);
+  if (pending !== null && String(pending.device.id) !== routeId) {
+    setPending(null);
+  }
   const list = useRef<HTMLUListElement>(null);
   /** The device last confirmed for revoking, until its row leaves. */
   const revoking = useRef<number | null>(null);
@@ -664,10 +725,37 @@ export function DevicesList({
     if (focused === null || focused === document.body) list.current?.focus();
   }, [devices]);
 
+  // The list always has this browser, so an empty one has not loaded yet.
+  const missing =
+    routeId !== null &&
+    !disabled &&
+    devices.length > 0 &&
+    !devices.some((device) => String(device.id) === routeId);
+  useEffect(() => {
+    if (missing) show(null, null, "replace");
+  }, [missing, show]);
+
   const ordered = devices.filter((device) => device.id !== currentId);
   const current = devices.find((device) => device.id === currentId);
   if (current !== undefined) ordered.unshift(current);
   const labels = displayLabels(devices, deviceName);
+  const nodesByOwner = new Map(
+    devices.map((device) => [device.linked_device_id, device]),
+  );
+  const linkOf = ({ id: of, linked_device_id: ownerId }: Device): Link => {
+    const node = nodesByOwner.get(of);
+    const owner = ownerId === undefined ? undefined : labels.get(ownerId);
+    return {
+      node:
+        node === undefined
+          ? null
+          : { id: node.id, name: labels.get(node.id) ?? deviceName(node) },
+      owner:
+        owner === undefined
+          ? null
+          : { name: owner, current: ownerId === currentId },
+    };
+  };
 
   let rows: ReactNode;
   if (devices.length === 0) {
@@ -692,19 +780,24 @@ export function DevicesList({
       >
         {ordered.map((device) => {
           const label = labels.get(device.id) ?? deviceName(device);
+          const rowId = String(device.id);
+          const open = rowId === routeId;
           return (
             <DeviceRow
               key={device.id}
               device={device}
               label={label}
+              link={linkOf(device)}
               current={device.id === currentId}
-              open={device.id === open}
+              open={open}
               disabled={disabled}
               onToggle={() => {
-                setOpen(device.id === open ? null : device.id);
+                show(open ? null : rowId);
               }}
               onRename={onRename}
               onRevoke={() => {
+                // A row kept open by an unsaved name may not be the one named.
+                if (!open) show(rowId);
                 setPending({ device, label });
               }}
             />
@@ -721,6 +814,11 @@ export function DevicesList({
       </SettingsGroup>
       <ConfirmRevoke
         target={pending}
+        link={
+          pending === null
+            ? { node: null, owner: null }
+            : linkOf(pending.device)
+        }
         own={pending?.device.id === currentId}
         onCancel={() => {
           setPending(null);

@@ -4,10 +4,10 @@
  * A number whose label is another item's own name is skipped, so no two
  * items are ever called the same.
  */
-export function displayLabels<T extends { readonly id: number }>(
+export function displayLabels<T extends { readonly id: number | string }>(
   items: readonly T[],
   name: (item: T) => string,
-): ReadonlyMap<number, string> {
+): ReadonlyMap<T["id"], string> {
   const counts = new Map<string, number>();
   for (const item of items) {
     const own = name(item);
@@ -15,7 +15,7 @@ export function displayLabels<T extends { readonly id: number }>(
   }
   /** The last number given for each shared name. */
   const numbers = new Map<string, number>();
-  return new Map(
+  return new Map<T["id"], string>(
     items.map((item) => {
       const own = name(item);
       if (counts.get(own) === 1) return [item.id, own];

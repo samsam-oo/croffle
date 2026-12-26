@@ -1,15 +1,18 @@
 import { create } from "@bufbuild/protobuf";
 import {
   act,
+  fireEvent,
   render,
   renderHook,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { StrictMode, useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { applyLocal } from "./features/chat/manageLocal";
 import type {
   Bot,
   ChatRoom,
@@ -19,14 +22,18 @@ import type {
 } from "./features/connection";
 import { RequestError } from "./features/connection/http";
 import { MESSAGES } from "./features/connection/client";
-import { SCREEN } from "./features/screen/scopes";
+import { BROWSER, SCREEN } from "./features/screen/scopes";
 import {
   messageUrl,
   navigate,
   useMessageCursor,
 } from "./features/shell/navigation";
 import { EventSchema } from "./generated/croffle/v1/envelope_pb";
+import { notifyLive } from "./liveNotifications";
 import { useFixtureEngine } from "./preview/fixtures";
+import { pickOption } from "./test/select";
+import { stubScreenshots } from "./test/socket";
+import { ACROSS, RETURNED, swipeFromEdge } from "./test/swipe";
 
 /** A controllable stand-in for the engine connection; everything rendered is real. */
 const fake = vi.hoisted(() => {
@@ -76,6 +83,7 @@ function makeEngine(patch: Partial<Engine> = {}): Engine {
       { id: 2, name: "Inbox", sessionId: 12n },
     ],
     nodes: [],
+    defaultBrowser: false,
     devices: [
       {
         id: 7,
@@ -179,6 +187,21 @@ const TEAM_TREE: ChatTree = {
     teamRoom(32, "Retro", { folderId: 7 }),
   ],
 };
+
+/** An engine with a chat of three bots whose lead, Inbox, is not listed first. */
+function trioEngine(patch: Partial<Engine> = {}): Engine {
+  return makeEngine({
+    bots: [...makeEngine().bots, { id: 3, name: "Scout", sessionId: 13n }],
+    tree: {
+      folders: [],
+      chats: [
+        ...TREE.chats,
+        room(31, 2, "Planning", { members: [3, 2, 1], activity: 4 }),
+      ],
+    },
+    ...patch,
+  });
+}
 
 /** The chat explorer in the rail. */
 function explorer() {
@@ -292,11 +315,13 @@ function expectQuietConnection() {
 }
 
 beforeEach(() => {
+  stubScreenshots();
   fake.set(makeEngine());
 });
 
 afterEach(() => {
   document.documentElement.classList.remove("dark");
+  document.documentElement.style.fontSize = "";
   localStorage.clear();
 });
 
@@ -571,6 +596,216 @@ describe("connection state", () => {
   });
 });
 
+describe("People", () => {
+  const profile = { id: "a".repeat(32), name: "Jo" };
+  const guest = { id: "b".repeat(32), name: "Bo" };
+  const shared = "c".repeat(32);
+
+  it("opens a bot's private request from its direct chat only and drops it on re-pairing", async () => {
+    const user = userEvent.setup();
+    fake.set(makeEngine({ tree: TEAM_TREE }));
+    window.history.replaceState(null, "", "/chats/31");
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+      const paired =
+        new Headers(init.headers).get("Authorization") === `Bearer ${FAKE_KEY}`;
+      if (path === "/api/people/pending") {
+        return Promise.resolve(
+          Response.json({
+            pending: paired ? [{ room: shared, bot_id: 2 }] : [],
+          }),
+        );
+      }
+      if (path === "/api/people" && paired) {
+        return Promise.resolve(
+          Response.json({
+            profile,
+            rooms: [
+              {
+                me: profile.id,
+                bot_id: 2,
+                rules: "",
+                revision: 0,
+                room: {
+                  id: shared,
+                  host: guest.id,
+                  title: "Planning together",
+                  status: "active",
+                  messages: [],
+                  members: [
+                    { ...profile, bot: "Inbox", allow_bots: false },
+                    { ...guest, bot: null, allow_bots: false },
+                  ],
+                },
+              },
+            ],
+            pending: [
+              {
+                room: shared,
+                request: "d".repeat(32),
+                requester: guest.id,
+                via_bot: false,
+                question: "When can Jo meet?",
+                draft: "Private suggestion",
+                rule: "",
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.reject(new TypeError("offline"));
+    });
+    render(<App />);
+    await screen.findByRole("button", { name: /People.*1 pending/u });
+    // The group lead is Inbox. A group is not the owner's private chat.
+    const shortcut = /Inbox has a private question/u;
+    expect(screen.queryByRole("button", { name: shortcut })).toBeNull();
+    await user.click(chatRow("Research", "General"));
+    expect(screen.queryByRole("button", { name: shortcut })).toBeNull();
+    await user.click(chatRow("Inbox", "General"));
+    expect(screen.queryByDisplayValue("Private suggestion")).toBeNull();
+    await user.click(screen.getByRole("button", { name: shortcut }));
+    expect(await screen.findByDisplayValue("Private suggestion")).toBeVisible();
+    expect(screen.getByRole("dialog")).toHaveAccessibleName(
+      "Planning together",
+    );
+    update({ key: "a-different-test-pairing" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByDisplayValue("Private suggestion")).toBeNull();
+    expect(screen.queryByRole("button", { name: shortcut })).toBeNull();
+  });
+
+  it("requires fresh consent and bot choices when an invite changes before joining", async () => {
+    const user = userEvent.setup();
+    const sent: unknown[] = [];
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+      if (path === "/api/people") {
+        if (typeof init.body === "string") {
+          sent.push(JSON.parse(init.body));
+          return Promise.resolve(
+            Response.json({ error: "forbidden" }, { status: 403 }),
+          );
+        }
+        return Promise.resolve(
+          Response.json({ profile, rooms: [], pending: [] }),
+        );
+      }
+      return Promise.reject(new TypeError("offline"));
+    });
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "People" }));
+    await user.click(await screen.findByRole("button", { name: "Join room" }));
+    const input = screen.getByRole("textbox", { name: "One-use invite" });
+    const submit = screen.getByRole("button", { name: "Join room" });
+    const invite = (host: string) =>
+      `https://${host}/#room=${shared}&key=${"f".repeat(64)}`;
+    const paste = (host: string) =>
+      fireEvent.change(input, { target: { value: invite(host) } });
+    paste("first.example.com@other.example.com");
+    expect(submit).toBeDisabled();
+    expect(
+      screen.queryByRole("checkbox", { name: /trust this host/u }),
+    ).toBeNull();
+    paste("first.example.com");
+    const bot = screen.getByRole("combobox", { name: "Bring a bot" });
+    await pickOption(user, bot, "Research");
+    await user.click(screen.getByRole("checkbox", { name: /other bots/u }));
+    await user.click(
+      screen.getByRole("checkbox", { name: /trust this host/u }),
+    );
+    expect(submit).toBeEnabled();
+    paste("other.example.com");
+    expect(screen.getByText("https://other.example.com")).toBeVisible();
+    expect(submit).toBeDisabled();
+    expect(bot).toHaveTextContent("No bot");
+    expect(sent).toEqual([]);
+    await user.click(
+      screen.getByRole("checkbox", { name: /trust this host/u }),
+    );
+    await user.click(submit);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not join",
+    );
+    expect(sent).toEqual([
+      {
+        op: "join",
+        code: invite("other.example.com"),
+        bot_id: null,
+        allow_bots: false,
+      },
+    ]);
+  });
+});
+
+describe("questions that waited for this device", () => {
+  it("come back on reconnecting, in the list and in their chats, until answered", async () => {
+    const user = userEvent.setup();
+    const answers: unknown[] = [];
+    const pending = [
+      { request_id: "a".repeat(32), session_id: "21", bot_id: "1", title: "A" },
+      { request_id: "b".repeat(32), session_id: "12", bot_id: "2", title: "B" },
+    ].map(({ title, ...ids }) => ({
+      ...ids,
+      turn: "1",
+      expires_at_ms: Date.now() + 15 * 60_000,
+      prompt: {
+        title: `Question ${title}`,
+        presentation: "quick_reply",
+        questions: [{ id: "go", type: "boolean", title: "Go on?" }],
+      },
+      can_remember: false,
+    }));
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+      if (path !== "/api/asking") {
+        return Promise.reject(new TypeError("offline"));
+      }
+      if (typeof init.body === "string") {
+        answers.push(JSON.parse(init.body));
+        return Promise.resolve(new Response('{"ok":true}'));
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ requests: pending })),
+      );
+    });
+    // The events that asked are older than what the log replays.
+    fake.set(makeEngine({ status: "offline" }));
+    window.history.replaceState(null, "", "/chats/21");
+    render(<App />);
+    const card = (name: string) => screen.queryByRole("article", { name });
+    expect(card("Question A")).not.toBeInTheDocument();
+
+    update({ status: "online" });
+    expect(
+      await screen.findByRole("article", { name: "Question A" }),
+    ).toBeInTheDocument();
+    expect(card("Question B")).not.toBeInTheDocument();
+    const inbox = chatRow("Inbox", "General");
+    expect(inbox).toHaveAccessibleName(/Needs your answer/u);
+    expect(chatRow("Research", "General")).not.toHaveAccessibleName(
+      /Needs your answer/u,
+    );
+
+    await user.click(inbox);
+    const question = await screen.findByRole("article", { name: "Question B" });
+    await user.click(within(question).getByRole("button", { name: "Yes" }));
+    await waitFor(() => {
+      expect(card("Question B")).not.toBeInTheDocument();
+    });
+    expect(answers).toEqual([
+      {
+        request_id: "b".repeat(32),
+        status: "answered",
+        answers: { go: { state: "answered", value: true } },
+      },
+    ]);
+    expect(chatRow("Inbox", "General")).not.toHaveAccessibleName(
+      /Needs your answer/u,
+    );
+    expect(chatRow("Research", "Plans")).toHaveAccessibleName(
+      /Needs your answer/u,
+    );
+  });
+});
+
 describe("chat explorer", () => {
   it("opens the chat used last, keeps it, and switches to another bot's", async () => {
     const user = userEvent.setup();
@@ -842,6 +1077,61 @@ describe("chat explorer", () => {
     );
   });
 
+  it.each(["New bot", "Create a bot"])(
+    "creates a bot on the account picked under %s, then opens a new chat to it",
+    async (trigger) => {
+      const user = userEvent.setup();
+      vi.stubGlobal("fetch", (path: string) =>
+        path === "/api/ai"
+          ? Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  accounts: [
+                    {
+                      id: 3,
+                      provider: "codex",
+                      label: "Work",
+                      status: "signed_in",
+                      last_check: null,
+                      account_label: null,
+                    },
+                  ],
+                  bots: [],
+                }),
+                { headers: { "Content-Type": "application/json" } },
+              ),
+            )
+          : Promise.reject(new TypeError("offline")),
+      );
+      const engine = makeEngine({ bots: [], tree: { folders: [], chats: [] } });
+      fake.set(engine);
+      render(<App />);
+
+      await user.click(screen.getByRole("button", { name: trigger }));
+      await user.type(
+        screen.getByRole("textbox", { name: "Bot name" }),
+        "Scout",
+      );
+      await pickOption(
+        user,
+        await screen.findByRole("combobox", { name: "AI account" }),
+        "Work (Codex)",
+      );
+      await user.click(screen.getByRole("button", { name: "Create bot" }));
+
+      // Auto on a picked account is a choice of its own.
+      expect(engine.createBot).toHaveBeenCalledExactlyOnceWith(
+        "Scout",
+        expect.any(Function),
+        { accountId: 3, model: "" },
+      );
+      botCreated(engine, 13n);
+      listBots({ id: 3, name: "Scout", sessionId: 13n });
+      expect(recipients("Scout")).toBeInTheDocument();
+      expect(messageField()).toHaveFocus();
+    },
+  );
+
   it.each<[string, (engine: Engine) => void]>([
     [
       "listed after the engine answers",
@@ -941,6 +1231,8 @@ describe("new chat", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/^Not sent\./);
     expect(messageField()).toHaveValue("hello");
     expect(recipients("Inbox")).toBeEnabled();
+    expect(window.location.pathname).toBe("/chats/new");
+    expect(window.location.search).toBe("?bots=2");
     expect(engine.send).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "Send message" }));
@@ -1059,6 +1351,73 @@ describe("new chat", () => {
     expect(messageField()).toHaveValue("for later");
   });
 
+  it("is to every bot of the open chat with Command+N, its lead first", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)",
+    );
+    const user = userEvent.setup();
+    const { changeTree } = pendingChange();
+    fake.set(trioEngine({ changeTree }));
+    render(<App />);
+
+    await user.click(chatRow("Inbox, Scout, Research", "Planning"));
+    await user.keyboard("{Meta>}n{/Meta}");
+    expect(recipients("Inbox, Scout, Research")).toBeInTheDocument();
+    expect(messageField()).toHaveFocus();
+    expect(changeTree).not.toHaveBeenCalled();
+
+    await user.keyboard("hi all{Enter}");
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+      op: "chat",
+      bot_id: 2,
+      members: [2, 3, 1],
+      title: "New chat",
+      folder_id: null,
+    });
+  });
+
+  it("is to every bot of the chat left open behind the list on a phone", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    fake.set(trioEngine());
+    render(<App />);
+
+    await user.click(chatRow("Inbox, Scout, Research", "Planning"));
+    await user.click(screen.getByRole("button", { name: "Back to chats" }));
+    await startNew(user);
+    expect(recipients("Inbox, Scout, Research")).toBeInTheDocument();
+  });
+
+  it("is to the lead alone when a link opens it without a chat before", () => {
+    window.history.replaceState(null, "", "/chats/new");
+    fake.set(trioEngine());
+    render(<App />);
+
+    expect(recipients("Inbox")).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/chats/new");
+    expect(window.location.search).toBe("?bots=2");
+  });
+
+  it("keeps who a draft is to when asked for again, there or from a chat with other bots", async () => {
+    const user = userEvent.setup();
+    fake.set(trioEngine());
+    render(<App />);
+
+    await user.click(chatRow("Research", "Plans"));
+    await startNew(user);
+    const list = await openRecipients(user, "Research");
+    await user.click(list.getByRole("button", { name: "Add Inbox" }));
+    // Already there, it keeps the choice even without a text.
+    await startNew(user);
+    expect(recipients("Research, Inbox")).toBeInTheDocument();
+
+    await user.type(messageField(), "for later");
+    await user.click(chatRow("Inbox, Scout, Research", "Planning"));
+    await startNew(user);
+    expect(recipients("Research, Inbox")).toBeInTheDocument();
+    expect(messageField()).toHaveValue("for later");
+  });
+
   it("keeps an unsent draft when a created bot takes the place of who it was to", async () => {
     const user = userEvent.setup();
     const engine = makeEngine();
@@ -1166,6 +1525,391 @@ describe("new chat", () => {
     await user.click(screen.getByRole("button", { name: "Back to chats" }));
     expect(newChat()).not.toBeInTheDocument();
   });
+});
+
+describe("HTTP tab notifications", () => {
+  const binding = "a".repeat(32);
+  const reply = {
+    binding,
+    session_id: "21",
+    kind: "reply_finished",
+    title: "Research · Plans",
+    body: "The itinerary is ready.",
+  };
+  const question = {
+    binding,
+    session_id: "12",
+    kind: "answer_needed",
+    title: "Scout · Answer needed",
+    body: "Which day works best?",
+  };
+
+  function alerts(preview: (body: string) => Promise<Response>) {
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", (path: string, init: RequestInit = {}) => {
+      if (
+        new Headers(init.headers).get("Authorization") !== `Bearer ${FAKE_KEY}`
+      ) {
+        return Promise.resolve(new Response(null, { status: 401 }));
+      }
+      if (
+        path === "/api/notifications/preview" &&
+        init.method === "POST" &&
+        typeof init.body === "string"
+      ) {
+        requests.push(init.body);
+        return preview(init.body);
+      }
+      if (path === "/api/notifications/binding") {
+        return Promise.resolve(Response.json({ binding }));
+      }
+      return Promise.resolve(new Response(null, { status: 404 }));
+    });
+    return requests;
+  }
+
+  it("fetches only opted-in live cursors, dismisses alerts and opens their own chat", async () => {
+    const user = userEvent.setup();
+    const requestPermission = vi.fn();
+    vi.stubGlobal("Notification", { requestPermission });
+    const requests = alerts((body) =>
+      Promise.resolve(
+        Response.json(body === '{"cursor":"3"}' ? question : reply),
+      ),
+    );
+    render(<App />);
+    act(() => {
+      notifyLive(1n);
+    });
+    expect(requests).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(
+      within(dialog).getByRole("button", { name: "Notifications" }),
+    );
+    await user.click(
+      within(dialog).getByRole("switch", {
+        name: "Notify about finished replies and questions",
+      }),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    act(() => {
+      notifyLive(9007199254740993n);
+    });
+    expect(await screen.findByText(reply.title)).toBeVisible();
+    expect(screen.getByText(reply.body)).toBeVisible();
+    expect(requests).toEqual(['{"cursor":"9007199254740993"}']);
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(reply.body)).not.toBeInTheDocument();
+
+    act(() => {
+      notifyLive(2n);
+    });
+    await user.click(await screen.findByText(reply.body));
+    expect(window.location.pathname).toBe("/chats/21");
+    expect(screen.queryByText(reply.title)).not.toBeInTheDocument();
+
+    act(() => {
+      notifyLive(3n);
+    });
+    expect(await screen.findByText("Scout")).toBeVisible();
+    expect(screen.getByText("Answer needed")).toBeVisible();
+    expect(screen.getByText(question.body)).toBeVisible();
+    update({ status: "unpaired", key: "" });
+    expect(screen.queryByText(question.body)).not.toBeInTheDocument();
+    expect(requestPermission).not.toHaveBeenCalled();
+  });
+
+  it("shows previews immediately after reload and clears the banner when alerts turn off", async () => {
+    localStorage.setItem("croffle.tab-notifications", "true");
+    const requests = alerts(() => Promise.resolve(Response.json(reply)));
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => {
+      notifyLive(1n);
+    });
+    expect(await screen.findByText(reply.body)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(
+      within(dialog).getByRole("button", { name: "Notifications" }),
+    );
+    await user.click(
+      within(dialog).getByRole("switch", {
+        name: "Notify about finished replies and questions",
+      }),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByText(reply.body)).not.toBeInTheDocument();
+    act(() => {
+      notifyLive(2n);
+    });
+    expect(requests).toEqual(['{"cursor":"1"}']);
+    expect(screen.queryByText(reply.title)).not.toBeInTheDocument();
+  });
+
+  it("never restores an older preview after a refusal, a newer alert or re-pairing", async () => {
+    localStorage.setItem("croffle.tab-notifications", "true");
+    alerts((body) => {
+      if (body === '{"cursor":"2"}')
+        return Promise.resolve(Response.json(question));
+      if (body === '{"cursor":"3"}')
+        return Promise.resolve(new Response(null, { status: 400 }));
+      return Promise.resolve().then(() => Response.json(reply));
+    });
+    render(<App />);
+    act(() => {
+      notifyLive(1n);
+      notifyLive(2n);
+    });
+    expect(await screen.findByText(question.body)).toBeVisible();
+    expect(screen.queryByText(reply.body)).not.toBeInTheDocument();
+    await act(async () => {
+      notifyLive(3n);
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(question.body)).not.toBeInTheDocument();
+    act(() => {
+      notifyLive(4n);
+    });
+    update({ key: "another-fake-pairing" });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(reply.body)).not.toBeInTheDocument();
+    expect(screen.queryByText(question.body)).not.toBeInTheDocument();
+  });
+
+  /** A reply being written while `question`, the newest alert, arrives. */
+  async function draftOverNewer(user: UserEvent) {
+    localStorage.setItem("croffle.tab-notifications", "true");
+    const requests = alerts((body) =>
+      Promise.resolve(
+        Response.json(
+          body === '{"cursor":"1"}'
+            ? reply
+            : body === '{"cursor":"2"}'
+              ? { ...reply, body: "An alert that waits in vain." }
+              : question,
+        ),
+      ),
+    );
+    render(<App />);
+    act(() => {
+      notifyLive(1n);
+    });
+    await user.click(await screen.findByRole("button", { name: "Reply" }));
+    await user.keyboard("On my way");
+    for (const cursor of [2n, 3n]) {
+      await act(async () => {
+        notifyLive(cursor);
+        await new Promise((resolve) => setTimeout(resolve));
+      });
+    }
+    expect(requests).toHaveLength(3);
+    expect(replyField()).toHaveValue("On my way");
+    expect(replyField()).toHaveFocus();
+    expect(screen.getByText(reply.body)).toBeVisible();
+    expect(screen.queryByText(question.body)).not.toBeInTheDocument();
+  }
+
+  function replyField() {
+    return screen.queryByRole("textbox", { name: `Reply to ${reply.title}` });
+  }
+
+  it.each([
+    ["sent", "{Enter}"],
+    ["cancelled", "{Escape}"],
+  ])(
+    "keeps a reply being written over newer alerts, and shows the latest once it is %s",
+    async (_, key) => {
+      const user = userEvent.setup();
+      await draftOverNewer(user);
+      await user.keyboard(key);
+      expect(await screen.findByText(question.body)).toBeVisible();
+      expect(replyField()).not.toBeInTheDocument();
+      expect(screen.queryByText(reply.body)).not.toBeInTheDocument();
+      expect(vi.mocked(fake.get().send).mock.calls).toEqual(
+        key === "{Enter}" ? [[21n, "On my way"]] : [],
+      );
+    },
+  );
+
+  it("drops the draft and the alerts behind it with the pairing", async () => {
+    await draftOverNewer(userEvent.setup());
+    update({ key: "another-fake-pairing" });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve));
+    });
+    expect(replyField()).not.toBeInTheDocument();
+    expect(screen.queryByText(question.body)).not.toBeInTheDocument();
+    expect(fake.get().send).not.toHaveBeenCalled();
+  });
+});
+
+describe("workspace shortcuts", () => {
+  /** The search over the list. */
+  function chatSearch() {
+    return within(explorer()).getByRole("searchbox", { name: "Search chats" });
+  }
+
+  it("shows and opens Settings with Command+comma on a Mac", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)",
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    const button = screen.getByRole("button", { name: "Settings" });
+    expect(button).toHaveAccessibleDescription("⌘,");
+    expect(button).toHaveAttribute("aria-keyshortcuts", "Meta+,");
+    await user.hover(button);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Settings⌘,");
+
+    await user.type(messageField(), "for later");
+    await user.keyboard("{Control>},{/Control}");
+    expect(window.location.pathname).toBe("/chats/11");
+    await user.keyboard("{Meta>},{/Meta}");
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+
+    // Open, it stays on its page, and nothing opens behind it.
+    await user.click(within(dialog).getByRole("button", { name: "Devices" }));
+    await user.keyboard("{Meta>},n{Shift>}O{/Shift}{/Meta}");
+    expect(window.location.pathname).toBe("/settings/devices");
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(window.location.pathname).toBe("/chats/11");
+    expect(messageField()).toHaveValue("for later");
+  });
+
+  it("searches chats with Ctrl+K from a draft, replacing the last search", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    expect(chatSearch()).toHaveAttribute("aria-keyshortcuts", "Control+K");
+
+    await user.type(messageField(), "for later");
+    await user.keyboard("{Control>}k{/Control}");
+    expect(chatSearch()).toHaveFocus();
+    await user.keyboard("plans");
+    expect(chatSearch()).toHaveValue("plans");
+
+    await user.click(messageField());
+    await user.keyboard("{Control>}k{/Control}inbox");
+    expect(chatSearch()).toHaveValue("inbox");
+    expect(messageField()).toHaveValue("for later");
+  });
+
+  it("shows the list to search it on a phone", async () => {
+    stubViewport(false);
+    window.history.replaceState(null, "", "/chats/21");
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.type(messageField(), "for later");
+    await user.keyboard("{Control>}k{/Control}");
+    expect(window.location.pathname).toBe("/chats");
+    expect(chatSearch()).toHaveFocus();
+    await user.click(chatRow("Research", "Plans"));
+    expect(messageField()).toHaveValue("for later");
+  });
+
+  it.each([
+    [
+      "⌘N / ⇧⌘O",
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)",
+      "Meta+N Meta+Shift+O",
+      "Meta",
+    ],
+    [
+      "Ctrl+N / Ctrl+Shift+O",
+      "Mozilla/5.0 (X11; Linux x86_64)",
+      "Control+N Control+Shift+O",
+      "Control",
+    ],
+  ])(
+    "starts a new chat with %s, keeping both drafts",
+    async (hint, userAgent, aria, mod) => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+      const user = userEvent.setup();
+      render(<App />);
+      const button = within(explorer()).getByRole("button", {
+        name: "New chat",
+      });
+      expect(button).toHaveAccessibleDescription(hint);
+      expect(button).toHaveAttribute("aria-keyshortcuts", aria);
+
+      await user.click(chatRow("Inbox", "General"));
+      await user.type(messageField(), "in the chat");
+      await user.keyboard(`{${mod}>}n{/${mod}}`);
+      expect(recipients("Inbox")).toBeInTheDocument();
+      expect(messageField()).toHaveFocus();
+      await user.keyboard("in the new one");
+      await user.keyboard(`{${mod}>}n{/${mod}}`);
+      expect(messageField()).toHaveValue("in the new one");
+      expect(messageField()).toHaveFocus();
+
+      await user.click(chatRow("Inbox", "General"));
+      expect(messageField()).toHaveValue("in the chat");
+
+      // The alternative, for browsers that keep the first one.
+      await user.keyboard(`{${mod}>}{Shift>}O{/Shift}{/${mod}}`);
+      expect(newChat()).toBeInTheDocument();
+      expect(messageField()).toHaveValue("in the new one");
+      expect(messageField()).toHaveFocus();
+    },
+  );
+
+  it("leaves the workspace alone behind another dialog", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "New bot" }));
+    const name = screen.getByRole("textbox", { name: "Bot name" });
+    await user.type(name, "Scout");
+
+    await user.keyboard("{Control>}k,n{Shift>}O{/Shift}{/Control}");
+    expect(name).toHaveFocus();
+    expect(name).toHaveValue("Scout");
+    expect(window.location.pathname).toBe("/chats/11");
+  });
+
+  it("starts no new chat while its button is disabled", async () => {
+    const user = userEvent.setup();
+    fake.set(makeEngine({ status: "offline" }));
+    render(<App />);
+    expect(
+      within(explorer()).getByRole("button", { name: "New chat" }),
+    ).toBeDisabled();
+
+    await user.click(messageField());
+    await user.keyboard("{Control>}n{Shift>}O{/Shift}{/Control}");
+    expect(newChat()).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/chats/11");
+  });
+
+  it.each([
+    { key: "n", code: "KeyN", shiftKey: false, korean: "ㅜ" },
+    { key: "O", code: "KeyO", shiftKey: true, korean: "ㅒ" },
+  ])(
+    "ignores composition and other modifiers with $code, but not another layout",
+    ({ korean, ...keys }) => {
+      render(<App />);
+      const press = { ...keys, ctrlKey: true };
+      for (const other of [
+        { isComposing: true },
+        { key: "Process" },
+        { shiftKey: !keys.shiftKey },
+        { altKey: true },
+        { metaKey: true },
+        { ctrlKey: false, metaKey: true },
+      ]) {
+        fireEvent.keyDown(messageField(), { ...press, ...other });
+        expect(newChat()).not.toBeInTheDocument();
+      }
+
+      // The same key on a Korean layout.
+      fireEvent.keyDown(messageField(), { ...press, key: korean });
+      expect(newChat()).toBeInTheDocument();
+    },
+  );
 });
 
 describe("archived chats", () => {
@@ -1394,9 +2138,9 @@ describe("design preview chats", () => {
     ).toBeInTheDocument();
     expect(openRows()).toEqual([chatRow("Atlas, Quill", "night shift")]);
 
+    // The next one is to both already.
     await startNew(user);
-    list = await openRecipients(user, "Atlas");
-    await user.click(list.getByRole("button", { name: "Add Quill" }));
+    expect(recipients("Atlas, Quill")).toBeInTheDocument();
     await user.type(messageField(), "day shift{Enter}");
     expect(
       await screen.findByRole("log", { name: "Conversation in day shift" }),
@@ -1611,6 +2355,132 @@ describe("screen of a conversation", () => {
   });
 });
 
+describe("a swipe back in the iOS app", () => {
+  beforeEach(() => {
+    document.documentElement.dataset["croffleIos"] = "true";
+  });
+
+  afterEach(() => {
+    delete document.documentElement.dataset["croffleIos"];
+  });
+
+  /** The class that moves the list in after the back button. */
+  const ARRIVES = "motion-safe:animate-pane-back";
+
+  function list() {
+    return explorer().closest(".edge-back-under");
+  }
+
+  it("leaves a chat for the list, which does not move in again, the draft kept", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    render(<App />);
+    const research = chatRow("Research", "General");
+    await user.click(research);
+    await user.type(messageField(), "half a thought");
+
+    const chat = screen.getByRole("main");
+    swipeFromEdge(chat, ACROSS, () => {
+      expect(chat).toHaveAttribute("data-edge-back");
+      expect(window.location.pathname).toBe("/chats/11");
+    });
+    expect(window.location.pathname).toBe("/chats");
+    expect(chat).not.toHaveAttribute("data-edge-back");
+    expect(chat).toHaveClass("invisible");
+    expect(list()).not.toHaveClass("invisible");
+    expect(list()).not.toHaveClass(ARRIVES);
+    expect(research).toHaveFocus();
+
+    await user.click(research);
+    expect(messageField()).toHaveValue("half a thought");
+    await user.click(screen.getByRole("button", { name: "Back to chats" }));
+    expect(list()).toHaveClass(ARRIVES);
+  });
+
+  it("leaves a new chat only when the finger does not return", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    render(<App />);
+    await startNew(user);
+
+    swipeFromEdge(screen.getByRole("main"), RETURNED);
+    expect(newChat()).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/chats/new");
+
+    swipeFromEdge(screen.getByRole("main"), ACROSS);
+    expect(newChat()).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/chats");
+  });
+
+  it("does nothing where the list shows beside the chat", async () => {
+    stubViewport(true);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(chatRow("Research", "Plans"));
+
+    swipeFromEdge(screen.getByRole("main"), ACROSS);
+    expect(window.location.pathname).toBe("/chats/21");
+  });
+});
+
+describe("tool calls of the open chat", () => {
+  beforeEach(() => {
+    const log: readonly (readonly [kind: string, text: string])[] = [
+      ["ai_started", ""],
+      ["ai_tool", "/schedule list"],
+      ["result", "ok"],
+      ["assistant", "Nothing is planned."],
+    ];
+    update({
+      events: log.map(([kind, text], index) =>
+        create(EventSchema, {
+          cursor: BigInt(index + 1),
+          kind,
+          text,
+          botId: 1n,
+          sessionId: 11n,
+          actorId: 7n,
+        }),
+      ),
+    });
+  });
+
+  /** The list of the one run of calls, open or not. */
+  function calls() {
+    return screen.getByTitle("1 tool call").parentElement;
+  }
+
+  it("are folded again after a look at the list on a phone, the draft kept", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(chatRow("Research", "General"));
+    expect(calls()).not.toHaveAttribute("open");
+    await user.click(screen.getByTitle("1 tool call"));
+    await user.type(messageField(), "half a thought");
+    expect(calls()).toHaveAttribute("open");
+
+    await user.click(screen.getByRole("button", { name: "Back to chats" }));
+    await user.click(chatRow("Research", "General"));
+    expect(calls()).not.toHaveAttribute("open");
+    expect(messageField()).toHaveValue("half a thought");
+  });
+
+  it("are folded again once Settings over the chat closes, the draft kept", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    expect(calls()).not.toHaveAttribute("open");
+    await user.click(screen.getByTitle("1 tool call"));
+    await user.type(messageField(), "half a thought");
+    expect(calls()).toHaveAttribute("open");
+
+    const dialog = await openDevices(user);
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(calls()).not.toHaveAttribute("open");
+    expect(messageField()).toHaveValue("half a thought");
+  });
+});
+
 describe("the page in the address", () => {
   /** Opens the app at `link`, as a copied link or a new window does. */
   function openAt(link: string) {
@@ -1658,16 +2528,33 @@ describe("the page in the address", () => {
     expect(pushed).not.toHaveBeenCalled();
   });
 
-  // The engine refuses queries, but the development server passes them on.
-  it("changes only the path, not the rest of the address", async () => {
+  // The development server passes queries on to the app.
+  it("drops the query of a chat and keeps the fragment", async () => {
     const user = userEvent.setup();
-    const link = "/chats/21?from=mail#design-preview-app";
-    openAt(link);
+    const pushed = vi.spyOn(window.history, "pushState");
+    openAt("/chats/21?chat=11&bots=2&from=mail#design-preview-app");
+    // Nothing in the query opens another page.
     expect(openRows()).toEqual([chatRow("Research", "Plans")]);
-    expect(address()).toBe(link);
+    expect(address()).toBe("/chats/21#design-preview-app");
+    expect(pushed).not.toHaveBeenCalled();
 
     await user.click(chatRow("Inbox", "General"));
-    expect(address()).toBe("/chats/12?from=mail#design-preview-app");
+    expect(address()).toBe("/chats/12#design-preview-app");
+  });
+
+  it("drops the query of linked Settings, but not the chat behind them", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(
+      { backgroundChat: "21" },
+      "",
+      "/settings/devices?from=mail",
+    );
+    render(<App />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    expect(address()).toBe("/settings/devices");
+
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(address()).toBe("/chats/21");
   });
 
   it("goes Back and Forward through the chats and the new chat opened", async () => {
@@ -1681,7 +2568,7 @@ describe("the page in the address", () => {
     await user.click(chatRow("Research", "Plans"));
     expect(address()).toBe("/chats/21");
     await startNew(user);
-    expect(address()).toBe("/chats/new");
+    expect(address()).toBe("/chats/new?bots=1");
     await user.type(messageField(), "for later");
 
     await travel(-1);
@@ -1697,7 +2584,7 @@ describe("the page in the address", () => {
     expect(newChat()).toBeInTheDocument();
     expect(openRows()).toEqual([]);
     expect(messageField()).toHaveValue("for later");
-    expect(address()).toBe("/chats/new");
+    expect(address()).toBe("/chats/new?bots=1");
     expect(pushed).toHaveBeenCalledTimes(2);
   });
 
@@ -1709,6 +2596,7 @@ describe("the page in the address", () => {
     delete engine.tree;
     fake.set(engine);
     openAt("/chats/new");
+    expect(address()).toBe("/chats/new");
 
     update({ tree: TREE });
     expect(newChat()).toBeInTheDocument();
@@ -1716,7 +2604,7 @@ describe("the page in the address", () => {
     expect(openRows()).toEqual([]);
 
     await user.type(messageField(), "hello{Enter}");
-    expect(address()).toBe("/chats/new");
+    expect(address()).toBe("/chats/new?bots=1");
     await finish({ ...TREE, chats: [...TREE.chats, room(40, 1, "hello")] }, 40);
     expect(openRows()).toEqual([chatRow("Research", "hello")]);
     expect(address()).toBe("/chats/40");
@@ -1796,6 +2684,7 @@ describe("the page in the address", () => {
     ["an archived chat", "/chats/22"],
     ["a chat in an archived folder", "/chats/23"],
     ["no chat's ID", "/chats/021"],
+    ["a page below the new chat", "/chats/new/bots/2"],
     ["the list alone", "/chats"],
   ])("opens the chat used last instead of %s", (_what, link) => {
     const pushed = vi.spyOn(window.history, "pushState");
@@ -1821,19 +2710,341 @@ describe("the page in the address", () => {
     expect(pushed).not.toHaveBeenCalled();
   });
 
+  /** A folder in the archive, and a chat there by itself or in it. */
+  const ARCHIVE_TREE: ChatTree = {
+    folders: [{ id: 5, title: "Old", archived: true }],
+    chats: [
+      ...TREE.chats,
+      room(22, 2, "Ideas", { archived: true, activity: 9 }),
+      room(23, 2, "Notes", { folderId: 5, activity: 8 }),
+    ],
+  };
+
+  describe("of a new chat", () => {
+    function unavailable() {
+      return screen.queryByRole("region", { name: "Bot unavailable" });
+    }
+
+    it("opens it to the bots named once the tree loads, and again after a reload", async () => {
+      const user = userEvent.setup();
+      const pushed = vi.spyOn(window.history, "pushState");
+      const { changeTree } = pendingChange();
+      const loaded = trioEngine({ changeTree });
+      const loading: Engine = { ...loaded, status: "connecting", bots: [] };
+      delete loading.tree;
+      fake.set(loading);
+      const link = "/chats/new?bots=2,3,1";
+      const page = openAt(link);
+      expect(address()).toBe(link);
+
+      update(loaded);
+      expect(recipients("Inbox, Scout, Research")).toBeInTheDocument();
+      expect(openRows()).toEqual([]);
+
+      page.unmount();
+      render(<App />);
+      expect(recipients("Inbox, Scout, Research")).toBeInTheDocument();
+      expect(address()).toBe(link);
+      expect(pushed).not.toHaveBeenCalled();
+
+      await user.type(messageField(), "hi all{Enter}");
+      expect(changeTree).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ bot_id: 2, members: [2, 3, 1] }),
+      );
+    });
+
+    it.each([
+      "?from=mail&bots=2,1&chat=21",
+      "?bots=2%2C1",
+      "?bots=2%2c1&from=mail",
+    ])("keeps only the bots of %s, with plain commas", (query) => {
+      const pushed = vi.spyOn(window.history, "pushState");
+      openAt(`/chats/new${query}#design-preview-app`);
+
+      expect(recipients("Inbox, Research")).toBeInTheDocument();
+      expect(openRows()).toEqual([]);
+      expect(address()).toBe("/chats/new?bots=2,1#design-preview-app");
+      expect(pushed).not.toHaveBeenCalled();
+    });
+
+    it("follows each choice of bots, also Back and Forward, and keeps the text", async () => {
+      const user = userEvent.setup();
+      const pushed = vi.spyOn(window.history, "pushState");
+      const { changeTree } = pendingChange();
+      fake.set(makeEngine({ changeTree }));
+      openAt("/chats/new");
+      expect(address()).toBe("/chats/new?bots=1");
+      await user.type(messageField(), "for later");
+      expect(pushed).not.toHaveBeenCalled();
+
+      let list = await openRecipients(user, "Research");
+      await user.click(list.getByRole("button", { name: "Inbox" }));
+      expect(address()).toBe("/chats/new?bots=2");
+      list = await openRecipients(user, "Inbox");
+      await user.click(list.getByRole("button", { name: "Add Research" }));
+      expect(address()).toBe("/chats/new?bots=2,1");
+      expect(pushed).toHaveBeenCalledTimes(2);
+
+      await travel(-1);
+      await travel(-1);
+      expect(address()).toBe("/chats/new?bots=1");
+      expect(recipients("Research")).toBeInTheDocument();
+      expect(messageField()).toHaveValue("for later");
+      await travel(1);
+      expect(address()).toBe("/chats/new?bots=2");
+      expect(recipients("Inbox")).toBeInTheDocument();
+      expect(messageField()).toHaveValue("for later");
+
+      // It goes to the bot shown, not to the ones chosen last.
+      await user.click(screen.getByRole("button", { name: "Send message" }));
+      expect(changeTree).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ bot_id: 2, members: [] }),
+      );
+    });
+
+    it("names the bots of the group it is started from, or of the draft that waits", async () => {
+      const user = userEvent.setup();
+      const pushed = vi.spyOn(window.history, "pushState");
+      fake.set(trioEngine());
+      openAt("/chats/31");
+
+      await startNew(user);
+      await startNew(user);
+      expect(address()).toBe("/chats/new?bots=2,3,1");
+      expect(pushed).toHaveBeenCalledOnce();
+
+      await user.type(messageField(), "for later");
+      await user.click(chatRow("Research", "Plans"));
+      expect(address()).toBe("/chats/21");
+      await startNew(user);
+      expect(address()).toBe("/chats/new?bots=2,3,1");
+      expect(messageField()).toHaveValue("for later");
+    });
+
+    it("stays behind Settings, also through a reload", async () => {
+      const user = userEvent.setup();
+      const link = "/chats/new?bots=2,1";
+      const page = openAt("/chats/new?from=mail&bots=2,1");
+      expect(address()).toBe(link);
+      await openDevices(user);
+      expect(address()).toBe("/settings/devices");
+
+      page.unmount();
+      render(<App />);
+      const dialog = await screen.findByRole("dialog", { name: "Settings" });
+      await user.click(within(dialog).getByRole("button", { name: "Close" }));
+      expect(address()).toBe(link);
+      expect(recipients("Inbox, Research")).toBeInTheDocument();
+
+      await travel(-1);
+      expect(
+        await screen.findByRole("dialog", { name: "Settings" }),
+      ).toBeInTheDocument();
+      expect(address()).toBe("/settings/devices");
+      await travel(1);
+      expect(address()).toBe(link);
+      expect(recipients("Inbox, Research")).toBeInTheDocument();
+    });
+
+    it("holds the bots of a message on its way, then names the chat created", async () => {
+      const user = userEvent.setup();
+      const { changeTree, finish } = pendingChange();
+      const engine = makeEngine({ changeTree });
+      fake.set(engine);
+      openAt("/chats/new?bots=1");
+      const list = await openRecipients(user, "Research");
+      await user.click(list.getByRole("button", { name: "Inbox" }));
+      await user.type(messageField(), "hello{Enter}");
+
+      // The page to another bot never shows the message sent to this one.
+      await travel(-1);
+      expect(address()).toBe("/chats/new?bots=2");
+      expect(recipients("Inbox")).toBeDisabled();
+
+      await finish(
+        { ...TREE, chats: [...TREE.chats, room(40, 2, "hello")] },
+        40,
+      );
+      expect(address()).toBe("/chats/40");
+      expect(engine.send).toHaveBeenCalledExactlyOnceWith(40n, "hello");
+    });
+
+    it("leaves the page alone that Back opened before the chat was created", async () => {
+      const user = userEvent.setup();
+      const { changeTree, finish } = pendingChange();
+      const engine = makeEngine({ changeTree });
+      fake.set(engine);
+      openAt("/chats/21");
+      await startNew(user);
+      await user.type(messageField(), "hello{Enter}");
+
+      await travel(-1);
+      await finish(
+        { ...TREE, chats: [...TREE.chats, room(40, 1, "hello")] },
+        40,
+      );
+      expect(engine.send).toHaveBeenCalledExactlyOnceWith(40n, "hello");
+      expect(address()).toBe("/chats/21");
+      expect(openRows()).toEqual([chatRow("Research", "Plans")]);
+
+      await travel(1);
+      expect(address()).toBe("/chats/new?bots=1");
+      expect(messageField()).toHaveValue("");
+    });
+
+    it("names a bot created here, unless Back left before it was listed", async () => {
+      const user = userEvent.setup();
+      const engine = makeEngine();
+      fake.set(engine);
+      openAt("/chats/21");
+      const pushed = vi.spyOn(window.history, "pushState");
+
+      await createBot(user, "New bot", "Scout");
+      botCreated(engine, 13n);
+      listBots({ id: 3, name: "Scout", sessionId: 13n });
+      expect(address()).toBe("/chats/new?bots=3");
+      expect(pushed).toHaveBeenCalledOnce();
+
+      await createBot(user, "New bot", "Atlas");
+      await travel(-1);
+      botCreated(engine, 14n);
+      listBots({ id: 4, name: "Atlas", sessionId: 14n });
+      expect(address()).toBe("/chats/21");
+      expect(newChat()).not.toBeInTheDocument();
+    });
+
+    it("says so when no bot named exists, and starts one only when asked", async () => {
+      const user = userEvent.setup();
+      const link = "/chats/new?bots=8,9";
+      openAt(link);
+
+      expect(unavailable()).toBeInTheDocument();
+      expect(newChat()).not.toBeInTheDocument();
+      expect(screen.queryByRole("log")).not.toBeInTheDocument();
+      expect(openRows()).toEqual([]);
+      expect(address()).toBe(link);
+
+      await user.click(
+        screen.getByRole("button", { name: "Choose another bot" }),
+      );
+      expect(address()).toBe("/chats/new?bots=1");
+      expect(recipients("Research")).toBeEnabled();
+      await travel(-1);
+      expect(unavailable()).toBeInTheDocument();
+      expect(address()).toBe(link);
+    });
+
+    it("leaves out only the bots that are gone", () => {
+      const pushed = vi.spyOn(window.history, "pushState");
+      openAt("/chats/new?bots=9,2");
+
+      expect(recipients("Inbox")).toBeEnabled();
+      expect(address()).toBe("/chats/new?bots=2");
+      expect(pushed).not.toHaveBeenCalled();
+    });
+
+    it("never hands the text to another bot by itself once its bot is gone", async () => {
+      const user = userEvent.setup();
+      openAt("/chats/new?bots=2");
+      await user.type(messageField(), "for Inbox");
+
+      update({ bots: [{ id: 1, name: "Research", sessionId: 11n }] });
+      expect(unavailable()).toBeInTheDocument();
+      expect(address()).toBe("/chats/new?bots=2");
+
+      await user.click(
+        screen.getByRole("button", { name: "Choose another bot" }),
+      );
+      expect(recipients("Research")).toBeEnabled();
+      expect(messageField()).toHaveValue("for Inbox");
+    });
+
+    it.each([
+      ["a bot listed twice", "?bots=2,2"],
+      ["two lists", "?bots=2&bots=2,1"],
+      ["an empty list", "?bots="],
+      ["something other than an ID", "?bots=2,Inbox"],
+    ])("starts with the usual bot instead of %s", (_what, query) => {
+      const pushed = vi.spyOn(window.history, "pushState");
+      openAt(`/chats/new${query}`);
+
+      expect(newChat()).toBeInTheDocument();
+      expect(recipients("Research")).toBeEnabled();
+      expect(unavailable()).not.toBeInTheDocument();
+      expect(openRows()).toEqual([]);
+      expect(address()).toBe("/chats/new?bots=1");
+      expect(pushed).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("of a screen", () => {
+    function unavailable() {
+      return screen.queryByRole("region", { name: "Screen unavailable" });
+    }
+
+    it("opens its chat once the tree loads", () => {
+      const loading = makeEngine();
+      delete loading.tree;
+      fake.set(loading);
+      openAt("/chats/21/screen/9");
+      expect(unavailable()).not.toBeInTheDocument();
+
+      update({ tree: TREE });
+      expect(unavailable()).not.toBeInTheDocument();
+      expect(openRows()).toEqual([chatRow("Research", "Plans")]);
+      expect(address()).toBe("/chats/21/screen/9");
+    });
+
+    it.each([
+      ["a chat that is gone", "/chats/99/screen/9"],
+      ["an archived chat", "/chats/22/browser/default"],
+      ["a chat in an archived folder", "/chats/23/browser/9/bots/1"],
+    ])("says so for %s and opens no other", async (_what, link) => {
+      const user = userEvent.setup();
+      update({ tree: ARCHIVE_TREE });
+      openAt(link);
+
+      expect(unavailable()).toBeInTheDocument();
+      expect(screen.queryByRole("log")).not.toBeInTheDocument();
+      expect(screenButton()).not.toBeInTheDocument();
+      expect(openRows()).toEqual([]);
+      expect(address()).toBe(link);
+
+      await user.click(chatRow("Research", "General"));
+      expect(unavailable()).not.toBeInTheDocument();
+      expect(address()).toBe("/chats/11");
+      await travel(-1);
+      expect(unavailable()).toBeInTheDocument();
+      expect(address()).toBe(link);
+    });
+
+    it("says so on a phone, with the way back to the list", async () => {
+      stubViewport(false);
+      const user = userEvent.setup();
+      openAt("/chats/99/browser/default");
+
+      expect(unavailable()).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Back to chats" }));
+      expect(unavailable()).not.toBeInTheDocument();
+      expect(address()).toBe("/chats");
+    });
+
+    it("closes with its chat once that is gone while open", () => {
+      openAt("/chats/21/screen/9");
+      update({
+        tree: { ...TREE, chats: TREE.chats.filter((chat) => chat.id !== 21) },
+      });
+
+      expect(unavailable()).not.toBeInTheDocument();
+      expect(openRows()).toEqual([chatRow("Research", "General")]);
+      expect(address()).toBe("/chats/11");
+    });
+  });
+
   describe("of a message", () => {
     /** No JavaScript number holds this cursor exactly. */
     const CURSOR = 9_007_199_254_740_993n;
     const MESSAGE = `/chats/21/messages/${String(CURSOR)}`;
-    /** A folder in the archive, and a chat there by itself or in it. */
-    const ARCHIVE_TREE: ChatTree = {
-      folders: [{ id: 5, title: "Old", archived: true }],
-      chats: [
-        ...TREE.chats,
-        room(22, 2, "Ideas", { archived: true, activity: 9 }),
-        room(23, 2, "Notes", { folderId: 5, activity: 8 }),
-      ],
-    };
 
     /** The message each chat is asked to show. */
     function linkedMessages() {
@@ -2045,6 +3256,233 @@ describe("the page in the address", () => {
       vi.stubEnv("DEV", false);
       expect(messageUrl(21n, CURSOR)).toBe(link);
     });
+  });
+});
+
+describe("what a bot was allowed to do on this page", () => {
+  async function allow(body: unknown) {
+    await act(async () => {
+      await applyLocal(body);
+    });
+  }
+
+  /** The action fails with `problem` and leaves the page where it is. */
+  async function expectRefused(body: unknown, problem: string) {
+    const before = window.location.href;
+    await expect(allow(body)).rejects.toThrow(problem);
+    expect(window.location.href).toBe(before);
+  }
+
+  it("changes how croffle looks here, as the user's own choice", async () => {
+    render(<App />);
+    await allow({ op: "theme", theme: "dark" });
+    expect(document.documentElement).toHaveClass("dark");
+    expect(localStorage.getItem("croffle.theme")).toBe("dark");
+    // Asked again it stays dark: a choice, not a switch.
+    await allow({ op: "theme", theme: "dark" });
+    expect(document.documentElement).toHaveClass("dark");
+
+    await allow({ op: "compact_chats", compact: false });
+    expect(localStorage.getItem("croffle.compact-chats")).toBe("false");
+  });
+
+  it("keeps the list's width within the window, which a narrow one lacks", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
+    vi.stubGlobal("ResizeObserver", undefined);
+    document.documentElement.style.fontSize = "16px";
+    const resize = stubViewport(true);
+    render(<App />);
+    const divider = screen.getByRole("separator", { name: "Resize bot list" });
+    const usual = divider.getAttribute("aria-valuenow");
+    await allow({ op: "pane_width", width: 9000 });
+    expect(divider).toHaveAttribute(
+      "aria-valuenow",
+      divider.getAttribute("aria-valuemax"),
+    );
+    await allow({ op: "pane_width", width: null });
+    expect(divider).toHaveAttribute("aria-valuenow", usual);
+
+    resize(false);
+    await expectRefused({ op: "pane_width", width: 300 }, "narrow window");
+    expect(localStorage.getItem("croffle.pane-widths")).toBeNull();
+  });
+
+  it("opens a chat over open Settings, but none that is gone or archived", async () => {
+    fake.set(
+      makeEngine({
+        tree: {
+          folders: [],
+          chats: [...TREE.chats, room(40, 1, "Old", { archived: true })],
+        },
+      }),
+    );
+    render(<App />);
+    await allow({ op: "open_settings", page: "bot-settings", id: 2 });
+    expect(window.location.pathname).toBe("/settings/bot-settings/2");
+    await allow({ op: "open_chat", chat_id: 21, cursor: 900 });
+    expect(window.location.pathname).toBe("/chats/21/messages/900");
+
+    await expectRefused({ op: "open_chat", chat_id: 40 }, "archived or gone");
+    await expectRefused({ op: "open_chat", chat_id: 41 }, "archived or gone");
+  });
+
+  it("opens only pages that Settings has", async () => {
+    render(<App />);
+    await allow({
+      op: "open_settings",
+      page: "channels",
+      id: "new",
+      view: "slack",
+    });
+    expect(window.location.pathname).toBe("/settings/channels/new/slack");
+    await allow({
+      op: "open_settings",
+      page: "bot-settings",
+      id: 2,
+      view: "channels",
+    });
+    expect(window.location.pathname).toBe("/settings/bot-settings/2/channels");
+    await expectRefused(
+      { op: "open_settings", page: "bot-settings", id: 2, view: "general" },
+      "no such page",
+    );
+    await expectRefused(
+      { op: "open_settings", page: "secrets" },
+      "no such page",
+    );
+    await expectRefused(
+      { op: "open_settings", page: "bot-settings", id: 99 },
+      "bot is gone",
+    );
+    await allow({ op: "close_settings" });
+    expect(window.location.pathname).toBe("/chats/11");
+  });
+
+  it("opens only a screen that is there to watch", async () => {
+    fake.set(
+      makeEngine({
+        nodes: [
+          { id: 9, scopes: SCREEN, effective: SCREEN, online: true },
+          { id: 10, scopes: SCREEN, effective: 0, online: false },
+        ],
+      }),
+    );
+    render(<App />);
+    await expectRefused(
+      { op: "open_screen", chat_id: 21, node_id: 10 },
+      "offers no screen",
+    );
+    await expectRefused({ op: "open_browser", chat_id: 21 }, "not available");
+    await allow({ op: "open_screen", chat_id: 21, node_id: 9 });
+    expect(window.location.pathname).toBe("/chats/21/screen/9");
+  });
+
+  it("opens a node's browser only for a bot that may use the node", async () => {
+    const scopes = SCREEN | BROWSER;
+    fake.set(
+      makeEngine({
+        nodes: [
+          { id: 9, scopes, effective: scopes, online: true, bot_ids: [] },
+        ],
+      }),
+    );
+    render(<App />);
+    await expectRefused(
+      { op: "open_browser", chat_id: 21, node_id: 9 },
+      "may not use that node",
+    );
+    await allow({ op: "open_screen", chat_id: 21, node_id: 9 });
+    expect(window.location.pathname).toBe("/chats/21/screen/9");
+  });
+
+  it("drafts a new chat without creating or sending anything", async () => {
+    const user = userEvent.setup();
+    const engine = makeEngine();
+    fake.set(engine);
+    render(<App />);
+    await allow({ op: "new_chat", bot_ids: [2, 1] });
+    expect(recipients("Inbox, Research")).toBeInTheDocument();
+    await user.type(messageField(), "half a thought");
+
+    // To somebody else, what the user wrote stays.
+    await allow({ op: "new_chat", bot_ids: [1] });
+    expect(recipients("Research")).toBeInTheDocument();
+    expect(messageField()).toHaveValue("half a thought");
+    await expectRefused({ op: "new_chat", bot_ids: [1, 99] }, "is gone");
+    expect(engine.changeTree).not.toHaveBeenCalled();
+    expect(engine.send).not.toHaveBeenCalled();
+  });
+
+  it("filters the list and folds a folder, showing the list on a phone", async () => {
+    stubViewport(false);
+    fake.set(makeEngine({ tree: TEAM_TREE }));
+    window.history.replaceState(null, "", "/chats/21");
+    render(<App />);
+    await allow({ op: "folder", folder_id: 7, open: false });
+    expect(window.location.pathname).toBe("/chats");
+    expect(
+      within(explorer()).queryByRole("button", { name: /^Retro,/ }),
+    ).not.toBeInTheDocument();
+    await allow({ op: "search_chats", query: "retro" });
+    expect(
+      within(explorer()).getByRole("button", { name: /^Retro,/ }),
+    ).toBeInTheDocument();
+    await expectRefused({ op: "folder", folder_id: 8, open: true }, "gone");
+  });
+
+  it("drafts a message only into an empty field, and never sends it", async () => {
+    const user = userEvent.setup();
+    const engine = makeEngine();
+    fake.set(engine);
+    render(<App />);
+    // Into the field on screen, and into one opened for it.
+    await allow({ op: "draft", chat_id: 11, text: "Shall we ship?" });
+    expect(messageField()).toHaveValue("Shall we ship?");
+    await user.type(messageField(), " Today");
+    await expectRefused({ op: "draft", chat_id: 11, text: "No." }, "was kept");
+    expect(messageField()).toHaveValue("Shall we ship? Today");
+    await allow({ op: "draft", chat_id: 21, text: "Plan it" });
+    expect(window.location.pathname).toBe("/chats/21");
+    expect(messageField()).toHaveValue("Plan it");
+
+    await allow({ op: "new_chat", bot_ids: [2] });
+    await user.click(chatRow("Research", "General"));
+    await allow({ op: "draft", text: "Hello" });
+    expect(recipients("Inbox")).toBeInTheDocument();
+    expect(messageField()).toHaveValue("Hello");
+    expect(engine.changeTree).not.toHaveBeenCalled();
+    expect(engine.send).not.toHaveBeenCalled();
+  });
+
+  it("drafts no command, not even behind a mention", async () => {
+    fake.set(makeEngine({ tree: TEAM_TREE }));
+    render(<App />);
+    for (const body of [
+      { op: "draft", chat_id: 21, text: "  /run rm -r ." },
+      { op: "draft", chat_id: 31, text: "@Research /run rm -r ." },
+    ]) {
+      await expectRefused(body, "command");
+    }
+    await expectRefused(
+      { op: "draft", chat_id: 21, text: "safe\u202Etxt" },
+      "hidden characters",
+    );
+  });
+
+  it("asks before it disconnects, over any page", async () => {
+    const user = userEvent.setup();
+    const engine = makeEngine();
+    fake.set(engine);
+    render(<App />);
+    await allow({ op: "open_settings", page: "devices" });
+    await allow({ op: "open_disconnect" });
+    const dialog = screen.getByRole("dialog", {
+      name: "Disconnect this browser?",
+    });
+    expect(engine.disconnect).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(engine.disconnect).not.toHaveBeenCalled();
+    expect(dialog).not.toBeInTheDocument();
   });
 });
 

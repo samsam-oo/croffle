@@ -19,7 +19,10 @@ export function Notice({
     <div
       role="region"
       aria-label={label}
-      className="flex shrink-0 flex-col gap-3 rounded-xl bg-surface-raised p-4"
+      className="
+        flex shrink-0 flex-col gap-3 rounded-xl bg-surface-raised p-4
+        motion-safe:animate-rise-in
+      "
     >
       <div className="flex flex-col gap-1 text-sm">
         <p className="font-medium text-foreground">{lead}</p>

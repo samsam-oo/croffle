@@ -4,18 +4,28 @@
  * `/chats/<chat ID>`, a message of it as
  * `/chats/<chat ID>/messages/<event cursor>`, `/settings` (the list), and
  * `/settings/<section>`, also with a bot's page as
- * `/settings/bot-settings/<bot ID>`. `/` leaves the choice to the app.
+ * `/settings/bot-settings/<bot ID>` or with what a page has open below it
+ * (see `detailRoute.ts`). `/` leaves the choice to the app.
+ * A new chat may name who it is to, its lead first, as
+ * `/chats/new?bots=<bot ID>,<bot ID>`, and a chat the screen open in it, as
+ * `/chats/<chat ID>/screen/<node ID>` or
+ * `/chats/<chat ID>/browser/<node ID or default>`, with `/bots/<bot ID>`
+ * after a browser that is not the lead's.
+ * No other query names anything, and none stays in the address.
  * Settings open over a chat, which their address does not name: the history
  * entry remembers it with its message, and without that the app picks one.
  * Never put titles, message text, or anything secret here.
  */
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect, useSyncExternalStore } from "react";
+
+import { MAX_MEMBERS } from "../connection/tree";
 
 type RouteParam = "chat" | "settings";
 
 /**
- * The pages open, each as its value or null; see `navigate`. A chat opened at
- * a message is its path below `/chats`; see `messagePage`.
+ * The pages open, each as its value or null; see `navigate`. A chat page is
+ * its whole path below `/chats`, a new chat's with the bots it is to, as
+ * `new?bots=7,3`; see `parseChatPage`.
  */
 type Route = Readonly<Record<RouteParam, string | null>>;
 
@@ -23,6 +33,12 @@ type Route = Readonly<Record<RouteParam, string | null>>;
 const LIST = "list";
 const CHATS_PATH = "/chats";
 const SETTINGS_PATH = "/settings";
+/** The new chat, in the place of a chat's ID. */
+const NEW = "new";
+/** Names the bots of a page: the query field of a new chat, else a step. */
+const BOTS = "bots";
+/** The engine's default browser, in the place of a node's ID. */
+const DEFAULT_BROWSER = "default";
 /** The engine numbers its events with signed 64-bit integers. */
 const MAX_CURSOR = 2n ** 63n - 1n;
 /** The address of the design preview, which exists in development only. */
@@ -50,56 +66,205 @@ function valueAt(path: string, root: string): string | null {
   return value === LIST ? "" : value;
 }
 
-function currentRoute(): Route {
-  const { pathname } = window.location;
+/** The path and the query of `page`, the latter empty when it has none. */
+function splitPage(page: string): readonly [path: string, query: string] {
+  const at = page.indexOf("?");
+  return at === -1 ? [page, ""] : [page.slice(0, at), page.slice(at + 1)];
+}
+
+/**
+ * The chat page at `path` with all that `query` may name there: the bots of
+ * a new chat, always spelled the same.
+ */
+function chatPageAt(path: string | null, query: string): string | null {
+  return path === NEW ? newChatPage(parseRecipients(query) ?? []) : path;
+}
+
+/** The pages open now; a component follows them with `useRouteParam`. */
+export function currentRoute(): Route {
+  const { pathname, search } = window.location;
   const settings = valueAt(pathname, SETTINGS_PATH);
   if (settings === null) {
-    return { chat: valueAt(pathname, CHATS_PATH), settings };
+    const path = valueAt(pathname, CHATS_PATH);
+    return { chat: chatPageAt(path, search.slice(1)), settings };
   }
   const state = window.history.state as EntryState | null;
   const chat = state?.backgroundChat;
-  return { chat: typeof chat === "string" ? chat : null, settings };
+  return {
+    chat: typeof chat === "string" ? chatPageAt(...splitPage(chat)) : null,
+    settings,
+  };
 }
 
-/** The chat and the message `page` names, or null when it names no message. */
-function messagePage(
-  page: string | null,
-): { readonly chat: string; readonly cursor: bigint } | null {
-  const [, chat, digits] =
-    /^(\d+)\/messages\/([1-9]\d{0,18})$/.exec(page ?? "") ?? [];
-  if (
-    chat === undefined ||
-    digits === undefined ||
-    parseRouteId(chat) === null
-  ) {
+/** A screen open in a chat, for its user to watch. */
+export interface ViewerRoute {
+  /** The node it is on; null for the engine's default browser. */
+  readonly nodeId: number | null;
+  /** Whose browser it is; null for the lead's, and for a computer. */
+  readonly botId: number | null;
+  readonly source: "computer" | "browser";
+}
+
+/** What a chat page names. */
+interface ChatPage {
+  /** The page itself, below `/chats`. */
+  readonly page: string | null;
+  /** The chat or new chat it opens; the page itself when it names no more. */
+  readonly parent: string | null;
+  /** The message the chat opens at. */
+  readonly cursor: bigint | null;
+  /** The screen open in the chat. */
+  readonly viewer: ViewerRoute | null;
+  /** The bots a new chat is to, its lead first. */
+  readonly recipients: readonly number[] | null;
+}
+
+function parseCursor(digits: string): bigint | null {
+  if (!/^[1-9]\d{0,18}$/.test(digits)) {
     return null;
   }
   const cursor = BigInt(digits);
-  return cursor <= MAX_CURSOR ? { chat, cursor } : null;
+  return cursor <= MAX_CURSOR ? cursor : null;
+}
+
+/**
+ * The bots `query` names in its only `bots` field, such as `bots=7,3`: as
+ * many as a chat takes, each once; null otherwise.
+ */
+function parseRecipients(query: string): readonly number[] | null {
+  const name = `${BOTS}=`;
+  const [field, repeated] = query
+    .split("&")
+    .filter((part) => part.startsWith(name));
+  if (field === undefined || repeated !== undefined) {
+    return null;
+  }
+  const ids = new Set<number>();
+  // `URLSearchParams` encodes the commas. One more than fits is enough to
+  // refuse a longer list.
+  const parts = field.slice(name.length).split(/,|%2c/i, MAX_MEMBERS + 1);
+  for (const part of parts) {
+    const id = parseRouteId(part);
+    if (id === null) {
+      return null;
+    }
+    ids.add(id);
+  }
+  return ids.size === parts.length && ids.size <= MAX_MEMBERS ? [...ids] : null;
+}
+
+/** The screen that `kind`, `node`, and `rest` name below a chat, or null. */
+function parseViewer(
+  kind: string,
+  node: string,
+  rest: readonly string[],
+): ViewerRoute | null {
+  const nodeId = parseRouteId(node);
+  if (kind === "screen") {
+    return nodeId === null || rest.length > 0
+      ? null
+      : { nodeId, botId: null, source: "computer" };
+  }
+  if (kind !== "browser" || (nodeId === null && node !== DEFAULT_BROWSER)) {
+    return null;
+  }
+  if (rest.length === 0) {
+    return { nodeId, botId: null, source: "browser" };
+  }
+  const [bots, bot = null] = rest;
+  const botId = parseRouteId(bot);
+  return bots !== BOTS || botId === null || rest.length > 2
+    ? null
+    : { nodeId, botId, source: "browser" };
+}
+
+/**
+ * What `page`, as `currentRoute` gives it, names. A page that is malformed
+ * below its chat names no chat either, so the views replace it like any
+ * other they cannot show.
+ */
+function parseChatPage(page: string | null): ChatPage {
+  const whole: ChatPage = {
+    page,
+    parent: page,
+    cursor: null,
+    viewer: null,
+    recipients: null,
+  };
+  if (page === null) {
+    return whole;
+  }
+  const [path, query] = splitPage(page);
+  if (path === NEW) {
+    return { ...whole, parent: NEW, recipients: parseRecipients(query) };
+  }
+  const [parent = "", kind, target, ...rest] = path.split("/");
+  if (
+    kind === undefined ||
+    target === undefined ||
+    parseRouteId(parent) === null
+  ) {
+    return whole;
+  }
+  if (kind === "messages") {
+    const cursor = rest.length === 0 ? parseCursor(target) : null;
+    return cursor === null ? whole : { ...whole, parent, cursor };
+  }
+  const viewer = parseViewer(kind, target, rest);
+  return viewer === null ? whole : { ...whole, parent, viewer };
+}
+
+let lastChatPage = parseChatPage(null);
+
+/**
+ * What the chat page open names, also behind the settings. Parsed once per
+ * page, so that what it holds stays the same object while that is open.
+ */
+function currentChatPage(): ChatPage {
+  const { chat } = currentRoute();
+  if (lastChatPage.page !== chat) {
+    lastChatPage = parseChatPage(chat);
+  }
+  return lastChatPage;
 }
 
 /** `pushState` and `replaceState` fire no event, so `navigate` calls these. */
 const listeners = new Set<() => void>();
 
+/** The browser itself animated the way to the open page, as a swipe does. */
+let browserMoved = false;
+
 function subscribe(onChange: () => void): () => void {
+  const onTravel = (event: PopStateEvent) => {
+    browserMoved = event.hasUAVisualTransition;
+    onChange();
+  };
   listeners.add(onChange);
-  window.addEventListener("popstate", onChange);
+  window.addEventListener("popstate", onTravel);
   return () => {
     listeners.delete(onChange);
-    window.removeEventListener("popstate", onChange);
+    window.removeEventListener("popstate", onTravel);
   };
 }
 
 /**
+ * Whether the browser already animated the way to the open page, such as a
+ * swipe back on a phone, so that the app adds no movement of its own.
+ */
+export function useBrowserMoved(): boolean {
+  return useSyncExternalStore(subscribe, () => browserMoved);
+}
+
+/**
  * The value of the chat or settings page open, `list` for its list, or null
- * for none, also after Back and Forward. A chat opened at a message is that
- * chat; see `useMessageCursor`.
+ * for none, also after Back and Forward. A chat is its ID and a new chat
+ * `new`, whatever else their page names; see `useMessageCursor`,
+ * `useViewerRoute`, and `useNewChatRecipients`.
  */
 export function useRouteParam(name: RouteParam): string | null {
-  return useSyncExternalStore(subscribe, () => {
-    const page = currentRoute()[name];
-    return name === "chat" ? (messagePage(page)?.chat ?? page) : page;
-  });
+  return useSyncExternalStore(subscribe, () =>
+    name === "chat" ? currentChatPage().parent : currentRoute().settings,
+  );
 }
 
 /**
@@ -108,9 +273,59 @@ export function useRouteParam(name: RouteParam): string | null {
  */
 export function useMessageCursor(sessionId: bigint): bigint | null {
   return useSyncExternalStore(subscribe, () => {
-    const message = messagePage(currentRoute().chat);
-    return message?.chat === String(sessionId) ? message.cursor : null;
+    const { parent, cursor } = currentChatPage();
+    return cursor !== null && parent === String(sessionId) ? cursor : null;
   });
+}
+
+/**
+ * The screen the open page names in the chat `sessionId`, also behind the
+ * settings; null when it names none or another chat's. The same object while
+ * that page is open.
+ */
+export function useViewerRoute(sessionId: bigint): ViewerRoute | null {
+  return useSyncExternalStore(subscribe, () => {
+    const { parent, viewer } = currentChatPage();
+    return viewer !== null && parent === String(sessionId) ? viewer : null;
+  });
+}
+
+/**
+ * The bots the open page starts a new chat with, its lead first, also behind
+ * the settings; null when it names none. The same array while that page is
+ * open.
+ */
+export function useNewChatRecipients(): readonly number[] | null {
+  return useSyncExternalStore(subscribe, () => currentChatPage().recipients);
+}
+
+/** The page of a new chat to the bots `to`, its lead first; see `navigate`. */
+export function newChatPage(to: readonly number[]): string {
+  return to.length === 0 ? NEW : `${NEW}?${BOTS}=${to.join(",")}`;
+}
+
+/**
+ * The page of the chat `sessionId`, led by `leadId`, with a screen open; see
+ * `navigate`. Without a bot it is the computer `nodeId`, else that bot's
+ * browser there, or the default one without a node.
+ */
+export function viewerPage(
+  sessionId: bigint,
+  target: Pick<ViewerRoute, "nodeId" | "botId">,
+  leadId: number,
+): string {
+  const { nodeId, botId } = target;
+  const node = nodeId === null ? DEFAULT_BROWSER : String(nodeId);
+  if (botId === null) {
+    return `${String(sessionId)}/screen/${node}`;
+  }
+  const page = `${String(sessionId)}/browser/${node}`;
+  return botId === leadId ? page : `${page}/${BOTS}/${String(botId)}`;
+}
+
+/** The page of the message at `cursor` in the chat `sessionId`; see `navigate`. */
+export function messagePage(sessionId: bigint, cursor: bigint): string {
+  return `${String(sessionId)}/messages/${String(cursor)}`;
 }
 
 /**
@@ -119,7 +334,7 @@ export function useMessageCursor(sessionId: bigint): bigint | null {
  */
 export function messageUrl(sessionId: bigint, cursor: bigint): string {
   const url = new URL(
-    `${CHATS_PATH}/${String(sessionId)}/messages/${String(cursor)}`,
+    `${CHATS_PATH}/${messagePage(sessionId, cursor)}`,
     window.location.origin,
   );
   if (import.meta.env.DEV && window.location.hash === PREVIEW_HASH) {
@@ -129,12 +344,56 @@ export function messageUrl(sessionId: bigint, cursor: bigint): string {
 }
 
 /**
+ * Takes any query but the bots of a new chat out of the address, and out of
+ * the chat page remembered under the settings, in the same history entry.
+ * Only the app's own pages are cleaned; any other address, such as one of a
+ * sign-in, stays as it is.
+ */
+function cleanAddress(): void {
+  const { chat, settings } = currentRoute();
+  if (chat === null && settings === null && window.location.pathname !== "/") {
+    return;
+  }
+  const url = new URL(window.location.href);
+  url.search = settings === null && chat !== null ? splitPage(chat)[1] : "";
+  const state = window.history.state as EntryState | null;
+  const stale =
+    settings !== null &&
+    typeof state?.backgroundChat === "string" &&
+    state.backgroundChat !== chat;
+  // The address also differs for a bare `?`, which `location.search` does
+  // not tell.
+  if (stale || url.href !== window.location.href) {
+    window.history.replaceState(
+      stale ? { ...state, backgroundChat: chat } : state,
+      "",
+      url,
+    );
+  }
+}
+
+/**
+ * Keeps the address free of any query but the bots of a new chat: in the one
+ * the app was opened with, and in older entries on Back and Forward.
+ */
+export function useCleanAddress(): void {
+  useLayoutEffect(() => {
+    cleanAddress();
+    window.addEventListener("popstate", cleanAddress);
+    return () => {
+      window.removeEventListener("popstate", cleanAddress);
+    };
+  }, []);
+}
+
+/**
  * Opens the page `value` names, or closes it with null; closing the settings
  * returns to the chat under them. A page the user opens is pushed; one the
  * app falls back to replaces the current entry, as does any chat under open
- * settings, whose address stays the same. Without a change it does nothing,
- * so no entry repeats the one before it. A chat opened at a message is
- * another page than the chat itself, which thus lets go of the message.
+ * settings, whose address stays the same. Without a change it adds no entry,
+ * so none repeats the one before it. A chat opened at a message or with a
+ * screen is another page than the chat itself, which thus lets go of either.
+ * The address keeps its fragment, but no query other than the page's own.
  */
 export function navigate(
   name: RouteParam,
@@ -143,20 +402,17 @@ export function navigate(
 ): void {
   const before = currentRoute();
   if (before[name] === value) {
+    cleanAddress();
     return;
   }
   const chat = name === "chat" ? value : before.chat;
   const settings = name === "settings" ? value : before.settings;
   const [root, page] =
     settings === null ? [CHATS_PATH, chat] : [SETTINGS_PATH, settings];
+  const [path, query] = splitPage(page ?? "");
   const url = new URL(window.location.href);
-  url.pathname = page === null ? "/" : page === LIST ? root : `${root}/${page}`;
-  // Older links named the pages in the query. The rest of it stays as it is.
-  for (const key of ["chat", "settings"]) {
-    if (url.searchParams.has(key)) {
-      url.searchParams.delete(key);
-    }
-  }
+  url.pathname = page === null ? "/" : page === LIST ? root : `${root}/${path}`;
+  url.search = query;
   const state: EntryState = {
     ...(window.history.state as EntryState | null),
     backgroundChat: settings === null ? null : chat,
@@ -166,9 +422,22 @@ export function navigate(
   } else {
     window.history.replaceState(state, "", url);
   }
+  browserMoved = false;
   for (const notify of listeners) {
     notify();
   }
+}
+
+/** The element ID of the panel with the approvals of linked channels. */
+export const CHANNEL_APPROVALS_ID = "channel-approvals";
+
+/**
+ * Shows the approvals of linked channels. They have no page of their own:
+ * their panel lies over any chat, so only the settings have to go.
+ */
+export function openChannelApprovals(): void {
+  navigate("settings", null);
+  document.getElementById(CHANNEL_APPROVALS_ID)?.focus();
 }
 
 /** The ID `value` stands for: a positive decimal without leading zeros. */

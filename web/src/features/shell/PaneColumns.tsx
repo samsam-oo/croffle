@@ -6,6 +6,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
+import { useLocalAction } from "../chat/manageLocal";
 import {
   loadRosterWidth,
   rosterBox,
@@ -114,6 +115,15 @@ export function PaneColumns({
     setPreferred(width);
     saveRosterWidth(width);
   };
+  useLocalAction("pane_width", ({ width }) => {
+    if (width === null) {
+      save(undefined);
+    } else if (box === null) {
+      throw new Error("The chat list has no width to set in a narrow window.");
+    } else {
+      save(within(box, width));
+    }
+  });
 
   const start = (event: PointerEvent<HTMLDivElement>) => {
     if (
