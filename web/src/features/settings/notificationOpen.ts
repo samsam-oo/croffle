@@ -1,9 +1,10 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import {
-  takeAppleNotification,
+  takeNativeNotification,
+  type NativeNotificationPlatform,
   type NativeResponse,
-} from "../../appleNotifications";
+} from "../../nativeNotifications";
 import {
   CHANNEL_APPROVALS,
   notificationTarget,
@@ -119,7 +120,7 @@ class NotificationActions {
   }
 
   /** Empties the app's queue; a call while it does so makes it look again. */
-  async take(): Promise<void> {
+  async take(platform: NativeNotificationPlatform): Promise<void> {
     this.#wakes += 1;
     if (this.#taking) return;
     this.#taking = true;
@@ -127,7 +128,7 @@ class NotificationActions {
     do {
       wake = this.#wakes;
       while (this.#ready()) {
-        const taken = await takeAppleNotification();
+        const taken = await takeNativeNotification(platform);
         if (taken === null) break;
         const { target, response } = taken;
         if (response === undefined) {
@@ -257,11 +258,16 @@ export function useNotificationOpen(
   }, [actions, platform]);
 
   useEffect(() => {
-    if (!online || key === "" || (platform !== "ios" && platform !== "mac"))
+    if (
+      !online ||
+      key === "" ||
+      (platform !== "ios" && platform !== "android" && platform !== "mac")
+    ) {
       return;
+    }
     let current = true;
     const take = () => {
-      if (current) void actions.take();
+      if (current) void actions.take(platform);
     };
     const visible = () => {
       if (document.visibilityState === "visible") take();

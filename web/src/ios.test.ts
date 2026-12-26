@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { createEvent, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { appleNotifications } from "./appleNotifications";
+import { nativeNotifications } from "./nativeNotifications";
 import { closeKeyboardByTouch, haptic } from "./ios";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -107,7 +107,7 @@ describe("haptic", () => {
   });
 });
 
-describe("appleNotifications", () => {
+describe("nativeNotifications", () => {
   const GATEWAY = "https://gateway.example.com";
   const SHORTEST = `s1.${"aZ9-".repeat(16)}`;
   const LONGEST = `s1.${"aZ9_".repeat(1536)}`;
@@ -118,7 +118,7 @@ describe("appleNotifications", () => {
     { name: "that they are off", token: null },
   ])("answers $name", async ({ token }) => {
     vi.mocked(invoke).mockResolvedValue({ send_token: token });
-    await expect(appleNotifications("sync", GATEWAY)).resolves.toEqual({
+    await expect(nativeNotifications("sync", GATEWAY)).resolves.toEqual({
       token,
     });
     expect(invoke).toHaveBeenCalledExactlyOnceWith("ios_notifications", {
@@ -142,7 +142,7 @@ describe("appleNotifications", () => {
     },
   ])("takes no other answer: $name", async ({ answer }) => {
     vi.mocked(invoke).mockResolvedValue(answer);
-    await expect(appleNotifications("enable", GATEWAY)).resolves.toEqual({
+    await expect(nativeNotifications("enable", GATEWAY)).resolves.toEqual({
       fault: "unsupported",
     });
   });
@@ -154,7 +154,7 @@ describe("appleNotifications", () => {
     ["Command ios_notifications not found", "unsupported"],
   ])("tells the refusal %s as %s", async (refusal, fault) => {
     vi.mocked(invoke).mockRejectedValue(refusal);
-    await expect(appleNotifications("enable", GATEWAY)).resolves.toEqual({
+    await expect(nativeNotifications("enable", GATEWAY)).resolves.toEqual({
       fault,
     });
   });

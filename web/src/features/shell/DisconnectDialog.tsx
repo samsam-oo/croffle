@@ -1,6 +1,7 @@
 import { LogOut } from "lucide-react";
 import { useState } from "react";
 
+import { inAndroidApp } from "../../android";
 import { inDesktopApp } from "../../desktop";
 import { inIosApp } from "../../ios";
 import { canChangeServer } from "../../server";
@@ -31,7 +32,13 @@ export function DisconnectDialog({
   readonly onDisconnect: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const inApp = canChangeServer() || inDesktopApp();
+  const android = inAndroidApp();
+  const inApp = android || canChangeServer() || inDesktopApp();
+  const keyPlace = android
+    ? "this Android device"
+    : inIosApp()
+      ? "Keychain"
+      : "this computer";
   // A bot may bring the question up; only the user answers it.
   useLocalAction("open_disconnect", () => {
     navigate("settings", null, "replace");
@@ -51,7 +58,7 @@ export function DisconnectDialog({
           </DialogTitle>
           <DialogDescription>
             {inApp
-              ? `This app removes its device key for this server from ${inIosApp() ? "Keychain" : "this computer"}`
+              ? `This app removes its device key for this server from ${keyPlace}`
               : "This browser forgets its device key"}{" "}
             and needs a new pairing link to reconnect.{" "}
             {node === null

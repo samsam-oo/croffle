@@ -160,7 +160,11 @@ beforeEach(() => {
     .mockImplementation((command, args) => {
       if (command === "notification_key") return Promise.resolve(PREVIEW_KEY);
       const { action, gateway } = args as { action: Action; gateway: string };
-      expect(command).toBe("ios_notifications");
+      expect(command).toBe(
+        document.documentElement.dataset["croffleAndroid"] === "true"
+          ? "android_notifications"
+          : "ios_notifications",
+      );
       expect(gateway).toBe(action === "disable" ? "" : GATEWAY);
       return answerPhone(action);
     });
@@ -174,6 +178,7 @@ beforeEach(() => {
 
 afterEach(() => {
   document.documentElement.removeAttribute("data-croffle-ios");
+  document.documentElement.removeAttribute("data-croffle-android");
   document.documentElement.removeAttribute("data-croffle-mac");
   localStorage.clear();
 });
@@ -673,6 +678,132 @@ describe("the banner of an open tab", () => {
       expect(await deliver(4, numbered(4))).toEqual(numbered(4));
     },
   );
+});
+
+describe("the Android app", () => {
+  const changed = "croffle-push-token-changed";
+
+  beforeEach(() => {
+    openSecurely("https://engine.example.com");
+    document.documentElement.removeAttribute("data-croffle-ios");
+    document.documentElement.dataset["croffleAndroid"] = "true";
+  });
+
+  it("explains a denial, retries explicitly and shares only the paired registration", async () => {
+    const user = userEvent.setup();
+    const requestPermission = vi.fn();
+    vi.stubGlobal("Notification", { requestPermission });
+    phone.refuses = { enable: "denied" };
+    render(<Page />);
+    const control = await toggle();
+    expect(control).not.toBeChecked();
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("android_notifications", {
+      action: "renew",
+      gateway: GATEWAY,
+    });
+    await user.click(control);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Android Settings → Apps → croffle → Notifications",
+    );
+    expect(control).not.toBeChecked();
+    expect(engine.posted).toEqual([]);
+
+    phone.refuses = {};
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(control).toBeEnabled();
+    });
+    expect(control).toBeChecked();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(engine.registrations).toEqual([
+      { send_token: FIRST, preview_key: PREVIEW_KEY },
+    ]);
+    expect(invoke).toHaveBeenCalledWith("notification_key", {
+      binding: BINDING,
+    });
+    expect(localStorage).toHaveLength(0);
+    expect(document.body.innerHTML).not.toContain(FIRST);
+    expect(document.body.innerHTML).not.toContain(PREVIEW_KEY);
+    notifyLive(2n);
+    await user.click(control);
+    await waitFor(() => {
+      expect(engine.token).toBeNull();
+    });
+    expect(engine.previewRequests).toEqual([]);
+    expect(phone.asked).toEqual(["renew", "enable", "enable", "disable"]);
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalledWith(
+      "/api/notifications/web",
+      expect.anything(),
+    );
+  });
+
+  it("syncs a rotated token from the app, never from the wake event", async () => {
+    turnedOn();
+    const view = render(<Page />);
+    expect(await toggle()).toBeChecked();
+    phone.token = SECOND;
+    window.dispatchEvent(
+      new CustomEvent(changed, { detail: { send_token: "not a token" } }),
+    );
+    await waitFor(() => {
+      expect(engine.posted).toEqual([FIRST, SECOND]);
+    });
+    expect(phone.asked).toEqual(["sync", "sync"]);
+    expect(engine.registrations.at(-1)).toEqual({
+      send_token: SECOND,
+      preview_key: PREVIEW_KEY,
+    });
+
+    view.rerender(<Page online={false} />);
+    vi.mocked(fetch).mockClear();
+    await act(async () => {
+      window.dispatchEvent(new Event(changed));
+      await Promise.resolve();
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    view.rerender(<Page />);
+    await waitFor(() => {
+      expect(engine.posted).toEqual([FIRST, SECOND, SECOND]);
+    });
+    expect(phone.asked).toEqual(["sync", "sync", "sync"]);
+  });
+
+  it("drops a rotation if the pairing ends while the preview key is pending", async () => {
+    turnedOn();
+    const view = render(<Page />);
+    expect(await toggle()).toBeChecked();
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({ send_token: SECOND })
+      .mockImplementationOnce(() => {
+        view.rerender(<Page online={false} deviceKey="" />);
+        return Promise.resolve(PREVIEW_KEY);
+      });
+    window.dispatchEvent(new Event(changed));
+    await screen.findByRole("button", { name: "Turn off" });
+    expect(engine.posted).toEqual([FIRST]);
+  });
+
+  it("refuses a raw push token instead of registering it", async () => {
+    const user = userEvent.setup();
+    phone.next = "not-a-gateway-token:fake";
+    render(<Page />);
+    const control = await toggle();
+    await user.click(control);
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(control).not.toBeChecked();
+    expect(engine.posted).toEqual([]);
+    expect(document.body.innerHTML).not.toContain(phone.next);
+  });
+
+  it("does not offer Web Push when the engine has no gateway", async () => {
+    engine.gateway = null;
+    render(<Page />);
+    expect(await screen.findByText("Not set up")).toBeVisible();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
 });
 
 describe("the Mac app", () => {

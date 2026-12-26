@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import {
-  appleNotifications,
+  nativeNotifications,
   notificationKey,
   notifyMac,
   type NotificationsAnswer,
   type NotificationsFault,
-} from "../../appleNotifications";
+} from "../../nativeNotifications";
 import {
   browserPushSupported,
   checkBrowserPush,
@@ -27,6 +27,8 @@ import {
   tabNotificationsOn,
   type NotificationPlatform,
 } from "./notificationPlatform";
+
+const TOKEN_CHANGED = "croffle-push-token-changed";
 
 /**
  * What did not work, as far as the user can tell: reading the state
@@ -87,7 +89,7 @@ class DeviceNotifications {
   #key = "";
   /** Steps run one at a time, so the engine ends up with the last token. */
   #steps = Promise.resolve();
-  /** Which device already has an Apple registration check queued. */
+  /** Which device already has a native registration check queued. */
   #checkWaits = "";
   #revision = 0;
   #latest = 0n;
@@ -162,7 +164,7 @@ class DeviceNotifications {
       this.#run((key) => this.#turnOn(key));
     } else {
       // At once: it also ends a registration that a step still waits for.
-      const app = appleNotifications("disable", "");
+      const app = nativeNotifications("disable", "");
       this.#run((key) => this.#turnOff(key, app));
     }
   };
@@ -325,13 +327,13 @@ class DeviceNotifications {
     }
     if (key !== this.#key) return;
     const { gateway, enabled } = known;
-    if (gateway === null && this.platform === "ios") {
+    if (gateway === null && this.platform !== "mac") {
       this.#apply(key, { gateway, on: false, problem: null });
       return;
     }
     // The engine drops a token the gateway no longer takes, so without one
     // there, the one the app still has is of no use either.
-    const answer = await appleNotifications(
+    const answer = await nativeNotifications(
       enabled || gateway === null ? "sync" : "renew",
       gateway ?? "",
     );
@@ -369,7 +371,7 @@ class DeviceNotifications {
       this.#apply(key, { switching: null });
       return;
     }
-    const answer = await appleNotifications("enable", gateway ?? "");
+    const answer = await nativeNotifications("enable", gateway ?? "");
     // Unpairing turned them off in the app; the token is for no one else.
     if (!this.#canRegister(key)) {
       return;
@@ -387,7 +389,7 @@ class DeviceNotifications {
     const handed = token === null || (await this.#hand(key, token));
     if (!handed && key === this.#key) {
       // Shown as off, so it must not come on by itself later.
-      await appleNotifications("disable", "");
+      await nativeNotifications("disable", "");
     }
     const on = answer.local === true || (token !== null && handed);
     this.#apply(key, {
@@ -443,7 +445,16 @@ export function useNotifications(key: string, online: boolean): Notifications {
         window.removeEventListener("storage", changed);
       };
     }
-    if (!online || (platform !== "mac" && platform !== "web")) return;
+    if (!online) return;
+    if (platform === "android") {
+      // The event carries no credentials. As on reconnect, only the app can
+      // renew an existing registration, without prompting or opting in.
+      window.addEventListener(TOKEN_CHANGED, device.check);
+      return () => {
+        window.removeEventListener(TOKEN_CHANGED, device.check);
+      };
+    }
+    if (platform !== "mac" && platform !== "web") return;
     const shown = () => {
       if (document.visibilityState === "visible") device.check();
     };

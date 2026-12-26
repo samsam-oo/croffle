@@ -1,5 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 
+import { inAndroidApp } from "../../android";
 import { isDeviceKey } from "./deviceKey";
 import { clearNative, loadNative, saveNative } from "./native";
 import { clearPlain, loadPlain, savePlain } from "./plain";
@@ -22,7 +23,7 @@ import { clearSealed, loadSealed, saveSealed } from "./vault";
 type Store = "native" | "sealed" | "plain";
 
 function store(): Store {
-  if (isTauri()) return "native";
+  if (isTauri() || inAndroidApp()) return "native";
   const sealable =
     globalThis.isSecureContext &&
     "subtle" in globalThis.crypto &&

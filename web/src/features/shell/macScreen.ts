@@ -7,7 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { inMacApp } from "../../appleNotifications";
+import { inMacApp } from "../../nativeNotifications";
 import { isWindowHidden, subscribeWindowHidden } from "../../desktop";
 
 const DRIVER_STATES = [

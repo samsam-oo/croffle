@@ -85,7 +85,30 @@ afterEach(() => {
   document.documentElement.removeAttribute("data-croffle-server");
   document.documentElement.removeAttribute("data-croffle-pairing-address");
   document.documentElement.removeAttribute("data-croffle-ios");
+  document.documentElement.removeAttribute("data-croffle-android");
   localStorage.clear();
+});
+
+it("shows Android pairing and disconnect for a fixed engine", async () => {
+  document.documentElement.removeAttribute("data-croffle-server");
+  document.documentElement.dataset["croffleAndroid"] = "true";
+  const user = userEvent.setup();
+  const { show } = open(UNPAIRED);
+  const page = screen.getByRole("main");
+  expect(page).toHaveTextContent(
+    `croffle-engine pair device ${location.origin}`,
+  );
+  expect(page).toHaveTextContent("paste the printed link below");
+  expect(page).toHaveTextContent("encrypted on this device");
+  expect(page).not.toHaveTextContent(/browser/iu);
+  expect(changeServer()).not.toBeInTheDocument();
+  expect(commands()).toEqual([]);
+
+  show({ status: "offline" });
+  await user.click(screen.getByRole("button", { name: "Disconnect" }));
+  const dialog = screen.getByRole("dialog", { name: "Disconnect this app?" });
+  expect(dialog).toHaveTextContent("from this Android device");
+  expect(dialog).not.toHaveTextContent(/browser/iu);
 });
 
 describe("an app that can change its server", () => {
