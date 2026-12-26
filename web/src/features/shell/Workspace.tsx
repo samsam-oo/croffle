@@ -56,8 +56,10 @@ import { loadPhoto } from "../profile/api";
 import { BotProfile } from "../profile/BotProfile";
 import { archiveIndex, isUnusedPrimary } from "../roster/explorer";
 import { Roster } from "../roster/Roster";
+import { chatPageLabel } from "../roster/WorkspaceHistory";
 import { BROWSER, openTo, SCREEN } from "../screen/scopes";
 import { ScreenPanel } from "../screen/ScreenPanel";
+import { settingsPageTitle } from "../settings/SettingsDialog";
 import { inMacApp } from "../../nativeNotifications";
 import { canChangeServer } from "../../server";
 import { Button, cn, useEdgeBack, useWorkspaceShortcut } from "../../ui";
@@ -697,6 +699,28 @@ export function Workspace({
   // The chat in the pane, unless something else stands in its place.
   const selectedId =
     composing || missing || nobody || peoplePane || inInbox ? null : roomId;
+  // The chat behind a list or overlay stays mounted but doesn't name the tab.
+  const overlayTitle = useMemo(() => {
+    if (profileBot !== null) return `Profile · ${profileBot.name}`;
+    return settings === null ? null : settingsPageTitle(settings, bots);
+  }, [profileBot, settings, bots]);
+  const pageTitle =
+    overlayTitle ??
+    (!chatVisible
+      ? "Chats"
+      : selectedId !== null && active !== null
+        ? active.room.title
+        : chatPageLabel(page, people.threads));
+  useLayoutEffect(() => {
+    document.title = `${pageTitle} — Croffle`;
+  }, [pageTitle]);
+  useLayoutEffect(
+    () => () => {
+      document.title = "Croffle";
+    },
+    [],
+  );
+
   const reading = chatVisible && exposed;
   const view = !reading
     ? null

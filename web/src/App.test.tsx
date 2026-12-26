@@ -724,6 +724,7 @@ describe("connection state", () => {
 
     update({ status: "unpaired", error: null });
     expectQuietConnection();
+    expect(document.title).toBe("Croffle");
     expect(
       screen.queryByRole("navigation", { name: "Chats" }),
     ).not.toBeInTheDocument();
@@ -2471,15 +2472,19 @@ describe("workspace shortcuts", () => {
     await user.type(messageField(), "for later");
     await user.keyboard("{Control>},{/Control}");
     expect(window.location.pathname).toBe("/chats/11");
+    expect(document.title).toBe("General — Croffle");
     await user.keyboard("{Meta>},{/Meta}");
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    expect(document.title).toBe("General — Settings — Croffle");
 
     // Open, it stays on its page, and nothing opens behind it.
     await user.click(within(dialog).getByRole("button", { name: "Devices" }));
     await user.keyboard("{Meta>},n{Shift>}O{/Shift}{/Meta}");
     expect(window.location.pathname).toBe("/settings/devices");
+    expect(document.title).toBe("Devices — Settings — Croffle");
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(window.location.pathname).toBe("/chats/11");
+    expect(document.title).toBe("General — Croffle");
     expect(messageField()).toHaveValue("for later");
   });
 
@@ -2867,6 +2872,7 @@ describe("design preview chats", () => {
     const feedback = chatRow("Maple, Juniper, Wren", "Beta feedback");
     await user.click(feedback);
     expect(openRows()).toEqual([feedback]);
+    expect(document.title).toBe("Beta feedback — Croffle");
     expect(
       screen.getByRole("log", {
         name: "Conversation in Beta feedback",
@@ -2884,6 +2890,7 @@ describe("design preview chats", () => {
     expect(openRows()).toEqual([
       chatRow("Maple, Juniper, Wren", "Beta survey"),
     ]);
+    expect(document.title).toBe("Beta survey — Croffle");
     expect(
       screen.getByRole("log", {
         name: "Conversation in Beta survey",
@@ -3694,9 +3701,11 @@ describe("the page in the address", () => {
 
     await user.click(screen.getByRole("button", { name: "Back to chats" }));
     expect(address()).toBe("/chats");
+    expect(document.title).toBe("Chats — Croffle");
     expect(screenButton()).not.toBeInTheDocument();
     await travel(-1);
     expect(address()).toBe("/chats/21");
+    expect(document.title).toBe("Plans — Croffle");
     expect(screenButton()).toBeInTheDocument();
     expect(openRows()).toEqual([chatRow("Research", "Plans")]);
 

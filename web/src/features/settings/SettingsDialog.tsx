@@ -430,6 +430,17 @@ function parsePlace(
     : { section, subpage: null, item: item.id };
 }
 
+/** Name the page, not a search target or detail link within it. */
+export function settingsPageTitle(route: string, bots: readonly Bot[]): string {
+  const place = parsePlace(route);
+  if (!place) return "Settings";
+  const title =
+    place.subpage === null
+      ? settingsPages().find(({ id }) => id === place.section)?.title
+      : botLabels(bots).get(place.subpage);
+  return title === undefined ? "Settings" : `${title} — Settings`;
+}
+
 /** The `settings` route of `place`, which `parsePlace` reads back. */
 function placeRoute({ section, subpage, item }: SettingsShellPlace): string {
   if (subpage !== null) {
