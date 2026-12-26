@@ -72,6 +72,8 @@
 //! documented fields. Errors are `{"error":"<code>"}` (see
 //! [`Fault::code`]); keys, tokens, and names are never logged.
 
+use std::marker::PhantomData;
+
 use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::rejection::PathRejection;
@@ -109,28 +111,32 @@ struct Paired<'a> {
 #[serde(deny_unknown_fields)]
 struct CreateBot {
     name: String,
-    #[serde(default, deserialize_with = "bot_model")]
+    #[serde(default, deserialize_with = "optional_object")]
     ai: Option<BotModel>,
 }
 
-/// A given [`BotModel`], only from a JSON object: `null` is no way to leave
-/// it out, and a derived struct alone would also deserialize from an array.
-pub(crate) fn bot_model<'de, D: Deserializer<'de>>(de: D) -> Result<Option<BotModel>, D::Error> {
-    struct Object;
+/// A field that may be absent but must otherwise be a JSON object: neither
+/// `null` nor an array, which a derived struct alone would also accept.
+pub(crate) fn optional_object<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Object<T>(PhantomData<T>);
 
-    impl<'de> Visitor<'de> for Object {
-        type Value = BotModel;
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+        type Value = T;
 
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("an object")
         }
 
-        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<BotModel, A::Error> {
-            BotModel::deserialize(MapAccessDeserializer::new(map))
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
         }
     }
 
-    de.deserialize_map(Object).map(Some)
+    de.deserialize_map(Object(PhantomData)).map(Some)
 }
 
 #[derive(Serialize)]

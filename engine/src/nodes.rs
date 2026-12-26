@@ -37,8 +37,10 @@
 //!   (scopes 0..=31) stores the grant and answers the node in the same form.
 //!   Without `bot_ids` the node keeps its bots, also when 0 withdraws the
 //!   scopes; a list is checked as for an MCP server ([`crate::mcp`]), and a
-//!   refused one stores nothing. A change of the bots alone leaves the link
-//!   open.
+//!   refused one stores nothing. With `expected:{"scopes":n,"bot_ids":[n]|null}`
+//!   both bot fields are required. The grant must still match that review
+//!   (403 otherwise); a pending node, even one with a retained list, counts
+//!   as scopes 0 and no bots. A change of the bots alone leaves the link open.
 //! - `POST /api/nodes/{id}/name` `{"name":"…"|null}` names the node, or with
 //!   `null` goes back to its host name, and answers the node in the same
 //!   form. A name is trimmed and must be 1 to [`MAX_NAME_CHARS`] characters
@@ -174,19 +176,28 @@ const STREAM_QUEUE: usize = 32;
 /// Stores `scopes` (0 withdraws, at most [`ALL`]) as the grant of `node`,
 /// which keeps its bots. `Invalid` when `node` is not an active node.
 pub async fn grant(pool: &PgPool, node: i64, scopes: u32) -> Result<(), Fault> {
-    store(pool, node, scopes, 0, None, None).await
+    let grant = SetScopes {
+        scopes,
+        bot_ids: None,
+        expected: None,
+    };
+    store(pool, node, 0, None, grant).await
 }
 
-/// Stores `scopes` and those of the bits `kept` that the grant already has,
-/// together with `bot_ids`, or with `None` keeping the grant's bots.
+/// Stores the requested grant together with those of the bits `kept` that
+/// the node already has. An omitted bot list preserves the stored one.
 async fn store(
     pool: &PgPool,
     node: i64,
-    scopes: u32,
     kept: u32,
     by: Option<i64>,
-    bot_ids: Option<Option<Vec<i64>>>,
+    grant: SetScopes,
 ) -> Result<(), Fault> {
+    let SetScopes {
+        scopes,
+        bot_ids,
+        expected,
+    } = grant;
     if scopes & !ALL != 0 {
         return Err(Fault::Invalid);
     }
@@ -198,14 +209,35 @@ async fn store(
         Some(bot_ids) => crate::mcp::bots(&mut tx, bot_ids).await?,
         None => None,
     };
+    let (expected_scopes, expected_bots) = match expected {
+        Some(expected) => {
+            if !replaced || expected.scopes & !ALL != 0 {
+                return Err(Fault::Invalid);
+            }
+            let ids = crate::mcp::bots(&mut tx, expected.bot_ids).await?;
+            if expected.scopes == 0 && ids.as_deref() != Some(&[]) {
+                return Err(Fault::Forbidden);
+            }
+            let scopes = i32::try_from(expected.scopes).map_err(|_| Fault::Invalid)?;
+            (Some(scopes), ids)
+        }
+        None => (None, None),
+    };
+    // Only a pending review (or no review) may create a grant. Lock the
+    // node first, then keep an expected grant from disappearing. ON CONFLICT
+    // checks the locked grant itself, including a concurrent insert or update.
     let stored = sqlx::query(
         "INSERT INTO croffle.node_grants (node_id, scopes, granted_by, bot_ids) \
-         SELECT id, $2, $3, $5 FROM croffle.devices \
-         WHERE id = $1 AND kind = 'node' FOR KEY SHARE \
+         SELECT d.id, $2, $3, $5 FROM \
+             (SELECT id FROM croffle.devices WHERE id = $1 AND kind = 'node' FOR KEY SHARE) d \
+         WHERE coalesce($7::integer, 0) = 0 OR EXISTS \
+             (SELECT 1 FROM croffle.node_grants WHERE node_id = d.id FOR KEY SHARE) \
          ON CONFLICT (node_id) DO UPDATE \
          SET scopes = EXCLUDED.scopes | (node_grants.scopes & $4), \
              bot_ids = CASE WHEN $6 THEN EXCLUDED.bot_ids ELSE node_grants.bot_ids END, \
-             granted_by = EXCLUDED.granted_by, granted_at = now()",
+             granted_by = EXCLUDED.granted_by, granted_at = now() \
+         WHERE $7 IS NULL OR (node_grants.scopes = $7 AND \
+               ($7 = 0 OR node_grants.bot_ids IS NOT DISTINCT FROM $8))",
     )
     .bind(node)
     .bind(scopes)
@@ -213,11 +245,17 @@ async fn store(
     .bind(kept)
     .bind(bot_ids)
     .bind(replaced)
+    .bind(expected_scopes)
+    .bind(expected_bots)
     .execute(&mut *tx)
     .await?
     .rows_affected();
     if stored == 0 {
-        return Err(Fault::Invalid);
+        return Err(if expected_scopes.is_some() {
+            Fault::Forbidden
+        } else {
+            Fault::Invalid
+        });
     }
     tx.commit().await?;
     Ok(())
@@ -428,6 +466,16 @@ struct SetScopes {
     /// `None` when left out, which keeps the node's bots.
     #[serde(default, deserialize_with = "settings::present")]
     bot_ids: Option<Option<Vec<i64>>>,
+    #[serde(default, deserialize_with = "api::optional_object")]
+    expected: Option<ExpectedGrant>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectedGrant {
+    scopes: u32,
+    #[serde(deserialize_with = "Option::deserialize")]
+    bot_ids: Option<Vec<i64>>,
 }
 
 #[derive(Deserialize)]
@@ -479,14 +527,18 @@ pub async fn set_scopes(
         return http::fault(Fault::Invalid);
     };
     let knows_mcp = knows_mcp(request.headers());
-    let SetScopes { scopes, bot_ids } = match api::read_json(request).await {
+    let body: SetScopes = match api::read_json_within(request, http::MAX_NODE_GRANT_BYTES).await {
         Ok(body) => body,
         Err(response) => return response,
     };
-    let kept = if knows_mcp || scopes == 0 { 0 } else { MCP };
+    let kept = if knows_mcp || body.scopes == 0 {
+        0
+    } else {
+        MCP
+    };
     match state
         .nodes
-        .set_scopes(&state.pool, device, node, scopes, kept, bot_ids)
+        .set_grant(&state.pool, device, node, kept, body)
         .await
     {
         Ok(info) => api::respond(StatusCode::OK, &Shown::new(info, knows_mcp)),
@@ -844,7 +896,23 @@ impl Hub {
         kept: u32,
         bot_ids: Option<Option<Vec<i64>>>,
     ) -> Result<NodeInfo, Fault> {
-        store(pool, node, scopes, kept, Some(device), bot_ids).await?;
+        let grant = SetScopes {
+            scopes,
+            bot_ids,
+            expected: None,
+        };
+        self.set_grant(pool, device, node, kept, grant).await
+    }
+
+    async fn set_grant(
+        &self,
+        pool: &PgPool,
+        device: i64,
+        node: i64,
+        kept: u32,
+        grant: SetScopes,
+    ) -> Result<NodeInfo, Fault> {
+        store(pool, node, kept, Some(device), grant).await?;
         // Read before the link closes, which would show the node offline.
         let row = rows(pool, Some(node)).await?.pop().ok_or(Fault::Invalid)?;
         let mut table = self.table();

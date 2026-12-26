@@ -1087,6 +1087,127 @@ async fn a_nodes_bots_are_saved_with_its_scopes_and_kept_when_left_out() {
     harness.finish().await;
 }
 
+/// Only a change of scopes should break the link, never a bot edit or an
+/// edit refused because another device changed access during review.
+#[tokio::test]
+async fn guarded_grants_keep_in_flight_work_and_refuse_stale_access() {
+    let (harness, hub) = start().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let node = pair(&pool, Kind::Node, 2).await;
+    let bots = add_bots(&pool, device.id, 2).await;
+    let target = format!("/api/nodes/{}/scopes", node.id);
+    let auth = format!("Authorization: Bearer {}", device.key);
+    let headers = [
+        auth.as_str(),
+        "Content-Type: application/json",
+        "X-Croffle-Scopes: 31",
+    ];
+    let edit = async |scopes: u32, ids: Value, expected: &Value| {
+        let body = json!({ "scopes": scopes, "bot_ids": ids, "expected": expected });
+        request_with_body(addr, "POST", &target, &headers, &body.to_string()).await
+    };
+    let pending = json!({ "scopes": 0, "bot_ids": [] });
+    let granted = SHELL | MCP;
+    let all = json!({ "scopes": granted, "bot_ids": null });
+    let chosen = json!({ "scopes": granted, "bot_ids": [bots[0]] });
+
+    // A nonzero expectation must not insert a missing grant.
+    assert_eq!(edit(granted, json!([]), &all).await.status, 403);
+    assert_eq!(edit(granted, Value::Null, &pending).await.status, 200);
+    let (mut link, ready) = Node::connect(addr, &node.key, SHELL).await;
+    assert_eq!(ready, SHELL);
+    let (answer, ()) = tokio::join!(
+        hub.execute(&pool, device.id, bots[0], "/run echo live"),
+        async {
+            let (id, ..) = link.task().await;
+            assert_eq!(edit(granted, json!([bots[0]]), &all).await.status, 200);
+            // Stale bots, a missing MCP bit, or a pending review cannot
+            // replace the new grant or disconnect the active task.
+            let masked = json!({ "scopes": SHELL, "bot_ids": [bots[0]] });
+            for stale in [&all, &masked, &pending] {
+                assert_eq!(edit(FILES, json!([]), stale).await.status, 403);
+            }
+            link.answer(id, "live", false).await;
+        }
+    );
+    assert_eq!(answer, Ok("live".to_owned()));
+    let denied = format!("/run@{} echo denied", node.id);
+    assert_eq!(
+        hub.execute(&pool, device.id, bots[1], &denied).await,
+        Err(Fault::Forbidden)
+    );
+
+    // Withdrawal retains the stored bots, but the desktop reviews a
+    // pending node as having none. Only that review can grant access again.
+    nodes::grant(&pool, node.id, 0).await.expect("withdraw");
+    assert_eq!(edit(granted, Value::Null, &chosen).await.status, 403);
+    let listed = aware(addr, &device.key, "/api/nodes", None).await;
+    assert_eq!(listed[0]["scopes"], 0);
+    assert_eq!(listed[0]["bot_ids"], chosen["bot_ids"]);
+    assert_eq!(edit(FILES, json!([]), &pending).await.status, 200);
+    link.closed(AGAIN).await;
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn guarded_grants_require_complete_reviews_and_only_one_writer_wins() {
+    let (harness, _) = start().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let node = pair(&pool, Kind::Node, 2).await;
+    let target = format!("/api/nodes/{}/scopes", node.id);
+    let post = async |body: &str| change(addr, &device.key, &target, body).await.0;
+    sqlx::query("ALTER TABLE croffle.bots ALTER COLUMN id RESTART WITH 1000000000000000000")
+        .execute(&pool)
+        .await
+        .expect("use full-width bot IDs");
+    let bots = add_bots(&pool, device.id, 129).await;
+    let first = bots[0];
+    nodes::grant(&pool, node.id, SHELL).await.expect("grant");
+    for bad in [
+        r#"{"scopes":2,"expected":{"scopes":1,"bot_ids":null}}"#,
+        r#"{"scopes":2,"bot_ids":[],"expected":null}"#,
+        r#"{"scopes":2,"bot_ids":[],"expected":[1,null]}"#,
+        r#"{"scopes":2,"bot_ids":[],"expected":{"scopes":1}}"#,
+        r#"{"scopes":2,"bot_ids":[],"expected":{"scopes":32,"bot_ids":null}}"#,
+        r#"{"scopes":2,"bot_ids":[],"expected":{"scopes":1,"bot_ids":null,"x":1}}"#,
+        r#"{"scopes":2,"bot_ids":[],"expected":{"scopes":1,"bot_ids":null,"bot_ids":[]}}"#,
+    ] {
+        assert_eq!(post(bad).await, 400, "{bad}");
+    }
+    for bad in [json!([first, first]), json!([0]), json!(bots)] {
+        let body = json!({
+            "scopes": FILES, "bot_ids": [],
+            "expected": { "scopes": SHELL, "bot_ids": bad },
+        });
+        assert_eq!(post(&body.to_string()).await, 400);
+    }
+
+    // Two maximum-length lists fit. Reordering the reviewed bots does
+    // not change the set, but replacing one of them invalidates the review.
+    let original = json!({
+        "scopes": SHELL, "bot_ids": bots[..128],
+        "expected": { "scopes": SHELL, "bot_ids": null },
+    });
+    assert_eq!(post(&original.to_string()).await, 200);
+    let reversed: Vec<_> = bots[..128].iter().rev().collect();
+    let expected = json!({ "scopes": SHELL, "bot_ids": reversed });
+    let proposal =
+        |ids: Value| json!({ "scopes": SHELL, "bot_ids": ids, "expected": expected }).to_string();
+    let replace = proposal(json!(bots[1..]));
+    let clear = proposal(json!([]));
+    let result = tokio::join!(post(&replace), post(&clear));
+    let winner = match result {
+        (200, 403) => json!(bots[1..]),
+        (403, 200) => json!([]),
+        other => panic!("expected exactly one change, got {other:?}"),
+    };
+    let listed = aware(addr, &device.key, "/api/nodes", None).await;
+    assert_eq!(listed[0]["bot_ids"], winner);
+    harness.finish().await;
+}
+
 /// A typed action runs as the bot of its chat: the nodes of other bots
 /// neither take it nor make its choice ambiguous. A new list applies to the
 /// next action over the same link, and never to the device's own access.

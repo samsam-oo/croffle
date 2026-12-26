@@ -65,7 +65,7 @@ impl Drop for Keys {
     }
 }
 
-/// Like `api::bot_model`, don't let derived structs accept arrays.
+/// Like `api::optional_object`, don't let derived structs accept arrays.
 fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<T, D::Error> {
     struct Object<T>(PhantomData<T>);
 

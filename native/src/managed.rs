@@ -7,9 +7,10 @@
 //! never read, changed, started, or stopped.
 //!
 //! Only the user at this computer turns the node on, and only what a
-//! [`Snapshot`] has shown: [`Manager::start`] and [`Manager::cancel`] take
-//! the snapshot that the user saw, and refuse when the engine, the device,
-//! or its node has changed since. Resuming never changes the grant or the
+//! [`Snapshot`] has shown. [`Manager::start`], [`Manager::apply`], and
+//! [`Manager::cancel`] refuse when the engine, the device, or its node has
+//! changed since. An edit keeps the node on or off and needs a new process
+//! only for a new local scope limit. Resuming never changes the grant or the
 //! scopes allowed here, and refuses when those, the bots, or the home folder
 //! are not the ones shown. Only what both sides allow can be used.
 //!
@@ -84,6 +85,8 @@ pub(crate) struct Snapshot {
     pub origin: String,
     /// See [`Phase`].
     pub state: String,
+    /// This app can edit access without turning the node on.
+    pub can_apply: bool,
     /// Whether the home folder can be shared now. Without it nothing starts.
     pub home_available: bool,
     /// Whether the last completed setup shared another folder than what is the
@@ -112,13 +115,73 @@ pub(crate) struct Snapshot {
     home: Option<String>,
     #[serde(skip)]
     device_id: i64,
+    /// An edit is for this run only, even across a stop and another start.
+    #[serde(skip)]
+    revision: (u64, u64),
+    #[serde(skip)]
+    running: bool,
+    /// The saved choice, absent without a completed setup for this node.
+    #[serde(skip)]
+    resume: Option<bool>,
 }
 
-/// What the user allows with "Allow and start".
+/// What an access change means for the node on this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Apply {
+    /// Keep both scope limits, even when they differ.
+    Bots,
+    /// Only the engine's limit changes; it may close the link.
+    Reconnect,
+    /// Replace the running child to offer a different set of scopes.
+    Restart,
+    /// Change the permissions of a node that is not running.
+    Save,
+}
+
+impl Snapshot {
+    /// What to ask about for a [`Setup::checked`] edit. The editor starts
+    /// with the intersection, not either side's limit on its own.
+    pub(crate) fn application(&self, setup: &Setup) -> Result<Apply, &'static str> {
+        if self.resume.is_none() || self.needs_review {
+            return Err(FORBIDDEN);
+        }
+        if !self.home_available {
+            return Err(FOLDER);
+        }
+        if setup
+            .bot_ids
+            .iter()
+            .flatten()
+            .any(|id| !self.bots.iter().any(|bot| bot.id == *id))
+        {
+            return Err(INVALID);
+        }
+        if setup.scopes == self.scopes & self.granted_scopes {
+            if setup.bot_ids == self.bot_ids {
+                return Err(INVALID);
+            }
+            Ok(Apply::Bots)
+        } else if !self.running {
+            Ok(Apply::Save)
+        } else if setup.scopes == self.scopes {
+            Ok(Apply::Reconnect)
+        } else {
+            Ok(Apply::Restart)
+        }
+    }
+
+    fn same_access(&self, record: &Record, grant: Option<Grant>) -> bool {
+        self.scopes == record.scopes
+            && self.granted_scopes == granted(grant.as_ref())
+            && self.bot_ids == allowed(grant)
+    }
+}
+
+/// What the user chooses at setup or when changing access.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Setup {
-    /// At least one of [`ALL`], and all that will be allowed.
+    /// At least one of [`ALL`]. See [`Snapshot::application`] for edits.
     pub scopes: u32,
     /// `None` for every bot, also later ones. Must be written out.
     #[serde(deserialize_with = "present")]
@@ -211,10 +274,15 @@ impl State {
     fn show(&self, snapshot: Snapshot) -> Snapshot {
         Snapshot {
             state: self.phase.as_str().to_owned(),
+            running: self.phase.live(),
             problem: self.problem,
             effective_scopes: snapshot.effective_scopes.filter(|_| self.phase.live()),
             ..snapshot
         }
+    }
+
+    fn same_run(&self, shown: &Snapshot) -> bool {
+        shown.revision == (self.stops, self.run) && shown.running == self.child
     }
 
     /// Takes `rest` over from the engine, unless something is running. An
@@ -291,7 +359,7 @@ impl Shared {
     }
 }
 
-/// What to launch.
+/// What to start or edit.
 enum Order<'a> {
     /// The node as the user had it on last.
     Resume,
@@ -299,13 +367,15 @@ enum Order<'a> {
     Start(&'a Snapshot),
     /// What the user saw, set up or changed first.
     Setup(&'a Snapshot, Setup),
+    /// Edit a completed setup without turning the node on or off.
+    Apply(&'a Snapshot, Setup, Apply),
 }
 
 impl<'a> Order<'a> {
     fn shown(&self) -> Option<&'a Snapshot> {
         match self {
             Self::Resume => None,
-            Self::Start(shown) | Self::Setup(shown, _) => Some(*shown),
+            Self::Start(shown) | Self::Setup(shown, _) | Self::Apply(shown, ..) => Some(*shown),
         }
     }
 }
@@ -319,8 +389,8 @@ pub(crate) struct Manager {
     home: Option<PathBuf>,
     /// The bundled node.
     program: Option<PathBuf>,
-    /// Held by the one start, cancellation, or removal in progress, and while
-    /// it is stored that the user turned the node off.
+    /// Held by the one start, edit, cancellation, or removal in progress,
+    /// and while it is stored that the user turned the node off.
     work: Mutex<()>,
     /// Held while a child process exists, so that there is never a second.
     process: Arc<Mutex<()>>,
@@ -427,6 +497,7 @@ impl Manager {
         let snapshot = Snapshot {
             origin: origin.to_owned(),
             state: String::new(),
+            can_apply: true,
             home_available: home.is_some(),
             needs_review,
             bots,
@@ -438,6 +509,9 @@ impl Manager {
             problem: None,
             home,
             device_id: link.device_id,
+            revision: (stops, run),
+            running: false,
+            resume: record.as_ref().map(|record| record.resume),
         };
         // Outdated when something was started or stopped meanwhile.
         self.shared.running(stops, run, |state| state.settle(rest));
@@ -476,6 +550,29 @@ impl Manager {
             Some(setup) => Order::Setup(shown, setup.checked()?),
             None => Order::Start(shown),
         };
+        self.request(session, order, stops).await
+    }
+
+    /// Applies only the change that the user reviewed. Never starts a node
+    /// that is off, nor changes whether it will start with the app.
+    pub(crate) async fn apply(
+        &self,
+        session: &Session,
+        shown: &Snapshot,
+        setup: Setup,
+    ) -> Result<(), &'static str> {
+        let setup = setup.checked()?;
+        let action = shown.application(&setup)?;
+        let order = Order::Apply(shown, setup, action);
+        self.request(session, order, shown.revision.0).await
+    }
+
+    async fn request(
+        &self,
+        session: &Session,
+        order: Order<'_>,
+        stops: u64,
+    ) -> Result<(), &'static str> {
         let lock = async { Ok(self.work.lock().await) };
         let _work = self.until_stopped(session, stops, lock).await?;
         self.carry_out(session, order, stops).await
@@ -498,14 +595,14 @@ impl Manager {
         self.carry_out(session, Order::Resume, stops).await
     }
 
-    /// Launches what `order` says. To be called while holding `work`.
+    /// Does what `order` says. To be called while holding `work`.
     async fn carry_out(
         &self,
         session: &Session,
         order: Order<'_>,
         stops: u64,
     ) -> Result<(), &'static str> {
-        let resuming = !matches!(order, Order::Setup(..));
+        let resuming = matches!(order, Order::Resume | Order::Start(_));
         let launch = self.launch(session, order, stops);
         let result = self.until_stopped(session, stops, launch).await;
         if let Err(code) = result {
@@ -613,8 +710,12 @@ impl Manager {
         if shown.is_some_and(|shown| shown.origin != origin) {
             return Err(FORBIDDEN);
         }
-        if !matches!(order, Order::Setup(..)) && self.shared.state.borrow().child {
-            return Ok(());
+        match order {
+            Order::Resume | Order::Start(_) if self.shared.state.borrow().child => return Ok(()),
+            Order::Apply(shown, ..) if !self.shared.state.borrow().same_run(shown) => {
+                return Err(FORBIDDEN);
+            }
+            _ => {}
         }
         // Before anything changes: a build can lack the node.
         let program = self
@@ -622,12 +723,14 @@ impl Manager {
             .as_deref()
             .filter(|program| program.is_file())
             .ok_or(UNSUPPORTED)?;
-        self.shared.during(stops, |state| {
-            if !state.child {
-                state.phase = Phase::Connecting;
-                state.problem = None;
-            }
-        });
+        if !matches!(order, Order::Apply(..)) {
+            self.shared.during(stops, |state| {
+                if !state.child {
+                    state.phase = Phase::Connecting;
+                    state.problem = None;
+                }
+            });
+        }
 
         let key = device_key(session).await?;
         let engine = Engine::new(&session.engine().origin, key)?;
@@ -656,10 +759,7 @@ impl Manager {
                 let home = match shown {
                     Some(shown) => {
                         let grant = engine.grant_of(record.node_id).await?;
-                        if shown.scopes != record.scopes
-                            || shown.granted_scopes != granted(grant.as_ref())
-                            || shown.bot_ids != allowed(grant)
-                        {
+                        if !shown.same_access(&record, grant) {
                             return Err(FORBIDDEN);
                         }
                         self.shown_home(shown).await?
@@ -672,6 +772,14 @@ impl Manager {
                 }
                 record
             }
+            Order::Apply(shown, setup, action) => {
+                let record = record.ok_or(FORBIDDEN)?;
+                let restart = self.edit(&engine, shown, setup, action, record).await?;
+                let Some(record) = restart else {
+                    return Ok(());
+                };
+                record
+            }
             Order::Setup(shown, setup) => {
                 let bots = engine.bots().await?;
                 let known: HashSet<i64> = bots.iter().map(|bot| bot.id).collect();
@@ -679,7 +787,7 @@ impl Manager {
                     return Err(INVALID);
                 }
                 let home = self.shown_home(shown).await?;
-                self.halt(stops).await;
+                self.halt(stops, None).await?;
                 let mut record = match record {
                     Some(record) => record,
                     None => self.join(&engine, link, origin, program, stops).await?,
@@ -688,7 +796,7 @@ impl Manager {
                 record.home = true;
                 record.scopes = setup.scopes;
                 engine
-                    .grant(record.node_id, setup.scopes, setup.bot_ids.as_deref())
+                    .grant(record.node_id, setup.scopes, setup.bot_ids.as_deref(), None)
                     .await?;
                 self.save(origin, record, stops).await?
             }
@@ -731,6 +839,68 @@ impl Manager {
         Ok(())
     }
 
+    /// Returns a record to launch only for a confirmed restart of the same
+    /// child. `work` excludes another launch; Stop and child exit still race us.
+    async fn edit(
+        &self,
+        engine: &Engine,
+        shown: &Snapshot,
+        setup: Setup,
+        action: Apply,
+        mut record: Record,
+    ) -> Result<Option<Record>, &'static str> {
+        if !record.home || shown.resume != Some(record.resume) || shown.running && !record.resume {
+            return Err(FORBIDDEN);
+        }
+        let bots = async {
+            // The review numbers equal names using the whole roster. "All"
+            // includes future bots and names none of them individually.
+            if setup.bot_ids.is_some() && engine.bots().await? != shown.bots {
+                return Err(FORBIDDEN);
+            }
+            Ok(())
+        };
+        let (grant, home, ()) = tokio::try_join!(
+            engine.grant_of(record.node_id),
+            self.shown_home(shown),
+            bots
+        )?;
+        if record.root != home
+            || grant.is_none()
+            || !shown.same_access(&record, grant)
+            || !self.shared.state.borrow().same_run(shown)
+        {
+            return Err(FORBIDDEN);
+        }
+
+        // Commit the conditional grant before interrupting work. Until a
+        // restart the old child can offer at most the old limit intersected
+        // with the new grant, never more than the user just allowed.
+        let scopes = if action == Apply::Bots {
+            shown.granted_scopes
+        } else {
+            setup.scopes
+        };
+        engine
+            .grant(
+                record.node_id,
+                scopes,
+                setup.bot_ids.as_deref(),
+                Some(shown),
+            )
+            .await?;
+        if action == Apply::Bots || record.scopes == scopes {
+            return Ok(None);
+        }
+        let stops = shown.revision.0;
+        if action == Apply::Restart {
+            self.halt(stops, Some(shown)).await?;
+        }
+        record.scopes = scopes;
+        let saved = self.save(&shown.origin, record, stops).await?;
+        Ok((action == Apply::Restart).then_some(saved))
+    }
+
     /// Has the engine add a node for this device, in place of an orphan.
     async fn join(
         &self,
@@ -767,15 +937,24 @@ impl Manager {
         })
     }
 
-    /// Ends the running child, and waits until it is gone.
-    async fn halt(&self, stops: u64) {
+    /// Ends the running child, and waits until it is gone. An edit may
+    /// replace only the child that was still running when we took it over.
+    async fn halt(&self, stops: u64, replace: Option<&Snapshot>) -> Result<(), &'static str> {
+        let mut result = Err(STOPPED);
         self.shared.during(stops, |state| {
+            if replace.is_some_and(|shown| !state.same_run(shown)) {
+                result = Err(FORBIDDEN);
+                return;
+            }
             state.run += 1;
             state.child = false;
             state.phase = Phase::Connecting;
             state.problem = None;
+            result = Ok(());
         });
+        result?;
         drop(self.process.lock().await);
+        Ok(())
     }
 
     /// Stores `record`, unless there was a stop since `stops`.
@@ -830,8 +1009,8 @@ impl Manager {
 }
 
 impl Setup {
-    /// With the bots in ascending order, each once. [`Manager::start`] takes
-    /// it only like this; whoever asks the user first has to ask about this.
+    /// With the bots in ascending order, each once. Both setup and edits
+    /// take it only like this; whoever asks the user first must do the same.
     pub(crate) fn checked(mut self) -> Result<Self, &'static str> {
         if self.scopes == 0 || self.scopes & !ALL != 0 {
             return Err(INVALID);

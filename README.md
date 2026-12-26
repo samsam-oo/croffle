@@ -2786,16 +2786,31 @@ you start it again. "Quit croffle" alone does not turn it off for next time.
 
 | To | Do this |
 |---|---|
-| Change permissions or bots | "Change access" under "This computer", or "Review access" when the server shares nothing. Then "Allow and start", or "Allow and restart" while the node runs, and the confirmation |
+| Change permissions or bots | Under "This computer", choose "Change access" or, if the server shares nothing, "Review access". Choose **Apply changes** and confirm in the desktop app. |
 | Take something away from another device | "Edit access" of the node in Settings → Connections → Nodes. What you did not allow on this computer stays off, whatever is granted there. |
 | Stop sharing for good | Revoke the node in Settings → Connections → Nodes. The app stays paired. |
 | Remove the computer and its node | Revoke the device in Settings → Connections → Devices, from any paired device |
 | Finish or cancel a setup that stopped halfway | Choose "Allow and start" or "Cancel setup". Review the start or removal of the unfinished node in the desktop app. |
 
+**Apply changes** leaves a stopped node stopped and does not change whether
+it starts with the app. Update both the desktop app and the server for this
+option. An older app still asks to start or restart the node. If someone
+changed access during your review, reopen the settings and check their
+changes before trying again.
+
+- Changing only the bots keeps the node connected and work running. It
+  does not change permissions on either side.
+- The checked permissions are the ones allowed **both here and on the
+  server**. Changing those checkboxes sets both sides to your new selection.
+  If only the server needs to change, the node may reconnect. If local
+  permissions need to change, the app warns you before restarting a running
+  node. Finish work on it first.
+
 A node set up in an earlier version with another folder, such as
 `croffle-work`, needs one review before it runs again. "This computer" shows its
 permissions and bots as they were and says that it will use your home folder;
-that happens only after "Allow and start" and the confirmation. A permission
+that happens only after "Allow and start" (or "Allow and restart" if running)
+and the confirmation. A permission
 that was withdrawn on the server is not silently turned on again. Your files
 stay where they are. The same review comes up if your home folder has changed.
 

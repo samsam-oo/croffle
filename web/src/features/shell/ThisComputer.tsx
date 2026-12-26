@@ -101,7 +101,7 @@ function Problems({
   );
 }
 
-/** What the node may do and for whom, chosen before it starts. */
+/** What the node may do and for whom. */
 function AccessForm({
   node,
   computer,
@@ -175,10 +175,10 @@ function AccessActions({
   readonly computer: Computer;
   readonly choices: Choices;
 }) {
-  const { state, editing, pending, stopping } = node;
+  const { state, editing, pending, stopping, change } = node;
   const { scopes, access } = choices;
   const locked = pending !== null || stopping;
-  const allowing = pending === "allow";
+  const submitting = pending === "allow" || pending === "apply";
   let missing: string | null = null;
   if (scopes === 0) missing = "Select at least one permission.";
   else if (access?.length === 0) missing = "Select at least one bot.";
@@ -212,8 +212,26 @@ function AccessActions({
     );
   }
   const NoticeIcon = missing === null ? ShieldCheck : CircleAlert;
-  let action = running ? "Allow and restart" : "Allow and start";
-  if (allowing) action = "Starting…";
+  const disabled =
+    missing !== null || !computer.home_available || change === "none";
+  let action = "Apply changes";
+  if (pending === "apply") action = "Applying…";
+  else if (pending === "allow") action = "Starting…";
+  else if (change === "setup") {
+    action = running ? "Allow and restart" : "Allow and start";
+  }
+
+  let warning: string | null = null;
+  if (running && !locked && !disabled) {
+    if (change === "local") {
+      warning =
+        "Applying these changes restarts the node and ends its current work.";
+    } else if (change === "server") {
+      warning = "The node may reconnect and interrupt current work.";
+    } else if (change === "setup") {
+      warning = "Restarting the node ends its current work.";
+    }
+  }
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
@@ -227,26 +245,18 @@ function AccessActions({
         />
         <div>
           <p>{missing ?? audience(choices)}</p>
-          {running && !allowing ? (
-            <p className="text-muted-foreground">
-              Restarting the node ends its current work.
-            </p>
-          ) : null}
+          {warning === null ? null : (
+            <p className="text-muted-foreground">{warning}</p>
+          )}
         </div>
       </div>
       <div className="flex flex-wrap justify-end gap-2">
         {back}
         <Button
           // Stays enabled meanwhile to keep the focus.
-          aria-busy={allowing}
-          disabled={
-            missing !== null ||
-            !computer.home_available ||
-            (locked && !allowing)
-          }
-          onClick={() => {
-            node.allow(choices);
-          }}
+          aria-busy={submitting}
+          disabled={disabled || (locked && !submitting)}
+          onClick={node.submit}
         >
           {action}
         </Button>
@@ -373,6 +383,7 @@ export function ThisComputer({
       state === "orphan" ||
       state === "removed" ||
       pending === "allow" ||
+      pending === "apply" ||
       (computer.needs_review && !running));
   const overview = loaded && !form && state !== "off";
   const screen =

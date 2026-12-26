@@ -2565,6 +2565,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   to pair. There is no Node button in Chats or separate setup dialog.
   Names, not internal IDs, identify nodes and bots, including in errors
   and accessible labels ([0083](docs/adr/0083-names-instead-of-internal-ids.md)).
+- Apply desktop node access (proposed
+  [0177](docs/adr/0177-apply-desktop-node-access.md)): with an updated app
+  and engine, "Apply changes" under "This computer" leaves a stopped node
+  stopped and does not change whether it starts with the app. A bot change
+  keeps the connection and both permission sets. Editing the permissions
+  selected in common sets both sides to the new selection. Changing only
+  the server grant may reconnect the node; changing local permissions
+  restarts a running node after a warning in the app's review.
 - Desktop node remembered as on or off (user direction, 2026-12-24; details
   drafted in the proposed
   [0149](docs/adr/0149-desktop-node-starts-again-with-the-app.md)): a node that

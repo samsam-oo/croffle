@@ -14,7 +14,7 @@ use serde_json::json;
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::{LIMITED, ORPHAN, UNPAIRED, UNSUPPORTED, present};
+use super::{LIMITED, ORPHAN, Snapshot, UNPAIRED, UNSUPPORTED, present};
 use crate::keystore::well_formed;
 use crate::origin::EngineOrigin;
 use crate::{FORBIDDEN, INVALID, UNAVAILABLE};
@@ -124,13 +124,22 @@ impl Engine {
     }
 
     /// Lets the listed bots, or every bot, use exactly `scopes` of `node`.
+    /// An edit must still match the grant that was shown, atomically with
+    /// the write. An older engine refuses `expected`; never retry without it.
     pub async fn grant(
         &self,
         node: i64,
         scopes: u32,
         bot_ids: Option<&[i64]>,
+        expected: Option<&Snapshot>,
     ) -> Result<(), &'static str> {
-        let body = json!({"scopes": scopes, "bot_ids": bot_ids});
+        let mut body = json!({"scopes": scopes, "bot_ids": bot_ids});
+        if let Some(shown) = expected {
+            body["expected"] = json!({
+                "scopes": shown.granted_scopes,
+                "bot_ids": shown.bot_ids,
+            });
+        }
         let path = format!("/api/nodes/{node}/scopes");
         self.post::<serde::de::IgnoredAny>(&path, &body).await?;
         Ok(())

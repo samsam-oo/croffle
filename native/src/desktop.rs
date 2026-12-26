@@ -32,7 +32,7 @@ use tauri::webview::{PageLoadEvent, PageLoadPayload};
 use tauri::{AppHandle, Manager as _, RunEvent, State, Webview, WindowEvent, Wry};
 use tokio::sync::Notify;
 
-use crate::managed::{Manager, Setup, Snapshot};
+use crate::managed::{Apply, Manager, Setup, Snapshot};
 use crate::shell::{Session, Shell};
 use crate::{EngineCaller, FORBIDDEN, INVALID, MAIN};
 use confirm::{Access, Question};
@@ -40,9 +40,10 @@ use consent::Consent;
 use menu::{Action, Item};
 
 /// The permissions of the engine page for the commands here.
-pub(crate) const PERMISSIONS: [&str; 4] = [
+pub(crate) const PERMISSIONS: [&str; 5] = [
     "allow-computer-info",
     "allow-computer-start",
+    "allow-computer-apply",
     "allow-computer-stop",
     "allow-computer-cancel",
 ];
@@ -538,6 +539,16 @@ pub(crate) async fn computer_info(
     Ok(node)
 }
 
+/// Take the server and bot names from the app's own snapshot.
+fn access<'a>(shown: &'a Snapshot, scopes: u32, bot_ids: Option<&'a [i64]>) -> Access<'a> {
+    Access {
+        origin: &shown.origin,
+        scopes,
+        bot_ids,
+        bots: &shown.bots,
+    }
+}
+
 /// Sets the node up or changes it with a `setup`; without one, starts the
 /// node that is set up already. Asks the user first.
 #[tauri::command]
@@ -566,24 +577,38 @@ pub(crate) async fn computer_start(
             {
                 return Err(INVALID);
             }
-            let access = Access {
-                origin: &shown.origin,
-                scopes: setup.scopes,
-                bot_ids: setup.bot_ids.as_deref(),
-                bots: &shown.bots,
-            };
+            let access = access(&shown, setup.scopes, setup.bot_ids.as_deref());
             confirm::allow(&access, menu::running(desktop.state()))
         }
-        None => confirm::start(&Access {
-            origin: &shown.origin,
-            scopes: shown.scopes,
-            bot_ids: shown.bot_ids.as_deref(),
-            bots: &shown.bots,
-        }),
+        None => confirm::start(&access(&shown, shown.scopes, shown.bot_ids.as_deref())),
     };
     desktop.ask(&app, &caller, epoch, question).await?;
     let start = desktop.manager.start(&caller.0, &shown, setup);
     desktop.run(epoch, start).await
+}
+
+/// Changes an existing node's access without turning it on or off.
+#[tauri::command]
+pub(crate) async fn computer_apply(
+    caller: EngineCaller,
+    app: AppHandle,
+    desktop: State<'_, Desktop>,
+    setup: serde_json::Value,
+) -> Result<(), &'static str> {
+    let setup: Setup = serde_json::from_value(setup).map_err(|_| INVALID)?;
+    let setup = setup.checked()?;
+    let (epoch, shown) = desktop.proposed(&caller)?;
+    let action = shown.application(&setup)?;
+    // A bot-only edit leaves both limits intact, not just their intersection.
+    let (local, granted) = match action {
+        Apply::Bots => (shown.scopes, shown.granted_scopes),
+        _ => (setup.scopes, setup.scopes),
+    };
+    let access = access(&shown, local, setup.bot_ids.as_deref());
+    let question = confirm::apply(&access, granted, action, menu::running(&shown.state));
+    desktop.ask(&app, &caller, epoch, question).await?;
+    let apply = desktop.manager.apply(&caller.0, &shown, setup);
+    desktop.run(epoch, apply).await
 }
 
 /// Works in every state, also without the engine, and asks nothing. The node

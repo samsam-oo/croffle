@@ -30,6 +30,7 @@ const FRESH: Computer = {
 const RUNNING: Computer = {
   ...FRESH,
   state: "ready",
+  can_apply: true,
   granted_scopes: 31,
   effective_scopes: 31,
   node_id: 8,
@@ -286,6 +287,9 @@ it.each([
         "Restart the node so that bots can use Cua Driver.",
       ),
     ).toBeVisible();
+    expect(panel.getByRole("button", { name: "Apply changes" })).toBeDisabled();
+    expect(panel.getByRole("button", { name: "Stop node" })).toBeEnabled();
+    expect(mac.run).not.toHaveBeenCalled();
   },
 );
 

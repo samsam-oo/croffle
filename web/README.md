@@ -215,8 +215,17 @@ above the Nodes list for local setup, start, restart and stop
 ([ADR 0171](../docs/adr/0171-this-computer-in-nodes-settings.md), proposed).
 The Node entry in the app's menu sends `croffle-show-node` to open
 `/settings/nodes` even after a lost connection. Before pairing, the page
-shows pairing guidance instead. The app gives the page four commands:
-`computer_info`, `computer_start`, `computer_stop`, and `computer_cancel`.
+shows pairing guidance instead. The node commands are `computer_info`,
+`computer_start`, `computer_apply`, `computer_stop` and `computer_cancel`.
+With `can_apply: true` in `computer_info`, edits of a configured node use
+`computer_apply` with `{setup: {scopes, bot_ids}}`. Compare the selection
+with `scopes & granted_scopes`, not the live connection's permissions.
+Disable "Apply changes" when neither that selection nor the bot set changed
+(`null` includes future bots). Setup, replacement and required home review
+still use `computer_start`. Without `can_apply`, show the older start or
+restart action, not "Apply changes". The new flow requires a rebuilt desktop
+app and an engine supporting conditional grants
+([ADR 0177](../docs/adr/0177-apply-desktop-node-access.md), proposed).
 Manual starts, restarts, access changes and removing an unfinished setup
 require a separate review window bundled with the desktop app
 ([ADR 0165](../docs/adr/0165-people-and-node-controls.md), proposed).

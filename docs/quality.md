@@ -361,6 +361,17 @@ prints a summary of the gates that passed. Gates, in order:
   Check that closing a review leaves access unchanged, that the engine
   page cannot answer it, and that dismissing the still-open notice grants
   nothing. On Mac, distinguish the local review from macOS privacy prompts.
+  For [Apply changes](adr/0177-apply-desktop-node-access.md), check that:
+  - A stopped node stays off even after reopening the app. Setup and home
+    review still ask to start. An older app never offers "Apply changes".
+  - With different local and server permissions, only their intersection
+    is selected. Reordering bots is not an edit. Changing bots alone keeps
+    both permission sets, the process, connection and ongoing work.
+  - A server-only permission change may reconnect but keeps the process.
+    A local permission change warns before restarting a running node.
+  - Change the grant on another device during review. The stale edit must
+    not overwrite it or launch a node. Check cancellation, Stop during
+    review and an engine that rejects conditional writes as well.
 - **Image tests (gate 12 since M4).** `bash image/tests/run.sh` tests the
   node installer, the VM seed builder, first-boot bundle verification,
   and the macOS bundle packager `image/package-macos.sh` (from a fake

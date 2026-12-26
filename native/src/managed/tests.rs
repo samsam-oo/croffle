@@ -129,6 +129,10 @@ cat >/dev/null
         added: i64,
         scopes: u32,
         bot_ids: Option<Vec<i64>>,
+        /// Another device changes the grant just before the next write.
+        before_grant: Option<Setup>,
+        /// An older engine rejects the new conditional field.
+        legacy_grants: bool,
         /// Whether the node is linked; it then offers only files.
         online: bool,
         /// Hangs up instead of answering.
@@ -186,6 +190,23 @@ cat >/dev/null
                 }
                 _ if line.ends_with("/scopes") => {
                     let body: Value = serde_json::from_str(body).expect("grant");
+                    if let Some(other) = self.before_grant.take() {
+                        self.scopes = other.scopes;
+                        self.bot_ids = other.bot_ids;
+                    }
+                    if let Some(expected) = body.get("expected") {
+                        if self.legacy_grants {
+                            return (400, json!({"error": "invalid"}));
+                        }
+                        let bots = if self.scopes == 0 {
+                            Some(&[][..])
+                        } else {
+                            self.bot_ids.as_deref()
+                        };
+                        if expected != &json!({"scopes": self.scopes, "bot_ids": bots}) {
+                            return (403, json!({"error": "forbidden"}));
+                        }
+                    }
                     self.scopes = serde_json::from_value(body["scopes"].clone()).expect("scopes");
                     self.bot_ids = serde_json::from_value(body["bot_ids"].clone()).expect("bots");
                     (200, json!({}))
@@ -335,6 +356,16 @@ cat >/dev/null
             block_on(self.manager.start(&self.session, shown, setup))
         }
 
+        fn apply(
+            &self,
+            shown: &Snapshot,
+            scopes: u32,
+            bots: Option<&[i64]>,
+        ) -> Result<(), &'static str> {
+            let setup = setup_of(scopes, bots).expect("setup");
+            block_on(self.manager.apply(&self.session, shown, setup))
+        }
+
         fn resume(&self) -> Result<(), &'static str> {
             block_on(self.manager.resume_on_launch(&self.session))
         }
@@ -470,6 +501,8 @@ cat >/dev/null
         assert_eq!((shown.node_id, &shown.bot_ids), (None, &None));
         assert_eq!((shown.scopes, shown.granted_scopes), (ALL, 0));
         assert_eq!((shown.home_available, shown.needs_review), (true, false));
+        assert!(fixture.apply(&shown, ALL, Some(&[2])).is_err());
+        assert_eq!(fixture.changes(), 0);
 
         assert_eq!(fixture.start(&shown, setup_of(ALL, Some(&[2]))), Ok(()));
         fixture.wait("ready");
@@ -522,9 +555,154 @@ cat >/dev/null
     }
 
     #[test]
+    fn editing_bots_keeps_the_busy_child_and_both_scope_limits() {
+        let fixture = Fixture::new();
+        fixture.script(PAIR, "echo '{\"state\":\"busy\"}'\ncat >/dev/null");
+        let local = FILES | 1;
+        let server = FILES | 4;
+        let setup = setup_of(local, Some(&[1]));
+        assert_eq!(fixture.start(&fixture.look(), setup), Ok(()));
+        fixture.wait("busy");
+        let phases = fixture.manager.phases();
+        let shown = fixture.look();
+        assert_eq!(fixture.apply(&shown, local, Some(&[1, 2])), Ok(()));
+        assert_eq!(fixture.world().bot_ids, Some(vec![1, 2]));
+
+        fixture.world().scopes = server;
+        let shown = fixture.look();
+
+        // Even a fresh read before the POST would miss this edit.
+        fixture.world().before_grant = setup_of(server, Some(&[2]));
+        assert_eq!(fixture.apply(&shown, FILES, None), Err(FORBIDDEN));
+        assert_eq!(fixture.world().bot_ids, Some(vec![2]));
+
+        // The editor shows only Files, but neither limit should become Files.
+        assert_eq!(fixture.apply(&fixture.look(), FILES, None), Ok(()));
+        let shown = fixture.look();
+        assert_eq!(shown.bot_ids, None);
+        assert_eq!(fixture.apply(&shown, FILES, Some(&[2, 1])), Ok(()));
+        let shown = fixture.look();
+        assert_eq!(shown.bot_ids, Some(vec![1, 2]));
+        assert_eq!((shown.scopes, shown.granted_scopes), (local, server));
+        let changes = fixture.changes();
+        assert_eq!(fixture.apply(&shown, FILES, Some(&[2, 1, 2])), Err(INVALID));
+        assert_eq!(fixture.apply(&shown, FILES, Some(&[3])), Err(INVALID));
+        assert_eq!(fixture.changes(), changes);
+        assert_eq!(fixture.manager.status(), "busy");
+        assert!(!phases.has_changed().expect("phases"));
+        assert_eq!(fixture.served().len(), 1);
+        assert!(fixture.stored().expect("record").resume);
+    }
+
+    #[test]
+    fn only_a_new_local_limit_restarts_a_running_child() {
+        let fixture = Fixture::running_with(FILES);
+        fixture.manager.stop();
+        fixture.script(PAIR, "echo '{\"state\":\"waiting\"}'\ncat >/dev/null");
+        fixture.world().scopes = 0;
+        assert_eq!(fixture.start(&fixture.look(), None), Ok(()));
+        fixture.wait("waiting");
+        let shown = fixture.look();
+        assert_eq!(shown.bot_ids, Some(vec![]));
+        fixture.script(PAIR, SERVE);
+        assert_eq!(fixture.apply(&shown, FILES, Some(&[2])), Ok(()));
+        let shown = fixture.look();
+        assert_eq!(shown.granted_scopes, FILES);
+        assert_eq!(shown.bot_ids, Some(vec![2]));
+        assert_eq!(fixture.served().len(), 2);
+
+        // A conflicting scope change must not stop or replace the child.
+        fixture.world().before_grant = setup_of(FILES | 1, Some(&[2]));
+        assert_eq!(fixture.apply(&shown, ALL, None), Err(FORBIDDEN));
+        assert_eq!(fixture.world().scopes, FILES | 1);
+        assert_eq!(fixture.stored().expect("record").scopes, FILES);
+        assert_eq!(fixture.manager.status(), "waiting");
+        assert_eq!(fixture.served().len(), 2);
+
+        assert_eq!(fixture.apply(&fixture.look(), ALL, None), Ok(()));
+        fixture.wait("ready");
+        let served = fixture.served();
+        assert_eq!(served.len(), 3);
+        assert_eq!(served[2]["scopes"], json!(ALL));
+        assert_eq!(served[2]["key"], served[1]["key"]);
+        let stored = fixture.stored().expect("record");
+        assert!(stored.resume);
+        assert_eq!(stored.scopes, ALL);
+        assert_eq!(fixture.world().scopes, ALL);
+        assert_eq!(fixture.world().bot_ids, None);
+    }
+
+    #[test]
+    fn a_review_cannot_be_applied_to_a_different_record_or_pairing() {
+        let fixture = Fixture::running();
+        assert_eq!(fixture.turn_off(), Ok(()));
+        let shown = fixture.look();
+        let changes = fixture.changes();
+        let edit = |shown| fixture.apply(shown, ALL, None);
+
+        let mut other = shown.clone();
+        other.origin = "https://other.example.com".to_owned();
+        assert_eq!(edit(&other), Err(FORBIDDEN));
+        fixture.rewrite(|record| {
+            record.insert("scopes".to_owned(), json!(FILES));
+        });
+        assert_eq!(edit(&shown), Err(FORBIDDEN));
+        let shown = fixture.look();
+        fixture.world().device += 1;
+        assert_eq!(edit(&shown), Err(FORBIDDEN));
+        assert_eq!(fixture.changes(), changes);
+        assert_eq!(fixture.served().len(), 1);
+        assert!(!fixture.stored().expect("record").resume);
+    }
+
+    #[test]
+    fn applying_while_stopped_preserves_the_choice_for_the_next_launch() {
+        let mut fixture = Fixture::running();
+        let running = fixture.look();
+        assert_eq!(fixture.turn_off(), Ok(()));
+        let changes = fixture.changes();
+        assert!(fixture.apply(&running, FILES, None).is_err());
+        assert_eq!(fixture.changes(), changes);
+
+        let shown = fixture.look();
+        fixture.world().legacy_grants = true;
+        assert_eq!(fixture.apply(&shown, FILES, None), Err(INVALID));
+        assert_eq!(fixture.world().scopes, ALL);
+        assert_eq!(fixture.stored().expect("record").scopes, ALL);
+        fixture.world().legacy_grants = false;
+        assert_eq!(fixture.apply(&shown, ALL, None), Ok(()));
+        let shown = fixture.look();
+        assert_eq!(shown.state, "stopped");
+        assert_eq!(shown.bot_ids, None);
+        assert_eq!(fixture.apply(&shown, FILES, Some(&[2])), Ok(()));
+        let shown = fixture.look();
+        assert_eq!(shown.state, "stopped");
+        assert_eq!((shown.scopes, shown.granted_scopes), (FILES, FILES));
+        assert_eq!(shown.bot_ids, Some(vec![2]));
+        assert!(!fixture.stored().expect("record").resume);
+        fixture.relaunch();
+        assert_eq!(fixture.resume(), Ok(()));
+        assert_eq!(fixture.served().len(), 1);
+        assert_eq!(fixture.start(&fixture.look(), None), Ok(()));
+        fixture.wait("ready");
+        assert_eq!(fixture.served()[1]["scopes"], json!(FILES));
+
+        // A child may also be gone without the user having turned it off.
+        fixture.manager.stop();
+        assert_eq!(fixture.apply(&fixture.look(), ALL, None), Ok(()));
+        assert_eq!(fixture.manager.status(), "stopped");
+        assert_eq!(fixture.served().len(), 2);
+        fixture.relaunch();
+        assert_eq!(fixture.resume(), Ok(()));
+        fixture.wait("ready");
+        assert_eq!(fixture.served()[2]["scopes"], json!(ALL));
+    }
+
+    #[test]
     fn what_the_page_gets_has_no_path_and_no_key() {
         let fixture = Fixture::running();
         let page = serde_json::to_value(fixture.look()).expect("snapshot");
+        assert_eq!(page["can_apply"], true);
         let mut names: Vec<_> = page.as_object().expect("object").keys().collect();
         names.sort_unstable();
         assert_eq!(
@@ -532,6 +710,7 @@ cat >/dev/null
             [
                 "bot_ids",
                 "bots",
+                "can_apply",
                 "effective_scopes",
                 "granted_scopes",
                 "home_available",
@@ -574,6 +753,7 @@ cat >/dev/null
             assert_eq!((shown.home_available, shown.needs_review), (true, true));
             assert_eq!((shown.scopes, shown.granted_scopes), (FILES, ALL));
             assert_eq!(shown.bot_ids, Some(vec![1]));
+            assert!(fixture.apply(&shown, ALL, None).is_err());
             assert_eq!(fixture.start(&shown, None), Err(FORBIDDEN));
             assert_eq!(fixture.manager.status(), "stopped");
             assert_eq!(fixture.changes(), changes);
@@ -605,6 +785,8 @@ cat >/dev/null
         let shown = fixture.look();
         assert_eq!((shown.state.as_str(), shown.scopes), ("removed", FILES));
         assert_eq!(shown.bot_ids, Some(vec![]));
+        assert!(fixture.apply(&shown, ALL, None).is_err());
+        assert_eq!(fixture.world().node, None);
     }
 
     #[test]
@@ -645,6 +827,8 @@ cat >/dev/null
 
         let shown = fixture.look();
         assert_eq!((shown.state.as_str(), shown.node_id), ("orphan", Some(101)));
+        assert!(fixture.apply(&shown, ALL, Some(&[1])).is_err());
+        assert_eq!(fixture.changes(), changes);
         assert_eq!(fixture.start(&shown, None), Err(ORPHAN));
         assert_eq!(fixture.start(&shown, setup()), Ok(()));
         fixture.wait("ready");
@@ -758,6 +942,9 @@ cat >/dev/null
         fixture.manager.stop();
         let stale = fixture.look();
         fixture.relink("link", "home");
+        let changes = fixture.changes();
+        assert_eq!(fixture.apply(&stale, ALL, Some(&[2])), Err(FORBIDDEN));
+        assert_eq!(fixture.changes(), changes);
         assert_eq!(fixture.start(&stale, None), Err(FORBIDDEN));
         assert_eq!(fixture.served().len(), 1);
         assert!(fixture.look().needs_review);
