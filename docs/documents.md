@@ -2526,12 +2526,13 @@ Each bot's latest successful review replaces its list of up to three
 plain-text ideas. They last up to 24 hours. An idea is not a memory or
 an instruction.
 
-When ideas are available, the chat list shows one preview with the bot's
-name, the first suggestion and a count if there's more than one. Open it
-to review current ideas grouped by bot and act on them without leaving
-the chat list. You can still find each bot's ideas in its profile and
-under "Automatic learning". Ideas don't send notifications or appear as
-chat messages.
+In [Inbox](../README.md#inbox) → **All**, turn off **Unread only**.
+When ideas are available, open **Ideas** between **Needs attention** and
+recent activity to review them grouped by bot. Other Inbox views don't
+show ideas. Each bot's ideas are also in its profile and under
+"Automatic learning". Ideas aren't chat messages or requests. They send
+no notifications, add no badges and have no read marks or effect on
+unread or pending counts.
 
 `GET /api/ai/dreams` returns only bots with visible ideas, in bot ID order.
 `expires_at_ms` is Unix time in milliseconds:

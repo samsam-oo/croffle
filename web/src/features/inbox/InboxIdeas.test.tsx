@@ -3,8 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { Engine } from "../connection";
-import { ChatListIdeas } from "./ChatListIdeas";
-import { Roster } from "./Roster";
+import { InboxIdeas } from "./InboxIdeas";
 
 function engine(key = "fake-device"): Engine {
   return {
@@ -59,7 +58,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("finds overnight ideas on return to Chats and removes them at expiry between polls", async () => {
+it("finds overnight ideas on return to Inbox and removes them at expiry between polls", async () => {
   vi.useFakeTimers();
   const idea = "Compare <a> and <b>.";
   const batch = {
@@ -71,19 +70,7 @@ it("finds overnight ideas on return to Chats and removes them at expiry between 
   vi.stubGlobal("fetch", () =>
     Promise.resolve(Response.json({ bots: available ? [batch] : [] })),
   );
-  render(
-    <Roster
-      engine={engine()}
-      ai={{ state: null, reload: () => Promise.resolve(), applyBot: vi.fn() }}
-      tree={{ chats: [], folders: [], order: [] }}
-      selectedId={null}
-      selectedRef={null}
-      searchRef={null}
-      onSelect={vi.fn()}
-      onNewChat={vi.fn()}
-      onCreateBot={vi.fn()}
-    />,
-  );
+  render(<InboxIdeas engine={engine()} />);
   await advance(0);
   expect(screen.queryByRole("button", review)).toBeNull();
   visibility("hidden");
@@ -96,8 +83,9 @@ it("finds overnight ideas on return to Chats and removes them at expiry between 
   expect(within(preview).queryByRole("link")).toBeNull();
   await advance(60_000);
   expect(screen.queryByRole("button", review)).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Ideas" })).toBeNull();
 
-  // A later review is available while the chat list stays in front.
+  // A later review is available while Inbox stays in front.
   const next = "Check tomorrow’s trains.";
   batch.ideas = [next];
   batch.expires_at_ms = Date.now() + 3_600_000;
@@ -129,7 +117,7 @@ it("reviews all bots together and confirms only the edited prompt for the chosen
       Response.json({ bots: posts.length === 0 ? [scout, ada] : [scout] }),
     );
   });
-  render(<ChatListIdeas engine={engine()} />);
+  render(<InboxIdeas engine={engine()} />);
   const preview = await screen.findByRole("button", review);
   expect(preview).toHaveTextContent("Scout");
   expect(preview).toHaveTextContent("Plan a trip.");
@@ -178,6 +166,46 @@ it("reviews all bots together and confirms only the edited prompt for the chosen
   ]);
 });
 
+it("keeps the confirmation open after snoozing the last idea", async () => {
+  const user = userEvent.setup();
+  const batch = {
+    bot_id: 1,
+    ideas: ["Plan a trip."],
+    expires_at_ms: Date.now() + 8_000_000,
+  };
+  const posts: unknown[] = [];
+  vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+    if (path === "/api/ai/learning") {
+      return Promise.resolve(Response.json({ bots: [policy(1, "UTC")] }));
+    }
+    if (typeof init.body === "string") {
+      posts.push(JSON.parse(init.body));
+      return Promise.resolve(Response.json({ ok: true }));
+    }
+    return Promise.resolve(
+      Response.json({ bots: posts.length === 0 ? [batch] : [] }),
+    );
+  });
+  render(<InboxIdeas engine={engine()} fallback={<p>No activity yet</p>} />);
+  await user.click(await screen.findByRole("button", review));
+  const dialog = within(await screen.findByRole("dialog", { name: "Ideas" }));
+  await user.click(
+    await dialog.findByRole("button", { name: "Later (1 hour)" }),
+  );
+  expect(await dialog.findByText("Scout: Hidden for one hour.")).toBeVisible();
+  expect(posts).toEqual([
+    {
+      bot_id: 1,
+      idea: "Plan a trip.",
+      expires_at_ms: batch.expires_at_ms,
+      op: "later",
+    },
+  ]);
+  await user.click(dialog.getByRole("button", { name: "Close" }));
+  expect(screen.getByText("No activity yet")).toBeVisible();
+  expect(screen.queryByRole("button", review)).toBeNull();
+});
+
 it("ignores a late reply from the previous account even when bot IDs match", async () => {
   vi.useFakeTimers();
   let oldPending = false;
@@ -199,10 +227,10 @@ it("ignores a late reply from the previous account even when bot IDs match", asy
       }, 1000);
     });
   });
-  const view = render(<ChatListIdeas engine={engine("fake-old")} />);
+  const view = render(<InboxIdeas engine={engine("fake-old")} />);
   await advance(0);
   expect(oldPending).toBe(true);
-  view.rerender(<ChatListIdeas engine={engine("fake-new")} />);
+  view.rerender(<InboxIdeas engine={engine("fake-new")} />);
   await advance(0);
   expect(screen.getByRole("button", review)).toHaveTextContent(
     "New account idea",

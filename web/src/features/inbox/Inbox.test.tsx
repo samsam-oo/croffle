@@ -42,13 +42,17 @@ function request(question: Question): AskRequest {
   };
 }
 
-function show(items: Item[], requests: AskRequest[] = []) {
+function show(
+  items: Item[],
+  requests: AskRequest[] = [],
+  bots: Engine["bots"] = [],
+) {
   const engine: Engine = {
     status: "online",
     error: null,
     deviceId: 3n,
     key: "device-key",
-    bots: [],
+    bots,
     nodes: [],
     defaultBrowser: false,
     devices: [],
@@ -92,8 +96,9 @@ function show(items: Item[], requests: AskRequest[] = []) {
       />
     </>
   );
-  const { rerender } = render(view(state));
+  const { rerender, unmount } = render(view(state));
   return {
+    unmount,
     state,
     engine,
     submit: vi.mocked(asking.submit),
@@ -111,6 +116,70 @@ const section = (name: string) => within(screen.getByRole("list", { name }));
 const bell = () => screen.getByRole("button", { name: "Open Inbox" });
 
 describe("personal Inbox", () => {
+  const bots = [{ id: 1, name: "Scout", sessionId: 10n }];
+  const batch = {
+    bot_id: 1,
+    ideas: ["Plan a trip."],
+    expires_at_ms: Date.now() + 3_600_000,
+  };
+
+  it("shows ideas between pending work and recent activity only in unfiltered All", async () => {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(Response.json({ bots: [batch] })),
+    );
+    const { click, user, state } = show(
+      [
+        item("approval", "Photos", { pending: true, read: true }),
+        item("reply", "Plans", { at: 1 }),
+      ],
+      [],
+      bots,
+    );
+    await screen.findByRole("button", { name: /Review 1 idea/ });
+    expect(
+      screen
+        .getAllByRole("heading", { level: 3 })
+        .map((heading) => heading.textContent),
+    ).toEqual(["Needs attention", "Ideas", "Recent"]);
+    expect(bell()).toHaveAccessibleDescription("1 pending, 1 unread");
+    for (const filter of [/^Needs attention/, "Replies", "Requests"]) {
+      await click(filter);
+      expect(screen.queryByText("Ideas")).toBeNull();
+      expect(screen.queryByText(/Plan a trip/)).toBeNull();
+    }
+    await click("All");
+    await screen.findByText(/Plan a trip/);
+    await user.click(screen.getByRole("checkbox", { name: "Unread only" }));
+    expect(screen.queryByText("Ideas")).toBeNull();
+    expect(screen.queryByText(/Plan a trip/)).toBeNull();
+    expect(state.markRead).not.toHaveBeenCalled();
+    expect(state.resolve).not.toHaveBeenCalled();
+  });
+
+  it("shows an idea instead of the empty state and refreshes it on reopening", async () => {
+    let available = true;
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(Response.json({ bots: available ? [batch] : [] })),
+    );
+    const { unmount, user, click } = show([], [], bots);
+    expect(await screen.findByText(/Plan a trip/)).toBeVisible();
+    expect(screen.queryByText("No activity yet")).toBeNull();
+    expect(bell()).toHaveAccessibleDescription("0 unread");
+    expect(
+      screen.getByRole("button", { name: "Mark all read" }),
+    ).toBeDisabled();
+    await user.click(screen.getByRole("checkbox", { name: "Unread only" }));
+    expect(screen.getByText("No unread items")).toBeVisible();
+    await click("Show all activity");
+    expect(await screen.findByText(/Plan a trip/)).toBeVisible();
+    unmount();
+    available = false;
+    show([], [], bots);
+    expect(await screen.findByText("No activity yet")).toBeVisible();
+    expect(screen.queryByText("Ideas")).toBeNull();
+    expect(screen.queryByText(/Plan a trip/)).toBeNull();
+  });
+
   it("keeps read work ahead of newer replies and counts only unresolved items on the bell", async () => {
     const replies = item("reply", "Plans", { count: 12 });
     const failure = item("failure", "Import", { pending: true, at: 1 });

@@ -24,6 +24,7 @@ import { PlainText } from "../chat/PlainText";
 import type { Engine } from "../connection";
 import { chatTime, useToday } from "../roster/chatTime";
 import type { Item } from "./api";
+import { InboxIdeas } from "./InboxIdeas";
 import { inlineQuestion, QuickAnswer } from "./QuickAnswer";
 import type { InboxState } from "./useInbox";
 
@@ -99,8 +100,8 @@ export function InboxButton({
 
 const filters = ["All", "Needs attention", "Replies", "Requests"] as const;
 type Filter = (typeof filters)[number];
-const headings = ["Needs attention", "Today", "Yesterday", "Recent"] as const;
-type Heading = (typeof headings)[number];
+const timeline = ["Today", "Yesterday", "Recent"] as const;
+type Heading = "Needs attention" | (typeof timeline)[number];
 
 const sources = {
   reply: { Icon: MessageCircle, label: "Reply", filter: "Replies" },
@@ -373,8 +374,70 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
     [items, today, filter, unreadOnly],
   );
   const filtered = filter !== "All" || unreadOnly;
-  const none = headings.every((heading) => groups[heading].length === 0);
-  const EmptyIcon = filtered ? CircleCheck : Tray;
+  const none =
+    groups["Needs attention"].length === 0 &&
+    timeline.every((heading) => groups[heading].length === 0);
+  const emptyState = useMemo(() => {
+    if (!online || error || loading || !none) return null;
+    const EmptyIcon = filtered ? CircleCheck : Tray;
+    return (
+      <div className="flex flex-col items-center gap-2 py-12 text-center">
+        <span
+          className="
+            flex h-12 w-12 items-center justify-center rounded-full bg-muted
+            text-muted-foreground
+          "
+        >
+          <EmptyIcon aria-hidden="true" className="size-6" />
+        </span>
+        <p role="status" className="text-base font-medium">
+          {unreadOnly ? "No unread items" : empty[filter]}
+        </p>
+        {filtered ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              setFilter("All");
+              setUnreadOnly(false);
+            }}
+          >
+            Show all activity
+          </Button>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            Replies, mentions and requests will appear here.
+          </p>
+        )}
+      </div>
+    );
+  }, [online, error, loading, none, filtered, filter, unreadOnly]);
+
+  function activity(heading: Heading) {
+    const rows = groups[heading];
+    if (rows.length === 0) return null;
+    return (
+      <div key={heading}>
+        <h3 className="px-2 py-2 text-sm font-semibold text-muted-foreground">
+          {heading}
+        </h3>
+        <ol aria-label={heading} className="flex flex-col gap-1">
+          {rows.map((item) => (
+            <Row
+              key={item.id}
+              item={item}
+              day={heading === "Yesterday" ? yesterday : today}
+              state={state}
+              asking={asking}
+              online={online}
+              onOpen={onOpen}
+            />
+          ))}
+        </ol>
+      </div>
+    );
+  }
+
   return (
     <section
       aria-labelledby={titleId}
@@ -484,65 +547,14 @@ export function Inbox({ state, back, onOpen, asking, engine }: Props) {
           >
             Loading Inbox…
           </p>
-        ) : none ? (
-          <div className="flex flex-col items-center gap-2 py-12 text-center">
-            <span
-              className="
-                flex h-12 w-12 items-center justify-center rounded-full bg-muted
-                text-muted-foreground
-              "
-            >
-              <EmptyIcon aria-hidden="true" className="size-6" />
-            </span>
-            <p role="status" className="text-base font-medium">
-              {unreadOnly ? "No unread items" : empty[filter]}
-            </p>
-            {filtered ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setFilter("All");
-                  setUnreadOnly(false);
-                }}
-              >
-                Show all activity
-              </Button>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                Replies, mentions and requests will appear here.
-              </p>
-            )}
-          </div>
         ) : null}
-        {headings.map((heading) => {
-          const rows = groups[heading];
-          if (rows.length === 0) return null;
-          return (
-            <div key={heading}>
-              <h3
-                className="
-                  px-2 py-2 text-sm font-semibold text-muted-foreground
-                "
-              >
-                {heading}
-              </h3>
-              <ol aria-label={heading} className="flex flex-col gap-1">
-                {rows.map((item) => (
-                  <Row
-                    key={item.id}
-                    item={item}
-                    day={heading === "Yesterday" ? yesterday : today}
-                    state={state}
-                    asking={asking}
-                    online={online}
-                    onOpen={onOpen}
-                  />
-                ))}
-              </ol>
-            </div>
-          );
-        })}
+        {activity("Needs attention")}
+        {filtered ? (
+          emptyState
+        ) : (
+          <InboxIdeas engine={engine} fallback={emptyState} />
+        )}
+        {timeline.map(activity)}
       </div>
     </section>
   );

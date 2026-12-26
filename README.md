@@ -258,10 +258,10 @@ to two retries a day. Under Settings → Bots → the bot →
 "Automatic learning", choose the hour and time zone, change the skill
 threshold or turn off any review. All three reviews default to on.
 
-Open the [Ideas](docs/documents.md#ideas) preview in the chat list to
-review suggestions from all your bots. An idea sends no alert and does
-nothing on its own. Put it off for
-an hour, dismiss it, or edit and confirm a disabled skill draft or a
+In [Inbox](#inbox) → **All**, turn off **Unread only** and open
+[Ideas](docs/documents.md#ideas) to review suggestions grouped by bot.
+An idea does nothing on its own. Put it off for an hour, dismiss it,
+or edit and confirm a disabled skill draft or a
 recurring AI prompt. Check the prompt, times and zone before confirming:
 it will run in the bot's primary direct chat and can use tools under that
 bot's usual approvals.
@@ -1840,6 +1840,15 @@ with any of these views:
 - **Replies** includes scheduled results, direct messages and mentions.
 - **Requests** includes approvals, friend requests and [shared bot
   offers and private requests](#questions-and-private-requests).
+
+Only **All** with **Unread only** off shows [Dream ideas](docs/documents.md#ideas).
+Look below **Needs attention** and above recent activity. Ideas send no
+alerts, add no badges and don't count as unread or pending.
+
+Above **Pinned**, the chat list previews at most one decision a bot is
+waiting for: an approval, an answer to a question or a connected-account
+choice. Open the preview to review it. The newest unread request comes
+first. If you've read them all, you'll see the newest still waiting.
 
 The bell's number counts things waiting for you, not messages. A dot
 signals unread activity. Open an item to go to the conversation or review
