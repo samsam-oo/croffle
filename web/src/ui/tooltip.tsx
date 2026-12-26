@@ -1,5 +1,7 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 
+import { cn } from "./cn";
+
 /** Closes the tooltip shown now, so a hovered and a focused one never overlap. */
 let closeShown: (() => void) | null = null;
 
@@ -14,17 +16,30 @@ export interface TooltipTriggerProps {
  * shortcut, if any. `children` renders the trigger with the props it gets:
  * the tooltip's label is the trigger's accessible name and the shortcut its
  * description, so both are read even while the tooltip is hidden. It opens
- * on hover with a mouse or pen and on focus, stays while the pointer is over
- * it, and Escape or another tooltip opening closes it until the next hover
- * or focus. It floats above the trigger, centered.
+ * on hover with a mouse or pen and on visible focus (not on focus a press
+ * leaves behind, such as after closing a dialog), stays while the pointer is
+ * over it, and Escape or another tooltip opening closes it until the next
+ * hover or focus. It floats above the trigger, centered, or with `align` in
+ * line with the trigger's start or end, for one beside that edge of the
+ * window. `placement` can put it below the trigger. `stacked` puts the
+ * shortcut under the label, for a narrower one.
+ * `className` sizes the box around the trigger.
  */
 export function Tooltip({
   label,
   shortcut,
+  align,
+  placement = "above",
+  stacked = false,
+  className,
   children,
 }: {
   readonly label: string;
   readonly shortcut?: string | undefined;
+  readonly align?: "start" | "end" | undefined;
+  readonly placement?: "above" | "below" | undefined;
+  readonly stacked?: boolean | undefined;
+  readonly className?: string | undefined;
   readonly children: (trigger: TooltipTriggerProps) => ReactNode;
 }) {
   const id = useId();
@@ -60,7 +75,7 @@ export function Tooltip({
 
   return (
     <span
-      className="relative inline-flex"
+      className={cn("relative inline-flex", className)}
       onPointerEnter={(event) => {
         if (event.pointerType !== "touch") {
           setHovered(true);
@@ -70,9 +85,11 @@ export function Tooltip({
       onPointerLeave={() => {
         setHovered(false);
       }}
-      onFocus={() => {
-        setFocused(true);
-        setDismissed(false);
+      onFocus={(event) => {
+        if (event.target.matches(":focus-visible")) {
+          setFocused(true);
+          setDismissed(false);
+        }
       }}
       onBlur={() => {
         setFocused(false);
@@ -87,18 +104,31 @@ export function Tooltip({
           upward. Its padding bridges the gap, so moving onto it keeps it. */}
       <span
         hidden={!open}
-        className="
-          absolute inset-x-0 top-0 z-overlay flex h-0 flex-col-reverse
-          items-center
-        "
+        className={cn(
+          "absolute inset-x-0 z-overlay flex",
+          placement === "below"
+            ? `
+              top-8 flex-col
+              pointer-coarse:top-12
+            `
+            : "top-0 h-0 flex-col-reverse",
+          align === undefined && "items-center",
+          align === "start" && "items-start",
+          align === "end" && "items-end",
+        )}
       >
-        <span role="tooltip" className="w-max pb-2">
+        <span
+          role="tooltip"
+          className={cn("w-max", placement === "below" ? "pt-2" : "pb-2")}
+        >
           <span
-            className="
-              flex animate-fade-in items-center gap-2 rounded-lg bg-primary px-2
-              py-1 text-xs font-medium whitespace-nowrap text-primary-foreground
-              shadow-md
-            "
+            className={cn(
+              `
+                flex animate-fade-in rounded-lg bg-primary px-2 py-1 text-xs
+                font-medium whitespace-nowrap text-primary-foreground shadow-md
+              `,
+              stacked ? "flex-col items-start" : "items-center gap-2",
+            )}
           >
             <span id={labelId}>{label}</span>
             {shortcut === undefined ? null : (

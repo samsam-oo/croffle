@@ -8,9 +8,11 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type TouchEvent,
 } from "react";
 import { createPortal } from "react-dom";
 
+import { haptic } from "../ios";
 import { place, type Anchor } from "./place";
 
 /** A quick action: run `onSelect`, or copy `copy` to the clipboard. */
@@ -26,17 +28,37 @@ export type QuickAction =
       readonly copy: string;
     };
 
-type TriggerEvent = MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>;
+type TriggerEvent =
+  | MouseEvent<HTMLElement>
+  | KeyboardEvent<HTMLElement>
+  | TouchEvent<HTMLElement>;
 
 interface Session {
   readonly actions: readonly QuickAction[];
   readonly trigger: HTMLElement;
   readonly anchor: Anchor;
-  readonly keyboard: boolean;
+  /** What opened the menu, which decides where the focus goes. */
+  readonly by: "pointer" | "keyboard" | "touch";
 }
 
 /** Elements inside a trigger that keep the browser's own menu. */
-const NATIVE = "a[href], input, textarea, select, [contenteditable]";
+const NATIVE = "a[href], input, textarea, [contenteditable]";
+
+/**
+ * How long a finger rests on a trigger before the menu opens, as on a chat
+ * row: ahead of the browser's own long press, which selects a word.
+ */
+const LONG_PRESS_MS = 400;
+/** How far a finger may wander before the press counts as a scroll. */
+const SLOP_PX = 8;
+
+/** Whether the event is on something in its trigger that `NATIVE` lists. */
+function onNative(event: TriggerEvent): boolean {
+  const trigger = event.currentTarget;
+  const own =
+    event.target instanceof Element ? event.target.closest(NATIVE) : null;
+  return own !== null && own !== trigger && trigger.contains(own);
+}
 
 /** Whether the page's selection holds text inside `trigger`. */
 function selects(trigger: HTMLElement): boolean {
@@ -59,7 +81,10 @@ function selects(trigger: HTMLElement): boolean {
  * A click opens the menu under its trigger: the trigger is then a menu
  * button, such as a row's actions button.
  */
-function anchorFor(event: TriggerEvent, selected?: boolean): Anchor | null {
+function anchorFor(
+  event: Exclude<TriggerEvent, TouchEvent<HTMLElement>>,
+  selected?: boolean,
+): Anchor | null {
   const trigger = event.currentTarget;
   let anchor: Anchor;
   if (event.type === "click") {
@@ -73,11 +98,7 @@ function anchorFor(event: TriggerEvent, selected?: boolean): Anchor | null {
     }
     anchor = trigger.getBoundingClientRect();
   } else {
-    const own = event.target instanceof Element && event.target.closest(NATIVE);
-    if (
-      event.type !== "contextmenu" ||
-      (own && own !== trigger && trigger.contains(own))
-    ) {
+    if (event.type !== "contextmenu" || onNative(event)) {
       return null;
     }
     anchor = {
@@ -91,6 +112,142 @@ function anchorFor(event: TriggerEvent, selected?: boolean): Anchor | null {
     return null;
   }
   return anchor;
+}
+
+/**
+ * Follows the finger of a `touchstart` on a trigger until it lifts, and calls
+ * `show`, which returns whether the menu opened, once it has rested there: not
+ * every browser reports a long press as `contextmenu` (Safari on iOS does
+ * not). Moving, scrolling, a second finger, and the browser canceling the
+ * touch give the press up; links, fields, and selected text keep the
+ * browser's own. Meanwhile the trigger has `data-held`, for which its styles
+ * must turn text selection off. Once open, the rest of the touch neither
+ * scrolls, selects, clicks, nor opens the browser's menu on the trigger.
+ * Returns what lets go of the page, or null if there is no press: it gives up
+ * a press that has not opened the menu, and leaves of one that has only the
+ * listeners on the touched elements, which keep its end from clicking.
+ */
+function followPress(
+  event: TouchEvent<HTMLElement>,
+  show: (anchor: Anchor) => boolean,
+): (() => void) | null {
+  const trigger = event.currentTarget;
+  const finger = event.touches[0];
+  if (
+    event.touches.length !== 1 ||
+    finger === undefined ||
+    event.defaultPrevented ||
+    onNative(event) ||
+    selects(trigger)
+  ) {
+    return null;
+  }
+  const { clientX: x, clientY: y } = finger;
+  /** Listeners on the touched elements, until the touch ends. */
+  const touching = new AbortController();
+  /** Listeners on the whole page, at most as long. */
+  const onPage = new AbortController();
+  const { signal } = touching;
+  let opened = false;
+
+  const stop = () => {
+    window.clearTimeout(timer);
+    touching.abort();
+    onPage.abort();
+    trigger.removeAttribute("data-held");
+  };
+  const giveUp = () => {
+    if (!opened) {
+      stop();
+    }
+  };
+  const press = () => {
+    window.clearTimeout(timer);
+    opened =
+      trigger.isConnected && show({ left: x, right: x, top: y, bottom: y });
+    giveUp();
+  };
+  const timer = window.setTimeout(press, LONG_PRESS_MS);
+  trigger.setAttribute("data-held", "");
+
+  // A touch stays with the element it began on, even one a new render of the
+  // message took off the page, so only that element is sure to see it end.
+  const target = event.target as HTMLElement;
+  target.addEventListener(
+    "touchmove",
+    (moved) => {
+      const at = moved.touches[0];
+      if (opened) {
+        if (moved.cancelable) {
+          moved.preventDefault();
+        }
+      } else if (
+        at === undefined ||
+        Math.hypot(at.clientX - x, at.clientY - y) > SLOP_PX
+      ) {
+        stop();
+      }
+    },
+    { passive: false, signal },
+  );
+  target.addEventListener(
+    "touchend",
+    (ended) => {
+      // No click on the message, or on the menu now under the finger.
+      if (opened && ended.cancelable) {
+        ended.preventDefault();
+      }
+      stop();
+    },
+    { passive: false, signal },
+  );
+  target.addEventListener("touchcancel", stop, { signal });
+  // Where the browser does report the long press, it is this same one. The
+  // menu keeps its own from opening.
+  trigger.addEventListener(
+    "contextmenu",
+    (menu) => {
+      if (!opened) {
+        press();
+      }
+      if (opened) {
+        menu.preventDefault();
+        menu.stopPropagation();
+      }
+    },
+    { capture: true, signal },
+  );
+  window.addEventListener("touchstart", giveUp, {
+    capture: true,
+    passive: true,
+    signal: onPage.signal,
+  });
+  window.addEventListener(
+    "scroll",
+    (scrolled) => {
+      if (
+        scrolled.target instanceof Node &&
+        scrolled.target.contains(trigger)
+      ) {
+        giveUp();
+      }
+    },
+    { capture: true, signal: onPage.signal },
+  );
+  // A browser may have begun to select the word before `data-held` applied.
+  document.addEventListener(
+    "selectionchange",
+    () => {
+      if (selects(trigger)) {
+        window.getSelection()?.removeAllRanges();
+      }
+    },
+    { signal: onPage.signal },
+  );
+  return () => {
+    onPage.abort();
+    giveUp();
+  };
 }
 
 function Popup({
@@ -118,9 +275,18 @@ function Popup({
       return;
     }
     place(popup, session.anchor);
-    const first = session.keyboard
-      ? popup.querySelector<HTMLElement>('[role="menuitem"]')
-      : null;
+    // Taking the focus from a field would put the on-screen keyboard away,
+    // and the resize that follows would close the menu.
+    if (
+      session.by === "touch" &&
+      document.activeElement?.matches("input, textarea") === true
+    ) {
+      return;
+    }
+    const first =
+      session.by === "keyboard"
+        ? popup.querySelector<HTMLElement>('[role="menuitem"]')
+        : null;
     (first ?? popup).focus({ preventScroll: true });
   }, [session]);
 
@@ -185,8 +351,9 @@ function Popup({
       tabIndex={-1}
       data-slot="quick-actions"
       className="
-        fixed z-modal flex w-max max-w-full flex-col rounded-xl
-        bg-surface-raised p-1 text-foreground shadow-md
+        fixed z-modal flex w-max max-w-full animate-pop-in flex-col
+        overflow-y-auto overscroll-contain rounded-xl bg-surface-raised p-1
+        text-foreground shadow-md
       "
       onKeyDown={onKeyDown}
       onContextMenu={(event) => {
@@ -225,6 +392,31 @@ function Popup({
 }
 
 /**
+ * Follows one long press at a time, for what opens under a resting finger:
+ * call the result from `onTouchStart` with what opens it, which returns
+ * whether it did (see `followPress`). A tap still clicks.
+ */
+export function useLongPress(): (
+  event: TouchEvent<HTMLElement>,
+  show: (anchor: Anchor) => boolean,
+) => void {
+  /** Lets the last long press go of the page; see `followPress`. */
+  const releaseTouch = useRef<(() => void) | null>(null);
+
+  useEffect(
+    () => () => {
+      releaseTouch.current?.();
+    },
+    [],
+  );
+
+  return useCallback((event, show) => {
+    releaseTouch.current?.();
+    releaseTouch.current = followPress(event, show);
+  }, []);
+}
+
+/**
  * Quick actions for one list. Render `menu` once next to the list and call
  * `open` from each trigger's `onContextMenu` and `onKeyDown` (triggers are
  * focusable with `aria-haspopup="menu"`), from a menu button's `onClick`
@@ -234,7 +426,11 @@ function Popup({
  * trigger, and links and fields inside it, keep the browser's menu. A
  * secondary press counts the selection from before it began, since macOS
  * selects the word under it ahead of `contextmenu`; `pointerdown` itself
- * never opens the menu. Escape, Tab, a press outside, scrolling and resizing
+ * never opens the menu. Called from `onTouchStart` too, `open` also opens the
+ * menu at a finger that rests on the trigger, or under a menu button, before
+ * it lifts; a trigger's styles must turn text
+ * selection off while it has `data-held`; a text field with the focus then
+ * keeps it. Escape, Tab, a press outside, scrolling and resizing
  * close the menu; focus returns to the trigger before an action runs. Copy
  * actions appear only where the Clipboard API exists, so not on plain HTTP,
  * and report "Copied." or "Copy failed." in a status message.
@@ -250,6 +446,7 @@ export function useQuickActions(): {
     readonly trigger: HTMLElement;
     readonly selected: boolean;
   } | null>(null);
+  const followTouch = useLongPress();
 
   useEffect(() => {
     if (notice === "") {
@@ -266,6 +463,35 @@ export function useQuickActions(): {
   const open = useCallback(
     (event: TriggerEvent, getActions: () => readonly QuickAction[]) => {
       const trigger = event.currentTarget;
+      /** Opens the menu if the page can run any of the actions. */
+      const show = (anchor: Anchor, by: Session["by"]): boolean => {
+        const all = getActions();
+        // The Clipboard API exists only in secure contexts.
+        const actions =
+          (navigator.clipboard as Clipboard | undefined) === undefined
+            ? all.filter((action) => !("copy" in action))
+            : all;
+        if (actions.length === 0) {
+          return false;
+        }
+        setSession({ actions, trigger, anchor, by });
+        // For a tap on a menu button or a long press, not a right click.
+        if (by === "touch" || event.type === "click") {
+          haptic("selection");
+        }
+        return true;
+      };
+      if ("touches" in event) {
+        followTouch(event, (finger) =>
+          show(
+            trigger instanceof HTMLButtonElement
+              ? trigger.getBoundingClientRect()
+              : finger,
+            "touch",
+          ),
+        );
+        return;
+      }
       const last = press.current;
       // Any later event on a trigger ends the press; only its own
       // contextmenu may use it.
@@ -287,26 +513,14 @@ export function useQuickActions(): {
           ? last.selected
           : undefined,
       );
-      const all = anchor === null ? [] : getActions();
-      // The Clipboard API exists only in secure contexts.
-      const actions =
-        (navigator.clipboard as Clipboard | undefined) === undefined
-          ? all.filter((action) => !("copy" in action))
-          : all;
-      if (anchor === null || actions.length === 0) {
-        return;
+      // A click from Enter or Space has no pointer position (detail 0).
+      const keyboard =
+        "key" in event || (event.type === "click" && event.detail === 0);
+      if (anchor !== null && show(anchor, keyboard ? "keyboard" : "pointer")) {
+        event.preventDefault();
       }
-      event.preventDefault();
-      setSession({
-        actions,
-        trigger: event.currentTarget,
-        anchor,
-        // A click from Enter or Space has no pointer position (detail 0).
-        keyboard:
-          "key" in event || (event.type === "click" && event.detail === 0),
-      });
     },
-    [],
+    [followTouch],
   );
 
   const close = useCallback(() => {
@@ -341,7 +555,7 @@ export function useQuickActions(): {
           {notice === "" ? null : (
             <p
               className="
-                animate-fade-in rounded-full bg-primary px-4 py-2 text-sm
+                animate-rise-in rounded-full bg-primary px-4 py-2 text-sm
                 font-medium text-primary-foreground shadow-md
               "
             >

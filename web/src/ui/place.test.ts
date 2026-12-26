@@ -14,7 +14,10 @@ function popup() {
 function placed(anchor: Anchor, above = false) {
   const element = popup();
   place(element, anchor, above);
-  return { x: Number(element.dataset["x"]), y: Number(element.dataset["y"]) };
+  return {
+    x: parseFloat(element.style.getPropertyValue("--popup-x")),
+    y: parseFloat(element.style.getPropertyValue("--popup-y")),
+  };
 }
 
 /** An iPhone with the keyboard up: 390×400 visible, panned 300 px down. */

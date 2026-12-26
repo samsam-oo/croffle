@@ -21,6 +21,23 @@
 /* Toggle buttons carry `aria-pressed` whether on or off. */
 @custom-variant toggle (&[aria-pressed]);
 
+/*
+ * Where the expanded screen fills a phone, upright or on its side, instead of
+ * floating over the page (`screen-stage`, `screen-parts` and what is inside).
+ */
+@custom-variant phone-stage {
+  @media (width < 40rem), (height < 32rem) {
+    @slot;
+  }
+}
+
+/* Where it floats over the page instead: everywhere `phone-stage` is not. */
+@custom-variant desktop-stage {
+  @media (width >= 40rem) and (height >= 32rem) {
+    @slot;
+  }
+}
+
 @theme {
   --*: initial;
   --color-*: initial;
@@ -51,6 +68,9 @@
   --color-avatar-ochre: oklch(0.535 0.1 78);
   --color-monitor: oklch(0.17 0.012 255);
   --color-monitor-foreground: oklch(0.93 0.006 85);
+
+  /* What dims the page behind an enlarged image, the same in both themes. */
+  --color-image-overlay: oklch(0.12 0 0 / 0.72);
 
   /* Typography. */
   --font-sans:
@@ -111,6 +131,18 @@
   --animate-dialog-in: dialog-in 200ms cubic-bezier(0, 0, 0.2, 1);
   --animate-dialog-out: dialog-out 150ms cubic-bezier(0.4, 0, 1, 1);
 
+  /*
+   * Arrivals: a floating menu (from its `origin-*`), new content or a toast,
+   * and a narrow screen's pane going deeper or back. They only fade and move
+   * a little, and keep no transform once done (no fill), so what is fixed
+   * inside stays put. While one runs, getBoundingClientRect() includes its
+   * transform; offsetWidth and offsetHeight do not.
+   */
+  --animate-pop-in: pop-in 150ms cubic-bezier(0, 0, 0.2, 1);
+  --animate-rise-in: rise-in 200ms cubic-bezier(0, 0, 0.2, 1);
+  --animate-pane-in: pane-in 200ms cubic-bezier(0, 0, 0.2, 1);
+  --animate-pane-back: pane-back 200ms cubic-bezier(0, 0, 0.2, 1);
+
   @keyframes fade-in {
     from {
       opacity: 0;
@@ -136,6 +168,34 @@
       transform: translateY(0.25rem) scale(0.98);
     }
   }
+
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      transform: scale(0.97);
+    }
+  }
+
+  @keyframes rise-in {
+    from {
+      opacity: 0;
+      transform: translateY(0.25rem);
+    }
+  }
+
+  @keyframes pane-in {
+    from {
+      opacity: 0;
+      transform: translateX(0.5rem);
+    }
+  }
+
+  @keyframes pane-back {
+    from {
+      opacity: 0;
+      transform: translateX(-0.5rem);
+    }
+  }
 }
 
 /* Theme-dependent tokens resolve to the runtime variables in :root/.dark. */
@@ -147,6 +207,8 @@
   --color-surface: var(--surface);
   --color-surface-raised: var(--surface-raised);
   --color-surface-sunken: var(--surface-sunken);
+  --color-popover: var(--popover);
+  --color-popover-active: var(--popover-active);
   --color-selected: var(--selected);
   --color-bubble-self: var(--bubble-self);
   --color-bubble-self-foreground: var(--bubble-self-foreground);
@@ -186,6 +248,19 @@
   --shadow-md: var(--elevation-md);
 }
 
+/*
+ * The pane under one that a finger drags back (`data-edge-back`, which
+ * useEdgeBack sets on that pane): hidden else, it shows while the other
+ * moves off it, and stays below it whatever it stacks inside. It comes
+ * earlier among the same children, in the same place.
+ */
+@utility edge-back-under {
+  &:has(~ [data-edge-back]) {
+    visibility: visible;
+    isolation: isolate;
+  }
+}
+
 /* Named z-index layers. */
 @utility z-base {
   z-index: 0;
@@ -208,12 +283,117 @@
 }
 
 /*
- * Layout. The shell fills the box that holds the visible viewport (browser
- * bars, keyboard): `#root` below the top safe area, or a dialog scrim; see
- * the base layer.
+ * The transitions of a button that moves when pressed: quick down, softer
+ * back up. A toggle's colors never fade (see Button), only its movement
+ * does. Bound to the element, so it outweighs Button's own transition
+ * classes in any order.
+ */
+@utility button-press {
+  &:is(button, a) {
+    transition-property: color, background-color, translate, scale;
+
+    &[aria-pressed] {
+      transition-property: translate, scale;
+    }
+
+    &:active {
+      transition-duration: 100ms;
+    }
+  }
+}
+
+/* A pressed text button sinks by one pixel, however wide it is. */
+@utility press-sink {
+  translate: 0 1px;
+}
+
+/*
+ * The name of the chat list's Organize button slides open to its own width,
+ * nothing else. Its one child clips the text and has no padding of its own.
+ */
+@utility organize-label {
+  display: grid;
+  grid-template-columns: 0fr;
+  justify-content: end;
+  transition-property: grid-template-columns;
+
+  &[data-open="true"] {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* A switch's thumb slides and changes its fill, nothing else. */
+@utility switch-thumb {
+  transition-property: background-color, translate;
+}
+
+/*
+ * Layout. The shell fills `#root`, and the Settings sheet its scrim. Both
+ * reach every edge of the screen, also under a status bar, a notch and the
+ * keyboard; see the base layer.
  */
 @utility app-viewport {
   height: 100%;
+}
+
+/*
+ * What meets an edge of the screen: its background runs up to the edge, its
+ * content stays clear of what covers it there. At the top that is a status
+ * bar or notch, or the macOS app's window buttons (`--edge-top`), at the
+ * sides a notch in landscape, at the bottom the keyboard. The home indicator
+ * is left to `safe-bottom`, inside. Borders, not padding, so what scrolls
+ * inside is cut off there too. All are 0 in a desktop browser. A pane beside
+ * another leaves out the side they share.
+ */
+@utility edge-top {
+  border-top-width: var(--edge-top);
+  border-top-style: solid;
+  border-top-color: transparent;
+}
+
+@utility edge-right {
+  border-right-width: env(safe-area-inset-right);
+  border-right-style: solid;
+  border-right-color: transparent;
+}
+
+@utility edge-bottom {
+  border-bottom-width: var(--keyboard-inset);
+  border-bottom-style: solid;
+  border-bottom-color: transparent;
+}
+
+@utility edge-left {
+  border-left-width: env(safe-area-inset-left);
+  border-left-style: solid;
+  border-left-color: transparent;
+}
+
+/*
+ * The place of the connection strip: along the top, below a status bar and
+ * between landscape notches, but over the macOS title bar.
+ */
+@utility connection-edge {
+  top: calc(var(--safe-top) - var(--titlebar-height));
+  right: env(safe-area-inset-right);
+  left: env(safe-area-inset-left);
+}
+
+/*
+ * A pane header's top padding, as `pt-*`, less the title bar already above
+ * it (`edge-top`): in the macOS app the header's row starts right under the
+ * window buttons, everywhere else this is plain `pt-*`.
+ */
+@utility titlebar-pt-* {
+  padding-top: max(
+    0px,
+    var(--spacing) * --value(integer) - var(--titlebar-height)
+  );
+}
+
+/* The height of the window's drag strip (WindowDragStrip). */
+@utility titlebar-height {
+  height: var(--titlebar-height);
 }
 
 /*
@@ -240,48 +420,210 @@
  * The chat's message field: at most 6rem tall, as any field, but on a very
  * short visible viewport (a phone on its side, over its keyboard) never so
  * tall that the thread above it gets less than 2.5rem. Around the field go
- * the chat header (3.5rem on such a screen) and the composer's padding and
- * model row (4.5rem). Never under a touch target (2.75rem); the field
- * scrolls beyond. Bound to the element, so it outweighs the field's own
- * `max-h-24` in any order.
+ * the chat header (3.5rem on such a screen), the composer's padding and
+ * model row (4.5rem), and what `composer-stacked` and `composer-images` add.
+ * Never under a touch target (2.75rem); the field scrolls beyond. Bound to
+ * the element, so it outweighs the field's own `max-h-24` in any order.
  */
 @utility composer-field {
   &:is(textarea) {
-    max-height: clamp(2.75rem, var(--viewport-height) - 10.5rem, 6rem);
+    max-height: clamp(
+      2.75rem,
+      var(--viewport-height) - 10.5rem - var(--composer-row, 0rem) -
+        var(--composer-images, 0rem),
+      6rem
+    );
   }
 }
 
 /*
  * The message field of a new chat: a few lines tall from the start and up
  * to 16rem, but never so tall that the recipients, the heading, and the
- * model row (14rem) leave a short visible viewport.
+ * model row (14rem) leave a short visible viewport. On a narrow screen it
+ * makes room for the header too (15rem), and for the draft's images.
  */
 @utility composer-field-large {
   &:is(textarea) {
     min-height: min(5rem, max(2.75rem, var(--viewport-height) - 14rem));
     max-height: clamp(2.75rem, var(--viewport-height) - 14rem, 16rem);
+
+    @media (width < 64rem) {
+      min-height: min(
+        5rem,
+        max(
+          2.75rem,
+          var(--viewport-height) - 15rem - var(--composer-images, 0rem)
+        )
+      );
+      max-height: clamp(
+        2.75rem,
+        var(--viewport-height) - 15rem - var(--composer-images, 0rem),
+        16rem
+      );
+    }
   }
 }
 
 /*
- * Centers a new chat's fields on a wide screen by a fixed room below them,
- * so a growing message pushes its top up and never its controls down. The
- * lists over those controls (`composer-popover`) leave `--composer-taken`
- * out: that room, or a narrow screen's header (3.5rem), under which they
- * would be cut off.
+ * An empty message field on a narrow screen stays one line: a long name in
+ * its placeholder ends with an ellipsis instead of wrapping.
+ */
+@utility composer-placeholder {
+  @media (width < 64rem) {
+    &:placeholder-shown {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    &::placeholder {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+}
+
+/*
+ * The smallest phones, where the composer's buttons beside the message field
+ * would leave it too narrow: they take a row under it.
+ */
+@custom-variant composer-narrow {
+  @media (pointer: coarse) and (width < 22.5rem) {
+    @slot;
+  }
+}
+
+/* Every other phone held upright: they stand beside the field. */
+@custom-variant composer-beside {
+  @media (pointer: coarse) and (22.5rem <= width < 40rem) {
+    @slot;
+  }
+}
+
+/* A composer whose buttons have a row of their own over the model's. */
+@utility composer-stacked {
+  --composer-row: 3rem;
+}
+
+/*
+ * A composer with images. Their strip has a line of its own over the message
+ * field (3.75rem) while the chat header, the strip, and a one-line composer
+ * (15.5rem, and `composer-stacked`) fit the visible viewport; else it moves
+ * beside the field, where it adds 0.75rem at most and scrolls sideways.
+ * `--composer-spare` is the switch: far more than any length here while they
+ * fit, else negative, so a `clamp()` around it takes one end or the other.
+ */
+@utility composer-images {
+  --composer-spare: calc(
+    (var(--viewport-height) - 15.5rem - var(--composer-row, 0rem)) * 1000
+  );
+  --composer-images: clamp(0.75rem, var(--composer-spare), 3.75rem);
+}
+
+/* The strip: the whole line, or beside the field room for one image. */
+@utility composer-strip {
+  flex-shrink: 0;
+  width: clamp(max(6.5rem, 33%), var(--composer-spare), 100%);
+  margin-bottom: clamp(0rem, var(--composer-spare), 0.25rem);
+}
+
+/* A field over its buttons' row: the whole line, or what the strip leaves. */
+@utility composer-strip-field {
+  flex-basis: clamp(
+    100% - max(6.5rem, 33%) - 0.75rem,
+    var(--composer-spare),
+    100%
+  );
+}
+
+/*
+ * On a phone, both kinds of chat follow the visible viewport even where a
+ * keyboard lies over the page.
+ */
+@utility chat-pane {
+  @media (width < 64rem) {
+    container: chat / size;
+  }
+}
+
+/* Make room for the thread by putting the model beside the field. */
+@custom-variant chat-flat {
+  @container chat (width >= 40rem) and (height < 16rem) {
+    @slot;
+  }
+}
+
+/* Too short for the heading over the fields: it moves into the header. */
+@custom-variant new-chat-short {
+  @container chat (height < 26rem) {
+    @slot;
+  }
+}
+
+/* Shorter still, on a phone on its side: one row for the field and buttons. */
+@custom-variant new-chat-row {
+  @container chat (width >= 30rem) and (height < 20rem) {
+    @slot;
+  }
+}
+
+/*
+ * Centers a new chat's fields by a fixed room below them, so a growing
+ * message pushes its top up and never its controls down. On a narrow screen
+ * the room gives way once the fields need it; there the box is a reversed
+ * column, so what still does not fit scrolls off its top, never the message
+ * field and its controls. The lists over those controls (`composer-popover`)
+ * leave `--composer-taken` out: that room and a narrow screen's header
+ * (3.5rem), under which they would be cut off. So do the participant
+ * suggestions over the form (`mention-list`), through `--mention-room`.
  */
 @utility new-chat-offset {
-  --composer-taken: 3.5rem;
+  --new-chat-below: max(0rem, var(--viewport-height) / 2 - 10rem);
+  --composer-taken: var(--new-chat-below);
 
   @media (width >= 64rem) {
-    --composer-taken: max(0rem, var(--viewport-height) / 2 - 10rem);
-    padding-bottom: var(--composer-taken);
+    padding-bottom: var(--new-chat-below);
+  }
+
+  @media (width < 64rem) {
+    --composer-taken: calc(3.5rem + var(--new-chat-below));
+    --mention-room: calc(
+      var(--viewport-height) - 16.75rem - var(--new-chat-below)
+    );
+
+    &::before {
+      flex: 0 1 var(--new-chat-below);
+      content: "";
+    }
   }
 }
 
 /* Width of a new chat's recipient list. */
 @utility recipients-width {
   width: min(20rem, 100%);
+}
+
+/* Stable recipient sheet height, capped by the visible viewport. */
+@utility recipient-dialog-height {
+  height: min(27.5rem, calc(var(--viewport-height) - 1.5rem));
+}
+
+/*
+ * A detail sheet (DetailSheet) is as tall as its content, up to 1.5rem under
+ * the top of the visible viewport, so some scrim stays to press. Where that
+ * leaves less than 20rem, such as over the keyboard on a phone on its side,
+ * it takes the whole height. Bound to the sheet, so it outweighs the sheet's
+ * own `max-h-full` in any order.
+ */
+@utility detail-sheet-height {
+  &:is([data-variant="bottom-sheet"]) {
+    max-height: min(100%, max(100% - 1.5rem, 20rem));
+  }
+}
+
+/* Its title scrolls beyond a fifth of the visible viewport. */
+@utility detail-sheet-title {
+  max-height: clamp(1.5rem, var(--viewport-height) * 0.2, 6rem);
 }
 
 /*
@@ -376,11 +718,17 @@
  * the composer box. At most 12rem tall, and on a very short visible
  * viewport (a phone over its keyboard) never taller than what is left above
  * the composer: the chat header (3.5rem), the composer's padding and model
- * row (4.5rem), a one-line field (2.75rem) and the gap (0.5rem). Never under
- * a touch target; the list scrolls beyond.
+ * row (4.5rem), a one-line field (2.75rem) and the gap (0.5rem), or
+ * `--mention-room` in a new chat, less what `composer-stacked` and
+ * `composer-images` add. Never under a touch target; the list scrolls beyond.
  */
 @utility mention-list {
-  max-height: clamp(2.75rem, var(--viewport-height) - 11.25rem, 12rem);
+  max-height: clamp(
+    2.75rem,
+    var(--mention-room, var(--viewport-height) - 11.25rem) -
+      var(--composer-row, 0rem) - var(--composer-images, 0rem),
+    12rem
+  );
 }
 
 /*
@@ -415,9 +763,122 @@
   }
 }
 
+/*
+ * Turns off the browser's own drag of a `draggable` element: on iOS it
+ * starts with a long press too, and competes for the touch with a row
+ * dragged by finger.
+ */
+@utility native-drag-none {
+  -webkit-user-drag: none;
+}
+
+/*
+ * The copy of a list row a finger holds up. It rests just above the finger
+ * at `--finger-x` and `--finger-y`, which its owner keeps up to date, and
+ * inside the visible screen. Its face alone animates, so the copy never
+ * lags behind the finger.
+ */
+@utility drag-card {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: max-content;
+  max-width: min(
+    17rem,
+    100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 1.5rem
+  );
+  translate: clamp(
+      env(safe-area-inset-left) + 0.75rem,
+      var(--finger-x, 0px) - 50%,
+      100vw - env(safe-area-inset-right) - 0.75rem - 100%
+    )
+    max(
+      var(--viewport-top) + var(--safe-top) + 0.75rem,
+      var(--finger-y, 0px) - 100% - 1rem
+    );
+  will-change: translate;
+}
+
+/* It rises from where the finger, and so the row, is. */
+@utility drag-card-face {
+  scale: 1.04;
+  box-shadow:
+    0 0 0 1px var(--border),
+    0 12px 28px -6px oklch(0 0 0 / 0.3);
+  animation: drag-card-lift 200ms var(--ease-enter);
+}
+
+@keyframes drag-card-lift {
+  from {
+    box-shadow: 0 0 0 1px var(--border);
+    translate: 0 calc(50% + 1rem);
+    scale: 1;
+  }
+}
+
 /* Readable width of the chat thread and composer. */
 @utility thread-width {
   max-width: 46rem;
+}
+
+/*
+ * The exact request of an approval: scrolls in itself beyond 16rem, or half
+ * the visible viewport where that is less, so the buttons below stay near.
+ */
+@utility exact-request {
+  max-height: min(16rem, var(--viewport-height) / 2);
+  scrollbar-gutter: stable;
+}
+
+/*
+ * The account choices between the log and the message field: up to half of
+ * that room, or 8rem where it is short, as long as the log keeps 2rem to
+ * scroll in. Shorter still, each gets half. They scroll beyond.
+ */
+@utility account-choices {
+  max-height: max(50%, min(8rem, 100% - 2rem));
+}
+
+/*
+ * What a bot's question offers: a long list of options scrolls in itself,
+ * and a long text answer grows to several lines, neither past half the
+ * visible viewport, so the question and its buttons stay near.
+ */
+@utility asking-options {
+  max-height: min(20rem, var(--viewport-height) / 2);
+}
+
+@utility asking-text {
+  &:is(textarea) {
+    min-height: 5rem;
+    max-height: max(5rem, min(16rem, var(--viewport-height) / 2));
+  }
+}
+
+/*
+ * The images of a chat message. Several share a grid of square tiles, small
+ * enough to stay previews. One alone keeps its height while it loads, so the
+ * log does not move.
+ */
+@utility image-grid {
+  width: min(24rem, 100%);
+}
+
+@utility image-alone {
+  height: min(14rem, var(--viewport-height) / 2);
+}
+
+/*
+ * An enlarged image (ImageDialogContent): its own size, or as much smaller as
+ * keeps the dimmed page visible around it. A phone gives it more width.
+ */
+@utility image-fit {
+  max-width: min(80vw, 60rem);
+  max-height: calc(var(--viewport-height) * 0.8);
+
+  @media (width < 40rem) {
+    max-width: 92vw;
+  }
 }
 
 /* A <summary> that draws its own chevron: no browser disclosure marker. */
@@ -461,76 +922,191 @@
 }
 
 /*
- * The chat's Screen choices, floating 4px under the header's Screen button
- * from its right edge; the button's wrapper is their containing block. At
- * most 20rem wide, within the header's margins on a phone, and never taller
- * than the visible viewport under the header; the list scrolls inside. The
- * box itself is not drawn: its padding, outside that width, only keeps the
- * shadows of its parts from being clipped.
+ * The chat header's Screen button: hidden, also from the keyboard, while the
+ * floating preview lies over any of it (`data-over-trigger`, which ViewerFrame
+ * measures), which else leaves a sliver of it beside its edge. "Pin screen"
+ * on the preview does the same meanwhile. Never hidden while focused, which
+ * would drop the focus.
  */
-@utility screen-popover {
-  position: absolute;
-  top: 100%;
-  right: -0.5rem;
-  width: calc(min(20rem, 100vw - 1.5rem) + 1rem);
-  padding: 0.25rem 0.5rem 1.5rem;
-  max-height: max(
-    5rem,
-    var(--viewport-height) - env(safe-area-inset-top) - 4rem
-  );
+@utility screen-trigger {
+  &:not(:focus) {
+    body:has(> * > [data-over-trigger]) & {
+      visibility: hidden;
+    }
+  }
 }
 
 /*
- * The floating screen preview: 20rem wide, 60% of a phone's width, resting
- * in the corner named by `data-corner` of the visible viewport, clear of
- * the chat header above and the composer below.
+ * The floating screen preview, anywhere in the visible viewport: held from
+ * the corner named by `data-corner`, `--screen-offset-x` and
+ * `--screen-offset-y` further in (px, set by ViewerFrame; the inline style
+ * allowlist). It never comes closer than 0.5rem to the upper and lower edge,
+ * nor than `--screen-edge` to the sides, whatever its size and the offsets,
+ * so a chosen place returns once there is room. Until the user moves it, it
+ * rests at the upper right, over the end of the chat header; on a phone,
+ * where it would cover the whole header and the way back to the chats, below
+ * the header.
+ *
+ * It starts 20rem wide, and on a phone as wide as the viewport less 0.75rem
+ * on each side. Once the user resizes it, ViewerFrame sets the width in px in
+ * `--screen-preview-width` (the same allowlist). Either stays between
+ * `min-width` and `max-width`, so a chosen width returns once there is room.
+ * The resize handle reads both computed, so they hold only lengths, which
+ * resolve to px, and no percentages.
  *
  * `--screen-room` is the visible height inside the safe areas. Where it is
- * short (a phone on its side, over its keyboard) the box first moves up to
- * 0.5rem from the edge, over the header or composer, then narrows so that
- * its 16:9 picture and 11rem of controls still fit; it is never taller than
- * the room. ViewerFrame lets the picture give way before the controls and
- * scrolls what is under it.
+ * short (a phone on its side, over its keyboard) the box narrows so that its
+ * 16:9 picture and 6rem of controls (the source and a row of places at touch
+ * height, 0.5rem above each) still fit; it is never taller than the room, and
+ * ViewerFrame scrolls what is under the picture.
  */
 @utility screen-float {
   --screen-room: calc(
-    var(--viewport-height) - env(safe-area-inset-top) -
+    var(--viewport-height) - var(--safe-top) -
       max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset))
   );
-  --screen-gap: clamp(0.5rem, var(--screen-room) - 20rem, 5rem);
-  position: fixed;
-  width: clamp(
-    12rem,
-    (var(--screen-room) - 12rem) * 16 / 9,
-    clamp(14rem, 60vw, 20rem)
+  --screen-edge: 1rem;
+  --screen-available: calc(
+    100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 2 *
+      var(--screen-edge)
   );
-  max-height: calc(var(--screen-room) - var(--screen-gap) - 0.5rem);
+  --screen-min: 12rem;
+  --screen-max: max(
+    var(--screen-min),
+    min(40rem, var(--screen-available), (var(--screen-room) - 7rem) * 16 / 9)
+  );
+  --screen-default: 20rem;
+  --screen-width: var(--screen-preview-width, var(--screen-default));
+  --screen-size: clamp(
+    var(--screen-min),
+    var(--screen-width),
+    var(--screen-max)
+  );
+  /* The room beside it, and how much of that is on its corner's side. */
+  --screen-free: max(0px, var(--screen-available) - var(--screen-size));
+  --screen-near: clamp(0px, var(--screen-offset-x, 0px), var(--screen-free));
+  --screen-rest: 0px;
+  container: screen-float / inline-size;
+  position: fixed;
+  width: var(--screen-width);
+  min-width: var(--screen-min);
+  max-width: var(--screen-max);
+  max-height: calc(var(--screen-room) - 1rem);
+  /* 100% is its own height here, whatever it shows. */
+  translate: calc(var(--screen-inward-x) * var(--screen-near))
+    calc(
+      var(--screen-inward-y) *
+        clamp(
+          0px,
+          var(--screen-offset-y, var(--screen-rest)),
+          var(--screen-room) - 1rem - 100%
+        )
+    );
+
+  @media (width < 40rem) {
+    --screen-edge: 0.75rem;
+    --screen-default: var(--screen-available);
+  }
 
   &[data-corner^="top"] {
-    top: calc(
-      var(--viewport-top) + env(safe-area-inset-top) + var(--screen-gap)
-    );
+    --screen-inward-y: 1;
+    top: calc(var(--viewport-top) + var(--safe-top) + 0.5rem);
+
+    @media (width < 40rem) {
+      --screen-rest: 4.5rem;
+    }
   }
 
   &[data-corner^="bottom"] {
-    --screen-gap: clamp(0.5rem, var(--screen-room) - 20rem, 8rem);
+    --screen-inward-y: -1;
     bottom: calc(
-      var(--screen-gap) +
-        max(env(safe-area-inset-bottom), var(--keyboard-inset))
+      0.5rem + max(env(safe-area-inset-bottom), var(--keyboard-inset))
     );
   }
 
   &[data-corner$="left"] {
-    left: calc(1rem + env(safe-area-inset-left));
+    --screen-inward-x: 1;
+    left: calc(var(--screen-edge) + env(safe-area-inset-left));
   }
 
   &[data-corner$="right"] {
-    right: calc(1rem + env(safe-area-inset-right));
+    --screen-inward-x: -1;
+    right: calc(var(--screen-edge) + env(safe-area-inset-right));
   }
 }
 
-/* The layer under the expanded screen: the visible viewport. */
+/*
+ * What the floating screen says only where it is at least 17rem wide, else
+ * only to a screen reader, and the icon that stands in for it there.
+ */
+@utility screen-wide-text {
+  @container screen-float (width < 17rem) {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+}
+
+@utility screen-narrow-only {
+  display: none;
+
+  @container screen-float (width < 17rem) {
+    display: block;
+  }
+}
+
+/*
+ * Bots or places to choose from under the screen: two whole rows with their
+ * padding, and of more rows half of the third, which shows that they scroll.
+ */
+@utility screen-choices {
+  max-height: 5.75rem;
+
+  @media (pointer: coarse) {
+    max-height: 7.75rem;
+  }
+}
+
+/*
+ * The controls under the floating screen: as wide as the picture, or as their
+ * one row where that is wider, up to what the viewport leaves. The 0.75rem on
+ * each side is padding outside of that width. They are centered under the
+ * picture, and move aside only as far as they would else pass
+ * `--screen-edge`: by what they overhang more than the room on that side.
+ *
+ * Where the height is short they scroll, but never under their first row, the
+ * source, with the padding ViewerFrame gives it, so that the picture and that
+ * row stay put.
+ */
+@utility screen-controls {
+  --screen-overhang: (100% - 1.5rem - var(--screen-size)) / 2;
+  min-height: 3.75rem;
+  width: max-content;
+  min-width: calc(100% + 1.5rem);
+  max-width: calc(var(--screen-available) + 1.5rem);
+  margin-inline: -0.75rem;
+  translate: calc(
+    var(--screen-inward-x) *
+      (
+        max(0px, var(--screen-overhang) - var(--screen-near)) -
+          max(
+            0px,
+            var(--screen-overhang) - (var(--screen-free) - var(--screen-near))
+          )
+      )
+  );
+
+  @media (pointer: coarse) {
+    min-height: 4rem;
+  }
+}
+
+/* The layer of the expanded screen: the visible viewport. */
 @utility screen-stage {
+  container: screen-stage / size;
   position: fixed;
   top: var(--viewport-top);
   right: 0;
@@ -539,26 +1115,170 @@
 }
 
 /*
- * The expanded screen: the whole stage, clear of the safe areas, on a phone
- * in either orientation; elsewhere a window that fits a 16:9 picture and
- * 7rem of controls within 92% of the visible viewport.
+ * What lies between the page and the expanded screen: a scrim, and on a phone
+ * (`phone-stage`) the solid color of all the screen's parts, which also runs
+ * on behind an open keyboard.
  */
-@utility screen-window {
-  width: 100%;
-  height: 100%;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right)
-    max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset))
-    env(safe-area-inset-left);
+@utility screen-backdrop {
+  position: absolute;
+  inset: 0;
+  background-color: var(--overlay);
+
+  @media (width < 40rem), (height < 32rem) {
+    bottom: calc(-1 * var(--keyboard-inset));
+    background-color: var(--color-monitor);
+  }
+}
+
+/*
+ * The parts of the expanded screen in its layer, clear of the safe areas and
+ * by `--screen-edge` of the viewport. On a phone (`phone-stage`) they meet
+ * its edges, and where little height is left, as over a keyboard, they scroll
+ * rather than squeeze the picture away.
+ */
+@utility screen-parts {
+  --screen-edge: 0.5rem;
+  --screen-available: calc(
+    100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 2 *
+      var(--screen-edge)
+  );
+  padding: calc(var(--safe-top) + var(--screen-edge))
+    calc(env(safe-area-inset-right) + var(--screen-edge))
+    calc(
+      max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset)) +
+        var(--screen-edge)
+    )
+    calc(env(safe-area-inset-left) + var(--screen-edge));
 
   @media (width >= 48rem) and (height >= 32rem) {
-    --screen-window-width: min(
-      92vw,
-      (var(--viewport-height) * 0.92 - 7rem) * 16 / 9
+    --screen-edge: 1rem;
+  }
+
+  @media (width < 40rem), (height < 32rem) {
+    --screen-edge: 0rem;
+
+    @container screen-stage (height < 28rem) {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+  }
+}
+
+/*
+ * The controls under the expanded picture. They scroll in themselves, but
+ * where `screen-parts` does they keep their height, so that only one scrolls.
+ */
+@utility screen-dock {
+  @media (width < 40rem), (height < 32rem) {
+    @container screen-stage (height < 28rem) {
+      flex-shrink: 0;
+    }
+  }
+}
+
+@utility screen-live-chooser {
+  pointer-events: auto;
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  left: 0;
+  display: flex;
+  width: min(14rem, calc(100cqw - 1rem));
+  max-width: 100cqw;
+  max-height: min(
+    24rem,
+    calc(
+      var(--viewport-height) - var(--safe-top) -
+        max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset)) - 4rem
+    )
+  );
+  flex-direction: column;
+  gap: 0.5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+
+  :where([data-corner^="bottom"]) & {
+    max-height: min(
+      24rem,
+      calc(var(--screen-size) * 9 / 16 - 1rem + var(--screen-offset-y, 0px)),
+      calc(var(--screen-room) - 3rem)
     );
-    width: var(--screen-window-width);
-    height: calc(var(--screen-window-width) * 9 / 16 + 7rem);
-    padding: 0;
-    border-radius: var(--radius-2xl);
+  }
+}
+
+/*
+ * The room for the expanded picture between its controls: the height they
+ * leave, but no more than a 16:9 picture as wide as the layer takes, so the
+ * controls stay close to it. On a phone (`phone-stage`) all of that height,
+ * as the controls keep to the edges, and never under 8rem.
+ */
+@utility screen-area {
+  container-type: size;
+  flex: 1 1 0;
+  width: 100%;
+  max-height: calc(var(--screen-available) * 9 / 16);
+
+  @media (width < 40rem), (height < 32rem) {
+    min-height: 8rem;
+    max-height: none;
+  }
+}
+
+/*
+ * The expanded picture: the largest 16:9 box in its `screen-area`. On a phone
+ * (`phone-stage`) all of it: what is shown keeps its own shape, centered, and
+ * the focus outline of its region lies inside, as there is no room around it.
+ */
+@utility screen-picture {
+  width: min(100cqw, 100cqh * 16 / 9);
+  aspect-ratio: var(--aspect-video);
+
+  @media (width < 40rem), (height < 32rem) {
+    width: 100cqw;
+    height: 100cqh;
+    aspect-ratio: auto;
+
+    /* Outweighs the region's own offset in any order. */
+    > [role="region"]:focus-within {
+      outline-offset: -2px;
+    }
+  }
+}
+
+/*
+ * A choice of the Screen's source: a 24px pill in the 28px backing its group
+ * draws. The button itself keeps the full height of a control, 32px and 44px
+ * on touch: only its content box is painted, and the rest reaches past the
+ * backing, on touch 8px above and below, which what is around it leaves free.
+ * The radii come out at `--radius-sm` on the pill, which also takes the focus
+ * ring. Bound to `aria-pressed`, so it outweighs Button's own classes in any
+ * order.
+ */
+@utility source-choice {
+  &[aria-pressed] {
+    margin-block: -0.125rem;
+    padding: 0.25rem 0.125rem;
+    border-radius: 0.5rem / 0.625rem;
+    background-clip: content-box;
+
+    @media (pointer: coarse) {
+      margin-block: -0.5rem;
+      padding-block: 0.625rem;
+      border-radius: 0.5rem / 1rem;
+    }
+
+    > span {
+      padding: 0.25rem 0.375rem;
+      border-radius: var(--radius-sm);
+    }
+
+    &:focus-visible {
+      outline: none;
+
+      > span {
+        outline: 2px solid var(--ring);
+        outline-offset: 2px;
+      }
+    }
   }
 }
 
@@ -628,18 +1348,39 @@
   width: 10rem;
 }
 
+/*
+ * Width of the chat list's name and buttons where they share one row with the
+ * search: room for the name, or for the mark beside the opened Organize.
+ */
+@utility roster-bar-width {
+  width: 15rem;
+}
+
 /* Readable width of the pairing screen. */
 @utility pairing-width {
   max-width: 26rem;
 }
 
+/* Width of an in-page notification wherever it does not span a phone. */
+@utility notification-width {
+  width: 22.5rem;
+}
+
 /*
- * Padding that clears every safe area (notches, home indicator); the
- * keyboard's cover takes the home indicator's place.
+ * An in-page notification's choices scroll beyond about five, sooner where
+ * the page is short.
+ */
+@utility notification-choices {
+  max-height: clamp(5.5rem, var(--viewport-height) - 14rem, 13rem);
+}
+
+/*
+ * Padding that clears every safe area (notches, home indicator) and the
+ * keyboard, which covers the home indicator.
  */
 @utility safe-inset {
-  padding: env(safe-area-inset-top) env(safe-area-inset-right)
-    max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset))
+  padding: var(--safe-top) env(safe-area-inset-right)
+    max(env(safe-area-inset-bottom), var(--keyboard-inset))
     env(safe-area-inset-left);
 }
 
@@ -665,9 +1406,59 @@
   min-height: 3rem;
 }
 
+/*
+ * What a setting row says, beside its control: it takes the room the control
+ * leaves, and the control goes under it where that is less than 6rem. On a
+ * phone a label without a description needs only its longest word, so that a
+ * wide select stays beside it. On the narrowest phones a description does not
+ * share the line with a select but runs the whole width under both.
+ */
+@utility settings-row-text {
+  flex: 1 1 6rem;
+
+  @media (width < 40rem) {
+    &:not(:has(> :nth-child(2))) {
+      flex-basis: min-content;
+    }
+  }
+
+  @media (width < 22.5rem) {
+    [data-slot="settings-row"]:has([data-slot="settings-select"]) > & {
+      display: contents;
+
+      > :first-child {
+        flex: 1 1 min-content;
+        min-width: 0;
+      }
+
+      > :nth-child(2) {
+        flex-basis: 100%;
+        order: 1;
+      }
+    }
+  }
+}
+
 /* The Settings title bar and page toolbar, as tall as a row. */
 @utility settings-bar {
   height: 3rem;
+}
+
+/*
+ * Keeps what scrolls into view on a Settings page 4px off the edges, where a
+ * focus outline fits, and clear of the page's tabs, which stay at the top:
+ * 2.75rem high, 3.5rem on touch.
+ */
+@utility settings-scroll {
+  scroll-padding-block: 0.25rem;
+
+  &:has([data-slot="settings-tabs"]) {
+    scroll-padding-top: 3rem;
+
+    @media (pointer: coarse) {
+      scroll-padding-top: 3.75rem;
+    }
+  }
 }
 
 /*
@@ -678,6 +1469,16 @@
 @utility mcp-dialog-width {
   &:is([data-slot="dialog-content"]) {
     width: min(28rem, 100%);
+  }
+}
+
+/*
+ * The dialog about the node on this computer: 672px wide, or the width a
+ * narrow window leaves. Bound to the panel, as `mcp-dialog-width` is.
+ */
+@utility node-dialog-width {
+  &:is([data-slot="dialog-content"]) {
+    width: min(42rem, 100%);
   }
 }
 
@@ -899,7 +1700,9 @@
    * menus and dialogs (recessed gray on the white light canvas, lifted in
    * dark), and sidebar-raised the fields and groups
    * on the rail (white in light, surface-raised in dark). selected marks
-   * the current roster or Settings row, muted is the quiet hover fill and
+   * the current roster or Settings row, popover a select's list over any of
+   * these (white in light, a step above surface-raised in dark) and
+   * popover-active its highlighted row, muted is the quiet hover fill and
    * secondary the pressed one. foreground and muted-foreground keep at
    * least 4.7:1 on every fill above (WCAG AA 4.5:1).
    * bubble-self-foreground pairs with bubble-self, primary-foreground with
@@ -922,6 +1725,8 @@
     --sidebar-raised: var(--background);
     --surface: oklch(0.985 0 0);
     --surface-raised: oklch(0.973 0.0013 286);
+    --popover: var(--background);
+    --popover-active: var(--accent);
     --surface-sunken: oklch(0.945 0.002 286);
     --selected: oklch(0.938 0.0027 286);
     --bubble-self: oklch(0.951 0.002 286);
@@ -984,6 +1789,8 @@
     --sidebar-raised: var(--surface-raised);
     --surface: oklch(0.218 0.01 255);
     --surface-raised: oklch(0.272 0.011 255);
+    --popover: oklch(0.31 0.011 255);
+    --popover-active: oklch(0.385 0.013 255);
     --surface-sunken: oklch(0.15 0.008 255);
     --selected: var(--surface-raised);
     --bubble-self: oklch(0.88 0.008 255);
@@ -1062,27 +1869,52 @@
   }
 
   /*
-   * The shell holds the visible viewport: fixed, so the page itself never
-   * scrolls or bounces while its panes do, and moved down with Safari's pan.
-   * viewport-fit=cover: its sides keep clear of landscape notches, and its
-   * content starts below the status bar of a home screen app. Dialogs sit
-   * outside it; the Settings sheet clears the safe areas itself.
+   * The top edge. `--safe-top` is what covers it: a status bar or notch, or
+   * in the macOS app (marked by native/) the 28px title bar, which shows
+   * only its window buttons, over the page. `--titlebar-height` is that
+   * title bar alone, 0 everywhere else. `--edge-top` is what `edge-top`
+   * keeps clear: `--safe-top`, or 0 below something else at the top.
+   */
+  :root {
+    --titlebar-height: 0px;
+    --safe-top: env(safe-area-inset-top);
+    --edge-top: var(--safe-top);
+  }
+
+  html[data-croffle-mac="true"] {
+    --titlebar-height: 1.75rem;
+    --safe-top: var(--titlebar-height);
+  }
+
+  /* An error over the panes meets the top edge in their place. */
+  [data-slot="workspace-problem"] ~ * {
+    --titlebar-height: 0px;
+    --edge-top: 0px;
+  }
+
+  /*
+   * The shell holds the visible viewport and the part under the keyboard:
+   * fixed, so the page itself never scrolls or bounces while its panes do,
+   * and moved down with Safari's pan. viewport-fit=cover: it reaches every
+   * edge of the screen, and what meets an edge keeps its own content clear
+   * of what covers it (`edge-*`), so each pane's color, not the page's, shows
+   * around a status bar, a notch and the keyboard. Dialogs sit outside it;
+   * the panes of the Settings sheet clear the safe areas with `safe-inset`.
    */
   #root {
     position: fixed;
     top: var(--viewport-top);
-    right: env(safe-area-inset-right);
-    left: env(safe-area-inset-left);
-    height: var(--viewport-height);
-    padding-top: env(safe-area-inset-top);
+    right: 0;
+    left: 0;
+    height: calc(var(--viewport-height) + var(--keyboard-inset));
   }
 
   /*
-   * A dialog scrim, fixed in its portal, covers the visible viewport too:
-   * the height and the pan outweigh its `inset-0` bottom edge.
+   * A dialog scrim, fixed in its portal, covers the same: the height and the
+   * pan outweigh its `inset-0` bottom edge.
    */
   [data-slot="dialog-overlay"] {
-    height: var(--viewport-height);
+    height: calc(var(--viewport-height) + var(--keyboard-inset));
     margin-top: var(--viewport-top);
   }
 
@@ -1092,6 +1924,16 @@
 
   [data-theme] {
     color: var(--foreground);
+  }
+
+  /*
+   * iOS draws the cursor of a focused field above the page, where the field
+   * stood before its pane moved off with a finger (`data-edge-back`). It is
+   * hidden meanwhile; the field keeps its focus, and the cursor returns with
+   * the pane.
+   */
+  [data-edge-back] :is(textarea, input) {
+    caret-color: transparent;
   }
 
   /* An open dialog locks page scrolling. */
@@ -1129,27 +1971,41 @@
   }
 
   /*
-   * Quick actions and the formatting tools sit at the pointer or trigger.
+   * Quick actions, the formatting tools, and a select's list sit at the
+   * pointer or trigger.
    * place() measures the popup and writes its clamped viewport offsets to
-   * data-x/data-y in px, read here with typed attr() (no inline style).
-   * Until then the offsets fall back to the top-left corner, where it is
-   * measured. Browsers without typed attr() center the popup on the visible
-   * viewport instead, above an open keyboard.
+   * --popup-x/--popup-y in px. Until then the offsets fall back to the
+   * top-left corner, where it is measured.
    */
   [data-slot="quick-actions"],
-  [data-slot="format-tools"] {
-    top: calc(var(--viewport-top) + var(--viewport-height) / 2);
-    left: 50%;
-    translate: -50% -50%;
+  [data-slot="format-tools"],
+  [data-slot="settings-select-list"] {
+    top: var(--popup-y, 0px);
+    left: var(--popup-x, 0px);
   }
 
-  @supports (top: attr(data-y px, 0px)) {
-    [data-slot="quick-actions"],
-    [data-slot="format-tools"] {
-      top: attr(data-y px, 0px);
-      left: attr(data-x px, 0px);
-      translate: none;
-    }
+  /*
+   * Leave the same 8px margin on each edge that place() uses. Long menus
+   * scroll within the visible viewport above a phone keyboard.
+   */
+  [data-slot="quick-actions"] {
+    max-height: calc(var(--viewport-height) - 1rem);
+  }
+
+  /*
+   * A select's list (SettingsSelect), sized in px by its fit(): at least as
+   * wide as its button (`--popup-min-width`) and 8rem, else as its longest
+   * label up to 20rem, and at most 18rem tall or the room on its side of the
+   * button (`--popup-room`). The auto edges undo a popover's own `inset: 0`.
+   */
+  [data-slot="settings-select-list"] {
+    right: auto;
+    bottom: auto;
+    width: max-content;
+    min-width: min(max(var(--popup-min-width, 0px), 8rem), 100vw - 1rem);
+    max-width: min(20rem, 100vw - 1rem);
+    max-height: min(18rem, var(--popup-room, 18rem));
+    scrollbar-color: var(--popover-active) transparent;
   }
 
   body {
@@ -1182,6 +2038,7 @@
     .bg-surface,
     .bg-surface-raised,
     .bg-surface-sunken,
+    .bg-popover,
     .bg-selected,
     .bg-bubble-self,
     .bg-bubble-other,
@@ -1236,6 +2093,16 @@
       outline-offset: -2px;
     }
 
+    /* In a select's list the check marks the chosen option. */
+    [data-slot="settings-select-list"] [aria-selected="true"] {
+      outline: none;
+    }
+
+    [data-slot="settings-select-list"] [data-active] {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
     [data-slot="button"][aria-pressed="true"] {
       forced-color-adjust: none;
       outline-color: Highlight;
@@ -1249,15 +2116,27 @@
     }
   }
 
-  /* Reduced motion. */
+  /*
+   * Reduced motion: every change is immediate. Durations are 0, not merely
+   * short: `transition-property` starts out as `all`, so any other duration
+   * would give every element a transition. The loading screen's late advice
+   * (boot.css) keeps its delay, which is a timer and not motion.
+   */
   @media (prefers-reduced-motion: reduce) {
     *,
     ::before,
     ::after {
-      animation-duration: 1ms !important;
+      animation-duration: 0s !important;
       animation-iteration-count: 1 !important;
-      transition-duration: 1ms !important;
+      transition-duration: 0s !important;
+      transition-delay: 0s !important;
       scroll-behavior: auto !important;
+    }
+
+    :not(.boot-slow),
+    ::before,
+    ::after {
+      animation-delay: 0s !important;
     }
 
     /* The search highlight holds still instead of fading. */
@@ -1266,5 +2145,19 @@
       box-shadow: inset 0 0 0 100vmax
         color-mix(in oklab, var(--primary) 9%, transparent);
     }
+  }
+}
+@utility organized-notice-progress {
+  animation: organized-notice-countdown 6s linear forwards;
+  transform-origin: left;
+}
+
+.organized-notice-progress[data-paused="true"] {
+  animation-play-state: paused;
+}
+
+@keyframes organized-notice-countdown {
+  to {
+    transform: scaleX(0);
   }
 }

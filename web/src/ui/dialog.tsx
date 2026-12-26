@@ -1,9 +1,17 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { XIcon } from "lucide-react";
-import type { ComponentProps, ReactNode } from "react";
+import { XIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react";
+import { useCallback, useLayoutEffect, useRef } from "react";
+import type {
+  ComponentProps,
+  KeyboardEvent,
+  PointerEvent,
+  ReactNode,
+} from "react";
 
 import { Button } from "./button";
 import { cn } from "./cn";
+import { useImageZoom } from "./useImageZoom";
+import { WindowDragStrip } from "./window-drag-strip";
 
 /**
  * Dialog root. Uncontrolled (`defaultOpen`) or controlled (`open` +
@@ -37,11 +45,18 @@ export type DialogContentProps = ComponentProps<
   closeLabel?: string;
 };
 
+export type BottomSheetContentProps = Omit<DialogContentProps, "closeLabel"> & {
+  /** Called when the user swipes down on the sheet's handle. */
+  onDismiss: () => void;
+};
+
 /**
  * The scrim in a portal. It is a plain element rather than
  * `DialogPrimitive.Overlay`, whose scroll lock injects `<style>` elements that
  * the engine's Content Security Policy refuses; tokens.css locks page
- * scrolling through this element's `data-slot` instead.
+ * scrolling through this element's `data-slot` instead. It covers the page's
+ * window drag strip, so it brings its own; a press there moves the window
+ * and never counts as one outside the dialog, which would dismiss it.
  */
 function DialogScrim({
   className,
@@ -60,6 +75,11 @@ function DialogScrim({
         )}
       >
         {children}
+        <WindowDragStrip
+          onPointerDown={(event) => {
+            event.stopPropagation();
+          }}
+        />
       </div>
     </DialogPrimitive.Portal>
   );
@@ -80,7 +100,8 @@ export function DialogContent({
   return (
     <DialogScrim
       className="
-        animate-fade-in overflow-y-auto overscroll-contain px-4 pt-4 safe-bottom
+        animate-fade-in overflow-y-auto overscroll-contain edge-top edge-bottom
+        px-4 pt-4 safe-bottom
       "
     >
       <DialogPrimitive.Content
@@ -105,7 +126,12 @@ export function DialogContent({
             variant="ghost"
             size="icon"
             aria-label={closeLabel}
-            className="absolute top-4 right-4"
+            // Larger on touch, so further out: the icon stays level with the
+            // title and in line with the content's edge.
+            className="
+              absolute top-4 right-4
+              pointer-coarse:top-2 pointer-coarse:right-2
+            "
           >
             <XIcon aria-hidden="true" className="size-4" />
           </Button>
@@ -116,11 +142,321 @@ export function DialogContent({
 }
 
 /**
+ * A bottom-anchored sheet with a draggable handle and Radix's normal
+ * Escape/backdrop dismissal. The handle alone captures pointer input, keeping
+ * the sheet body available for its own scrolling and controls.
+ */
+export function BottomSheetContent({
+  children,
+  className,
+  onDismiss,
+  ...props
+}: BottomSheetContentProps) {
+  const sheet = useRef<HTMLDivElement>(null);
+  const startY = useRef<number | null>(null);
+  // Chromium takes a flung swipe as a fling even where `touch-action` is
+  // none, and the next tap then only stops it, without a click. Canceling the
+  // swipe's moves prevents that; React's own touchmove listener is passive.
+  const handle = useCallback((element: HTMLDivElement) => {
+    const keepNextTap = (event: TouchEvent) => {
+      if (
+        startY.current !== null &&
+        event.touches.length === 1 &&
+        event.cancelable
+      ) {
+        event.preventDefault();
+      }
+    };
+    element.addEventListener("touchmove", keepNextTap, { passive: false });
+    return () => {
+      element.removeEventListener("touchmove", keepNextTap);
+    };
+  }, []);
+
+  const clearDrag = () => {
+    sheet.current?.style.removeProperty("translate");
+    sheet.current?.style.removeProperty("transition");
+  };
+
+  const startDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !event.isPrimary) {
+      return;
+    }
+    startY.current = event.clientY;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    sheet.current?.style.setProperty("transition", "none");
+  };
+
+  const moveDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (startY.current === null) {
+      return;
+    }
+    const distance = Math.max(0, event.clientY - startY.current);
+    sheet.current?.style.setProperty("translate", `0 ${String(distance)}px`);
+  };
+
+  const endDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (startY.current === null) {
+      return;
+    }
+    const distance = event.clientY - startY.current;
+    startY.current = null;
+    if (distance >= 56) {
+      onDismiss();
+    } else {
+      clearDrag();
+    }
+  };
+
+  const cancelDrag = () => {
+    if (startY.current === null) {
+      return;
+    }
+    startY.current = null;
+    clearDrag();
+  };
+
+  return (
+    <DialogScrim
+      className="
+        overflow-hidden edge-top edge-bottom
+        motion-safe:animate-fade-in
+      "
+    >
+      <DialogPrimitive.Content
+        ref={sheet}
+        data-slot="dialog-content"
+        data-variant="bottom-sheet"
+        className={cn(
+          `
+            relative z-modal mt-auto flex max-h-full min-h-0 w-full shrink-0
+            flex-col overflow-hidden rounded-t-2xl edge-right edge-left
+            bg-surface-raised safe-bottom text-foreground
+            motion-safe:animate-rise-in
+          `,
+          className,
+        )}
+        {...props}
+      >
+        <div
+          ref={handle}
+          aria-hidden="true"
+          className="
+            flex h-5 w-full shrink-0 touch-none items-center justify-center
+          "
+          onPointerDown={startDrag}
+          onPointerMove={moveDrag}
+          onPointerUp={endDrag}
+          onPointerCancel={cancelDrag}
+          onLostPointerCapture={cancelDrag}
+        >
+          <span className="h-1 w-10 rounded-full bg-muted-foreground/50" />
+        </div>
+        {children}
+      </DialogPrimitive.Content>
+    </DialogScrim>
+  );
+}
+
+type ImageDialogContentProps = Omit<
+  ComponentProps<typeof DialogPrimitive.Content>,
+  "className"
+> & {
+  /** The picture; while there is none, `children` stand in for it. */
+  src: string | undefined;
+  alt: string;
+  controls?: ReactNode;
+};
+
+/**
+ * An image over the dimmed page, without a frame: at its own size, or smaller
+ * to fit. A wheel, a pinch, the zoom buttons, and the +, - and 0 keys zoom it,
+ * and a drag moves it while enlarged. A tap on the picture or around it closes
+ * it. The buttons in `controls` float over it, clear of the safe areas, and do
+ * not close it; one without a position of its own stands in the middle. The
+ * focus starts on the dialog itself, so no button is marked and Enter or Space
+ * does not close it right away. Always include a `DialogTitle` and a
+ * `DialogDescription`, both `sr-only`.
+ */
+export function ImageDialogContent(props: ImageDialogContentProps) {
+  return (
+    <DialogScrim className="animate-fade-in edge-bottom bg-image-overlay">
+      <ImageDialogPanel {...props} />
+    </DialogScrim>
+  );
+}
+
+/** A button that stays readable over any picture. */
+const FLOATING = `
+  bg-monitor/60 text-monitor-foreground
+  hover:bg-monitor/80 hover:text-monitor-foreground
+  focus-visible:inset-ring-2 focus-visible:inset-ring-monitor-foreground
+  focus-visible:outline-transparent
+  active:bg-monitor active:text-monitor-foreground
+  aria-disabled:cursor-not-allowed aria-disabled:opacity-50
+`;
+
+/** Mounted only while the dialog is open, so each opening starts unzoomed. */
+function ImageDialogPanel({
+  src,
+  alt,
+  children,
+  controls,
+  onKeyDown,
+  ...props
+}: ImageDialogContentProps) {
+  const close = useRef<HTMLButtonElement>(null);
+  const { stage, image, zoomIn, zoomOut, reset, canZoomIn, canZoomOut } =
+    useImageZoom(src);
+
+  // Two images of one message can be the same file, so the same `src`.
+  useLayoutEffect(() => {
+    reset();
+  }, [alt, reset]);
+
+  const zoomByKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    onKeyDown?.(event);
+    if (
+      src === undefined ||
+      event.defaultPrevented ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey
+    ) {
+      return;
+    }
+    // On many layouts = is the + key without Shift.
+    switch (event.key) {
+      case "+":
+      case "=":
+        zoomIn();
+        break;
+      case "-":
+        zoomOut();
+        break;
+      case "0":
+        reset();
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+  };
+
+  return (
+    <DialogPrimitive.Content
+      data-slot="dialog-content"
+      data-variant="image-preview"
+      className="
+        absolute inset-0 z-modal text-monitor-foreground
+        focus-visible:outline-none
+      "
+      onKeyDown={zoomByKey}
+      onOpenAutoFocus={(event) => {
+        event.preventDefault();
+        const panel = event.currentTarget;
+        if (panel instanceof HTMLElement) {
+          panel.focus({ preventScroll: true });
+        }
+      }}
+      {...props}
+    >
+      {/* Beside the controls, not around them: a press that slides off one
+          of them onto the picture does not close it either. */}
+      <div
+        {...stage}
+        className={cn(
+          `
+            absolute inset-0 flex touch-none items-center justify-center
+            overflow-clip select-none
+          `,
+          canZoomOut
+            ? `
+              cursor-grab
+              active:cursor-grabbing
+            `
+            : "cursor-pointer",
+        )}
+        onClick={(event) => {
+          if (!event.defaultPrevented) {
+            close.current?.click();
+          }
+        }}
+      >
+        {children}
+        {src === undefined ? null : (
+          <img
+            key={src}
+            ref={image}
+            src={src}
+            alt={alt}
+            draggable={false}
+            className="image-fit"
+          />
+        )}
+      </div>
+      <div
+        className="
+          pointer-events-none absolute inset-0 flex items-center justify-center
+          edge-top edge-right edge-left
+          *:pointer-events-auto
+        "
+      >
+        {controls}
+        {/* Close comes first for the keyboard, and stands in the corner. */}
+        <div
+          className="
+            absolute top-4 right-4 flex flex-row-reverse gap-1
+            pointer-coarse:top-2 pointer-coarse:right-2
+          "
+        >
+          <DialogPrimitive.Close ref={close} asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Close"
+              className={cn(FLOATING)}
+            >
+              <XIcon aria-hidden="true" className="size-5" />
+            </Button>
+          </DialogPrimitive.Close>
+          {src === undefined ? null : (
+            <>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Zoom in"
+                aria-disabled={!canZoomIn || undefined}
+                onClick={zoomIn}
+                className={cn(FLOATING)}
+              >
+                <ZoomInIcon aria-hidden="true" className="size-5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Zoom out"
+                aria-disabled={!canZoomOut || undefined}
+                onClick={zoomOut}
+                className={cn(FLOATING)}
+              >
+                <ZoomOutIcon aria-hidden="true" className="size-5" />
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+    </DialogPrimitive.Content>
+  );
+}
+
+/**
  * The Settings window variant of the dialog panel, used only by
  * `SettingsShell`: 960×680 within 92% of the viewport width and 88% of its
- * height from `md` up, and a full-screen sheet that clears the safe areas
- * below `md`. It does not scroll itself; its panes do. It has no built-in
- * close button, because the shell places one per layout.
+ * height from `md` up, and a full-screen sheet below `md`, whose panes clear
+ * the safe areas themselves so that their colors reach the screen's edges. It
+ * does not scroll itself; its panes do. It has no built-in close button,
+ * because the shell places one per layout.
  */
 export function SettingsDialogContent({
   children,
@@ -130,7 +466,7 @@ export function SettingsDialogContent({
     <DialogScrim
       className="
         animate-fade-in overflow-hidden
-        md:p-4
+        md:edge-bottom md:p-4
       "
     >
       <DialogPrimitive.Content
@@ -139,7 +475,6 @@ export function SettingsDialogContent({
         className="
           relative z-modal flex app-viewport w-full min-w-0 animate-fade-in
           flex-col overflow-hidden bg-background text-foreground
-          max-md:safe-inset
           md:m-auto md:settings-window md:animate-dialog-in md:rounded-2xl
           md:shadow-md
         "
@@ -151,11 +486,22 @@ export function SettingsDialogContent({
   );
 }
 
+/**
+ * The title and description, clear of the close button. On a phone only the
+ * first of them, the title, is beside it; the rest takes the whole width.
+ */
 export function DialogHeader({ className, ...props }: ComponentProps<"div">) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn("flex flex-col gap-1 pr-10", className)}
+      className={cn(
+        `
+          flex flex-col gap-1
+          max-sm:*:first:pr-10
+          sm:pr-10
+        `,
+        className,
+      )}
       {...props}
     />
   );

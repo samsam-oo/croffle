@@ -55,6 +55,23 @@ export const buttonVariants = cva(
         `,
       },
     },
+    compoundVariants: [
+      {
+        size: "icon",
+        className: `
+          button-press
+          motion-safe:not-aria-disabled:active:scale-95
+        `,
+      },
+      {
+        variant: ["default", "secondary", "outline", "destructive"],
+        size: ["sm", "md"],
+        className: `
+          button-press
+          motion-safe:not-aria-disabled:active:press-sink
+        `,
+      },
+    ],
     defaultVariants: {
       variant: "default",
       size: "md",
@@ -69,6 +86,8 @@ export type ButtonProps = ComponentProps<"button"> &
  * A button. `type` defaults to "button"; icon-only buttons (`size="icon"`)
  * are round and need an `aria-label`; text buttons are softly squared.
  * Touch has no hover, so every variant also answers a press (`active:`).
+ * Icon buttons also shrink a little under it and filled text buttons sink;
+ * ghost text buttons, which make up list rows and drag handles, stay still.
  * Toggle buttons (with `aria-pressed`) change color
  * without a transition: fading between the inverted pressed fill and the
  * plain one passes through unreadable label/fill pairs.

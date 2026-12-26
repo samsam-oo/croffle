@@ -16,9 +16,9 @@ const GAP = 8;
  * over it, flipping where it would overflow the visible viewport: the part
  * of the layout viewport on screen, above an iOS keyboard and within a pinch
  * zoom (the whole window without the Visual Viewport API). Pointer
- * coordinates have no token, so the offsets go out as `data-x`/`data-y` for
- * the placed-popup slot rule in tokens.css to read with typed `attr()`; no
- * inline style is written.
+ * coordinates have no token, so the offsets go out in px in the CSS variables
+ * `--popup-x`/`--popup-y`, read by the placed-popup slot rule in tokens.css.
+ * Typed `attr()` would not do: not every browser engine supports it.
  */
 export function place(popup: HTMLElement, anchor: Anchor, above = false) {
   // `visualViewport` is undefined, despite its type, without the API.
@@ -46,6 +46,6 @@ export function place(popup: HTMLElement, anchor: Anchor, above = false) {
       : anchor.bottom;
   const x = Math.max(start + EDGE, Math.min(left, end - w - EDGE));
   const y = Math.max(ceiling + EDGE, Math.min(top, floor - h - EDGE));
-  popup.dataset["x"] = String(x);
-  popup.dataset["y"] = String(y);
+  popup.style.setProperty("--popup-x", `${String(x)}px`);
+  popup.style.setProperty("--popup-y", `${String(y)}px`);
 }
