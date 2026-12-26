@@ -1,5 +1,10 @@
 import { create } from "@bufbuild/protobuf";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { EventSchema } from "../generated/croffle/v1/envelope_pb";
 import { participantsOf, recipientsOf } from "../features/chat/mention";
@@ -17,6 +22,8 @@ import {
 } from "../features/connection";
 import { RequestError } from "../features/connection/http";
 import { MAX_TITLE_CHARS, checkChange } from "../features/connection/tree";
+import { addBotAi } from "./ai";
+import { MANAGED, MANAGER, connectManaged, type ManagedChats } from "./manage";
 
 /**
  * Design preview only: static, made-up bots, nodes, devices, chat tree, and
@@ -74,7 +81,7 @@ const FOLDERS: readonly ChatFolder[] = [
 /**
  * Every bot's primary chat, Sage's still unused, then the rest: two pinned
  * ones, an archived one, one titled by its first message, those with several
- * bots, and loose ones for Organize to file.
+ * bots, loose ones for Organize to file, and one per change of `MANAGED`.
  */
 const CHATS: readonly ChatRoom[] = [
   ...[1, 2, 3, 4, 5].map((id) => room(id, id, PRIMARY_TITLE)),
@@ -90,10 +97,12 @@ const CHATS: readonly ChatRoom[] = [
   room(15, 2, "Beta feedback", { members: LAUNCH_BOTS, folderId: 2 }),
   room(16, 6, PRIMARY_TITLE),
   room(17, 5, "Newsletter outline"),
+  ...MANAGED.map(({ id, title }) => room(id, MANAGER, title)),
 ];
 
 /** Every chat and folder as last arranged. */
 const ORDER: readonly ChatRoot[] = [
+  ...MANAGED.map(({ id }) => ({ kind: "chat" as const, id })),
   { kind: "chat", id: 13 },
   { kind: "chat", id: 9 },
   { kind: "folder", id: 1 },
@@ -113,7 +122,9 @@ const FILING: readonly (readonly [title: string, chats: readonly number[]])[] =
   ];
 
 type Draft = Pick<ChatEvent, "kind" | "sessionId"> &
-  Partial<Pick<ChatEvent, "text" | "actorId" | "approvalId" | "botId">>;
+  Partial<
+    Pick<ChatEvent, "text" | "actorId" | "approvalId" | "botId" | "createdAtMs">
+  >;
 
 /** Appends events; each answers as its chat's owner or lead unless it names its bot. */
 function append(
@@ -433,14 +444,50 @@ function openTurn(events: readonly ChatEvent[], sessionId: bigint): number {
   return events[index]?.kind === "ai_started" ? index : -1;
 }
 
+/** Whether `id` is an approval of `MANAGED`, and so also its chat. */
+function isManaged(id: bigint): boolean {
+  return MANAGED.some((managed) => managed.id === Number(id));
+}
+
+/** Whether approval `id` of `MANAGED` still waits, its turn open. */
+function isWaiting(events: readonly ChatEvent[], id: bigint): boolean {
+  return (
+    isManaged(id) &&
+    openTurn(events, id) !== -1 &&
+    events.findLast((event) => event.approvalId === id)?.kind ===
+      "approval_requested"
+  );
+}
+
 type Line = readonly [
   kind: string,
   text?: string,
   actorId?: bigint,
-  botId?: bigint,
+  botId?: bigint | undefined,
+  /** Milliseconds after the line before; a second when left out. */
+  after?: number,
 ];
 
+/** A tool call the engine logged, and its result `ms` later. */
+function step(action: string, ms: number, result = "ok"): readonly Line[] {
+  return [
+    ["ai_tool", action],
+    ["result", result, SELF, undefined, ms],
+  ];
+}
+
+/** When the first line of every scripted chat was logged. */
+const SCRIPTED = LOADED - 10 * MINUTE;
+
 const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
+  ...MANAGED.map(({ id, ask, request }): readonly [bigint, readonly Line[]] => [
+    BigInt(id),
+    [
+      ["user", ask],
+      ["ai_started"],
+      ["approval_requested", `/manage ${request.op}`],
+    ],
+  ]),
   [
     8n,
     [
@@ -567,19 +614,43 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
   [
     3n,
     [
-      ["user", "Did the logs rotate last night?"],
+      ["user", "Remember to give me disk sizes in GB."],
       ["ai_started"],
-      ["ai_tool", "/schedule now"],
-      ["result", "ok"],
-      ["ai_tool", "/run@2 ls logs"],
-      ["result", "app.log\napp.log.1.gz"],
-      ["assistant", "Yes, last night's log is rotated and compressed."],
+      ...step('/doc context {"scope":"context"}', 38),
+      ...step('/memory read {"scope":"soul"}', 17),
+      ...step('/memory read {"scope":"user"}', 24),
+      ...step('/memory edit {"scope":"user"}', 61),
+      ...step('/memory read {"scope":"memory"}', 19),
+      ...step('/memory edit {"scope":"thread"}', 45),
+      ["assistant", "Got it, I'll give you disk sizes in GB."],
+      ["user", "Any mail about the disk upgrade?"],
+      ["ai_started"],
+      ...step("/mcp list", 142),
+      ...step('/mcp tools {"service":"Gmail","page":1}', 820),
+      ...step('/mcp tools {"service":"Gmail","page":2}', 640),
+      ...step(
+        '/mcp call {"service":"Gmail","tool":"GMAIL_FETCH_EMAILS"}',
+        2340,
+      ),
+      ...step(
+        '/mcp call {"service":"Gmail","tool":"GMAIL_GET_ATTACHMENT"}',
+        1180,
+        "MCP tool failed",
+      ),
+      ...step(
+        '/browser open {"host":"example.com"}',
+        1920,
+        "Browser action done",
+      ),
+      ...step("/shell status", 95, "Command succeeded"),
+      [
+        "assistant",
+        "Yes, the new disk arrives Friday. I couldn't open the attached invoice.",
+      ],
       ["user", "How much disk is left?"],
       ["ai_started"],
-      ["ai_tool", "/nodes list"],
-      ["result", "ok"],
-      ["ai_tool", "/nodes capabilities"],
-      ["result", "ok"],
+      ...step("/nodes list", 31),
+      ...step("/nodes capabilities", 212),
       ["ai_tool", "/run@2 df -h /"],
     ],
   ],
@@ -644,11 +715,13 @@ interface Demo
 
 /**
  * Juniper waits on approval 1; Maple replies; Atlas runs a tool; Wren is
- * done; Quill failed; Sage has no message yet. Three tool calls in a row,
- * which the chat groups, show running in Atlas, done in Wren, and with a
- * failure in Quill; shorter runs stay apart in Juniper, Atlas, and Wren.
- * Juniper's pinned Weekly report
- * waits for a choice of Gmail accounts (see `HELD` and api.ts).
+ * done; Quill failed; Sage has no message yet. Every run of tool calls shows
+ * under its count: three show running in Atlas, done in Wren, and with a
+ * failure in Quill; a single call shows in Juniper and Wren. Atlas also has
+ * a run that reads and updates each kind of memory, and one that pages
+ * through Gmail's tools, calls two, and opens a site. Juniper's pinned
+ * Weekly report waits for a choice of Gmail accounts (see `HELD` and
+ * api.ts), and each chat of `MANAGED` for its change to be approved.
  */
 const DEMO: Demo = {
   bots: [
@@ -668,10 +741,23 @@ const DEMO: Demo = {
   nodes: [
     {
       id: 2,
-      scopes: 7,
-      effective: 7,
+      scopes: 23,
+      effective: 23,
+      supported: 31,
+      bot_ids: null,
       online: true,
       hostname: "studio-mac.local",
+    },
+    // Allowed MCP, for two bots, but switched off.
+    {
+      id: 7,
+      scopes: 17,
+      effective: 0,
+      supported: 31,
+      bot_ids: [1, 3],
+      online: false,
+      name: "Build box",
+      hostname: "build-box.local",
     },
   ],
   // Addresses are documentation ranges only (RFC 5737, RFC 3849).
@@ -722,6 +808,27 @@ const DEMO: Demo = {
       client: "Firefox on Linux",
       last_connected_at: null,
     },
+    // The node that is switched off.
+    {
+      id: 7,
+      kind: "node",
+      paired_at: LOADED - 12 * DAY,
+      last_ip: "198.51.100.41",
+      client: null,
+      last_connected_at: LOADED - 2 * DAY,
+      name: "Build box",
+      hostname: "build-box.local",
+      linked_device_id: 10,
+    },
+    // The Mac app that set that node up on its computer.
+    {
+      id: 10,
+      kind: "device",
+      paired_at: LOADED - 13 * DAY,
+      last_ip: "198.51.100.41",
+      client: "Safari on macOS",
+      last_connected_at: LOADED - 2 * DAY,
+    },
     // A phone last seen a few days ago.
     {
       id: 9,
@@ -732,22 +839,30 @@ const DEMO: Demo = {
       last_connected_at: LOADED - 3 * DAY,
     },
   ],
-  events: SCRIPT.reduce<readonly ChatEvent[]>(
-    (events, [sessionId, lines]) =>
-      append(
-        events,
-        lines.map(([kind, text = "", actorId = SELF, botId]) => ({
+  events: SCRIPT.reduce<readonly ChatEvent[]>((events, [sessionId, lines]) => {
+    let time = SCRIPTED;
+    return append(
+      events,
+      lines.map(([kind, text = "", actorId = SELF, botId, after = 1000]) => {
+        time += after;
+        return {
           kind,
           sessionId,
           text,
           actorId,
-          approvalId: kind === "approval_requested" ? 1n : 0n,
+          approvalId:
+            kind !== "approval_requested"
+              ? 0n
+              : isManaged(sessionId)
+                ? sessionId
+                : 1n,
+          createdAtMs: BigInt(time),
           ...(botId === undefined ? {} : { botId }),
-        })),
-        CHATS,
-      ),
-    [],
-  ),
+        };
+      }),
+      CHATS,
+    );
+  }, []),
 };
 
 /** The turn of the Weekly report chat that needs an account chosen. */
@@ -775,7 +890,55 @@ function createDemo() {
   const reset = () => {
     update(DEMO);
   };
+  /**
+   * The answers to follow-ups sent during the open turn, for when it ends:
+   * in order, each turn naming the message it answers.
+   */
+  const queued = (sessionId: bigint): readonly Draft[] => {
+    const chat = state.chats.find((known) => known.id === Number(sessionId));
+    const open = openTurn(state.events, sessionId);
+    if (open === -1) return [];
+    return state.events
+      .slice(open + 1)
+      .filter((event) => event.sessionId === sessionId && event.kind === "user")
+      .flatMap((event) =>
+        answers(
+          sessionId,
+          event.cursor,
+          (chat === undefined
+            ? null
+            : addressees(chat, state.bots, event.text)) ?? [event.botId],
+        ),
+      );
+  };
+  const managed: ManagedChats = {
+    waiting: (id) => isWaiting(state.events, BigInt(id)),
+    settle: (id, error) => {
+      const sessionId = BigInt(id);
+      const change = MANAGED.find((known) => known.id === id);
+      if (change === undefined || !isWaiting(state.events, sessionId)) return;
+      add([
+        { kind: "approval_approved", sessionId, approvalId: sessionId },
+        {
+          kind: error === null ? "result" : "error",
+          sessionId,
+          approvalId: sessionId,
+          text: error ?? "ok",
+        },
+        {
+          kind: "assistant",
+          sessionId,
+          text:
+            error === null
+              ? change.done
+              : "That didn't work, so nothing was changed.",
+        },
+        ...queued(sessionId),
+      ]);
+    },
+  };
   return {
+    managed,
     get: () => state,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
@@ -810,6 +973,21 @@ function createDemo() {
         return true;
       },
       decide: (approvalId, approve) => {
+        if (isManaged(approvalId)) {
+          // As in the engine, only `/api/manage` approves one of these.
+          if (approve || !isWaiting(state.events, approvalId)) return;
+          const sessionId = approvalId;
+          add([
+            { kind: "approval_denied", sessionId, approvalId },
+            {
+              kind: "assistant",
+              sessionId,
+              text: "Okay, I left everything as it was.",
+            },
+            ...queued(sessionId),
+          ]);
+          return;
+        }
         const sessionId = state.events.find(
           (event) => event.approvalId === approvalId,
         )?.sessionId;
@@ -837,48 +1015,41 @@ function createDemo() {
         const last = state.events.findLast(
           (event) => event.sessionId === sessionId,
         );
-        // Follow-ups sent during the turn are answered next, in order, each
-        // turn naming the message it answers.
-        const chat = state.chats.find(
-          (known) => known.id === Number(sessionId),
-        );
-        const open = openTurn(state.events, sessionId);
-        const queued =
-          open === -1
-            ? []
-            : state.events
-                .slice(open + 1)
-                .filter(
-                  (event) =>
-                    event.sessionId === sessionId && event.kind === "user",
-                );
         add([
           ...(last?.kind === "ai_tool"
             ? [{ kind: "error", sessionId, text: "unavailable" }]
             : []),
           { kind: "ai_cancelled", sessionId },
-          ...queued.flatMap((event) =>
-            answers(
-              sessionId,
-              event.cursor,
-              (chat === undefined
-                ? null
-                : addressees(chat, state.bots, event.text)) ?? [event.botId],
-            ),
-          ),
+          ...(isWaiting(state.events, sessionId)
+            ? [
+                {
+                  kind: "approval_denied",
+                  sessionId,
+                  approvalId: sessionId,
+                  text: "expired",
+                },
+              ]
+            : []),
+          ...queued(sessionId),
         ]);
         return Promise.resolve(true);
       },
-      grant: (nodeId, scopes) => {
+      grant: (nodeId, scopes, botIds) => {
         update({
           ...state,
           nodes: state.nodes.map((node) =>
-            // It offers everything but a browser.
+            // An online one offers everything but a browser.
             node.id === nodeId
-              ? { ...node, scopes, effective: scopes & 7 }
+              ? {
+                  ...node,
+                  scopes,
+                  effective: node.online ? scopes & 23 : 0,
+                  ...(botIds === undefined ? {} : { bot_ids: botIds }),
+                }
               : node,
           ),
         });
+        return Promise.resolve(true);
       },
       renameNode: (nodeId, name) => {
         const renamed = <T extends { id: number; name?: string }>(entry: T) => {
@@ -901,15 +1072,21 @@ function createDemo() {
           reset();
           return;
         }
+        const linked = state.devices.find(
+          (device) => device.linked_device_id === id,
+        );
+        const left = (entry: { readonly id: number }) =>
+          entry.id !== id && entry.id !== linked?.id;
         update({
           ...state,
-          nodes: state.nodes.filter((node) => node.id !== id),
-          devices: state.devices.filter((device) => device.id !== id),
+          nodes: state.nodes.filter(left),
+          devices: state.devices.filter(left),
         });
       },
-      createBot: (name, onCreated) => {
+      createBot: (name, onCreated, ai) => {
         const id = nextId(state.bots);
         const session = nextId(state.chats);
+        addBotAi(id, ai);
         update({
           ...state,
           bots: [...state.bots, { id, name, sessionId: BigInt(session) }],
@@ -918,17 +1095,21 @@ function createDemo() {
         });
         onCreated(BigInt(session));
       },
-      changeTree: (change) => {
-        const checked = checkChange(change);
-        const applied =
-          checked === null ? "invalid" : applyChange(state, checked);
-        if (typeof applied === "string") {
-          return Promise.reject(
-            new RequestError(applied === "conflict" ? 409 : 400, applied),
-          );
+      changeTree: (...changes) => {
+        let id = 0;
+        for (const change of changes) {
+          const checked = checkChange(change);
+          const applied =
+            checked === null ? "invalid" : applyChange(state, checked);
+          if (typeof applied === "string") {
+            return Promise.reject(
+              new RequestError(applied === "conflict" ? 409 : 400, applied),
+            );
+          }
+          if (applied.demo !== state) update(applied.demo);
+          id = applied.id;
         }
-        if (applied.demo !== state) update(applied.demo);
-        return Promise.resolve(applied.id);
+        return Promise.resolve(id);
       },
     } satisfies Partial<Engine>,
   };
@@ -938,12 +1119,17 @@ function createDemo() {
 export function useFixtureEngine(): Engine {
   const [demo] = useState(createDemo);
   const state = useSyncExternalStore(demo.subscribe, demo.get);
+  // Before any effect of the chat shown, which reads its approval's request
+  // at once and takes a refusal for its end.
+  useLayoutEffect(() => connectManaged(demo.managed), [demo]);
 
   return useMemo(
     () => ({
       ...demo.actions,
       bots: state.bots,
       nodes: state.nodes,
+      // Its live view would open a real socket; the preview has no sample.
+      defaultBrowser: false,
       devices: state.devices,
       events: state.events,
       tree: readTree(state),
