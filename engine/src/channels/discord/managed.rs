@@ -32,8 +32,8 @@ use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
 use super::{
-    GATEWAY, HANDSHAKE, Handler, Link, MAX_INCOMING_CHARS, MAX_SAY_CHARS, Session, TEXT_TYPES,
-    reaction, snowflake,
+    GATEWAY, HANDSHAKE, Handler, Link, MAX_INCOMING_CHARS, MAX_SAY_CHARS, Session, Sessions,
+    TEXT_TYPES, reaction, snowflake,
 };
 use crate::ai::catalog::invisible;
 use crate::channels::commands::Operation;
@@ -80,11 +80,10 @@ const WHOLE: [&str; 6] = [
 
 static CLIENT: LazyLock<Result<reqwest::Client, Fault>> = LazyLock::new(outbound::client);
 
-/// Sessions to resume, by connection ID with its revision; see [`Kept`].
-static SESSIONS: Mutex<BTreeMap<String, (i64, Session)>> = Mutex::new(BTreeMap::new());
-
-fn sessions() -> MutexGuard<'static, BTreeMap<String, (i64, Session)>> {
-    SESSIONS.lock().unwrap_or_else(PoisonError::into_inner)
+impl Sessions {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, (i64, Session)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 fn link(s: &Secrets) -> Result<Link, Fault> {
@@ -130,13 +129,14 @@ pub(crate) async fn listen(state: &AppState, c: &Connection, s: &Secrets) -> Res
         state,
         intake: Intake::new(&link, c),
     };
-    let mut kept = Kept::take(c);
+    let mut kept = Kept::take(&state.channels.managed.sessions, c);
     link.run(&live, &mut kept.session).await
 }
 
-/// The session of `c` while it runs, put back into [`SESSIONS`] when it
+/// The session of `c` while it runs, put back into [`Sessions`] when it
 /// ends, also by the abort that follows a changed configuration.
 struct Kept<'a> {
+    sessions: &'a Sessions,
     c: &'a Connection,
     session: Option<Session>,
 }
@@ -145,19 +145,26 @@ impl<'a> Kept<'a> {
     /// Takes the session of this revision or the one before. With more
     /// changes in between `c` may have been disabled for a while, and what
     /// was written then must not be replayed.
-    fn take(c: &'a Connection) -> Self {
-        let session = sessions()
+    fn take(sessions: &'a Sessions, c: &'a Connection) -> Self {
+        let session = sessions
+            .lock()
             .remove(&c.id)
             .filter(|(revision, _)| c.revision - revision <= 1)
             .map(|(_, session)| session);
-        Self { c, session }
+        Self {
+            sessions,
+            c,
+            session,
+        }
     }
 }
 
 impl Drop for Kept<'_> {
     fn drop(&mut self) {
         if let Some(session) = self.session.take() {
-            sessions().insert(self.c.id.clone(), (self.c.revision, session));
+            self.sessions
+                .lock()
+                .insert(self.c.id.clone(), (self.c.revision, session));
         }
     }
 }
@@ -174,7 +181,7 @@ impl Handler for Live<'_> {
         if user != c.identity {
             return Err(Fault::Forbidden);
         }
-        runtime::connected(&c.id);
+        runtime::connected(self.state, &c.id);
         Ok(())
     }
 
@@ -2020,7 +2027,8 @@ pub(super) mod tests {
     fn a_session_outlives_one_change_only() {
         let mut c = connection();
         c.id = "e".repeat(32);
-        let mut kept = Kept::take(&c);
+        let sessions = Sessions::default();
+        let mut kept = Kept::take(&sessions, &c);
         assert!(kept.session.is_none());
         kept.session = Some(Session {
             id: "session-1".into(),
@@ -2031,7 +2039,11 @@ pub(super) mod tests {
         drop(kept);
         for (revision, resumed) in [(1, true), (2, true), (4, false), (4, false)] {
             c.revision = revision;
-            assert_eq!(Kept::take(&c).session.is_some(), resumed, "{revision}");
+            assert_eq!(
+                Kept::take(&sessions, &c).session.is_some(),
+                resumed,
+                "{revision}"
+            );
         }
     }
 

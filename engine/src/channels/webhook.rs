@@ -124,12 +124,19 @@ async fn deliver(
     body: &[u8],
 ) -> Result<(), Fault> {
     let signature = signature(headers).ok_or(Fault::Unauthorized)?;
+    let member = crate::accounts::routing::member(state, id).await?;
+    let state = member.as_ref().unwrap_or(state);
     let hook = match registry::get(&state.pool, id).await {
         Ok(hook) if hook.config.provider == "incoming" => hook,
         Err(Fault::Unavailable) => return Err(Fault::Unavailable),
         _ => return Err(Fault::Unauthorized),
     };
-    verify(&registry::secrets(&hook)?.token, body, &signature)?;
+    verify(
+        &registry::secrets(&state.pool, &hook)?.token,
+        body,
+        &signature,
+    )?;
+    state.auth.active().await?;
     let message = Incoming {
         id: delivery(headers).ok_or(Fault::Invalid)?.to_owned(),
         room: "hook".to_owned(),

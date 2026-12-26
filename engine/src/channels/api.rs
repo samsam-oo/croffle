@@ -169,7 +169,7 @@ async fn overview(state: &AppState) -> Result<Overview, Fault> {
         .await?
         .into_iter()
         .map(|connection| Listed {
-            status: runtime::status(&connection.id),
+            status: runtime::status(state, &connection.id),
             connection,
         })
         .collect();

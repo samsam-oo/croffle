@@ -57,12 +57,14 @@ pub mod telegram;
 pub(crate) mod testing;
 pub(crate) mod webhook;
 
+use std::collections::HashMap;
 use std::ffi::OsString;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use croffle_proto::{MAX_CHAT_TEXT_BYTES, v1};
 use sqlx::PgPool;
+use tokio::task::JoinSet;
 
 use crate::Fault;
 use crate::auth::{Auth, Kind};
@@ -134,12 +136,26 @@ pub trait Adapter: Send + Sync {
 pub struct Channels {
     sponsor: i64,
     adapters: Vec<Arc<dyn Adapter>>,
+    managed: Arc<Managed>,
+}
+
+/// Shared by clones of one workspace, never by other local accounts.
+#[derive(Default)]
+struct Managed {
+    live: Mutex<HashMap<String, runtime::Live>>,
+    sessions: discord::Sessions,
+    stops: Mutex<slack::stop::Turns>,
 }
 
 impl Channels {
     /// Channels enabled by the process environment and the `channels`
     /// setting; see [`Channels::configured_from`].
     pub async fn configured(pool: &PgPool, client: reqwest::Client) -> Result<Self, Fault> {
+        // Environment credentials and the numeric sponsor belong to the
+        // original workspace alone. Others use their managed connections.
+        if crate::accounts::member_id(pool).is_some() {
+            return Ok(Self::default());
+        }
         Self::configured_from(pool, client, |name| std::env::var_os(name)).await
     }
 
@@ -230,7 +246,11 @@ impl Channels {
             }
             seen.push(platform);
         }
-        Ok(Self { sponsor, adapters })
+        Ok(Self {
+            sponsor,
+            adapters,
+            managed: Arc::default(),
+        })
     }
 
     /// The linked room of `platform`, or `None` when it is not enabled.
@@ -242,10 +262,17 @@ impl Channels {
     /// with a backoff from [`MIN_BACKOFF`] to [`MAX_BACKOFF`], and the
     /// managed connections. Call once.
     pub fn start(&self, state: AppState) {
+        let mut tasks = JoinSet::new();
+        self.workers(state, &mut tasks);
+        tasks.detach_all();
+    }
+
+    /// Keep all readers under the lifetime of their workspace.
+    pub(crate) fn workers(&self, state: AppState, tasks: &mut JoinSet<()>) {
         for adapter in &self.adapters {
-            tokio::spawn(run(state.clone(), self.sponsor, Arc::clone(adapter)));
+            tasks.spawn(run(state.clone(), self.sponsor, Arc::clone(adapter)));
         }
-        runtime::start(state);
+        tasks.spawn(runtime::supervise(state));
     }
 
     /// Sends a `/say` or `/react` command of an AI turn for active device

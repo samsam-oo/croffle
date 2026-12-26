@@ -681,7 +681,7 @@ async fn respond(
         }
     };
     // Before anything shows that there is something to stop.
-    let mut stop = stop::listen(c, m, thread);
+    let mut stop = stop::listen(&state.channels, c, m, thread);
     let typing = Typing::start(pool, c, m, rules, thread);
     mark(pool, c, m, "react", &rules.processing).await;
     let source = Source {

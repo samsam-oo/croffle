@@ -31,7 +31,7 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use croffle_proto::MAX_CHAT_TEXT_BYTES;
@@ -46,7 +46,7 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 
 use super::policy::{self, Incoming};
 use super::registry::{self, Connection};
-use super::{MAX_BACKOFF, MIN_BACKOFF, STABLE, conversation, discord, slack};
+use super::{MAX_BACKOFF, MIN_BACKOFF, Managed, STABLE, conversation, discord, slack};
 use crate::http::AppState;
 use crate::{Fault, guard};
 
@@ -75,7 +75,7 @@ const DISABLED: &str = "disabled";
 const ERROR: &str = "error";
 
 /// What the rest of the engine sees of a running connection.
-struct Live {
+pub(super) struct Live {
     status: &'static str,
     /// Wakes the worker after a message was stored.
     wake: Arc<Notify>,
@@ -87,35 +87,33 @@ struct Live {
     moving: Arc<sync::Mutex<()>>,
 }
 
-/// The running connections by ID; IDs are random and never reused.
-static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Mutex::default);
-
-fn live() -> MutexGuard<'static, HashMap<String, Live>> {
-    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
+fn live(managed: &Managed) -> MutexGuard<'_, HashMap<String, Live>> {
+    managed.live.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn set(id: &str, status: &'static str) {
-    if let Some(live) = live().get_mut(id) {
+fn set(state: &AppState, id: &str, status: &'static str) {
+    if let Some(live) = live(&state.channels.managed).get_mut(id) {
         live.status = status;
     }
 }
 
-/// Names the message connection `.0` answers until this is dropped, also by
+/// Names the message a connection answers until this is dropped, also by
 /// the abort that follows a change.
-struct Answering<'a>(&'a str);
+struct Answering<'a>(&'a Managed, &'a str);
 
 impl<'a> Answering<'a> {
-    fn start(id: &'a str, m: Arc<Incoming>) -> Self {
-        if let Some(live) = live().get_mut(id) {
+    fn start(state: &'a AppState, id: &'a str, m: Arc<Incoming>) -> Self {
+        let managed = &state.channels.managed;
+        if let Some(live) = live(managed).get_mut(id) {
             live.answering = Some(m);
         }
-        Self(id)
+        Self(managed, id)
     }
 }
 
 impl Drop for Answering<'_> {
     fn drop(&mut self) {
-        if let Some(live) = live().get_mut(self.0) {
+        if let Some(live) = live(self.0).get_mut(self.1) {
             live.answering = None;
         }
     }
@@ -124,24 +122,20 @@ impl Drop for Answering<'_> {
 /// `connecting`, `connected`, `disconnected` (will retry), `error` (will
 /// retry, but the provider or the stored secrets refused), or `disabled`,
 /// also for a connection whose sponsor was revoked or that does not exist.
-pub(crate) fn status(id: &str) -> String {
-    live()
+pub(crate) fn status(state: &AppState, id: &str) -> String {
+    live(&state.channels.managed)
         .get(id)
         .map_or(DISABLED, |live| live.status)
         .to_owned()
 }
 
 /// Marks the provider session of `id` as established.
-pub(crate) fn connected(id: &str) {
-    set(id, CONNECTED);
+pub(crate) fn connected(state: &AppState, id: &str) {
+    set(state, id, CONNECTED);
 }
 
-/// Starts the supervisor, which runs until the engine stops. Call once.
-pub(crate) fn start(state: AppState) {
-    tokio::spawn(supervise(state));
-}
-
-async fn supervise(state: AppState) {
+/// Runs until the workspace stops. Call once.
+pub(super) async fn supervise(state: AppState) {
     let mut wake = state.events.subscribe();
     let mut tick = time::interval(REFRESH);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -186,8 +180,19 @@ async fn changed(pool: &PgPool, seen: &mut i64) -> Result<bool, Fault> {
 }
 
 struct Running {
+    id: String,
+    managed: Arc<Managed>,
     revision: i64,
     task: JoinHandle<()>,
+}
+
+// Dropping a JoinHandle alone detaches the provider session. Suspension
+// must stop it even when the supervisor is between refreshes.
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.task.abort();
+        live(&self.managed).remove(&self.id);
+    }
 }
 
 /// Makes `running` match the stored connections. While the database does
@@ -217,22 +222,23 @@ async fn refresh(state: &AppState, running: &mut HashMap<String, Running>) -> Re
             run.task.is_finished() || wanted.get(id).is_none_or(|c| c.revision != run.revision)
         })
         .collect();
-    for (id, run) in ended {
+    for (id, mut run) in ended {
         run.task.abort();
-        if run.task.await.is_err_and(|error| error.is_panic()) {
+        if (&mut run.task).await.is_err_and(|error| error.is_panic()) {
             // The payload may quote message text.
             tracing::error!(connection = id, "channel connection panicked");
-        }
-        if !wanted.contains_key(&id) {
-            live().remove(&id);
         }
     }
     for (id, c) in wanted {
         if let Entry::Vacant(entry) = running.entry(id) {
             let revision = c.revision;
-            let wake = open(&c);
-            let task = tokio::spawn(run(state.clone(), c, wake));
-            entry.insert(Running { revision, task });
+            let wake = open(state, &c);
+            entry.insert(Running {
+                id: c.id.clone(),
+                managed: Arc::clone(&state.channels.managed),
+                revision,
+                task: tokio::spawn(run(state.clone(), c, wake)),
+            });
         }
     }
     sqlx::query(
@@ -246,8 +252,8 @@ async fn refresh(state: &AppState, running: &mut HashMap<String, Running>) -> Re
 }
 
 /// Lists `c` as running; answers the signal that wakes its worker.
-fn open(c: &Connection) -> Arc<Notify> {
-    let mut live = live();
+fn open(state: &AppState, c: &Connection) -> Arc<Notify> {
+    let mut live = live(&state.channels.managed);
     let live = live.entry(c.id.clone()).or_insert_with(|| Live {
         status: CONNECTING,
         wake: Arc::default(),
@@ -298,10 +304,10 @@ async fn run(state: AppState, c: Connection, wake: Arc<Notify>) {
 async fn listen(state: &AppState, c: &Connection) {
     let mut delay = MIN_BACKOFF;
     loop {
-        set(&c.id, CONNECTING);
+        set(state, &c.id, CONNECTING);
         let started = Instant::now();
         let ended = session(state, c).await;
-        set(&c.id, after(ended));
+        set(state, &c.id, after(ended));
         match ended {
             Ok(()) => tracing::info!(connection = c.id, "channel session ended"),
             Err(fault) => {
@@ -326,7 +332,7 @@ fn after(ended: Result<(), Fault>) -> &'static str {
 
 async fn session(state: &AppState, c: &Connection) -> Result<(), Fault> {
     registry::current(&state.pool, c).await?;
-    let secrets = registry::secrets(c)?;
+    let secrets = registry::secrets(&state.pool, c)?;
     if c.config.provider == "discord" {
         discord::listen(state, c, &secrets).await
     } else {
@@ -398,7 +404,7 @@ pub(crate) async fn accept(state: &AppState, c: &Connection, mut m: Incoming) ->
     let class = if hook {
         Class::Addressed
     } else {
-        classify(&state.pool, c, &m).await?
+        classify(state, c, &m).await?
     };
 
     let mut tx = lock(&state.pool, c).await?;
@@ -451,7 +457,7 @@ pub(crate) async fn accept(state: &AppState, c: &Connection, mut m: Incoming) ->
         conversation::ambient(&mut tx, c, &m).await?;
     }
     tx.commit().await?;
-    if admitted && let Some(live) = live().get(&c.id) {
+    if admitted && let Some(live) = live(&state.channels.managed).get(&c.id) {
         live.wake.notify_one();
     }
     Ok(())
@@ -469,8 +475,8 @@ async fn lock(pool: &PgPool, c: &Connection) -> Result<Transaction<'static, Post
 }
 
 /// Waits for [`Live::moving`] of `c`. Take it before any transaction.
-async fn moving(c: &Connection) -> OwnedMutexGuard<()> {
-    let lock = live()
+async fn moving(state: &AppState, c: &Connection) -> OwnedMutexGuard<()> {
+    let lock = live(&state.channels.managed)
         .get(&c.id)
         .map(|live| Arc::clone(&live.moving))
         .unwrap_or_default();
@@ -478,12 +484,12 @@ async fn moving(c: &Connection) -> OwnedMutexGuard<()> {
 }
 
 /// How the chat message `m` may wait.
-async fn classify(pool: &PgPool, c: &Connection, m: &Incoming) -> Result<Class, Fault> {
+async fn classify(state: &AppState, c: &Connection, m: &Incoming) -> Result<Class, Fault> {
     let person = !m.automated();
     // Before the decision, which sees what an answer that ends in between
     // has changed.
-    let awaited = person && !m.dm && awaited(pool, c, m).await?;
-    let decision = policy::decide(pool, c, m, true).await?;
+    let awaited = person && !m.dm && awaited(state, c, m).await?;
+    let decision = policy::decide(&state.pool, c, m, true).await?;
     Ok(match (decision.action.as_str(), decision.reason.as_str()) {
         ("respond", "dm" | "mention" | "reply") if person => Class::Addressed,
         ("respond", _) | (_, "receive_only") => Class::Spare,
@@ -495,7 +501,8 @@ async fn classify(pool: &PgPool, c: &Connection, m: &Incoming) -> Result<Class, 
 
 /// Whether `c` still has to answer a message after which it may hold the
 /// conversation `m` is part of, so that `m` may follow.
-async fn awaited(pool: &PgPool, c: &Connection, m: &Incoming) -> Result<bool, Fault> {
+async fn awaited(state: &AppState, c: &Connection, m: &Incoming) -> Result<bool, Fault> {
+    let pool = &state.pool;
     let rules = c.config.rules_for(&m.room);
     let leads = |before: &Incoming| {
         before.room == m.room
@@ -519,7 +526,7 @@ async fn awaited(pool: &PgPool, c: &Connection, m: &Incoming) -> Result<bool, Fa
     Ok(waiting
         .iter()
         .any(|Json(before)| Incoming::deserialize(before).is_ok_and(|before| leads(&before)))
-        || live()
+        || live(&state.channels.managed)
             .get(&c.id)
             .and_then(|live| live.answering.as_deref())
             .is_some_and(leads))
@@ -530,7 +537,7 @@ async fn awaited(pool: &PgPool, c: &Connection, m: &Incoming) -> Result<bool, Fa
 /// answer only because of the edit gets none and becomes background.
 async fn revise(state: &AppState, c: &Connection, m: &Incoming) -> Result<(), Fault> {
     let pool = &state.pool;
-    let _moving = moving(c).await;
+    let _moving = moving(state, c).await;
     let known: Option<(i64, Option<Json<Value>>)> = sqlx::query_as(
         "SELECT position, message FROM croffle.channel_inbox \
          WHERE connection_id = $1 AND room = $2 AND message_id = $3 AND sender = $4",
@@ -685,7 +692,7 @@ async fn next(state: &AppState, c: &Connection) -> Result<bool, Fault> {
         return Ok(false);
     };
     registry::current(&state.pool, c).await?;
-    let moving = moving(c).await;
+    let moving = moving(state, c).await;
     let waiting: Option<(i64, Json<Value>)> = sqlx::query_as(
         "SELECT position, message FROM croffle.channel_inbox \
          WHERE connection_id = $1 AND message IS NOT NULL \
@@ -722,7 +729,7 @@ async fn next(state: &AppState, c: &Connection) -> Result<bool, Fault> {
     let _answering = message
         .as_ref()
         .filter(|_| counted)
-        .map(|m| Answering::start(&c.id, Arc::clone(m)));
+        .map(|m| Answering::start(state, &c.id, Arc::clone(m)));
     // A message accepted since a change is for the worker that follows.
     let mut tx = registry::pin(&state.pool, c).await?;
     let claimed = sqlx::query(
@@ -1152,7 +1159,7 @@ mod tests {
         c.config.rules.reply = "thread".to_owned();
         c.config.rules.retention = 3600;
         store(&db, &mut c).await;
-        open(&c);
+        open(&state, &c);
 
         accept(&state, &c, message("10.1", "help"))
             .await
@@ -1174,7 +1181,7 @@ mod tests {
             .execute(&db.pool)
             .await
             .expect("claim");
-        let answering = Answering::start(&c.id, Arc::new(message("10.1", "help")));
+        let answering = Answering::start(&state, &c.id, Arc::new(message("10.1", "help")));
         accept(&state, &c, chatter("10.5", Some("10.1")))
             .await
             .expect("accept");
@@ -1203,7 +1210,6 @@ mod tests {
         assert!(waiting.contains(&"11.3".to_owned()));
         let kept = background(&db).await;
         assert!(kept.iter().any(|(id, _)| id == "11.2"), "still background");
-        live().remove(&c.id);
         db.drop().await;
     }
 
@@ -1360,10 +1366,10 @@ mod tests {
         c.config.rules.read_edits = true;
         c.config.rules.retention = 3600;
         store(&db, &mut c).await;
-        open(&c);
+        open(&state, &c);
         let question = message("1", "is it down?");
         accept(&state, &c, question.clone()).await.expect("accept");
-        let moving = moving(&c).await;
+        let moving = moving(&state, &c).await;
         answered(&db, "1").await;
 
         let edit = Incoming {
@@ -1391,7 +1397,6 @@ mod tests {
             background(&db).await,
             [("1".to_owned(), "resolved".to_owned())]
         );
-        live().remove(&c.id);
         db.drop().await;
     }
 
@@ -1448,10 +1453,10 @@ mod tests {
         let mut c = connection('6', json!({ "provider": "outgoing" }));
         store(&db, &mut c).await;
         let mut running = HashMap::new();
-        assert_eq!(status(&c.id), DISABLED);
+        assert_eq!(status(&state, &c.id), DISABLED);
 
         refresh(&state, &mut running).await.expect("start");
-        assert_eq!(status(&c.id), CONNECTED);
+        assert_eq!(status(&state, &c.id), CONNECTED);
         let first = running[&c.id].task.id();
         refresh(&state, &mut running).await.expect("no change");
         assert_eq!(running[&c.id].task.id(), first, "started once");
@@ -1460,13 +1465,13 @@ mod tests {
         refresh(&state, &mut running).await.expect("change");
         assert_eq!(running.len(), 1);
         assert_ne!(running[&c.id].task.id(), first, "restarted");
-        assert_eq!(status(&c.id), CONNECTED);
+        assert_eq!(status(&state, &c.id), CONNECTED);
 
         // Revoking the sponsor changes no connection, but stops this one.
         state.auth.revoke(c.sponsor).await.expect("revoke");
         refresh(&state, &mut running).await.expect("revoked");
         assert!(running.is_empty());
-        assert_eq!(status(&c.id), DISABLED);
+        assert_eq!(status(&state, &c.id), DISABLED);
         db.drop().await;
     }
 

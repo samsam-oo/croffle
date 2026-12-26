@@ -11,6 +11,7 @@
 
 mod managed;
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -96,6 +97,10 @@ pub(super) fn configured(
     let discord = Discord::new(client, token, room, API, GATEWAY, HANDSHAKE)?;
     Ok(Some(Arc::new(discord)))
 }
+
+/// Sessions to resume in this workspace, by connection ID and revision.
+#[derive(Default)]
+pub(super) struct Sessions(Mutex<BTreeMap<String, (i64, Session)>>);
 
 /// State kept between sessions so the next one can resume.
 #[derive(Clone)]

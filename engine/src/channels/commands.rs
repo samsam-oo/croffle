@@ -144,7 +144,7 @@ pub(crate) async fn deliver(
     guard::check(&op.text)?;
     op.payload.as_ref().map_or(Ok(()), documents::guarded)?;
     registry::current(pool, c).await?;
-    let secrets = registry::secrets(c)?;
+    let secrets = registry::secrets(pool, c)?;
     match provider {
         "discord" => discord::execute(c, &secrets, op).await,
         "slack" => slack::execute(c, &secrets, op).await,
@@ -177,7 +177,7 @@ pub(crate) async fn prepare_thread(
         return Err(Fault::Forbidden);
     }
     registry::current(pool, c).await?;
-    let secrets = registry::secrets(c)?;
+    let secrets = registry::secrets(pool, c)?;
     discord::prepare(c, &secrets, &m.room, &m.id, &m.text).await?;
     Ok(true)
 }

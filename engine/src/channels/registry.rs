@@ -50,8 +50,6 @@
 use std::collections::{BTreeMap, HashSet};
 #[cfg(test)]
 use std::sync::LazyLock;
-#[cfg(not(test))]
-use std::sync::OnceLock;
 
 use croffle_proto::v1;
 use serde::{Deserialize, Serialize};
@@ -90,7 +88,8 @@ const DEFAULT_RATE: u32 = 20;
 /// One stored connection. Serializes without internals.
 #[derive(Clone, Serialize)]
 pub(crate) struct Connection {
-    /// 32 random lowercase hex digits.
+    /// 32 lowercase hex digits. A member's incoming webhook ID starts
+    /// with a public workspace route; only its HMAC authenticates a delivery.
     pub(crate) id: String,
     /// Raised by every change.
     pub(crate) revision: i64,
@@ -442,7 +441,7 @@ pub(crate) fn open_answer_defaults(config: &mut serde_json::Value) {
 /// Whether secrets can be stored and read: the engine's keys are set up and
 /// the AI home is usable.
 pub(crate) fn enabled() -> bool {
-    vault().is_some()
+    cfg!(test) || crate::secrets::key(CHANNEL_DOMAIN).is_some()
 }
 
 /// Every connection, in creation order.
@@ -457,9 +456,8 @@ pub(crate) async fn get(pool: &PgPool, id: &str) -> Result<Connection, Fault> {
 
 /// The secrets of `connection`; `Unavailable` whenever they cannot be read,
 /// also once they were replaced.
-pub(crate) fn secrets(connection: &Connection) -> Result<Secrets, Fault> {
-    let vault = vault().ok_or(Fault::Unavailable)?;
-    open(vault, connection)
+pub(crate) fn secrets(pool: &PgPool, connection: &Connection) -> Result<Secrets, Fault> {
+    open(&vault(pool)?, connection)
 }
 
 /// Confirms, right before something passes through `connection`, that it is
@@ -597,16 +595,22 @@ async fn add(
     secrets: &Secrets,
     identity: String,
 ) -> Result<Connection, Fault> {
-    let vault = vault().ok_or(Fault::Unavailable)?;
+    let vault = vault(pool)?;
+    let id = if config.provider == "incoming" {
+        let bytes = crate::auth::Auth::new(pool.clone()).credential().await?;
+        hex::encode(&bytes[..16])
+    } else {
+        random::<16>()?
+    };
     let connection = Connection {
-        id: random::<16>()?,
+        id,
         revision: 1,
         sponsor: device,
         identity,
         config,
         generation: random::<32>()?,
     };
-    seal(vault, &connection, secrets)?;
+    seal(&vault, &connection, secrets)?;
     let added = insert_row(pool, device, &connection).await;
     if added.is_err() {
         // Kept if the row was committed after all.
@@ -658,7 +662,7 @@ async fn change(
         return Ok(next);
     };
     let replaced = std::mem::replace(&mut next.generation, random::<32>()?);
-    seal(vault().ok_or(Fault::Unavailable)?, &next, secrets)?;
+    seal(&vault(pool)?, &next, secrets)?;
     let changed = update_row(pool, device, &mut next, true).await;
     // Whichever of the two no connection names.
     tidy(pool, &[&replaced, &next.generation]).await;
@@ -870,24 +874,27 @@ async fn find(pool: &PgPool, id: &str) -> Result<Option<Connection>, Fault> {
 
 /// The vault of the sealed secrets, once the engine's keys are set up.
 #[cfg(not(test))]
-fn vault() -> Option<&'static Vault> {
-    static VAULT: OnceLock<Vault> = OnceLock::new();
-    if let Some(vault) = VAULT.get() {
-        return Some(vault);
-    }
-    let vault = Vault::from_env(DIR, CHANNEL_DOMAIN)?;
-    Some(VAULT.get_or_init(|| vault))
+fn vault(pool: &PgPool) -> Result<Vault, Fault> {
+    Vault::for_pool(pool, DIR, CHANNEL_DOMAIN)
 }
 
 /// Unit tests cannot set the environment: theirs is in a temporary directory
 /// of the process, under a fixed key.
 #[cfg(test)]
-fn vault() -> Option<&'static Vault> {
-    static VAULT: LazyLock<Vault> = LazyLock::new(|| {
-        let home = tempfile::tempdir().expect("temp dir").keep().join("ai");
-        Vault::at(&"5a".repeat(32), home, DIR, CHANNEL_DOMAIN)
-    });
-    Some(&VAULT)
+fn vault(pool: &PgPool) -> Result<Vault, Fault> {
+    static HOME: LazyLock<std::path::PathBuf> =
+        LazyLock::new(|| tempfile::tempdir().expect("temp dir").keep().join("ai"));
+    let key = [0x5a; 32];
+    if let Some(id) = crate::accounts::member_id(pool) {
+        let root = crate::secrets::derive(&key, id.as_bytes())?;
+        return Vault::new(
+            &root,
+            crate::ai::member_home(&HOME, &id)?,
+            DIR,
+            CHANNEL_DOMAIN,
+        );
+    }
+    Vault::new(&key, HOME.clone(), DIR, CHANNEL_DOMAIN)
 }
 
 fn seal(vault: &Vault, connection: &Connection, secrets: &Secrets) -> Result<(), Fault> {
@@ -916,7 +923,7 @@ fn open(vault: &Vault, connection: &Connection) -> Result<Secrets, Fault> {
 /// left behind. Best effort: nothing is deleted when the connections cannot
 /// be read.
 async fn tidy(pool: &PgPool, generations: &[&str]) {
-    let Some(vault) = vault() else {
+    let Ok(vault) = vault(pool) else {
         return;
     };
     let named: Result<Vec<String>, sqlx::Error> =
@@ -1510,7 +1517,7 @@ mod tests {
             let config = serde_json::to_value(&c.config).expect("serialize");
             assert_eq!(config, expected);
         }
-        assert_eq!(secrets(&stored).expect("kept").token, "one");
+        assert_eq!(secrets(pool, &stored).expect("kept").token, "one");
         assert_eq!(recorded(pool, &first).await, [0, 0, 0, 2, 1]);
         assert_eq!(recorded(pool, &own).await, ALL, "another connection");
         assert_eq!(current(pool, &first).await, Err(Fault::Conflict));
@@ -1552,7 +1559,11 @@ mod tests {
             let stored = get(pool, &first.id).await.expect("get");
             let holder = if expected.is_none() { next } else { owner };
             assert_eq!(stored.config.owner, holder, "{provider}");
-            assert_eq!(secrets(&stored).expect("kept").token, "one", "{provider}");
+            assert_eq!(
+                secrets(pool, &stored).expect("kept").token,
+                "one",
+                "{provider}"
+            );
         }
         database.drop().await;
     }
@@ -1606,7 +1617,7 @@ mod tests {
         paused.enabled = false;
         let second = edit(1, paused.clone()).await.expect("change");
         assert_eq!((second.revision, second.identity.as_str()), (2, "10"));
-        assert_eq!(secrets(&second).expect("kept").token, "one");
+        assert_eq!(secrets(pool, &second).expect("kept").token, "one");
         assert_eq!(current(pool, &first).await, Err(Fault::Conflict));
         assert_eq!(current(pool, &second).await, Err(Fault::Forbidden));
 
@@ -1634,7 +1645,11 @@ mod tests {
         );
         assert_eq!(remove(pool, device, &first.id, 2).await, Ok(()));
         assert!(list(pool).await.expect("list").is_empty());
-        assert_eq!(secrets(&second).err(), Some(Fault::Unavailable), "deleted");
+        assert_eq!(
+            secrets(pool, &second).err(),
+            Some(Fault::Unavailable),
+            "deleted"
+        );
         database.drop().await;
     }
 
@@ -1653,8 +1668,12 @@ mod tests {
             .await
             .expect("new secrets");
         assert_eq!(second.sponsor, sponsor, "still paired");
-        assert_eq!(secrets(&second).expect("open").token, "two");
-        assert_eq!(secrets(&first).err(), Some(Fault::Unavailable), "replaced");
+        assert_eq!(secrets(pool, &second).expect("open").token, "two");
+        assert_eq!(
+            secrets(pool, &first).err(),
+            Some(Fault::Unavailable),
+            "replaced"
+        );
 
         sqlx::query("DELETE FROM croffle.devices WHERE id = $1")
             .bind(sponsor)
@@ -1671,7 +1690,7 @@ mod tests {
         // A stale change leaves the stored secrets alone.
         let stale = change(pool, other, first, home(), Some(&token("late"))).await;
         assert_eq!(stale.err(), Some(Fault::Conflict));
-        assert_eq!(secrets(&third).expect("open").token, "two");
+        assert_eq!(secrets(pool, &third).expect("open").token, "two");
 
         let fourth = change(pool, other, third, home(), Some(&token("three")))
             .await

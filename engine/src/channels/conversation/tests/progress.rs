@@ -356,7 +356,14 @@ async fn a_plan_closed_early_is_no_stop_unless_the_asker_says_so() {
     live.look_up(&[LOOKUP]);
     let bot = owner(&live).await;
     let press = |thread: &str, user: &str| {
-        stop::received(&live.c, LIVE_ROOM, thread, user, "1800000000.000000");
+        stop::received(
+            &live.state.channels,
+            &live.c,
+            LIVE_ROOM,
+            thread,
+            user,
+            "1800000000.000000",
+        );
     };
     // Closes the plan of `id` while the AI thinks, as the button of `user`.
     let closed = async |id: &str, user: &str| {
@@ -818,7 +825,7 @@ async fn only_who_asked_can_stop_an_answer_and_only_the_running_one() {
     let live = Live::with(ANSWER, "slack", rules).await;
     let bot = owner(&live).await;
     let press = |thread: &str, user: &str, at: &str| {
-        stop::received(&live.c, LIVE_ROOM, thread, user, at);
+        stop::received(&live.state.channels, &live.c, LIVE_ROOM, thread, user, at);
     };
     let hold = live.hold();
 
