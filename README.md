@@ -3,13 +3,20 @@ Open-source bot platform: one engine, many computer-use nodes
 
 You talk to your own engine. It controls any number of nodes — computers
 your bots use — and you can watch each bot's browser or screen live in the
-app. You can self-host it or run it on OLLO cloud VMs. Each engine has one
-owner. To talk to other people and their bots, use
-[shared rooms](#shared-rooms), not device pairing.
+app. You can self-host it or run it on OLLO cloud VMs. One engine can
+serve several people. Each has a [local account](#local-accounts) with
+private chats, bots and computers. Add friends in **People** and talk to
+them and their shared bots in **Chats**. Friends on other engines can
+still use [shared rooms](#shared-rooms).
 
 ## Status
 
-Pre-alpha. Milestone M1 is a runnable skeleton: an engine with a `/healthz`
+Pre-alpha. **Upgrading an existing installation?** Your devices stay
+paired to the first account. [Prepare PostgreSQL](#local-accounts)
+before inviting others. Below, “all paired devices” means those of one
+account, not every user on the engine.
+
+Milestone M1 is a runnable skeleton: an engine with a `/healthz`
 endpoint backed by PostgreSQL, a minimal offline node binary, a small
 protobuf schema with Rust and TypeScript codegen, a static web shell with
 light and dark themes, a local Docker Compose stack, and one quality runner.
@@ -96,15 +103,18 @@ agent reads, writes, and searches with its `/doc` tool (keyword search
 plus, with an optional Compose overlay, semantic search with a local
 multilingual model and pgvector). While the bot is quiet, the engine
 keeps confirmed facts from recent chats in MEMORY and in documents by
-subject, and tidies them. It also writes skills from finished work, and new
-ones apply at once unless you set that differently. All of this is set per
+subject, and tidies them. [Dream](docs/documents.md#dream) looks across
+chats for patterns, corrections and ideas. The bot also writes skills from
+finished work, and new ones apply at once unless you set that differently.
+All of this is set per
 bot (proposed
 [ADR 0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md)).
 The bot can also keep notes for one chat only (proposed
 [ADR 0090](docs/adr/0090-capture-consolidation-and-skill-learning.md)).
-One USER profile, shared by every bot in direct chats but
-never in group chats or the automatic reviews, holds what the user says about
-themselves, such as their name and how to address them (proposed
+One private USER document per local account, shared by its bots in direct
+chats but not supplied to private bot groups or automatic reviews, holds
+what the user says about themselves, such as their name and how to
+address them (proposed
 [ADR 0060](docs/adr/0060-one-user-profile-shared-by-every-bot.md)).
 There is no app UI for them yet; devices use
 `POST /api/documents` (proposed
@@ -211,11 +221,14 @@ A browser for the bots is another opt-in overlay,
 a direct chat or a [conversation in
 Discord](docs/channels.md#what-the-bot-learns-from-discord) goes quiet, or
 after six turns, the engine asks the bot's AI
-account what to remember. After ten successful tool steps in a chat, it
-also asks whether they make a reusable skill. A new skill applies at once,
-without anyone having read it. Both are on for every bot. To change that,
-open Settings → Bot settings → the bot → "Automatic learning": turn off
-either one, choose after how many steps to look for a skill, or keep new
+account what to remember. Once a day from 03:00 UTC, **Dream** can also
+compare separate chats with the same person, update notes and show ideas
+in bot settings for 24 hours. It does not act on ideas. After ten successful
+tool steps in a chat, the engine asks whether they make a reusable skill.
+A new skill applies at once, without anyone having read it. All three
+reviews default to on. Under Settings → Bot settings → the bot →
+"Automatic learning", turn reviews off, change the Dream hour (UTC),
+choose after how many steps to look for a skill, or keep new
 skills disabled until you have them enabled. If the bot's "Skills" approval
 is Manual, they always wait. See
 [Automatic learning](docs/documents.md#automatic-learning).
@@ -223,8 +236,9 @@ is Manual, they always wait. See
 Upgrading: `CROFFLE_IDLE_REVIEW`, `CROFFLE_SKILL_REVIEW`, and
 `CROFFLE_SKILL_REVIEW_STEPS` no longer do anything. If you had turned
 learning off, turn it off again for each bot
-([details](docs/documents.md#upgrading)). Conversations in Discord now count
-too.
+([details](docs/documents.md#upgrading)). If you already use per-bot settings,
+those choices stay. With memory learning on, the first Dream can revisit
+up to seven days of eligible chat, including Discord.
 
 **Approvals are off by default.** Unless you change a bot's approvals,
 the engine runs what used to wait for an "Approval needed" card at
@@ -360,8 +374,9 @@ with one secret key. It also uses that key to derive your credentials for
 generates one, so a new installation has nothing to do.
 
 - **Back it up,** apart from backups of your data. Without it the engine
-  cannot start while encrypted entries exist. Even without encrypted
-  entries a different key loses access to rooms you joined. In the Compose
+  cannot start when encrypted entries or additional workspaces exist.
+  Even without encrypted entries a different key loses access to rooms
+  you joined. In the Compose
   stack the key is on a volume of its own, `engine-secrets`:
 
   ```sh
@@ -413,7 +428,7 @@ Compose stack above.
   user and group, sees `engine/`, `proto/`, `native/`, and `node/`
   read-only (never the repository root, so not `.env`, `.env.hot`, or
   `.git`), and gets only the environment `deploy/compose.dev.yaml` sets,
-  so channels, the Apple notification gateway, telemetry reports, and
+  so channels, the notification gateway, telemetry reports, and
   semantic search stay off. HTTP tabs can still show in-page notices. It
   keeps its state in `croffle-hot` under `~/.local/share` (or
   `XDG_DATA_HOME`), outside the repository, created with mode `0700`:
@@ -539,11 +554,114 @@ it from a router.
 For a loopback-only web server without the engine, use
 `pnpm --dir web run dev` (see [web/README.md](web/README.md)).
 
+### Local accounts
+
+You already have an account. On a fresh engine, [pair the first
+device](#pairing-and-operator-commands) for the owner. On upgrade the
+first account keeps the original database, devices, nodes, AI logins,
+chats and existing rooms. It keeps the earlier People ID and name if
+present, otherwise starts as **Owner**. Its initial handle is `@owner`.
+You don't have to create a profile or set a password.
+
+Open **People** at the foot of Chats. Choose your profile to change your
+name, local `@username`, picture or status and **Save profile**. A handle
+is 3–32 letters (`a`–`z`), digits or underscores, stored in lowercase.
+It's how friends find you here, not a way to sign in. Your profile is
+separate from what your bots remember about you in [USER](docs/documents.md#user).
+
+**Choose the right invitation.** Both kinds of pairing link below grant
+access to a whole account. Send them privately only to the intended
+device. Each works once, for five minutes. Use an engine address the
+recipient can reach; `localhost` is their computer, not yours.
+
+- **Another person on this engine:** as owner or admin choose **People →
+  Invite member**, enter their name and handle, then **Create invite →
+  Copy link**. They use it to pair their first device to a new, private
+  workspace, not yours. If it expires before they pair, the same inviter
+  can repeat the invitation with the same name and handle. This isn't
+  account recovery after pairing.
+- **Another device of yours:** choose **Pair another device** in your
+  profile. A device paired this way has your access, including your
+  authority to approve actions and manage devices. **Never use this
+  link or your operator pairing link to invite someone else.**
+- **Someone who already has an account:** [add a friend](#shared-rooms)
+  instead. For a different installation use a room invite, not a pairing
+  link. Neither friendship nor joining a room grants workspace access.
+
+Use separate browser profiles for different people, not tabs. The app
+keeps one device key per origin. **Change account** needs another pairing
+link; replacing a pairing is not revoking the old device. Keep another
+paired device to make a fresh link before switching back. Revoke unused
+devices in Settings → Devices on the corresponding account.
+
+**People → Members** is for the owner and admins. They can invite,
+suspend and resume members. Only the owner can manage admins, change
+roles or transfer ownership. Promotion and transfer require an active
+account with a paired device. Transfer makes the former owner an admin;
+it does **not** exchange workspaces or give the new owner the old one's
+data. Suspension blocks access without deleting the account; after
+reinstatement reload the app. Closed shared chats stay closed.
+
+#### Upgrade and operation
+
+Use one engine process and a dedicated PostgreSQL cluster. Trust the
+operator and the people you invite: separate workspaces do **not** isolate
+operating-system users or protect against a compromised engine or AI CLI.
+See [security limits](docs/security.md#local-accounts).
+
+1. **Before upgrading**, stop older engine processes and back up PostgreSQL,
+   the AI volume and the [engine secret key](#the-engines-secret-key)
+   (keep the key separately). Do not mix old and new engines against the
+   same data. The new version migrates the original account at startup.
+2. **New Compose volumes** have the required permissions. For an **existing
+   stock Compose volume**, leave PostgreSQL running with the engine stopped
+   and use the same project, environment and overlays as usual, from the
+   repository root. The current `POSTGRES_PASSWORD` must still work.
+   Run only the command for your installation, then start it normally:
+
+   ```sh
+   # Regular Compose
+   docker compose --env-file .env -f deploy/compose.yaml exec -T postgres sh \
+     < deploy/postgres/upgrade-members.sh
+
+   # Or the pnpm dev stack
+   docker compose -p croffle-hot --env-file .env.hot -f deploy/compose.dev.yaml \
+     exec -T postgres sh < deploy/postgres/upgrade-members.sh
+   ```
+
+   This grants `CREATEDB` to `croffle_engine` and allows connections to
+   the member databases in `pg_hba.conf`. If the helper refuses a custom
+   setup, review its permissions manually. **Do not delete the volume.**
+3. **Other PostgreSQL setups:** keep `DATABASE_URL` pointing at the
+   original database. To invite users the engine's login role must be
+   able to migrate that database, create databases (`CREATEDB`) and
+   connect to the ones it creates on the same server. Allow that role
+   from the engine only, for the original database and names matching
+   `^croffle_user_[0-9a-f]{32}$`. Reserve those names for croffle.
+   `CREATEDB` applies cluster-wide. Do not give the engine superuser or
+   `CREATEROLE`. Use an empty `template1` apart from trusted extensions;
+   see [optional semantic search](docs/documents.md#embedding-service).
+
+There are up to 16 accounts including the first. Each additional account
+has a database `croffle_user_<USER_ID>`, a pool of up to five connections
+and its own workers. Budget connections, storage and compute accordingly.
+A dump of the original database alone is **not** a backup of the other
+workspaces. Restore all databases together, preserving names, owners,
+access grants and database comments (for example, use `pg_dump --create`
+for each), with the matching AI volume and engine key. A missing or
+mismatched workspace database prevents startup; restore the original
+instead of creating an empty replacement. If provisioning was interrupted,
+correct the database access issue and have the same inviter retry with
+the original name and handle. Reservations count toward the account limit.
+
 ### Pairing and operator commands
 
 Operator commands talk to the database directly, need `DATABASE_URL`, and
-apply pending migrations first. Secrets are never passed as arguments. With
-the Compose stack, run them in the engine container, where `DATABASE_URL`
+apply pending migrations first. With the installation's `DATABASE_URL`
+they operate on the **original account**, even after an ownership transfer.
+Device and node numbers may repeat in other workspaces. Use the app to
+pair and manage devices for those accounts. Secrets are never passed as
+arguments. With the Compose stack, run commands in the engine container, where `DATABASE_URL`
 is already set; outside it, a missing `DATABASE_URL` stops the command
 with a line that says what to set. On a fresh stack, pair your first
 device:
@@ -579,7 +697,7 @@ refuses a device link without using it. If the browser already holds a key for
 that address, the app asks
 before replacing it. Before it uses the link, the app checks that it can
 read its key store; if it cannot (a locked credential store, unreadable
-stored data, or Android), it says so and leaves the link unused. If storing the
+stored data), it says so and leaves the link unused. If storing the
 new key fails after the link was used, the app revokes the new device
 again; if that fails too, for example because the network dropped, it
 says so, and you then revoke the new device yourself: in Settings →
@@ -601,13 +719,14 @@ work): after pairing, open Settings → AI Accounts, or press "Sign in to AI
 in Settings" under the message field
 ([details below](#ai-engines-codex-and-claude-code)).
 The list on the left holds the chats with all your bots side by side,
-like tabs, in an order you set and every device shares (proposed
+like tabs, in an order you set and your devices share (proposed
 [ADR 0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md)).
 The icon buttons beside the croffle logo at its top are "Organize" and
 "New folder".
 
-- **New chat** opens an empty message. "To" starts with the bot of the
-  chat you have open, or with all bots of an open group chat, its lead
+- **New chat** can [start a chat with friends](#shared-rooms) or open an
+  empty message to your own bots. For a private chat "To" starts with
+  the bot of the chat you have open, or with all bots of an open group chat, its lead
   first (proposed
   [ADR 0101](docs/adr/0101-new-chat-keeps-the-bots-of-the-open-group.md));
   with no chat open, it starts with the bot you used last. Choose
@@ -1020,6 +1139,8 @@ pages you opened. Each address starts with your engine's own, for example
 | `/chats/16/browser/default` | That chat with its bot's default browser, view-only; a node's number in place of `default` means the browser on that node. |
 | `/chats/16/browser/default/bots/9` | The same in a group chat, for bot number 9 instead of the lead. |
 | `/chats/new` | A new, empty chat. |
+| `/chats/people` | Your contacts and local account. |
+| `/chats/shared/<ROOM_ID>` | A shared conversation you belong to, not an invitation. |
 | `/chats/new?bots=7,3` | A new chat with bots 7 and 3 chosen, 1 to 64 of them, each once; the first is the lead. |
 | `/chats` | The chat list, on a phone. |
 | `/settings/appearance` | Settings → Appearance; every page has its own name. |
@@ -1051,8 +1172,9 @@ unpin or stop it and the address is the chat's again. A view that opens by
 itself with the bot's work does not change the address unless you pin it. After a
 reload or Back you see what the browser shows now, not the page it was on
 before: the address never names a site or tab, and cannot send a browser
-anywhere. The address of a new chat names only the bots chosen
-under "To"; nothing is sent or created until you send the first message.
+anywhere. The address of a new private bot chat names only the bots
+chosen under "To"; nothing is sent or created until the first message.
+For a conversation with friends, **Start chat** opens the room itself.
 
 Only the address of a new chat may have a part after a `?`: the numbers of
 its bots, as in `/chats/new?bots=7,3`, and never the text you are writing.
@@ -1060,10 +1182,11 @@ croffle removes anything else added after a `?`, on every page. If the list
 of bots is not valid or is given twice, it is removed too, and you get the
 plain `/chats/new`.
 
-An address gives no access by itself: it works only in a browser paired
-with the same engine at the same address; any other asks to be paired
-first. It never holds a message, a draft, or anything you typed in a
-form, so text you have not sent or saved stays in the window where you
+An address gives no access by itself. Open a private chat link with the
+same account at the same engine address. Another account may have a
+different chat with that number. The address never holds a message, a
+draft, or anything you typed in a form, so text you have not sent or
+saved stays in the window where you
 typed it. A link to an archived chat does not open it: restore the chat
 first in Settings → Other → Archived chats.
 
@@ -1080,7 +1203,7 @@ cannot be loaded you can retry, and if it is not found croffle says so.
 "Jump to latest" returns to the end of the chat.
 
 Like every address here, the link works only in a browser paired with the
-same engine at the same address: one copied from `http://localhost:8080`
+same account at the same address: one copied from `http://localhost:8080`
 opens only on that computer. It holds the chat's and the message's
 numbers, not the text.
 
@@ -1123,22 +1246,21 @@ addresses. An invalid value stops the shell.
 
 | Platform | Value at build time | Value at run time |
 |---|---|---|
-| Linux, Windows, Android | The engine to open; without one `http://127.0.0.1:8080`. | Desktop only: the engine for this start. |
+| Linux, Windows | The engine to open; without one `http://127.0.0.1:8080`. | The engine for this start. |
+| [Android](#android) | Required: the HTTPS engine to open. | None. |
 | macOS | Only fills in the address field on first use. | The engine for this start; the saved server stays saved. |
 | iOS | Only fills in the address field on first use. | None. |
 
 The shell is a device of its own. On iPhone and Mac, pair it by pasting the
 whole device link into ["Server address"](#choose-the-server-iphone-and-mac);
-on Linux and Windows, by pasting the link or its token into the field on the
+on Android, Linux and Windows, by pasting the link or its token into the field on the
 pairing page. A node link is refused and stays unused. Every address is paired
 separately.
 On Linux it needs a running, unlocked Secret Service keyring (for example
 GNOME Keyring or KWallet).
-Android is a target platform, but this milestone has no Android key store:
-the key commands fail closed there, so the shell refuses to pair on
-Android (the link stays unused), and there is no plaintext or web storage
-fallback (owner-approved, 2026-12-20). Storing the key in the Android
-Keystore is remaining roadmap work.
+On Android the device key is encrypted using Android Keystore. If the store
+cannot be read, the link stays unused. There is no plaintext or web storage
+fallback.
 
 On macOS the window has no title bar of its own: the page fills it, and
 the system's close, minimize, and zoom buttons float over the top left
@@ -1202,8 +1324,9 @@ the Rust build, so give it to Cargo after `--`:
 
 The iOS app's bundle identifier is `app.croffle.client`, set in
 `native/tauri.ios.conf.json`. The [Mac push build](#notifications-optional)
-uses the same identifier. Other builds keep `dev.croffle.client` from
-`native/tauri.conf.json`.
+and [Android app](#android) use the same identifier. Android sets its
+application ID in `native/tauri.android.conf.json`. Other desktop builds
+keep `dev.croffle.client` from `native/tauri.conf.json`.
 
 On iOS the window takes the size of the device's screen; the shell sets
 an initial and a minimum window size only on desktop.
@@ -1237,6 +1360,52 @@ stays blocked. A program started with `cargo run` is not a bundle and does
 not carry these settings. Anyone on that LAN can read and change plain
 HTTP traffic. The generated `native/gen/` and `native/.tauri/` stay untracked. See
 [docs/security.md](docs/security.md#m4-app-and-device-keys).
+
+#### Android
+
+The app opens **one HTTPS engine fixed at build time**. Use a bare origin
+the phone can reach with a trusted certificate. There is no server picker:
+paste a device link from that engine into “Pairing link or token”. Changing
+the engine requires a new build. Pairing does not require Firebase.
+
+Use Android 7.0 (API 24) or later with an up-to-date Android System
+WebView that supports document-start scripts. If prompted, update the
+WebView before pairing. Set up the
+[Tauri Android prerequisites](https://v2.tauri.app/start/prerequisites/#android)
+including the SDK (API 37), NDK and Rust targets, Tauri CLI 2 (template 2.13.1),
+and Node.js. From the repository root:
+
+```sh
+cd native
+cargo tauri android init
+node android/setup.mjs
+export CROFFLE_ENGINE_ORIGIN=https://engine.example.com
+cargo tauri android build
+```
+
+Run the setup script after each init. Edit sources in `native/android/`,
+not the generated project in `native/gen/android/`.
+
+**For push**, use a device with Google Play services. Register the Android
+app `app.croffle.client` in Firebase. Put its client configuration at
+`native/android/google-services.json` (ignored; never commit it). Do not
+put service account credentials in the app or engine. The separate
+[gateway needs FCM HTTP v1](docs/security.md#android-push) for that same
+Firebase project. Configure `CROFFLE_GATEWAY_URL` in the engine's `.env`,
+restart the engine, then rebuild from `native/` with the same gateway:
+
+```sh
+CROFFLE_ENGINE_ORIGIN=https://engine.example.com \
+  CROFFLE_GATEWAY_URL=https://notify.example.com cargo tauri android build
+```
+
+Install a signed build and turn on [“Replies and questions”](#notifications-optional).
+Only enabling asks for notification permission on Android 13 or later.
+If alerts don't arrive, check app and channel permissions, the Firebase
+project and both gateway settings, then reopen croffle to sync. Delivery
+can be delayed or blocked by Android, especially after a force stop.
+See [verification steps](docs/quality.md#android-pairing-and-push);
+real Android pairing and delivery have not been verified.
 
 #### Choose the server (iPhone and Mac)
 
@@ -1404,6 +1573,7 @@ without a chat destination can only bring you back to croffle.
 |---|---|
 | Mac app | A local macOS alert while the app is running and connected. With the Apple push setup below, you can also get alerts after quitting. |
 | iPhone app | Apple push. The gateway is required. No push for an event the app already received and acknowledged in time on that iPhone. |
+| [Android app](#android) | Firebase Cloud Messaging (FCM) through the gateway while the app is in the background. No push for an event acknowledged in time by this device. |
 | Browser over `https://` | Web Push, even with the tab closed if the browser and system support it. No croffle gateway needed. |
 | Browser over `http://`, **including localhost** | Only a notice inside an open, connected tab. No system permission or alert, and no catch-up notices when you reconnect. |
 
@@ -1415,7 +1585,7 @@ without a chat destination can only bring you back to croffle.
 | Mac app | Type a reply in the alert | Type the answer, or Yes / No; choices open the chat | Opens the chat |
 | Notice in an open HTTP tab | Type a reply in the notice | Type the answer, Yes / No, or pick a choice | Opens the chat |
 | Browser over `https://` | “Open chat” and “Dismiss”, if the browser supports buttons | Same | Same |
-| iPhone app | Tap to open the chat | Same | Same |
+| iPhone or Android app | Tap to open the chat | Same | Same |
 
 - **Simple** means a card with one question that the alert can show in full,
   with the card's title in front: a text, a yes or no, or a choice of 2 to 5
@@ -1436,7 +1606,8 @@ without a chat destination can only bring you back to croffle.
   older versions only open the chat.
 
 **If you said no**, allow notifications for croffle in Settings →
-Notifications on iPhone or System Settings → Notifications on Mac. In a
+Notifications on iPhone, Settings → Apps → croffle → Notifications on
+Android, or System Settings → Notifications on Mac. In a
 browser, allow notifications in the site's permissions and check that the
 system allows alerts from the browser. Return to croffle and choose “Try
 again”. If the browser lacks push support, granting permission alone won't
@@ -1561,22 +1732,22 @@ extension can read its key.
 
 If upgrading from the older gateway tokens, update gateway, engine and app
 together. Open the updated app on each opted-in device to register again.
-Apple registrations expire after 90 days; opening the app after 30 days
+Gateway registrations expire after 90 days; opening the app after 30 days
 renews them. A switch of [servers](#choose-the-server-iphone-and-mac) ends
 the earlier server's notifications. `CROFFLE_OLLO_URL` is no longer used.
 
 Delivery can be late or missing. The isolated Compose stack cannot send
 either kind of push. Web Push encrypts previews for the browser; the engine
-encrypts Apple previews and chat destinations for the app, end to end
-through the gateway and APNs. Push services learn when alerts are sent.
-The Apple gateway sees the kind of alert and the device's push token, but
+encrypts native push previews and chat destinations for the app, end to end
+through the gateway and APNs or FCM. Push services learn when alerts are sent.
+The gateway sees the kind of alert and the device's push token, but
 does not keep the token in its database. See [privacy and limits](docs/security.md#notifications)
 and proposed ADRs [0127](docs/adr/0127-notifications-on-mac-iphone-and-web.md),
 [0130](docs/adr/0130-notification-previews-and-opening-the-chat.md),
 [0131](docs/adr/0131-automatic-notification-previews.md) and
 [0139](docs/adr/0139-notification-quick-actions.md).
 Signing, extension behavior, taps and actions on real devices, and delivery through
-a deployed gateway, APNs or browser push service are unverified.
+a deployed gateway, APNs, FCM or browser push service are unverified.
 
 ### AI engines: Codex and Claude Code
 
@@ -1853,16 +2024,45 @@ is protected and what is not.
 
 ### Shared rooms
 
-Open **People** above Settings in the chat list. Each person needs their
-own engine and a device paired with **that engine only**. Choose **Create
-profile** and enter a display name. This account is shared by your paired
-devices. It needs no password, AI login or node. Your existing chats stay
-on your engine.
+Talk to a person, ask one of their bots or have your bot ask for you.
+A text conversation between people needs no AI login or node. Rooms
+appear in **Chats**, alongside your private conversations with your bots.
 
 **Trust the host and everyone in the room.** The host runs the conversation.
 Everyone sees every post, even a question for one bot, and can keep a copy.
 Names are not verified. Joining does not give anyone your device key, AI
 credentials, screen, computer controls or private chats.
+
+#### Friends on this engine
+
+1. In **People → Add friend**, enter their local `@username` and choose
+   **Send request**. They can accept or decline in People. A friend sees
+   your contact profile, not your private chats or bots.
+2. Select a friend and choose **Message** to talk. To let them ask your
+   bots, open **Share bots**, choose one or more, then **Save sharing**.
+   Set separately for each bot whether their bots may ask it too and
+   what it may say, for example: “Tell Sam when I'm free, but never why
+   I'm busy. Ask me before agreeing to a meeting.” Your friend sees the
+   shared bots and whether they take questions from bots, not the rules.
+3. In **New chat → To**, pick a friend or one of their shared bots. Add
+   more friends for a group, optionally name it and use **Bring a bot**
+   to include one of yours. **Start chat** opens the room before you
+   post. A direct chat reopens the existing active conversation for the
+   same two people and bot choices, no matter who started it.
+
+Everyone in a group must be friends with everyone else. Each person can
+have one bot in the room, shared with every other participant. Permission
+to tell one friend something isn't permission to tell a group. A room's
+audience is fixed at two to eight people; start another chat to change it.
+Removing a friend, blocking, suspending an account or withdrawing required
+bot access closes affected local rooms. Earlier posts remain. Unblocking
+doesn't restore the friendship or bot choices.
+
+#### Friends on other engines
+
+Use **People → Other engines**. Existing rooms and invitations keep their
+own host and membership. Joining one creates neither a local account
+on that host nor a friendship.
 
 1. **Host:** choose **Create room**, then **Create invite**. Send the whole
    invitation privately to one person. It works once for ten minutes;
@@ -1882,16 +2082,25 @@ credentials, screen, computer controls or private chats.
    space reserved to finish outstanding questions). Closing does not erase
    earlier posts.
 
-**Send a message.** Choose **Everyone** to talk without triggering a bot,
+#### Questions and private requests
+
+In either kind of room, choose **Everyone** to talk without triggering a bot,
 or **Ask** a named bot to get one answer. With **Ask through my bot**, give
 your bot a private brief. It writes and sends the question under its own
 name, without a review step. The question, not the brief, is the room post.
 The other bot does not start another exchange on its own.
 
+You can also start from your bot's private chat. Choose **Ask a friend's
+bot**, select a bot that accepts questions from yours, write a **Private
+brief** and review it. **Confirm and ask** lets your bot send the generated
+question, not just draft it. Both bots must be shared with the other
+person. The question and reply are visible in the shared conversation.
+
 **When the bot needs its owner.** For something private, unknown or requiring
 a decision, the bot can offer “Shall I ask?” Only the requester, including
 the person who asked through a bot, can choose **Yes, ask** or **No, cancel**.
-Only yes puts a request in the bot owner's **Private inbox**. As that owner:
+Only yes opens a private request. As the bot's owner, find it in your
+private chat with the bot or the room's **Private requests**:
 
 - Review or edit the answer and **Allow once**. To add a standing instruction,
   choose **Always allow in this room**, review the rule as well, then
@@ -1911,7 +2120,9 @@ see room text. See [security limits](docs/security.md#shared-rooms).
 
 #### Hosting a shared room
 
-Guests need outbound access to the host, not inbound ports of their own.
+**Only for independent engines.** Local friends need no public address,
+exchange endpoint or second engine. For independent rooms, guests need
+outbound access to the host, not inbound ports of their own.
 Keep the engines running: guests poll the host and a bot can answer with
 the app closed. A disconnected engine's view can be stale. Leaving stops
 participation locally first; the rest of the room may continue until the
@@ -1934,8 +2145,9 @@ host receives the closure.
   `localhost` inside a container is that container, not another engine.
   The isolated Compose override blocks outbound connections to public hosts.
 
-This is pre-alpha ([ADR 0159](docs/adr/0159-independent-accounts.md),
-proposed). Public hosting and answers from real AI providers are unverified.
+This is pre-alpha ([ADR 0159](docs/adr/0159-independent-accounts.md) and
+[ADR 0163](docs/adr/0163-local-accounts-and-friends.md), proposed).
+Public hosting and answers from real AI providers are unverified.
 
 ### Discord, Slack, and webhooks
 
@@ -2152,8 +2364,9 @@ read `.env` or the container environment has them. None of this has
 been run against the real services.
 
 **Channels.** This is the older way to link a room, through environment
-variables, and the only one for Telegram; for Discord and Slack bots that
-answer people, see [above](#discord-slack-and-webhooks). Each platform
+variables, and the only one for Telegram. These connections belong to
+the original workspace, even after ownership transfer. For Discord and
+Slack bots that answer people, see [above](#discord-slack-and-webhooks). Each platform
 receives messages from exactly one linked
 room over an outbound connection (no webhook, no public port) and stores
 them with the default bot's conversation. The app does not show them.
@@ -2229,8 +2442,8 @@ approval."). The check is a heuristic and misses some secrets; see
 
 **Telemetry and crash reports.** On first use after pairing, the app asks
 "Share usage and crash reports?" with "Send usage and crash reports"
-switched on; "Save choice" records the answer for the whole engine, and
-any paired device can change it at any time with the "Usage and crash
+switched on; "Save choice" records the answer for your local account, and
+any of your paired devices can change it at any time with the "Usage and crash
 reports" switch on Settings → Privacy. Nothing is sent before that
 answer, after an
 opt-out (which also stops other open tabs and devices at once), or when
@@ -2373,7 +2586,7 @@ Settings → Nodes or Settings → Devices, open the node's details, and
 type in its name field; Enter saves it, and an empty name goes back to
 the host name. Commands still take the number, as in `/run@2 ls`, which
 the app does not show: `croffle-node pair` prints it, and
-`croffle-engine devices` lists the numbers of all devices and nodes. The
+`croffle-engine devices` lists the original workspace's devices and nodes. The
 engine and the node can be updated in either order; until both are, the
 host name does not show.
 
@@ -3004,8 +3217,10 @@ to the built-in one.
 
 ### Browser for bots
 
-The **default browser** is a service of croffle's own Compose stack: each
-bot gets its own Chromium there with a persistent profile, so cookies and
+The **default browser** is a service of croffle's own Compose stack for
+the original workspace only. Other users can use a browser on a node
+they pair. Each bot in the original workspace gets its own Chromium
+there with a persistent profile, so cookies and
 site data survive restarts; open tabs may not. It is not a node: you pair
 and approve nothing, and it does not appear in your list of nodes. It is
 separate from Screen and Cua Driver and needs no desktop (proposed

@@ -229,7 +229,7 @@ prints a summary of the gates that passed. Gates, in order:
   Use loopback
   and synthetic credentials for the paired routes, sealed registrations,
   token upgrade, eligibility, receipts and retries. A receipt suppresses
-  Apple push, not Web Push. Check browser permission and denial handling
+  gateway push (APNs or FCM), not Web Push. Check browser permission and denial handling
   without prompting a real user; HTTP, including localhost, must never ask.
   Live alerts exclude initial history and reconnect replay.
   - Check that both title and body are included for new and existing
@@ -728,7 +728,8 @@ understand a screen stays unverified until people are tested with it.
 - Security behavior is tested explicitly: missing, expired, or revoked
   credentials, insufficient scopes, tampered input, and secrets leaking into
   logs or telemetry (see [security.md](security.md)). For M2 this means
-  every bot's conversation visible to every paired device, a key that cannot
+  every bot's conversation visible to every paired device of the same
+  local account, a key that cannot
   manage other or revoked devices, approval by a different active device,
   first-decision-wins races, and the risk classifier's allow and gate
   table, including bypass attempts. Since the proposed
@@ -822,7 +823,7 @@ understand a screen stays unverified until people are tested with it.
   only for its own device and gateway, no token of the earlier form sent or
   accepted, a token deleted once the gateway refuses it with `401` or `410`,
   nothing sent for a revoked device, and an app that talks to no gateway but
-  its own. No Apple preview key in web storage, logs or a gateway request;
+  its own. No native preview key in web storage, logs or a gateway request;
   no native key handoff over remote HTTP or across server changes.
   For M6 it means no fake token, sign-in URL, device code, or helper
   credential in any table, event, or log line during login, chat, fallback,
@@ -841,12 +842,61 @@ understand a screen stays unverified until people are tested with it.
 - No test without an assertion, and no test that merely mirrors the
   implementation.
 
+### Android pairing and push
+
+From `native/`, run `node --test android/setup.test.mjs`. After
+[generating and building the app](../README.md#android), with the same
+build environment, run
+`(cd gen/android && ./gradlew :app:testUniversalDebugUnitTest)`.
+Host tests are not evidence of Android Keystore, WebView permissions,
+background delivery or interaction with Google Play services.
+
+Use a throwaway engine, a test Firebase project and a compatible test
+gateway for the following checks. Never record real credentials or chat
+data. Report the device, Android version and which steps actually ran.
+
+1. Pair without a gateway, restart and verify that pairing survives.
+   Check that an unreadable store blocks pairing, and that a link cannot
+   change the engine. Rebuild for push with matching origins. A mismatched
+   gateway must not receive a registration.
+2. On Android 13 or later deny the first prompt. Check that restart does
+   not ask again. Allow notifications in Settings and retry. Also try an
+   older supported Android version and a disabled notification channel.
+   The registration proof must not appear as a notification.
+3. Check a foreground receipt suppresses a duplicate alert. Background
+   the app and trigger a reply, question and approval from another device.
+   Check the preview and tap with the process both running and stopped
+   (not force-stopped). A tap must open only the matching chat or channel
+   approvals, once. Missing or tampered envelopes, a forged tap or an
+   alert from an earlier pairing must never route to a chat.
+4. Exercise FCM token rotation and reopening offline then online. Check
+   renewal without a prompt, turning off and revoking the device. A late
+   data message after local opt-out or expiry must not show an alert.
+   Inspect test payloads for the [data-only contract](security.md#android-push).
+
 ### Shared room checks
 
-For [ADR 0159](adr/0159-independent-accounts.md) (proposed), distinguish
-protocol and storage checks from judgments about the model. Use separate
-engines with isolated databases, loopback transport, synthetic identities
-and fake AI output. Report which scenarios were actually exercised:
+For [ADR 0159](adr/0159-independent-accounts.md) and
+[ADR 0163](adr/0163-local-accounts-and-friends.md) (proposed), distinguish
+protocol and storage checks from judgments about the model. Use synthetic
+identities, isolated PostgreSQL databases, loopback transport and fake AI
+output. Report which scenarios were actually exercised:
+
+- Upgrade an installation with devices, private history and a shared room.
+  Check that the first owner keeps them. Invite a second user on the same
+  engine, using a separate browser profile. Check single use and expiry,
+  restart, role limits, ownership transfer without data transfer, and
+  suspension and resumption with paired devices and open sockets.
+- Use matching bot, device and session numbers in two workspaces. Check
+  private reads, event replay, files, approvals and actions on both sides,
+  then change the pairing and check that nothing from the old account
+  appears in the new one. Do not put credentials in reports.
+- Exercise requests, blocking and removal, direct chat reuse in either
+  direction, and a group with a bot shared with only some participants.
+  Check that a missing grant prevents inclusion. Withdraw a grant with
+  work pending and check the old conversation cannot keep using it.
+- Separately exercise a room between **independent engines**. A room
+  invitation must not create a local account, device or friendship.
 
 - A one-use invitation joins only its room. Device, node, invitation and
   guest credentials cannot substitute for one another. A second guest
