@@ -1,0 +1,248 @@
+import { create } from "@bufbuild/protobuf";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import type { Engine } from "../connection";
+import { openChannelApprovals } from "../shell/navigation";
+import { ChannelApprovals } from "./ChannelApprovals";
+
+const me = 3n;
+const SERVER = {
+  id: "0f".repeat(16),
+  name: "Tracker",
+  url: "https://tracker.example.com/mcp",
+  bot_ids: [2],
+};
+
+type Answer = readonly [status: number, body: unknown];
+
+/** An event of a channel's request, as the engine hands it to devices. */
+function logged(kind: string, approvalId: bigint, actorId = me) {
+  return create(EventSchema, {
+    cursor: approvalId * 10n + (kind === "approval_requested" ? 0n : 1n),
+    kind,
+    sessionId: 0n,
+    botId: 2n,
+    actorId,
+    approvalId,
+    text: kind === "approval_requested" ? "/manage change_mcp_oauth" : "",
+  });
+}
+
+/** The engine holds a request to sign in to `SERVER`, answered by `approve`. */
+function askToSignIn(approve: () => Promise<Answer>) {
+  let waiting = true;
+  let pending = true;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string, init?: RequestInit) => {
+      const body =
+        typeof init?.body === "string"
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : {};
+      let answer: Answer = [404, { error: "not_found" }];
+      if (path === "/api/mcp") {
+        answer = [200, { servers: [SERVER] }];
+      } else if (path === "/api/mcp/oauth") {
+        pending &&= body["op"] !== "cancel";
+        answer = [
+          200,
+          {
+            ok: true,
+            enabled: true,
+            redirect_uri: null,
+            servers: [
+              { id: SERVER.id, status: "none", pending, outcome: null },
+            ],
+          },
+        ];
+      } else if (path === "/api/manage" && body["action"] === "approve") {
+        waiting = false;
+        answer = await approve();
+      } else if (path === "/api/manage") {
+        answer = waiting
+          ? [
+              200,
+              {
+                request: {
+                  op: "change_mcp_oauth",
+                  body: { op: "start", id: SERVER.id },
+                },
+                fields: [],
+              },
+            ]
+          : [409, { error: "conflict" }];
+      }
+      return new Response(JSON.stringify(answer[1]), { status: answer[0] });
+    }),
+  );
+}
+
+async function approveSignIn(user: UserEvent) {
+  const approve = () =>
+    screen.getByRole("button", { name: "Approve & sign in" });
+  await waitFor(() => {
+    expect(approve()).toBeEnabled();
+  });
+  await user.click(approve());
+}
+
+const panel = () =>
+  screen.queryByRole("complementary", { name: "Channel approvals" });
+const close = () => screen.queryByRole("button", { name: "Close" });
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+function engineWith(events: Engine["events"]): Engine {
+  return {
+    status: "online",
+    error: null,
+    deviceId: me,
+    key: "",
+    bots: [],
+    nodes: [],
+    defaultBrowser: false,
+    devices: [],
+    events,
+    pair: vi.fn(),
+    disconnect: vi.fn(),
+    send: vi.fn(() => true),
+    decide: vi.fn(),
+    cancel: vi.fn(() => Promise.resolve(true)),
+    grant: vi.fn(),
+    revoke: vi.fn(),
+    createBot: vi.fn(),
+    refresh: vi.fn(),
+  };
+}
+
+describe("ChannelApprovals", () => {
+  it("shows a hidden channel request beside the app chat and decides it normally", async () => {
+    const engine = engineWith([
+      create(EventSchema, {
+        cursor: 7n,
+        kind: "approval_requested",
+        sessionId: 0n,
+        botId: 2n,
+        actorId: me,
+        approvalId: 29n,
+        text: "/run date",
+      }),
+      create(EventSchema, {
+        cursor: 8n,
+        kind: "approval_requested",
+        sessionId: 44n,
+        botId: 2n,
+        actorId: me,
+        approvalId: 30n,
+        text: "/run other-session",
+      }),
+    ]);
+    const user = userEvent.setup();
+    render(<ChannelApprovals engine={engine} />);
+
+    const panel = screen.getByRole("complementary", {
+      name: "Channel approvals",
+    });
+    // Where a click on a notification leads.
+    act(openChannelApprovals);
+    expect(panel).toHaveFocus();
+    expect(panel).toHaveTextContent("Run command");
+    expect(panel).toHaveTextContent("date");
+    expect(panel).toHaveTextContent("Requested via a channel");
+    expect(panel).not.toHaveTextContent("you");
+    expect(panel).not.toHaveTextContent("other-session");
+    expect(
+      screen.getByRole("heading", { name: "Approval needed" }),
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+
+    expect(engine.decide).toHaveBeenCalledExactlyOnceWith(29n, true);
+  });
+
+  it("keeps the sign-in link of a request approved here until it is closed", async () => {
+    let answer: (value: Answer) => void = () => undefined;
+    askToSignIn(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const requested = logged("approval_requested", 41n);
+    const user = userEvent.setup();
+    const view = render(<ChannelApprovals engine={engineWith([requested])} />);
+    await approveSignIn(user);
+
+    // The decision is logged before the engine answers with the link.
+    const decided = [requested, logged("approval_approved", 41n)];
+    view.rerender(<ChannelApprovals engine={engineWith(decided)} />);
+    expect(panel()).toBeInTheDocument();
+    expect(close()).toBeNull();
+    await act(async () => {
+      answer([
+        200,
+        {
+          ok: true,
+          private: { url: "https://login.example.com/authorize?state=made-up" },
+        },
+      ]);
+      await Promise.resolve();
+    });
+    expect(
+      await screen.findByRole("link", {
+        name: "Continue to login.example.com",
+      }),
+    ).toHaveAttribute(
+      "href",
+      "https://login.example.com/authorize?state=made-up",
+    );
+    expect(close()).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Cancel sign-in" }));
+    await user.click(await screen.findByRole("button", { name: "Close" }));
+    expect(panel()).toBeNull();
+  });
+
+  it("tells why a request approved here did not run", async () => {
+    askToSignIn(() => Promise.resolve([503, { error: "unavailable" }]));
+    const requested = logged("approval_requested", 42n);
+    const user = userEvent.setup();
+    const view = render(<ChannelApprovals engine={engineWith([requested])} />);
+    await approveSignIn(user);
+    view.rerender(
+      <ChannelApprovals
+        engine={engineWith([requested, logged("approval_approved", 42n)])}
+      />,
+    );
+    expect(
+      await screen.findByRole("article", {
+        name: "Tracker sign-in Not confirmed",
+      }),
+    ).toHaveTextContent("The engine or the provider could not finish it.");
+
+    await user.click(await screen.findByRole("button", { name: "Close" }));
+    expect(panel()).toBeNull();
+  });
+
+  it.each(["approval_approved", "approval_denied"])(
+    "drops a request that another device ended with %s",
+    async (kind) => {
+      askToSignIn(() => Promise.reject(new Error("never approved here")));
+      const requested = logged("approval_requested", 43n);
+      const view = render(
+        <ChannelApprovals engine={engineWith([requested])} />,
+      );
+      await screen.findByRole("heading", { name: "Sign in to Tracker?" });
+      view.rerender(
+        <ChannelApprovals
+          engine={engineWith([requested, logged(kind, 43n, 4n)])}
+        />,
+      );
+      expect(panel()).toBeNull();
+    },
+  );
+});
