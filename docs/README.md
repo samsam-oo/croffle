@@ -418,7 +418,10 @@ the project owner has not accepted yet; it is not a requirement.
 | [0187](adr/0187-bring-your-bot-to-new-chat.md) | Bring your bot to New chat with friends | proposed; choose friends and your bot in either order, explicitly grant missing per-friend access when opening the room; extends 0163 and 0167 |
 | [0188](adr/0188-choose-who-answers-in-a-room.md) | Choose who answers in a room | proposed; separate recipient selection from writing, ask a bot or delegate only by explicit choice |
 | [0189](adr/0189-one-cli-for-node-and-channel.md) | One CLI for node and channel | proposed; owner-directed `croffle node` and `croffle channel` only, with `croffle-engine` separate; changes command and executable names in 0017, 0022, 0023, 0069, 0080 and 0138, not turn permissions |
+| [0190](adr/0190-several-people-and-bots-in-one-chat.md) | Several people and bots in one chat | proposed; up to eight people and eight bots in one local chat |
 | [0191](adr/0191-context-compaction-in-direct-chats.md) | Context compaction in direct chats | proposed; owner direction to manage context and keep about six recent turns verbatim. Native compaction, idle preparation, a summary or excerpts for a fresh session, `/context`, `/compact` and bounded recovery |
+| [0192](adr/0192-share-bots-when-starting-a-chat.md) | Share bots when starting a chat | proposed; share in New chat, manage existing access in Friends |
+| [0193](adr/0193-ask-a-friends-bot-one-to-one.md) | Ask a friend's bot one-to-one | proposed; Ask as yourself opens a separate bot chat; only confirmed questions go to its owner |
 
 
 ## Adding an ADR
