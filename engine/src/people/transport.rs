@@ -1,0 +1,322 @@
+//! One local owner; only a Timeline and scoped room credentials go on the
+//! wire. The host serializes mutations on the room row. Guests take that
+//! same lock on their own copy when accepting an append-only snapshot.
+
+mod exchange;
+mod guest;
+
+use serde::{Deserialize, Serialize};
+use sqlx::types::Json;
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+
+use super::{Member, Message, Profile, Timeline, id, locked, policy};
+use crate::http::AppState;
+use crate::{Fault, auth};
+
+pub(crate) use exchange::exchange;
+pub(super) use guest::{join, sync};
+
+const MAX_ROOMS: i64 = 32;
+const INVITE: &str = "Croffle-Invite";
+const ROOM: &str = "Croffle-Room";
+
+fn valid_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Exchange {
+    Join {
+        room: String,
+        member: Member,
+        key_hash: String,
+    },
+    Pull {
+        room: String,
+        known: Option<i32>,
+    },
+    Post {
+        room: String,
+        message: Message,
+    },
+    Close {
+        room: String,
+    },
+}
+
+pub(super) async fn profile(state: &AppState) -> Result<Option<Profile>, Fault> {
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT id, name FROM croffle.people_profile")
+            .fetch_optional(&state.pool)
+            .await?;
+    Ok(row.map(|(id, name)| Profile { id, name }))
+}
+
+pub(super) async fn rename(state: &AppState, name: String) -> Result<Profile, Fault> {
+    policy::label(&name, 80)?;
+    // Existing rooms retain their own roster, even before start.
+    let id = sqlx::query_scalar(
+        "INSERT INTO croffle.people_profile (id, name) VALUES ($1, $2) \
+         ON CONFLICT (singleton) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+    )
+    .bind(id()?)
+    .bind(&name)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Profile { id, name })
+}
+
+/// Serialize admission, not ordinary room traffic. Count pending joins and
+/// confirmed rooms from a single database snapshot, since a pending join
+/// becomes a room atomically.
+async fn admission(
+    pool: &PgPool,
+    bot_id: Option<i64>,
+    allow_bots: bool,
+) -> Result<(Transaction<'_, Postgres>, Member), Fault> {
+    let mut tx = pool.begin().await?;
+    let (id, name): (String, String) =
+        sqlx::query_as("SELECT id, name FROM croffle.people_profile FOR NO KEY UPDATE")
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(Fault::Conflict)?;
+    sqlx::query("DELETE FROM croffle.people_joining WHERE expires_at <= clock_timestamp()")
+        .execute(&mut *tx)
+        .await?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM croffle.people_rooms WHERE status <> 'closed' OR close_pending) \
+                + (SELECT count(*) FROM croffle.people_joining)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if count >= MAX_ROOMS {
+        return Err(Fault::Limited);
+    }
+    let bot = match bot_id {
+        Some(bot) => {
+            let label: String = sqlx::query_scalar("SELECT name FROM croffle.bots WHERE id = $1")
+                .bind(bot)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(Fault::Invalid)?;
+            policy::label(&label, 64 * 4)?;
+            Some(label)
+        }
+        None if allow_bots => return Err(Fault::Invalid),
+        None => None,
+    };
+    Ok((
+        tx,
+        Member {
+            id,
+            name,
+            bot,
+            allow_bots,
+        },
+    ))
+}
+
+async fn insert(
+    mut tx: Transaction<'_, Postgres>,
+    room: &Timeline,
+    me: &str,
+    bot_id: Option<i64>,
+    upstream: Option<(&str, &[u8])>,
+) -> Result<(), Fault> {
+    let (origin, digest) = upstream.unzip();
+    sqlx::query(
+        "INSERT INTO croffle.people_rooms (id, me, bot_id, timeline, origin, invite_hash) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(&room.id)
+    .bind(me)
+    .bind(bot_id)
+    .bind(Json(room))
+    .bind(origin)
+    .bind(digest)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(super) async fn create(
+    state: &AppState,
+    title: String,
+    bot_id: Option<i64>,
+    allow_bots: bool,
+) -> Result<String, Fault> {
+    let (tx, me) = admission(&state.pool, bot_id, allow_bots).await?;
+    let room = Timeline {
+        id: id()?,
+        title,
+        host: me.id.clone(),
+        status: "open".into(),
+        members: vec![me],
+        messages: Vec::new(),
+    };
+    policy::validate(&room)?;
+    insert(tx, &room, &room.host, bot_id, None).await?;
+    Ok(room.id)
+}
+
+async fn lobby(tx: &mut Transaction<'_, Postgres>, room: &str) -> Result<Timeline, Fault> {
+    let local = locked(tx, room).await?;
+    let timeline = local.room;
+    if local.me != timeline.host {
+        return Err(Fault::Forbidden);
+    }
+    if timeline.status != "open" {
+        return Err(Fault::Conflict);
+    }
+    Ok(timeline)
+}
+
+async fn save(db: &mut PgConnection, room: &Timeline) -> Result<(), Fault> {
+    sqlx::query("UPDATE croffle.people_rooms SET timeline = $2 WHERE id = $1")
+        .bind(&room.id)
+        .bind(Json(room))
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Starting or ending a hosted room invalidates even unused invitations.
+async fn transition(db: &mut PgConnection, room: &mut Timeline, status: &str) -> Result<(), Fault> {
+    room.status = status.into();
+    sqlx::query("DELETE FROM croffle.people_invites WHERE room = $1")
+        .bind(&room.id)
+        .execute(&mut *db)
+        .await?;
+    save(db, room).await
+}
+
+pub(super) async fn invite(state: &AppState, room: &str, origin: &str) -> Result<String, Fault> {
+    guest::endpoint(origin, true)?;
+    let mut tx = state.pool.begin().await?;
+    let timeline = lobby(&mut tx, room).await?;
+    sqlx::query(
+        "DELETE FROM croffle.people_invites WHERE room = $1 AND expires_at <= clock_timestamp()",
+    )
+    .bind(room)
+    .execute(&mut *tx)
+    .await?;
+    let invites: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM croffle.people_invites WHERE room = $1")
+            .bind(room)
+            .fetch_one(&mut *tx)
+            .await?;
+    if timeline.members.len() >= policy::MAX_MEMBERS || invites >= (policy::MAX_MEMBERS - 1) as i64
+    {
+        return Err(Fault::Limited);
+    }
+    let token = hex::encode(auth::secret()?);
+    sqlx::query("INSERT INTO croffle.people_invites (room, token_hash) VALUES ($1, $2)")
+        .bind(room)
+        .bind(auth::digest(token.as_bytes()).as_slice())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(format!("{origin}/#room={room}&key={token}"))
+}
+
+pub(super) async fn start(state: &AppState, room: &str) -> Result<(), Fault> {
+    let mut tx = state.pool.begin().await?;
+    let mut timeline = lobby(&mut tx, room).await?;
+    if timeline.members.len() < 2 {
+        return Err(Fault::Conflict);
+    }
+    transition(&mut tx, &mut timeline, "active").await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(super) async fn close(state: &AppState, room: &str) -> Result<(), Fault> {
+    let mut tx = state.pool.begin().await?;
+    let mut local = locked(&mut tx, room).await?;
+    if local.me == local.room.host {
+        transition(&mut tx, &mut local.room, "closed").await?;
+        tx.commit().await?;
+    } else {
+        // Stop this engine immediately, including when the host is offline.
+        // The worker retries the upstream close after a timeout or restart.
+        sqlx::query(
+            "UPDATE croffle.people_rooms SET close_pending = true, \
+             timeline = jsonb_set(timeline, '{status}', '\"closed\"') \
+             WHERE id = $1 AND status <> 'closed'",
+        )
+        .bind(room)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        sync(state, room).await?;
+    }
+    Ok(())
+}
+
+/// Replays are subject to the same author check as the original post.
+fn append(room: &mut Timeline, author: &str, msg: Message) -> Result<bool, Fault> {
+    if author != msg.author {
+        return Err(Fault::Forbidden);
+    }
+    let before = room.messages.len();
+    policy::append(room, msg)?;
+    Ok(room.messages.len() != before)
+}
+
+pub(super) async fn post(state: &AppState, room: &str, msg: Message) -> Result<(), Fault> {
+    post_at_revision(state, room, msg, None).await
+}
+
+pub(super) async fn post_at_revision(
+    state: &AppState,
+    room: &str,
+    msg: Message,
+    revision: Option<i64>,
+) -> Result<(), Fault> {
+    publish(state, room, msg, revision, None).await
+}
+
+pub(super) async fn post_delegated(
+    state: &AppState,
+    room: &str,
+    msg: Message,
+    revision: i64,
+    device: i64,
+) -> Result<(), Fault> {
+    publish(state, room, msg, Some(revision), Some(device)).await
+}
+
+/// Automatic and delegated text is authorized only under the policy which
+/// produced it. A delegate must also still have its initiating device.
+async fn publish(
+    state: &AppState,
+    room: &str,
+    msg: Message,
+    revision: Option<i64>,
+    device: Option<i64>,
+) -> Result<(), Fault> {
+    let mut tx = state.pool.begin().await?;
+    if let Some(device) = device {
+        super::device(&mut tx, device).await?;
+    }
+    let mut local = locked(&mut tx, room).await?;
+    if !append(&mut local.room, &local.me, msg)? {
+        return Ok(());
+    }
+    if revision.is_some_and(|expected| expected != local.revision) {
+        return Err(Fault::Conflict);
+    }
+    if local.me == local.room.host {
+        save(&mut tx, &local.room).await?;
+        tx.commit().await?;
+        Ok(())
+    } else {
+        let message = local.room.messages.pop().ok_or(Fault::Unavailable)?;
+        drop(local);
+        guest::authorize(&mut tx, room, &message).await?;
+        tx.commit().await?;
+        guest::send(state, room, message).await
+    }
+}

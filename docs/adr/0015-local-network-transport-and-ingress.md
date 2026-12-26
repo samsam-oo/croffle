@@ -6,6 +6,10 @@
 - Note: the project owner directed this change on 2026-12-19 (plain HTTP
   by default, local network only, HTTPS as an option). The details below
   are the implementation defaults drafted for it; the ADR is not accepted.
+- Note (2026-12-26): [0159](0159-independent-accounts.md) (proposed)
+  keeps the ingress policy and adds a stricter check for a room exchange:
+  HTTPS between installations, not plain HTTP on the LAN. Only loopback
+  testing uses HTTP. This does not make the app's own connection secure.
 
 ## Context
 

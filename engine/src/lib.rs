@@ -31,6 +31,7 @@ pub mod node_wire;
 pub mod nodes;
 pub mod notifications;
 pub mod outbound;
+pub mod people;
 pub mod risk;
 mod schedule_cron;
 mod screenshots;

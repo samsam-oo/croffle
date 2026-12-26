@@ -48,6 +48,10 @@
   only the guidance on where a fact belongs: outstanding work goes to
   tasks, and what the user limits to one chat to that chat's notes.
   Capture, Consolidation, and Skill Learning never read or write USER.
+- Note (2026-12-26): [0159](0159-independent-accounts.md) (proposed)
+  gives an opted-in bot its owner's USER and its own private memory to
+  reason from in shared rooms. These are not the group chats of item 7.
+  The display name in a room is not the USER document.
 
 ## Context
 

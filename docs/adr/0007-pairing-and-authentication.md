@@ -14,6 +14,21 @@
   `CROFFLE_APPROVAL_MODE=auto` (default) or `manual`, where "only risky
   actions require explicit user approval" below holds only in manual
   mode. This ADR's text is unchanged.
+- Superseded in part by:
+  [0107](0107-phone-notifications-without-an-account.md) (proposed,
+  owner-directed), only that push notifications need an OLLO account
+  login: they need no account. The text below is unchanged.
+- Note (2026-12-23): the proposed
+  [0127](0127-notifications-on-mac-iphone-and-web.md) amends the Web
+  storage rule below for the notification choice, not chat or events.
+- Superseded in part by:
+  [0150](0150-mac-app-without-the-keychain-and-saved-view-settings.md)
+  (proposed, owner-directed), only that the Mac app keeps the device key in the
+  Keychain: it uses private files. The text below is unchanged.
+- Note (2026-12-26): [0159](0159-independent-accounts.md) (proposed)
+  adds room invitations and membership credentials between engines. Neither
+  is a pairing token or a device key. Only the owner's paired devices manage
+  their account, disclosure rules and private answers. Pairing is unchanged.
 
 ## Context
 

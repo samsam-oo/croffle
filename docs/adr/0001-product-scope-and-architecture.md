@@ -3,6 +3,10 @@
 - Status: accepted
 - Date: 2026-12-19
 - Deciders: project owner
+- Note (2026-12-26): [0159](0159-independent-accounts.md) (proposed)
+  revisits the multiple engines alternative only for shared rooms between
+  installations. Each installation still has one engine and one owner.
+  Each person uses their own engine, not a device paired to a friend's.
 
 ## Context
 
