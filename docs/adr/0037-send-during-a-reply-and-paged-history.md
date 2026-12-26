@@ -42,6 +42,13 @@
   choice, may join that turn instead of waiting behind it, with
   `ai_steered` and no `ai_started` of its own, and Stop stops what it
   joined. Every other message still queues as below.
+- Amended in part by [0127](0127-notifications-on-mac-iphone-and-web.md)
+  (proposed): the cursor-zero snapshot in item 7 can also include an older
+  assignment trigger and the latest image event of a still-running turn.
+- Amended in part by: [0141](0141-stop-in-place-of-send-and-with-escape.md)
+  (proposed; user direction, 2026-12-24): in item 1, Stop takes the place of
+  Send while nothing is entered instead of sitting beside it, and in item 5
+  Escape stops the reply too. The text below is unchanged.
 
 ## Context
 

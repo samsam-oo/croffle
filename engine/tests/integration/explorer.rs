@@ -14,7 +14,7 @@
 //! new user message. A group turn sees the room's own
 //! transcript with its speakers and its bot's SOUL but no direct chat,
 //! MEMORY, USER profile, or provider session; it has every tool, typed
-//! action, model choice, and approval policy of the bot that answers it,
+//! action, saved model, and approval policy of the bot that answers it,
 //! as that bot, with `/history` reading the room, and direct `/history`
 //! stays within its own chat. The fakes are in [`crate::fakes`]; no test
 //! runs a real CLI or uses a real credential.
@@ -42,6 +42,7 @@ use tokio::task::JoinHandle;
 use crate::fakes::{self, CLAUDE_ALPHA, CLAUDE_BRAVO, Fakes, TOKEN_A, TOKEN_B};
 use crate::support::{self, RawResponse, TestDb, TestServer};
 
+mod last_message;
 mod room_call;
 
 /// Longest wait for a turn or a fake to react.
@@ -540,6 +541,19 @@ fn chat_row(id: i64, bot: i64, members: &[i64], title: &str, activity: i64) -> V
         "pinned": false,
         "archived": false,
         "activity": activity,
+    })
+}
+
+/// The `last_message` of a chat whose latest message ends with `event` and
+/// reads `text`.
+fn message_row(event: &v1::Event, text: &str) -> Value {
+    json!({
+        "cursor": event.cursor,
+        "kind": event.kind,
+        "bot_id": event.bot_id,
+        "actor_id": event.actor_id,
+        "created_at_ms": event.created_at_ms,
+        "text": text,
     })
 }
 
@@ -1487,11 +1501,18 @@ async fn the_upgrade_flattens_the_folders_of_bots_and_groups() {
     assert_eq!(activity[&third], 0);
     assert!(activity[&top] > activity[&second] && activity[&second] > activity[&first]);
     assert!(activity[&first] > 0);
+    let stored = env.after(0).await;
     let row = |id: i64, members: &[i64], title: &str, folder: Option<i64>, marked: bool| {
         let mut row = chat_row(id, a, members, title, activity[&id]);
         row["folder_id"] = json!(folder);
         row["pinned"] = json!(marked);
         row["archived"] = json!(marked);
+        if let Some(event) = stored
+            .iter()
+            .find(|event| event.session_id == id && event.kind == "user")
+        {
+            row["last_message"] = message_row(event, &event.text);
+        }
         row
     };
     assert_eq!(chats[&first], row(first, &[a, b], "Pair", Some(q3), true));
@@ -1728,7 +1749,7 @@ async fn untitled_chats_read_their_first_message_and_activity_follows_events() {
         ending(&env.say(fresh, "  Plan   the\nlaunch party  ").await),
         "assistant"
     );
-    env.say(fresh, "a later message").await;
+    let later = env.say(fresh, "a later message").await;
     let text = "word ".repeat(40);
     env.say(long, &text).await;
     env.say(named, "not a title").await;
@@ -1738,16 +1759,15 @@ async fn untitled_chats_read_their_first_message_and_activity_follows_events() {
     env.say(env.session, "the primary chat stays General").await;
 
     let chats = env.chats().await;
-    assert_eq!(
-        chats[&fresh],
-        chat_row(
-            fresh,
-            env.bot,
-            &[],
-            "Plan the launch party",
-            env.activity(fresh).await
-        )
+    let mut row = chat_row(
+        fresh,
+        env.bot,
+        &[],
+        "Plan the launch party",
+        env.activity(fresh).await,
     );
+    row["last_message"] = message_row(of_kind(&later, "assistant")[0], "Hello from alpha");
+    assert_eq!(chats[&fresh], row);
     let title = chats[&long]["title"].as_str().expect("title");
     assert!((1..=80).contains(&title.chars().count()), "{title:?}");
     assert!(
@@ -1767,8 +1787,8 @@ async fn untitled_chats_read_their_first_message_and_activity_follows_events() {
 /// name (or `@#<id>`) and then whitespace or its end goes to that
 /// participant; anything else after a leading `@` is refused and stores
 /// nothing. One without a leading `@` goes to the lead.
-/// Every event of a turn names the bot that answers it, and a model choice
-/// tunes that bot's turn, sent or queued, as in a direct chat.
+/// Every event of a turn names the bot that answers it. A model choice for
+/// a message is refused in a group, sent or queued, and stores nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn group_messages_go_to_the_lead_or_the_one_named_participant() {
     let env = Env::start().await;
@@ -1830,43 +1850,30 @@ async fn group_messages_go_to_the_lead_or_the_one_named_participant() {
             "{text:?}"
         );
     }
-    assert_eq!(env.latest().await, before, "nothing refused was stored");
-
-    // A model choice tunes the turn of the bot that answers, once.
-    let model = ModelOverride::new("claude", "claude-fake-1", Some("low"), false, None, None)
-        .expect("valid override");
-    let tuned = "alpha claude-fake-1 low -";
-    for (text, answering, queued) in [("@Bea tuned", bea, false), ("Tuned, lead", lead, true)] {
-        let before = env.latest().await;
-        let sent = if queued {
+    let runs = env.fakes.tuning("claude").len();
+    let channels = Channels::default();
+    for model in [
+        ModelOverride::new("claude", "claude-fake-1", Some("low"), false, None, None),
+        ModelOverride::new("claude", "", Some("low"), true, None, None),
+        ModelOverride::new("claude", "", None, false, None, Some(1)),
+    ] {
+        let model = Some(model.as_ref().expect("valid override"));
+        for text in ["Tuned, lead", "@Bea tuned", "@all tuned", "/run ls"] {
+            let sent = env
+                .chat
+                .send(env.device, room, text, model, &channels)
+                .await;
+            assert_eq!(sent, Err(Fault::Invalid), "{text}");
             let ticket = env.chat.queue(room).expect("a place in line");
-            env.chat
-                .send_queued(ticket, env.device, text, Some(&model), &Channels::default())
-                .await
-        } else {
-            env.chat
-                .send(env.device, room, text, Some(&model), &Channels::default())
-                .await
-        };
-        assert_eq!(sent, Ok(None), "{text}");
-        let turn = in_session(env.after(before).await, room);
-        assert_eq!(ending(&turn), "assistant", "{text}: {turn:?}");
-        assert!(
-            turn.iter().all(|event| event.bot_id == answering),
-            "{text}: {turn:?}"
-        );
-        assert_eq!(
-            env.fakes.tuning("claude").last().map(String::as_str),
-            Some(tuned),
-            "{text}"
-        );
+            let queued = env
+                .chat
+                .send_queued(ticket, env.device, text, model, &channels)
+                .await;
+            assert_eq!(queued, Err(Fault::Invalid), "{text}");
+        }
     }
-    env.say(room, "Untuned").await;
-    assert_ne!(
-        env.fakes.tuning("claude").last().map(String::as_str),
-        Some(tuned),
-        "never stored"
-    );
+    assert_eq!(env.latest().await, before, "nothing refused was stored");
+    assert_eq!(env.fakes.tuning("claude").len(), runs, "no run started");
 
     // A direct chat knows no addressee.
     let turn = env.say(env.session, "@Bea hi").await;
@@ -2009,6 +2016,65 @@ async fn group_actions_follow_the_answering_bots_approval_policy() {
         Some(&("ai_tool", "/shell command"))
     );
     assert_eq!(env.answers("alpha").len(), 1);
+    env.finish().await;
+}
+
+/// The room context tells how many images each message had, also when it had
+/// no text: a reply those its own bot showed in that turn, never another
+/// bot's or an earlier turn's.
+#[tokio::test(flavor = "multi_thread")]
+async fn group_turns_are_told_how_many_images_a_message_had() {
+    let env = Env::start().await;
+    let lead = env.bot;
+    let (bea, _) = env.bot("Bea").await;
+    let room = env.group(lead, &[lead, bea], "Pair").await;
+    for (bot, kind, text, image_count) in [
+        (lead, "user", "", 2),
+        (lead, "ai_started", "", 0),
+        (lead, "assistant_images", "two cats", 1),
+        (lead, "assistant_images", "", 3),
+        (lead, "assistant", "", 0),
+        (lead, "user", "and now?", 0),
+        (lead, "ai_started", "", 0),
+        (bea, "ai_started", "", 0),
+        (lead, "assistant_images", "", 1),
+        (bea, "assistant", "Nice.", 0),
+        (lead, "assistant", "Here.", 0),
+        // Neither text nor images: no message.
+        (lead, "ai_started", "", 0),
+        (lead, "assistant", "", 0),
+    ] {
+        let event = v1::Event {
+            kind: kind.to_owned(),
+            bot_id: bot,
+            session_id: room,
+            text: text.to_owned(),
+            image_count,
+            ..v1::Event::default()
+        };
+        env.events.append(env.device, event).await.expect("append");
+    }
+
+    let turn = env.say(room, "what did you show?").await;
+    assert_eq!(ending(&turn), "assistant", "{turn:?}");
+    let prompt = env.prompt("alpha");
+    let (lines, _) = group_block(&prompt);
+    let told: Vec<_> = lines
+        .iter()
+        .filter(|line| line.get("speaker").is_some())
+        .map(|line| (&line["speaker"], &line["text"], line.get("images")))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (&json!("user"), &json!(""), Some(&json!(2))),
+            (&json!("croffle"), &json!(""), Some(&json!(4))),
+            (&json!("user"), &json!("and now?"), None),
+            (&json!("Bea"), &json!("Nice."), None),
+            (&json!("croffle"), &json!("Here."), Some(&json!(1))),
+        ],
+        "{prompt}"
+    );
     env.finish().await;
 }
 
@@ -2168,34 +2234,45 @@ async fn group_turns_act_as_the_answering_bot_and_history_stays_in_its_chat() {
     let bea_reply = of_kind(&mention, "assistant")[0].cursor;
 
     let context = format!("/doc {}", json!({"op": "context"}));
-    let same = [
+    let actions = [
         "/run ls".to_owned(),
         "/read notes.txt".to_owned(),
-        "/say slack hello".to_owned(),
-        "/recent slack".to_owned(),
-        context.clone(),
         format!("/task {}", json!({"op": "list"})),
         format!("/schedule {}", json!({"op": "list"})),
+        context.clone(),
+        "/say slack hello".to_owned(),
+        "/recent slack".to_owned(),
         format!("/skill {}", json!({"op": "list"})),
         format!("/nodes {}", json!({"op": "list"})),
         format!("/bots {}", json!({"op": "list"})),
         format!("/bots {}", json!({"op": "send"})),
+        search("marker"),
+        search("Hello"),
+        format!("/doc {}", json!({"op": "read", "id": lead_memory})),
+        format!("/doc {}", json!({"op": "read", "id": bea_memory})),
     ];
+    // Compare the same tools in two replies per chat. The room also looks
+    // up its history and checks access to each member's memory.
+    let same = &actions[..11];
     env.fakes.plan("claude", TOKEN_A, "tools");
-    env.fakes.actions(&same);
-    let direct = env.say(bea_session, "look around").await;
+    let mut direct = Vec::new();
+    for batch in same.chunks(8) {
+        env.fakes.actions(batch);
+        let turn = env.say(bea_session, "look around").await;
+        assert_eq!(ending(&turn), "assistant");
+        direct.extend(turn);
+    }
     let expected = env.answers("alpha");
     assert_eq!(expected.len(), same.len(), "{expected:?}");
 
-    let mut actions = same.to_vec();
-    actions.push(search("marker"));
-    actions.push(search("Hello"));
-    actions.push(format!("/doc {}", json!({"op": "read", "id": lead_memory})));
-    actions.push(format!("/doc {}", json!({"op": "read", "id": bea_memory})));
-    env.fakes.actions(&actions);
-    let turn = env.say(room, "@Bea look back").await;
-    assert_eq!(ending(&turn), "assistant");
-    assert!(turn.iter().all(|event| event.bot_id == bea), "{turn:?}");
+    let mut turn = Vec::new();
+    for batch in actions.chunks(8) {
+        env.fakes.actions(batch);
+        let events = env.say(room, "@Bea look back").await;
+        assert_eq!(ending(&events), "assistant");
+        assert!(events.iter().all(|event| event.bot_id == bea), "{events:?}");
+        turn.extend(events);
+    }
     let answers = env.answers("alpha");
     assert_eq!(answers.len(), actions.len(), "{answers:?}");
     assert_eq!(
@@ -2234,7 +2311,8 @@ async fn group_turns_act_as_the_answering_bot_and_history_stays_in_its_chat() {
         ("result", "ok"),
         ("ai_tool", "/doc read"),
         ("error", "invalid"),
-        ("ai_tool", "/memory read"),
+        ("ai_tool", r#"/memory read {"scope":"memory"}"#),
+        ("result", "ok"),
     ]);
     assert_eq!(tool_log(&turn), log);
 
@@ -2974,7 +3052,7 @@ async fn several_named_members_answer_at_the_same_time() {
 /// the first other word is text. A message to one member is answered as
 /// before; one to several stores one `user` event under the first and
 /// starts every turn at once naming it. A prefix with any mention of no
-/// single member, a node action, or a model choice for several members is
+/// single member, or a node action for several members, is
 /// refused before anything is stored, sent or queued; a direct chat knows
 /// no addressee.
 #[tokio::test(flavor = "multi_thread")]
@@ -3040,29 +3118,25 @@ async fn leading_mentions_address_each_named_member_once_in_order() {
         assert_eq!(env.live(room).await, (None, vec![], false));
     }
 
-    let model = ModelOverride::new("claude", "claude-fake-1", Some("low"), false, None, None)
-        .expect("valid override");
     let channels = Channels::default();
     let (before, approvals) = (env.latest().await, env.approvals().await);
-    let tuned = env.fakes.tuning("claude").len();
-    for (text, model) in [
-        ("@Bea @Nobody hi".to_owned(), None),
-        ("@all @Dup hi".to_owned(), None),
-        ("@Bea @ hi".to_owned(), None),
-        ("@Bea @bea hi".to_owned(), None),
-        ("@All hi".to_owned(), None),
-        ("@ALL hi".to_owned(), None),
-        ("@all@Bea hi".to_owned(), None),
-        (format!("@Bea @#{outsider} hi"), None),
-        (format!("@Bea @#{dup} {RISKY}"), None),
-        ("@all /run ls".to_owned(), None),
-        (format!("@Bea @Bea @#{all} /read notes.txt"), None),
-        (format!("@Bea @#{all} 의견 줘"), Some(&model)),
-        ("@all 의견 줘".to_owned(), Some(&model)),
+    let runs = env.fakes.tuning("claude").len();
+    for text in [
+        "@Bea @Nobody hi".to_owned(),
+        "@all @Dup hi".to_owned(),
+        "@Bea @ hi".to_owned(),
+        "@Bea @bea hi".to_owned(),
+        "@All hi".to_owned(),
+        "@ALL hi".to_owned(),
+        "@all@Bea hi".to_owned(),
+        format!("@Bea @#{outsider} hi"),
+        format!("@Bea @#{dup} {RISKY}"),
+        "@all /run ls".to_owned(),
+        format!("@Bea @Bea @#{all} /read notes.txt"),
     ] {
         assert_eq!(
             env.chat
-                .send(env.device, room, &text, model, &channels)
+                .send(env.device, room, &text, None, &channels)
                 .await,
             Err(Fault::Invalid),
             "{text:?}"
@@ -3070,7 +3144,7 @@ async fn leading_mentions_address_each_named_member_once_in_order() {
         let ticket = env.chat.queue(room).expect("a place in line");
         assert_eq!(
             env.chat
-                .send_queued(ticket, env.device, &text, model, &channels)
+                .send_queued(ticket, env.device, &text, None, &channels)
                 .await,
             Err(Fault::Invalid),
             "{text:?}"
@@ -3078,7 +3152,7 @@ async fn leading_mentions_address_each_named_member_once_in_order() {
     }
     assert_eq!(env.latest().await, before, "nothing refused was stored");
     assert_eq!(env.approvals().await, approvals);
-    assert_eq!(env.fakes.tuning("claude").len(), tuned, "no run started");
+    assert_eq!(env.fakes.tuning("claude").len(), runs, "no run started");
 
     // One addressed member still takes a node action as its own.
     assert_eq!(

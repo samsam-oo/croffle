@@ -27,6 +27,11 @@
   to chats"). The rest of each stands; for direct chats nothing
   else in them changes.
 - Amended in part by:
+  [0103](0103-compact-mode-for-the-chat-list.md) (proposed), only in item
+  3: with Compact Mode off a chat's row has a second line with its latest
+  message, and in both views a badge counts messages that came in since
+  the page was opened. The text below is unchanged.
+- Amended in part by:
   [0071](0071-nodes-in-settings-and-a-floating-screen.md) (proposed),
   only where a chat has a screen panel: the screen floats over the open
   chat, still per chat, and in a group chat it opens for whichever
@@ -37,7 +42,10 @@
   bring in others without a mention), only item 12: a turn that may
   bring in others also gets short excerpts of the other members' SOUL.
   The lead answers a message without a leading mention, as items 9 and
-  10 say. The rest of this ADR stands.
+  10 say. By its item 10 (owner-directed on 2026-12-22) a group chat has
+  no account, model, effort, or Fast mode choice, as items 10 and 13
+  here already said before 0063 brought it back. The rest of this ADR
+  stands.
 - Superseded in part by: [0083](0083-names-instead-of-internal-ids.md)
   (proposed; the owner directed on 2026-12-22 that the app show no
   internal IDs), only in item 10: the draft shows a name, not `@#<id>`,
