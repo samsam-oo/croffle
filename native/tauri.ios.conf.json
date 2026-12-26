@@ -1,6 +1,15 @@
 {
   "identifier": "app.croffle.client",
   "build": {
+    "beforeBuildCommand": {
+      "script": "node scripts/stage-mobile-icons.mjs ios",
+      "cwd": "."
+    },
+    "beforeDevCommand": {
+      "script": "node scripts/stage-mobile-icons.mjs ios",
+      "cwd": ".",
+      "wait": true
+    },
     "frontendDist": "launcher"
   },
   "app": {

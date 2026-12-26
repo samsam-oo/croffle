@@ -18,7 +18,7 @@ const GAP: f32 = 2.0;
 
 #[cfg(target_os = "macos")]
 pub(super) fn image(badge: Badge) -> Image<'static> {
-    template(badge)
+    menu_bar(badge)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -26,24 +26,12 @@ pub(super) fn image(badge: Badge) -> Image<'static> {
     colored(badge)
 }
 
-/// The app's mark in black, which macOS recolors to match the menu bar. Twice
-/// the 18 points that it is shown at, always the full height of the image. So
-/// the drawing takes only the middle 14, to be as large as other icons there.
+/// White on transparent, not a template that macOS would recolor. Keep the
+/// badge in the middle 14 points of the 18-point menu bar image at 2x.
 #[cfg(any(target_os = "macos", test))]
-fn template(badge: Badge) -> Image<'static> {
-    const PIXELS: u32 = 36;
-    const DRAWN: u32 = 28;
-    let scale = DRAWN as f32 / SIDE;
-    let spread = PIXELS as f32 / DRAWN as f32;
-    let place = |at: f32| (at - SIDE / 2.0) * spread + SIDE / 2.0;
-    let mut rgba = Vec::with_capacity((PIXELS * PIXELS * 4) as usize);
-    for (x, y) in points(PIXELS, PIXELS) {
-        let (x, y) = (place(x), place(y));
-        let mark = coverage(mark(x, y), scale) * free(badge, x, y, scale);
-        let alpha = mark.max(coverage(shape(badge, x, y), scale));
-        rgba.extend([0, 0, 0, byte(alpha)]);
-    }
-    Image::new_owned(rgba, PIXELS, PIXELS)
+fn menu_bar(badge: Badge) -> Image<'static> {
+    let mark = tauri::include_image!("icons/menu-white.png");
+    badged(mark, badge, [255; 3], 4.0)
 }
 
 /// The app's own icon, readable on light and dark taskbars.
@@ -54,42 +42,34 @@ fn colored(badge: Badge) -> Image<'static> {
         Badge::Problem => [232, 89, 12],
         _ => [47, 158, 68],
     };
-    let (width, height) = (app.width(), app.height());
-    let scale = width as f32 / SIDE;
-    let mut rgba = Vec::with_capacity(app.rgba().len());
-    for ((x, y), pixel) in points(width, height).zip(app.rgba().as_chunks::<4>().0) {
-        let badge_alpha = coverage(shape(badge, x, y), scale);
-        if badge_alpha > 0.0 {
-            // The gap keeps the two apart, so they never mix.
-            rgba.extend(color);
-            rgba.push(byte(badge_alpha));
-        } else {
-            let alpha = f32::from(pixel[3]) / 255.0 * free(badge, x, y, scale);
-            rgba.extend([pixel[0], pixel[1], pixel[2], byte(alpha)]);
+    badged(app, badge, color, 0.0)
+}
+
+fn badged(app: Image<'static>, badge: Badge, [r, g, b]: [u8; 3], inset: f32) -> Image<'static> {
+    if badge == Badge::None {
+        return app;
+    }
+    let width = app.width();
+    let scale = (width as f32 - 2.0 * inset) / SIDE;
+    let center = |pixel: usize| (pixel as f32 + 0.5 - inset) / scale;
+    let coverage = |distance: f32| (0.5 - distance * scale).clamp(0.0, 1.0);
+    let mut rgba = app.rgba().to_vec();
+    let pixels = rgba.as_chunks_mut::<4>().0;
+    for (y, row) in pixels.chunks_exact_mut(width as usize).enumerate() {
+        let y = center(y);
+        for (x, pixel) in row.iter_mut().enumerate() {
+            let distance = shape(badge, center(x), y);
+            let alpha = coverage(distance);
+            if alpha > 0.0 {
+                // The gap keeps the two apart, so they never mix.
+                *pixel = [r, g, b, (255.0 * alpha).round() as u8];
+            } else {
+                let free = 1.0 - coverage(distance - GAP);
+                pixel[3] = (f32::from(pixel[3]) * free).round() as u8;
+            }
         }
     }
-    Image::new_owned(rgba, width, height)
-}
-
-/// The middle of every pixel, row by row.
-fn points(width: u32, height: u32) -> impl Iterator<Item = (f32, f32)> {
-    let scale = SIDE / width as f32;
-    (0..height).flat_map(move |y| {
-        (0..width).map(move |x| ((x as f32 + 0.5) * scale, (y as f32 + 0.5) * scale))
-    })
-}
-
-/// How much of a pixel lies inside a shape at `distance` from its edge.
-fn coverage(distance: f32, scale: f32) -> f32 {
-    (0.5 - distance * scale).clamp(0.0, 1.0)
-}
-
-fn free(badge: Badge, x: f32, y: f32, scale: f32) -> f32 {
-    1.0 - coverage(shape(badge, x, y) - GAP, scale)
-}
-
-fn byte(alpha: f32) -> u8 {
-    (alpha * 255.0).round() as u8
+    Image::new_owned(rgba, width, app.height())
 }
 
 /// Distance to the edge of the badge at the lower right, negative inside.
@@ -105,43 +85,45 @@ fn shape(badge: Badge, x: f32, y: f32) -> f32 {
     }
 }
 
-/// Distance to the edge of the mark that the launcher shows: eight strokes
-/// with round ends, turned by 45 degrees.
-#[cfg(any(target_os = "macos", test))]
-fn mark(x: f32, y: f32) -> f32 {
-    /// Where a stroke lies across its direction, its start, and its end.
-    const STROKES: [(f32, f32, f32); 4] = [
-        (11.0, 3.0, 16.25),
-        (11.0, 25.75, 29.0),
-        (21.0, 3.0, 6.25),
-        (21.0, 15.75, 29.0),
-    ];
-    const WIDTH: f32 = 3.5;
-    let half = 0.5_f32.sqrt();
-    let (dx, dy) = (x - 16.0, y - 16.0);
-    let (u, v) = (16.0 + (dx + dy) * half, 16.0 + (dy - dx) * half);
-    let stroke = |along: f32, across: f32, (at, start, end): (f32, f32, f32)| {
-        (along - along.clamp(start, end)).hypot(across - at)
-    };
-    STROKES
-        .into_iter()
-        // The upright strokes are the level ones, mirrored.
-        .map(|(at, start, end)| {
-            let level = stroke(u, v, (at, start, end));
-            let upright = stroke(v, u, (at, SIDE - end, SIDE - start));
-            level.min(upright)
-        })
-        .fold(f32::INFINITY, f32::min)
-        - WIDTH / 2.0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn menu_bar_keeps_the_mark_and_badges_white_on_transparent() {
+        for badge in [Badge::None, Badge::Running, Badge::Problem] {
+            let icon = menu_bar(badge);
+            assert_eq!((icon.width(), icon.height()), (36, 36));
+            let pixels = icon.rgba().as_chunks::<4>().0;
+            for &[r, g, b, alpha] in pixels {
+                if alpha != 0 {
+                    assert_eq!([r, g, b], [255; 3]);
+                }
+            }
+            let alpha = |x: usize, y: usize| pixels[36 * y + x][3];
+            assert_eq!(alpha(0, 0), 0);
+            assert_eq!(alpha(18, 18), 0); // Center cutout.
+            assert!(alpha(21, 17) > 0);
+            // The badge cuts a gap into the mark without filling the background.
+            if badge == Badge::None {
+                assert_eq!(alpha(26, 26), 0);
+                assert!(alpha(21, 21) > 0);
+                assert!(alpha(22, 24) > 0);
+            } else {
+                assert_eq!(alpha(26, 26), 255);
+                let (x, y) = if badge == Badge::Running {
+                    (21, 21)
+                } else {
+                    (22, 24)
+                };
+                assert_eq!(alpha(x, y), 0);
+            }
+        }
+    }
+
+    #[test]
     fn states_differ_by_shape_alone() {
-        for draw in [template, colored] {
+        for draw in [menu_bar, colored] {
             let alpha = |badge| {
                 let image = draw(badge);
                 assert_eq!(

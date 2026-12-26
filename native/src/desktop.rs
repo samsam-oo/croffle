@@ -192,7 +192,7 @@ fn tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
     let entered = Mutex::new(None::<Instant>);
     let state = app.state::<Desktop>().state();
     TrayIconBuilder::with_id("croffle")
-        .icon_templated(icon::image(menu::badge(state)))
+        .icon(icon::image(menu::badge(state)))
         .tooltip("croffle")
         .menu(&native_menu(app, state)?)
         .on_menu_event(|app, event| {
@@ -285,7 +285,7 @@ fn draw(app: &AppHandle, desktop: &Desktop) {
     };
     let state = desktop.state();
     set_menu(app, tray, state);
-    let _ = tray.set_icon_templated(Some(icon::image(menu::badge(state))));
+    let _ = tray.set_icon(Some(icon::image(menu::badge(state))));
     let _ = tray.set_tooltip(Some(format!("croffle\n{}", menu::status(state))));
 }
 

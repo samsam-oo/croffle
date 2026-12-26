@@ -9,6 +9,7 @@
 
   --background: oklch(1 0 0);
   --foreground: oklch(0.205 0 0);
+  --brand: #96502b;
   --surface-raised: oklch(0.973 0.0013 286);
   --muted: oklch(0.958 0.0015 286);
   --muted-foreground: oklch(0.488 0.011 286);
@@ -31,6 +32,7 @@
   :root {
     --background: oklch(0.209 0 0);
     --foreground: oklch(0.945 0 0);
+    --brand: #d79469;
     --surface-raised: oklch(0.26 0 0);
     --muted: oklch(0.248 0 0);
     --muted-foreground: oklch(0.74 0 0);
@@ -187,6 +189,9 @@ html[data-croffle-mac="true"] .drag {
   display: block;
   width: 2rem;
   height: 2rem;
+  background-color: var(--brand);
+  -webkit-mask: url("/mark.svg") center / contain no-repeat;
+  mask: url("/mark.svg") center / contain no-repeat;
 }
 
 h1 {
@@ -445,6 +450,11 @@ button[aria-disabled="true"] {
 
 /* Forced colors drop the fills that show the controls. */
 @media (forced-colors: active) {
+  .mark {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+
   input,
   button {
     outline: 1px solid ButtonText;

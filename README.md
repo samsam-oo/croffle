@@ -1364,13 +1364,19 @@ the window quits. Between the two is the state of the
 ([ADR 0138](docs/adr/0138-desktop-menu-and-linked-node.md)); the current
 version has not been verified on real macOS or Windows.
 
-iOS (macOS with Xcode and the Tauri CLI 2):
+iOS (macOS with Xcode, Node.js and Tauri CLI 2.13.1):
 
 ```sh
 cd native
 cargo tauri ios init
 cargo tauri ios build
 ```
+
+On iOS and Android, `cargo tauri` prepares the app icons before `build`
+and `dev`. If building directly in Xcode or Android Studio, run
+`node scripts/stage-mobile-icons.mjs ios` or
+`node scripts/stage-mobile-icons.mjs android` from `native/` after project
+setup and whenever `native/icons/mobile.png` changes.
 
 To suggest an address on first use, set `CROFFLE_ENGINE_ORIGIN` for the
 macOS build. `cargo tauri ios build` does not pass it from the shell on to
@@ -1438,8 +1444,9 @@ export CROFFLE_ENGINE_ORIGIN=https://engine.example.com
 cargo tauri android build
 ```
 
-Run the setup script after each init. Edit sources in `native/android/`,
-not the generated project in `native/gen/android/`.
+Run the setup script after each init, or rerun it on an existing project
+to include the adaptive launcher and notification icons. Edit sources in
+`native/android/`, not the generated project in `native/gen/android/`.
 
 **For push**, use a device with Google Play services. Register the Android
 app `app.croffle.client` in Firebase. Put its client configuration at

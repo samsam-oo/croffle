@@ -57,6 +57,7 @@ const appBuild = insertBefore(
   'apply(from = file("tauri.build.gradle.kts"))',
   `android {
     sourceSets.getByName("main").java.srcDir("../../../android/src/main/java")
+    sourceSets.getByName("main").res.srcDir("../../../android/src/main/res")
     sourceSets.getByName("test").java.srcDir("../../../android/src/test/java")
     buildTypes.getByName("release").proguardFile("../../../android/croffle.pro")
 }
