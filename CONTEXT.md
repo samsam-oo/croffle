@@ -2588,7 +2588,8 @@ tied to a single bot: one node holds separate sessions for several bots.
 - In browsers and native apps the web page starts with a thin progress
   strip at the top instead of a centered loading screen. A slow or failed
   start still offers a reload (proposed
-  [0124](docs/adr/0124-open-the-saved-server-directly.md)).
+  [0124](docs/adr/0124-open-the-saved-server-directly.md)). Both the strip
+  and the error screen use the saved theme when the page can read it.
 - Not implemented: per-bot node sessions, automatic learning from Slack,
   showing or posting the results of incoming webhooks,
   Telegram as a channel connection, server streams or

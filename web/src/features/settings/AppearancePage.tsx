@@ -9,7 +9,7 @@ import {
   SettingsSection,
   ThemeScope,
 } from "../../ui";
-import type { Theme } from "../theme/useTheme";
+import type { Theme } from "../theme/theme";
 
 const THEMES: readonly { theme: Theme; name: string }[] = [
   { theme: "light", name: "Light" },

@@ -61,9 +61,15 @@ async function read(): Promise<Preferences> {
 
 /**
  * Asks the app for its preferences, once and before the first render. Never
- * rejects: without an answer in time the page starts with the defaults.
+ * rejects: without an answer in time the page keeps the window's initial
+ * theme and uses the defaults for the other choices.
  */
 export async function loadPreferences(): Promise<void> {
+  // The Mac window can seed the saved server's theme before the page paints.
+  // An answer in time supersedes that seed, even if it now says light.
+  if (document.documentElement.classList.contains("dark")) {
+    current = { ...current, theme: "dark" };
+  }
   window.addEventListener("pagehide", saveBeforeLeaving);
   let waiting = true;
   const answered = read().then(

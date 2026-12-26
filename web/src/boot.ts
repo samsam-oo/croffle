@@ -1,13 +1,13 @@
-/**
- * Runs before main.tsx for the static screens of index.html (boot.css). It
- * imports nothing, so in development it does not wait for React; the
- * production build puts it at the start of the app's bundle.
- */
+import { prepareTheme } from "./features/theme/theme";
 
 const loading = document.querySelector("#root > .boot");
 
-// On a script failure before the first render, empty #root to show the
-// problem screen. Once React replaces the strip, its wrapper has no parent.
+// Once React replaces the strip, its wrapper has no parent. An error then
+// must not replace the running app with the startup problem screen.
+function showProblem(): void {
+  loading?.parentElement?.replaceChildren();
+}
+
 window.addEventListener(
   "error",
   (event: Event) => {
@@ -15,7 +15,7 @@ window.addEventListener(
       event instanceof ErrorEvent ||
       event.target instanceof HTMLScriptElement
     ) {
-      loading?.parentElement?.replaceChildren();
+      showProblem();
     }
   },
   true,
@@ -29,3 +29,13 @@ for (const link of document.querySelectorAll(".boot a")) {
     window.location.reload();
   });
 }
+
+// Keep React and the app in a separate download even in production. The
+// saved theme can then reach both static screens if that download fails.
+void prepareTheme();
+void import("./main")
+  .then(({ started }) => started)
+  .catch((error: unknown) => {
+    showProblem();
+    console.error(error);
+  });

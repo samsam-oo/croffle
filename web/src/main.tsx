@@ -7,9 +7,8 @@ import {
   takeNotificationFragment,
   takePairingFragment,
 } from "./features/connection";
-import { restoreTheme } from "./features/theme/useTheme";
+import { prepareTheme } from "./features/theme/theme";
 import { closeKeyboardByTouch } from "./ios";
-import { keepsPreferences, loadPreferences } from "./preferences";
 import { showVisibleArea } from "./viewport";
 
 // Taken once, before anything waits or renders: the token leaves the address
@@ -32,11 +31,7 @@ closeKeyboardByTouch();
 
 const root = createRoot(container);
 
-function start(): void {
-  // Before anything renders, here and in the design preview, so a saved dark
-  // theme never shows a light frame first.
-  restoreTheme();
-
+async function start(): Promise<void> {
   // Dev only (removed from production builds): the design preview on fixture
   // data. `#design-preview` is the width switch, `#design-preview-app` the
   // app shell inside its frame, which never reaches an engine.
@@ -46,18 +41,17 @@ function start(): void {
       window.location.hash === "#design-preview-app")
   ) {
     const frame = window.location.hash === "#design-preview-app";
-    void Promise.all([
+    const [{ DesignPreview, DesignPreviewApp }, api] = await Promise.all([
       import("./preview/DesignPreview"),
       frame ? import("./preview/api") : null,
-    ]).then(([{ DesignPreview, DesignPreviewApp }, api]) => {
-      // Before the first render, so the shell's requests get fixture answers.
-      api?.installFixtureApi();
-      root.render(
-        <StrictMode>
-          {frame ? <DesignPreviewApp /> : <DesignPreview />}
-        </StrictMode>,
-      );
-    });
+    ]);
+    // Before the first render, so the shell's requests get fixture answers.
+    api?.installFixtureApi();
+    root.render(
+      <StrictMode>
+        {frame ? <DesignPreviewApp /> : <DesignPreview />}
+      </StrictMode>,
+    );
   } else {
     root.render(
       <StrictMode>
@@ -71,6 +65,6 @@ function start(): void {
   }
 }
 
-// Only an app that keeps the preferences has to be asked for them first.
-if (keepsPreferences()) void loadPreferences().then(start);
-else start();
+// Wait only here, after taking the fragments. Boot handles a failure to
+// start just like a failure to download this module.
+export const started = prepareTheme().then(start);

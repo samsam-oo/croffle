@@ -54,7 +54,7 @@ import {
   ProfileContext,
   useRouteParam,
 } from "../shell/navigation";
-import type { Theme } from "../theme/useTheme";
+import type { Theme } from "../theme/theme";
 import { AppearancePage } from "./AppearancePage";
 import { ARCHIVE_ID, ArchivePage } from "./ArchivePage";
 import { BotChannelPermissions } from "./BotChannelPermissions";

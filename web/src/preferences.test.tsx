@@ -1,8 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { readFileSync } from "node:fs";
 import { setImmediate } from "node:timers/promises";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
+import page from "../index.html?raw";
 import type { Preferences } from "./preferences";
 
 vi.mock(import("@tauri-apps/api/core"), async (importOriginal) => ({
@@ -53,11 +63,13 @@ async function settle() {
   });
 }
 
-/**
- * Loads the page anew from main.tsx, with the real code of the three choices
- * in place of the whole app. Imported dynamically, since only modules that
- * are evaluated again start like a new page.
- */
+/** Run the entry module anew after each reset, with this page's storage. */
+async function boot() {
+  await import("./boot");
+  await vi.dynamicImportSettled();
+}
+
+/** Loads the page with the three real choices in place of the whole app. */
 async function openPage() {
   vi.resetModules();
   vi.doMock("./App", async () => {
@@ -96,7 +108,7 @@ async function openPage() {
   root.id = "root";
   document.body.replaceChildren(root);
   await act(async () => {
-    await import("./main");
+    await boot();
     await setImmediate();
   });
 }
@@ -132,6 +144,16 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", undefined);
   html.style.fontSize = "16px";
   html.dataset["crofflePreferences"] = "true";
+
+  // Unlike a real reload, resetting modules leaves the old window in place.
+  const listeners = vi.spyOn(window, "addEventListener");
+  return () => {
+    for (const [type, listener, options] of listeners.mock.calls) {
+      if (type === "error" || type === "pagehide") {
+        window.removeEventListener(type, listener, options);
+      }
+    }
+  };
 });
 
 afterEach(() => {
@@ -142,6 +164,84 @@ afterEach(() => {
   html.classList.remove("dark");
   document.body.replaceChildren();
   localStorage.clear();
+});
+
+describe("when the app script fails before the first render", () => {
+  beforeAll(() => {
+    // Vitest stubs CSS imports; the stylesheet decides which screen is visible.
+    const style = document.createElement("style");
+    style.textContent = readFileSync(`${import.meta.dirname}/boot.css`, "utf8");
+    document.head.append(style);
+    return () => {
+      style.remove();
+    };
+  });
+
+  beforeEach(() => {
+    const { body } = new DOMParser().parseFromString(page, "text/html");
+    document.body.replaceChildren(...body.children);
+    expect(screen.getByRole("progressbar")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    vi.resetModules();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.doMock("./main", () => {
+      throw new Error("App script unavailable");
+    });
+  });
+
+  afterEach(() => {
+    vi.doUnmock("./main");
+  });
+
+  async function failToOpen() {
+    await boot();
+    expect(screen.getByRole("alert")).toBeVisible();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+  }
+
+  it.each(["dark", "light", null])(
+    "shows the problem in the browser's theme (saved: %s)",
+    async (saved) => {
+      html.removeAttribute("data-croffle-preferences");
+      if (saved !== null) localStorage.setItem("croffle.theme", saved);
+      await failToOpen();
+      expect(html.classList.contains("dark")).toBe(saved === "dark");
+      expect(invoked).not.toHaveBeenCalled();
+    },
+  );
+
+  it("uses the app's dark theme even without a window hint", async () => {
+    kept = CHOSEN;
+    const read = vi.spyOn(Storage.prototype, "getItem");
+    await failToOpen();
+    expect(html).toHaveClass("dark");
+    expect(read).not.toHaveBeenCalledWith("croffle.theme");
+  });
+
+  it("keeps the window dark until the app reports a saved light theme", async () => {
+    html.classList.add("dark");
+    let answer: (value: unknown) => void = () => undefined;
+    invoked.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    await failToOpen();
+    expect(html).toHaveClass("dark");
+
+    answer(DEFAULTS);
+    await settle();
+    expect(html).not.toHaveClass("dark");
+  });
+
+  it("keeps the window dark if the app cannot answer", async () => {
+    html.classList.add("dark");
+    invoked.mockRejectedValue("unavailable");
+    await failToOpen();
+    expect(html).toHaveClass("dark");
+  });
 });
 
 describe("an app that keeps the preferences", () => {
@@ -180,6 +280,7 @@ describe("an app that keeps the preferences", () => {
     );
     await openPage();
     expect(document.getElementById("root")).toBeEmptyDOMElement();
+    expect(invoked.mock.calls).toEqual([["load_preferences"]]);
 
     tell(CHOSEN);
     await settle();
