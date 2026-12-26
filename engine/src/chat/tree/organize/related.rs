@@ -2,16 +2,20 @@
 //! engine by the words their titles share.
 //!
 //! Only whole words count, ignoring case: no filler or request words, no
-//! words of one syllable or under [`MIN_LETTERS`] letters, none next to a
-//! digit (dates, counts, IDs), and no web addresses or mentions. A Korean
-//! word counts without its particle, an English plural as its singular.
-//! Many Korean nouns end like a particle, though (고양이, 제주도), so an
-//! ending that could belong to the noun is cut only when another title word
-//! shows the rest to be a word of its own.
+//! words of one syllable or under [`MIN_LETTERS`] letters except acronyms
+//! (CI, DB), none next to a digit (dates, counts, IDs), and no web addresses
+//! or mentions. A Korean word counts without its particle, an English plural
+//! as its singular. Many Korean nouns end like a particle, though (고양이,
+//! 제주도), so an ending that could belong to the noun is cut only when
+//! another title word shows the rest to be a word of its own. Likewise 은
+//! and 는 also end verbs (어울리는), so they alone show a noun only after a
+//! syllable that ends no verb. A Korean compound (제주여행) counts as its
+//! parts when the titles have them as words of their own.
 //!
 //! The chats of a folder all share the same words, never just a chain of
-//! pairs. Titles sharing several words come first; a single shared word
-//! counts only for titles that are mainly about it.
+//! pairs. Titles sharing several words come first, wherever the words stand
+//! and whoever else has one of them; a single shared word counts only for
+//! titles that are mainly about it.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -25,6 +29,8 @@ const MIN_LETTERS: usize = 3;
 const MAX_LETTERS: usize = 24;
 /// Most words of a title that is mainly about each of them.
 const FOCUSED: usize = 4;
+/// How many words at its start a longer title is mainly about.
+const LEADING: usize = 2;
 /// Most shared words a folder title is made of.
 const TITLE_WORDS: usize = 3;
 
@@ -36,6 +42,7 @@ const FILLER: &str = "\
     may more most much need new not now off one onto our out over please she should some tell \
     than thank thanks that the their them then there these they this those too under use using \
     very want was were what when where which who why will with won would you your \
+    am best better good ii iv ok pm \
     add answer build change check create error explain find fix help idea issue list look message \
     note plan problem project question run send set show start stop summary test text thing try \
     update work write \
@@ -49,7 +56,8 @@ const FILLER: &str = "\
     가능 감사 개선 검토 결과 경우 계획 공유 관련 내용 답변 대화 도움 만들기 메모 목록 문의 문제 방법 \
     변경 보여 부탁 비교 사용 삭제 생각 생성 설명 소개 수정 시작 실행 아이디어 안내 안녕 알려 오류 완료 \
     요약 요청 이유 작성 작업 적용 정리 준비 질문 채팅 처리 처음 추가 추천 테스트 프로젝트 확인 \
-    그제 내일 모레 어제 오늘 오전 오후 요즘 월요일 화요일 수요일 목요일 금요일 토요일 일요일";
+    그제 내일 모레 어제 오늘 오전 오후 요즘 월요일 화요일 수요일 목요일 금요일 토요일 일요일 \
+    작년 올해 내년";
 
 /// What a word ending says about the rest of the word, its stem.
 #[derive(Clone, Copy)]
@@ -107,6 +115,13 @@ const PREDICATES: [&str; 22] = [
     "는지", "는데", "은데", "하면", "되면", "하다", "한다", "했다", "있어", "없어",
 ];
 
+/// Syllables that end many Korean nouns, but hardly any stem of a verb or
+/// an adjective that 은 or 는 follows.
+const NOUN_ENDS: &str = "\
+    거고계교규도료류마모바배버부뷰사샤세소쇼스아야어여외요위유의\
+    재저제조처초카터테토트파포표프해호화회효휴\
+    학국북육족력약책험임램업갑급봇넷켓";
+
 /// A word as it stands in a title.
 struct Word<'a> {
     shown: &'a str,
@@ -134,20 +149,23 @@ impl Topic<'_, '_> {
     }
 
     fn is_about(&self, key: &str) -> bool {
-        self.terms.len() <= FOCUSED || self.terms.first().is_some_and(|term| term.key == key)
+        self.terms.len() <= FOCUSED || self.terms[..LEADING].iter().any(|term| term.key == key)
     }
 }
 
 /// Adds to `groups` folders for those of `chats` in none of them yet. The
 /// chats' titles have passed [`checked`].
-pub(super) fn supplement<'a>(chats: &'a [Loose], groups: &mut Vec<Group<'a>>) {
+pub(super) fn supplement<'a>(
+    chats: impl IntoIterator<Item = &'a Loose>,
+    groups: &mut Vec<Group<'a>>,
+) {
     let filed: HashSet<i64> = groups
         .iter()
         .flat_map(|group| group.chats.iter().map(|(id, _)| *id))
         .collect();
     let filler: HashSet<&str> = FILLER.split_whitespace().chain(CATCH_ALLS).collect();
     let titles: Vec<(&Loose, Vec<Word<'_>>)> = chats
-        .iter()
+        .into_iter()
         .filter(|(id, title)| !filed.contains(id) && !title.starts_with('/'))
         .map(|chat| (chat, words(&chat.1, &filler)))
         .collect();
@@ -168,16 +186,36 @@ pub(super) fn supplement<'a>(chats: &'a [Loose], groups: &mut Vec<Group<'a>>) {
             terms: terms(words, &forms),
         })
         .collect();
-    while let Some((title, chats)) = strongest(&free) {
-        free.retain(|topic| !chats.iter().any(|(id, _)| *id == topic.chat.0));
-        if checked(&title).is_ok() {
-            groups.push(Group { title, chats });
+    let known: HashSet<&str> = free
+        .iter()
+        .flat_map(|topic| &topic.terms)
+        .map(|term| term.key)
+        .collect();
+    for topic in &mut free {
+        for term in std::mem::take(&mut topic.terms) {
+            add_parts(&mut topic.terms, term, &known, &filler);
+        }
+    }
+    for several in [true, false] {
+        while let Some((title, chats)) = strongest(&free, several) {
+            free.retain(|topic| !chats.iter().any(|(id, _)| *id == topic.chat.0));
+            if checked(&title).is_ok() {
+                groups.push(Group {
+                    title,
+                    existing: false,
+                    chats,
+                });
+            }
         }
     }
 }
 
 /// The words of `title` that may tell its subject.
 fn words<'a>(title: &'a str, filler: &HashSet<&str>) -> Vec<Word<'a>> {
+    // All in capitals, any short word looks like an acronym.
+    let shouted = !title
+        .chars()
+        .any(|c| c.is_lowercase() || Script::of(c) == Script::Hangul);
     title
         .split_whitespace()
         .filter(|part| !part.contains("://") && !part.contains('@'))
@@ -186,7 +224,8 @@ fn words<'a>(title: &'a str, filler: &HashSet<&str>) -> Vec<Word<'a>> {
         .filter_map(word)
         .filter(|word| {
             let key: &str = &word.key;
-            !filler.contains(key)
+            !(shouted && key.len() < MIN_LETTERS)
+                && !filler.contains(key)
                 && !word
                     .stem
                     .is_some_and(|(stem, _)| filler.contains(&key[..stem]))
@@ -246,7 +285,8 @@ fn word(shown: &str) -> Option<Word<'_>> {
             let end = shown[letters - 2..].to_ascii_lowercase();
             end.ends_with('s') && !["ss", "us", "is"].contains(&end.as_str())
         };
-        return (letters >= MIN_LETTERS).then(|| Word {
+        let acronym = letters == 2 && shown.chars().all(|c| c.is_ascii_uppercase());
+        return (letters >= MIN_LETTERS || acronym).then(|| Word {
             shown,
             key: if shown.chars().any(char::is_uppercase) {
                 Cow::Owned(shown.to_lowercase())
@@ -264,6 +304,11 @@ fn word(shown: &str) -> Option<Word<'_>> {
         // One syllable is no stem to go by.
         Some((stem, Ending::Unsure)) if stem.chars().count() < 2 => None,
         Some((stem, _)) if stem.chars().count() < 2 => return None,
+        Some((stem, Ending::Verbal))
+            if matches!(&shown[stem.len()..], "은" | "는") && ends_noun(stem) =>
+        {
+            Some((stem.len(), Ending::Particle))
+        }
         Some((stem, kind)) => Some((stem.len(), kind)),
         None if PREDICATES.iter().any(|end| shown.ends_with(end)) => return None,
         None => None,
@@ -286,6 +331,61 @@ fn follows(stem: &str, closed: Option<bool>) -> bool {
     }
 }
 
+/// Whether the Korean `stem` before 은 or 는 can only be a noun: not a verb,
+/// an adjective, or a noun with another particle.
+fn ends_noun(stem: &str) -> bool {
+    let Some(last) = stem.chars().next_back() else {
+        return false;
+    };
+    if stem.ends_with("부터") || stem.ends_with("한테") || stem.ends_with("하고") {
+        return false;
+    }
+    if NOUN_ENDS.contains(last) {
+        return true;
+    }
+    // Final ㄴ, ㄹ, and ㅇ: verbs with ㄹ lose it here, none has ㅇ, and of
+    // those with ㄴ there are only 안다 and 신다. 만 and 랑 are particles.
+    let last_consonant = (u32::from(last) - u32::from('가')) % 28;
+    matches!(last_consonant, 4 | 8 | 21) && !"안신만랑".contains(last)
+}
+
+/// Adds `term` to `terms` unless it is there.
+fn add<'w>(terms: &mut Vec<Term<'w>>, term: Term<'w>) {
+    if !terms.iter().any(|other| other.key == term.key) {
+        terms.push(term);
+    }
+}
+
+/// Adds `term` to `terms`, a Korean compound as its parts: a `known` term
+/// before another one or before a `filler` word, which is left out. Each
+/// part has at least two syllables, and nothing remains between them.
+fn add_parts<'w>(
+    terms: &mut Vec<Term<'w>>,
+    term: Term<'w>,
+    known: &HashSet<&str>,
+    filler: &HashSet<&str>,
+) {
+    let key = term.key;
+    let korean = key.starts_with(|c: char| Script::of(c) == Script::Hangul);
+    // A Korean syllable takes three bytes.
+    let parts = (6..=key.len().saturating_sub(6))
+        .step_by(3)
+        .filter(|_| korean)
+        .map(|at| key.split_at(at))
+        .find(|(first, rest)| {
+            known.contains(first) && (known.contains(rest) || filler.contains(rest))
+        });
+    let Some((first, rest)) = parts else {
+        add(terms, term);
+        return;
+    };
+    for key in [first, rest] {
+        if !filler.contains(key) {
+            add_parts(terms, Term { key, shown: key }, known, filler);
+        }
+    }
+}
+
 /// The distinct terms of `words`, given the words `forms` lists for each
 /// possible stem.
 fn terms<'w>(words: &'w [Word<'_>], forms: &HashMap<&str, HashSet<&str>>) -> Vec<Term<'w>> {
@@ -301,50 +401,58 @@ fn terms<'w>(words: &'w [Word<'_>], forms: &HashMap<&str, HashSet<&str>>) -> Vec
             Some((_, Ending::Verbal)) => continue,
             _ => (key, word.shown),
         };
-        if !terms.iter().any(|term| term.key == key) {
-            terms.push(Term { key, shown });
-        }
+        add(&mut terms, Term { key, shown });
     }
     terms
 }
 
-/// The folder title and chats of the strongest group in `free`: the one
-/// sharing several words, then the largest, then the first.
-fn strongest<'a>(free: &[Topic<'a, '_>]) -> Option<(String, Vec<&'a Loose>)> {
-    let mut by_term: HashMap<&str, Vec<&Topic<'a, '_>>> = HashMap::new();
-    for topic in free {
+/// The folder title and chats of the largest group in `free`, of equal ones
+/// the first: chats sharing `several` words, or else mainly about one.
+fn strongest<'a>(free: &[Topic<'a, '_>], several: bool) -> Option<(String, Vec<&'a Loose>)> {
+    let mut holders: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (index, topic) in free.iter().enumerate() {
         for term in &topic.terms {
-            by_term.entry(term.key).or_default().push(topic);
+            holders.entry(term.key).or_default().push(index);
         }
     }
-    let mut best = None;
-    let mut best_rank = (false, 0);
+    let mut best = Vec::new();
+    let mut found = Vec::new();
+    // The fewest chats that make a group better than `best`.
+    let mut fewest = MIN_FILED;
     for topic in free {
-        for term in &topic.terms {
-            // Looked at once, with the first chat that has the term.
-            let Some(mut members) = by_term.remove(term.key) else {
-                continue;
-            };
-            if members.len() < MIN_FILED {
+        for (at, term) in topic.terms.iter().enumerate() {
+            let having = &holders[term.key];
+            if having.len() < fewest {
                 continue;
             }
-            let mut common = shared(&members);
-            if common.len() == 1 {
-                members.retain(|member| member.is_about(term.key));
-                if members.len() < MIN_FILED {
+            // Several words: the term with each later one. One: just itself.
+            let others = if several {
+                &topic.terms[at + 1..]
+            } else {
+                &topic.terms[at..=at]
+            };
+            for other in others {
+                let having_other = &holders[other.key];
+                if having_other.len() < fewest {
                     continue;
                 }
-                common = shared(&members);
-            }
-            let rank = (common.len() > 1, members.len());
-            if rank > best_rank {
-                best_rank = rank;
-                best = Some((common, members));
+                found.clear();
+                found.extend(having.iter().copied().filter(|index| {
+                    having_other.binary_search(index).is_ok()
+                        && (several || free[*index].is_about(term.key))
+                }));
+                if found.len() >= fewest {
+                    fewest = found.len() + 1;
+                    std::mem::swap(&mut best, &mut found);
+                }
             }
         }
     }
-    let (common, members) = best?;
-    let title: Vec<&str> = common
+    if best.is_empty() {
+        return None;
+    }
+    let members: Vec<&Topic<'a, '_>> = best.iter().map(|&index| &free[index]).collect();
+    let title: Vec<&str> = shared(&members)
         .iter()
         .take(TITLE_WORDS)
         .map(|term| term.shown)
@@ -435,6 +543,98 @@ mod tests {
     }
 
     #[test]
+    fn joins_a_korean_noun_with_the_same_particle_everywhere() {
+        for (noun, titles) in [
+            ("냉장고", ["냉장고는 시끄러움", "냉장고는 얼마나 오래 쓰나"]),
+            ("제주도", ["제주도는 비쌈", "제주도는 언제 붐비나"]),
+            ("여행", ["여행은 며칠이 좋을까", "여행은 누구랑 갈까"]),
+            ("대학", ["대학은 언제 졸업", "대학은 휴학 중"]),
+        ] {
+            assert_eq!(folders(&titles), [folder(noun, &[1, 2])], "{titles:?}");
+        }
+        for titles in [
+            ["어울리는 안경", "어울리는 신발"],
+            ["다니는 학원", "다니는 회사"],
+            ["맛있는 빵집", "맛있는 커피"],
+            ["괜찮은 치과", "괜찮은 미용실"],
+            ["내일부터는 금연", "내일부터는 운동"],
+            ["올해는 금연", "올해는 저축"],
+        ] {
+            assert!(folders(&titles).is_empty(), "{titles:?}");
+        }
+    }
+
+    #[test]
+    fn joins_a_korean_compound_with_its_own_words_only() {
+        assert_eq!(
+            folders(&["제주여행 준비물", "제주 여행 사진"]),
+            [folder("제주 여행", &[1, 2])]
+        );
+        assert_eq!(
+            folders(&["제주여행 일정", "제주 맛집", "여행 가방"]),
+            [folder("제주", &[1, 2])]
+        );
+        assert_eq!(
+            folders(&["로그인오류 신고", "로그인 화면 디자인"]),
+            [folder("로그인", &[1, 2])]
+        );
+        // Only a part of the word is known, or the first part is filler.
+        assert!(folders(&["장기자랑 연습", "장기 이식"]).is_empty());
+        assert!(folders(&["우리은행 계좌", "은행 업무"]).is_empty());
+        assert!(folders(&["Carpet cleaning", "Car wash", "Pet food"]).is_empty());
+    }
+
+    #[test]
+    fn joins_acronyms_but_no_other_short_words() {
+        assert_eq!(
+            folders(&["CI 빌드 실패", "CI에서 캐시 쓰기"]),
+            [folder("CI", &[1, 2])]
+        );
+        assert_eq!(
+            folders(&["DB backup", "Migrate the DB"]),
+            [folder("DB", &[1, 2])]
+        );
+        for titles in [
+            ["Go to Berlin", "Go to Paris"],
+            ["GO TO BERLIN", "GO TO PARIS"],
+            ["Dinner at 7 PM", "Dentist at 4 PM"],
+        ] {
+            assert!(folders(&titles).is_empty(), "{titles:?}");
+        }
+    }
+
+    #[test]
+    fn joins_long_titles_by_a_topic_near_the_start() {
+        assert_eq!(
+            folders(&[
+                "Fixing Kubernetes ingress timeout after certificate rotation",
+                "Upgrading Kubernetes nodes without downtime during office hours",
+            ]),
+            [folder("Kubernetes", &[1, 2])]
+        );
+        assert_eq!(
+            folders(&[
+                "우리집 냉장고 소음 원인 찾아서 수리 기사 부르기",
+                "새벽마다 냉장고 모터 돌아가는 소리 녹음 파일 분석",
+            ]),
+            [folder("냉장고", &[1, 2])]
+        );
+    }
+
+    #[test]
+    fn unrelated_titles_do_not_hide_several_shared_words() {
+        assert_eq!(
+            folders(&[
+                "Draft apology letter explaining delayed refund policy",
+                "Customers confused about our new refund policy wording online",
+                "Tax refund",
+                "Privacy policy",
+            ]),
+            [folder("refund policy", &[1, 2])]
+        );
+    }
+
+    #[test]
     fn joins_whole_words_of_other_scripts_in_any_case() {
         assert_eq!(
             folders(&["Kubernetes upgrade", "kubernetes에서 로그 보기"]),
@@ -456,6 +656,7 @@ mod tests {
             ["번호판 보이는 사진", "글씨 보이는 안경"],
             ["피아노 악보 추천해줘", "등산화 추천해줘"],
             ["About sourdough", "About taxes"],
+            ["Best pizza in town", "Best laptop for travel"],
             ["Please help with piano", "Please help with taxes"],
             ["3월 12일 회식", "3월 14일 세차"],
             ["3번째 악보", "3번째 세탁소"],
@@ -463,6 +664,7 @@ mod tests {
             ["https://example.com/garden", "https://example.com/taxes"],
             ["/run docker ps", "/run docker images"],
             ["General", "general"],
+            ["General settings", "General questions"],
         ] {
             assert!(folders(&titles).is_empty(), "{titles:?}");
         }
@@ -498,6 +700,7 @@ mod tests {
         let chats = loose(&["Garden fence", "Garden shed", "Garden pond", "Garden path"]);
         let mut groups = vec![Group {
             title: "Building".to_owned(),
+            existing: false,
             chats: vec![&chats[0], &chats[1]],
         }];
         supplement(&chats, &mut groups);
