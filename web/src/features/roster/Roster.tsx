@@ -648,6 +648,12 @@ export function Roster({
     const key = folderKey(folder.id);
     const open = !closed.has(folder.id);
     const children = explorer.items(folder.id);
+    let folderUnread = 0;
+    if (unread.size > 0) {
+      for (const child of children) {
+        folderUnread += unread.get(child.id) ?? 0;
+      }
+    }
     return (
       <TreeRow
         key={key}
@@ -655,7 +661,7 @@ export function Roster({
         title={folder.title}
         icon={folderIcon(folder)}
         expanded={open}
-        folderCount={children.length}
+        unread={folderUnread}
         busy={open ? undefined : explorer.busy.get(folder.id)}
         {...dragOf({ kind: "folder", id: folder.id })}
         actions={folderActions(folder)}
@@ -673,7 +679,7 @@ export function Roster({
         }
       >
         {open ? (
-          explorer.items(folder.id).length === 0 ? (
+          children.length === 0 ? (
             <li className="p-2 text-xs text-muted-foreground">
               {tree.chats.some(
                 (chat) =>

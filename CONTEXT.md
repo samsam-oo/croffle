@@ -1497,6 +1497,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   holds. In both views a badge counts finished replies and other devices'
   messages that came in while the chat was not being read, since the page
   was opened; the counts are neither stored nor shared between devices.
+  Open and closed folders show the total unread messages in the chats
+  listed inside, not the number of chats (proposed
+  [0169](docs/adr/0169-unread-messages-on-folders.md)).
 - Chat explorer and group chats (owner direction, 2026-12-20: several
   chats per bot, bots in the sidebar opening their chats like folders,
   folders inside folders, group chats, a VS Code Explorer-like left
