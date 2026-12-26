@@ -1165,10 +1165,21 @@ export async function checkChatExplorer(page, kit) {
     name: "Confirm organize",
     exact: true,
   });
-  // The pointer often rests on New chat, whose hint opens towards Organize.
+  // The New chat hint opens over the chat rows, clear of Organize.
   await nav.getByRole("button", { name: "New chat", exact: true }).hover();
   const hint = nav.getByRole("tooltip");
   const hintBox = await boxOf(await visible(hint), "the hint of New chat");
+  const shortcut = await boxOf(hint.locator("kbd"), "the New chat shortcut");
+  check(
+    await hint.evaluate((tooltip, { x, y, width, height }) => {
+      const hit = tooltip.ownerDocument.elementFromPoint(
+        x + width / 2,
+        y + height / 2,
+      );
+      return tooltip.contains(hit);
+    }, shortcut),
+    "the chat list covers the New chat shortcut",
+  );
   const organizeBox = await boxOf(organize, "Organize");
   check(
     hintBox.x + hintBox.width <= organizeBox.x ||
