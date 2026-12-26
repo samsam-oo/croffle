@@ -55,7 +55,7 @@ the original chat (no schedule manager), with reminders that wake the bot
 for a check-back turn in that chat and an agent-only `/bots` tool for
 one-way messages and parallel delegation to other bots with one report
 turn on the results, and approval settings per bot (nine Auto or
-Manual categories in Settings → Bot settings, automatic by default,
+Manual categories in Settings → Bots, automatic by default,
 with `CROFFLE_APPROVAL_MODE` only as the fallback for bots without
 their own), and a chat
 list in the left pane (one flat "Chats" list of all direct and group
@@ -69,7 +69,7 @@ open group chat, and opens to a new bot on the
 page that created it, titles made in the
 background and an "Organize" button that asks for a second press and has
 an undo, both run by one
-helper model per workspace from Settings → Other and not tried with a real
+helper model per workspace from Settings → General and not tried with a real
 AI CLI; the first press expands the button to the left to show "Organize",
 which then runs only on a separate press (Escape, outside press,
 or blur cancels), sends the helper titles, bot names, folder titles, and
@@ -114,7 +114,7 @@ a few haptics (not checked on a real iPhone), a chat list with one line per
 chat or, with Compact Mode off on that device, larger rows with the latest
 message, and in both a count of messages new since the page was opened, and
 page addresses (paths such as
-`/chats/16`, `/chats/16/messages/2048`, and `/settings/appearance`) that
+`/chats/16`, `/chats/16/messages/2048`, and `/settings/general`) that
 open a chat, a specific message in it, its view-only screen or browser, a
 new chat with its bots, the phone's chat list,
 or a Settings page (each bot's and its parts, a setting found by search,
@@ -125,7 +125,7 @@ without any draft text in them and with no query string but the bot
 numbers of a new chat (`/chats/new?bots=7,3`), message links also by
 touching and holding a message (not checked on a real phone), and MCP
 servers registered under Settings →
-Connections → MCP servers and assigned to chosen bots or all
+Integrations → MCP servers and assigned to chosen bots or all
 bots, reached only through the agent's `/mcp` action over Streamable
 HTTP (public HTTPS unless the operator lists an exact private URL; not
 run against a real MCP server), optionally signed in with OAuth from
@@ -138,8 +138,8 @@ of the engine, for local HTTP servers such as Figma's and stdio programs,
 entered in the app as a command and its arguments
 (a scope `mcp` to grant, for a command `shell` too; not run against the real
 Figma app), and optional app accounts connected through
-Composio with an API key entered in Settings → Connections →
-Integrations (a project API key for a developer project, or a user API key
+Composio with an API key entered in Settings → Integrations →
+App provider (a project API key for a developer project, or a user API key
 for your own Composio For You connections; in a web browser or the app
 window, which opens Composio's pages in the system's browser), either
 signed in from there or
@@ -389,6 +389,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0165](adr/0165-people-and-node-controls.md) | People and Node controls | proposed; People beside Settings and a Node redesign including alerts requested 2026-12-26; separate app-owned review window drafted; supersedes 0146 item 3 in part |
 | [0166](adr/0166-bot-profile-and-memory-browser.md) | Bot profile and memory browser | proposed; private profile and memory browsing requested 2026-12-26; identity editing, map, sources, revisions, read-only skills and Forget drafted; supersedes 0031, 0039, 0060, 0090 and 0109 in part and extends 0164 |
 | [0167](adr/0167-friends-and-asking-a-shared-bot.md) | Friends and asking a shared bot | proposed; Friends, account invitations, recipient selection and confirmed questions from private chats; supersedes 0163 and 0165 in part and extends 0159 with an exception to 0063 |
+| [0168](adr/0168-settings-navigation.md) | Settings navigation | proposed; General and Integrations as single pages, up to six bots shown directly and the rest under "Show more", existing links preserved; amends 0026, 0056 and 0074 in part |
 | [0169](adr/0169-unread-messages-on-folders.md) | Unread messages on folders | proposed; replaces the chat count in 0126 item 3 with the unread message total |
 | [0170](adr/0170-unread-messages-on-app-icons.md) | Unread messages on app icons | proposed; per-page Chats total on iOS, Android and macOS, with a best-effort estimate from authenticated reply pushes |
 | [0171](adr/0171-this-computer-in-nodes-settings.md) | This computer in Nodes settings | proposed; desktop node controls in Settings instead of a popup; supersedes 0143, 0146, 0153 and 0165 in part |

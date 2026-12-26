@@ -422,7 +422,7 @@ action.
   send` and `delegate`). It is the setting `bot.<id>.approvals` (see
   Settings and Approval settings in
   [Implementation boundaries](#implementation-boundaries)), set in the
-  app under Settings → Bot settings → the bot → Access. "Channel
+  app under Settings → Bots → the bot → Access. "Channel
   permissions" on the "Channels" tab is not one of these categories: it allows
   or denies the bot's actions per Discord or Slack connection
   ([channels.md](channels.md#per-bot-tool-permissions)), and `channels` on
@@ -505,7 +505,7 @@ action.
   acceptable), the bots chosen for a node, revocation, and the secret guard. Any active device can
   switch any bot's categories to Auto.
 - **Opting into manual.** Set a bot's "Approval mode" to Manual, or
-  single categories below it, in Settings → Bot settings → the bot →
+  single categories below it, in Settings → Bots → the bot →
   Access; it applies from the bot's next gated action without a
   restart. For bots nobody has configured, set
   `CROFFLE_APPROVAL_MODE=manual` in the engine's environment (in the
@@ -635,7 +635,7 @@ rules below are drafted. Operations and examples are in
 [documents.md](documents.md#agent-tool-manage).
 
 - **Two locks: a permission, then an approval.** Only a bot with "Manage
-  croffle" on (Settings → Bot settings → the bot → Access) may ask. It is
+  croffle" on (Settings → Bots → the bot → Access) may ask. It is
   off for every bot, those from before the upgrade included, and Auto does
   not turn it on. It approves nothing. Leave it off for bots that work with
   much outside text, such as channel bots or a bot for a connected app.
@@ -2326,7 +2326,7 @@ Chat notes) and in [documents.md](documents.md).
   skill that is enabled, written by hand, or edited; improvements of other
   skills stay disabled; and an existing skill is never enabled later by a
   setting. To read each skill first, turn off "Turn on new skills" under
-  Settings → Bot settings → the bot → "Automatic learning", or set "Skills"
+  Settings → Bots → the bot → "Automatic learning", or set "Skills"
   to Manual. With Auto and only the first turned
   off, the agent can still enable a draft in a chat without an approval, and
   only guidance keeps it from doing so unasked.
@@ -2630,7 +2630,7 @@ Group chats).
   another vendor than the chat's bot. Automatic may pick any
   signed-in account, and turns to the next one when an account fails before
   it answers. To bound it, choose a fixed account in Settings →
-  Other → Helper model; a chosen account is never replaced by another.
+  General → Helper model; a chosen account is never replaced by another.
   Titles cannot be turned off on their own; with a chosen account that
   is signed out, nothing is sent.
 - **Chats with the same bots.** A group exists only as one chat
@@ -2944,7 +2944,7 @@ with real models are unverified. See [verification limits](quality.md#shared-roo
 [ADR 0078](adr/0078-one-engine-secret-key.md) (proposed; the owner
 approved the direction, the details are drafted). The engine has one
 secret key. It encrypts what you enter or sign in to under Settings →
-Connections, and gateway send tokens, preview keys and Web Push subscriptions,
+Integrations or Connections, and gateway send tokens, preview keys and Web Push subscriptions,
 in files on the `ai-profiles` volume:
 
 | Directory in the AI home | Content |
@@ -3097,7 +3097,7 @@ Settings cannot help while the engine is down. In this order:
    key" on that provider (one without accounts, and any Composio For
    You provider, has to be removed and added again), or enter that channel
    connection's secrets again. For a file in `notifications/`, reopen the
-   affected app or HTTPS browser and check Settings → Notifications.
+   affected app or HTTPS browser and check Settings → General → Notifications.
 4. **The key is lost for good.** Nothing encrypted with it can be
    recovered. Stop the engine, set a new `CROFFLE_SECRET_KEY`, and move
    every file listed by those four queries away as in step 3. Then start
@@ -3111,7 +3111,7 @@ deletes it later.
 ## MCP servers
 
 [ADR 0062](adr/0062-mcp-servers-assigned-to-bots.md) (proposed) lets
-any active device register remote MCP servers in Settings → Connections
+any active device register remote MCP servers in Settings → Integrations
 → MCP servers and assign each to chosen bots or to all bots. The owner
 asked for registration and per-bot or all-bot assignment; the transport,
 network rules, approvals, and limits are drafted. Details are in the

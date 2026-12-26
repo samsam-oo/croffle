@@ -50,9 +50,9 @@ export function organizeProblem(error: unknown): string {
   if (error instanceof RequestError) {
     switch (error.status) {
       case 409:
-        return "No clearly related chats were found without AI, and the helper model has no connected account. Check Helper model in Settings > Other and try again.";
+        return "No clearly related chats were found without AI, and the helper model has no connected account. Check Helper model in Settings > General and try again.";
       case 503:
-        return "The chats could not be organized. Nothing was changed; try again later. If this keeps happening, check Helper model in Settings > Other.";
+        return "The chats could not be organized. Nothing was changed; try again later. If this keeps happening, check Helper model in Settings > General.";
     }
   }
   return changeProblem(error);

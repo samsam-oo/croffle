@@ -2,13 +2,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { Check } from "lucide-react";
 
 import { keepsPreferences } from "../../preferences";
-import {
-  Button,
-  SettingsGroup,
-  SettingsPage,
-  SettingsSection,
-  ThemeScope,
-} from "../../ui";
+import { Button, SettingsGroup, SettingsSection, ThemeScope } from "../../ui";
 import type { Theme } from "../theme/theme";
 
 const THEMES: readonly { theme: Theme; name: string }[] = [
@@ -74,45 +68,44 @@ export function AppearancePage({
   const host = inApp ? "this app" : "this browser";
   const remembered = !inApp || keepsPreferences();
   return (
-    <SettingsPage
+    <SettingsSection
       title="Appearance"
-      description={`How croffle looks in ${host}.`}
+      description={
+        remembered
+          ? `Your theme is saved only in ${host}.`
+          : "This app starts in Light each time it opens."
+      }
     >
-      <SettingsSection
-        title="Theme"
-        description={`Applies right away, only in ${host}. ${remembered ? "Your choice is remembered." : "croffle starts in Light each time it opens."}`}
-      >
-        <SettingsGroup id="theme">
-          <div
-            role="group"
-            aria-label="Theme"
-            className="grid grid-cols-2 gap-2 p-2"
-          >
-            {THEMES.map((option) => {
-              const chosen = option.theme === theme;
-              return (
-                <Button
-                  key={option.theme}
-                  variant="ghost"
-                  aria-pressed={chosen}
-                  onClick={() => {
-                    if (!chosen) onToggleTheme();
-                  }}
-                  className="flex-col items-stretch gap-2 rounded-xl p-2"
-                >
-                  <Preview theme={option.theme} />
-                  <span className="flex items-center justify-center gap-1">
-                    {option.name}
-                    {chosen ? (
-                      <Check aria-hidden="true" className="size-4" />
-                    ) : null}
-                  </span>
-                </Button>
-              );
-            })}
-          </div>
-        </SettingsGroup>
-      </SettingsSection>
-    </SettingsPage>
+      <SettingsGroup id="theme">
+        <div
+          role="group"
+          aria-label="Theme"
+          className="grid grid-cols-2 gap-2 p-2"
+        >
+          {THEMES.map((option) => {
+            const chosen = option.theme === theme;
+            return (
+              <Button
+                key={option.theme}
+                variant="ghost"
+                aria-pressed={chosen}
+                onClick={() => {
+                  if (!chosen) onToggleTheme();
+                }}
+                className="flex-col items-stretch gap-2 rounded-xl p-2"
+              >
+                <Preview theme={option.theme} />
+                <span className="flex items-center justify-center gap-1">
+                  {option.name}
+                  {chosen ? (
+                    <Check aria-hidden="true" className="size-4" />
+                  ) : null}
+                </span>
+              </Button>
+            );
+          })}
+        </div>
+      </SettingsGroup>
+    </SettingsSection>
   );
 }

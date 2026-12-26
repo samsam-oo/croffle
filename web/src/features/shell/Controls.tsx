@@ -81,6 +81,7 @@ export function Controls({
           nodesEngine={engine}
           deviceProps={deviceProps}
           tree={engine.tree}
+          events={engine.events}
           changeTree={engine.changeTree}
           online={engine.status === "online"}
         />

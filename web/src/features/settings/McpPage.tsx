@@ -21,7 +21,6 @@ import {
   DialogTrigger,
   Input,
   SettingsGroup,
-  SettingsPage,
   SettingsSection,
 } from "../../ui";
 import type { Bot, NodeInfo } from "../connection";
@@ -41,7 +40,7 @@ import { AccessFields, AddServer } from "./McpServerForm";
 import { nativeMcp } from "./nativeMcp";
 import { Problem } from "./Problem";
 
-/** The search target of the page (the settings item `mcp`). */
+/** The search target and detail route for MCP servers. */
 export const MCP_TARGET = "mcp";
 
 /** A request of the page; `add` belongs to the new-server dialog. */
@@ -1129,7 +1128,7 @@ function ServerRow({
 }
 
 /**
- * Settings → MCP servers: servers, called by the engine or by a paired node,
+ * Settings → Integrations: servers called by the engine or by a paired node,
  * whose tools the bots given access may call through the agent's `/mcp`
  * tool. A server is added in a dialog, which stays open while the engine
  * registers it, for the chosen bots only; access changes save at once (one
@@ -1630,9 +1629,17 @@ export function McpPage({
   const busy = pending !== null;
 
   return (
-    <SettingsPage
+    <SettingsSection
+      id={MCP_TARGET}
       title="MCP servers"
-      description="Choose which bots can use each server’s tools."
+      busy={servers === null && !loadFailed}
+      description={
+        full ? (
+          <span id={limitId}>
+            {`All ${String(api.MAX_SERVERS)} servers are in use. Remove one to add another.`}
+          </span>
+        ) : undefined
+      }
       action={
         <Dialog
           open={adding}
@@ -1684,109 +1691,92 @@ export function McpPage({
       <Announcer note={note} />
       {/* Back can leave the dialog before the engine refuses its server. */}
       <Problem>{!adding && failure?.id === "" ? failure.text : null}</Problem>
-      <SettingsSection
-        id={MCP_TARGET}
-        busy={servers === null && !loadFailed}
-        description={
-          full ? (
-            <span id={limitId}>
-              {`All ${String(api.MAX_SERVERS)} servers are in use. Remove one to add another.`}
-            </span>
-          ) : undefined
-        }
-      >
-        <SettingsGroup>
-          {servers === null ? (
-            <p className="px-3 py-2 text-sm text-muted-foreground">
-              {loadFailed
-                ? "Could not load the MCP servers."
-                : "Loading the MCP servers…"}
-            </p>
-          ) : servers.length === 0 ? (
-            <div className="flex flex-col gap-1 px-3 py-2">
-              <p className="text-base font-medium text-foreground">
-                No MCP servers yet.
-              </p>
-              <p className="text-sm text-muted-foreground">
-                Add a server to give the bots you choose its tools.
-              </p>
-            </div>
-          ) : (
-            <ul aria-label="Servers" className="flex flex-col">
-              {servers.map((server) => (
-                <li key={server.id}>
-                  <ServerRow
-                    addButton={addButton}
-                    server={server}
-                    caller={
-                      server.nodeId === undefined
-                        ? "Engine"
-                        : (nodeNames.get(server.nodeId) ?? MISSING_NODE)
-                    }
-                    trouble={troubleOf(server)}
-                    access={
-                      edits.has(server.id)
-                        ? (edits.get(server.id) ?? null)
-                        : server.botIds
-                    }
-                    saving={edits.has(server.id)}
-                    saved={savedId === server.id}
-                    bots={bots}
-                    labels={labels}
-                    detail={openId === server.id ? detail : null}
-                    question={asking?.id === server.id ? asking.question : null}
-                    locked={busy}
-                    removing={
-                      pending?.id === server.id && pending.step === "remove"
-                    }
-                    failure={failure?.id === server.id ? failure.text : null}
-                    oauth={oauth}
-                    oauthFailed={oauthFailed}
-                    signIn={oauth?.servers.get(server.id)}
-                    link={links.get(server.id)}
-                    signInBusy={signInPending?.id === server.id}
-                    signInLocked={signInPending !== null}
-                    onShow={(next) => {
-                      showServer(server.id, next);
-                    }}
-                    onAsk={(question) => {
-                      setAsking(
-                        question === null ? null : { id: server.id, question },
-                      );
-                    }}
-                    onClose={() => {
-                      close();
-                    }}
-                    onAssign={(access) => {
-                      assign(server, access);
-                    }}
-                    onRemove={() => {
-                      remove(server);
-                    }}
-                    onReloadSignIn={loadOauth}
-                    onStart={(clientId, scope) => {
-                      startSignIn(server, clientId, scope);
-                    }}
-                    onCancelSignIn={() => {
-                      cancelSignIn(server);
-                    }}
-                    onDisconnect={() => {
-                      disconnect(server);
-                    }}
-                  />
-                </li>
-              ))}
-            </ul>
-          )}
-        </SettingsGroup>
-        {loadFailed ? (
-          <Problem onRetry={load}>
-            {servers === null
-              ? "Check the connection to the engine."
-              : "Could not refresh the MCP servers. Showing the last loaded ones."}
-          </Problem>
-        ) : null}
-      </SettingsSection>
-    </SettingsPage>
+      <SettingsGroup>
+        {servers === null ? (
+          <p className="px-3 py-2 text-sm text-muted-foreground">
+            {loadFailed
+              ? "Could not load the MCP servers."
+              : "Loading the MCP servers…"}
+          </p>
+        ) : servers.length === 0 ? (
+          <p className="px-3 py-2 text-sm text-muted-foreground">
+            No MCP servers yet.
+          </p>
+        ) : (
+          <ul aria-label="Servers" className="flex flex-col">
+            {servers.map((server) => (
+              <li key={server.id}>
+                <ServerRow
+                  addButton={addButton}
+                  server={server}
+                  caller={
+                    server.nodeId === undefined
+                      ? "Engine"
+                      : (nodeNames.get(server.nodeId) ?? MISSING_NODE)
+                  }
+                  trouble={troubleOf(server)}
+                  access={
+                    edits.has(server.id)
+                      ? (edits.get(server.id) ?? null)
+                      : server.botIds
+                  }
+                  saving={edits.has(server.id)}
+                  saved={savedId === server.id}
+                  bots={bots}
+                  labels={labels}
+                  detail={openId === server.id ? detail : null}
+                  question={asking?.id === server.id ? asking.question : null}
+                  locked={busy}
+                  removing={
+                    pending?.id === server.id && pending.step === "remove"
+                  }
+                  failure={failure?.id === server.id ? failure.text : null}
+                  oauth={oauth}
+                  oauthFailed={oauthFailed}
+                  signIn={oauth?.servers.get(server.id)}
+                  link={links.get(server.id)}
+                  signInBusy={signInPending?.id === server.id}
+                  signInLocked={signInPending !== null}
+                  onShow={(next) => {
+                    showServer(server.id, next);
+                  }}
+                  onAsk={(question) => {
+                    setAsking(
+                      question === null ? null : { id: server.id, question },
+                    );
+                  }}
+                  onClose={() => {
+                    close();
+                  }}
+                  onAssign={(access) => {
+                    assign(server, access);
+                  }}
+                  onRemove={() => {
+                    remove(server);
+                  }}
+                  onReloadSignIn={loadOauth}
+                  onStart={(clientId, scope) => {
+                    startSignIn(server, clientId, scope);
+                  }}
+                  onCancelSignIn={() => {
+                    cancelSignIn(server);
+                  }}
+                  onDisconnect={() => {
+                    disconnect(server);
+                  }}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </SettingsGroup>
+      {loadFailed ? (
+        <Problem onRetry={load}>
+          {servers === null
+            ? "Check the connection to the engine."
+            : "Could not refresh the MCP servers. Showing the last loaded ones."}
+        </Problem>
+      ) : null}
+    </SettingsSection>
   );
 }

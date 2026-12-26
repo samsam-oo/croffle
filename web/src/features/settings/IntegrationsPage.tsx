@@ -22,7 +22,6 @@ import {
   DialogHeader,
   DialogTitle,
   SettingsGroup,
-  SettingsPage,
   SettingsSection,
   usePhoneLayout,
 } from "../../ui";
@@ -53,7 +52,7 @@ import { AccessFields, Field } from "./McpServerForm";
 import { Problem } from "./Problem";
 import { useIntegrations } from "./useIntegrations";
 
-/** The search target of the page (the settings item `integrations`). */
+/** The search target and detail route for app accounts. */
 export const INTEGRATIONS_TARGET = "integrations";
 
 /** What the address opens of an account. */
@@ -639,6 +638,7 @@ function AccountRow({
       <div
         className="
           flex settings-row flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2
+          md:px-4 md:py-3
           lg:flex-nowrap
           pointer-coarse:gap-y-0 pointer-coarse:py-1
         "
@@ -769,6 +769,7 @@ function ProfileRow({
       <div
         className="
           flex settings-row flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2
+          md:px-4 md:py-3
         "
       >
         <div className="flex min-w-0 flex-1 basis-1/2 flex-col">
@@ -857,8 +858,8 @@ function ProfileRow({
 
 /**
  * Settings → Integrations (ADR 0070): app accounts connected through a
- * provider, each given to its own bots. Without a profile the page is the
- * one key field; storing a key goes straight on to the connections the
+ * provider, each given to its own bots. The first provider is set up
+ * inline; storing a key goes straight on to the connections the
  * profile already has, or to picking an app. Access changes save at once (one
  * request at a time, the newest choice last). Reloads when any device changes
  * them (`revision`). The address says which account's access or label is open
@@ -1186,280 +1187,261 @@ export function IntegrationsPage({
           : "Could not refresh the integrations. Showing the last loaded ones."}
       </Problem>
     );
-  const offNotice =
-    state === null || state.enabled ? null : (
-      <SettingsSection
-        // Search finds the page's first section, whichever that is.
-        id={profiles.length === 0 ? INTEGRATIONS_TARGET : undefined}
-      >
-        <SettingsGroup>
-          <p className="px-3 py-2 text-sm wrap-break-word text-foreground">
-            Integrations are off. Ask the operator to check the engine’s
-            encryption key.
-          </p>
-        </SettingsGroup>
-      </SettingsSection>
-    );
+  const loading = state === null && loadFailure === null;
+  const hasProfiles = profiles.length > 0;
 
   return (
-    <SettingsPage
-      title="Integrations"
-      description="A provider like Composio connects your app accounts. Choose which bots can use each account."
-      action={
-        profiles.length === 0 ? undefined : (
-          <Button
-            ref={connectButton}
-            size="sm"
-            disabled={!connectable}
-            aria-disabled={full ? true : undefined}
-            aria-describedby={full ? limitId : undefined}
-            className="
-              aria-disabled:cursor-not-allowed aria-disabled:opacity-50
-            "
-            onClick={(event) => {
-              const first = profiles[0];
-              if (full || first === undefined) return;
-              openDialog(
-                { kind: "connect", profileId: first.id, reconnect: null },
-                event.currentTarget,
-              );
-            }}
-          >
-            <Plus aria-hidden="true" className="size-4" />
-            Connect app
-          </Button>
-        )
-      }
-    >
-      <Announcer note={note} />
-      {offNotice}
-      {state === null ? (
-        <SettingsSection id={INTEGRATIONS_TARGET} busy={loadFailure === null}>
-          <SettingsGroup>
+    <>
+      <SettingsSection
+        id={INTEGRATIONS_TARGET}
+        title="Apps"
+        busy={loading}
+        action={
+          !hasProfiles ? undefined : (
+            <Button
+              ref={connectButton}
+              size="sm"
+              disabled={!connectable}
+              aria-disabled={full ? true : undefined}
+              aria-describedby={full ? limitId : undefined}
+              className="
+                aria-disabled:cursor-not-allowed aria-disabled:opacity-50
+              "
+              onClick={(event) => {
+                const first = profiles[0];
+                if (full || first === undefined) return;
+                openDialog(
+                  { kind: "connect", profileId: first.id, reconnect: null },
+                  event.currentTarget,
+                );
+              }}
+            >
+              <Plus aria-hidden="true" className="size-4" />
+              Connect app
+            </Button>
+          )
+        }
+        description={
+          accounts.length === 0 ? undefined : (
+            <span id={limitId}>
+              {full
+                ? `All ${String(api.MAX_ACCOUNTS)} app accounts are in use. Disconnect one to add another.`
+                : `Tool calls follow each bot's "MCP tools" approval. A bot with several accounts of one app asks you which one to use.`}
+            </span>
+          )
+        }
+      >
+        <Announcer note={note} />
+        <SettingsGroup>
+          {state === null ? (
             <p className="px-3 py-2 text-sm text-muted-foreground">
-              {loadFailure === null
+              {loading
                 ? "Loading the integrations…"
                 : "Could not load the integrations."}
             </p>
-          </SettingsGroup>
-          {problem}
-        </SettingsSection>
-      ) : profiles.length === 0 ? (
-        connectable ? (
-          <SettingsSection
-            id={INTEGRATIONS_TARGET}
-            title="Connect Composio"
-            description="Optional. Composio handles the sign-in to each app. MCP servers work without it."
-          >
-            <SettingsGroup>
-              <div className="px-3 py-2">
-                <ProfileForm
-                  engineKey={engineKey}
-                  profiles={profiles}
-                  cancel={false}
-                  onBusy={setHeld}
-                  onAdded={added}
-                />
-              </div>
-            </SettingsGroup>
-            {problem}
-          </SettingsSection>
-        ) : null
-      ) : (
-        <>
-          <SettingsSection
-            id={INTEGRATIONS_TARGET}
-            title="App accounts"
-            description={
-              <span id={limitId}>
-                {full
-                  ? `All ${String(api.MAX_ACCOUNTS)} app accounts are in use. Disconnect one to add another.`
-                  : `Tool calls follow each bot's "MCP tools" approval. A bot with several accounts of one app asks you which one to use.`}
-              </span>
-            }
-          >
-            <SettingsGroup>
-              {accounts.length === 0 ? (
-                <div className="flex flex-col gap-1 px-3 py-2">
-                  <p className="text-base font-medium text-foreground">
-                    No app accounts yet.
-                  </p>
-                  <p className="text-sm text-muted-foreground">
-                    Use “Connect app” to add an account like Gmail or GitHub:
-                    one already connected in Composio, or a new sign-in.
-                  </p>
-                </div>
-              ) : (
-                <ul aria-label="App accounts" className="flex flex-col">
-                  {accounts.map((account) => (
-                    <li key={account.id}>
-                      <AccountRow
-                        account={account}
-                        accounts={accounts}
-                        profile={profileNames.get(account.profileId) ?? ""}
-                        access={
-                          edits.has(account.id)
-                            ? (edits.get(account.id) ?? null)
-                            : account.botIds
-                        }
-                        saving={edits.has(account.id)}
-                        saved={savedId === account.id}
-                        bots={bots}
-                        labels={labels}
-                        view={
-                          asking === account.id
-                            ? "disconnect"
-                            : openId === account.id
-                              ? detail
-                              : null
-                        }
-                        busy={busy}
-                        connectable={connectable}
-                        failure={
-                          failure?.id === account.id ? failure.text : null
-                        }
-                        phone={phone}
-                        sheet={sheetId === account.id}
-                        note={note}
-                        rowRef={(button) => {
-                          if (button === null) rows.current.delete(account.id);
-                          else rows.current.set(account.id, button);
-                        }}
-                        returnFocus={returnFocus}
-                        onView={(next) => {
-                          // The sheet announces only what happens in it.
-                          if (phone) setNote(null);
-                          showView(account.id, next);
-                        }}
-                        onClose={closeSheet}
-                        onAssign={(access) => {
-                          assign(account.id, access);
-                        }}
-                        onRename={(label) => {
-                          run(
-                            account.id,
-                            () =>
-                              api.renameAccount(engineKey, account.id, label),
-                            () => {
-                              patch(account.id, { label });
-                              closeAccount(account.id);
-                              setNote(
-                                `Renamed to ${api.accountName({ ...account, label })}.`,
-                              );
-                            },
-                          );
-                        }}
-                        onConfirm={(id) => {
-                          run(
-                            account.id,
-                            () => api.confirmAccount(engineKey, account.id, id),
-                            () => {
-                              patch(account.id, {
-                                confirmBotIds: account.confirmBotIds.filter(
-                                  (other) => other !== id,
-                                ),
-                              });
-                              setNote(
-                                `${labels.get(id) ?? "The bot"} uses ${api.accountName(account)} without asking.`,
-                              );
-                              moveFocus(account.id, false);
-                            },
-                          );
-                        }}
-                        onReconnect={(from) => {
-                          openDialog(
-                            {
-                              kind: "connect",
-                              profileId: account.profileId,
-                              reconnect: account,
-                            },
-                            // The dialog replaces the sheet and its buttons.
-                            phone ? returnFocus.current : from,
-                          );
-                        }}
-                        onDisconnect={(revoke) => {
-                          disconnect(account, revoke);
-                        }}
-                      />
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {leftover === null ? null : (
-                <p
-                  role="alert"
-                  className="px-3 py-2 text-sm wrap-break-word text-warning"
-                >
-                  {leftover}
-                </p>
-              )}
-            </SettingsGroup>
-            {problem}
-          </SettingsSection>
-          <SettingsSection title="Providers" description={DATA_NOTICE}>
-            <SettingsGroup>
-              <ul aria-label="Providers" className="flex flex-col">
-                {profiles.map((profile) => (
-                  <li key={profile.id}>
-                    <ProfileRow
-                      profile={profile}
-                      accounts={accounts.filter(
-                        (account) => account.profileId === profile.id,
-                      )}
-                      confirming={removing === profile.id}
-                      busy={busy}
-                      connectable={connectable}
-                      failure={failure?.id === profile.id ? failure.text : null}
-                      onConfirming={(confirming) => {
-                        setRemoving(confirming ? profile.id : null);
-                      }}
-                      onView={(from) => {
-                        openDialog(
-                          {
-                            kind: "connect",
-                            profileId: profile.id,
-                            reconnect: null,
-                          },
-                          from,
-                        );
-                      }}
-                      onReplace={(from) => {
-                        openDialog({ kind: "key", profile }, from);
-                      }}
-                      onRemove={() => {
-                        run(
-                          profile.id,
-                          () => api.removeProfile(engineKey, profile.id),
-                          () => {
-                            setRemoving(null);
-                            setNote(`Removed ${profile.name}.`);
-                            connectButton.current?.focus();
-                          },
-                        );
-                      }}
-                    />
-                  </li>
-                ))}
-              </ul>
-              {profiles.length >= api.MAX_PROFILES ? null : (
-                <div className="px-3 py-1">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={!connectable}
-                    onClick={(event) => {
-                      openDialog({ kind: "profile" }, event.currentTarget);
+          ) : !hasProfiles && connectable ? (
+            <p className="px-3 py-2 text-sm text-muted-foreground">
+              Set up Composio under App provider below to connect apps.
+            </p>
+          ) : accounts.length === 0 ? (
+            <p className="px-3 py-2 text-sm text-muted-foreground">
+              No app accounts yet.
+            </p>
+          ) : (
+            <ul aria-label="App accounts" className="flex flex-col">
+              {accounts.map((account) => (
+                <li key={account.id}>
+                  <AccountRow
+                    account={account}
+                    accounts={accounts}
+                    profile={profileNames.get(account.profileId) ?? ""}
+                    access={
+                      edits.has(account.id)
+                        ? (edits.get(account.id) ?? null)
+                        : account.botIds
+                    }
+                    saving={edits.has(account.id)}
+                    saved={savedId === account.id}
+                    bots={bots}
+                    labels={labels}
+                    view={
+                      asking === account.id
+                        ? "disconnect"
+                        : openId === account.id
+                          ? detail
+                          : null
+                    }
+                    busy={busy}
+                    connectable={connectable}
+                    failure={failure?.id === account.id ? failure.text : null}
+                    phone={phone}
+                    sheet={sheetId === account.id}
+                    note={note}
+                    rowRef={(button) => {
+                      if (button === null) rows.current.delete(account.id);
+                      else rows.current.set(account.id, button);
                     }}
-                  >
-                    <Plus aria-hidden="true" className="size-4" />
-                    Add provider
-                  </Button>
-                </div>
-              )}
-            </SettingsGroup>
-          </SettingsSection>
-        </>
-      )}
+                    returnFocus={returnFocus}
+                    onView={(next) => {
+                      // The sheet announces only what happens in it.
+                      if (phone) setNote(null);
+                      showView(account.id, next);
+                    }}
+                    onClose={closeSheet}
+                    onAssign={(access) => {
+                      assign(account.id, access);
+                    }}
+                    onRename={(label) => {
+                      run(
+                        account.id,
+                        () => api.renameAccount(engineKey, account.id, label),
+                        () => {
+                          patch(account.id, { label });
+                          closeAccount(account.id);
+                          setNote(
+                            `Renamed to ${api.accountName({ ...account, label })}.`,
+                          );
+                        },
+                      );
+                    }}
+                    onConfirm={(id) => {
+                      run(
+                        account.id,
+                        () => api.confirmAccount(engineKey, account.id, id),
+                        () => {
+                          patch(account.id, {
+                            confirmBotIds: account.confirmBotIds.filter(
+                              (other) => other !== id,
+                            ),
+                          });
+                          setNote(
+                            `${labels.get(id) ?? "The bot"} uses ${api.accountName(account)} without asking.`,
+                          );
+                          moveFocus(account.id, false);
+                        },
+                      );
+                    }}
+                    onReconnect={(from) => {
+                      openDialog(
+                        {
+                          kind: "connect",
+                          profileId: account.profileId,
+                          reconnect: account,
+                        },
+                        // The dialog replaces the sheet and its buttons.
+                        phone ? returnFocus.current : from,
+                      );
+                    }}
+                    onDisconnect={(revoke) => {
+                      disconnect(account, revoke);
+                    }}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+          {leftover === null ? null : (
+            <p
+              role="alert"
+              className="px-3 py-2 text-sm wrap-break-word text-warning"
+            >
+              {leftover}
+            </p>
+          )}
+        </SettingsGroup>
+        {problem}
+      </SettingsSection>
+      <SettingsSection
+        id="app-provider"
+        title="App provider"
+        busy={loading}
+        description={hasProfiles ? DATA_NOTICE : undefined}
+        action={
+          !hasProfiles || profiles.length >= api.MAX_PROFILES ? undefined : (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={!connectable}
+              onClick={(event) => {
+                openDialog({ kind: "profile" }, event.currentTarget);
+              }}
+            >
+              <Plus aria-hidden="true" className="size-4" />
+              Add provider
+            </Button>
+          )
+        }
+      >
+        <SettingsGroup>
+          {state === null ? (
+            <p className="px-3 py-2 text-sm text-muted-foreground">
+              {loading
+                ? "Loading the provider…"
+                : "Could not load the provider."}
+            </p>
+          ) : !connectable ? (
+            <p className="px-3 py-2 text-sm wrap-break-word text-foreground">
+              Integrations are off. Ask the operator to check the engine’s
+              encryption key.
+            </p>
+          ) : !hasProfiles ? (
+            <div className="px-3 py-2">
+              <ProfileForm
+                engineKey={engineKey}
+                profiles={profiles}
+                cancel={false}
+                onBusy={setHeld}
+                onAdded={added}
+              />
+            </div>
+          ) : null}
+          {hasProfiles ? (
+            <ul aria-label="Providers" className="flex flex-col">
+              {profiles.map((profile) => (
+                <li key={profile.id}>
+                  <ProfileRow
+                    profile={profile}
+                    accounts={accounts.filter(
+                      (account) => account.profileId === profile.id,
+                    )}
+                    confirming={removing === profile.id}
+                    busy={busy}
+                    connectable={connectable}
+                    failure={failure?.id === profile.id ? failure.text : null}
+                    onConfirming={(confirming) => {
+                      setRemoving(confirming ? profile.id : null);
+                    }}
+                    onView={(from) => {
+                      openDialog(
+                        {
+                          kind: "connect",
+                          profileId: profile.id,
+                          reconnect: null,
+                        },
+                        from,
+                      );
+                    }}
+                    onReplace={(from) => {
+                      openDialog({ kind: "key", profile }, from);
+                    }}
+                    onRemove={() => {
+                      run(
+                        profile.id,
+                        () => api.removeProfile(engineKey, profile.id),
+                        () => {
+                          setRemoving(null);
+                          setNote(`Removed ${profile.name}.`);
+                          connectButton.current?.focus();
+                        },
+                      );
+                    }}
+                  />
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </SettingsGroup>
+      </SettingsSection>
       <Dialog
         open={dialog !== null}
         onOpenChange={(next) => {
@@ -1545,6 +1527,6 @@ export function IntegrationsPage({
           </DialogContent>
         )}
       </Dialog>
-    </SettingsPage>
+    </>
   );
 }

@@ -94,6 +94,21 @@ export function parseSettingsDetail(route: string): {
   };
 }
 
+/** MCP keeps its own detail addresses but shares the Integrations page. */
+export function settingsDetailPage(section: string): string {
+  return section === "mcp" ? "integrations" : section;
+}
+
+/** A list may be open at a search result or at its former page address. */
+function isSheetList(section: string, route: string | null): boolean {
+  const page = settingsDetailPage(section);
+  return (
+    route === page ||
+    route?.startsWith(`${page}/items/`) === true ||
+    (page === "integrations" && (route === "mcp" || route === "mcp/items/mcp"))
+  );
+}
+
 export interface SettingsDetail {
   /** The entry open, `new` for the form adding one, or null for neither. */
   readonly id: string | null;
@@ -186,8 +201,13 @@ export function useSettingsSheet(section: string): SettingsSheet {
   useLayoutEffect(() => {
     const after = leaving.current;
     leaving.current = null;
-    // A mark copied from another entry must not be copied on from here.
-    if (!isMarked(mount)) {
+    // Remove a copied mark, but never the other sheet's on a shared page.
+    const mark = (window.history.state as MarkedState | null)?.openedFromList;
+    if (
+      typeof mark === "string" &&
+      mark.startsWith(`${mount} `) &&
+      mark !== markOf(mount)
+    ) {
       markEntry(null);
     }
     after?.();
@@ -200,7 +220,8 @@ export function useSettingsSheet(section: string): SettingsSheet {
       if (leaving.current !== null || from !== route) {
         return;
       }
-      const fromList = mode === "push" ? from === section : isMarked(mount);
+      const fromList =
+        mode === "push" ? isSheetList(section, from) : isMarked(mount);
       showDetail(nextId, nextView, mode);
       if (currentRoute().settings !== from) {
         markEntry(fromList && nextId !== null ? mount : null);

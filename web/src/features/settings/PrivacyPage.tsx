@@ -1,12 +1,6 @@
 import { useState } from "react";
 
-import {
-  SettingsGroup,
-  SettingsPage,
-  SettingsRow,
-  SettingsSection,
-  Switch,
-} from "../../ui";
+import { SettingsGroup, SettingsRow, SettingsSection, Switch } from "../../ui";
 import { Problem } from "./Problem";
 import { REPORT_CONTENTS } from "./TelemetryNotice";
 import type { Telemetry } from "./useTelemetry";
@@ -40,38 +34,36 @@ export function PrivacyPage({ telemetry }: { readonly telemetry: Telemetry }) {
   };
 
   return (
-    <SettingsPage
+    <SettingsSection
       title="Privacy"
-      description="What this engine shares with the croffle project."
+      description={`Reports go to the croffle project. ${REPORT_CONTENTS}`}
     >
-      <SettingsSection title="Diagnostics" description={REPORT_CONTENTS}>
-        <SettingsGroup>
-          <SettingsRow
-            id="reports"
-            label="Usage and crash reports"
-            description={description}
-            control={
-              <Switch
-                label="Send usage and crash reports"
-                checked={known && state.asked && state.enabled}
-                disabled={!known || telemetry.saving}
-                onCheckedChange={choose}
-              />
-            }
-          />
-        </SettingsGroup>
-        <Problem
-          onRetry={
-            attempt === null
-              ? undefined
-              : () => {
-                  telemetry.choose(attempt);
-                }
+      <SettingsGroup>
+        <SettingsRow
+          id="reports"
+          label="Usage and crash reports"
+          description={description}
+          control={
+            <Switch
+              label="Send usage and crash reports"
+              checked={known && state.asked && state.enabled}
+              disabled={!known || telemetry.saving}
+              onCheckedChange={choose}
+            />
           }
-        >
-          {telemetry.failed ? "Could not save the choice." : null}
-        </Problem>
-      </SettingsSection>
-    </SettingsPage>
+        />
+      </SettingsGroup>
+      <Problem
+        onRetry={
+          attempt === null
+            ? undefined
+            : () => {
+                telemetry.choose(attempt);
+              }
+        }
+      >
+        {telemetry.failed ? "Could not save the choice." : null}
+      </Problem>
+    </SettingsSection>
   );
 }

@@ -49,16 +49,15 @@ export interface SettingsShellSubpage {
 }
 
 /**
- * The pages of a section that has one per thing, such as one per bot. The
- * section's rail entry then opens and closes a nested list of them instead
- * of opening a page, and choosing one shows the section's page for it.
+ * A section with one page per thing, such as one per bot. Each page has
+ * its own rail entry in place of the section's.
  */
 export interface SettingsShellSubpages {
-  /** The accessible name of the nested list, such as "Bots". */
+  /** The accessible name of the list, such as "Bots". */
   readonly label: string;
   /** Shown in place of the list when there are no pages, and as the page. */
   readonly empty: string;
-  /** The page a search result opens; the first when absent or missing. */
+  /** The page a setting result opens; the first when absent or missing. */
   readonly preferredId?: number | undefined;
   /**
    * Whether `entries` and `preferredId` are still to come: until then a page
@@ -112,8 +111,9 @@ interface Entry {
   readonly key: string;
   readonly section: SettingsShellSection;
   readonly item: SettingsShellItem | null;
-  /** The ID of the section's page it opens, for a nested entry. */
+  /** The ID of the section's page it opens, if any. */
   readonly subpage: number | null;
+  readonly icon?: ReactNode;
   readonly title: string;
   readonly crumb: string;
 }
@@ -172,6 +172,7 @@ const FOCUSABLE =
  */
 const UNAVAILABLE = "This page is no longer available.";
 const LOADING = "Loading…";
+const INITIAL_PAGES = 6;
 
 /** Every rail button; each adds its gap, text size, and padding. */
 const ENTRY = `
@@ -273,7 +274,7 @@ function sectionEntry(section: SettingsShellSection): Entry {
     item: null,
     subpage: null,
     title: section.title,
-    crumb: section.group,
+    crumb: section.group === section.title ? "" : section.group,
   };
 }
 
@@ -286,12 +287,13 @@ function subpageEntry(
     section,
     item: null,
     subpage: subpage.id,
+    icon: subpage.icon,
     title: subpage.title,
     crumb: section.title,
   };
 }
 
-/** The page a search opens: the preferred one if it exists, else the first. */
+/** The default page: the preferred one if it exists, else the first. */
 function preferred(subpages: SettingsShellSubpages): number | null {
   const { entries, preferredId } = subpages;
   return (
@@ -300,34 +302,31 @@ function preferred(subpages: SettingsShellSubpages): number | null {
 }
 
 /**
- * Settings search: every word must appear in a setting's title, keywords,
- * section, or group, and at least one in its own title or keywords, so a
- * section name alone lists the section rather than all of its settings.
+ * Every word must match the title, keywords, section, or group. At least
+ * one must match the setting or page itself, so a section name alone
+ * doesn't list everything in it.
  */
 function search(
   sections: readonly SettingsShellSection[],
   query: string,
 ): Entry[] {
-  const words = query.toLocaleLowerCase().split(/\s+/u).filter(Boolean);
-  if (words.length === 0) {
-    return [];
-  }
-  const all = (text: string) => {
-    const haystack = text.toLocaleLowerCase();
-    return words.every((word) => haystack.includes(word));
-  };
-  const some = (text: string) => {
-    const haystack = text.toLocaleLowerCase();
-    return words.some((word) => haystack.includes(word));
-  };
+  const words = query.toLocaleLowerCase().split(/\s+/u);
+  const name = words.join(" ");
   const results: Entry[] = [];
+  let exactPages = 0;
   for (const section of sections) {
-    const place = `${section.title} ${section.group}`;
-    const crumb = `${section.group} › ${section.title}`;
+    const place = `${section.title} ${section.group}`.toLocaleLowerCase();
+    const matches = (own: string) =>
+      words.some((word) => own.includes(word)) &&
+      words.every((word) => own.includes(word) || place.includes(word));
+    const crumb =
+      section.group === "" || section.group === section.title
+        ? section.title
+        : `${section.group} › ${section.title}`;
     const found: Entry[] = [];
     for (const item of section.items) {
-      const own = `${item.title} ${item.keywords ?? ""}`;
-      if (!some(own) || !all(`${own} ${place}`)) {
+      const own = `${item.title} ${item.keywords ?? ""}`.toLocaleLowerCase();
+      if (!matches(own)) {
         continue;
       }
       found.push({
@@ -343,10 +342,28 @@ function search(
       ({ title }) =>
         title.toLocaleLowerCase() === section.title.toLocaleLowerCase(),
     );
-    if (all(place) && !duplicate) {
+    if (!duplicate && words.every((word) => place.includes(word))) {
       results.push(sectionEntry(section));
     }
     results.push(...found);
+    if (section.subpages === undefined) {
+      continue;
+    }
+    for (const page of section.subpages.entries) {
+      const title = page.title.toLocaleLowerCase();
+      if (!matches(title)) {
+        continue;
+      }
+      const entry = subpageEntry(section, page);
+      // Enter opens an exact name even if a setting also matches. Keep
+      // the rail's order for all other pages, including those past six.
+      if (title.replace(/\s+/gu, " ") === name) {
+        results.splice(exactPages, 0, entry);
+        exactPages += 1;
+      } else {
+        results.push(entry);
+      }
+    }
   }
   return results;
 }
@@ -362,6 +379,12 @@ function groupsOf(sections: readonly SettingsShellSection[]) {
     }
   }
   return [...groups];
+}
+
+function revealRailEntry(entry: HTMLElement | null | undefined) {
+  if (typeof entry?.scrollIntoView === "function") {
+    entry.scrollIntoView({ block: "nearest" });
+  }
 }
 
 /** Focuses the setting's first control, else the element itself. */
@@ -392,7 +415,8 @@ function RailEntry({
   const detailId = useId();
   const Icon = entry.section.icon;
   const count = result ? undefined : entry.section.count;
-  const described = result || count !== undefined;
+  const hasCrumb = result && entry.crumb !== "";
+  const described = hasCrumb || count !== undefined;
   const status = result ? null : (entry.section.status ?? null);
   return (
     <button
@@ -413,14 +437,20 @@ function RailEntry({
         current ? SELECTED : IDLE,
       )}
     >
-      <Icon
-        aria-hidden="true"
-        className={cn(
-          "size-4 shrink-0",
-          current ? "text-foreground" : "text-muted-foreground",
-        )}
-      />
-      {result ? (
+      {entry.icon === undefined ? (
+        <Icon
+          aria-hidden="true"
+          className={cn(
+            "size-4 shrink-0",
+            current ? "text-foreground" : "text-muted-foreground",
+          )}
+        />
+      ) : (
+        <span aria-hidden="true" className="flex shrink-0">
+          {entry.icon}
+        </span>
+      )}
+      {hasCrumb ? (
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate">{entry.title}</span>
           <span
@@ -458,175 +488,111 @@ function RailEntry({
   );
 }
 
-/**
- * A section with pages of its own: a disclosure button, its chevron turned
- * down while open, over the indented list of the section's pages. Opening
- * and closing the list leaves the shown page as it is.
- */
-function RailBranch({
+/** Each page is a peer of the other rail entries. */
+function RailPages({
   section,
   subpages,
-  open,
+  expanded,
   current,
   onToggle,
   onOpen,
 }: {
   readonly section: SettingsShellSection;
   readonly subpages: SettingsShellSubpages;
-  readonly open: boolean;
-  /** The ID of the section's page shown, if one is. */
+  readonly expanded: boolean;
   readonly current: number | null;
   readonly onToggle: () => void;
   readonly onOpen: (entry: Entry) => void;
 }) {
-  const listId = useId();
-  const countId = useId();
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const wasOpen = useRef(open);
-  const toggled = useChanged(open);
-  const Icon = section.icon;
-  const { count } = section;
-  const holdsCurrent = current !== null;
-
-  // A list opened below the fold scrolls into view, as far as it can while
-  // its disclosure stays in view.
-  useLayoutEffect(() => {
-    const opened = open && !wasOpen.current;
-    wasOpen.current = open;
-    const button = buttonRef.current;
-    if (!opened || button === null) {
-      return;
-    }
-    const rail = button.closest<HTMLElement>('[data-slot="settings-nav"]');
-    const list = button.ownerDocument.getElementById(listId);
-    if (rail === null || list === null) {
-      return;
-    }
-    const railBox = rail.getBoundingClientRect();
-    const hidden = list.getBoundingClientRect().bottom - railBox.bottom;
-    const room = button.getBoundingClientRect().top - railBox.top - FOCUS_ROOM;
-    if (hidden > 0 && room > 0) {
-      rail.scrollTop += Math.min(hidden, room);
-    }
-  }, [open, listId]);
-
+  const { entries } = subpages;
+  if (entries.length === 0) {
+    return (
+      <li
+        data-settings-entry={section.id}
+        tabIndex={-1}
+        className="
+          px-2 py-2 text-sm text-muted-foreground
+          max-md:px-3
+        "
+      >
+        {subpages.loading === true ? LOADING : subpages.empty}
+      </li>
+    );
+  }
+  const visible =
+    expanded || entries.length <= INITIAL_PAGES
+      ? entries
+      : entries.slice(0, INITIAL_PAGES);
   return (
     <>
-      <button
-        ref={buttonRef}
-        type="button"
-        data-settings-entry={section.id}
-        data-settings-branch={section.id}
-        aria-expanded={open}
-        aria-controls={open ? listId : undefined}
-        aria-describedby={count === undefined ? undefined : countId}
-        onClick={onToggle}
-        className={cn(
-          ENTRY,
-          `
-            gap-3 py-1 text-base
-            max-md:min-h-12
-          `,
-          IDLE,
-          holdsCurrent && "font-semibold",
-        )}
-      >
-        <Icon
-          aria-hidden="true"
-          className={cn(
-            "size-4 shrink-0",
-            holdsCurrent ? "text-foreground" : "text-muted-foreground",
-          )}
-        />
-        <span className="min-w-0 flex-1 truncate">{section.title}</span>
-        {count === undefined ? null : (
-          <span
-            id={countId}
-            aria-hidden="true"
-            className="
-              shrink-0 text-xs font-medium text-muted-foreground tabular-nums
-            "
+      {visible.map((subpage, index) => {
+        const entry = subpageEntry(section, subpage);
+        const selected = subpage.id === current;
+        return (
+          <li key={subpage.id}>
+            <button
+              type="button"
+              data-settings-entry={entry.key}
+              data-settings-extra={
+                index >= INITIAL_PAGES ? section.id : undefined
+              }
+              aria-current={selected ? "page" : undefined}
+              onClick={() => {
+                onOpen(entry);
+              }}
+              className={cn(
+                ENTRY,
+                `
+                  gap-3 py-1 text-base
+                  max-md:min-h-12
+                `,
+                selected ? SELECTED : IDLE,
+              )}
+            >
+              {subpage.icon === undefined ? null : (
+                <span aria-hidden="true" className="flex shrink-0">
+                  {subpage.icon}
+                </span>
+              )}
+              <span className="min-w-0 flex-1 truncate">{subpage.title}</span>
+              <ChevronRightIcon
+                aria-hidden="true"
+                className="
+                  size-4 shrink-0 text-muted-foreground
+                  md:hidden
+                "
+              />
+            </button>
+          </li>
+        );
+      })}
+      {entries.length > INITIAL_PAGES ? (
+        <li>
+          <button
+            type="button"
+            data-settings-entry={section.id}
+            aria-expanded={expanded}
+            onClick={onToggle}
+            className={cn(
+              ENTRY,
+              IDLE,
+              `
+                gap-3 py-1 text-sm text-muted-foreground
+                max-md:min-h-12
+              `,
+            )}
           >
-            {count}
-          </span>
-        )}
-        <ChevronRightIcon
-          aria-hidden="true"
-          className={cn(
-            `
-              size-4 shrink-0 text-muted-foreground transition-transform
-              duration-150 ease-standard
-              motion-reduce:transition-none
-            `,
-            open && "rotate-90",
-          )}
-        />
-      </button>
-      {!open ? null : subpages.entries.length === 0 ? (
-        <p
-          id={listId}
-          className={cn(
-            `
-              ml-6 px-3 py-2 text-sm text-muted-foreground
-              max-md:px-4
-            `,
-            toggled && "animate-fade-in",
-          )}
-        >
-          {subpages.loading === true ? LOADING : subpages.empty}
-        </p>
-      ) : (
-        <ul
-          id={listId}
-          aria-label={subpages.label}
-          className={cn(
-            "flex flex-col gap-0.5 pt-0.5 pl-6",
-            toggled && "animate-fade-in",
-          )}
-        >
-          {subpages.entries.map((subpage) => {
-            const entry = subpageEntry(section, subpage);
-            const selected = subpage.id === current;
-            return (
-              <li key={subpage.id}>
-                <button
-                  type="button"
-                  data-settings-entry={entry.key}
-                  data-settings-parent={section.id}
-                  aria-current={selected ? "page" : undefined}
-                  onClick={() => {
-                    onOpen(entry);
-                  }}
-                  className={cn(
-                    ENTRY,
-                    `
-                      gap-2 px-3 py-0.5 text-sm
-                      max-md:min-h-10 max-md:px-4
-                    `,
-                    selected ? SELECTED : IDLE,
-                  )}
-                >
-                  {subpage.icon === undefined ? null : (
-                    <span aria-hidden="true" className="flex shrink-0">
-                      {subpage.icon}
-                    </span>
-                  )}
-                  <span className="min-w-0 flex-1 truncate">
-                    {subpage.title}
-                  </span>
-                  <ChevronRightIcon
-                    aria-hidden="true"
-                    className="
-                      size-4 shrink-0 text-muted-foreground
-                      md:hidden
-                    "
-                  />
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+            <ChevronRightIcon
+              aria-hidden="true"
+              className={cn(
+                "size-4 shrink-0",
+                expanded ? "-rotate-90" : "rotate-90",
+              )}
+            />
+            {expanded ? "Show less" : "Show more"}
+          </button>
+        </li>
+      ) : null}
     </>
   );
 }
@@ -648,28 +614,27 @@ function RailBranch({
  * whenever the place comes to name it; choosing a page in the rail names none.
  * Without them every opening starts on the first page or the list.
  *
- * From `md` up it is a 960×680 window with the first section shown. Below
+ * From `md` up it is a 1120×800 window with the first section shown. Below
  * `md` it is a full-screen list that opens one page at a time, with "Back to
  * settings" returning to the list where it was scrolled and to the entry
  * used. In the iOS app a swipe from the left edge does the same, and on the
  * list closes the window. Opened with a `place` it starts on that page
  * instead, on every width, with focus on the page's title. Search (also
- * Ctrl+F or ⌘F, shown in the empty field) matches setting titles and
- * keywords; opening a result
- * shows its page, scrolls to the element whose DOM id is the item's id
- * (waiting for it when the page loads it later), highlights it briefly, and
+ * Ctrl+F or ⌘F, shown in the empty field) matches page names, setting titles
+ * and keywords. Opening a setting result shows its page, scrolls to the
+ * element whose DOM id is the item's id (waiting for it when the page
+ * loads it later), highlights it briefly, and
  * focuses its first control. The page itself can do the same, learn which
  * setting was jumped to, and name one the user opened there, with
  * `SettingsJumpContext`.
  *
- * A section with `subpages` (such as one page per bot) is a disclosure in
- * the rail, closed at first, that opens and closes the indented list of its
- * pages without changing the page shown. Choosing one shows the section's
+ * A section with `subpages` (such as one page per bot) lists its first six
+ * pages directly and offers to show the rest. Choosing one shows the section's
  * page for it: `children(id, subpageId)` keeps the section's ID, so the page
- * stays mounted from one subpage to the next. A search result in such a
- * section opens the preferred page and the list; the section's own result
- * opens the list instead, clearing the search. A chosen page that is removed
- * is never replaced by another of the section.
+ * stays mounted from one subpage to the next. Search finds every page by
+ * name. A setting result opens the preferred page; the section result
+ * reveals the list instead, clearing the search. A chosen page that is
+ * removed is never replaced by another of the section.
  *
  * Elements that handle Escape themselves carry `data-settings-escape`, so
  * Escape there does not close the window; elsewhere Escape first blurs the
@@ -804,9 +769,8 @@ function SettingsBody({
     target: targetOf(place),
     moved: false,
   }));
-  /** The sections whose lists of pages, if they have one, are open. */
-  const [branches, setBranches] = useState<ReadonlySet<string>>(
-    () => new Set([view.page.section]),
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(
+    () => new Set(),
   );
   const [query, setQuery] = useState("");
   const [scrolled, setScrolled] = useState(false);
@@ -839,9 +803,9 @@ function SettingsBody({
       view.page.subpage ??
       (shown.subpages.loading === true ? null : preferred(shown.subpages));
   }
-  const shownSubpage = shown?.subpages?.entries.find(
-    ({ id }) => id === subpage,
-  );
+  const shownIndex =
+    shown?.subpages?.entries.findIndex(({ id }) => id === subpage) ?? -1;
+  const shownSubpage = shown?.subpages?.entries[shownIndex];
   /** The page chosen is still to come, or gone. */
   const pageMissing =
     shown?.subpages !== undefined && shownSubpage === undefined;
@@ -850,8 +814,8 @@ function SettingsBody({
   const results = trimmed === "" ? null : search(sections, trimmed);
   const firstResult = results?.[0];
 
-  const setBranch = (id: string, open: boolean) => {
-    setBranches((current) => {
+  const setAllPages = (id: string, open: boolean) => {
+    setExpanded((current) => {
       if (current.has(id) === open) {
         return current;
       }
@@ -864,6 +828,17 @@ function SettingsBody({
       return next;
     });
   };
+
+  // Reveal a new destination even if its entry arrived late. A subsequent
+  // explicit "Show less" leaves the page open without reopening the list.
+  const overflow = shownIndex >= INITIAL_PAGES ? view.page : null;
+  const [revealed, setRevealed] = useState<SettingsShellPlace | null>(null);
+  if (revealed !== overflow) {
+    setRevealed(overflow);
+    if (overflow !== null) {
+      setAllPages(overflow.section, true);
+    }
+  }
 
   // A place not asked for below, such as from Back or a link. Those asked for
   // are already in the view when they arrive, in the same render.
@@ -879,7 +854,6 @@ function SettingsBody({
     });
     if (place !== null && moved) {
       setScrolled(false);
-      setBranch(place.section, true);
     }
   }
 
@@ -924,7 +898,6 @@ function SettingsBody({
     if (subpages !== undefined && item === null && entry.subpage === null) {
       // The section's own search result: it has no page, so list its pages.
       const first = subpages.entries[0];
-      setBranch(section.id, true);
       setQuery("");
       focusRequest.current = {
         entry:
@@ -935,9 +908,6 @@ function SettingsBody({
     }
     const chosen =
       subpages === undefined ? null : (entry.subpage ?? preferred(subpages));
-    if (subpages !== undefined) {
-      setBranch(section.id, true);
-    }
     if (section.id !== shownSection || chosen !== subpage) {
       setScrolled(false);
     }
@@ -1027,6 +997,19 @@ function SettingsBody({
     searchRef.current?.select();
   };
 
+  // A link or history change can land well below the fold. Position the
+  // rail without taking focus from the page, also when leaving search.
+  const revealEntry = results === null ? overflow : null;
+  useLayoutEffect(() => {
+    if (revealEntry !== null) {
+      revealRailEntry(
+        railRef.current?.querySelector<HTMLElement>(
+          '[data-settings-extra][aria-current="page"]',
+        ),
+      );
+    }
+  }, [revealEntry]);
+
   // Focus moves after the layout it depends on has rendered.
   useLayoutEffect(() => {
     const viewChanged = settledView.current !== view;
@@ -1075,7 +1058,11 @@ function SettingsBody({
       );
     // A search result is listed only while its search is.
     const used = entryOf(request.entry) ?? entryOf(pageKey(view.page));
-    (used ?? entries?.[0])?.focus({ preventScroll: request.back });
+    const entry = used ?? entries?.[0];
+    entry?.focus({ preventScroll: request.back });
+    if (request.back || entry?.hasAttribute("aria-expanded") === true) {
+      revealRailEntry(entry);
+    }
   });
 
   // The page pane stays mounted across sections and their pages, so pages
@@ -1193,7 +1180,7 @@ function SettingsBody({
   const moveInRail = (event: KeyboardEvent<HTMLElement>) => {
     const entries = [
       ...(railRef.current?.querySelectorAll<HTMLElement>(
-        "[data-settings-entry]",
+        "button[data-settings-entry]",
       ) ?? []),
     ];
     const last = entries.length - 1;
@@ -1203,25 +1190,16 @@ function SettingsBody({
     const focused = entries[index];
     if (
       focused !== undefined &&
-      (event.key === "ArrowRight" || event.key === "ArrowLeft")
+      (event.key === "ArrowLeft" || event.key === "ArrowRight")
     ) {
-      // Right opens a section's list of pages, then enters it; Left leaves
-      // a page for its section, then closes the list.
-      const branch = focused.dataset["settingsBranch"];
-      const parent = focused.dataset["settingsParent"];
+      const extra = focused.dataset["settingsExtra"];
       const right = event.key === "ArrowRight";
-      if (branch !== undefined && right && branches.has(branch)) {
-        const child = entries[index + 1];
-        if (child?.dataset["settingsParent"] !== branch) {
-          return;
-        }
-        child.focus();
-      } else if (branch !== undefined && right !== branches.has(branch)) {
-        setBranch(branch, right);
-      } else if (parent !== undefined && !right) {
+      if (extra !== undefined && !right) {
         entries
-          .find((element) => element.dataset["settingsBranch"] === parent)
+          .find((entry) => entry.dataset["settingsEntry"] === extra)
           ?.focus();
+      } else if (focused.getAttribute("aria-expanded") === String(!right)) {
+        focused.click();
       } else {
         return;
       }
@@ -1395,34 +1373,53 @@ function SettingsBody({
           {results === null ? (
             <nav aria-label="Settings sections" className="flex flex-col gap-4">
               {groupsOf(sections).map(([group, members]) => (
-                <RailGroup key={group} name={group}>
-                  {members.map((section) => (
-                    <li key={section.id}>
-                      {section.subpages === undefined ? (
+                <RailGroup
+                  key={group}
+                  name={group}
+                  label={
+                    members.length === 1
+                      ? members[0]?.subpages?.label
+                      : undefined
+                  }
+                >
+                  {members.map((section) =>
+                    section.subpages === undefined ? (
+                      <li key={section.id}>
                         <RailEntry
                           entry={sectionEntry(section)}
                           current={pageShown && section.id === shown?.id}
                           result={false}
                           onOpen={open}
                         />
-                      ) : (
-                        <RailBranch
-                          section={section}
-                          subpages={section.subpages}
-                          open={branches.has(section.id)}
-                          current={
-                            pageShown && section.id === shown?.id
-                              ? (shownSubpage?.id ?? null)
-                              : null
-                          }
-                          onToggle={() => {
-                            setBranch(section.id, !branches.has(section.id));
-                          }}
-                          onOpen={open}
-                        />
-                      )}
-                    </li>
-                  ))}
+                      </li>
+                    ) : (
+                      <RailPages
+                        key={section.id}
+                        section={section}
+                        subpages={section.subpages}
+                        expanded={expanded.has(section.id)}
+                        current={
+                          pageShown && section.id === shown?.id
+                            ? (shownSubpage?.id ?? null)
+                            : null
+                        }
+                        onToggle={() => {
+                          const more = !expanded.has(section.id);
+                          const first =
+                            section.subpages?.entries[INITIAL_PAGES];
+                          focusRequest.current = {
+                            entry:
+                              more && first !== undefined
+                                ? subpageEntry(section, first).key
+                                : section.id,
+                            back: false,
+                          };
+                          setAllPages(section.id, more);
+                        }}
+                        onOpen={open}
+                      />
+                    ),
+                  )}
                 </RailGroup>
               ))}
             </nav>
@@ -1556,25 +1553,27 @@ function SettingsBody({
 
 function RailGroup({
   name,
+  label,
   children,
 }: {
   readonly name: string;
+  readonly label: string | undefined;
   readonly children: ReactNode;
 }) {
-  const labelId = useId();
   return (
     <div className="flex flex-col gap-1">
-      <p
-        id={labelId}
-        className="
-          px-2 text-xs font-medium text-muted-foreground
-          max-md:px-4
-        "
-      >
-        {name}
-      </p>
+      {name === "" ? null : (
+        <h3
+          className="
+            px-2 text-xs font-medium text-muted-foreground
+            max-md:px-4
+          "
+        >
+          {name}
+        </h3>
+      )}
       <ul
-        aria-labelledby={labelId}
+        aria-label={label ?? (name === "" ? undefined : name)}
         className="
           flex flex-col gap-0.5
           max-md:rounded-xl max-md:bg-sidebar-raised max-md:p-1

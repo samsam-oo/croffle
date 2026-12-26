@@ -623,9 +623,10 @@ describe("MCP servers page", () => {
   it("adds a server for the chat's bot by default and more bots on request", async () => {
     const user = userEvent.setup();
     render(<Page botId={2} />);
-    expect(await screen.findByText("No MCP servers yet.")).toBeInTheDocument();
+    const servers = within(screen.getByRole("region", { name: "MCP servers" }));
+    expect(await servers.findByText("No MCP servers yet.")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Add server" }));
+    await user.click(servers.getByRole("button", { name: "Add server" }));
     const form = screen.getByRole("dialog", { name: "Add MCP server" });
     // Never every bot unless chosen; only the chat's bot is checked.
     expect(allBox(form)).not.toBeChecked();

@@ -9,7 +9,7 @@
 /// allows nothing.
 pub(crate) const HELP: &str = "/manage <JSON object> here only connects a remote MCP server, such \
 as Notion's, to you: only when the current message asks for that, and only while the user has \
-turned on Manage croffle for this bot (in the croffle app, Settings > Bot settings > this bot > \
+turned on Manage croffle for this bot (in the croffle app, Settings > Bots > this bot > \
 Access). It takes exactly these two requests, without any other field. \
 {\"op\":\"change_mcp\",\"body\":{\"op\":\"add\",\"name\":\"Notion\",\
 \"url\":\"https://mcp.notion.com/mcp\"}} adds a server for you alone and answers its id. url is the \
@@ -31,8 +31,8 @@ message asks for it. You never get the link, so do not offer or make one. Say th
 connected only once /mcp tools answered. forbidden means that Manage croffle is off or \
 that the request was denied, and nothing was done: say so, name that setting, and do not repeat it \
 or try another way. conflict on an add means that the name is taken, maybe by a server that is not \
-for you: the user can give you access to it in the app under Settings > MCP servers; do not add it \
-again under another name. After unavailable on an add it may have happened: look at /mcp list \
+for you: the user can give you access under Settings > Integrations > MCP servers; do not add \
+it again under another name. After unavailable on an add it may have happened: look at /mcp list \
 first. Never ask for or accept a password, token, key, or code here. A server that needs a key, one \
 on a computer, and every other change of croffle are only possible in the croffle app: say so.";
 

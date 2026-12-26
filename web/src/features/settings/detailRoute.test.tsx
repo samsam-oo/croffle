@@ -127,6 +127,31 @@ describe("closing a settings sheet", () => {
     expect(window.history.length).toBe(entries);
   });
 
+  it.each([
+    ["integrations", "mcp", HEX],
+    ["integrations/items/mcp", "mcp", HEX],
+    ["integrations/items/integrations", "apps", `app_${HEX}`],
+    ["mcp/items/mcp", "apps", `app_${HEX}`],
+  ] as const)(
+    "returns to %s after closing %s on the shared page",
+    async (list, sheet, id) => {
+      window.history.replaceState(null, "", `/settings/${list}`);
+      const { result } = renderHook(() => ({
+        mcp: useSettingsSheet("mcp"),
+        apps: useSettingsSheet("integrations"),
+      }));
+      act(() => {
+        result.current[sheet].show(id, "access");
+      });
+      expect(result.current[sheet].id).toBe(id);
+      await travel(() => {
+        result.current[sheet].close();
+      });
+      expect(window.location.pathname).toBe(`/settings/${list}`);
+      expect(result.current[sheet].id).toBeNull();
+    },
+  );
+
   it("replaces what a link or a reload opened", () => {
     const linked = openAt(SHEET);
     let entries = window.history.length;

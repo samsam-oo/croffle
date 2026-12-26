@@ -1,18 +1,15 @@
 import {
   Archive,
   Bot as BotIcon,
-  BellRing,
   Blocks,
   Cable,
+  Globe,
   KeyRound,
   MessagesSquare,
   Monitor,
   MonitorSmartphone,
-  Palette,
-  Server,
   Settings,
-  ShieldCheck,
-  Sparkles,
+  Users,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -48,10 +45,12 @@ import { AiSettings } from "../ai/aiSettings";
 import { HELPER_ID } from "../ai/HelperPage";
 import { BotAvatar } from "../bots/BotAvatar";
 import { useLocalAction } from "../chat/manageLocal";
-import type { Bot, ChatTree, TreeChange } from "../connection";
+import type { Bot, ChatEvent, ChatTree, TreeChange } from "../connection";
 import { botLabels } from "../labels";
+import type { PeopleApi } from "../people/types";
 import { DEVICES_DESCRIPTION, DevicesList } from "../shell/DevicesList";
 import {
+  currentRoute,
   navigate,
   parseRouteId,
   ProfileContext,
@@ -79,9 +78,10 @@ import { isChat } from "./channels";
 import { ChannelsPage } from "./ChannelsPage";
 import { ChannelStore } from "./channelStore";
 import { ConnectedApps } from "./ConnectedApps";
-import { parseSettingsDetail } from "./detailRoute";
+import { parseSettingsDetail, settingsDetailPage } from "./detailRoute";
 import { INTEGRATIONS_TARGET, IntegrationsPage } from "./IntegrationsPage";
 import { MCP_TARGET, McpPage } from "./McpPage";
+import { MEMBERS_ID, MembersPage } from "./MembersPage";
 import {
   NODES_ID,
   NodesPage,
@@ -90,17 +90,22 @@ import {
 } from "./NodesPage";
 import { NotificationsPage } from "./NotificationsPage";
 import { PrivacyPage } from "./PrivacyPage";
+import { rankSettingsBots } from "./rankSettingsBots";
 import { SERVER_ID, ServerPage } from "./ServerPage";
 import type { Notifications } from "./useNotifications";
 import type { Telemetry } from "./useTelemetry";
+
+const GENERAL = "general";
+const BOT_SETTINGS = "bot-settings";
+const OTHER_ENGINES = "other-engines";
 
 /**
  * Every Settings page, in rail order. The rail, the search, and the mobile
  * list all read this one list; each item ID is the element a search result
  * scrolls to and highlights, and its address names it, as in
- * `/settings/appearance/items/theme`; the engine serves the same addresses
- * (see `web.rs`). Bot settings has a page per bot, listed under it in the
- * menu; its items are those of a bot's page (see BOT_ITEMS). Read it through
+ * `/settings/general/items/theme`; the engine serves the same addresses
+ * (see `web.rs`). Bots lists a page per bot in the menu; its items are
+ * those of a bot's page (see BOT_ITEMS). Read it through
  * `settingsPages`, which leaves out what this page cannot do.
  */
 const PAGES: readonly {
@@ -112,56 +117,40 @@ const PAGES: readonly {
   items: readonly { id: string; title: string; keywords?: string }[];
 }[] = [
   {
-    id: "appearance",
-    title: "Appearance",
-    group: "General",
-    icon: Palette,
+    id: GENERAL,
+    title: "General",
+    group: "",
+    icon: Settings,
     items: [
       {
         id: "theme",
         title: "Theme",
         keywords: "light dark mode color colour night appearance look",
       },
-    ],
-  },
-  {
-    id: "notifications",
-    title: "Notifications",
-    group: "General",
-    icon: BellRing,
-    items: [
+      {
+        id: "reports",
+        title: "Usage and crash reports",
+        keywords:
+          "privacy telemetry analytics diagnostics statistics crash usage",
+      },
       {
         id: "reply-finished",
         title: "Replies and questions",
         keywords:
-          "push notification notify alert phone iphone ios mac macos browser tab permission reply finished done question ask answer needed approval approve request review gateway",
+          "push notifications notify alert phone iphone ios mac macos browser tab permission reply finished done question ask answer needed approval approve request review gateway",
       },
-    ],
-  },
-  {
-    id: "privacy",
-    title: "Privacy",
-    group: "General",
-    icon: ShieldCheck,
-    items: [
       {
-        id: "reports",
-        title: "Usage and crash reports",
-        keywords: "telemetry analytics diagnostics statistics crash usage",
+        id: HELPER_ID,
+        title: "Helper model",
+        keywords:
+          "ai account automatic luna name chats titles naming organize folders background",
       },
     ],
-  },
-  {
-    id: "bot-settings",
-    title: "Bot settings",
-    group: "Intelligence",
-    icon: BotIcon,
-    items: [],
   },
   {
     id: "ai-accounts",
     title: "AI Accounts",
-    group: "Intelligence",
+    group: "",
     icon: KeyRound,
     items: [
       {
@@ -171,6 +160,38 @@ const PAGES: readonly {
           "sign in login add rename remove check claude codex chatgpt cli",
       },
     ],
+  },
+  {
+    id: "integrations",
+    title: "Integrations",
+    group: "",
+    icon: Blocks,
+    items: [
+      {
+        id: MCP_TARGET,
+        title: "MCP servers",
+        keywords:
+          "mcp model context protocol remote local node computer figma stdio command arguments npx uvx tools server endpoint url streamable http add assign bots access remove oauth sign in login token client id scope connect reconnect disconnect",
+      },
+      {
+        id: INTEGRATIONS_TARGET,
+        title: "Apps",
+        keywords:
+          "composio gmail google calendar github slack notion connected accounts label bots access connect reconnect disconnect revoke",
+      },
+      {
+        id: "app-provider",
+        title: "App provider",
+        keywords: "composio api key project provider profile setup",
+      },
+    ],
+  },
+  {
+    id: BOT_SETTINGS,
+    title: "Bots",
+    group: "Bots",
+    icon: BotIcon,
+    items: [],
   },
   {
     id: SERVER_ID,
@@ -216,30 +237,29 @@ const PAGES: readonly {
     ],
   },
   {
-    id: "mcp",
-    title: "MCP servers",
+    id: MEMBERS_ID,
+    title: "Members",
     group: "Connections",
-    icon: Server,
+    icon: Users,
     items: [
       {
-        id: MCP_TARGET,
-        title: "MCP servers",
+        id: MEMBERS_ID,
+        title: "Members",
         keywords:
-          "mcp model context protocol remote local node computer figma stdio command arguments npx uvx tools server endpoint url streamable http add assign bots access remove oauth sign in login token client id scope connect reconnect disconnect",
+          "local accounts users invite link access roles admin suspend restore transfer ownership",
       },
     ],
   },
   {
-    id: "integrations",
-    title: "Integrations",
+    id: OTHER_ENGINES,
+    title: "Other engines",
     group: "Connections",
-    icon: Blocks,
+    icon: Globe,
     items: [
       {
-        id: INTEGRATIONS_TARGET,
-        title: "Integrations",
-        keywords:
-          "composio api key project provider profile apps gmail google calendar github slack notion connected accounts label bots access connect reconnect disconnect revoke",
+        id: OTHER_ENGINES,
+        title: "Other engines",
+        keywords: "join create shared room invitation code",
       },
     ],
   },
@@ -254,20 +274,6 @@ const PAGES: readonly {
         title: "Channels",
         keywords:
           "discord slack bot token server room webhook hook incoming outgoing github signing secret mention keyword trigger thread reply direct message dm allow users roles typing reaction messenger answering bot memory profile context read platform history older messages",
-      },
-    ],
-  },
-  {
-    id: HELPER_ID,
-    title: "Helper model",
-    group: "Other",
-    icon: Sparkles,
-    items: [
-      {
-        id: HELPER_ID,
-        title: "Helper model",
-        keywords:
-          "ai account automatic luna name chats titles naming organize folders background",
       },
     ],
   },
@@ -347,9 +353,18 @@ const BOT_ITEMS: readonly SettingsShellItem[] = [
 
 /** The `settings` route of the list, `/settings`; a page's is its ID. */
 const LIST = "list";
-const BOT_SETTINGS = "bot-settings";
 /** Comes before the ID of a setting in the address of a page's setting. */
 const ITEMS = "items";
+const NO_BOT_ENTRIES = [] as const;
+
+/** Each former standalone page had exactly one searchable setting. */
+const FORMER_PAGES: ReadonlyMap<string, string> = new Map([
+  ["appearance", "theme"],
+  ["privacy", "reports"],
+  ["notifications", "reply-finished"],
+  [HELPER_ID, HELPER_ID],
+  [MCP_TARGET, MCP_TARGET],
+]);
 
 /**
  * The place a `settings` route names: a page's ID, also with what the page
@@ -358,17 +373,41 @@ const ITEMS = "items";
  * with a part of that bot's page (see BOT_PANELS), or null for the list.
  * Undefined for anything else, which opens nothing.
  */
-function parsePlace(value: string): SettingsShellPlace | null | undefined {
+function parsePlace(
+  value: string,
+  integrationsItem: string | null = null,
+): SettingsShellPlace | null | undefined {
   if (value === LIST) {
     return null;
   }
   const detail = parseSettingsDetail(value);
   if (detail !== null) {
-    return { section: detail.section, subpage: null, item: null };
+    const section = settingsDetailPage(detail.section);
+    return {
+      section,
+      subpage: null,
+      item: section === "integrations" ? integrationsItem : null,
+    };
   }
   const [section = "", second, third, ...rest] = value.split("/");
+  const formerItem = FORMER_PAGES.get(section);
+  if (formerItem !== undefined) {
+    if (
+      rest.length > 0 ||
+      (second !== undefined && (second !== ITEMS || third !== formerItem))
+    ) {
+      return undefined;
+    }
+    // MCP is first. Its list address also closes direct links, so don't
+    // focus Add server instead of the row the sheet returns focus to.
+    return {
+      section: section === MCP_TARGET ? "integrations" : GENERAL,
+      subpage: null,
+      item: section === MCP_TARGET && second === undefined ? null : formerItem,
+    };
+  }
   const page = settingsPages().find(({ id }) => id === section);
-  if (page === undefined || rest.length > 0) {
+  if (page === undefined || section === OTHER_ENGINES || rest.length > 0) {
     return undefined;
   }
   if (second === undefined) {
@@ -401,6 +440,12 @@ function showPlace(
   place: SettingsShellPlace | null,
   mode: "push" | "replace",
 ): void {
+  if (place?.section === OTHER_ENGINES) {
+    // Leave the previous Settings page in history, not a redirect back here.
+    navigate("settings", null);
+    navigate("chat", "people/other", "replace");
+    return;
+  }
   navigate("settings", place === null ? LIST : placeRoute(place), mode);
 }
 
@@ -434,7 +479,7 @@ function DevicesPage(props: ComponentProps<typeof DevicesList>) {
  * while Settings is open. While nodes wait for approval, their count beside
  * the button opens Settings on the Nodes page.
  * The address says whether it is open and on which page, such as
- * `/settings/appearance`, and what is open on that page (see
+ * `/settings/general`, and what is open on that page (see
  * `useSettingsDetail`) or which of its settings was opened from a search or
  * a link, so a link or a reload opens it there, once this device's key is
  * known; a bot's page waits for the bots. What was typed in the search is
@@ -443,9 +488,12 @@ function DevicesPage(props: ComponentProps<typeof DevicesList>) {
  */
 export function SettingsDialog({
   telemetry,
+  people = null,
+  peopleNotice,
   notifications,
   engineKey,
   bots,
+  events,
   aiRevision,
   approvalsRevision,
   permissionsRevision,
@@ -465,9 +513,12 @@ export function SettingsDialog({
   online,
 }: {
   readonly telemetry: Telemetry;
+  readonly people?: PeopleApi | null;
+  readonly peopleNotice?: ReactNode;
   readonly notifications: Notifications;
   readonly engineKey: string;
   readonly bots: readonly Bot[];
+  readonly events?: readonly ChatEvent[] | undefined;
   /** Cursor of the newest AI setting change seen; a change reloads them. */
   readonly aiRevision: bigint;
   /** Cursor of the newest approval policy change seen; a change reloads. */
@@ -530,11 +581,29 @@ export function SettingsDialog({
       if (frame !== undefined) window.cancelAnimationFrame(frame);
     };
   }, []);
-  // A new object per address, also when only what its page has open changed.
+  // Keep the search target under an open server or app. Back to its list
+  // should restore focus to the opener, not repeat the search jump.
+  const [integrationsItem, setIntegrationsItem] = useState<string | null>(null);
   const place = useMemo(
-    () => (route === null ? undefined : parsePlace(route)),
-    [route],
+    () => (route === null ? undefined : parsePlace(route, integrationsItem)),
+    [route, integrationsItem],
   );
+  const item = place?.section === "integrations" ? place.item : null;
+  if (item !== integrationsItem) {
+    setIntegrationsItem(item);
+  }
+  // Keep a direct link while the directory loads, but never offer management
+  // to a member or keep it open after an admin loses access.
+  const showMembers =
+    people === null
+      ? place?.section === MEMBERS_ID
+      : people.accounts.can_invite;
+  const denied = !showMembers && place?.section === MEMBERS_ID;
+  useEffect(() => {
+    if (denied && currentRoute().settings === route) {
+      navigate("settings", LIST, "replace");
+    }
+  }, [denied, route]);
   const open = place !== undefined && engineKey !== "";
   // Keep this opening's stores and route but never stack two modal focus traps.
   const profiles = useContext(ProfileContext);
@@ -612,49 +681,74 @@ export function SettingsDialog({
     navigate("settings", null);
   });
 
-  // The dialog renders while closed too; the menu is rebuilt only when
-  // the bots, the chat's bot, or the node or device count change.
+  // Keep duplicate-name numbering stable even when recent activity reorders bots.
   const botEntries = useMemo(() => {
+    if (!open) return NO_BOT_ENTRIES;
     const labels = botLabels(bots);
-    return bots.map((bot) => ({
+    return rankSettingsBots(bots, tree, events).map((bot) => ({
       id: bot.id,
       title: labels.get(bot.id) ?? bot.name,
       icon: <BotAvatar name={bot.name} size="sm" />,
     }));
-  }, [bots]);
+  }, [bots, events, open, tree]);
   const sections = useMemo<readonly SettingsShellSection[]>(
     () =>
-      settingsPages().map((page) =>
-        page.id === "devices" && count > 0
-          ? { ...page, count }
-          : page.id === NODES_ID && nodeCount > 0
-            ? { ...page, count: nodeCount }
-            : page.id === BOT_SETTINGS
-              ? {
-                  ...page,
-                  items: botEntries.length === 0 ? [] : BOT_ITEMS,
-                  subpages: {
-                    label: "Bots",
-                    empty: "No bots yet.",
-                    preferredId: botId,
-                    loading,
-                    entries: botEntries,
-                  },
-                }
-              : page,
-      ),
-    [botEntries, botId, count, loading, nodeCount],
+      settingsPages()
+        .filter((page) => page.id !== MEMBERS_ID || showMembers)
+        .map((page) =>
+          page.id === "devices" && count > 0
+            ? { ...page, count }
+            : page.id === NODES_ID && nodeCount > 0
+              ? { ...page, count: nodeCount }
+              : page.id === BOT_SETTINGS
+                ? {
+                    ...page,
+                    items: botEntries.length === 0 ? [] : BOT_ITEMS,
+                    subpages: {
+                      label: "Bots",
+                      empty: "No bots yet.",
+                      preferredId: botId,
+                      loading,
+                      entries: botEntries,
+                    },
+                  }
+                : page,
+        ),
+    [botEntries, botId, count, loading, nodeCount, showMembers],
   );
 
   const pageFor = (id: string, subpageId?: number) => {
     switch (id) {
-      case "appearance":
-        return <AppearancePage theme={theme} onToggleTheme={onToggleTheme} />;
-      case "notifications":
-        return <NotificationsPage notifications={notifications} />;
-      case "privacy":
-        return <PrivacyPage telemetry={telemetry} />;
-      case "bot-settings": {
+      case GENERAL:
+      case "ai-accounts": {
+        const ai = (
+          <AiSection
+            page={id === GENERAL ? HELPER_ID : id}
+            settings={aiSettings}
+            bots={bots}
+            revision={aiRevision}
+            approvalsRevision={approvalsRevision}
+            permissionsRevision={permissionsRevision}
+            askingRevision={askingRevision}
+            learningRevision={learningRevision}
+            botId={botId}
+            onAccountsChanged={onAccountsChanged}
+          />
+        );
+        if (id === "ai-accounts") return ai;
+        return (
+          <SettingsPage
+            title="General"
+            description="Choose how croffle looks, what it reports, and when it notifies you."
+          >
+            <AppearancePage theme={theme} onToggleTheme={onToggleTheme} />
+            <PrivacyPage telemetry={telemetry} />
+            <NotificationsPage notifications={notifications} />
+            {ai}
+          </SettingsPage>
+        );
+      }
+      case BOT_SETTINGS: {
         const bot = bots.find((entry) => entry.id === subpageId);
         return (
           <AiSection
@@ -697,22 +791,6 @@ export function SettingsDialog({
           </AiSection>
         );
       }
-      case "ai-accounts":
-      case HELPER_ID:
-        return (
-          <AiSection
-            page={id}
-            settings={aiSettings}
-            bots={bots}
-            revision={aiRevision}
-            approvalsRevision={approvalsRevision}
-            permissionsRevision={permissionsRevision}
-            askingRevision={askingRevision}
-            learningRevision={learningRevision}
-            botId={botId}
-            onAccountsChanged={onAccountsChanged}
-          />
-        );
       case SERVER_ID:
         return <ServerPage />;
       case NODES_ID:
@@ -725,25 +803,33 @@ export function SettingsDialog({
         );
       case "devices":
         return <DevicesPage {...deviceProps} />;
-      case "mcp":
-        return (
-          <McpPage
-            engineKey={engineKey}
-            nodes={nodesEngine.nodes}
-            online={nodesEngine.status === "online"}
-            bots={bots}
-            revision={mcpRevision}
-            botId={botId}
-          />
-        );
+      case MEMBERS_ID:
+        // The phone list keeps the last page mounted behind it. Leaving
+        // Members must also dismiss its sheet and discard any one-use link.
+        return place?.section === MEMBERS_ID ? (
+          <MembersPage api={people} notice={peopleNotice} />
+        ) : null;
       case "integrations":
         return (
-          <IntegrationsPage
-            engineKey={engineKey}
-            bots={bots}
-            revision={integrationsRevision}
-            botId={botId}
-          />
+          <SettingsPage
+            title="Integrations"
+            description="Choose which bots can use each MCP server and app account."
+          >
+            <McpPage
+              engineKey={engineKey}
+              nodes={nodesEngine.nodes}
+              online={nodesEngine.status === "online"}
+              bots={bots}
+              revision={mcpRevision}
+              botId={botId}
+            />
+            <IntegrationsPage
+              engineKey={engineKey}
+              bots={bots}
+              revision={integrationsRevision}
+              botId={botId}
+            />
+          </SettingsPage>
         );
       case CHANNELS_ID:
         return (
@@ -824,7 +910,7 @@ export function SettingsDialog({
       {visible ? (
         <SettingsShell
           sections={sections}
-          place={place}
+          place={denied ? null : place}
           onPlaceChange={showPlace}
         >
           {pageFor}

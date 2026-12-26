@@ -4,7 +4,6 @@ import {
   Badge,
   Button,
   SettingsGroup,
-  SettingsPage,
   SettingsRow,
   SettingsSection,
   Switch,
@@ -183,23 +182,21 @@ export function NotificationsPage({
 }) {
   const { description, control } = repliesAndQuestions(notifications);
   return (
-    <SettingsPage
+    <SettingsSection
       title="Notifications"
-      description="Get an alert when a bot finishes a reply, asks a question or needs your approval."
+      description="Alert this device when a bot finishes a reply, asks a question or needs your approval."
     >
-      <SettingsSection title="This device">
-        <SettingsGroup>
-          <SettingsRow
-            id="reply-finished"
-            label="Replies and questions"
-            description={description}
-            control={control}
-          />
-        </SettingsGroup>
-        <Problem onRetry={retry(notifications)}>
-          {problemText(notifications)}
-        </Problem>
-      </SettingsSection>
-    </SettingsPage>
+      <SettingsGroup>
+        <SettingsRow
+          id="reply-finished"
+          label="Replies and questions"
+          description={description}
+          control={control}
+        />
+      </SettingsGroup>
+      <Problem onRetry={retry(notifications)}>
+        {problemText(notifications)}
+      </Problem>
+    </SettingsSection>
   );
 }

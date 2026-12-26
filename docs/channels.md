@@ -209,7 +209,7 @@ member ID (`U…` or `W…`) is in the ⋮ menu of the person's profile.
 
 You still create the platform bot yourself and copy its token, as described
 above. For the rest, choose a bot that may set croffle up: turn on
-Settings → Bot settings → the bot → Access → "Manage croffle", which is
+Settings → Bots → the bot → Access → "Manage croffle", which is
 off by default
 ([ADR 0118](adr/0118-permission-to-manage-croffle-per-bot.md), proposed).
 Then ask it in its chat in the app:
@@ -299,7 +299,7 @@ there; what needs you happens in a paired croffle app or browser (proposed
 [ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
 not run against real Discord or Slack).
 
-1. **Once, in the app:** under Settings → Bot settings → the answering bot →
+1. **Once, in the app:** under Settings → Bots → the answering bot →
    Access, turn on "Manage croffle", which is off by default. App tools have
    to be on for the channel, as they are by default.
 2. **Ask in the channel.** Name the server's address. The bot gets the server
@@ -515,7 +515,7 @@ at most 30 minutes; later ones are dropped. Messages the bot only reads
 along do not wait there. Text that looks like a password or key is
 replaced before the bot sees it.
 
-If the owner bot's "Channel messages" approval (Settings → Bot settings →
+If the owner bot's "Channel messages" approval (Settings → Bots →
 the bot → Access) is Manual, answers that look risky are not posted.
 Nobody is asked, and the app does not show it. Set a "Reaction when it
 failed" to notice it in the channel.
@@ -802,7 +802,7 @@ model calls on the bot's AI account.
 - **They are not private to that person or channel.** What somebody tells the
   bot in a direct message can come up in its other chats, in the app and with
   others in Discord and Slack. Tell the people who use it.
-- **To turn it off** for a bot, everywhere: Settings → Bot settings → the bot →
+- **To turn it off** for a bot, everywhere: Settings → Bots → the bot →
   "Automatic learning", "Learn memories" and "Learn skills".
 - **To keep no memories from one connection or channel,** turn off **Use the
   bot's memory** there. With **People I choose**, only their conversations
@@ -977,7 +977,7 @@ Switching back does not bring the old context back.
 You can change what a bot may do on a managed Discord or Slack connection
 in two places. Both show the same switches for one bot on one connection:
 
-- **From the bot:** Settings → Bot settings → the bot → **Channels**, then
+- **From the bot:** Settings → Bots → the bot → **Channels**, then
   choose the **Connection**.
 - **From the connection:** Settings → Connections → Channels → the
   connection → **Bots**, then choose the **Bot**.

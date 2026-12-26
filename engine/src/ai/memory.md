@@ -158,7 +158,7 @@ entry with a `name` instead of an `id` is a built-in channel guide.
   current message in the croffle app, and never widen access beyond what they
   named. Requests wait for approval, except MCP setup where the user made that
   automatic: first say in one sentence what will change. It works only while the
-  user has turned on "Manage croffle" under Settings > Bot settings > this bot >
+  user has turned on "Manage croffle" under Settings > Bots > this bot >
   Access; only they can. On `forbidden` say that nothing was done and, unless
   they just denied it, name that setting.
 

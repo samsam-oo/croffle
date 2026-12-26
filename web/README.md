@@ -60,7 +60,8 @@ The chat list is `src/features/roster/`, and the new-chat draft with its
 message is sent; until then the draft lives in page memory. For friends,
 **Start chat** opens a room before the first post and can return an
 existing direct chat. The "Helper model" page
-is `src/features/ai/HelperPage.tsx`, which also tells the user what the
+a private message to just the bot. The "Helper model" page
+is now a section of General in Settings and tells the user what the
 helper model is sent
 ([ADR 0155](../docs/adr/0155-organize-with-bounded-chat-context.md),
 proposed), and "Archived chats"
@@ -85,7 +86,7 @@ What is already loaded stays on screen while it is loaded again. A new
 chat opens at once and stays open even if the chat list could not be
 reloaded yet, and "No bots yet" shows only once the bots are known.
 Checking a connected account's models again keeps the choices loaded
-before in the chat and on the "Helper model" page until the answer comes.
+before in the chat and under General → Helper model until the answer comes.
 Reads that get no answer while the app is online show an error until they
 succeed; a lost connection shows only the strip at the top.
 
@@ -105,7 +106,7 @@ before and after the calls in order. An open chat normally holds up to
 streaming reply count only toward a second limit of 720 events in all.
 Older pending approvals and the starts of running replies stay in reach.
 
-Settings → Notifications → Replies and questions turns on alerts for this
+Settings → General → Notifications → Replies and questions turns on alerts for this
 paired device: when a bot finishes a reply, asks a question, or needs an
 approval. Only turning them on asks for permission. If denied, allow
 notifications in the system or site settings and choose "Try again".

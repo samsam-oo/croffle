@@ -771,7 +771,7 @@ describe.each(["desktop", "phone"])("a node's dialogs on a %s", (kind) => {
       // Nothing the dialog added is left behind the list.
       await travel(-1);
       expect(address()).toBe(
-        kind === "phone" ? "/settings" : "/settings/appearance",
+        kind === "phone" ? "/settings" : "/settings/general",
       );
       expectNoDialog(surface);
       await travel(1);
@@ -839,12 +839,12 @@ describe.each(["desktop", "phone"])("adding an MCP server on a %s", (kind) => {
     "closes with %s into the list, and Back leaves the list",
     async (how) => {
       if (kind === "phone") stubPhone();
-      const list = "/settings/mcp";
+      const list = "/settings/integrations";
       const user = userEvent.setup();
       openAt("/chats/21");
       await user.click(screen.getByRole("button", { name: "Settings" }));
       await user.click(
-        await screen.findByRole("button", { name: "MCP servers" }),
+        await screen.findByRole("button", { name: "Integrations" }),
       );
       const add = await screen.findByRole("button", { name: "Add server" });
       await waitFor(() => {
@@ -854,7 +854,7 @@ describe.each(["desktop", "phone"])("adding an MCP server on a %s", (kind) => {
       const dialog = await screen.findByRole("dialog", {
         name: "Add MCP server",
       });
-      expect(address()).toBe(`${list}/new`);
+      expect(address()).toBe("/settings/mcp/new");
 
       if (how === "Escape") await user.keyboard("{Escape}");
       else await user.click(within(dialog).getByRole("button", { name: how }));
@@ -868,7 +868,7 @@ describe.each(["desktop", "phone"])("adding an MCP server on a %s", (kind) => {
       // Nothing the dialog added is left behind the list.
       await travel(-1);
       expect(address()).toBe(
-        kind === "phone" ? "/settings" : "/settings/appearance",
+        kind === "phone" ? "/settings" : "/settings/general",
       );
       await travel(1);
       expect(address()).toBe(list);
@@ -882,7 +882,6 @@ describe.each(["desktop", "phone"])("adding an MCP server on a %s", (kind) => {
 
 const MCP_SERVER = {
   root: "mcp",
-  title: "MCP servers",
   name: "Docs",
   detail: `${SERVER_ID}/access`,
   section: "Sign-in",
@@ -895,7 +894,6 @@ describe.each([
   {
     kind: "phone",
     root: "integrations",
-    title: "Integrations",
     name: "Gmail · Work",
     detail: `${APP_ID}/access`,
     section: "Edit",
@@ -903,10 +901,13 @@ describe.each([
   },
 ])(
   "the dialog of /settings/$root on a $kind",
-  ({ kind, root, title, name, detail, section, next }) => {
+  ({ kind, root, name, detail, section, next }) => {
+    const title = "Integrations";
+    const sharedPage = "/settings/integrations";
+    // A direct link still closes to its own root, including legacy /mcp.
     const list = `/settings/${root}`;
     /** Where Settings opens: a phone on its list, a desktop on a page. */
-    const start = kind === "phone" ? "/settings" : "/settings/appearance";
+    const start = kind === "phone" ? "/settings" : "/settings/general";
 
     function row() {
       return screen.findByRole("button", {
@@ -923,10 +924,10 @@ describe.each([
     }
 
     /** Waits until the dialog alone has closed, back to the row it is of. */
-    async function expectList() {
+    async function expectList(path = list) {
       await waitFor(() => {
         expectNoDialog();
-        expect(address()).toBe(list);
+        expect(address()).toBe(path);
       });
       expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
       const opener = await row();
@@ -980,7 +981,7 @@ describe.each([
       const user = userEvent.setup();
       openAt("/settings");
       await user.click(await screen.findByRole("button", { name: title }));
-      expect(address()).toBe(list);
+      expect(address()).toBe(sharedPage);
       await user.click(await row());
       await user.click(
         (await inDialog()).getByRole("button", { name: section }),
@@ -989,14 +990,14 @@ describe.each([
       await user.click(
         (await inDialog()).getByRole("button", { name: "Close" }),
       );
-      await expectList();
+      await expectList(sharedPage);
 
       await travel(-1);
       expect(address()).toBe(start);
       expectNoDialog();
       expect(screen.getByRole("button", { name: title })).toBeVisible();
       await travel(1);
-      expect(address()).toBe(list);
+      expect(address()).toBe(sharedPage);
       expectNoDialog();
     });
 
@@ -1009,13 +1010,13 @@ describe.each([
       const close = (await inDialog()).getByRole("button", { name: "Close" });
       fireEvent.click(close);
       fireEvent.click(close);
-      await expectList();
+      await expectList(sharedPage);
 
       // A second step back still on its way would show in one of these.
       await travel(-1);
       expect(address()).toBe(start);
       await travel(1);
-      expect(address()).toBe(list);
+      expect(address()).toBe(sharedPage);
       expectNoDialog();
     });
 
@@ -1059,7 +1060,7 @@ describe.each([
       // The list the dialog was opened from is still behind the one that
       // took the dialog's place: closing went nowhere.
       await travel(-1);
-      expect(address()).toBe(list);
+      expect(address()).toBe(sharedPage);
       expectNoDialog();
       await travel(-1);
       expect(address()).toBe(start);

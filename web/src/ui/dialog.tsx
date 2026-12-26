@@ -481,7 +481,7 @@ function ImageDialogPanel({
 
 /**
  * The Settings window variant of the dialog panel, used only by
- * `SettingsShell`: 960×680 within 92% of the viewport width and 88% of its
+ * `SettingsShell`: 1120×800 within 92% of the viewport width and 88% of its
  * height from `md` up, and a full-screen sheet below `md`, whose panes clear
  * the safe areas themselves so that their colors reach the screen's edges. It
  * does not scroll itself; its panes do. It has no built-in close button,

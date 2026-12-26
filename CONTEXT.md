@@ -419,25 +419,18 @@ tied to a single bot: one node holds separate sessions for several bots.
 - Settings window in the web client (owner direction, 2026-12-20;
   defaults in the proposed
   [0026](docs/adr/0026-settings-window-and-autosave.md)): one large
-  dialog with a side rail of pages in groups (General: Appearance,
-  Notifications per the proposed
-  [0107](docs/adr/0107-phone-notifications-without-an-account.md),
-  Privacy; Intelligence:
-  Bot settings (called Bot AI until the proposed
-  [0053](docs/adr/0053-approval-settings-per-bot.md), with the bots as a
-  nested branch under it per the proposed
-  [0056](docs/adr/0056-bots-in-the-settings-sidebar.md)), AI Accounts;
-  Other: Helper model and Archived chats per the proposed
-  [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md);
-  Connections: Nodes per the proposed
-  [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md),
-  Devices, MCP servers per the proposed
-  [0062](docs/adr/0062-mcp-servers-assigned-to-bots.md), Integrations per
-  [0070](docs/adr/0070-optional-integration-providers.md), and Channels),
-  a search
-  over setting names and keywords that opens and
-  highlights the setting, and on a phone a page list with "Back to
-  settings". Changing the search starts at the top of the results. On
+  dialog with a side rail (proposed
+  [0168](docs/adr/0168-settings-navigation.md)). General opens first
+  with Appearance, Privacy, Notifications, and Helper model. AI Accounts
+  and Integrations follow; Integrations combines MCP servers, Apps, and
+  App provider on one page. Then come Bots, Connections (including
+  Members for the owner and admins, and Other engines), and Other
+  (Archived chats). Search by setting name or keyword opens and
+  highlights the setting. The same "Search settings" box at the top
+  finds every bot by displayed name, even those behind "Show more".
+  Enter on an exact name opens that bot. Search terms stay out of the
+  URL. On a phone the page list comes first; "Back to settings" returns
+  to it. Changing the search starts at the top of the results. On
   phones, page descriptions span the width below the title and action,
   and long selected values wrap. Every page uses the same shared page,
   section, group, and row parts with dedicated settings metrics, and a
@@ -568,9 +561,8 @@ tied to a single bot: one node holds separate sessions for several bots.
 - Model choice (owner direction, 2026-12-20; defaults in the proposed
   [0029](docs/adr/0029-per-conversation-model-choice.md)): a bot's
   saved model is its default, shown as "Auto" when empty (the CLI picks;
-  croffle never sends `auto`); Settings → Bot AI offers "Default model"
-  with Auto, named presets (Claude Code `sonnet`, `opus`, `haiku`; common
-  Codex GPT IDs), and a custom ID. A "Model for this chat" picker under
+  croffle never sends `auto`); set it under Settings → Bots → the bot →
+  General → Model order. A "Model for this chat" picker under
   a direct chat's composer overrides it for that conversation, in page memory on that
   device only, sent as the optional `SendChat.model_override`; it never
   writes a setting, applies only to accounts of the bot's saved provider,
@@ -596,7 +588,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   Fallback rules are unchanged (signed-out accounts skipped, no retry
   after text, a tool call, or a timeout). A chat's model override
   replaces only the first step's model and only for its provider.
-  Settings → Bot settings → a bot shows one numbered "Model
+  Settings → Bots → a bot shows one numbered "Model
   order" list with
   "Add model", and no provider or default model.
 - Effort and Fast mode per step, compact choices (owner direction,
@@ -1017,7 +1009,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md);
   reference in [docs/documents.md](docs/documents.md#settings)):
   `CROFFLE_IDLE_REVIEW`, `CROFFLE_SKILL_REVIEW`, and
-  `CROFFLE_SKILL_REVIEW_STEPS` are gone. Under Settings → Bot settings → the
+  `CROFFLE_SKILL_REVIEW_STEPS` are gone. Under Settings → Bots → the
   bot → "Automatic learning" each bot has `memory` (Capture and
   Consolidation, also required for Dream), `dream`, `dream_hour` (0 to 23,
   default 3), `dream_zone` (IANA name, default UTC), `skills` (Skill
@@ -1048,7 +1040,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   defaults in the proposed
   [0166](docs/adr/0166-bot-profile-and-memory-browser.md)): the bot's
   picture or name in a direct chat, Profile in a new chat with just that
-  bot and Settings → Bot settings → the bot → General → Open profile
+  bot and Settings → Bots → the bot → General → Open profile
   lead to the [same view](docs/documents.md#bot-profile).
   Edit its display name, photo, bio and personality. A SOUL edit in
   response to the user's own direct chat can also explicitly rename it.
@@ -1250,16 +1242,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   policy in ID order; `POST /api/ai/approvals` `{"bot_id","approvals"}`
   → `{"ok":true}` saves a whole policy; `GET /api/ai` and
   `POST /api/ai/settings` are unchanged. In the Settings sidebar,
-  "Bot settings" is a disclosure, collapsed when Settings opens, whose
-  branch lists every bot (also a single one) as a compact, indented
-  entry with avatar and name (owner
-  correction, 2026-12-20: the bots belong in the left sidebar, not in
-  an intermediate list on the right; disclosure, entry, focus, and
-  phone details drafted in the proposed
-  [0056](docs/adr/0056-bots-in-the-settings-sidebar.md)). Expanding it
-  opens nothing; choosing a bot shows its page on the right directly,
-  titled with its name, with no list of bots or "Back to bots" (on a
-  phone "Back to settings" returns to the expanded list). Since
+  Bots lists up to six bots directly, favoring recent and frequent
+  chats. "Show more" reveals the rest in place; "Show less" folds
+  them away (proposed [0168](docs/adr/0168-settings-navigation.md),
+  amending [0056](docs/adr/0056-bots-in-the-settings-sidebar.md)).
+  Choosing a bot opens its page directly, titled with its name. Since
   2026-12-24 (the user asked for a simpler structure instead of more
   switches; the tabs are drafted in the proposed
   [0136](docs/adr/0136-bot-settings-by-task.md)) that page has four
@@ -1278,7 +1265,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   "Schedules", "Bot handoffs"), each change saved at once.
   Searching "Model order" or "Approvals" opens the
   open chat's bot (else the first; not offered without bots) on the tab
-  that holds it and expands the branch. Auth,
+  that holds it. Auth,
   scopes, the secret guard, group-chat and automatic-turn limits, and
   the approving identities are unchanged.
 - Sending during a reply and paged history (owner direction,
@@ -1461,7 +1448,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   pausing while hovered or focused so Undo is usable. Archive notices are
   unchanged (proposed
   [0126](docs/adr/0126-chat-list-and-live-viewer-controls.md)). Both jobs use one **helper model** per workspace,
-  Settings → Other → Helper model (`GET`/`POST /api/ai/helper`, setting
+  Settings → General → Helper model (`GET`/`POST /api/ai/helper`, setting
   `ai.helper`): Automatic prefers a signed-in Codex account that offers
   Luna, then any signed-in account's default model; a chosen account is
   never replaced by another. So each new chat's opening message and, for
@@ -1938,7 +1925,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0062](docs/adr/0062-mcp-servers-assigned-to-bots.md); reference in
   [docs/documents.md](docs/documents.md#agent-tool-mcp) and
   [docs/security.md](docs/security.md#mcp-servers)): Settings →
-  Connections → MCP servers lists the registered remote MCP servers;
+  Integrations → MCP servers lists the registered remote MCP servers;
   "Add server" opens the "Add MCP server" dialog over Settings, for a
   name, an endpoint URL, and access. Access, also changed in a
   server's dialog (see "MCP servers and app accounts as short rows"
@@ -1986,7 +1973,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   drafted in the proposed
   [0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md); reference in
   [docs/security.md](docs/security.md#mcp-servers)): a registered
-  server may be signed in from its dialog in Settings → Connections → MCP
+  server may be signed in from its dialog in Settings → Integrations → MCP
   servers ("Sign-in"), optionally with a public client ID and scopes,
   through the OAuth authorization code flow with PKCE `S256` in a new
   browser tab, or from the app window (next item); servers without a
@@ -2071,7 +2058,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   usage in [README.md](README.md#integrations-composio), reference in
   [docs/documents.md](docs/documents.md#connected-accounts) and
   [docs/security.md](docs/security.md#integrations)): Settings →
-  Connections → Integrations takes a Composio project API key and a
+  Integrations → App provider takes a Composio project API key and a
   name, then signs in to apps on Composio's page in the user's browser,
   also from the native shell, which opens only Composio's key pages and
   sign-in links there; an installed shell without that command offers the
@@ -2320,7 +2307,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   no tasks, skills, archived documents, or other bots. Migration `0056`
   turned it off for connections made before, when it covered notes only.
   The user can turn both on again. Messages, information, and
-  tasks wait for the user under Settings → Bot settings → the bot → "Apps"
+  tasks wait for the user under Settings → Bots → the bot → "Apps"
   → "App inbox" and never run or change anything by themselves. That tab also
   shows the address, narrows permissions, and disconnects. Directed by the
   user the same day: no separate profile or published notes, first in
@@ -2349,7 +2336,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   accounts, channels, and connected apps, and changes the look or the open
   page of the app, with the same engine code as the app and a fixed list of
   operations. Only a bot with the permission "Manage croffle" may (Settings →
-  Bot settings → the bot → "Access"; a permission setting directed by
+  Bots → the bot → "Access"; a permission setting directed by
   the owner the same day, the rest drafted in the proposed
   [0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md)): off for
   every bot until a paired device turns it on, never changed by the AI, and
@@ -3253,7 +3240,7 @@ These items are not decided. Do not treat any of them as a requirement.
   **profile directory**, a randomly named `0700` directory on the AI
   volume that the CLI uses as `CODEX_HOME` or `CLAUDE_CONFIG_DIR`.
 - **default model**: What answers a bot unless a chat picks something
-  else: the bot's own **model order**, set in Settings → Bot settings or,
+  else: the bot's own **model order**, set in Settings → Bots or,
   its first step, when the bot is created or with "Select model" in a chat
   while nothing answers the bot. Not a setting for the whole engine. It
   replaced the "Connect AI" card of M7
@@ -3380,7 +3367,7 @@ These items are not decided. Do not treat any of them as a requirement.
 - **approval settings**: A bot's own `auto` or `manual` choice for each
   of nine categories (commands and files, MCP tools, MCP setup, Computer
   use, channel messages, SOUL changes, skills, schedules, bot handoffs),
-  set in Settings → Bot settings
+  set in Settings → Bots
   ([0053](docs/adr/0053-approval-settings-per-bot.md) and
   [0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
   proposed).
@@ -3396,7 +3383,7 @@ These items are not decided. Do not treat any of them as a requirement.
 - **manage permission**: A bot's own switch "Manage croffle", off by
   default, that decides whether it may make a **management request** at all.
   It is not an approval and not one of the **approval settings**. Only a
-  paired device changes it, in Settings → Bot settings → the bot →
+  paired device changes it, in Settings → Bots → the bot →
   "Access"
   ([0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md), proposed).
 - **approval mode**: The engine-wide `CROFFLE_APPROVAL_MODE`, since
@@ -3419,7 +3406,7 @@ These items are not decided. Do not treat any of them as a requirement.
   [0058](docs/adr/0058-ai-screen-observation-through-cua-driver.md) the
   agent also sees the screen through it (**screen observation**).
 - **MCP server**: A Model Context Protocol endpoint registered
-  under Settings → Connections → MCP servers and **assigned** to chosen
+  under Settings → Integrations → MCP servers and **assigned** to chosen
   bots, to all bots (including later ones), or to none; the agent of an
   assigned bot reaches it only through its `/mcp` action. The engine calls
   it over Streamable HTTP

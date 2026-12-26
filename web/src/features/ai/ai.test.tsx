@@ -2569,8 +2569,8 @@ describe("bot AI effort and Fast mode", () => {
     const sections: readonly SettingsShellSection[] = [
       {
         id: "bot-settings",
-        title: "Bot settings",
-        group: "AI",
+        title: "Bots",
+        group: "Bots",
         icon: BotIcon,
         items: [],
         subpages: {
@@ -2602,12 +2602,7 @@ describe("bot AI effort and Fast mode", () => {
       </Dialog>,
     );
 
-    // The bots are chosen in the Settings menu, under Bot settings.
     const menu = screen.getByRole("navigation", { name: "Settings sections" });
-    // Bot settings is the page shown, so the menu already shows its bots.
-    expect(
-      within(menu).getByRole("button", { name: "Bot settings" }),
-    ).toHaveAttribute("aria-expanded", "true");
     const bots = within(menu).getByRole("list", { name: "Bots" });
     await user.click(within(bots).getByRole("button", { name: "Second" }));
     await screen.findByRole("region", { name: "Second" });

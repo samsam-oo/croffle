@@ -165,6 +165,7 @@ function SettingsLink({
  */
 export function SettingsSection({
   title,
+  action,
   description,
   id,
   href,
@@ -172,6 +173,8 @@ export function SettingsSection({
   children,
 }: {
   readonly title?: string | undefined;
+  /** An action for this section, beside the title when it fits. */
+  readonly action?: ReactNode;
   readonly description?: ReactNode;
   /** DOM id that Settings search can jump to. */
   readonly id?: string | undefined;
@@ -194,20 +197,32 @@ export function SettingsSection({
         {title}
       </h4>
     );
+  const label =
+    title === undefined || href === undefined || id === undefined ? (
+      heading
+    ) : (
+      <div className="flex min-w-0 items-center gap-1">
+        {heading}
+        <SettingsLink href={href} id={id} title={title} />
+      </div>
+    );
   return (
     <section
       id={id}
       data-slot="settings-section"
       aria-labelledby={title === undefined ? undefined : titleId}
       aria-busy={busy === true ? true : undefined}
-      className="flex scroll-m-6 flex-col gap-2 rounded-xl"
+      className={cn(
+        "flex scroll-m-6 flex-col gap-2 rounded-xl",
+        action !== undefined && "md:not-first:mt-2",
+      )}
     >
-      {title === undefined || href === undefined || id === undefined ? (
-        heading
+      {action === undefined ? (
+        label
       ) : (
-        <div className="flex items-center gap-1">
-          {heading}
-          <SettingsLink href={href} id={id} title={title} />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {label}
+          {action}
         </div>
       )}
       <div className="flex flex-col gap-2">{children}</div>

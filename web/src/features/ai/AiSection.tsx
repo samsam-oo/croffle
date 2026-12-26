@@ -72,10 +72,12 @@ export function AiSection({
     settings.getSnapshot,
   );
 
-  // Load when shown, on a page switch, after a settings change or a new bot.
+  // A roster change can add a bot's model order, but never changes the
+  // engine-wide helper choice. Refresh that only on entry or a revision.
+  const roster = page === "helper-model" ? null : bots;
   useEffect(() => {
     void (page === "helper-model" ? settings.loadHelper() : settings.load());
-  }, [settings, revision, bots, page]);
+  }, [settings, revision, roster, page]);
 
   if (page === "bot-settings") {
     return (
