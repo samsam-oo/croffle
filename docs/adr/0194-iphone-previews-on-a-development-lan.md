@@ -1,6 +1,6 @@
 # 0194 — iPhone previews on a development LAN
 
-- Status: proposed
+- Status: superseded by 0197
 - Date: 2026-12-27
 - Deciders: project owner
 - Owner request: make iPhone push previews work over HTTP on a trusted

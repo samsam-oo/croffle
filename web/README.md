@@ -213,15 +213,17 @@ answered. A failed response from a Mac alert shows as "Reply not sent" or
 - On iPhone, and on Mac when the app is closed, the engine sends through
   the configured notification gateway and Apple. The app registers with
   the gateway and gives the engine a send token. With a signed app and
-  extension on HTTPS or trusted loopback, it also passes the paired engine
-  a key to encrypt the preview and chat destination end to end. The page
-  never stores or logs this key. On non-loopback HTTP the page requests
-  the binding and key only on iOS when `ios_notifications` returns
-  `http_preview: true` (boolean) with the send token, on enable and on
-  sync or renewal. This [debug build exception](../docs/adr/0194-iphone-previews-on-a-development-lan.md)
-  exposes the key to interception; `notification_key` checks the origin
-  independently. Without a key, Apple push is generic and opens only the
-  app. If the extension cannot decrypt a preview, the alert stays generic.
+  extension, it also passes the paired engine a key to encrypt the preview
+  and chat destination. The page never stores or logs this key. HTTPS and
+  trusted loopback need no extra signal. On other HTTP origins the page
+  requests the binding and key only when `ios_notifications` or
+  `macos_notifications` returns `http_preview: true` (boolean) with
+  `send_token` on enable, sync or renewal. Native code alone decides which
+  [private IPs](../docs/adr/0197-apple-previews-on-private-ips.md) qualify
+  in every build. `notification_key` independently checks the active origin.
+  HTTP exposes the key to interception. Without a key, Apple push is
+  generic and opens only the app. If the extension cannot decrypt a
+  preview, the alert stays generic.
   The iPhone app disconnects its live socket in the background and resumes
   on return.
 - In the [Android app](../README.md#android), `data-croffle-android`

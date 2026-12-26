@@ -12,7 +12,7 @@
 //! The logic is here, apart from the platform calls ([`Phone`] and [`Mac`]),
 //! so that it runs in tests on any computer.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -402,7 +402,7 @@ impl Alert {
     }
 }
 
-/// Other local addresses are fine for ordinary alerts, but not key exchange.
+/// HTTPS and loopback need no additional signal to the page.
 fn trusted_transport(engine: &EngineOrigin) -> bool {
     let url = engine.url();
     url.scheme() == "https"
@@ -414,17 +414,22 @@ fn trusted_transport(engine: &EngineOrigin) -> bool {
         }
 }
 
-/// A development exception, not a trusted transport. Require a literal
-/// address and explicit port, without URL parsing's host or path fixups.
-fn dev_http_preview(text: &str) -> Option<SocketAddr> {
-    let authority = text.strip_prefix("http://")?;
-    let authority = authority.strip_suffix('/').unwrap_or(authority);
-    let address: SocketAddr = authority.parse().ok()?;
-    let private = match address.ip() {
-        IpAddr::V4(ip) => ip.is_private(),
-        IpAddr::V6(ip) => ip.is_unique_local() && !authority.contains('%'),
+/// Private LAN HTTP also permits key exchange, despite interception risk.
+/// Link-local engines can still register for generic alerts.
+fn private_http(engine: &EngineOrigin) -> bool {
+    let url = engine.url();
+    if url.scheme() != "http" {
+        return false;
+    }
+    let ip = match url.host() {
+        Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip),
+        Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip),
+        _ => return false,
     };
-    (private && address.port() != 0).then_some(address)
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => ip.is_private(),
+        IpAddr::V6(ip) => ip.is_unique_local(),
+    }
 }
 
 /// Mac can also notify while the page is running, even without APNs.
@@ -539,7 +544,6 @@ pub fn gateway_origin(text: Option<&str>) -> Result<Option<EngineOrigin>, &'stat
 pub struct Notifications<P> {
     phone: P,
     gateway: Option<EngineOrigin>,
-    dev_http_preview: Option<SocketAddr>,
     /// Held during an action; there is one record and one expected proof.
     serial: Mutex<()>,
     /// Tells running and waiting actions that notifications are turned off.
@@ -551,31 +555,13 @@ pub struct Notifications<P> {
 
 impl<P: Phone> Notifications<P> {
     pub fn new(phone: P, gateway: Option<EngineOrigin>) -> Self {
-        #[cfg(all(target_os = "ios", debug_assertions))]
-        let origin = option_env!("CROFFLE_DEV_HTTP_PREVIEW_ORIGIN");
-        #[cfg(not(all(target_os = "ios", debug_assertions)))]
-        let origin = None;
         Self {
             phone,
             gateway,
-            dev_http_preview: origin.and_then(dev_http_preview),
             serial: Mutex::new(()),
             stopped: Notify::new(),
             badge_blocked: Mutex::new(false),
         }
-    }
-
-    fn http_preview(&self, engine: &EngineOrigin) -> bool {
-        self.dev_http_preview.is_some_and(|address| {
-            let url = engine.url();
-            let host = match address.ip() {
-                IpAddr::V4(ip) => url::Host::Ipv4(ip),
-                IpAddr::V6(ip) => url::Host::Ipv6(ip),
-            };
-            url.scheme() == "http"
-                && url.port_or_known_default() == Some(address.port())
-                && url.host() == Some(host)
-        })
     }
 
     /// Phones use push only. `gateway` is the one the engine sends to and
@@ -596,9 +582,7 @@ impl<P: Phone> Notifications<P> {
         }
         self.unless_stopped(async {
             let record = self.load(engine).await?;
-            let mut settings = self.remote(record, action, gateway, now).await?;
-            settings.http_preview = settings.send_token.is_some() && self.http_preview(engine);
-            Ok(settings)
+            self.remote(engine, record, action, gateway, now).await
         })
         .await
     }
@@ -618,15 +602,14 @@ impl<P: Phone> Notifications<P> {
         }
     }
 
-    /// Check transport independently of the page. A developer who permits
-    /// one HTTP engine accepts that its page or key can be intercepted.
+    /// Check the active origin independently of the page.
     pub async fn preview_key(
         &self,
         engine: &EngineOrigin,
         binding: &str,
         now: u64,
     ) -> Result<Option<String>, Failure> {
-        if !valid_id(binding) || !(trusted_transport(engine) || self.http_preview(engine)) {
+        if !valid_id(binding) || !(trusted_transport(engine) || private_http(engine)) {
             return Ok(None);
         }
         self.unless_stopped(async {
@@ -742,6 +725,7 @@ impl<P: Phone> Notifications<P> {
 
     async fn remote(
         &self,
+        engine: &EngineOrigin,
         mut record: Record,
         action: Action,
         gateway: &str,
@@ -758,7 +742,8 @@ impl<P: Phone> Notifications<P> {
         }
         Ok(Settings {
             send_token: Some(send_token),
-            ..Settings::default()
+            http_preview: private_http(engine),
+            local: false,
         })
     }
 
@@ -992,7 +977,7 @@ impl<P: Mac> Notifications<P> {
                 && !gateway.is_empty()
                 && (!record.local || action == Action::Enable)
             {
-                return self.remote(record, action, gateway, now).await;
+                return self.remote(engine, record, action, gateway, now).await;
             }
             if action != Action::Enable && !record.enabled() {
                 let _ = self.revoke_retired(&mut record).await;
@@ -1776,65 +1761,35 @@ mod tests {
     }
 
     #[test]
-    fn dev_http_preview_requires_one_private_ip_and_explicit_port() {
-        use std::net::Ipv4Addr;
-
-        for ip in [
-            Ipv4Addr::new(10, 1, 2, 3),
-            Ipv4Addr::new(172, 16, 0, 9),
-            Ipv4Addr::new(192, 168, 0, 10),
-        ] {
-            assert_eq!(
-                dev_http_preview(&format!("http://{ip}:8080")),
-                Some(SocketAddr::from((ip, 8080)))
-            );
-        }
-        let link_local = Ipv4Addr::new(169, 254, 3, 4);
-        for invalid in [
-            "",
-            "*",
-            "http://*:80",
-            "http://engine.example.com:80",
-            "http://localhost:80",
-            "http://127.0.0.1:80",
-            "http://203.0.113.7:80",
-            &format!("http://{link_local}:80"),
-            "http://[fe80::1]:80",
-            "http://[::1]:80",
-            "http://[2001:db8::1]:80",
-            "https://[fd00::5]:80",
-            "http://[fd00::5]",
-            "http://[fd00::5]:0",
-            "http://[fd00::5]:65536",
-            "http://user@[fd00::5]:80",
-            "http://[fd00::5%1]:80",
-            "http://[fd00::5]:80/path",
-            "http://[fd00::5]:80?x",
-            "http://[fd00::5]:80#x",
-            "http://[fd00::5]:80,http://[fd00::6]:80",
-        ] {
-            assert_eq!(dev_http_preview(invalid), None, "{invalid}");
-        }
-    }
-
-    #[test]
-    fn dev_http_preview_matches_the_active_engine_for_registration_and_key_exchange() {
-        for (origin, exception, key) in [
-            ("http://[fd00::5]", true, true),
-            ("http://[fd00::5]:8080", false, false),
-            ("http://[fd00::6]", false, false),
+    fn push_preview_signal_and_key_follow_the_active_origin_and_registration() {
+        for (origin, http_preview, key) in [
+            ("http://10.0.0.1", true, true),
+            ("http://10.255.255.254:65535", true, true),
+            ("http://172.16.0.1:8080", true, true),
+            ("http://172.31.255.254", true, true),
+            ("http://192.168.0.1:80", true, true),
+            ("http://192.168.255.254:1", true, true),
+            ("http://[::ffff:192.168.0.1]:8080", true, true),
+            ("http://[fc00::1]", true, true),
+            ("http://[fdff::5]:8080", true, true),
             ("https://[fd00::5]:80", false, true),
-            ("http://localhost:80", false, true),
+            ("https://engine.example.com", false, true),
+            ("http://localhost:8080", false, true),
+            ("http://127.0.0.1", false, true),
+            ("http://[::1]", false, true),
+            ("http://169.254.3.4", false, false),
+            ("http://[::ffff:169.254.3.4]", false, false),
+            ("http://[fe80::1]", false, false),
         ] {
             let phone = phone();
-            let mut app = app_for(&phone, origin);
-            app.notifications.dev_http_preview = dev_http_preview("http://[FD00:0::5]:80/");
+            let app = app_for(&phone, origin);
             let settings = |action| {
                 let result = block_on(app.notifications.run(&app.engine, action, GATEWAY, NOW));
                 json!(result.expect("settings"))
             };
-            let preview =
-                |binding, now| block_on(app.notifications.preview_key(&app.engine, binding, now));
+            let preview = |binding: &str, now| {
+                block_on(app.notifications.preview_key(&app.engine, binding, now))
+            };
             assert_eq!(preview(BINDING, NOW), Ok(None));
             assert_eq!(settings(Action::Sync), json!({ "send_token": null }));
             for action in [Action::Enable, Action::Sync, Action::Renew] {
@@ -1842,51 +1797,26 @@ mod tests {
                 assert_eq!(result["send_token"], live(&phone));
                 assert_eq!(
                     result.get("http_preview"),
-                    exception.then_some(&json!(true))
+                    http_preview.then_some(&json!(true)),
+                    "{origin}"
                 );
             }
             assert_eq!(preview("invalid", NOW), Ok(None));
             assert_eq!(preview(BINDING, NOW + LIFETIME), Ok(None));
+            assert_eq!(preview(&BINDING.to_uppercase(), NOW), Ok(None));
+            assert!(phone.state().preview.is_none());
             assert_eq!(
                 preview(BINDING, NOW),
                 Ok(key.then(|| hex('a', 1))),
                 "{origin}"
             );
-            assert_eq!(settings(Action::Disable), json!({ "send_token": null }));
-            assert_eq!(preview(BINDING, NOW), Ok(None));
-        }
-    }
-
-    #[test]
-    fn preview_key_needs_a_current_push_registration_and_safe_transport() {
-        for (origin, trusted) in [
-            ("https://engine.example.com", true),
-            ("http://localhost:8080", true),
-            ("http://127.0.0.1", true),
-            ("http://[::1]", true),
-            ("http://[fd00::5]", false),
-            ("http://[fe80::1]", false),
-        ] {
-            let phone = phone();
-            let mut app = app_for(&phone, origin);
-            app.notifications.dev_http_preview = None;
-            let uppercase = BINDING.to_uppercase();
-            let key = |binding: &str, now| {
-                block_on(app.notifications.preview_key(&app.engine, binding, now))
-            };
-            assert_eq!(key(BINDING, NOW), Ok(None));
-            run(&app, Action::Enable, NOW).expect("enable");
-            assert_eq!(key(&uppercase, NOW), Ok(None));
-            assert_eq!(key(BINDING, NOW + LIFETIME), Ok(None));
-            assert!(phone.state().preview.is_none());
-            assert_eq!(key(BINDING, NOW), Ok(trusted.then(|| hex('a', 1))));
             assert_eq!(
                 phone.state().preview,
-                trusted.then(|| (origin.to_owned(), BINDING.to_owned()))
+                key.then(|| (app.engine.as_str().to_owned(), BINDING.to_owned()))
             );
-            run(&app, Action::Disable, NOW).expect("disable");
+            assert_eq!(settings(Action::Disable), json!({ "send_token": null }));
             assert!(phone.state().preview.is_none());
-            assert_eq!(key(BINDING, NOW), Ok(None));
+            assert_eq!(preview(BINDING, NOW), Ok(None));
         }
     }
 
@@ -2311,12 +2241,15 @@ mod tests {
     #[test]
     fn mac_with_apns_also_delivers_live_events_and_retires_push_when_going_local() {
         let phone = phone();
-        let app = app(&phone);
+        let app = app_for(&phone, "http://[fd00::5]:8080");
         let mac = &app.notifications;
         let run = |action, gateway| block_on(mac.run_mac(&app.engine, action, gateway, NOW));
         let enabled = run(Action::Enable, GATEWAY).expect("enable APNs");
         assert_eq!(enabled.send_token, Some(live(&phone)));
         assert!(!enabled.local);
+        assert!(enabled.http_preview);
+        let key = || block_on(mac.preview_key(&app.engine, BINDING, NOW));
+        assert_eq!(key(), Ok(Some(hex('a', 1))));
         assert_eq!(
             block_on(mac.notify(&app.engine, alert(Kind::AnswerNeeded))),
             Ok(())
@@ -2333,7 +2266,11 @@ mod tests {
             run(Action::Sync, "https://other.example.com"),
             Err(Failure::Mismatch)
         );
-        assert!(run(Action::Sync, "").expect("local").local);
+        let local = run(Action::Sync, "").expect("local");
+        assert!(local.local);
+        assert!(!local.http_preview);
+        assert!(local.send_token.is_none());
+        assert_eq!(key(), Ok(None));
         assert!(phone.state().live.is_empty());
         assert_eq!(phone.state().unregistered, 1);
     }

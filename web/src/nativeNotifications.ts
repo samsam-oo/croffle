@@ -82,8 +82,8 @@ export async function nativeNotifications(
   if (typeof token !== "string" || !SEND_TOKEN.test(token)) {
     return { fault: "unsupported" };
   }
-  // The iOS debug app checks its configured origin again in notification_key.
-  return platform === "ios" &&
+  // The Apple apps check the engine origin again in notification_key.
+  return (platform === "ios" || platform === "mac") &&
     "http_preview" in answer &&
     answer.http_preview === true
     ? { token, httpPreview: true }

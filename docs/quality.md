@@ -274,11 +274,11 @@ prints a summary of the gates that passed. Gates, in order:
   - Linux gates do not build the Apple-only code, exercise system permission
     prompts or check signing. Test signed builds separately: inspect both
     profiles and the shared group (Keychain group on iPhone; on Mac the App
-    Group, and no `keychain-access-groups` in either signature), check for
-    generic fallback over remote HTTP by default and, on iPhone, before
-    first unlock. For the [iOS debug exception](adr/0194-iphone-previews-on-a-development-lan.md),
-    check previews on enable and reopen at the configured HTTP origin and
-    generic fallback on a different port and in release builds. Tap alerts
+    Group, and no `keychain-access-groups` in either signature). Check
+    [private IP HTTP previews](adr/0197-apple-previews-on-private-ips.md)
+    on enable and reopen on both platforms, including release builds and
+    different ports. Check generic fallback over link-local HTTP and,
+    on iPhone, before first unlock. Tap alerts
     with the app running, after quitting and after changing servers. Do the same
     for “Reply”, a text answer and Yes / No on a Mac, and check that a
     generic alert has no reply field. Local
@@ -869,9 +869,9 @@ understand a screen stays unverified until people are tested with it.
   accepted, a token deleted once the gateway refuses it with `401` or `410`,
   nothing sent for a revoked device, and an app that talks to no gateway but
   its own. No native preview key in web storage, logs or a gateway request;
-  no native key handoff across server changes or over remote HTTP except
-  at the single private origin explicitly allowed by an iOS debug build.
-  A page claiming that exception cannot authorize key access.
+  no native key handoff across server changes or over non-loopback HTTP
+  except on iOS and macOS at private IP literals (RFC 1918, including
+  IPv4-mapped IPv6, or IPv6 ULA). A page cannot authorize key access.
   For M6 it means no fake token, sign-in URL, device code, or helper
   credential in any table, event, or log line during login, chat, fallback,
   and channel tool flows; two
