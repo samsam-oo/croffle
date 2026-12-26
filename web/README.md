@@ -215,10 +215,15 @@ answered. A failed response from a Mac alert shows as "Reply not sent" or
   the gateway and gives the engine a send token. With a signed app and
   extension on HTTPS or trusted loopback, it also passes the paired engine
   a key to encrypt the preview and chat destination end to end. The page
-  never stores or logs this key. Without it, including on remote plain HTTP,
-  Apple push is generic and opens only the app. If the extension cannot
-  decrypt a preview, the alert stays generic. The iPhone app disconnects
-  its live socket in the background and resumes on return.
+  never stores or logs this key. On non-loopback HTTP the page requests
+  the binding and key only on iOS when `ios_notifications` returns
+  `http_preview: true` (boolean) with the send token, on enable and on
+  sync or renewal. This [debug build exception](../docs/adr/0194-iphone-previews-on-a-development-lan.md)
+  exposes the key to interception; `notification_key` checks the origin
+  independently. Without a key, Apple push is generic and opens only the
+  app. If the extension cannot decrypt a preview, the alert stays generic.
+  The iPhone app disconnects its live socket in the background and resumes
+  on return.
 - In the [Android app](../README.md#android), `data-croffle-android`
   selects native FCM delivery, not Web Push or in-tab banners. The page
   calls `android_notifications` with the same actions as on iPhone. It

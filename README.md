@@ -2091,9 +2091,9 @@ altogether. Then update the engine, including its web client, and the apps.
 Open each updated app to sync its registration. No preview key is configured
 at the gateway.
 
-Use **HTTPS for the engine address** in the Apple app. Only HTTPS and
-trusted loopback (including `localhost`) allow the app to share its preview
-key with the engine. Plain HTTP to a LAN address still allows generic
+Use **HTTPS for the engine address** in the Apple app. By default only HTTPS
+and trusted loopback (including `localhost`) allow the app to share its
+preview key with the engine. Plain HTTP to a LAN address still allows generic
 Apple pushes, without chat routing. Local Mac alerts and in-tab notices
 can still show previews there, but HTTP does not protect them or your
 chat from anyone on the network path.
@@ -2137,6 +2137,28 @@ from `native/` on a Mac with Xcode, replacing the example values:
   cargo tauri ios build -- \
     --config 'env.CROFFLE_GATEWAY_URL="https://notify.example.com"'
   ```
+
+  **iPhone debug builds only, on a trusted development LAN:** to test push
+  previews without HTTPS, run this instead from `native/` on your Mac.
+  **Anyone on the HTTP path can read the preview key and your chat or
+  replace the app's web page.** The encrypted push cannot undo a key leak.
+
+  ```sh
+  export APPLE_DEVELOPMENT_TEAM='<TEAM_ID>'
+  ruby ios/setup-push.rb development
+  cargo tauri ios build --debug -- \
+    --config 'env.CROFFLE_GATEWAY_URL="https://notify.example.com"' \
+    --config 'env.CROFFLE_DEV_HTTP_PREVIEW_ORIGIN="http://<PRIVATE_LAN_IP>:<PORT>"'
+  ```
+
+  Replace the placeholders and gateway as above. Use one private IPv4
+  address (RFC 1918) or a bracketed IPv6 unique-local address, not a name,
+  link-local address or wildcard. Pass both settings to Cargo after `--`;
+  exporting them in the shell alone is not enough. This does not select
+  the server. Install the debug build, choose that exact HTTP address and
+  port on the iPhone, and enable notifications. If already enabled, reopen
+  the app while connected to the updated engine to sync the key. Rebuild
+  to change or remove the exception. Release builds ignore it.
 
 - **Mac:** build with the push configuration, then embed and sign the
   sandboxed extension and sign the app **before** notarization. The script

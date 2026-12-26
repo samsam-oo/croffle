@@ -202,13 +202,17 @@ class DeviceNotifications {
   }
 
   /** The native preview key goes straight to the paired engine, never state. */
-  async #hand(key: string, token: string | null): Promise<boolean> {
+  async #hand(
+    key: string,
+    token: string | null,
+    httpPreview?: true,
+  ): Promise<boolean> {
     let previewKey: string | null = null;
     if (token !== null) {
       previewKey = await notificationKey(async () => {
         const binding = await api.notificationBinding(key);
         return this.#canRegister(key) ? binding : null;
-      });
+      }, httpPreview);
       if (!this.#canRegister(key)) return false;
     }
     try {
@@ -416,7 +420,7 @@ class DeviceNotifications {
     // Always hand over an existing token: the app may have replaced it.
     const handed =
       answer.token !== null || enabled
-        ? await this.#hand(key, answer.token)
+        ? await this.#hand(key, answer.token, answer.httpPreview)
         : true;
     this.#apply(key, {
       gateway,
@@ -454,7 +458,7 @@ class DeviceNotifications {
           () => true,
           () => false,
         )
-      : token !== null && (await this.#hand(key, token));
+      : token !== null && (await this.#hand(key, token, answer.httpPreview));
     if (!handed && key === this.#key) {
       // Shown as off, so it must not come on by itself later.
       await nativeNotifications("disable", "");

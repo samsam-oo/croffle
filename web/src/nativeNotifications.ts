@@ -32,7 +32,11 @@ export type NotificationsFault =
   "denied" | "mismatch" | "unavailable" | "unsupported";
 
 export type NotificationsAnswer =
-  | { readonly token: string | null; readonly local?: true }
+  | {
+      readonly token: string | null;
+      readonly local?: true;
+      readonly httpPreview?: true;
+    }
   | { readonly fault: NotificationsFault };
 
 /** The gateway's send token, never a push or revoke token. */
@@ -75,9 +79,15 @@ export async function nativeNotifications(
       ? { token, local: true }
       : { token };
   }
-  return typeof token === "string" && SEND_TOKEN.test(token)
-    ? { token }
-    : { fault: "unsupported" };
+  if (typeof token !== "string" || !SEND_TOKEN.test(token)) {
+    return { fault: "unsupported" };
+  }
+  // The iOS debug app checks its configured origin again in notification_key.
+  return platform === "ios" &&
+    "http_preview" in answer &&
+    answer.http_preview === true
+    ? { token, httpPreview: true }
+    : { token };
 }
 
 // One icon per app, even across a change of pairing. Keep only the latest
@@ -110,12 +120,14 @@ async function writeUnreadCount(): Promise<void> {
 /** Look up the pairing only on origins where the app can share its key. */
 export async function notificationKey(
   getBinding: () => Promise<string | null>,
+  httpPreview?: true,
 ): Promise<string | null> {
   if (
     location.protocol !== "https:" &&
     !(
       location.protocol === "http:" &&
-      /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(location.hostname)
+      (httpPreview === true ||
+        /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(location.hostname))
     )
   ) {
     return null;

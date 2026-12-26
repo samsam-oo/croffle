@@ -32,6 +32,7 @@ const FIRST = `s1.${"1".repeat(64)}`;
 const SECOND = `s1.${"2".repeat(64)}`;
 const BINDING = "c".repeat(32);
 const PREVIEW_KEY = "d".repeat(64);
+const LAN_ORIGIN = `http://${[192, 168, 1, 42].join(".")}:8080`;
 const QUESTION = {
   binding: BINDING,
   session_id: "21",
@@ -396,6 +397,62 @@ describe("turning notifications on and off", () => {
       action: "sync",
       gateway: GATEWAY,
     });
+  });
+
+  it.each(["enable", "sync", "renew"])(
+    "shares the preview key on HTTP when iOS opts in during %s",
+    async (action) => {
+      openOverHttp(LAN_ORIGIN);
+      const user = userEvent.setup();
+      if (action === "sync") turnedOn();
+      const approved = { send_token: FIRST, http_preview: true };
+      if (action !== "enable")
+        vi.mocked(invoke).mockResolvedValueOnce(approved);
+      render(<Page />);
+      const control = await toggle();
+      if (action === "enable") {
+        vi.mocked(invoke).mockResolvedValueOnce(approved);
+        await user.click(control);
+      }
+      await waitFor(() => {
+        expect(control).toBeChecked();
+      });
+      expect(invoke).toHaveBeenCalledWith("ios_notifications", {
+        action,
+        gateway: GATEWAY,
+      });
+      expect(invoke).toHaveBeenCalledWith("notification_key", {
+        binding: BINDING,
+      });
+      expect(engine.registrations).toEqual([
+        { send_token: FIRST, push_only: true, preview_key: PREVIEW_KEY },
+      ]);
+    },
+  );
+
+  it.each([
+    { platform: "ios", flag: "true" },
+    { platform: "android", flag: true },
+  ])("rejects invalid HTTP opt-in on $platform", async ({ platform, flag }) => {
+    openOverHttp(LAN_ORIGIN);
+    if (platform === "android") {
+      document.documentElement.removeAttribute("data-croffle-ios");
+      document.documentElement.dataset["croffleAndroid"] = "true";
+    }
+    turnedOn();
+    vi.mocked(invoke).mockResolvedValueOnce({
+      send_token: FIRST,
+      http_preview: flag,
+    });
+    render(<Page />);
+    expect(await toggle()).toBeChecked();
+    expect(engine.registrations).toEqual([
+      { send_token: FIRST, push_only: true },
+    ]);
+    expect(fetch).not.toHaveBeenCalledWith(
+      "/api/notifications/binding",
+      expect.anything(),
+    );
   });
 
   it("keeps generic delivery on an older app without a key command", async () => {
