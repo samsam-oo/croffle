@@ -1,30 +1,44 @@
 //! HTTP routes and request hardening.
 //!
 //! Routes: `/healthz` (readiness), `POST /api/pair`, `GET`/`POST /api/bots`,
-//! `POST /api/nodes/pair` (see [`crate::api`]), `GET /api/nodes` and
+//! `POST /api/nodes/pair` and `GET`/`POST /api/nodes/linked` (see
+//! [`crate::api`]), `GET`/`POST /api/people`, `GET /api/people/pending` and
+//! machine-only `POST /api/people/exchange` (see [`crate::people`]),
+//! `GET /api/nodes` and
 //! `POST /api/nodes/{id}/scopes` and `POST /api/nodes/{id}/name` (see
 //! [`crate::nodes`]), `GET /ws` (see [`crate::socket`]),
 //! `GET /api/nodes/{id}/screen` (see [`crate::viewer`]),
-//! `GET /api/nodes/{id}/browser/{bot}` (see [`crate::browser`]),
+//! `GET /api/browser/{bot}` and `GET /api/nodes/{id}/browser/{bot}` (see
+//! [`crate::browser`]),
+//! `GET /api/sessions/{id}/screenshots` (see `screenshots.rs`),
+//! `POST /api/chat/images` and `GET /api/chat/images/{cursor}/{index}` (see
+//! `images.rs`),
 //! `GET /api/devices`
 //! and `POST /api/devices/{id}/revoke`, `POST /api/chat/history` (see
 //! [`crate::api`]), `GET`/`POST /api/chat/tree` (see `chat/tree.rs`),
 //! `GET`/`POST /api/telemetry` and `POST /api/telemetry/report` (see
-//! [`crate::telemetry`]), `GET /api/hosted`, `POST /api/hosted/login`, and
-//! `POST /api/hosted/logout` (see [`crate::hosted`]), `GET /api/ai`,
+//! [`crate::telemetry`]), `GET`/`POST /api/notifications`, `/api/notifications/web`,
+//! `GET /api/notifications/binding` and `POST /api/notifications/preview`
+//! (see [`crate::notifications`]), `GET /api/ai`,
 //! `POST /api/ai/accounts`, `POST /api/ai/rename`, `POST /api/ai/settings`,
-//! `GET`/`POST /api/ai/helper`, `GET`/`POST /api/ai/approvals`, and
+//! `GET`/`POST /api/ai/helper`, `GET`/`POST /api/ai/approvals`,
+//! `GET`/`POST /api/ai/learning`, `GET`/`POST /api/ai/permissions`, and
 //! `POST /api/ai/remove` (see [`crate::ai::data`]), `POST /api/ai/models`
 //! (see [`crate::ai::catalog`]), `POST /api/ai/login`
 //! (see [`crate::ai::login`]), `POST /api/ai/cancel` (see
 //! [`crate::chat`]), `POST /api/schedules` (see [`ai::tools::schedule`]),
+//! `POST /api/manage` (see `ai/tools/manage.rs`),
 //! `POST /api/documents` (see [`crate::documents`]), `GET`/`POST /api/mcp`
 //! (see `mcp.rs`), `GET`/`POST /api/mcp/oauth` and its redirect target
 //! `GET /api/mcp/oauth/callback` with the fixed pages
-//! `GET /mcp/oauth/connected` and `GET /mcp/oauth/failed` (see
-//! `mcp/oauth.rs`), `GET`/`POST /api/integrations` (see
+//! `GET /mcp/oauth/connected` and `GET /mcp/oauth/failed`, and
+//! `POST /api/mcp/oauth/callback` for the native app (see
+//! `mcp/oauth.rs`), `GET /api/mcp/nodes/{id}` (see `nodes/mcp.rs`),
+//! `GET`/`POST /api/integrations` (see
 //! `integrations/api.rs`), `GET`/`POST /api/integrations/choices` (see
-//! `integrations/choices.rs`), `GET`/`POST /api/channels` (see
+//! `integrations/choices.rs`), `GET`/`POST /api/asking` (see
+//! `ai/tools/asking.rs`), `GET`/`POST /api/ai/asking` (see
+//! `ai/tools/asking/preferences.rs`), `GET`/`POST /api/channels` (see
 //! `channels/api.rs`), webhook deliveries on `POST /hooks/{id}` (see
 //! `channels/webhook.rs`), the MCP endpoint for outside apps `POST /mcp`
 //! with its `/.well-known/oauth-*` metadata, `POST /oauth/register`,
@@ -36,34 +50,45 @@
 //! carries restrictive security headers and no CORS headers, so browsers
 //! keep the default same-origin policy; only the UI responses set their own
 //! `Cache-Control` and content security policy. Only the JSON `POST` routes,
-//! webhook deliveries (bounded by `channels::webhook::MAX_BYTES`) and the
-//! form of `/oauth/token` included, accept a request body, bounded by
+//! webhook deliveries (bounded by `channels::webhook::MAX_BYTES`), the
+//! form of `/oauth/token`, and the picture of `POST /api/chat/images`
+//! (bounded by `images::MAX_BYTES`) included, accept a request body, bounded by
 //! [`MAX_JSON_BYTES`] except for `/api/documents`, bounded by
-//! [`MAX_DOCUMENT_BYTES`], `/api/ai/settings`, bounded by [`MAX_AI_SETTINGS_BYTES`],
-//! `/api/chat/tree`, bounded by [`MAX_TREE_BYTES`], `/api/mcp`,
-//! bounded by [`MAX_MCP_BYTES`], `/api/mcp/oauth`, bounded by
+//! [`MAX_DOCUMENT_BYTES`], `/api/manage`, bounded by [`MAX_MANAGE_BYTES`],
+//! `/api/ai/settings`, bounded by [`MAX_AI_SETTINGS_BYTES`],
+//! `/api/chat/tree`, bounded by [`MAX_TREE_BYTES`], `/api/notifications`
+//! and `/api/notifications/web`,
+//! bounded by [`MAX_NOTIFICATIONS_BYTES`], `/api/mcp`, bounded by
+//! [`MAX_MCP_BYTES`], `/api/mcp/oauth` and its callback, bounded by
 //! [`MAX_MCP_OAUTH_BYTES`], `/api/integrations`, bounded by
 //! [`MAX_INTEGRATIONS_BYTES`], `/api/integrations/choices`, bounded by
-//! `integrations::choices::MAX_BYTES`, `/api/channels`, bounded by
-//! [`MAX_CHANNELS_BYTES`], `/mcp` and `/api/connect`, bounded by
+//! `integrations::choices::MAX_BYTES`, `/api/asking`, bounded by
+//! `ai::tools::asking::MAX_BYTES`, `/api/channels`, bounded by
+//! [`MAX_CHANNELS_BYTES`], `/api/people` and `/api/people/exchange`, bounded
+//! by [`MAX_PEOPLE_BYTES`], `/mcp` and `/api/connect`, bounded by
 //! [`MAX_CONNECT_BYTES`], and `/oauth/register` and `/oauth/token`, bounded
 //! by [`MAX_OAUTH_BYTES`]. Routes take no query string (credentials never
 //! travel in URLs), with two exceptions that OAuth requires and that are
 //! never logged: the OAuth redirect target, whose one-time `state` and
 //! authorization code arrive in its query, and `/oauth/authorize`, whose
-//! query holds an outside app's sign-in request. The API, OAuth, MCP, and
-//! socket routes and the redirect target refuse browser requests whose
-//! `Origin` is not the engine's own; the node link and webhook deliveries
-//! refuse every request that carries an `Origin`, since neither comes from a
-//! browser. Handling is bounded by
+//! query holds an outside app's sign-in request. A page of the web UI takes
+//! none either, except the bots of a new chat (see [`crate::web`]), and
+//! redirects to its address without anything else in the query. The API,
+//! OAuth, MCP, and socket routes and the redirect target refuse browser
+//! requests whose `Origin` is not the engine's own; the node link, room
+//! exchange and webhook deliveries refuse every request that carries an
+//! `Origin`, since none comes from a browser. Handling is bounded by
 //! [`REQUEST_TIMEOUT`], except for the OAuth start and redirect target,
 //! which wait for an authorization server, bounded by
 //! [`MCP_OAUTH_TIMEOUT`], `POST /api/integrations`, which waits for an
 //! integration provider, bounded by [`INTEGRATIONS_TIMEOUT`],
 //! `POST /api/channels`, which waits for a chat platform, bounded by
-//! [`CHANNELS_TIMEOUT`], `POST /api/chat/tree`, whose Organize waits for
-//! the helper AI, bounded by [`TREE_TIMEOUT`], and `POST /mcp`, bounded by
-//! [`CONNECT_TIMEOUT`].
+//! [`CHANNELS_TIMEOUT`], `POST /api/people`, which can wait for AI and the
+//! room host, bounded by [`PEOPLE_TIMEOUT`], `POST /api/chat/tree`, whose Organize waits for
+//! the helper AI, bounded by [`TREE_TIMEOUT`], `POST /api/manage`, which may
+//! run any of these, bounded by [`MANAGE_TIMEOUT`], `POST /mcp`, bounded
+//! by [`CONNECT_TIMEOUT`], and `POST /api/chat/images`, whose picture can
+//! take long on a slow network, bounded by [`IMAGE_TIMEOUT`].
 
 use std::time::{Duration, Instant};
 
@@ -74,6 +99,7 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use croffle_proto::MAX_CHAT_TEXT_BYTES;
 use sqlx::PgPool;
 
 use crate::ai::{self, Ai};
@@ -82,14 +108,14 @@ use crate::channels::{self, Channels};
 use crate::chat::Chat;
 use crate::config::ApprovalMode;
 use crate::events::Events;
-use crate::hosted::Hosted;
 use crate::ingress::{self, ClientAddr};
 use crate::nodes::Hub;
+use crate::notifications::Notifications;
 use crate::telemetry::Telemetry;
 use crate::web::{self, WebAssets};
 use crate::{
-    Fault, api, browser, chat, connect, db, documents, hosted, integrations, mcp, nodes, socket,
-    telemetry, viewer,
+    Fault, api, browser, chat, connect, db, documents, images, integrations, mcp, nodes,
+    notifications, people, screenshots, socket, telemetry, viewer,
 };
 
 /// Longest accepted request target (path plus query), in bytes.
@@ -106,12 +132,17 @@ pub const MAX_AI_SETTINGS_BYTES: usize = 128 * 1024;
 /// Largest accepted JSON request body of `POST /api/chat/tree`, in bytes:
 /// a group chat of the most members with the longest IDs and title fits.
 pub const MAX_TREE_BYTES: usize = 4 * 1024;
+/// Largest accepted notification registration body in bytes, for either
+/// a gateway send token or a Web Push subscription.
+pub const MAX_NOTIFICATIONS_BYTES: usize = 8 * 1024;
 /// Largest accepted JSON request body of `POST /api/mcp`, in bytes: an
 /// added server with the longest name and URL, even fully escaped, and the
 /// most bots of the longest IDs fits.
 pub const MAX_MCP_BYTES: usize = 16 * 1024;
-/// Largest accepted JSON request body of `POST /api/mcp/oauth`, in bytes:
-/// a start with a long client ID and scope fits.
+/// Largest accepted JSON request body of `POST /api/mcp/oauth` and `POST
+/// /api/mcp/oauth/callback`, in bytes: a start with a long client ID and
+/// scope fits, and so does a query as long as the redirect target takes
+/// ([`MAX_URI_LEN`]).
 pub const MAX_MCP_OAUTH_BYTES: usize = 4 * 1024;
 /// Largest accepted JSON request body of `POST /api/integrations`, in
 /// bytes: the longest label, even fully escaped, with the most bots of the
@@ -120,9 +151,15 @@ pub const MAX_INTEGRATIONS_BYTES: usize = 8 * 1024;
 /// Largest accepted JSON request body of `POST /api/channels`, in bytes:
 /// the largest stored configuration fits twice.
 pub const MAX_CHANNELS_BYTES: usize = 128 * 1024;
+/// A shared room request, including an owner's fully escaped reply and rule.
+pub const MAX_PEOPLE_BYTES: usize = 64 * 1024;
+/// Largest accepted JSON request body of `POST /api/manage`, in bytes: two
+/// of the longest secrets a channel takes, even fully escaped, fit.
+pub const MAX_MANAGE_BYTES: usize = 64 * 1024;
 /// Largest accepted JSON request body of `POST /mcp` and `POST
-/// /api/connect`, in bytes: the longest text, even fully escaped, fits.
-pub const MAX_CONNECT_BYTES: usize = 64 * 1024;
+/// /api/connect`, in bytes: the longest chat text, even fully escaped, fits.
+pub const MAX_CONNECT_BYTES: usize = 128 * 1024;
+const _: () = assert!(MAX_CONNECT_BYTES > 6 * MAX_CHAT_TEXT_BYTES + 1024);
 /// Largest accepted request body of `POST /oauth/register` and `POST
 /// /oauth/token`, in bytes.
 pub const MAX_OAUTH_BYTES: usize = 8 * 1024;
@@ -140,12 +177,26 @@ pub const INTEGRATIONS_TIMEOUT: Duration = Duration::from_secs(60);
 /// Upper bound for `POST /api/channels`, which checks new secrets with the
 /// chat platform.
 pub const CHANNELS_TIMEOUT: Duration = Duration::from_secs(60);
+/// One shared room AI call plus database and host requests.
+pub const PEOPLE_TIMEOUT: Duration = people::AI_TIMEOUT.saturating_add(Duration::from_secs(30));
 /// Upper bound for `POST /api/chat/tree`: Organize waits for one helper run
 /// ([`Ai::assist`]) besides its own work.
 pub const TREE_TIMEOUT: Duration = ai::assist::DEADLINE.saturating_add(REQUEST_TIMEOUT);
-/// Upper bound for `POST /mcp`, whose `ask` tool waits for one AI run
-/// besides its own work.
+/// Upper bound for `POST /api/manage`, which runs one approved request
+/// within its own route's bound, at most [`TREE_TIMEOUT`], besides its own
+/// work.
+pub const MANAGE_TIMEOUT: Duration = TREE_TIMEOUT.saturating_add(REQUEST_TIMEOUT);
+const _: () = assert!(
+    TREE_TIMEOUT.as_secs() >= MCP_OAUTH_TIMEOUT.as_secs()
+        && TREE_TIMEOUT.as_secs() >= INTEGRATIONS_TIMEOUT.as_secs()
+        && TREE_TIMEOUT.as_secs() >= CHANNELS_TIMEOUT.as_secs()
+);
+/// Upper bound for `POST /mcp`, whose `ask` tool waits for one chat turn
+/// besides its own work. The turn goes on when the request ends.
 pub const CONNECT_TIMEOUT: Duration = connect::ASK_TIMEOUT.saturating_add(REQUEST_TIMEOUT);
+/// Upper bound for `POST /api/chat/images`: the largest picture arrives in
+/// time at 1 Mbit/s.
+pub const IMAGE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Upper bound for the database round trip of a readiness check.
 pub const HEALTH_DB_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -166,15 +217,18 @@ const JSON_ROUTES: &[&str] = &[
     "/api/pair",
     "/api/bots",
     "/api/nodes/pair",
+    "/api/nodes/linked",
     "/api/telemetry",
     "/api/telemetry/report",
-    "/api/hosted/login",
-    "/api/hosted/logout",
+    "/api/notifications/preview",
     "/api/ai/accounts",
     "/api/ai/rename",
     "/api/ai/settings",
     "/api/ai/helper",
     "/api/ai/approvals",
+    "/api/ai/learning",
+    "/api/ai/asking",
+    "/api/ai/permissions",
     "/api/ai/remove",
     "/api/ai/models",
     "/api/ai/login",
@@ -198,16 +252,14 @@ pub struct AppState {
     pub(crate) logins: ai::login::Logins,
     /// Linked chat channels; none unless configured.
     pub channels: Channels,
-    /// Optional hosted login and push; unconfigured by default.
-    pub hosted: Hosted,
+    /// Optional Apple and Web Push notifications; unconfigured by default.
+    pub notifications: Notifications,
     /// Usage and crash reporting; never transmits unless configured.
     pub telemetry: Telemetry,
     /// In-progress MCP OAuth flows, held in memory only.
     pub(crate) oauth: mcp::oauth::Flows,
     /// In-progress integration sign-ins, held in memory only.
     pub(crate) integrations: integrations::api::Flows,
-    /// Limits of the questions outside apps ask, held in memory only.
-    pub(crate) connect: connect::Asks,
     web: Option<WebAssets>,
 }
 
@@ -244,11 +296,17 @@ impl AppState {
     }
 
     /// State whose AI accounts run under `ai`, for example
-    /// [`Ai::from_env`], in [`ApprovalMode::Auto`]. Channels, hosted push,
-    /// and telemetry start unconfigured.
+    /// [`Ai::from_env`], in [`ApprovalMode::Auto`]. Channels, phone
+    /// notifications, and telemetry start unconfigured. There is no default
+    /// browser.
     pub fn with_ai(pool: PgPool, ai: Ai) -> Self {
+        Self::with_nodes(pool, ai, Hub::default())
+    }
+
+    /// [`AppState::with_ai`], reaching nodes and the default browser through
+    /// `nodes`.
+    pub fn with_nodes(pool: PgPool, ai: Ai, nodes: Hub) -> Self {
         let events = Events::new(pool.clone());
-        let nodes = Hub::default();
         Self {
             auth: Auth::new(pool.clone()),
             chat: Chat::new(pool.clone(), events.clone(), ai.clone(), nodes.clone()),
@@ -257,11 +315,10 @@ impl AppState {
             ai,
             logins: ai::login::Logins::default(),
             channels: Channels::default(),
-            hosted: Hosted::default(),
+            notifications: Notifications::default(),
             telemetry: Telemetry::default(),
             oauth: mcp::oauth::Flows::default(),
             integrations: integrations::api::Flows::default(),
-            connect: connect::Asks::default(),
             web: None,
             pool,
         }
@@ -297,10 +354,26 @@ pub fn router(state: AppState) -> Router {
                 .post(api::create_bot)
                 .fallback(method_not_allowed),
         )
+        .route(
+            "/api/people",
+            get(people::get)
+                .post(people::post)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/people/pending",
+            get(people::pending).fallback(method_not_allowed),
+        )
         .route("/api/nodes", get(nodes::list).fallback(method_not_allowed))
         .route(
             "/api/nodes/pair",
             post(api::pair_node).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/nodes/linked",
+            get(api::linked_node)
+                .post(api::invite_linked_node)
+                .fallback(method_not_allowed),
         )
         .route(
             "/api/nodes/{id}/scopes",
@@ -316,7 +389,19 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/nodes/{id}/browser/{bot}",
-            get(browser::upgrade).fallback(method_not_allowed),
+            get(browser::upgrade_node).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/browser/{bot}",
+            get(browser::upgrade_default).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/sessions/{id}/screenshots",
+            get(screenshots::upgrade).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/mcp/nodes/{id}",
+            get(nodes::mcp::catalog).fallback(method_not_allowed),
         )
         .route(
             "/api/devices",
@@ -331,6 +416,14 @@ pub fn router(state: AppState) -> Router {
             post(api::chat_history).fallback(method_not_allowed),
         )
         .route(
+            "/api/chat/images",
+            post(images::upload).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/chat/images/{cursor}/{index}",
+            get(images::read).fallback(method_not_allowed),
+        )
+        .route(
             "/api/telemetry",
             get(telemetry::get)
                 .post(telemetry::set)
@@ -341,16 +434,24 @@ pub fn router(state: AppState) -> Router {
             post(telemetry::report).fallback(method_not_allowed),
         )
         .route(
-            "/api/hosted",
-            get(hosted::status).fallback(method_not_allowed),
+            "/api/notifications",
+            get(notifications::get)
+                .post(notifications::set)
+                .fallback(method_not_allowed),
         )
         .route(
-            "/api/hosted/login",
-            post(hosted::login).fallback(method_not_allowed),
+            "/api/notifications/web",
+            get(notifications::get_web)
+                .post(notifications::set_web)
+                .fallback(method_not_allowed),
         )
         .route(
-            "/api/hosted/logout",
-            post(hosted::logout).fallback(method_not_allowed),
+            "/api/notifications/binding",
+            get(notifications::live::binding).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/notifications/preview",
+            post(notifications::live::preview).fallback(method_not_allowed),
         )
         .route("/api/ai", get(ai::data::list).fallback(method_not_allowed))
         .route(
@@ -375,6 +476,24 @@ pub fn router(state: AppState) -> Router {
             "/api/ai/approvals",
             get(ai::data::approvals)
                 .post(ai::data::set_approvals)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/ai/learning",
+            get(ai::data::learning)
+                .post(ai::data::set_learning)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/ai/permissions",
+            get(ai::data::permissions)
+                .post(ai::data::set_permissions)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/ai/asking",
+            get(ai::tools::asking::preferences::get)
+                .post(ai::tools::asking::preferences::set)
                 .fallback(method_not_allowed),
         )
         .route(
@@ -404,6 +523,10 @@ pub fn router(state: AppState) -> Router {
             post(ai::tools::schedule::handle).fallback(method_not_allowed),
         )
         .route(
+            "/api/manage",
+            post(ai::tools::manage::handle).fallback(method_not_allowed),
+        )
+        .route(
             "/api/documents",
             post(documents::handle).fallback(method_not_allowed),
         )
@@ -430,6 +553,12 @@ pub fn router(state: AppState) -> Router {
                 .fallback(method_not_allowed),
         )
         .route(
+            "/api/asking",
+            get(ai::tools::asking::get)
+                .post(ai::tools::asking::post)
+                .fallback(method_not_allowed),
+        )
+        .route(
             "/api/channels",
             get(channels::api::get)
                 .post(channels::api::post)
@@ -441,18 +570,23 @@ pub fn router(state: AppState) -> Router {
     let machines = Router::new()
         .route("/node", get(nodes::upgrade).fallback(method_not_allowed))
         .route(
+            "/api/people/exchange",
+            post(people::exchange).fallback(method_not_allowed),
+        )
+        .route(
             "/hooks/{id}",
             post(channels::webhook::receive).fallback(method_not_allowed),
         )
         .route_layer(middleware::from_fn(machine_guard));
     let mut app = Router::new()
         .route("/healthz", get(healthz).fallback(method_not_allowed))
-        // `GET` only: axum would also send `HEAD` to a `GET` handler, and a
-        // `HEAD` must never use up a flow. The handler checks the origin.
+        // No `HEAD`: axum would also send it to a `GET` handler, and it must
+        // never use up a flow. The handlers check the origin.
         .route(
             mcp::oauth::CALLBACK_PATH,
             get(mcp::oauth::callback)
                 .head(method_not_allowed)
+                .post(mcp::oauth::native_callback)
                 .fallback(method_not_allowed),
         )
         .route(
@@ -503,9 +637,8 @@ async fn guard(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// Checks of the node link and webhook deliveries: no query string and no
-/// `Origin` at all, so no web page can open a node connection or deliver a
-/// webhook.
+/// Node links, room exchanges and webhook deliveries: no query string and
+/// no `Origin` at all. These requests never come from a web page.
 async fn machine_guard(request: Request, next: Next) -> Response {
     if request.uri().query().is_some() {
         return fault(Fault::Invalid);
@@ -557,16 +690,20 @@ fn requested(headers: &HeaderMap, client: &ClientAddr) -> Option<url::Url> {
     url::Url::parse(&format!("{scheme}://{host}")).ok()
 }
 
-/// [`requested`] when OAuth may use it: HTTPS, or plain HTTP to
+/// [`requested`] when OAuth or a room invitation may use it: HTTPS, or plain HTTP to
 /// `localhost` or a loopback address.
 pub(crate) fn own_origin(headers: &HeaderMap, client: &ClientAddr) -> Option<url::Url> {
     let url = requested(headers, client)?;
-    let loopback = match url.host()? {
-        url::Host::Domain(name) => name == "localhost",
-        url::Host::Ipv4(ip) => ip.is_loopback(),
-        url::Host::Ipv6(ip) => ip.is_loopback(),
-    };
-    (client.https() || loopback).then_some(url)
+    (client.https() || loopback_origin(&url)).then_some(url)
+}
+
+pub(crate) fn loopback_origin(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => name == "localhost",
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
 }
 
 /// Readiness: 200 only when the database answers within
@@ -610,12 +747,18 @@ pub(crate) fn fault(fault: Fault) -> Response {
         Fault::Unauthorized => json(StatusCode::UNAUTHORIZED, r#"{"error":"unauthorized"}"#),
         Fault::Forbidden => json(StatusCode::FORBIDDEN, r#"{"error":"forbidden"}"#),
         Fault::Limited => json(StatusCode::TOO_MANY_REQUESTS, r#"{"error":"limited"}"#),
+        Fault::Runaway => json(StatusCode::TOO_MANY_REQUESTS, r#"{"error":"runaway"}"#),
         Fault::Conflict => json(StatusCode::CONFLICT, r#"{"error":"conflict"}"#),
         Fault::Unavailable => json(
             StatusCode::SERVICE_UNAVAILABLE,
             r#"{"error":"unavailable"}"#,
         ),
     }
+}
+
+/// The answer to a request that took too long.
+pub(crate) fn timed_out() -> Response {
+    json(StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"timeout"}"#)
 }
 
 /// Responds with a fixed JSON document.
@@ -631,8 +774,8 @@ pub(crate) fn json(status: StatusCode, body: impl Into<axum::body::Body>) -> Res
         .into_response()
 }
 
-/// Rejects oversized targets and request bodies (except on the JSON `POST`
-/// routes, which read at most their [`body_limit`]), bounds handling time,
+/// Rejects oversized targets and request bodies (except on the `POST`
+/// routes that read at most their [`body_limit`]), bounds handling time,
 /// and adds the security headers to every response.
 async fn harden(request: Request, next: Next) -> Response {
     let max_uri = if request.uri().path() == connect::AUTHORIZE_PATH {
@@ -654,7 +797,7 @@ async fn harden(request: Request, next: Next) -> Response {
     } else {
         match tokio::time::timeout(time_limit(&request), next.run(request)).await {
             Ok(response) => response,
-            Err(_) => json(StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"timeout"}"#),
+            Err(_) => timed_out(),
         }
     };
     add_security_headers(&mut response);
@@ -664,23 +807,32 @@ async fn harden(request: Request, next: Next) -> Response {
 /// [`MCP_OAUTH_TIMEOUT`] for the routes that wait for an authorization
 /// server, [`INTEGRATIONS_TIMEOUT`] for the one that waits for an
 /// integration provider, [`CHANNELS_TIMEOUT`] for the one that waits for a
-/// chat platform, [`TREE_TIMEOUT`] for chat tree changes,
-/// [`CONNECT_TIMEOUT`] for the MCP endpoint, [`REQUEST_TIMEOUT`] for every
-/// other request.
+/// chat platform, [`PEOPLE_TIMEOUT`] for shared room changes,
+/// [`TREE_TIMEOUT`] for chat tree changes,
+/// [`MANAGE_TIMEOUT`] for approved management requests,
+/// [`CONNECT_TIMEOUT`] for the MCP endpoint, [`IMAGE_TIMEOUT`] for picture
+/// uploads, [`REQUEST_TIMEOUT`] for every other request.
 fn time_limit(request: &Request) -> Duration {
     let path = request.uri().path();
     if (request.method() == Method::POST && path == "/api/mcp/oauth")
-        || (request.method() == Method::GET && path == mcp::oauth::CALLBACK_PATH)
+        || (matches!(*request.method(), Method::GET | Method::POST)
+            && path == mcp::oauth::CALLBACK_PATH)
     {
         MCP_OAUTH_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/integrations" {
         INTEGRATIONS_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/channels" {
         CHANNELS_TIMEOUT
+    } else if request.method() == Method::POST && path == "/api/people" {
+        PEOPLE_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/chat/tree" {
         TREE_TIMEOUT
+    } else if request.method() == Method::POST && path == "/api/manage" {
+        MANAGE_TIMEOUT
     } else if request.method() == Method::POST && path == connect::MCP_PATH {
         CONNECT_TIMEOUT
+    } else if request.method() == Method::POST && path == "/api/chat/images" {
+        IMAGE_TIMEOUT
     } else {
         REQUEST_TIMEOUT
     }
@@ -705,7 +857,7 @@ pub(crate) fn forbidden() -> Response {
     response
 }
 
-/// Whether `request` is a `POST` to a JSON route whose declared length, if
+/// Whether `request` is a `POST` to a route whose declared length, if
 /// any, fits its [`body_limit`]. Chunked bodies are bounded while reading.
 fn accepts_body(request: &Request) -> bool {
     if request.method() != Method::POST {
@@ -728,7 +880,7 @@ fn accepts_body(request: &Request) -> bool {
         })
 }
 
-/// Largest body the JSON route `path` takes, or `None` for a route that
+/// Largest body the `POST` route `path` takes, or `None` for a route that
 /// takes no body.
 fn body_limit(path: &str) -> Option<usize> {
     let numbered = |prefix: &str, suffix: &str| {
@@ -738,20 +890,30 @@ fn body_limit(path: &str) -> Option<usize> {
     };
     if path == "/api/documents" {
         Some(MAX_DOCUMENT_BYTES)
+    } else if path == "/api/manage" {
+        Some(MAX_MANAGE_BYTES)
     } else if path == "/api/ai/settings" {
         Some(MAX_AI_SETTINGS_BYTES)
     } else if path == "/api/chat/tree" {
         Some(MAX_TREE_BYTES)
+    } else if matches!(path, "/api/notifications" | "/api/notifications/web") {
+        Some(MAX_NOTIFICATIONS_BYTES)
+    } else if path == "/api/chat/images" {
+        Some(images::MAX_BYTES)
     } else if path == "/api/mcp" {
         Some(MAX_MCP_BYTES)
-    } else if path == "/api/mcp/oauth" {
+    } else if path == "/api/mcp/oauth" || path == mcp::oauth::CALLBACK_PATH {
         Some(MAX_MCP_OAUTH_BYTES)
     } else if path == "/api/integrations" {
         Some(MAX_INTEGRATIONS_BYTES)
     } else if path == "/api/integrations/choices" {
         Some(integrations::choices::MAX_BYTES)
+    } else if path == "/api/asking" {
+        Some(ai::tools::asking::MAX_BYTES)
     } else if path == "/api/channels" {
         Some(MAX_CHANNELS_BYTES)
+    } else if matches!(path, "/api/people" | "/api/people/exchange") {
+        Some(MAX_PEOPLE_BYTES)
     } else if path == connect::MCP_PATH || path == "/api/connect" {
         Some(MAX_CONNECT_BYTES)
     } else if path == "/oauth/register" || path == "/oauth/token" {
@@ -1038,12 +1200,20 @@ mod tests {
             Some(&over)
         )));
         for (path, limit) in [
+            ("/api/mcp/oauth/callback", MAX_MCP_OAUTH_BYTES),
+            ("/api/manage", MAX_MANAGE_BYTES),
+            ("/api/notifications", MAX_NOTIFICATIONS_BYTES),
+            ("/api/notifications/web", MAX_NOTIFICATIONS_BYTES),
             ("/api/integrations", MAX_INTEGRATIONS_BYTES),
             (
                 "/api/integrations/choices",
                 integrations::choices::MAX_BYTES,
             ),
+            ("/api/asking", ai::tools::asking::MAX_BYTES),
             ("/api/channels", MAX_CHANNELS_BYTES),
+            ("/api/people", MAX_PEOPLE_BYTES),
+            ("/api/people/exchange", MAX_PEOPLE_BYTES),
+            ("/api/chat/images", images::MAX_BYTES),
             ("/mcp", MAX_CONNECT_BYTES),
             ("/api/connect", MAX_CONNECT_BYTES),
             ("/oauth/register", MAX_OAUTH_BYTES),
@@ -1065,9 +1235,10 @@ mod tests {
             assert!(!accepts_body(&req(Method::GET, path, Some("1"))), "{path}");
         }
         for path in [
-            "/api/mcp/oauth/callback",
             "/mcp/oauth/connected",
             "/mcp/oauth/failed",
+            "/api/notifications/binding",
+            "/api/people/pending",
         ] {
             assert!(!accepts_body(&req(Method::GET, path, Some("1"))), "{path}");
             assert!(!accepts_body(&req(Method::POST, path, Some("1"))), "{path}");
@@ -1075,12 +1246,14 @@ mod tests {
         for path in [
             "/api/telemetry",
             "/api/telemetry/report",
-            "/api/hosted/login",
-            "/api/hosted/logout",
+            "/api/notifications/preview",
             "/api/ai/accounts",
             "/api/ai/rename",
             "/api/ai/helper",
             "/api/ai/approvals",
+            "/api/ai/learning",
+            "/api/ai/asking",
+            "/api/ai/permissions",
             "/api/ai/remove",
             "/api/ai/models",
             "/api/ai/login",
@@ -1097,9 +1270,13 @@ mod tests {
             assert!(!accepts_body(&req(Method::GET, path, Some("1"))), "{path}");
         }
         for path in [
-            "/api/hosted",
             "/api/telemetry/",
-            "/api/hosted/login/",
+            "/api/people/",
+            "/api/people/exchange/",
+            "/api/notifications/",
+            "/api/notifications/web/",
+            "/api/notifications/binding/",
+            "/api/notifications/preview/",
             "/api/ai",
             "/api/ai/",
             "/api/ai/login/",
@@ -1128,6 +1305,10 @@ mod tests {
             "/api/nodes/1/2/scopes",
             "/api/nodes/1/screen",
             "/api/nodes/1/browser/2",
+            "/api/browser/2",
+            "/api/sessions/2/screenshots",
+            "/api/chat/images/2/0",
+            "/api/mcp/nodes/1",
             "/api/nodes",
             "/node",
             "/hooks/0123456789abcdef",

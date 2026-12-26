@@ -449,9 +449,9 @@ async fn chat_session(pool: &PgPool, device: i64, name: &str) -> (i64, i64) {
 /// stored time, as chat history answers it.
 async fn store(pool: &PgPool, mut event: Value) -> Value {
     let id = |field: &str| event[field].as_i64().expect("an ID field");
-    let (cursor, created_at_ms): (i64, i64) = sqlx::query_as(
+    let (cursor, created_at_ms, image_count): (i64, i64, i32) = sqlx::query_as(
         "INSERT INTO croffle.events (actor_id, kind, bot_id, session_id, approval_id, text) \
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING cursor, created_at_ms",
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING cursor, created_at_ms, image_count",
     )
     .bind(id("actor_id"))
     .bind(event["kind"].as_str().expect("a kind"))
@@ -464,6 +464,7 @@ async fn store(pool: &PgPool, mut event: Value) -> Value {
     .expect("store an event");
     event["cursor"] = json!(cursor);
     event["created_at_ms"] = json!(created_at_ms);
+    event["image_count"] = json!(image_count);
     event
 }
 
@@ -478,6 +479,7 @@ fn answered(event: &v1::Event) -> Value {
         "approval_id": event.approval_id,
         "text": event.text,
         "created_at_ms": event.created_at_ms,
+        "image_count": event.image_count,
     })
 }
 
@@ -804,9 +806,9 @@ const LEGACY_KEY: &str = "222222222222222222222222222222222222222222222222222222
 /// Last migration before events recorded when they were stored.
 const BEFORE_EVENT_TIMES: i64 = 26;
 
-/// Chat history answers each event's stored time exactly as the replay
-/// does: the database clock at the append, whatever the caller claimed,
-/// and 0 (unknown) for an event stored before the log kept times.
+/// Chat history answers each event's stored time and image count exactly as
+/// the replay does: the database clock at the append, whatever the caller
+/// claimed, and 0 (unknown) for an event stored before the log kept times.
 #[tokio::test]
 async fn chat_history_and_replay_agree_on_when_each_event_was_stored() {
     let test_db = TestDb::create().await;
@@ -846,13 +848,18 @@ async fn chat_history_and_replay_agree_on_when_each_event_was_stored() {
     let events = Events::new(harness.pool.clone());
     let start = support::database_millis(&harness.pool).await;
     let mut appended = Vec::new();
-    for (kind, claimed) in [("user", 1), ("assistant", i64::MAX)] {
+    for (kind, claimed, image_count) in [
+        ("user", 1, 6),
+        ("assistant_images", 2, 1),
+        ("assistant", i64::MAX, 0),
+    ] {
         let event = v1::Event {
             kind: kind.to_owned(),
             bot_id: bot,
             session_id: session,
             text: format!("{kind} after the upgrade"),
             created_at_ms: claimed,
+            image_count,
             ..v1::Event::default()
         };
         appended.push(events.append(device, event).await.expect("append"));
@@ -866,8 +873,15 @@ async fn chat_history_and_replay_agree_on_when_each_event_was_stored() {
     }
 
     let replayed = events.page(0).await.expect("replay");
-    assert_eq!(replayed.len(), 3, "{replayed:?}");
+    assert_eq!(replayed.len(), 4, "{replayed:?}");
     assert_eq!((replayed[0].cursor, replayed[0].created_at_ms), (legacy, 0));
+    assert_eq!(
+        replayed
+            .iter()
+            .map(|event| event.image_count)
+            .collect::<Vec<_>>(),
+        [0, 6, 1, 0]
+    );
     assert_eq!(&replayed[1..], appended.as_slice());
     let expected = Page {
         events: replayed.iter().map(answered).collect(),

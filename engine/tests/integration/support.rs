@@ -3,22 +3,30 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use croffle_engine::ingress::{ALLOW_PUBLIC, IngressPolicy, PROXY_KEY};
+use croffle_engine::nodes::Hub;
 use croffle_engine::{db, http, server};
+use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPool};
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Long enough for a browser call that must not come.
+const QUIET: Duration = Duration::from_millis(300);
+/// Largest request the engine may send to the browser service, in bytes.
+const MAX_BROWSER_REQUEST: usize = 131_072;
 
 /// Placeholder credential used where a test needs a password that must
 /// never show up in output.
@@ -401,6 +409,117 @@ pub fn forwarded(client: IpAddr) -> [(&'static str, String); 2] {
         ("x-croffle-proxy-key", FAKE_PROXY_KEY.to_owned()),
         ("x-forwarded-for", client.to_string()),
     ]
+}
+
+/// The private directory of a default browser's socket, which nobody serves
+/// until [`BrowserHome::serve`].
+pub struct BrowserHome(tempfile::TempDir);
+
+impl BrowserHome {
+    pub fn new() -> Self {
+        Self(tempfile::tempdir().expect("temporary directory"))
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.0.path().join("control.sock")
+    }
+
+    /// A hub whose default browser is the one served here.
+    pub fn hub(&self) -> Hub {
+        Hub::with_browser_socket(self.socket())
+    }
+
+    /// Starts the service, once per directory.
+    pub fn serve(&self) -> BrowserService {
+        let listener = UnixListener::bind(self.socket()).expect("bind the browser socket");
+        BrowserService { listener }
+    }
+}
+
+/// The engine's default browser: a service at a Unix socket whose calls the
+/// test answers. Once dropped, the socket refuses connections.
+pub struct BrowserService {
+    listener: UnixListener,
+}
+
+impl BrowserService {
+    /// The next call; availability probes, which send nothing, are skipped.
+    pub async fn next(&self) -> BrowserCall {
+        tokio::time::timeout(RESPONSE_TIMEOUT, self.accept())
+            .await
+            .expect("browser call in time")
+    }
+
+    /// Expects that no call is waiting or comes soon.
+    pub async fn idle(&self) {
+        assert!(
+            tokio::time::timeout(QUIET, self.accept()).await.is_err(),
+            "no call reaches the default browser"
+        );
+    }
+
+    async fn accept(&self) -> BrowserCall {
+        loop {
+            let (mut stream, _) = self.listener.accept().await.expect("accept a call");
+            let len = match stream.read_u32().await {
+                Ok(len) => usize::try_from(len).expect("request length"),
+                Err(error) if error.kind() == ErrorKind::UnexpectedEof => continue,
+                Err(error) => panic!("read a browser request: {error}"),
+            };
+            assert!(len <= MAX_BROWSER_REQUEST, "{len}");
+            let mut request = vec![0; len];
+            stream
+                .read_exact(&mut request)
+                .await
+                .expect("read the whole request");
+            let request: Value = serde_json::from_slice(&request).expect("request is JSON");
+            let arguments = &request["params"]["arguments"];
+            let bot = arguments["bot_id"].as_i64().expect("bot ID");
+            let action = arguments["action"].clone();
+            assert_eq!(
+                request,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "browser",
+                        "arguments": { "bot_id": bot, "action": action },
+                    },
+                })
+            );
+            return BrowserCall {
+                bot,
+                action,
+                stream,
+            };
+        }
+    }
+}
+
+/// One call of the default browser, which waits for its answer.
+pub struct BrowserCall {
+    pub bot: i64,
+    pub action: Value,
+    stream: UnixStream,
+}
+
+impl BrowserCall {
+    /// Answers `text`, as a failure of the tool if `failed`, and `image`,
+    /// empty for none.
+    pub async fn answer(mut self, text: &str, failed: bool, image: &[u8]) {
+        let reply = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "content": [{ "type": "text", "text": text }], "isError": failed },
+        })
+        .to_string();
+        for part in [reply.as_bytes(), image] {
+            let len = u32::try_from(part.len()).expect("answer length");
+            self.stream.write_u32(len).await.expect("send length");
+            self.stream.write_all(part).await.expect("send answer");
+        }
+    }
 }
 
 /// A migrated test database served in-process.
