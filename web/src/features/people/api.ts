@@ -11,7 +11,10 @@ import {
   type Json,
 } from "../connection/http";
 import type {
+  AccountAction,
+  Accounts,
   Action,
+  Contact,
   Local,
   Member,
   Message,
@@ -19,11 +22,13 @@ import type {
   People,
   Profile,
   Result,
+  SocialAction,
+  User,
 } from "./types";
 
 const PATH = "/api/people";
 const READ_MS = 15_000;
-const MAX_ROOMS = 64; // 32 open or active, plus the newest 32 closed.
+const MAX_ROOMS = 96; // 32 local, 32 independent, plus the newest 32 closed.
 const MAX_MESSAGES = 256;
 const MAX_BYTES = 128 * 1024 * 1024;
 
@@ -78,6 +83,7 @@ function local(value: Json): Local {
   if (status !== "open" && status !== "active" && status !== "closed")
     throw invalid();
   return {
+    local: flag(fields["local"] ?? false),
     me: identifier(fields["me"]),
     bot_id: fields["bot_id"] === null ? null : id(fields["bot_id"]),
     rules: text(fields["rules"]),
@@ -106,50 +112,177 @@ function pending(value: Json): Pending {
   };
 }
 
-export interface Reminder {
-  room: string;
-  bot_id: number;
-}
-
-/** No room text, rules or private questions while the window is closed. */
-export async function reminders(key: string): Promise<Reminder[]> {
-  const data = record(
-    await request(
-      "GET",
-      `${PATH}/pending`,
-      key,
-      undefined,
-      512 * 1024,
-      READ_MS,
-    ),
-  );
-  return list(data["pending"] ?? null).map((item) => {
-    const fields = record(item);
-    return { room: identifier(fields["room"]), bot_id: id(fields["bot_id"]) };
-  });
-}
-
-export interface Snapshot {
-  people: People;
+export interface Snapshot<T> {
+  data: T;
   etag: string | null;
 }
 
 export async function load(
   key: string,
   etag: string | null,
-): Promise<Snapshot | null> {
+): Promise<Snapshot<People> | null> {
   const reply = await requestIfChanged(PATH, key, etag, MAX_BYTES, READ_MS);
   if (reply === null) return null;
   const fields = record(reply.value);
   return {
     etag: reply.etag,
-    people: {
-      profile:
-        fields["profile"] === null ? null : profile(fields["profile"] ?? null),
+    data: {
+      profile: profile(fields["profile"] ?? null),
       rooms: list(fields["rooms"] ?? null, MAX_ROOMS).map(local),
       pending: list(fields["pending"] ?? null).map(pending),
     },
   };
+}
+
+function identity(fields: Record<string, Json>) {
+  const username = text(fields["username"]);
+  const avatar = text(fields["avatar"]);
+  if (
+    !/^[a-z0-9_]{3,32}$/.test(username) ||
+    avatar.length > 96 * 1024 ||
+    (avatar !== "" &&
+      !/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(avatar))
+  ) {
+    throw invalid();
+  }
+  return {
+    ...profile(fields),
+    username,
+    avatar,
+    status: text(fields["status"]),
+  };
+}
+
+function user(value: Json): User {
+  const fields = record(value);
+  const role = fields["role"];
+  if (role !== "owner" && role !== "admin" && role !== "member")
+    throw invalid();
+  return { ...identity(fields), role, suspended: flag(fields["suspended"]) };
+}
+
+function contact(value: Json): Contact {
+  const fields = record(value);
+  const relation = fields["relation"];
+  if (
+    relation !== "friend" &&
+    relation !== "incoming" &&
+    relation !== "outgoing" &&
+    relation !== "blocked"
+  ) {
+    throw invalid();
+  }
+  return {
+    ...identity(fields),
+    relation,
+    bots: list(fields["bots"] ?? null, 64).map((value) => {
+      const bot = record(value);
+      return {
+        id: id(bot["id"]),
+        name: text(bot["name"]),
+        allow_bots: flag(bot["allow_bots"]),
+      };
+    }),
+    sharing: list(fields["sharing"] ?? null, 64).map((value) => {
+      const grant = record(value);
+      return {
+        bot_id: id(grant["bot_id"]),
+        allow_bots: flag(grant["allow_bots"]),
+        rules: text(grant["rules"]),
+      };
+    }),
+  };
+}
+
+const ACCOUNTS = "/api/accounts";
+const SOCIAL = "/api/social";
+
+export async function accounts(
+  key: string,
+  etag: string | null,
+): Promise<Snapshot<Accounts> | null> {
+  // Up to 16 members, each with a 96 KiB avatar, and the caller.
+  const reply = await requestIfChanged(ACCOUNTS, key, etag, 2 << 20, READ_MS);
+  if (reply === null) return null;
+  const fields = record(reply.value);
+  return {
+    etag: reply.etag,
+    data: {
+      me: user(fields["me"] ?? null),
+      members: list(fields["members"] ?? null, 16).map(user),
+      can_invite: flag(fields["can_invite"]),
+    },
+  };
+}
+
+export async function contacts(
+  key: string,
+  etag: string | null,
+): Promise<Snapshot<Contact[]> | null> {
+  // 15 contacts with avatars and up to 64 JSON-escaped 4 KiB grants each.
+  const reply = await requestIfChanged(SOCIAL, key, etag, 32 << 20, READ_MS);
+  if (reply === null) return null;
+  return {
+    etag: reply.etag,
+    data: list(record(reply.value)["contacts"] ?? null, 15).map(contact),
+  };
+}
+
+export async function changeAccount(
+  key: string,
+  action: AccountAction,
+): Promise<{ token?: string }> {
+  const reply = record(
+    await request("POST", ACCOUNTS, key, action, undefined, 125_000),
+  );
+  if (action.op !== "invite" && action.op !== "pair") return {};
+  const token = text(reply["token"]);
+  if (!/^[a-f0-9]{64}$/.test(token)) throw invalid();
+  return { token };
+}
+
+export function changeContacts(
+  key: string,
+  action: Extract<SocialAction, { op: "chat" }>,
+): Promise<string>;
+export function changeContacts(
+  key: string,
+  action: SocialAction,
+): Promise<string | null>;
+export async function changeContacts(
+  key: string,
+  action: SocialAction,
+): Promise<string | null> {
+  const reply = record(
+    await request("POST", SOCIAL, key, action, undefined, 30_000),
+  );
+  return action.op === "chat" ? identifier(reply["room"]) : null;
+}
+
+export function directoryProblem(
+  error: unknown,
+  action: AccountAction | SocialAction,
+): string {
+  switch (error instanceof RequestError ? error.status : 0) {
+    case 409:
+      if (action.op === "invite" || action.op === "update")
+        return "That username is unavailable. Try another one.";
+      if (action.op === "request")
+        return "You already have a connection or a pending request.";
+      return "This changed on another device. Refresh and try again.";
+    case 429:
+      return "Limit reached. Wait a moment before trying again.";
+    case 400:
+    case 403:
+    case 404:
+      if (action.op === "request")
+        return "Could not send the request. Check the username.";
+      if (action.op === "chat")
+        return "Check that everyone is friends and each bot is shared with everyone in the chat.";
+      return "The engine refused this change. Check the details and your permissions.";
+    default:
+      return "Could not confirm this change. Refresh before trying again.";
+  }
 }
 
 /** The engine contacts the host. Never follow an invite or send it a device key. */

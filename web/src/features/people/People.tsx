@@ -1,260 +1,265 @@
-import { ChevronLeft, ChevronRight, LockKeyhole, Users } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { ChevronLeft, LockKeyhole, Users } from "lucide-react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
-import {
-  Badge,
-  Button,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from "../../ui";
-import type { Bot, Engine } from "../connection";
-import { botLabels, displayLabels } from "../labels";
+import { Badge, Button, cn } from "../../ui";
 import { PlainText } from "../chat/PlainText";
+import type { Bot, Engine } from "../connection";
+import { botLabels } from "../labels";
+import { currentRoute, navigate } from "../shell/navigation";
 import {
+  accounts,
+  changeAccount,
+  changeContacts,
+  contacts,
+  directoryProblem,
   load,
   post,
   problem,
-  reminders,
-  type Reminder,
-  type Snapshot,
 } from "./api";
-import { ProfileForm, RoomForm } from "./Forms";
+import { Contacts } from "./Contacts";
+import { Delegation } from "./Delegation";
+import { RoomForm } from "./Forms";
+import { Inbox } from "./Inbox";
 import { Room } from "./Room";
-import type { Action, People, Result, Submit } from "./types";
+import { useThreads, type SharedThread } from "./threads";
+import type { Action, People, PeopleApi, Result, Submit } from "./types";
 import { usePoll } from "./usePoll";
 
-interface Opening {
+const HOME = "people";
+const OTHER = "people/other";
+const CREATE = "people/create";
+const JOIN = "people/join";
+
+function show(page: string) {
+  navigate("chat", page);
+}
+
+export function openThread(id: string) {
+  show(`shared/${id}`);
+}
+
+interface PeopleView {
+  active: boolean;
   room: string | null;
-  opener: HTMLElement;
+  route: string | null;
+  threads: SharedThread[];
+  busy: boolean;
+  run: (action: Action) => Promise<Result>;
+  submit: Submit;
+  chat: (user: string, bot: number, via: number) => Promise<string>;
+  api: PeopleApi | null;
+  data: People | null;
+  entry: ReactNode;
+  notice: ReactNode;
+  review: (id: string) => void;
+  inbox: boolean;
 }
 
-/** Nothing about the request enters the local chat's event log or composer. */
-export function usePeople(engine: Engine, direct: Bot | null) {
-  const { key, bots } = engine;
-  const online = engine.status === "online";
-  const [pairing, setPairing] = useState(key);
-  const [pending, setPending] = useState<Reminder[]>([]);
-  const [opening, setOpening] = useState<Opening | null>(null);
-  if (pairing !== key) {
-    setPairing(key);
-    setOpening(null);
-    setPending([]);
-  }
-  const read = useCallback(() => reminders(key), [key]);
-  const accept = useCallback((next: Reminder[]) => {
-    setPending((before) =>
-      before.length === next.length &&
-      before.every(
-        ({ room, bot_id }, i) =>
-          next[i]?.room === room && next[i].bot_id === bot_id,
-      )
-        ? before
-        : next,
-    );
-  }, []);
-  usePoll(online && opening === null, 20_000, read, accept);
-  const reminder =
-    direct === null
-      ? undefined
-      : pending.find(({ bot_id }) => bot_id === direct.id);
-  return {
-    entry: (
-      <>
-        <Button
-          variant="ghost"
-          aria-haspopup="dialog"
-          className="w-full justify-start px-2 text-base text-foreground"
-          onClick={(event) => {
-            setOpening({ room: null, opener: event.currentTarget });
-          }}
-        >
-          <Users aria-hidden="true" className="size-4" />
-          People{" "}
-          {pending.length > 0 ? (
-            <Badge className="ml-auto" variant="waiting">
-              {pending.length} pending
-            </Badge>
-          ) : null}
-        </Button>
-        {opening === null ? null : (
-          <Dialog
-            key={key}
-            open
-            onOpenChange={(next) => {
-              if (!next) setOpening(null);
-            }}
-          >
-            <Panel
-              deviceKey={key}
-              online={online}
-              bots={bots}
-              opening={opening}
-            />
-          </Dialog>
-        )}
-      </>
-    ),
-    notice:
-      direct !== null && reminder !== undefined ? (
-        <Button
-          variant="secondary"
-          size="sm"
-          aria-haspopup="dialog"
-          className="mx-3 mt-2 min-w-0"
-          onClick={(event) => {
-            setOpening({ room: reminder.room, opener: event.currentTarget });
-          }}
-        >
-          <LockKeyhole aria-hidden="true" className="size-4 shrink-0" />
-          <span className="truncate">
-            {botLabels(bots).get(direct.id) ?? direct.name}
-          </span>{" "}
-          has a private question
-          <ChevronRight aria-hidden="true" className="size-4 shrink-0" />
-        </Button>
-      ) : null,
-  };
-}
-
-type Page =
-  "home" | "profile" | "create" | "join" | { room: string; inbox: boolean };
-
-function Panel({
-  deviceKey,
-  online,
-  bots,
-  opening,
-}: {
-  readonly deviceKey: string;
-  readonly online: boolean;
-  readonly bots: readonly Bot[];
-  readonly opening: Opening;
-}) {
-  const [page, setPage] = useState<Page>(
-    opening.room === null ? "home" : { room: opening.room, inbox: true },
-  );
-  const [data, setData] = useState<People | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [error, setError] = useState("");
+/** The workspace, and thus all account data, is keyed by the pairing. No
+ * shared message or private request enters a bot's event log or composer. */
+export function usePeople(engine: Engine, route: string | null): PeopleView {
+  const { key } = engine;
+  const preview =
+    import.meta.env.DEV && window.location.hash === "#design-preview-app";
+  const online = engine.status === "online" && !preview;
+  const opened = /^shared\/([a-f0-9]{32})$/.exec(route ?? "")?.[1] ?? null;
+  const directory =
+    route === HOME || route === OTHER || route === CREATE || route === JOIN;
+  // Behind the list on a phone keep the draft, but stop marking messages read.
+  const [selected, setSelected] = useState(opened);
+  const room = route === "list" ? selected : opened;
+  if (selected !== room) setSelected(room);
+  const [inbox, setInbox] = useState<string | null>(null);
+  const active = directory || opened !== null;
+  const rooms = usePoll(key, online, active, load);
+  const users = usePoll(key, online, directory, accounts);
+  const social = usePoll(key, online, directory, contacts);
+  const threads = useThreads(rooms.data, social.data, opened);
   const [working, setWorking] = useState(false);
-  // A validator never survives the dialog (or a change of pairing).
-  const etag = useRef<string | null>(null);
-  const read = useCallback(() => load(deviceKey, etag.current), [deviceKey]);
-  const loaded = useCallback((reply: Snapshot | null) => {
-    if (reply !== null) {
-      etag.current = reply.etag;
-      setData(reply.people);
-    }
-    setFailed(false);
+  const [error, setError] = useState("");
+  const [page, setPage] = useState(route);
+  if (page !== route) {
+    setPage(route);
+    setError("");
+    if (room !== inbox) setInbox(null);
+  }
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
   }, []);
-  const unavailable = useCallback(() => {
-    setFailed(true);
-  }, []);
-  const refresh = usePoll(online, 3_000, read, loaded, unavailable);
+  const isMounted = () => mounted.current;
   const busy = working || !online;
-  const show = (next: Page) => {
+  const refresh = async () => {
     setError("");
-    setPage(next);
+    await Promise.all([rooms.refresh(), users.refresh(), social.refresh()]);
   };
-  const perform = async (action: Action): Promise<Result> => {
-    setWorking(true);
+  // A late reply must not take over a page or pairing opened in the meantime.
+  const change = async <T,>(
+    write: () => Promise<T>,
+    explain: (reason: unknown) => string,
+    done?: (result: T) => void,
+  ): Promise<T> => {
+    if (!isMounted() || !online) throw new Error("Disconnected");
+    const source = currentRoute().chat;
     setError("");
+    setWorking(true);
     try {
-      const result = await post(deviceKey, action);
-      if (action.op !== "preview" && action.op !== "invite") await refresh();
-      if (result.room !== undefined) show({ room: result.room, inbox: false });
-      if (action.op === "profile") show("home");
+      const result = await write();
+      if (isMounted() && currentRoute().chat === source) done?.(result);
       return result;
+    } catch (reason) {
+      if (isMounted() && currentRoute().chat === source)
+        setError(explain(reason));
+      throw reason;
     } finally {
       setWorking(false);
     }
   };
+  const run = (action: Action) =>
+    change(
+      async () => {
+        const reply = await post(key, action);
+        if (action.op !== "preview" && action.op !== "invite")
+          await rooms.refresh();
+        return reply;
+      },
+      (reason) => problem(reason, action),
+      ({ room }) => {
+        if (room !== undefined) openThread(room);
+      },
+    );
   const submit: Submit = (action, done) => {
-    perform(action).then(done, (reason: unknown) => {
-      setError(problem(reason, action));
-    });
+    // Errors are already announced by change; leave the form intact.
+    run(action).then(done, () => undefined);
   };
-  const run = async (action: Action) => {
-    try {
-      return await perform(action);
-    } catch (reason) {
-      setError(problem(reason, action));
-      throw reason;
-    }
-  };
-  const local =
-    typeof page === "string"
-      ? undefined
-      : data?.rooms.find(({ room }) => room.id === page.room);
-  const title =
-    typeof page !== "string"
-      ? (local?.room.title ?? "Shared room")
+  const api: PeopleApi | null =
+    users.data === null || social.data === null
+      ? null
       : {
-          home: "People",
-          profile: "Edit profile",
-          create: "Create room",
-          join: "Join room",
-        }[page];
-  return (
-    <DialogContent
-      closeLabel="Close People"
-      onCloseAutoFocus={(event) => {
-        event.preventDefault();
-        opening.opener.focus({ preventScroll: true });
-      }}
-      className="
-        h-full max-h-full gap-0 overflow-hidden bg-background p-0
-        sm:w-full
-        md:h-5/6 md:w-5/6
-        lg:w-2/3
-        xl:w-1/2
-      "
-    >
-      <div className="flex min-h-16 shrink-0 items-center gap-2 pr-16 pl-4">
-        {page === "home" ? (
-          <Users aria-hidden="true" className="size-5 shrink-0" />
-        ) : (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Back to People"
-            disabled={working}
-            onClick={() => {
-              show("home");
-            }}
-          >
-            <ChevronLeft aria-hidden="true" className="size-5" />
-          </Button>
+          accounts: users.data,
+          contacts: social.data,
+          busy,
+          account: (action) =>
+            change(
+              async () => {
+                const reply = await changeAccount(key, action);
+                if (action.op === "suspend") await refresh();
+                else if (action.op === "update")
+                  await Promise.all([users.refresh(), rooms.refresh()]);
+                else if (action.op !== "pair") await users.refresh();
+                return reply;
+              },
+              (reason) => directoryProblem(reason, action),
+            ),
+          social: async (action) => {
+            await change(
+              async () => {
+                const id = await changeContacts(key, action);
+                if (action.op === "chat") await rooms.refresh();
+                else if (
+                  action.op === "share" ||
+                  action.op === "block" ||
+                  action.op === "remove"
+                ) {
+                  await Promise.all([social.refresh(), rooms.refresh()]);
+                } else await social.refresh();
+                return id;
+              },
+              (reason) => directoryProblem(reason, action),
+              (id) => {
+                if (id !== null) openThread(id);
+              },
+            );
+          },
+        };
+  const chat = (user: string, bot_id: number, via: number) => {
+    const action = {
+      op: "chat",
+      members: [{ user, bot_id }],
+      bot_id: via,
+      title: "",
+    } as const;
+    return change(
+      () => changeContacts(key, action),
+      (reason) => directoryProblem(reason, action),
+    );
+  };
+  const pending =
+    (rooms.data?.pending.length ?? 0) +
+    (social.data?.filter(({ relation }) => relation === "incoming").length ??
+      0);
+  const failed = route === HOME ? users.failed || social.failed : rooms.failed;
+  const notice =
+    error ||
+    (active && !online
+      ? preview
+        ? "People is unavailable in the design preview."
+        : "Offline. Reconnect to update People."
+      : active && failed
+        ? "Could not refresh People. Details may be out of date."
+        : "");
+  return {
+    active,
+    room,
+    route,
+    threads,
+    busy,
+    run,
+    submit,
+    chat,
+    api,
+    inbox: inbox !== null && inbox === room,
+    review: (id) => {
+      setInbox(id);
+      openThread(id);
+    },
+    data: rooms.data,
+    entry: (
+      <Button
+        variant="ghost"
+        aria-current={directory ? "page" : undefined}
+        className={cn(
+          "w-full justify-start px-2 text-base text-foreground",
+          directory && "bg-selected",
         )}
-        <DialogTitle className="min-w-0 truncate">
-          <bdi>
-            <PlainText text={title} strict />
-          </bdi>
-        </DialogTitle>
-        <DialogDescription className="sr-only">
-          Shared rooms with people on other engines and their bots.
-        </DialogDescription>
-      </div>
-      {!online || failed || error !== "" ? (
+        onClick={() => {
+          show(HOME);
+        }}
+      >
+        <Users aria-hidden="true" className="size-4" />
+        People{" "}
+        {pending > 0 ? (
+          <Badge className="ml-auto" variant="waiting">
+            {pending} pending
+          </Badge>
+        ) : null}
+      </Button>
+    ),
+    notice:
+      notice === "" ? null : (
         <div
           role="alert"
-          className="
-            mx-3 mb-2 flex shrink-0 flex-wrap items-center gap-2 rounded-lg
-            bg-destructive/10 p-2 text-sm text-destructive
-          "
+          className={cn(
+            "mx-3 my-2 flex shrink-0 flex-wrap items-center gap-2 rounded-lg",
+            "bg-destructive/10 p-2 text-sm text-destructive",
+          )}
         >
-          {!online
-            ? "Offline. Reconnect to update People."
-            : error || "Could not refresh People. Rooms may be out of date."}
+          {notice}
           {online ? (
             <Button
               size="sm"
               variant="secondary"
               disabled={working}
               onClick={() => {
-                setError("");
                 void refresh();
               }}
             >
@@ -262,171 +267,228 @@ function Panel({
             </Button>
           ) : null}
         </div>
-      ) : working ? (
-        <p role="status" className="px-4 text-sm text-muted-foreground">
-          Working…
-        </p>
-      ) : null}
-      {data === null ? (
-        online && !failed ? (
-          <p role="status" className="p-4 text-muted-foreground">
-            Loading People…
-          </p>
-        ) : null
-      ) : typeof page === "object" ? (
-        local === undefined ? (
-          <p className="p-4">This room is not available.</p>
-        ) : (
-          <Room
-            key={local.room.id}
-            local={local}
-            pending={data.pending.filter(({ room }) => room === page.room)}
-            run={run}
-            submit={submit}
-            busy={busy}
-            inbox={page.inbox}
-          />
-        )
-      ) : (
-        <div
-          key={page}
-          className="
-            flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto
-            overscroll-contain px-4 pb-6
-          "
-        >
-          {data.profile === null || page === "profile" ? (
-            <ProfileForm profile={data.profile} submit={submit} busy={busy} />
-          ) : page === "home" ? (
-            <Directory people={data} name={data.profile.name} show={show} />
-          ) : (
-            <RoomForm
-              key={data.profile.name}
-              mode={page}
-              bots={bots}
-              profile={data.profile}
-              submit={submit}
-              busy={busy}
-            />
-          )}
-        </div>
+      ),
+  };
+}
+
+export function PrivateRequests({
+  people,
+  bot,
+  bots,
+}: {
+  readonly people: PeopleView;
+  readonly bot: Bot;
+  readonly bots: readonly Bot[];
+}) {
+  const { data, api, busy, run, chat } = people;
+  const waiting = useMemo(
+    () =>
+      data?.rooms.filter(
+        (local) =>
+          local.bot_id === bot.id &&
+          data.pending.some(({ room }) => room === local.room.id),
+      ),
+    [bot.id, data],
+  );
+  const name = useMemo(
+    () => botLabels(bots).get(bot.id) ?? bot.name,
+    [bots, bot.id, bot.name],
+  );
+  if (data === null || waiting === undefined) return null;
+  return (
+    <div
+      className="
+        flex max-h-1/2 shrink-0 flex-col gap-2 overflow-y-auto
+        overscroll-contain px-3
+        empty:hidden
+      "
+    >
+      {waiting.map((local) => (
+        <Inbox
+          key={local.room.id}
+          local={local}
+          pending={data.pending}
+          run={run}
+          busy={busy}
+        />
+      ))}
+      {api === null ? null : (
+        <Delegation
+          botId={bot.id}
+          botName={name}
+          rooms={data.rooms}
+          contacts={api.contacts}
+          busy={busy}
+          run={run}
+          chat={chat}
+        />
       )}
-    </DialogContent>
+    </div>
   );
 }
 
-function Directory({
+export function PeoplePane({
   people,
-  name,
-  show,
+  engine,
+  navigation,
+  onBot,
 }: {
-  readonly people: People;
-  readonly name: string;
-  readonly show: (page: Page) => void;
+  readonly people: PeopleView;
+  readonly engine: Engine;
+  readonly navigation: ReactNode;
+  readonly onBot: (id: number) => void;
 }) {
-  const rooms = people.rooms.map(({ room }) => room);
-  const labels = displayLabels(rooms, ({ title }) => title);
-  const counts = new Map<string, number>();
-  for (const { room } of people.pending)
-    counts.set(room, (counts.get(room) ?? 0) + 1);
+  const { api, data, route, room, threads, submit, run, busy } = people;
+  const local = data?.rooms.find((local) => local.room.id === room);
+  const thread = threads.find((thread) => thread.id === room);
+  const external = route === CREATE || route === JOIN;
+  const title =
+    room !== null
+      ? (thread?.title ?? "Shared chat")
+      : route === HOME
+        ? "People"
+        : route === OTHER
+          ? "Other engines"
+          : route === CREATE
+            ? "Create room"
+            : "Join room";
   return (
-    <>
-      <div className="flex items-center gap-2">
-        <p className="min-w-0 flex-1 wrap-anywhere">
-          Your profile ·{" "}
+    <section aria-label={title} className="flex min-h-0 flex-1 flex-col">
+      <div
+        className={cn(
+          "flex min-h-16 shrink-0 items-center gap-2",
+          "px-4 titlebar-pt-1",
+        )}
+      >
+        {navigation}
+        {external || route === OTHER ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={external ? "Back to other engines" : "Back to People"}
+            onClick={() => {
+              show(external ? OTHER : HOME);
+            }}
+          >
+            <ChevronLeft aria-hidden="true" className="size-5" />
+          </Button>
+        ) : (
+          <Users aria-hidden="true" className="size-5 shrink-0" />
+        )}
+        <h2 className="min-w-0 truncate text-lg font-semibold">
           <bdi>
-            <PlainText text={name} strict />
+            <PlainText text={title} strict />
           </bdi>
-        </p>
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => {
-            show("profile");
-          }}
-        >
-          Edit profile
-        </Button>
+        </h2>
       </div>
-      <div className="flex flex-wrap gap-2">
-        <Button
-          onClick={() => {
-            show("create");
-          }}
-        >
-          Create room
-        </Button>
-        <Button
-          variant="secondary"
-          onClick={() => {
-            show("join");
-          }}
-        >
-          Join room
-        </Button>
-      </div>
-      {rooms.length === 0 ? (
-        <p className="text-muted-foreground">
-          Invite a friend with their own croffle engine, or join with their
-          one-use invite.
-        </p>
+      {people.notice}
+      {room !== null ? (
+        data === null ? null : local === undefined ? (
+          <p className="p-4">This chat is not available.</p>
+        ) : (
+          <Room
+            key={room}
+            local={local}
+            pending={data.pending.filter((item) => item.room === room)}
+            run={run}
+            submit={submit}
+            busy={busy}
+            inbox={people.inbox}
+          />
+        )
       ) : (
-        <div className="flex flex-col gap-2">
-          <h3 className="text-base font-semibold">Shared rooms</h3>
-          {rooms.map(({ id, members, status }) => (
-            <div
-              key={id}
-              className="
-                flex flex-wrap items-center gap-1 rounded-xl bg-surface-raised
-                px-2 py-1
-              "
-            >
-              <Button
-                variant="ghost"
-                className="
-                  min-w-0 flex-1 flex-col items-start gap-1 px-2 py-2
-                  text-foreground
-                "
-                onClick={() => {
-                  show({ room: id, inbox: false });
-                }}
-              >
-                <span className="max-w-full truncate">
-                  <bdi>
-                    <PlainText text={labels.get(id) ?? ""} strict />
-                  </bdi>
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  {status === "open"
-                    ? "Inviting"
-                    : status === "active"
-                      ? "Active"
-                      : "Closed"}{" "}
-                  · {members.length}{" "}
-                  {members.length === 1 ? "person" : "people"}
-                </span>
-              </Button>
-              {counts.has(id) ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    show({ room: id, inbox: true });
-                  }}
-                >
-                  <LockKeyhole aria-hidden="true" className="size-4" /> Private
-                  inbox ({counts.get(id)})
-                </Button>
-              ) : null}
-            </div>
-          ))}
-          {rooms.filter(({ status }) => status === "closed").length === 32 ? (
-            <p className="text-sm text-muted-foreground">
-              Only the latest 32 closed rooms are shown.
-            </p>
-          ) : null}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <div
+            className="
+              mx-auto flex w-full thread-width flex-col gap-4 px-4 pb-6
+            "
+          >
+            {route === HOME ? (
+              <>
+                {threads
+                  .filter((thread) => thread.pending)
+                  .map(({ id, title }) => (
+                    <Button
+                      key={id}
+                      variant="secondary"
+                      className="justify-start"
+                      onClick={() => {
+                        people.review(id);
+                      }}
+                    >
+                      <LockKeyhole aria-hidden="true" className="size-4" />
+                      <span className="truncate">
+                        Private request · {title}
+                      </span>
+                    </Button>
+                  ))}
+                {api === null ? (
+                  data !== null && people.notice !== null ? (
+                    <Button
+                      variant="secondary"
+                      onClick={() => {
+                        show(OTHER);
+                      }}
+                    >
+                      Other engines
+                    </Button>
+                  ) : null
+                ) : (
+                  <Contacts
+                    key={api.accounts.me.id}
+                    api={api}
+                    bots={engine.bots}
+                    onBot={onBot}
+                    onPair={engine.pair}
+                    onExternal={() => {
+                      show(OTHER);
+                    }}
+                  />
+                )}
+              </>
+            ) : route === OTHER ? (
+              <>
+                <p className="text-muted-foreground">
+                  Invite someone with their own croffle engine, or join with a
+                  one-use invite. Your rooms appear in Chats.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    onClick={() => {
+                      show(CREATE);
+                    }}
+                  >
+                    Create room
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      show(JOIN);
+                    }}
+                  >
+                    Join room
+                  </Button>
+                </div>
+              </>
+            ) : data === null ? null : (
+              <RoomForm
+                key={data.profile.name}
+                mode={route === CREATE ? "create" : "join"}
+                bots={engine.bots}
+                profile={data.profile}
+                submit={submit}
+                busy={busy}
+              />
+            )}
+          </div>
         </div>
       )}
-    </>
+      {people.notice === null &&
+      (route === HOME ? api === null : data === null) ? (
+        <p role="status" className="p-4 text-muted-foreground">
+          Loading People…
+        </p>
+      ) : null}
+    </section>
   );
 }

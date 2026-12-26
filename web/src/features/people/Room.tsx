@@ -1,4 +1,4 @@
-import { Copy, LockKeyhole } from "lucide-react";
+import { Copy, LockKeyhole, Users } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { Badge, Button, Input, Textarea } from "../../ui";
@@ -154,13 +154,14 @@ function Sharing({ local, busy, submit }: Controls) {
       <label className="flex w-full flex-col gap-2">
         <span className="font-semibold">Sharing instructions</span>
         <span className="text-sm text-muted-foreground">
-          Private to your engine and AI provider. Tell your bot which
-          conclusions it can share with everyone in this room. Instructions
-          guide the AI but cannot guarantee privacy.
+          Tell your bot what it can share with everyone in this chat. Your AI
+          provider sees these instructions, not the other members.{" "}
+          {local.local ? "Your rules for each friend still apply. " : ""}
+          Instructions guide the AI but cannot guarantee privacy.
         </span>
         <Textarea
           rows={3}
-          maxLength={4096}
+          maxLength={4097}
           placeholder="You can share when I’m free, but not what’s on my calendar. Ask before making plans."
           value={rules}
           disabled={busy}
@@ -262,8 +263,6 @@ function CloseRoom({ local, busy, submit }: Controls) {
   );
 }
 
-type Tab = "chat" | "inbox" | "sharing";
-
 export function Room({
   inbox,
   submit,
@@ -271,106 +270,66 @@ export function Room({
 }: RoomProps & { readonly inbox: boolean; readonly submit: Submit }) {
   const { local, pending, busy } = props;
   const { room } = local;
-  const [selected, setSelected] = useState<Tab>(inbox ? "inbox" : "chat");
+  const [details, setDetails] = useState(false);
+  const [review, setReview] = useState(inbox);
   const controls = { local, busy, submit };
-  const open = room.status === "open";
-  const active = room.status === "active";
+  if (room.status === "open") {
+    return (
+      <div
+        className="
+          flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain
+          px-4 pb-4
+        "
+      >
+        <Lobby {...controls} />
+        <CloseRoom {...controls} />
+      </div>
+    );
+  }
   const bot = room.members.find(({ id }) => id === local.me)?.bot;
-  const tab = active ? selected : "chat";
+  const requests = pending.filter((item) => item.room === room.id).length;
   return (
-    <>
-      {active ? (
-        <div
-          role="group"
-          aria-label="Room views"
-          className="flex shrink-0 flex-wrap items-center gap-1 px-3 pb-2"
-        >
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-pressed={tab === "chat"}
-            onClick={() => {
-              setSelected("chat");
-            }}
-          >
-            Chat
-          </Button>
-          {bot ? (
+    <Conversation {...props}>
+      {room.status === "active" ? (
+        <>
+          <div className="flex flex-wrap items-center gap-1">
             <Button
               variant="ghost"
               size="sm"
-              aria-pressed={tab === "inbox"}
+              aria-expanded={details}
               onClick={() => {
-                setSelected("inbox");
+                setDetails(!details);
               }}
             >
-              <LockKeyhole aria-hidden="true" className="size-4" /> Inbox
-              {pending.length ? ` (${String(pending.length)})` : ""}
+              <Users aria-hidden="true" className="size-4" />
+              {bot ? "Members & sharing" : "Chat details"}
             </Button>
-          ) : null}
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-pressed={tab === "sharing"}
-            onClick={() => {
-              setSelected("sharing");
-            }}
-          >
-            Sharing
-          </Button>
-        </div>
-      ) : null}
-      {open ? (
-        <div
-          className="
-            flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto
-            overscroll-contain px-4 pb-4
-          "
-        >
-          <Lobby {...controls} />
-          <CloseRoom {...controls} />
-        </div>
-      ) : (
-        <>
-          <div hidden={tab !== "chat"} className="flex min-h-0 flex-1 flex-col">
-            <Conversation {...props} />
+            {bot && requests > 0 ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                aria-expanded={review}
+                onClick={() => {
+                  setReview(!review);
+                }}
+              >
+                <LockKeyhole aria-hidden="true" className="size-4" />
+                Private requests ({requests})
+              </Button>
+            ) : null}
           </div>
-          {active && bot ? (
-            <div
-              hidden={tab !== "inbox"}
-              className="
-                flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto
-                overscroll-contain px-4 pb-4
-              "
-            >
-              <h3 className="font-semibold wrap-anywhere">
-                Private inbox ·{" "}
-                <bdi>
-                  <PlainText text={bot} strict />
-                </bdi>
-              </h3>
-              <p className="text-sm text-muted-foreground">
-                Only your paired devices can see these questions from your bot.
-                Replies go to the entire room.
-              </p>
+          {review && requests > 0 && bot ? (
+            <div className="py-2">
               <Inbox {...props} />
             </div>
           ) : null}
-          {active ? (
-            <div
-              hidden={tab !== "sharing"}
-              className="
-                flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto
-                overscroll-contain px-4 pb-4
-              "
-            >
-              <Members local={local} />
-              {bot ? <Sharing {...controls} /> : null}
-              <CloseRoom {...controls} />
-            </div>
-          ) : null}
+          <div hidden={!details} className="flex flex-col gap-4 py-3">
+            <Members local={local} />
+            {bot ? <Sharing {...controls} /> : null}
+            <CloseRoom {...controls} />
+          </div>
         </>
-      )}
-    </>
+      ) : null}
+    </Conversation>
   );
 }

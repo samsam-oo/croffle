@@ -1,22 +1,11 @@
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-import {
-  Button,
-  Checkbox,
-  cn,
-  composes,
-  SettingsSelect,
-  Textarea,
-} from "../../ui";
+import { Button, Checkbox, cn, SettingsSelect } from "../../ui";
+import { BotAvatar } from "../bots/BotAvatar";
 import { PlainText } from "../chat/PlainText";
 import { reveal } from "../chat/text";
-import {
-  bytes,
-  memberLabel,
-  type Local,
-  type Message,
-  type RoomProps,
-} from "./types";
+import { MessageField } from "./MessageField";
+import { memberLabel, type Local, type Message, type RoomProps } from "./types";
 
 // Polling replaces the snapshot, not the text of existing posts.
 const PostText = memo(PlainText);
@@ -127,7 +116,7 @@ function Offer({
   );
 }
 
-function Waiting({
+export function Waiting({
   local,
   run,
   busy,
@@ -170,15 +159,7 @@ function Waiting({
 }
 
 /** Each chain has one question. Follow immutable reply links, not the latest offer. */
-function Timeline({ local, run, busy }: Controls) {
-  const { messages, status } = local.room;
-  const log = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
-  useLayoutEffect(() => {
-    const list = log.current;
-    if (list !== null && following.current) list.scrollTop = list.scrollHeight;
-  }, [messages.length]);
-
+export function threads(messages: readonly Message[]) {
   const questions = new Map<string, Message>();
   const answered = new Set<string>();
   for (const message of messages) {
@@ -190,6 +171,19 @@ function Timeline({ local, run, busy }: Controls) {
       questions.set(message.id, message);
     }
   }
+  return { questions, answered };
+}
+
+function Timeline({ local, run, busy }: Controls) {
+  const { messages, status } = local.room;
+  const log = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  useLayoutEffect(() => {
+    const list = log.current;
+    if (list !== null && following.current) list.scrollTop = list.scrollHeight;
+  }, [messages.length]);
+
+  const { questions, answered } = threads(messages);
   return (
     <div
       ref={log}
@@ -207,12 +201,19 @@ function Timeline({ local, run, busy }: Controls) {
     >
       {messages.length === 0 && status === "active" ? (
         <p className="m-auto text-center text-sm text-muted-foreground">
-          Send the first message to everyone.
+          {local.room.members.some(
+            (member) => member.id !== local.me && member.bot !== null,
+          )
+            ? "Message everyone or ask a bot. Everyone sees the conversation."
+            : "Send the first message to everyone."}
         </p>
       ) : null}
       {messages.map((message) => {
         const mine = message.author === local.me && !message.via_bot;
         const question = questions.get(message.id);
+        const bot = message.via_bot
+          ? local.room.members.find(({ id }) => id === message.author)?.bot
+          : null;
         return (
           <article
             key={message.id}
@@ -221,20 +222,28 @@ function Timeline({ local, run, busy }: Controls) {
               mine ? "items-end self-end" : "items-start self-start",
             )}
           >
-            <p className="text-xs font-medium text-muted-foreground">
-              {message.via_bot ? null : "Person · "}
-              <Speaker
-                local={local}
-                author={message.author}
-                bot={message.via_bot}
-              />
-              {message.target === null ? null : (
-                <>
-                  {" "}
-                  → <Speaker local={local} author={message.target} bot />
-                </>
-              )}
-            </p>
+            <div
+              className="
+                flex items-center gap-2 text-xs font-medium
+                text-muted-foreground
+              "
+            >
+              {bot ? <BotAvatar name={bot} size="sm" /> : null}
+              <p>
+                {message.via_bot ? null : "Person · "}
+                <Speaker
+                  local={local}
+                  author={message.author}
+                  bot={message.via_bot}
+                />
+                {message.target === null ? null : (
+                  <>
+                    {" "}
+                    → <Speaker local={local} author={message.target} bot />
+                  </>
+                )}
+              </p>
+            </div>
             {question !== undefined && message.reply_to !== null ? (
               <blockquote
                 className="
@@ -282,7 +291,7 @@ function Timeline({ local, run, busy }: Controls) {
 }
 
 /** Labels in the select and checkbox are strings, not React nodes. */
-function label(name: string) {
+export function label(name: string) {
   return reveal(name, true)
     .map((part) => (part.hidden ? part.code : part.text))
     .join("");
@@ -294,43 +303,18 @@ function Composer({ local, run, busy }: Controls) {
   const bots = members.filter(
     (member) => member.id !== local.me && member.bot !== null,
   );
-  const [target, setTarget] = useState("");
-  const [viaBot, setViaBot] = useState(false);
-  // A private brief must never become a human post when switching senders.
-  const [message, setMessage] = useState("");
-  const [brief, setBrief] = useState("");
-  const [sending, setSending] = useState(false);
-  const compositionEnd = useRef(Number.NEGATIVE_INFINITY);
-  const text = viaBot ? brief : message;
-  const long = bytes(text) > 4096;
-  const locked = busy || sending;
-  const disabled = locked || long || text.trim() === "";
+  // A same-engine chat opened with a friend's bot is already addressed to it.
+  // In a multi-bot group no single recipient is implied.
+  const initial = local.local && bots.length === 1 ? bots[0] : undefined;
+  const [target, setTarget] = useState(initial?.id ?? "");
+  const [delegate, setDelegate] = useState(Boolean(own && initial?.allow_bots));
   const recipient = bots.find((member) => member.id === target);
+  const viaBot = delegate && Boolean(own && recipient?.allow_bots);
   const field = viaBot
     ? "Private brief"
     : target === ""
       ? "Message everyone"
       : "Question for the bot";
-
-  async function send() {
-    if (disabled) return;
-    setSending(true);
-    try {
-      await run({
-        op: "send",
-        room: id,
-        text,
-        target: target || null,
-        via_bot: viaBot,
-      });
-      if (viaBot) setBrief("");
-      else setMessage("");
-    } catch {
-      // The room shell shows the failure. Keep the text in its original field.
-    } finally {
-      setSending(false);
-    }
-  }
 
   return (
     <div className="flex max-h-2/3 shrink-0 flex-col gap-2 overflow-y-auto p-1">
@@ -338,7 +322,7 @@ function Composer({ local, run, busy }: Controls) {
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
           <SettingsSelect
             aria-label="Who should reply?"
-            disabled={locked}
+            disabled={busy}
             value={target}
             options={[
               { value: "", label: "Everyone (no bot reply)" },
@@ -349,16 +333,15 @@ function Composer({ local, run, busy }: Controls) {
             ]}
             onValueChange={(next) => {
               setTarget(next);
-              setViaBot(false);
-              setBrief("");
+              setDelegate(false);
             }}
           />
           {own && recipient?.allow_bots ? (
             <Checkbox
               checked={viaBot}
-              disabled={locked}
+              disabled={busy}
               label={`Ask through my bot, ${label(own)}`}
-              onCheckedChange={setViaBot}
+              onCheckedChange={setDelegate}
             />
           ) : null}
         </div>
@@ -366,67 +349,45 @@ function Composer({ local, run, busy }: Controls) {
       {recipient === undefined ? null : (
         <p className="text-xs text-muted-foreground">
           {viaBot
-            ? "Your bot turns this brief into a question and posts it without review. It may reveal private details."
-            : "Only the selected bot answers."}{" "}
-          Everyone sees the question.
+            ? "Give your bot a private brief. Everyone sees the question it writes."
+            : "Only this bot answers. Everyone sees the question and reply."}
         </p>
       )}
-      <div className="flex items-end gap-2">
-        <Textarea
-          key={field}
-          autoComplete="off"
-          // A truncated paste must still exceed the byte limit, not send a prefix.
-          maxLength={4097}
-          aria-label={field}
-          placeholder={field}
-          aria-invalid={long}
-          value={text}
-          readOnly={locked}
-          enterKeyHint="send"
-          onChange={(event) => {
-            (viaBot ? setBrief : setMessage)(event.currentTarget.value);
-          }}
-          onCompositionEnd={(event) => {
-            compositionEnd.current = event.timeStamp;
-          }}
-          onKeyDown={(event) => {
-            if (
-              event.key === "Enter" &&
-              !event.shiftKey &&
-              !composes(event.nativeEvent)
-            ) {
-              event.preventDefault();
-              // Safari can finish composition just before its confirming Enter.
-              if (
-                !event.repeat &&
-                event.timeStamp - compositionEnd.current > 100
-              )
-                void send();
-            }
-          }}
-        />
-        <Button
-          disabled={disabled}
-          onMouseDown={(event) => {
-            event.preventDefault();
-          }}
-          onClick={() => {
-            void send();
-          }}
-        >
-          {sending ? "Sending…" : viaBot ? "Ask via bot" : "Send"}
-        </Button>
-      </div>
-      {long ? (
-        <p role="alert" className="text-sm text-destructive">
-          Shorten this to 4,096 bytes or less.
-        </p>
-      ) : null}
+      <MessageField
+        key={viaBot ? `brief:${target}` : "public"}
+        busy={busy}
+        label={field}
+        confirmation={
+          viaBot ? (
+            <>
+              <p className="text-sm font-medium wrap-anywhere">
+                <Speaker local={local} author={local.me} bot /> will ask{" "}
+                <Speaker local={local} author={target} bot />.
+              </p>
+              <Audience local={local} />
+            </>
+          ) : undefined
+        }
+        send={(text) =>
+          run({
+            op: "send",
+            room: id,
+            text,
+            target: target || null,
+            via_bot: viaBot,
+          })
+        }
+      />
     </div>
   );
 }
 
-export function Conversation({ local, busy, run }: RoomProps) {
+export function Conversation({
+  local,
+  busy,
+  run,
+  children,
+}: RoomProps & { readonly children?: ReactNode }) {
   const { id, status } = local.room;
   if (status === "open") return null;
   return (
@@ -437,8 +398,9 @@ export function Conversation({ local, busy, run }: RoomProps) {
         sm:px-4
       "
     >
-      <div className="max-h-1/4 overflow-y-auto p-1">
+      <div className="max-h-1/2 overflow-y-auto p-1">
         <Audience local={local} />
+        {children}
       </div>
       <Timeline local={local} busy={busy} run={run} />
       {status === "active" ? (
