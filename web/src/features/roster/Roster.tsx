@@ -991,11 +991,10 @@ export function Roster({
             <ChatListOptions compact={compact} onCompactChange={setCompact} />
           </div>
         </div>
-        {/* Its own layer, so the hint of "New chat" stays under the buttons
-            above; stacked, it is narrow enough to stand beside them. */}
+        {/* Keep the "New chat" hint above chat rows but below the options menu. */}
         <div
           className="
-            relative z-base flex min-w-0 gap-2
+            relative z-sticky flex min-w-0 gap-2
             sm:max-lg:pointer-coarse:phone-stage:shrink-0
           "
         >
