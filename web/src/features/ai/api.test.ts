@@ -220,6 +220,133 @@ describe("unbound Auto step", () => {
   });
 });
 
+describe("setDefaultModel", () => {
+  /** The order the dialog shows: signed-out steps, one of them tuned. */
+  const SHOWN: api.BotAi = {
+    botId: 2,
+    steps: [
+      {
+        provider: "claude",
+        accountId: 6,
+        model: "model-b",
+        effort: "max",
+        fast: true,
+      },
+      { provider: "claude", accountId: 4, model: "", effort: "", fast: false },
+    ],
+  };
+  const SHOWN_WIRE = [
+    {
+      provider: "claude",
+      account_id: 6,
+      model: "model-b",
+      effort: "max",
+      fast: true,
+    },
+    { provider: "claude", account_id: 4, model: "" },
+  ];
+  const PICKED = { provider: "codex", account_id: 3, model: "model-a" };
+
+  it("sends the choice with the order it was made on, and answers the engine's", async () => {
+    // The engine's order is the answer, also where it is not what was shown.
+    const bodies = serve({
+      ok: true,
+      steps: [PICKED, { ...SHOWN_WIRE[0], fast: false }],
+    });
+    await expect(
+      api.setDefaultModel(KEY, SHOWN, { accountId: 3, model: "model-a" }),
+    ).resolves.toEqual({
+      botId: 2,
+      steps: [
+        { provider: "codex", accountId: 3, model: "model-a" },
+        { provider: "claude", accountId: 6, model: "model-b", effort: "max" },
+      ],
+    });
+    expect(bodies.map((body) => JSON.parse(body) as unknown)).toEqual([
+      {
+        bot_id: 2,
+        expected_steps: SHOWN_WIRE,
+        default_model: { account_id: 3, model: "model-a" },
+      },
+    ]);
+  });
+
+  it("sends the unbound step bare and Auto as an empty model", async () => {
+    const bodies = serve({ ok: true, steps: [{ ...PICKED, model: "" }] });
+    await api.setDefaultModel(
+      KEY,
+      { botId: 2, steps: [{ provider: null, accountId: null, model: "" }] },
+      { accountId: 3, model: "" },
+    );
+    expect(bodies.map((body) => JSON.parse(body) as unknown)).toEqual([
+      {
+        bot_id: 2,
+        expected_steps: [UNBOUND],
+        default_model: { account_id: 3, model: "" },
+      },
+    ]);
+  });
+
+  it.each([
+    { ok: true },
+    { ok: false, steps: [PICKED] },
+    { steps: [PICKED] },
+    { ok: true, steps: [] },
+    { ok: true, steps: [PICKED, PICKED] },
+    { ok: true, steps: [PICKED, UNBOUND] },
+    // Not the default asked for.
+    { ok: true, steps: SHOWN_WIRE },
+  ])("never takes %o for a saved order", async (reply) => {
+    serve(reply);
+    await expect(
+      api.setDefaultModel(KEY, SHOWN, { accountId: 3, model: "model-a" }),
+    ).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("passes on that the order changed meanwhile", async () => {
+    const bodies = serve({ error: "conflict" }, 409);
+    await expect(
+      api.setDefaultModel(KEY, SHOWN, { accountId: 3, model: "model-a" }),
+    ).rejects.toMatchObject({ code: "conflict", status: 409 });
+    expect(bodies).toHaveLength(1);
+  });
+
+  it("gives up on an engine that never answers after 12 seconds, asking once", async () => {
+    vi.useFakeTimers();
+    try {
+      // Fake timers do not reach the browser's own timeout signal.
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        const limit = new AbortController();
+        setTimeout(() => {
+          limit.abort();
+        }, ms);
+        return limit.signal;
+      });
+      const send = vi.fn(
+        (_path: string, init: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener("abort", () => {
+              reject(new DOMException("timed out", "TimeoutError"));
+            });
+          }),
+      );
+      vi.stubGlobal("fetch", send);
+      const failed = vi.fn();
+      api
+        .setDefaultModel(KEY, SHOWN, { accountId: 3, model: "model-a" })
+        .catch(failed);
+      await vi.advanceTimersByTimeAsync(11_999);
+      expect(failed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(failed).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 /** A synthetic model as the engine reports it. */
 function wireModel(extra: Record<string, unknown> = {}) {
   return {

@@ -14,6 +14,7 @@ import {
   record,
   request,
   text,
+  type Body,
   type Json,
 } from "../connection/http";
 import { MODEL, isEffort } from "../connection/protocol";
@@ -42,6 +43,8 @@ const MODEL_LABEL = /^[^\p{Cc}\p{Cf}]{1,128}$/u;
 const MAX_MODELS = 256;
 /** The most effort levels one model may report. */
 const MAX_EFFORTS = 32;
+/** How long setting a default model may take before it fails, in ms. */
+const DEFAULT_LIMIT_MS = 12_000;
 
 /** One signed-in CLI profile on the engine; never its credentials. */
 export interface Account {
@@ -233,13 +236,41 @@ function validOrder(steps: readonly AiStep[]): boolean {
   );
 }
 
-function botAi(value: Json): BotAi {
-  const fields = record(value);
-  const steps = list(fields["steps"] ?? null).map(step);
+function order(value: Json | undefined): AiStep[] {
+  const steps = list(value ?? null).map(step);
   if (!validOrder(steps)) {
     throw invalid();
   }
-  return { botId: id(fields["bot_id"]), steps };
+  return steps;
+}
+
+/**
+ * The order as the engine reads it: Auto effort and Fast mode off are
+ * absent, and the unbound step has neither. Throws `invalid` for an order
+ * the engine refuses.
+ */
+function wireOrder(steps: readonly AiStep[]): Body {
+  if (!validOrder(steps)) {
+    throw invalid();
+  }
+  return steps.map((entry) =>
+    entry.provider === null
+      ? { provider: null, account_id: null, model: "" }
+      : {
+          provider: entry.provider,
+          account_id: entry.accountId,
+          model: entry.model,
+          ...(entry.effort === undefined || entry.effort === ""
+            ? {}
+            : { effort: entry.effort }),
+          ...(entry.fast === true ? { fast: true } : {}),
+        },
+  );
+}
+
+function botAi(value: Json): BotAi {
+  const fields = record(value);
+  return { botId: id(fields["bot_id"]), steps: order(fields["steps"]) };
 }
 
 function modelOption(value: Json): ModelOption {
@@ -355,29 +386,48 @@ export async function removeAccount(
  * Auto step stands for no AI connected.
  */
 export async function saveBotAi(key: string, choice: BotAi): Promise<void> {
-  if (!validOrder(choice.steps)) {
-    throw invalid();
-  }
   ok(
     await request("POST", "/api/ai/settings", key, {
       bot_id: choice.botId,
-      // Auto effort and Fast mode off are absent on the wire, and the
-      // unbound step has neither.
-      steps: choice.steps.map((entry) =>
-        entry.provider === null
-          ? { provider: null, account_id: null, model: "" }
-          : {
-              provider: entry.provider,
-              account_id: entry.accountId,
-              model: entry.model,
-              ...(entry.effort === undefined || entry.effort === ""
-                ? {}
-                : { effort: entry.effort }),
-              ...(entry.fast === true ? { fast: true } : {}),
-            },
-      ),
+      steps: wireOrder(choice.steps),
     }),
   );
+}
+
+/**
+ * Makes `choice` the default of a bot no signed-in account answers, and
+ * returns its whole order as the engine saved it, the steps it had as
+ * fallbacks. `bot` is the order the choice was made on: the engine refuses
+ * with `conflict` once that changed or something answers the bot. Asks once
+ * and gives up after `DEFAULT_LIMIT_MS`; the engine may still have saved it
+ * then, or when its reply is not the order asked for.
+ */
+export async function setDefaultModel(
+  key: string,
+  bot: BotAi,
+  choice: { readonly accountId: number; readonly model: string },
+): Promise<BotAi> {
+  const reply = await request(
+    "POST",
+    "/api/ai/settings",
+    key,
+    {
+      bot_id: bot.botId,
+      expected_steps: wireOrder(bot.steps),
+      default_model: { account_id: choice.accountId, model: choice.model },
+    },
+    undefined,
+    DEFAULT_LIMIT_MS,
+  );
+  ok(reply);
+  const steps = order(record(reply)["steps"]);
+  if (
+    steps[0]?.accountId !== choice.accountId ||
+    steps[0].model !== choice.model
+  ) {
+    throw invalid();
+  }
+  return { botId: bot.botId, steps };
 }
 
 function helperModel(value: Json): HelperModel {
@@ -416,10 +466,18 @@ export async function saveHelperModel(
 export async function getModels(
   key: string,
   accountId: number,
+  limitMs?: number,
 ): Promise<ModelOption[]> {
   const entries = list(
     record(
-      await request("POST", "/api/ai/models", key, { account_id: accountId }),
+      await request(
+        "POST",
+        "/api/ai/models",
+        key,
+        { account_id: accountId },
+        undefined,
+        limitMs,
+      ),
     )["models"] ?? null,
   );
   if (entries.length > MAX_MODELS) {

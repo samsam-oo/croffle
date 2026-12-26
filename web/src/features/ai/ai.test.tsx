@@ -1,10 +1,25 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { BotIcon } from "lucide-react";
-import { StrictMode, type ComponentProps } from "react";
+import { StrictMode, useEffect, type ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { Dialog, SettingsShell, type SettingsShellSection } from "../../ui";
+import { openOptions, pickOption } from "../../test/select";
+import {
+  Dialog,
+  Input,
+  SettingsJumpContext,
+  SettingsShell,
+  type SettingsShellSection,
+  type SettingsTarget,
+} from "../../ui";
 import type { Bot } from "../connection";
 import { AiSection } from "./AiSection";
 import { AiSettings } from "./aiSettings";
@@ -162,6 +177,8 @@ type FakeMode = "auto" | "manual";
 /** One bot's approval policy as the engine stores and answers it. */
 interface FakePolicy {
   commands: FakeMode;
+  mcp: FakeMode;
+  mcp_setup: FakeMode;
   computer: FakeMode;
   channels: FakeMode;
   soul: FakeMode;
@@ -172,6 +189,8 @@ interface FakePolicy {
 
 const POLICY_KINDS = [
   "commands",
+  "mcp",
+  "mcp_setup",
   "computer",
   "channels",
   "soul",
@@ -180,10 +199,15 @@ const POLICY_KINDS = [
   "bots",
 ] as const satisfies readonly (keyof FakePolicy)[];
 
-/** Every kind of action in `mode`, with `extra` kinds changed. */
+/**
+ * Every kind of action in `mode`, but MCP setup on Manual as the engine has
+ * it at first, with `extra` kinds changed.
+ */
 function policy(mode: FakeMode, extra: Partial<FakePolicy> = {}): FakePolicy {
   return {
     commands: mode,
+    mcp: mode,
+    mcp_setup: "manual",
     computer: mode,
     channels: mode,
     soul: mode,
@@ -194,7 +218,7 @@ function policy(mode: FakeMode, extra: Partial<FakePolicy> = {}): FakePolicy {
   };
 }
 
-/** The engine's strict check of a policy: all seven kinds, nothing else. */
+/** The engine's strict check of a policy: all nine kinds, nothing else. */
 function enginePolicy(value: unknown): value is FakePolicy {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return false;
@@ -207,6 +231,47 @@ function enginePolicy(value: unknown): value is FakePolicy {
         (POLICY_KINDS as readonly string[]).includes(kind) &&
         (mode === "auto" || mode === "manual"),
     )
+  );
+}
+
+/** What one bot learns as the engine stores and answers it. */
+interface FakeLearning {
+  memory: boolean;
+  skills: boolean;
+  skill_steps: number;
+  auto_enable: boolean;
+}
+
+/** What a bot learns until it is changed, with `extra` fields changed. */
+function learning(extra: Partial<FakeLearning> = {}): FakeLearning {
+  return {
+    memory: true,
+    skills: true,
+    skill_steps: 10,
+    auto_enable: true,
+    ...extra,
+  };
+}
+
+/** The engine's strict check of what a bot learns: all four fields only. */
+function engineLearning(value: unknown): value is FakeLearning {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const {
+    memory,
+    skills,
+    skill_steps: steps,
+    auto_enable: enable,
+    ...rest
+  } = value as Record<string, unknown>;
+  return (
+    Object.keys(rest).length === 0 &&
+    [memory, skills, enable].every((field) => typeof field === "boolean") &&
+    typeof steps === "number" &&
+    Number.isInteger(steps) &&
+    steps >= 3 &&
+    steps <= 100
   );
 }
 
@@ -234,6 +299,12 @@ const server = {
   approvals: new Map<number, FakePolicy>(),
   /** Error code answered to an approval policy write, when set. */
   approvalsError: null as string | null,
+  /** Each bot's stored asking mode; a bot missing here is on Balanced. */
+  asking: new Map<number, string>(),
+  /** What each bot learns; a bot missing here learns everything. */
+  learning: new Map<number, FakeLearning>(),
+  /** What each bot may do in the app; a bot missing here may do nothing. */
+  permissions: new Map<number, { manage: boolean }>(),
   /** The stored helper model; null account and "" for Automatic. */
   helper: { account_id: null as number | null, model: "" },
   /**
@@ -388,6 +459,90 @@ function handle(path: string, init: RequestInit): Response {
         });
       }
       server.approvals.set(id, { ...approvals });
+      return json(200, { ok: true });
+    }
+    case "GET /api/ai/asking":
+      return json(200, {
+        bots: server.bots
+          .map((entry) => entry.bot_id)
+          .toSorted((a, b) => a - b)
+          .map((id) => ({
+            bot_id: id,
+            mode: server.asking.get(id) ?? "balanced",
+          })),
+      });
+    case "POST /api/ai/asking": {
+      const id = body?.["bot_id"];
+      const mode = body?.["mode"];
+      if (
+        typeof id !== "number" ||
+        !server.bots.some((entry) => entry.bot_id === id) ||
+        Object.keys(body ?? {}).length !== 2
+      ) {
+        return json(400, { error: "invalid" });
+      }
+      if (body?.["forget"] === true) {
+        return json(200, { ok: true });
+      }
+      if (
+        typeof mode !== "string" ||
+        !["autonomous", "balanced", "collaborative"].includes(mode)
+      ) {
+        return json(400, { error: "invalid" });
+      }
+      server.asking.set(id, mode);
+      return json(200, { ok: true });
+    }
+    case "GET /api/ai/learning":
+      return json(200, {
+        bots: server.bots
+          .map((entry) => entry.bot_id)
+          .toSorted((a, b) => a - b)
+          .map((id) => ({
+            bot_id: id,
+            learning: server.learning.get(id) ?? learning(),
+          })),
+      });
+    case "POST /api/ai/learning": {
+      const id = body?.["bot_id"];
+      const chosen = body?.["learning"];
+      if (
+        typeof id !== "number" ||
+        !server.bots.some((entry) => entry.bot_id === id) ||
+        Object.keys(body ?? {}).length !== 2 ||
+        !engineLearning(chosen)
+      ) {
+        return json(400, { error: "invalid" });
+      }
+      server.learning.set(id, { ...chosen });
+      return json(200, { ok: true });
+    }
+    case "GET /api/ai/permissions":
+      return json(200, {
+        bots: server.bots
+          .map((entry) => entry.bot_id)
+          .toSorted((a, b) => a - b)
+          .map((id) => ({
+            bot_id: id,
+            permissions: server.permissions.get(id) ?? { manage: false },
+          })),
+      });
+    case "POST /api/ai/permissions": {
+      const id = body?.["bot_id"];
+      const chosen = body?.["permissions"];
+      if (
+        typeof id !== "number" ||
+        !server.bots.some((entry) => entry.bot_id === id) ||
+        Object.keys(body ?? {}).length !== 2 ||
+        typeof chosen !== "object" ||
+        chosen === null ||
+        Object.keys(chosen).length !== 1 ||
+        !("manage" in chosen) ||
+        typeof chosen.manage !== "boolean"
+      ) {
+        return json(400, { error: "invalid" });
+      }
+      server.permissions.set(id, { manage: chosen.manage });
       return json(200, { ok: true });
     }
     case "POST /api/ai/models": {
@@ -568,6 +723,9 @@ beforeEach(() => {
   server.settingsError = null;
   server.approvals.clear();
   server.approvalsError = null;
+  server.asking.clear();
+  server.learning.clear();
+  server.permissions.clear();
   server.models.clear();
   server.cancelDone = false;
   server.url = null;
@@ -620,6 +778,9 @@ function showAi(props: Partial<AiProps> = {}) {
     bots: BOTS,
     revision: 0n,
     approvalsRevision: 0n,
+    askingRevision: 0n,
+    learningRevision: 0n,
+    permissionsRevision: 0n,
     page: "bot-settings",
     ...props,
   };
@@ -661,28 +822,78 @@ async function chooseBot(view: AiView, name: string) {
   return screen.findByRole("region", { name });
 }
 
+const BOT_TABS = ["General", "Access", "Channels", "Apps"] as const;
+
+type BotTab = (typeof BOT_TABS)[number];
+
+/** The name of a tab, also while a change on it is not saved. */
+function tabName(name: BotTab): RegExp {
+  return new RegExp(`^${name}(, not saved)?$`, "u");
+}
+
+function botTab(name: BotTab) {
+  return within(
+    screen.getByRole("tablist", { name: "Bot settings" }),
+  ).getByRole("tab", { name: tabName(name) });
+}
+
+/** Shows the part `name` of the bot's page, unless it is shown already. */
+function showTab(name: BotTab) {
+  if (botTab(name).getAttribute("aria-selected") !== "true") {
+    fireEvent.click(botTab(name));
+  }
+  expectTab(name);
+}
+
+/** Only the tab `name` is chosen, and only its part is shown. */
+function expectTab(name: BotTab) {
+  for (const tab of BOT_TABS) {
+    expect(botTab(tab)).toHaveAttribute("aria-selected", String(tab === name));
+  }
+  const [panel, ...others] = screen.getAllByRole("tabpanel");
+  expect(others).toEqual([]);
+  expect(panel).toHaveAccessibleName(tabName(name));
+}
+
+/** The titles of the sections shown, top to bottom. */
+function shownSections(): (string | null)[] {
+  return within(screen.getByRole("tabpanel"))
+    .queryAllByRole("region")
+    .map((section) => within(section).getByRole("heading").textContent);
+}
+
 /**
  * The detail of `name` is shown on its own, titled by the bot, with no list
- * of bots or way back inside the page: the Settings menu holds those.
+ * of bots or way back inside the page: the Settings menu holds those. Ends
+ * on its tab General.
  */
 function expectDetail(name: string) {
   const page = screen.getByRole("region", { name });
   expect(within(page).getByRole("heading", { name })).toBeInTheDocument();
-  expect(
-    within(page).getByRole("region", { name: "Model order" }),
-  ).toBeVisible();
-  expect(within(page).getByRole("region", { name: "Approvals" })).toBeVisible();
+  expect(within(page).getAllByRole("tab")).toEqual(BOT_TABS.map(botTab));
+  showTab("Access");
+  expect(shownSections()).toEqual(["Approvals", "Permissions"]);
+  showTab("General");
+  expect(shownSections()).toEqual([
+    "Model order",
+    "Asking",
+    "Automatic learning",
+  ]);
   expect(within(page).queryByRole("list", { name: "Bots" })).toBeNull();
   expect(
     screen.queryByRole("button", { name: "Back to bots" }),
   ).not.toBeInTheDocument();
 }
 
+/** The Model order section, on its tab. */
 function orderSection() {
+  showTab("General");
   return screen.getByRole("region", { name: "Model order" });
 }
 
+/** The Approvals section, on its tab. */
 function approvalsSection() {
+  showTab("Access");
   return screen.getByRole("region", { name: "Approvals" });
 }
 
@@ -693,9 +904,11 @@ function modeSelect() {
   });
 }
 
-/** The label of each kind's own select under "Customize approvals". */
+/** The label of each kind's own select, under the one for all. */
 const KIND_LABELS: Readonly<Record<keyof FakePolicy, string>> = {
   commands: "Commands and files",
+  mcp: "MCP tools",
+  mcp_setup: "MCP setup",
   computer: "Computer use",
   channels: "Channel messages",
   soul: "SOUL changes",
@@ -710,30 +923,17 @@ function kindSelect(kind: keyof FakePolicy) {
   });
 }
 
-function customizeButton() {
-  return within(approvalsSection()).getByRole("button", {
-    name: "Customize approvals",
-  });
-}
-
-/** Opens the per-kind selects unless they are open already. */
-async function customize(user: UserEvent) {
-  if (customizeButton().getAttribute("aria-expanded") !== "true") {
-    await user.click(customizeButton());
-  }
-  expect(customizeButton()).toHaveAttribute("aria-expanded", "true");
-}
-
-/** The policy the per-kind selects show; they must be open. */
+/** The policy the per-kind selects show. */
 function shownPolicy(): FakePolicy {
   const mode = (kind: keyof FakePolicy): FakeMode => {
-    const value = (kindSelect(kind) as HTMLSelectElement).selectedOptions[0]
-      ?.textContent;
+    const value = kindSelect(kind).textContent;
     expect(["Auto", "Manual"]).toContain(value);
     return value === "Manual" ? "manual" : "auto";
   };
   return {
     commands: mode("commands"),
+    mcp: mode("mcp"),
+    mcp_setup: mode("mcp_setup"),
     computer: mode("computer"),
     channels: mode("channels"),
     soul: mode("soul"),
@@ -771,7 +971,9 @@ function accountButton(row: number) {
   return screen.getByRole("button", { name: opener("Account", row) });
 }
 
+/** Waits for row `row` of the model order, on its tab. */
 function findAccount(row: number) {
+  showTab("General");
   return screen.findByRole("button", { name: opener("Account", row) });
 }
 
@@ -819,18 +1021,46 @@ function shown(kind: Choice, row: number | string = "\\d+"): string[] {
 function shownModels(): string[] {
   return screen
     .queryAllByRole("combobox", { name: /^Model \d+$/u })
-    .map(
-      (select) =>
-        (select as HTMLSelectElement).selectedOptions[0]?.textContent ?? "",
-    );
+    .map((select) => select.textContent);
 }
 
-/** The choices a model picker offers, by name; disabled ones are left out. */
-function options(select: HTMLElement): string[] {
-  return within(select)
-    .getAllByRole("option")
-    .filter((option) => !(option as HTMLOptionElement).disabled)
-    .map((option) => option.textContent);
+/** The name of a select's option, marked when it cannot be chosen. */
+function optionName(option: HTMLElement): string {
+  return option.getAttribute("aria-disabled") === "true"
+    ? `${option.textContent} (disabled)`
+    : option.textContent;
+}
+
+/** Closes the open select without choosing. */
+async function closeOptions(user: UserEvent) {
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+}
+
+/** The options `select` lists, by name; it is closed again. */
+async function options(
+  user: UserEvent,
+  select: HTMLElement,
+): Promise<string[]> {
+  const names = (await openOptions(user, select)).map(optionName);
+  await closeOptions(user);
+  return names;
+}
+
+/**
+ * Waits until `select`, open meanwhile, lists exactly `names`; it is closed
+ * again.
+ */
+async function offers(
+  user: UserEvent,
+  select: HTMLElement,
+  names: readonly string[],
+) {
+  await openOptions(user, select);
+  await waitFor(() => {
+    expect(screen.getAllByRole("option").map(optionName)).toEqual(names);
+  });
+  await closeOptions(user);
 }
 
 /** Opens the `kind` choices of `row` unless they are open already. */
@@ -893,18 +1123,8 @@ async function choices(
 
 /** Picks model `name` of `row` once its account's models offer it. */
 async function pickModel(user: UserEvent, row: number, name: string) {
-  const picker = modelPicker(row);
-  await user.selectOptions(
-    picker,
-    await within(picker).findByRole("option", { name }),
-  );
-}
-
-/** Waits until row `row`'s model picker offers `names`. */
-async function modelsOffered(row: number, names: readonly string[]) {
-  await waitFor(() => {
-    expect(options(modelPicker(row))).toEqual(names);
-  });
+  await pickOption(user, modelPicker(row), name);
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
 }
 
 function customField(row: number) {
@@ -932,8 +1152,9 @@ function addButton() {
   return screen.getByRole("button", { name: "Add model" });
 }
 
-/** The account and model each row shows, top to bottom. */
+/** The account and model each row shows, top to bottom, on their tab. */
 function shownSteps(): string[][] {
+  showTab("General");
   const models = shownModels();
   return shown("Account").map((account, index) => [
     account,
@@ -999,7 +1220,8 @@ describe("bot AI choice", () => {
     expect(shownSteps()).toEqual([[UNCHOSEN, AUTO_LABEL]]);
     expect(accountButton(1)).toBeEnabled();
     expect(modelPicker(1)).toBeDisabled();
-    expect(options(modelPicker(1))).toEqual([AUTO_LABEL]);
+    await user.click(modelPicker(1));
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(shown("Effort")).toEqual([]);
     expect(queryFast(1)).not.toBeInTheDocument();
     expect(queryRemove(1)).not.toBeInTheDocument();
@@ -1028,11 +1250,9 @@ describe("bot AI choice", () => {
     expect(saved()).toEqual([{ bot_id: 1, steps: [step("codex", 3)] }]);
     expect(screen.queryByText(UNBOUND_HINT)).not.toBeInTheDocument();
     expect(accountButton(1)).toHaveFocus();
-    expect(modelPicker(1)).toHaveDisplayValue(AUTO_LABEL);
+    expect(modelPicker(1).textContent).toBe(AUTO_LABEL);
     // The models are the ones the account's CLI reports.
-    await waitFor(() => {
-      expect(options(modelPicker(1))).toEqual(CODEX_MODELS);
-    });
+    await offers(user, modelPicker(1), CODEX_MODELS);
     expect(shown("Effort", 1)).toEqual([AUTO_LABEL]);
     // The sole saved step stays: it can change, never go.
     expect(queryRemove(1)).not.toBeInTheDocument();
@@ -1056,7 +1276,7 @@ describe("bot AI choice", () => {
     ).not.toBeInTheDocument();
     expect(await choices(user, "Account", 2)).toEqual([WORK, SPARE, HOME]);
     await choose(user, "Account", 2, WORK);
-    expect(modelPicker(2)).toHaveDisplayValue(AUTO_LABEL);
+    expect(modelPicker(2).textContent).toBe(AUTO_LABEL);
     expect(modelPicker(2)).toBeEnabled();
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Model 1 already uses this account and model. Choose another model.",
@@ -1070,10 +1290,8 @@ describe("bot AI choice", () => {
     await user.click(addButton());
     await choose(user, "Account", 3, HOME);
     expect(modelPicker(3)).toHaveFocus();
-    expect(modelPicker(3)).toHaveDisplayValue(AUTO_LABEL);
-    await waitFor(() => {
-      expect(options(modelPicker(3))).toEqual(CLAUDE_MODELS);
-    });
+    expect(modelPicker(3).textContent).toBe(AUTO_LABEL);
+    await offers(user, modelPicker(3), CLAUDE_MODELS);
     await pickModel(user, 3, "Fake Dusk");
 
     const three = [
@@ -1265,9 +1483,7 @@ describe("bot AI choice", () => {
         [WORK, "Fake Alpha"],
       ]);
     });
-    await waitFor(() => {
-      expect(options(modelPicker(1))).toEqual(CLAUDE_MODELS);
-    });
+    await offers(user, modelPicker(1), CLAUDE_MODELS);
     await waitFor(() => {
       expect(saved().at(-1)).toEqual({
         bot_id: 1,
@@ -1281,7 +1497,7 @@ describe("bot AI choice", () => {
     const user = userEvent.setup();
     await showBot();
 
-    await modelsOffered(1, CODEX_MODELS);
+    await offers(user, modelPicker(1), CODEX_MODELS);
     act(() => {
       accountButton(1).focus();
     });
@@ -1337,7 +1553,7 @@ describe("bot AI choice", () => {
     const user = userEvent.setup();
     await showBot();
 
-    await modelsOffered(1, CODEX_MODELS);
+    await offers(user, modelPicker(1), CODEX_MODELS);
     const closedUnchosen = () => {
       expect(queryChoices("Account", 1)).not.toBeInTheDocument();
       expect(accountButton(1)).toHaveAttribute("aria-expanded", "false");
@@ -1388,7 +1604,7 @@ describe("bot AI choice", () => {
     const user = userEvent.setup();
     await showBot();
 
-    await modelsOffered(1, CODEX_MODELS);
+    await offers(user, modelPicker(1), CODEX_MODELS);
     await user.click(addButton());
     // The new model's choices start open, the focus on their button.
     expect(accountButton(2)).toHaveFocus();
@@ -1438,16 +1654,12 @@ describe("bot AI choice", () => {
     await showBot();
 
     await findAccount(2);
-    await waitFor(() => {
-      expect(options(modelPicker(2))).toEqual([
-        AUTO_LABEL,
-        "Spare Special",
-        "Custom…",
-      ]);
-    });
-    await waitFor(() => {
-      expect(options(modelPicker(1))).toEqual(CODEX_MODELS);
-    });
+    await offers(user, modelPicker(2), [
+      AUTO_LABEL,
+      "Spare Special",
+      "Custom…",
+    ]);
+    await offers(user, modelPicker(1), CODEX_MODELS);
     // Auto offers the levels of the account's default model.
     expect(await choices(user, "Effort", 2)).toEqual([
       AUTO_LABEL,
@@ -1462,9 +1674,7 @@ describe("bot AI choice", () => {
 
     // Another account of the provider brings its own list, asked of no one.
     await choose(user, "Account", 2, WORK);
-    await waitFor(() => {
-      expect(options(modelPicker(2))).toEqual(CODEX_MODELS);
-    });
+    await offers(user, modelPicker(2), CODEX_MODELS);
     await waitFor(() => {
       expect(server.bots[0]?.steps).toEqual([
         step("codex", 3, "fake-codex-beta"),
@@ -1485,13 +1695,13 @@ describe("bot AI choice", () => {
 
     await findAccount(1);
     expect(await screen.findByText("Loading models…")).toBeInTheDocument();
-    expect(modelPicker(1)).toHaveDisplayValue("fake-codex-beta");
+    expect(modelPicker(1).textContent).toBe("fake-codex-beta");
     expect(shown("Effort", 1)).toEqual(levels("zesty"));
     expect(queryCustom(1)).not.toBeInTheDocument();
 
     release();
     await waitFor(() => {
-      expect(modelPicker(1)).toHaveDisplayValue("Fake Beta");
+      expect(modelPicker(1).textContent).toBe("Fake Beta");
     });
     expect(screen.queryByText("Loading models…")).not.toBeInTheDocument();
     expect(shown("Effort", 1)).toEqual(levels("zesty"));
@@ -1518,9 +1728,12 @@ describe("bot AI choice", () => {
       (await screen.findAllByText("Models unavailable.")).length,
     ).toBeGreaterThan(0);
     // Nothing is claimed about the model: it stays as its typed ID.
-    expect(modelPicker(1)).toHaveDisplayValue("Custom…");
+    expect(modelPicker(1).textContent).toBe("Custom…");
     expect(customField(1)).toHaveValue("fake-codex-beta");
-    expect(options(modelPicker(1))).toEqual([AUTO_LABEL, "Custom…"]);
+    expect(await options(user, modelPicker(1))).toEqual([
+      AUTO_LABEL,
+      "Custom…",
+    ]);
     expect(shown("Effort", 1)).toEqual(levels("zesty"));
     expect(fastButton(1)).toHaveAttribute("aria-pressed", "true");
     expect(customField(2)).toHaveValue("fake-codex-alpha");
@@ -1577,7 +1790,7 @@ describe("bot AI choice", () => {
     expect(shown("Account", 1)).toEqual(["All Claude Code accounts"]);
     // Every account tries the same model, as the first one's CLI lists it.
     await waitFor(() => {
-      expect(modelPicker(1)).toHaveDisplayValue("Fake Dawn");
+      expect(modelPicker(1).textContent).toBe("Fake Dawn");
     });
     expect(catalogLoads()).toEqual([4]);
 
@@ -1662,11 +1875,7 @@ describe("bot AI choice", () => {
 
     expect(await screen.findByRole("region", { name: "Helper" })).toBeVisible();
     expectDetail("Helper");
-    expect(
-      await screen.findByRole("heading", { name: "Model order" }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Approvals" })).toBeVisible();
-    expect(await screen.findByText(UNBOUND_HINT)).toBeInTheDocument();
+    expect(await screen.findByText(UNBOUND_HINT)).toBeVisible();
     expect(screen.queryAllByRole("button", { pressed: true })).toEqual([]);
 
     view.update({ bots: [] });
@@ -1675,11 +1884,9 @@ describe("bot AI choice", () => {
     expect(
       screen.queryByRole("region", { name: "Helper" }),
     ).not.toBeInTheDocument();
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("region", { name: "Model order" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("region", { name: "Approvals" }),
     ).not.toBeInTheDocument();
     expect(saved()).toEqual([]);
     expect(policyWrites()).toEqual([]);
@@ -1694,7 +1901,7 @@ describe("bot AI choice", () => {
     await screen.findByRole("region", { name: "Helper (2)" });
     expectDetail("Helper (2)");
     // Its own policy and order, not those of the first bot of that name.
-    expect(await screen.findByDisplayValue("Custom")).toBe(modeSelect());
+    await modeShown("Custom");
     await findAccount(1);
     expect(shown("Account")).toEqual([SPARE]);
 
@@ -1711,21 +1918,20 @@ describe("bot AI choice", () => {
 
     await findAccount(1);
     await pickModel(user, 1, "Custom…");
-    expectDetail("Second");
     // The field starts from the current model; leaving it unchanged keeps it.
     expect(customField(1)).toHaveValue("");
     expect(customField(1)).toHaveFocus();
     await user.tab();
     await act(() => Promise.resolve());
     expect(saved()).toEqual([]);
-    expect(modelPicker(1)).toHaveDisplayValue(AUTO_LABEL);
+    expect(modelPicker(1).textContent).toBe(AUTO_LABEL);
     expect(queryCustom(1)).not.toBeInTheDocument();
 
     await pickModel(user, 1, "Custom…");
     const field = customField(1);
     await user.type(field, "fake-model.1{Enter}");
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
-    expect(modelPicker(1)).toHaveDisplayValue("Custom…");
+    expect(modelPicker(1).textContent).toBe("Custom…");
     // Leaving the field after Enter, or without a change, writes nothing.
     await user.tab();
     await user.click(field);
@@ -1752,7 +1958,7 @@ describe("bot AI choice", () => {
       expect(saved()).toHaveLength(2);
     });
     expect(saved()[1]).toEqual({ bot_id: 2, steps: [step("claude", 4)] });
-    expect(modelPicker(1)).toHaveDisplayValue(AUTO_LABEL);
+    expect(modelPicker(1).textContent).toBe(AUTO_LABEL);
   });
 
   it("keeps a saved custom model until a listed one is chosen", async () => {
@@ -1765,7 +1971,7 @@ describe("bot AI choice", () => {
 
     await findAccount(2);
     await waitFor(() => {
-      expect(modelPicker(2)).toHaveDisplayValue("Custom…");
+      expect(modelPicker(2).textContent).toBe("Custom…");
     });
     expect(customField(2)).toHaveValue("fake-model.1");
     expect(queryCustom(1)).not.toBeInTheDocument();
@@ -1780,7 +1986,7 @@ describe("bot AI choice", () => {
         },
       ]);
     });
-    expect(modelPicker(2)).toHaveDisplayValue("Fake Dusk");
+    expect(modelPicker(2).textContent).toBe("Fake Dusk");
     expect(queryCustom(2)).not.toBeInTheDocument();
   });
 
@@ -1832,7 +2038,7 @@ describe("bot AI choice", () => {
     await user.type(customField(2), "fake-model.4");
     await user.click(rowButton("Move", 2, "up"));
 
-    expect(modelPicker(1)).toHaveDisplayValue("Custom…");
+    expect(modelPicker(1).textContent).toBe("Custom…");
     expect(customField(1)).toHaveValue("fake-model.4");
     expect(shown("Account", 1)).toEqual([HOME]);
     expect(queryCustom(2)).not.toBeInTheDocument();
@@ -1856,7 +2062,7 @@ describe("bot AI choice", () => {
     await waitFor(() => {
       expect(saved()).toEqual([{ bot_id: 2, steps: [step("codex", 3)] }]);
     });
-    expect(modelPicker(1)).toHaveDisplayValue(AUTO_LABEL);
+    expect(modelPicker(1).textContent).toBe(AUTO_LABEL);
     expect(queryCustom(1)).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -1880,7 +2086,7 @@ describe("bot AI choice", () => {
     await chooseBot(view, "Second");
     expectDetail("Second");
     await findAccount(1);
-    expect(modelPicker(1)).toHaveDisplayValue("Custom…");
+    expect(modelPicker(1).textContent).toBe("Custom…");
     expect(customField(1)).toHaveValue("fake-model.2");
     // Switching with nothing typed writes nothing more.
     expect(saved()).toHaveLength(1);
@@ -2087,7 +2293,7 @@ describe("bot AI choice", () => {
     await waitFor(() => {
       expect(shown("Account", 1)).toEqual([WORK]);
     });
-    expect(modelPicker(1)).toHaveDisplayValue(AUTO_LABEL);
+    expect(modelPicker(1).textContent).toBe(AUTO_LABEL);
     expect(queryCustom(1)).not.toBeInTheDocument();
     await user.tab();
     await act(() => Promise.resolve());
@@ -2137,7 +2343,7 @@ describe("bot AI choice", () => {
     expect(saved()).toEqual([]);
     // Approvals need no AI account.
     await waitFor(() => {
-      expect(modeSelect()).toHaveDisplayValue("Auto");
+      expect(modeSelect().textContent).toBe("Auto");
     });
     expect(modeSelect()).toBeEnabled();
   });
@@ -2338,6 +2544,9 @@ describe("bot AI effort and Fast mode", () => {
               bots={BOTS}
               revision={0n}
               approvalsRevision={0n}
+              askingRevision={0n}
+              learningRevision={0n}
+              permissionsRevision={0n}
               botId={subpageId}
               page="bot-settings"
             />
@@ -2609,7 +2818,7 @@ describe("bot AI effort and Fast mode", () => {
     await showBot("Second");
 
     await findAccount(1);
-    await modelsOffered(1, [AUTO_LABEL, "Fake Zip", "Custom…"]);
+    await offers(user, modelPicker(1), [AUTO_LABEL, "Fake Zip", "Custom…"]);
     expect(await choices(user, "Effort", 1)).toEqual([
       AUTO_LABEL,
       ...levels("low"),
@@ -2735,7 +2944,7 @@ describe("bot AI effort and Fast mode", () => {
     await showBot();
 
     await findAccount(1);
-    await modelsOffered(1, CODEX_MODELS);
+    await offers(user, modelPicker(1), CODEX_MODELS);
     await user.click(addButton());
     expect(shown("Effort", 2)).toEqual([]);
     await choose(user, "Account", 2, WORK);
@@ -2899,9 +3108,182 @@ function approvalLoads(): number {
 /** Waits until the Approvals section shows a loaded policy as `mode`. */
 async function modeShown(mode: "Auto" | "Manual" | "Custom") {
   await waitFor(() => {
-    expect(modeSelect()).toHaveDisplayValue(mode);
+    expect(modeSelect().textContent).toBe(mode);
   });
 }
+
+describe("bot settings tabs", () => {
+  it("shows the tab of the setting a link, a search, or Back leads to", async () => {
+    const settings = new AiSettings(KEY);
+    const page = (target: SettingsTarget | null, botId = 1) => (
+      <SettingsJumpContext
+        value={{ target, jump: () => undefined, name: () => undefined }}
+      >
+        <AiSection
+          settings={settings}
+          bots={BOTS}
+          revision={0n}
+          approvalsRevision={0n}
+          askingRevision={0n}
+          learningRevision={0n}
+          permissionsRevision={0n}
+          botId={botId}
+          page="bot-settings"
+        />
+      </SettingsJumpContext>
+    );
+    // A link opens its tab at once, before anything loaded.
+    const view = render(page({ id: "approvals" }));
+    expectTab("Access");
+    await modeShown("Auto");
+
+    const places: readonly (readonly [string, BotTab])[] = [
+      ["order", "General"],
+      ["permissions", "Access"],
+      ["asking", "General"],
+      ["channel-permissions", "Channels"],
+      ["learning", "General"],
+      ["connected-apps", "Apps"],
+      ["approvals", "Access"],
+      ["app-inbox", "Apps"],
+    ];
+    for (const [id, tab] of places) {
+      view.rerender(page({ id }));
+      expectTab(tab);
+    }
+    view.rerender(page({ id: "approvals", by: "history" }));
+    expectTab("Access");
+    // Back to the bot's own address, and another bot, start on General.
+    view.rerender(page(null));
+    expectTab("General");
+    view.rerender(page({ id: "approvals" }));
+    view.rerender(page(null, 2));
+    await screen.findByRole("region", { name: "Second" });
+    expectTab("General");
+    expect(policyWrites()).toEqual([]);
+    expect(saved()).toEqual([]);
+  });
+
+  it("walks the tabs with the arrow keys, Home, and End, one of them in the Tab order", async () => {
+    const user = userEvent.setup();
+    await showBot();
+    expectTab("General");
+    act(() => {
+      botTab("General").focus();
+    });
+
+    const steps: readonly (readonly [string, BotTab])[] = [
+      ["{ArrowRight}", "Access"],
+      ["{ArrowRight}", "Channels"],
+      ["{ArrowRight}", "Apps"],
+      ["{ArrowRight}", "General"],
+      ["{ArrowLeft}", "Apps"],
+      ["{Home}", "General"],
+      ["{End}", "Apps"],
+      ["{ArrowLeft}", "Channels"],
+    ];
+    for (const [key, tab] of steps) {
+      await user.keyboard(key);
+      expectTab(tab);
+      expect(botTab(tab)).toHaveFocus();
+      expect(
+        screen.getAllByRole("tab").filter((entry) => entry.tabIndex === 0),
+      ).toEqual([botTab(tab)]);
+    }
+  });
+
+  it("starts the channels only once their tab is opened, then keeps what was typed there", async () => {
+    const started = vi.fn<() => void>();
+    function Channels() {
+      useEffect(() => {
+        started();
+      }, []);
+      return <Input aria-label="Channel draft" />;
+    }
+    const user = userEvent.setup();
+    const view = await showBot("Helper", {
+      channelPermissions: <Channels />,
+      children: "Apps of this bot",
+    });
+    showTab("Access");
+    showTab("Apps");
+    expect(screen.getByText("Apps of this bot")).toBeVisible();
+    expect(started).not.toHaveBeenCalled();
+
+    showTab("Channels");
+    expect(screen.getByText("Apps of this bot")).not.toBeVisible();
+    await user.type(
+      screen.getByRole("textbox", { name: "Channel draft" }),
+      "general",
+    );
+    await user.click(botTab("General"));
+    expectTab("General");
+    expect(
+      screen.queryByRole("textbox", { name: "Channel draft" }),
+    ).not.toBeInTheDocument();
+    await user.click(botTab("Channels"));
+    expect(screen.getByRole("textbox", { name: "Channel draft" })).toHaveValue(
+      "general",
+    );
+    expect(started).toHaveBeenCalledTimes(1);
+
+    // Another bot starts on its General again.
+    await chooseBot(view, "Second");
+    expectTab("General");
+  });
+
+  it("keeps a custom model that cannot be saved while another tab is shown", async () => {
+    const user = userEvent.setup();
+    await showBot("Second");
+    await findAccount(1);
+    await pickModel(user, 1, "Custom…");
+    await user.type(customField(1), "fake model!");
+
+    await user.click(botTab("Access"));
+    await modeShown("Auto");
+    await user.click(botTab("General"));
+    expect(customField(1)).toHaveValue("fake model!");
+    expect(customField(1)).toBeInvalid();
+    expect(saved()).toEqual([]);
+  });
+
+  it("names the tab of an unsaved change while another one is shown, for its own bot only", async () => {
+    server.offline.add("POST /api/ai/approvals");
+    const user = userEvent.setup();
+    const view = await showBot();
+    await modeShown("Auto");
+    await pickOption(user, modeSelect(), "Manual");
+    await within(approvalsSection()).findByText(
+      "Not saved: the engine is unreachable.",
+    );
+
+    showTab("General");
+    expect(botTab("Access")).toHaveAccessibleName("Access, not saved");
+    expect(screen.getByText("Not saved: Access.")).toBeVisible();
+
+    await chooseBot(view, "Second");
+    expect(botTab("Access")).toHaveAccessibleName("Access");
+    expect(screen.queryByText("Not saved: Access.")).not.toBeInTheDocument();
+    await chooseBot(view, "Helper");
+    expect(botTab("Access")).toHaveAccessibleName("Access, not saved");
+
+    server.offline.clear();
+    await user.click(
+      within(approvalsSection()).getByRole("button", {
+        name: "Retry saving approvals",
+      }),
+    );
+    await waitFor(() => {
+      expect(server.approvals.get(1)).toEqual(policy("manual"));
+    });
+    await waitFor(() => {
+      expect(approvalsStatus()).toHaveTextContent("Saved.");
+    });
+    showTab("General");
+    expect(botTab("Access")).toHaveAccessibleName("Access");
+    expect(screen.queryByText("Not saved: Access.")).not.toBeInTheDocument();
+  });
+});
 
 describe("bot approvals", () => {
   it("sets every kind at once for one bot, leaving the other bots as they are", async () => {
@@ -2911,32 +3293,23 @@ describe("bot approvals", () => {
 
     await modeShown("Auto");
     // Two choices; Custom is only ever shown, never offered.
-    expect(
-      within(modeSelect())
-        .getAllByRole("option")
-        .map((option) => option.textContent),
-    ).toEqual(["Auto", "Manual"]);
-    expect(customizeButton()).toHaveAttribute("aria-expanded", "false");
-    expect(
-      within(approvalsSection()).queryByRole("combobox", {
-        name: "Commands and files",
-      }),
-    ).not.toBeInTheDocument();
+    expect(await options(user, modeSelect())).toEqual(["Auto", "Manual"]);
+    // Every kind shows its own mode right under it.
+    expect(shownPolicy()).toEqual(policy("auto"));
     expect(policyWrites()).toEqual([]);
 
-    await user.selectOptions(modeSelect(), "Manual");
+    await pickOption(user, modeSelect(), "Manual");
     await waitFor(() => {
       expect(approvalsStatus()).toHaveTextContent("Saved.");
     });
     expect(policyWrites()).toEqual([
       { bot_id: 1, approvals: policy("manual") },
     ]);
-    expect(modeSelect()).toHaveDisplayValue("Manual");
-    await customize(user);
+    expect(modeSelect().textContent).toBe("Manual");
     expect(shownPolicy()).toEqual(policy("manual"));
 
     // The shown mode again writes nothing.
-    await user.selectOptions(modeSelect(), "Manual");
+    await pickOption(user, modeSelect(), "Manual");
     await act(() => Promise.resolve());
     expect(policyWrites()).toHaveLength(1);
     // Only this bot's policy changed, and no model order was written.
@@ -2945,12 +3318,12 @@ describe("bot approvals", () => {
     );
     expect(saved()).toEqual([]);
 
-    // The other bot shows its own policy, its kinds folded again.
+    // The other bot shows its own policy.
     await chooseBot(view, "Second");
     await modeShown("Custom");
-    expect(customizeButton()).toHaveAttribute("aria-expanded", "false");
+    expect(shownPolicy()).toEqual(policy("manual", { computer: "auto" }));
 
-    await user.selectOptions(modeSelect(), "Auto");
+    await pickOption(user, modeSelect(), "Auto");
     await waitFor(() => {
       expect(server.approvals.get(2)).toEqual(policy("auto"));
     });
@@ -2964,36 +3337,66 @@ describe("bot approvals", () => {
     expect(policyWrites()).toHaveLength(2);
   });
 
+  it("lets a bot set up MCP servers without asking only by its own row", async () => {
+    const user = userEvent.setup();
+    await showBot();
+    await modeShown("Auto");
+    expect(kindSelect("mcp_setup")).toHaveTextContent("Manual");
+    expect(approvalsSection()).toHaveTextContent("Auto never signs in for you");
+    // The mode for all does not read as if setup ran without asking too.
+    const stillAsks = "MCP setup: it is on Manual and still asks";
+    expect(approvalsSection()).toHaveTextContent(stillAsks);
+
+    await pickOption(user, kindSelect("mcp"), "Manual");
+    await modeShown("Custom");
+    await pickOption(user, modeSelect(), "Auto");
+    await modeShown("Auto");
+    expect(shownPolicy()).toEqual(policy("auto"));
+
+    await pickOption(user, kindSelect("mcp_setup"), "Auto");
+    await waitFor(() => {
+      expect(server.approvals.get(1)).toEqual(
+        policy("auto", { mcp_setup: "auto" }),
+      );
+    });
+    expect(modeSelect().textContent).toBe("Auto");
+    expect(approvalsSection()).not.toHaveTextContent(stillAsks);
+
+    // Manual takes it back with every other kind, and Auto does not return it.
+    await pickOption(user, modeSelect(), "Manual");
+    await waitFor(() => {
+      expect(server.approvals.get(1)).toEqual(policy("manual"));
+    });
+    await pickOption(user, modeSelect(), "Auto");
+    await waitFor(() => {
+      expect(server.approvals.get(1)).toEqual(policy("auto"));
+    });
+  });
+
   it("shows a mixed policy as Custom and changes each kind on its own", async () => {
     server.approvals.set(1, policy("auto", { computer: "manual" }));
     const user = userEvent.setup();
     await showBot();
 
     await modeShown("Custom");
-    expect(
-      within(modeSelect()).getByRole<HTMLOptionElement>("option", {
-        name: "Custom",
-      }).disabled,
-    ).toBe(true);
-    await user.click(customizeButton());
-    expect(customizeButton()).toHaveAttribute("aria-expanded", "true");
+    expect(await options(user, modeSelect())).toEqual([
+      "Auto",
+      "Manual",
+      "Custom (disabled)",
+    ]);
     for (const kind of POLICY_KINDS) {
-      expect(
-        within(kindSelect(kind))
-          .getAllByRole("option")
-          .map((option) => option.textContent),
-      ).toEqual(["Auto", "Manual"]);
+      expect(await options(user, kindSelect(kind))).toEqual(["Auto", "Manual"]);
     }
     expect(shownPolicy()).toEqual(policy("auto", { computer: "manual" }));
 
-    await user.selectOptions(kindSelect("bots"), "Manual");
+    await pickOption(user, kindSelect("bots"), "Manual");
     await waitFor(() => {
       expect(server.approvals.get(1)).toEqual(
         policy("auto", { computer: "manual", bots: "manual" }),
       );
     });
-    expect(modeSelect()).toHaveDisplayValue("Custom");
-    await user.selectOptions(kindSelect("computer"), "Auto");
+    expect(modeSelect().textContent).toBe("Custom");
+    await pickOption(user, kindSelect("computer"), "Auto");
     await waitFor(() => {
       expect(server.approvals.get(1)).toEqual(
         policy("auto", { bots: "manual" }),
@@ -3010,7 +3413,7 @@ describe("bot approvals", () => {
     // Turning every kind to Manual one by one reads as Manual.
     for (const kind of POLICY_KINDS) {
       if (kind !== "bots") {
-        await user.selectOptions(kindSelect(kind), "Manual");
+        await pickOption(user, kindSelect(kind), "Manual");
       }
     }
     await waitFor(() => {
@@ -3019,26 +3422,18 @@ describe("bot approvals", () => {
     await waitFor(() => {
       expect(approvalsStatus()).toHaveTextContent("Saved.");
     });
-    expect(modeSelect()).toHaveDisplayValue("Manual");
-    expect(
-      within(modeSelect()).queryByRole("option", { name: "Custom" }),
-    ).not.toBeInTheDocument();
+    expect(modeSelect().textContent).toBe("Manual");
+    expect(await options(user, modeSelect())).toEqual(["Auto", "Manual"]);
     expect(shownPolicy()).toEqual(policy("manual"));
 
-    // The whole mode overrides every customized kind.
-    await user.selectOptions(kindSelect("soul"), "Auto");
+    // The mode for all overrides every kind's own.
+    await pickOption(user, kindSelect("soul"), "Auto");
     await modeShown("Custom");
-    await user.selectOptions(modeSelect(), "Auto");
+    await pickOption(user, modeSelect(), "Auto");
     await waitFor(() => {
       expect(server.approvals.get(1)).toEqual(policy("auto"));
     });
     expect(shownPolicy()).toEqual(policy("auto"));
-
-    await user.click(customizeButton());
-    expect(customizeButton()).toHaveAttribute("aria-expanded", "false");
-    expect(
-      within(approvalsSection()).queryByRole("combobox", { name: "Skills" }),
-    ).not.toBeInTheDocument();
   });
 
   it.each([
@@ -3061,12 +3456,12 @@ describe("bot approvals", () => {
         server.approvalsError = code;
       }
 
-      await user.selectOptions(modeSelect(), "Manual");
+      await pickOption(user, modeSelect(), "Manual");
       expect(
         await within(approvalsSection()).findByText(text),
       ).toBeInTheDocument();
       // The unsaved policy stays shown, but the engine kept the old one.
-      expect(modeSelect()).toHaveDisplayValue("Manual");
+      expect(modeSelect().textContent).toBe("Manual");
       expect(server.approvals.has(1)).toBe(false);
 
       // Another bot's page has its own policy and nothing to retry; the
@@ -3080,7 +3475,7 @@ describe("bot approvals", () => {
         }),
       ).not.toBeInTheDocument();
       await chooseBot(view, "Helper");
-      expect(modeSelect()).toHaveDisplayValue("Manual");
+      expect(modeSelect().textContent).toBe("Manual");
       expect(within(approvalsSection()).getByText(text)).toBeInTheDocument();
 
       server.offline.clear();
@@ -3109,15 +3504,14 @@ describe("bot approvals", () => {
     const user = userEvent.setup();
     await showBot();
     await modeShown("Auto");
-    await customize(user);
     const release = hold("POST /api/ai/approvals");
 
-    await user.selectOptions(kindSelect("commands"), "Manual");
+    await pickOption(user, kindSelect("commands"), "Manual");
     await waitFor(() => {
       expect(approvalsStatus()).toHaveTextContent("Saving…");
     });
-    await user.selectOptions(kindSelect("computer"), "Manual");
-    await user.selectOptions(kindSelect("skills"), "Manual");
+    await pickOption(user, kindSelect("computer"), "Manual");
+    await pickOption(user, kindSelect("skills"), "Manual");
     const newest = policy("auto", {
       commands: "manual",
       computer: "manual",
@@ -3148,12 +3542,12 @@ describe("bot approvals", () => {
     await modeShown("Auto");
     const release = hold("POST /api/ai/approvals");
 
-    await user.selectOptions(modeSelect(), "Manual");
+    await pickOption(user, modeSelect(), "Manual");
     await chooseBot(view, "Second");
     await modeShown("Manual");
 
     // Another bot's change does not wait behind the first one's.
-    await user.selectOptions(modeSelect(), "Auto");
+    await pickOption(user, modeSelect(), "Auto");
     await waitFor(() => {
       expect(policyWrites()).toHaveLength(2);
     });
@@ -3163,7 +3557,7 @@ describe("bot approvals", () => {
     });
     expect(server.approvals.get(1)).toEqual(policy("manual"));
     expect(server.approvals.get(2)).toEqual(policy("auto"));
-    expect(modeSelect()).toHaveDisplayValue("Auto");
+    expect(modeSelect().textContent).toBe("Auto");
     expect(policyWrites()).toEqual([
       { bot_id: 1, approvals: policy("manual") },
       { bot_id: 2, approvals: policy("auto") },
@@ -3188,7 +3582,7 @@ describe("bot approvals", () => {
 
     // A refresh while a change is still being saved keeps the change shown.
     const release = hold("POST /api/ai/approvals");
-    await user.selectOptions(modeSelect(), "Auto");
+    await pickOption(user, modeSelect(), "Auto");
     await waitFor(() => {
       expect(policyWrites()).toHaveLength(1);
     });
@@ -3199,7 +3593,7 @@ describe("bot approvals", () => {
       expect(approvalLoads()).toBeGreaterThan(loads);
     });
     await act(() => Promise.resolve());
-    expect(modeSelect()).toHaveDisplayValue("Auto");
+    expect(modeSelect().textContent).toBe("Auto");
     expect(approvalsStatus()).toHaveTextContent("Saving…");
 
     // Once confirmed, the engine's newest policy shows.
@@ -3214,7 +3608,7 @@ describe("bot approvals", () => {
     await modeShown("Auto");
     server.offline.add("POST /api/ai/approvals");
 
-    await user.selectOptions(modeSelect(), "Manual");
+    await pickOption(user, modeSelect(), "Manual");
     await within(approvalsSection()).findByText(
       "Not saved: the engine is unreachable.",
     );
@@ -3226,7 +3620,7 @@ describe("bot approvals", () => {
       expect(approvalLoads()).toBeGreaterThan(loads);
     });
     await act(() => Promise.resolve());
-    expect(modeSelect()).toHaveDisplayValue("Manual");
+    expect(modeSelect().textContent).toBe("Manual");
     expect(
       within(approvalsSection()).getByRole("button", {
         name: "Retry saving approvals",
@@ -3299,7 +3693,7 @@ describe("bot approvals", () => {
         "Could not refresh the approval settings. Showing the last loaded ones.",
       ),
     ).toBeInTheDocument();
-    expect(modeSelect()).toHaveDisplayValue("Auto");
+    expect(modeSelect().textContent).toBe("Auto");
     expect(modeSelect()).toBeEnabled();
 
     server.offline.clear();
@@ -3339,7 +3733,7 @@ describe("bot approvals", () => {
     server.approvals.set(1, policy("manual"));
     update({ page: "bot-settings" });
     expect(shownSteps()).toEqual([[WORK, "Fake Beta"]]);
-    expect(modeSelect()).toHaveDisplayValue("Auto");
+    expect(modeSelect().textContent).toBe("Auto");
     expect(screen.queryByText(/^Loading/u)).not.toBeInTheDocument();
 
     for (const release of releases) {
@@ -3368,7 +3762,7 @@ describe("bot approvals", () => {
         within(approvalsSection()).queryByText(problem),
       ).not.toBeInTheDocument();
     });
-    expect(modeSelect()).toHaveDisplayValue("Auto");
+    expect(modeSelect().textContent).toBe("Auto");
   });
 
   it("explains approvals that never loaded, while the model order still works", async () => {
@@ -3451,6 +3845,717 @@ describe("bot approvals", () => {
   });
 });
 
+/** The Asking section, on its tab. */
+function askingSection() {
+  showTab("General");
+  return screen.getByRole("region", { name: "Asking" });
+}
+
+function askingSelect() {
+  return within(askingSection()).getByRole("combobox", { name: "Asking mode" });
+}
+
+/** The mode's save status: the unnamed one, unlike the remembered answers'. */
+function askingStatus() {
+  return within(askingSection()).getByRole("status", { name: "" });
+}
+
+/** Waits until the Asking section shows a loaded mode as `mode`. */
+async function askingShown(mode: "Autonomous" | "Balanced" | "Collaborative") {
+  await waitFor(() => {
+    expect(askingSelect().textContent).toBe(mode);
+  });
+}
+
+/** The asking modes written so far. */
+function askingWrites(): unknown[] {
+  return posts("/api/ai/asking");
+}
+
+/** How often the asking modes were loaded so far. */
+function askingLoads(): number {
+  return server.calls.filter(
+    (call) => call.method === "GET" && call.path === "/api/ai/asking",
+  ).length;
+}
+
+describe("asking mode", () => {
+  it("saves a mode for one bot only, and leaves the approvals alone", async () => {
+    const user = userEvent.setup();
+    const view = await showBot();
+    await askingShown("Balanced");
+    expect(
+      (await openOptions(user, askingSelect())).map(
+        (option) => option.textContent,
+      ),
+    ).toEqual(["Autonomous", "Balanced", "Collaborative"]);
+
+    await pickOption(user, askingSelect(), "Collaborative");
+    await waitFor(() => {
+      expect(askingStatus()).toHaveTextContent("Saved.");
+    });
+    expect(askingWrites()).toEqual([{ bot_id: 1, mode: "collaborative" }]);
+    expect(policyWrites()).toEqual([]);
+    expect(saved()).toEqual([]);
+    expect(modeSelect().textContent).toBe("Auto");
+
+    await chooseBot(view, "Second");
+    await askingShown("Balanced");
+    expect(askingStatus()).toBeEmptyDOMElement();
+    await chooseBot(view, "Helper");
+    await askingShown("Collaborative");
+    expect(askingWrites()).toHaveLength(1);
+  });
+
+  it("writes only the newest of the modes chosen during a save, also the one it started from", async () => {
+    const user = userEvent.setup();
+    await showBot();
+    await askingShown("Balanced");
+    const release = hold("POST /api/ai/asking");
+
+    await pickOption(user, askingSelect(), "Collaborative");
+    await waitFor(() => {
+      expect(askingWrites()).toHaveLength(1);
+    });
+    await pickOption(user, askingSelect(), "Autonomous");
+    await pickOption(user, askingSelect(), "Balanced");
+    expect(askingSelect().textContent).toBe("Balanced");
+    expect(askingWrites()).toHaveLength(1);
+
+    release();
+    await waitFor(() => {
+      expect(askingStatus()).toHaveTextContent("Saved.");
+    });
+    expect(askingWrites()).toEqual([
+      { bot_id: 1, mode: "collaborative" },
+      { bot_id: 1, mode: "balanced" },
+    ]);
+    expect(askingSelect().textContent).toBe("Balanced");
+  });
+
+  it("follows another device's change, and only an asking one", async () => {
+    const { update } = await showBot();
+    await askingShown("Balanced");
+    const before = askingLoads();
+
+    server.asking.set(1, "autonomous");
+    update({ revision: 2n, approvalsRevision: 2n, learningRevision: 2n });
+    await act(() => Promise.resolve());
+    expect(askingLoads()).toBe(before);
+    expect(askingSelect().textContent).toBe("Balanced");
+
+    update({ askingRevision: 3n });
+    await askingShown("Autonomous");
+    expect(askingLoads()).toBe(before + 1);
+    expect(askingWrites()).toEqual([]);
+  });
+
+  it("keeps a mode the engine did not save until a retry", async () => {
+    const user = userEvent.setup();
+    await showBot();
+    await askingShown("Balanced");
+    server.offline.add("POST /api/ai/asking");
+
+    await pickOption(user, askingSelect(), "Autonomous");
+    expect(
+      await within(askingSection()).findByText(
+        "Not saved: the engine is unreachable.",
+      ),
+    ).toBeInTheDocument();
+    expect(askingSelect().textContent).toBe("Autonomous");
+    expect(within(approvalsSection()).queryByRole("alert")).toBeNull();
+
+    server.offline.clear();
+    await user.click(
+      within(askingSection()).getByRole("button", {
+        name: "Retry saving asking mode",
+      }),
+    );
+    await waitFor(() => {
+      expect(server.asking.get(1)).toBe("autonomous");
+    });
+    await waitFor(() => {
+      expect(within(askingSection()).queryByRole("alert")).toBeNull();
+    });
+  });
+
+  it("lets another device's mode win over an unsaved failed one", async () => {
+    const user = userEvent.setup();
+    const { update } = await showBot();
+    await askingShown("Balanced");
+    server.offline.add("POST /api/ai/asking");
+    await pickOption(user, askingSelect(), "Autonomous");
+    await within(askingSection()).findByText(
+      "Not saved: the engine is unreachable.",
+    );
+
+    server.offline.clear();
+    server.asking.set(1, "collaborative");
+    update({ askingRevision: 4n });
+    await askingShown("Collaborative");
+    expect(askingStatus()).toHaveTextContent("Changed on another device.");
+    expect(within(askingSection()).queryByRole("alert")).toBeNull();
+    expect(askingWrites()).toEqual([]);
+  });
+
+  it("makes up no mode when loading fails, and loads again on retry", async () => {
+    server.offline.add("GET /api/ai/asking");
+    server.asking.set(1, "autonomous");
+    const user = userEvent.setup();
+    await showBot();
+
+    expect(
+      await within(askingSection()).findByText(
+        "The asking mode is not available right now.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(askingSection()).queryByRole("combobox")).toBeNull();
+    // The approvals still work.
+    await modeShown("Auto");
+
+    server.offline.clear();
+    await user.click(
+      within(askingSection()).getByRole("button", {
+        name: "Retry loading asking mode",
+      }),
+    );
+    await askingShown("Autonomous");
+    expect(askingWrites()).toEqual([]);
+  });
+
+  it("explains a bot the engine has no mode for yet", async () => {
+    await showBot("Third", {
+      bots: [...BOTS, { id: 3, name: "Third", sessionId: 13n }],
+    });
+
+    expect(
+      await within(askingSection()).findByText(
+        "This bot's asking mode is not available yet.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(askingSection()).queryByRole("combobox")).toBeNull();
+    expect(askingWrites()).toEqual([]);
+  });
+
+  it("forgets a bot's remembered answers only once confirmed, keeping its mode", async () => {
+    server.asking.set(1, "autonomous");
+    const user = userEvent.setup();
+    const view = await showBot();
+    await askingShown("Autonomous");
+    const forget = within(askingSection()).getByRole("button", {
+      name: "Forget remembered answers",
+    });
+
+    // Keep has the focus, so Enter keeps the answers, as Escape does.
+    await user.click(forget);
+    expect(
+      within(askingSection()).getByRole("button", { name: "Keep" }),
+    ).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(forget).toHaveFocus();
+    await user.click(forget);
+    await user.keyboard("{Escape}");
+    expect(forget).toHaveFocus();
+    expect(forget).toHaveAttribute("aria-expanded", "false");
+    expect(askingWrites()).toEqual([]);
+
+    const release = hold("POST /api/ai/asking");
+    await user.click(forget);
+    await user.click(
+      within(askingSection()).getByRole("button", { name: "Forget answers" }),
+    );
+    expect(forget).toHaveFocus();
+    expect(within(askingSection()).getByText("Forgetting…")).toBeVisible();
+    // Nothing more can be asked for while it runs.
+    await user.click(forget);
+    expect(forget).toHaveAttribute("aria-expanded", "false");
+    release();
+    expect(
+      await within(askingSection()).findByText("Forgotten."),
+    ).toBeVisible();
+    expect(askingWrites()).toEqual([{ bot_id: 1, forget: true }]);
+    expect(askingSelect().textContent).toBe("Autonomous");
+    expect(askingStatus()).toBeEmptyDOMElement();
+
+    // Another bot's answers were not forgotten, and it does not say so.
+    await chooseBot(view, "Second");
+    await askingShown("Balanced");
+    expect(within(askingSection()).queryByText("Forgotten.")).toBeNull();
+  });
+
+  it("says when the answers were not forgotten, and tries again", async () => {
+    const user = userEvent.setup();
+    await showBot();
+    await askingShown("Balanced");
+    server.offline.add("POST /api/ai/asking");
+    await user.click(
+      within(askingSection()).getByRole("button", {
+        name: "Forget remembered answers",
+      }),
+    );
+    await user.click(
+      within(askingSection()).getByRole("button", { name: "Forget answers" }),
+    );
+    expect(await within(askingSection()).findByRole("alert")).toHaveTextContent(
+      "Not forgotten: the engine is unreachable.",
+    );
+    expect(within(askingSection()).queryByText("Forgotten.")).toBeNull();
+
+    server.offline.clear();
+    await user.click(
+      within(askingSection()).getByRole("button", { name: "Try again" }),
+    );
+    expect(
+      await within(askingSection()).findByText("Forgotten."),
+    ).toBeVisible();
+    expect(within(askingSection()).queryByRole("alert")).toBeNull();
+    expect(askingWrites()).toEqual([{ bot_id: 1, forget: true }]);
+  });
+});
+
+/** The Automatic learning section, on its tab. */
+function learningSection() {
+  showTab("General");
+  return screen.getByRole("region", { name: "Automatic learning" });
+}
+
+type LearningSwitch = "Learn memories" | "Learn skills" | "Turn on new skills";
+
+function learningSwitch(name: LearningSwitch) {
+  return within(learningSection()).getByRole("switch", { name });
+}
+
+/** The field for the tool steps, there only while skills are learned. */
+function stepsField() {
+  return within(learningSection()).getByRole<HTMLInputElement>("textbox", {
+    name: "Tool steps before a skill review",
+  });
+}
+
+/** Waits until the section shows loaded values. */
+async function learningShown() {
+  await within(learningSection()).findByRole("switch", {
+    name: "Learn memories",
+  });
+}
+
+/** What the section shows for a bot that learns skills. */
+function shownLearning(): FakeLearning {
+  return {
+    memory: learningSwitch("Learn memories").matches('[aria-checked="true"]'),
+    skills: learningSwitch("Learn skills").matches('[aria-checked="true"]'),
+    skill_steps: Number(stepsField().value),
+    auto_enable: learningSwitch("Turn on new skills").matches(
+      '[aria-checked="true"]',
+    ),
+  };
+}
+
+/** Nothing shows of what only matters while skills are learned. */
+function expectSkillsHidden() {
+  expect(learningSwitch("Learn skills")).not.toBeChecked();
+  expect(within(learningSection()).queryByRole("textbox")).toBeNull();
+  expect(
+    within(learningSection()).queryByRole("switch", {
+      name: "Turn on new skills",
+    }),
+  ).toBeNull();
+}
+
+/** What the bots learn, as written so far. */
+function learningWrites(): unknown[] {
+  return posts("/api/ai/learning");
+}
+
+/** Replaces the text of the steps field; `typed` may end in a key. */
+async function typeSteps(user: UserEvent, typed: string) {
+  await user.clear(stepsField());
+  await user.type(stepsField(), typed);
+}
+
+/** What is said while new skills cannot start enabled. */
+const MANUAL_HINT = "Skills is on Manual, so new skills wait as drafts too.";
+
+describe("automatic learning", () => {
+  it("saves each choice for one bot only, and keeps what turning skills off hides", async () => {
+    const user = userEvent.setup();
+    const view = await showBot();
+    await learningShown();
+    expect(shownLearning()).toEqual(learning());
+
+    await user.click(learningSwitch("Learn memories"));
+    await waitFor(() => {
+      expect(server.learning.get(1)).toEqual(learning({ memory: false }));
+    });
+    await typeSteps(user, "25{Enter}");
+    await user.click(learningSwitch("Turn on new skills"));
+    await user.click(learningSwitch("Learn skills"));
+    expectSkillsHidden();
+    const off = learning({
+      memory: false,
+      skills: false,
+      skill_steps: 25,
+      auto_enable: false,
+    });
+    await waitFor(() => {
+      expect(server.learning.get(1)).toEqual(off);
+    });
+
+    // The other bot still learns everything.
+    await chooseBot(view, "Second");
+    expect(shownLearning()).toEqual(learning());
+    expect(server.learning.has(2)).toBe(false);
+
+    // On again, the hidden choices are as they were; memories stay off.
+    await chooseBot(view, "Helper");
+    expectSkillsHidden();
+    await user.click(learningSwitch("Learn skills"));
+    expect(shownLearning()).toEqual({ ...off, skills: true });
+    await waitFor(() => {
+      expect(server.learning.get(1)).toEqual({ ...off, skills: true });
+    });
+    await waitFor(() => {
+      expect(within(learningSection()).getByRole("status")).toHaveTextContent(
+        "Saved.",
+      );
+    });
+    expect(policyWrites()).toEqual([]);
+    expect(saved()).toEqual([]);
+  });
+
+  it.each(["2", "101", "0", "-5", "10.5", "1e1", "ten", " "])(
+    "refuses %j as tool steps and saves nothing",
+    async (typed) => {
+      const user = userEvent.setup();
+      await showBot();
+      await learningShown();
+
+      await typeSteps(user, `${typed}{Enter}`);
+      expect(within(learningSection()).getByRole("alert")).toHaveTextContent(
+        "Enter a whole number from 3 to 100.",
+      );
+      expect(stepsField()).toBeInvalid();
+      expect(stepsField()).toHaveValue(typed);
+
+      await user.keyboard("{Escape}");
+      expect(stepsField()).toHaveValue("10");
+      expect(within(learningSection()).queryByRole("alert")).toBeNull();
+      expect(learningWrites()).toEqual([]);
+    },
+  );
+
+  it("takes the fewest and most tool steps, also when the field is left, and not the same again", async () => {
+    const user = userEvent.setup();
+    await showBot();
+    await learningShown();
+
+    await typeSteps(user, "10{Enter}");
+    expect(learningWrites()).toEqual([]);
+    await typeSteps(user, "3");
+    expect(learningWrites()).toEqual([]);
+    await user.tab();
+    await waitFor(() => {
+      expect(server.learning.get(1)).toEqual(learning({ skill_steps: 3 }));
+    });
+    await typeSteps(user, "100{Enter}");
+    await waitFor(() => {
+      expect(server.learning.get(1)).toEqual(learning({ skill_steps: 100 }));
+    });
+    expect(learningWrites()).toHaveLength(2);
+  });
+
+  it("says that new skills stay drafts while Skills is on Manual, without changing the choice", async () => {
+    server.approvals.set(1, policy("auto", { skills: "manual" }));
+    const user = userEvent.setup();
+    await showBot();
+    await learningShown();
+
+    expect(
+      await within(learningSection()).findByText(MANUAL_HINT),
+    ).toBeInTheDocument();
+    expect(learningSwitch("Turn on new skills")).toBeChecked();
+    expect(learningSwitch("Turn on new skills")).toBeEnabled();
+
+    // Off, there is nothing left to explain.
+    await user.click(learningSwitch("Turn on new skills"));
+    expect(within(learningSection()).queryByText(MANUAL_HINT)).toBeNull();
+    await user.click(learningSwitch("Turn on new skills"));
+    expect(
+      within(learningSection()).getByText(MANUAL_HINT),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(learningWrites()).toHaveLength(2);
+    });
+
+    await pickOption(user, modeSelect(), "Auto");
+    await waitFor(() => {
+      expect(within(learningSection()).queryByText(MANUAL_HINT)).toBeNull();
+    });
+    expect(learningSwitch("Turn on new skills")).toBeChecked();
+    expect(learningWrites()).toHaveLength(2);
+  });
+
+  it("follows another device's change, and only a learning one", async () => {
+    const { update } = await showBot();
+    await learningShown();
+    const loads = () =>
+      server.calls.filter(
+        (call) => call.method === "GET" && call.path === "/api/ai/learning",
+      ).length;
+    const before = loads();
+
+    server.learning.set(1, learning({ memory: false, skill_steps: 40 }));
+    update({ revision: 2n, approvalsRevision: 2n });
+    await act(() => Promise.resolve());
+    expect(loads()).toBe(before);
+
+    update({ learningRevision: 3n });
+    await waitFor(() => {
+      expect(shownLearning()).toEqual(
+        learning({ memory: false, skill_steps: 40 }),
+      );
+    });
+    expect(loads()).toBe(before + 1);
+    expect(learningWrites()).toEqual([]);
+  });
+
+  it("keeps a choice the engine did not save until a retry", async () => {
+    const user = userEvent.setup();
+    await showBot();
+    await learningShown();
+    server.offline.add("POST /api/ai/learning");
+
+    await user.click(learningSwitch("Learn skills"));
+    expect(
+      await within(learningSection()).findByText(
+        "Not saved: the engine is unreachable.",
+      ),
+    ).toBeInTheDocument();
+    expectSkillsHidden();
+    expect(server.learning.has(1)).toBe(false);
+    // The approvals have nothing to do with it.
+    expect(within(approvalsSection()).queryByRole("alert")).toBeNull();
+
+    server.offline.clear();
+    await user.click(
+      within(learningSection()).getByRole("button", {
+        name: "Retry saving automatic learning",
+      }),
+    );
+    await waitFor(() => {
+      expect(server.learning.get(1)).toEqual(learning({ skills: false }));
+    });
+    await waitFor(() => {
+      expect(within(learningSection()).queryByRole("alert")).toBeNull();
+    });
+  });
+
+  it("makes up no choice when loading fails, and loads again on retry", async () => {
+    server.offline.add("GET /api/ai/learning");
+    server.learning.set(1, learning({ memory: false }));
+    const user = userEvent.setup();
+    await showBot();
+
+    expect(
+      await within(learningSection()).findByText(
+        "Automatic learning settings are not available right now.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(learningSection()).queryByRole("switch")).toBeNull();
+    // The approvals still work.
+    await modeShown("Auto");
+
+    server.offline.clear();
+    await user.click(
+      within(learningSection()).getByRole("button", {
+        name: "Retry loading automatic learning",
+      }),
+    );
+    await learningShown();
+    expect(shownLearning()).toEqual(learning({ memory: false }));
+    expect(learningWrites()).toEqual([]);
+  });
+});
+
+/** The Permissions section, on its tab. */
+function permissionsSection() {
+  showTab("Access");
+  return screen.getByRole("region", { name: "Permissions" });
+}
+
+/** The switch of the shown bot, once the engine's choice is loaded. */
+function manageSwitch() {
+  return within(permissionsSection()).findByRole("switch", {
+    name: "Manage croffle",
+  });
+}
+
+/** The permissions written so far. */
+function permissionWrites(): unknown[] {
+  return posts("/api/ai/permissions");
+}
+
+/** What is said while turning the permission off failed. */
+const STILL_ON = "Turning this off was not saved, so this bot may still ask.";
+
+describe("bot permissions", () => {
+  it("starts off also with every approval on Auto, and lets only the chosen bot manage croffle", async () => {
+    server.approvals.set(1, policy("auto"));
+    const user = userEvent.setup();
+    const view = await showBot();
+    await modeShown("Auto");
+    expect(await manageSwitch()).not.toBeChecked();
+
+    await user.click(await manageSwitch());
+    await waitFor(() => {
+      expect(
+        within(permissionsSection()).getByRole("status"),
+      ).toHaveTextContent("Saved.");
+    });
+    expect(await manageSwitch()).toBeChecked();
+    expect(permissionWrites()).toEqual([
+      { bot_id: 1, permissions: { manage: true } },
+    ]);
+    expect(modeSelect().textContent).toBe("Auto");
+
+    await chooseBot(view, "Second");
+    expect(await manageSwitch()).not.toBeChecked();
+    await chooseBot(view, "Helper");
+    expect(await manageSwitch()).toBeChecked();
+
+    // Opened anew, it shows what the engine kept, and can be taken back.
+    view.unmount();
+    await showBot();
+    expect(await manageSwitch()).toBeChecked();
+    await user.click(await manageSwitch());
+    await waitFor(() => {
+      expect(server.permissions.get(1)).toEqual({ manage: false });
+    });
+    expect(server.permissions.has(2)).toBe(false);
+    expect(policyWrites()).toEqual([]);
+    expect(saved()).toEqual([]);
+  });
+
+  it("stays as it is when the approvals change to Manual and back to Auto", async () => {
+    server.permissions.set(1, { manage: true });
+    const user = userEvent.setup();
+    await showBot();
+    await modeShown("Auto");
+    for (const mode of ["Manual", "Auto"] as const) {
+      await pickOption(user, modeSelect(), mode);
+      await modeShown(mode);
+      expect(await manageSwitch()).toBeChecked();
+    }
+    await waitFor(() => {
+      expect(policyWrites()).toHaveLength(2);
+    });
+    expect(permissionWrites()).toEqual([]);
+  });
+
+  it("keeps showing a permission the engine did not take back, until a retry", async () => {
+    server.permissions.set(1, { manage: true });
+    const user = userEvent.setup();
+    await showBot();
+    server.offline.add("POST /api/ai/permissions");
+
+    await user.click(await manageSwitch());
+    expect(
+      await within(permissionsSection()).findByText(
+        "Not saved: the engine is unreachable.",
+      ),
+    ).toBeInTheDocument();
+    expect(await manageSwitch()).toBeChecked();
+    expect(within(permissionsSection()).getByText(STILL_ON)).toBeVisible();
+    expect(within(approvalsSection()).queryByRole("alert")).toBeNull();
+
+    server.offline.clear();
+    await user.click(
+      within(permissionsSection()).getByRole("button", {
+        name: "Retry saving permissions",
+      }),
+    );
+    await waitFor(() => {
+      expect(server.permissions.get(1)).toEqual({ manage: false });
+    });
+    await waitFor(() => {
+      expect(within(permissionsSection()).queryByRole("alert")).toBeNull();
+    });
+    expect(await manageSwitch()).not.toBeChecked();
+    expect(within(permissionsSection()).queryByText(STILL_ON)).toBeNull();
+  });
+
+  it("stays off when turning it on was not saved, until it is pressed again", async () => {
+    const user = userEvent.setup();
+    await showBot();
+    server.offline.add("POST /api/ai/permissions");
+
+    await user.click(await manageSwitch());
+    expect(
+      await within(permissionsSection()).findByText(
+        "Not saved: the engine is unreachable.",
+      ),
+    ).toBeInTheDocument();
+    expect(await manageSwitch()).not.toBeChecked();
+    expect(within(permissionsSection()).queryByText(STILL_ON)).toBeNull();
+
+    server.offline.clear();
+    await user.click(await manageSwitch());
+    await waitFor(() => {
+      expect(
+        within(permissionsSection()).getByRole("status"),
+      ).toHaveTextContent("Saved.");
+    });
+    expect(await manageSwitch()).toBeChecked();
+    expect(permissionWrites()).toEqual([
+      { bot_id: 1, permissions: { manage: true } },
+    ]);
+  });
+
+  it("shows no switch while the permissions are unknown, and loads them on retry", async () => {
+    server.offline.add("GET /api/ai/permissions");
+    server.permissions.set(1, { manage: true });
+    const user = userEvent.setup();
+    await showBot();
+    const retry = await within(permissionsSection()).findByRole("button", {
+      name: "Retry loading permissions",
+    });
+    expect(within(permissionsSection()).queryByRole("switch")).toBeNull();
+
+    server.offline.clear();
+    await user.click(retry);
+    expect(await manageSwitch()).toBeChecked();
+    expect(permissionWrites()).toEqual([]);
+  });
+
+  it("follows a permission taken back on another device, and only that change", async () => {
+    server.permissions.set(1, { manage: true });
+    const { update } = await showBot();
+    expect(await manageSwitch()).toBeChecked();
+    const loads = () =>
+      server.calls.filter(
+        (call) => call.method === "GET" && call.path === "/api/ai/permissions",
+      ).length;
+    const before = loads();
+
+    server.permissions.set(1, { manage: false });
+    update({
+      revision: 2n,
+      approvalsRevision: 2n,
+      askingRevision: 2n,
+      learningRevision: 2n,
+    });
+    await act(() => Promise.resolve());
+    expect(loads()).toBe(before);
+
+    update({ permissionsRevision: 3n });
+    await waitFor(async () => {
+      expect(await manageSwitch()).not.toBeChecked();
+    });
+    expect(loads()).toBe(before + 1);
+    expect(permissionWrites()).toEqual([]);
+  });
+});
+
 function codexDialog() {
   return screen.getByRole("dialog", { name: "Sign in with ChatGPT (Codex)" });
 }
@@ -3499,9 +4604,9 @@ describe("accounts", () => {
     expect(screen.queryByLabelText("Account name")).not.toBeInTheDocument();
     await user.click(add);
     expect(add).toHaveAttribute("aria-expanded", "true");
-    expect(
-      screen.getByRole("combobox", { name: "Provider" }),
-    ).toHaveDisplayValue("Codex");
+    expect(screen.getByRole("combobox", { name: "Provider" }).textContent).toBe(
+      "Codex",
+    );
     await user.type(screen.getByLabelText("Account name"), " Laptop ");
     await user.click(screen.getByRole("button", { name: "Add and sign in" }));
 
@@ -3908,6 +5013,93 @@ describe("accounts", () => {
     ]);
   });
 
+  it("opens an account's actions and name field by address, but never its removal", async () => {
+    window.history.replaceState(null, "", "/settings/ai-accounts/5/edit");
+    const user = userEvent.setup();
+    showAi({ page: "ai-accounts" });
+
+    const row = await accountRow("Spare");
+    const field = within(row).getByRole("textbox", { name: "New name" });
+    expect(field).toHaveFocus();
+    // Going to the address bar takes the focus from the window only.
+    fireEvent.blur(field);
+    expect(field).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/settings/ai-accounts/5/edit");
+
+    await user.keyboard("{Escape}");
+    expect(window.location.pathname).toBe("/settings/ai-accounts");
+    await openAction(user, "Spare", "Remove");
+    expect(window.location.pathname).toBe("/settings/ai-accounts/5");
+    act(() => {
+      window.history.back();
+    });
+    await waitFor(() => {
+      expect(
+        within(row).queryByRole("button", { name: "Remove account" }),
+      ).not.toBeInTheDocument();
+    });
+    act(() => {
+      window.history.forward();
+    });
+    expect(
+      await within(row).findByRole("button", { name: "Rename Spare" }),
+    ).toBeInTheDocument();
+    expect(
+      within(row).queryByRole("button", { name: "Remove account" }),
+    ).not.toBeInTheDocument();
+    expect(posts("/api/ai/rename")).toEqual([]);
+    expect(posts("/api/ai/remove")).toEqual([]);
+  });
+
+  it("opens the form for a new account by address without signing in", async () => {
+    window.history.replaceState(null, "", "/settings/ai-accounts/new");
+    showAi({ page: "ai-accounts" });
+
+    expect(await screen.findByLabelText("Account name")).toHaveFocus();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(posts("/api/ai/accounts")).toEqual([]);
+    expect(signInSteps()).toEqual([]);
+  });
+
+  it("keeps a name typed for a new account while a row opens and closes", async () => {
+    const user = userEvent.setup();
+    showAi({ page: "ai-accounts" });
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add account" }),
+    );
+    await user.type(screen.getByLabelText("Account name"), "Travel");
+    const row = await openAction(user, "Spare", "Rename");
+    expect(window.location.pathname).toBe("/settings/ai-accounts/5/edit");
+    expect(screen.getByLabelText("Account name")).toHaveValue("Travel");
+
+    await user.keyboard("{Escape}");
+    expect(within(row).queryByLabelText("New name")).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/settings/ai-accounts/new");
+    expect(screen.getByLabelText("Account name")).toHaveValue("Travel");
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByLabelText("Account name")).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/settings/ai-accounts");
+  });
+
+  it("lets go of an address only once a load shows that its account is gone", async () => {
+    window.history.replaceState(null, "", "/settings/ai-accounts/99");
+    server.offline.add("/api/ai");
+    const user = userEvent.setup();
+    showAi({ page: "ai-accounts" });
+
+    await screen.findByRole("alert");
+    expect(window.location.pathname).toBe("/settings/ai-accounts/99");
+
+    server.offline.clear();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await accountRow("Work");
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/settings/ai-accounts");
+    });
+  });
+
   it("refuses an invalid account name without a request, and cancels the form", async () => {
     const user = userEvent.setup();
     showAi({ page: "ai-accounts" });
@@ -3928,6 +5120,15 @@ describe("accounts", () => {
 
     await user.click(add);
     await user.click(screen.getByLabelText("Account name"));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByLabelText("Account name")).not.toBeInTheDocument();
+
+    // Escape closes the open provider list first, only then the form.
+    await user.click(add);
+    const provider = screen.getByRole("combobox", { name: "Provider" });
+    expect(await options(user, provider)).toEqual(["Codex", "Claude Code"]);
+    expect(provider).toHaveFocus();
+    expect(screen.getByLabelText("Account name")).toBeInTheDocument();
     await user.keyboard("{Escape}");
     expect(screen.queryByLabelText("Account name")).not.toBeInTheDocument();
     expect(posts("/api/ai/accounts")).toEqual([]);
@@ -4484,18 +5685,12 @@ describe("helper model", () => {
     return within(page).getByRole("combobox", { name });
   }
 
-  function options(page: HTMLElement, name: "Account" | "Model") {
-    return within(select(page, name))
-      .getAllByRole("option")
-      .map((option) => option.textContent);
-  }
-
   it("starts on Automatic and saves a signed-in account, then one of its models", async () => {
     const user = userEvent.setup();
     const { page } = await showHelper();
 
-    expect(select(page, "Account")).toHaveDisplayValue("Automatic");
-    expect(options(page, "Account")).toEqual([
+    expect(select(page, "Account").textContent).toBe("Automatic");
+    expect(await options(user, select(page, "Account"))).toEqual([
       "Automatic",
       "Work (Codex)",
       "Home (Claude Code)",
@@ -4504,16 +5699,14 @@ describe("helper model", () => {
       within(page).queryByRole("combobox", { name: "Model" }),
     ).not.toBeInTheDocument();
 
-    await user.selectOptions(select(page, "Account"), "Home (Claude Code)");
+    await pickOption(user, select(page, "Account"), "Home (Claude Code)");
     expect(await within(page).findByText("Saved.")).toBeInTheDocument();
-    await waitFor(() => {
-      expect(options(page, "Model")).toEqual([
-        "Default model",
-        "Fake Dawn",
-        "Fake Dusk",
-      ]);
-    });
-    await user.selectOptions(select(page, "Model"), "Fake Dusk");
+    await offers(user, select(page, "Model"), [
+      "Default model",
+      "Fake Dawn",
+      "Fake Dusk",
+    ]);
+    await pickOption(user, select(page, "Model"), "Fake Dusk");
     await waitFor(() => {
       expect(server.helper).toEqual({
         account_id: 4,
@@ -4522,8 +5715,8 @@ describe("helper model", () => {
     });
 
     // Another account starts on its own default, not on that model.
-    await user.selectOptions(select(page, "Account"), "Work (Codex)");
-    expect(select(page, "Model")).toHaveDisplayValue("Default model");
+    await pickOption(user, select(page, "Account"), "Work (Codex)");
+    expect(select(page, "Model").textContent).toBe("Default model");
     await waitFor(() => {
       expect(posts("/api/ai/helper")).toEqual([
         { account_id: 4, model: "" },
@@ -4538,10 +5731,10 @@ describe("helper model", () => {
     const user = userEvent.setup();
     const { page } = await showHelper();
 
-    await user.selectOptions(select(page, "Account"), "Work (Codex)");
-    await user.selectOptions(select(page, "Account"), "Automatic");
-    await user.selectOptions(select(page, "Account"), "Home (Claude Code)");
-    expect(select(page, "Account")).toHaveDisplayValue("Home (Claude Code)");
+    await pickOption(user, select(page, "Account"), "Work (Codex)");
+    await pickOption(user, select(page, "Account"), "Automatic");
+    await pickOption(user, select(page, "Account"), "Home (Claude Code)");
+    expect(select(page, "Account").textContent).toBe("Home (Claude Code)");
     expect(within(page).getByText("Saving…")).toBeInTheDocument();
     expect(posts("/api/ai/helper")).toHaveLength(1);
 
@@ -4560,11 +5753,11 @@ describe("helper model", () => {
     const user = userEvent.setup();
     const { page, update } = await showHelper();
 
-    await user.selectOptions(select(page, "Account"), "Work (Codex)");
+    await pickOption(user, select(page, "Account"), "Work (Codex)");
     expect(await within(page).findByRole("alert")).toHaveTextContent(
       "Not saved: the engine is unreachable.",
     );
-    expect(select(page, "Account")).toHaveDisplayValue("Work (Codex)");
+    expect(select(page, "Account").textContent).toBe("Work (Codex)");
 
     server.offline.clear();
     await user.click(
@@ -4578,12 +5771,12 @@ describe("helper model", () => {
     expect(within(page).queryByRole("alert")).not.toBeInTheDocument();
 
     server.offline.add("POST /api/ai/helper");
-    await user.selectOptions(select(page, "Account"), "Automatic");
+    await pickOption(user, select(page, "Account"), "Automatic");
     await within(page).findByRole("alert");
     server.helper = { account_id: 4, model: "" };
     update({ revision: 9n });
     await waitFor(() => {
-      expect(select(page, "Account")).toHaveDisplayValue("Home (Claude Code)");
+      expect(select(page, "Account").textContent).toBe("Home (Claude Code)");
     });
     expect(
       within(page).getByText("Changed on another device."),
@@ -4601,13 +5794,19 @@ describe("helper model", () => {
       const user = userEvent.setup();
       const { page } = await showHelper();
 
-      expect(select(page, "Account")).toHaveDisplayValue(name);
-      expect(select(page, "Model")).toHaveDisplayValue("fake-codex-beta");
+      expect(select(page, "Account").textContent).toBe(name);
+      expect(select(page, "Model").textContent).toBe("fake-codex-beta");
       expect(select(page, "Model")).toBeDisabled();
       expect(within(page).getByRole("alert")).toHaveTextContent(problem);
+      expect(await options(user, select(page, "Account"))).toEqual([
+        "Automatic",
+        WORK,
+        HOME,
+        `${name} (disabled)`,
+      ]);
       expect(posts("/api/ai/helper")).toEqual([]);
 
-      await user.selectOptions(select(page, "Account"), "Automatic");
+      await pickOption(user, select(page, "Account"), "Automatic");
       await waitFor(() => {
         expect(server.helper).toEqual({ account_id: null, model: "" });
       });
@@ -4630,7 +5829,7 @@ describe("helper model", () => {
     signInAll();
     const first = showAi({ page: "helper-model", settings });
     await waitFor(() => {
-      expect(select(first.container, "Model")).toHaveDisplayValue("Fake Dusk");
+      expect(select(first.container, "Model").textContent).toBe("Fake Dusk");
     });
     // Another Settings page takes the place of every AI page.
     first.unmount();
@@ -4641,18 +5840,18 @@ describe("helper model", () => {
       "/api/ai/models",
     ].map(hold);
     const { container } = showAi({ page: "helper-model", settings });
-    expect(select(container, "Account")).toHaveDisplayValue(HOME);
-    expect(select(container, "Model")).toHaveDisplayValue("Fake Dusk");
+    expect(select(container, "Account").textContent).toBe(HOME);
+    expect(select(container, "Model").textContent).toBe("Fake Dusk");
     expect(within(container).queryByText(/^Loading/u)).toBeNull();
 
     // A change made before the refresh answers is not undone by it.
     const user = userEvent.setup();
-    await user.selectOptions(select(container, "Account"), WORK);
+    await pickOption(user, select(container, "Account"), WORK);
     for (const release of releases) {
       release();
     }
     await settled();
-    expect(select(container, "Account")).toHaveDisplayValue(WORK);
+    expect(select(container, "Account").textContent).toBe(WORK);
     expect(posts("/api/ai/helper")).toEqual([{ account_id: 3, model: "" }]);
   });
 
@@ -4663,14 +5862,14 @@ describe("helper model", () => {
     await within(first.container).findByRole("combobox", { name: "Account" });
     server.offline.add("POST /api/ai/helper");
     const user = userEvent.setup();
-    await user.selectOptions(select(first.container, "Account"), WORK);
+    await pickOption(user, select(first.container, "Account"), WORK);
     await within(first.container).findByRole("alert");
     first.unmount();
 
     server.offline.clear();
     const { container } = showAi({ page: "helper-model", settings });
     await settled();
-    expect(select(container, "Account")).toHaveDisplayValue(WORK);
+    expect(select(container, "Account").textContent).toBe(WORK);
     await user.click(
       within(container).getByRole("button", {
         name: "Retry saving the helper model",
@@ -4686,7 +5885,7 @@ describe("helper model", () => {
     async (late) => {
       server.helper = { account_id: 3, model: "" };
       const { page, update } = await showHelper();
-      expect(select(page, "Account")).toHaveDisplayValue(WORK);
+      expect(select(page, "Account").textContent).toBe(WORK);
 
       // Another device removes the chosen account for one it just added.
       server.accounts = [
@@ -4697,12 +5896,12 @@ describe("helper model", () => {
       const release = hold(late);
       update({ revision: 2n });
       await settled();
-      expect(select(page, "Account")).toHaveDisplayValue(WORK);
+      expect(select(page, "Account").textContent).toBe(WORK);
       expect(within(page).queryByRole("alert")).not.toBeInTheDocument();
 
       release();
       await waitFor(() => {
-        expect(select(page, "Account")).toHaveDisplayValue("Fresh (Codex)");
+        expect(select(page, "Account").textContent).toBe("Fresh (Codex)");
       });
       expect(within(page).queryByRole("alert")).not.toBeInTheDocument();
     },
@@ -4715,7 +5914,7 @@ describe("helper model", () => {
     }
     const { page, update } = await showHelper();
     await waitFor(() => {
-      expect(select(page, "Model")).toHaveDisplayValue("Fake Beta");
+      expect(select(page, "Model").textContent).toBe("Fake Beta");
     });
 
     update({ page: "ai-accounts" });
@@ -4729,12 +5928,12 @@ describe("helper model", () => {
     const release = hold("/api/ai/models");
     update({ page: "helper-model" });
     const again = await screen.findByRole("region", { name: "Helper model" });
-    expect(select(again, "Model")).toHaveDisplayValue("fake-codex-beta");
+    expect(select(again, "Model").textContent).toBe("fake-codex-beta");
     expect(within(again).getByText("Loading models…")).toBeInTheDocument();
 
     release();
     await waitFor(() => {
-      expect(select(again, "Model")).toHaveDisplayValue("Fake Beta");
+      expect(select(again, "Model").textContent).toBe("Fake Beta");
     });
   });
 
@@ -4753,9 +5952,10 @@ describe("helper model", () => {
         name: "Retry loading the helper model",
       }),
     );
-    expect(
-      await within(page).findByRole("combobox", { name: "Account" }),
-    ).toHaveDisplayValue("Automatic");
+    const account = await within(page).findByRole("combobox", {
+      name: "Account",
+    });
+    expect(account.textContent).toBe("Automatic");
   });
 });
 
@@ -4788,9 +5988,9 @@ describe("api", () => {
 
     // Approvals do not wait for the AI settings.
     await waitFor(() => {
-      expect(modeSelect()).toHaveDisplayValue("Auto");
+      expect(modeSelect().textContent).toBe("Auto");
     });
-    await user.selectOptions(modeSelect(), "Manual");
+    await pickOption(user, modeSelect(), "Manual");
     await waitFor(() => {
       expect(server.approvals.get(1)).toEqual(policy("manual"));
     });
@@ -4805,7 +6005,7 @@ describe("api", () => {
     await findAccount(1);
     expect(shown("Account", 1)).toEqual([WORK]);
     await waitFor(() => {
-      expect(modelPicker(1)).toHaveDisplayValue("Fake Alpha");
+      expect(modelPicker(1).textContent).toBe("Fake Alpha");
     });
   });
 });

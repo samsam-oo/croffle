@@ -114,16 +114,33 @@ export function HelperPage({
                   ? "This account was removed."
                   : `${chosen.label} is not signed in. Check it in AI Accounts.`}{" "}
                 Until it works or you choose another account or Automatic, chats
-                are not named or organized.
+                are not named automatically. Organize can still match shared
+                words.
               </span>
             )
           }
           control={
             <SettingsSelect
               aria-label="Account"
-              value={accountId === null ? "" : String(accountId)}
-              onChange={(event) => {
-                const { value } = event.target;
+              value={accountId ?? ""}
+              options={[
+                { value: "", label: "Automatic" },
+                ...offered.map((account) => ({
+                  value: account.id,
+                  label: `${account.label} (${PROVIDER_NAMES[account.provider]})`,
+                  disabled: account.status !== "signed_in",
+                })),
+                ...(accountId !== null && chosen === undefined
+                  ? [
+                      {
+                        value: accountId,
+                        label: "Removed account",
+                        disabled: true,
+                      },
+                    ]
+                  : []),
+              ]}
+              onValueChange={(value) => {
                 // A model belongs to its account: another one starts on its
                 // own default.
                 store.change({
@@ -131,23 +148,7 @@ export function HelperPage({
                   model: "",
                 });
               }}
-            >
-              <option value="">Automatic</option>
-              {offered.map((account) => (
-                <option
-                  key={account.id}
-                  value={account.id}
-                  disabled={account.status !== "signed_in"}
-                >
-                  {`${account.label} (${PROVIDER_NAMES[account.provider]})`}
-                </option>
-              ))}
-              {accountId !== null && chosen === undefined ? (
-                <option value={accountId} disabled>
-                  Removed account
-                </option>
-              ) : null}
-            </SettingsSelect>
+            />
           }
         />
         {accountId === null ? null : (
@@ -160,7 +161,7 @@ export function HelperPage({
                 {usable && models === null ? (
                   <span
                     className="
-                      min-w-0 flex-1 truncate text-sm font-normal
+                      w-0 min-w-0 flex-1 truncate text-sm font-normal
                       text-muted-foreground
                     "
                   >
@@ -179,21 +180,21 @@ export function HelperPage({
                 aria-label="Model"
                 disabled={!usable}
                 value={model}
-                onChange={(event) => {
-                  store.change({ accountId, model: event.target.value });
+                options={[
+                  { value: "", label: "Default model" },
+                  ...listed.map((option) => ({
+                    value: option.id,
+                    label: option.label,
+                  })),
+                  ...(model === "" ||
+                  listed.some((option) => option.id === model)
+                    ? []
+                    : [{ value: model, label: model }]),
+                ]}
+                onValueChange={(value) => {
+                  store.change({ accountId, model: value });
                 }}
-              >
-                <option value="">Default model</option>
-                {listed.map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {option.label}
-                  </option>
-                ))}
-                {model === "" ||
-                listed.some((option) => option.id === model) ? null : (
-                  <option value={model}>{model}</option>
-                )}
-              </SettingsSelect>
+              />
             }
           />
         )}
@@ -249,7 +250,7 @@ export function HelperPage({
       <SettingsSection
         id={HELPER_ID}
         busy={(accounts === null || choice === null) && !loadFailed}
-        description="It names each new chat, direct or group, from the start of its first message, and sorts loose chats into folders by their titles when you choose Organize. That text goes to this account, also for bots that answer with another one. It never answers in a chat."
+        description="It names each new chat, direct or group, from the start of its first message. When you choose Organize, it gets chat titles, bot names, short excerpts of your messages, and your folder titles to sort loose chats into folders. That text goes to this account, also for bots that answer with another one. It never answers in a chat."
       >
         <SettingsGroup>{choices}</SettingsGroup>
       </SettingsSection>

@@ -9,10 +9,14 @@
  * nothing is stored anywhere else.
  */
 import { type AiState, type BotAi, getAi, getHelperModel } from "./api";
-import { ApprovalAutosave } from "./approvalPolicy";
+import { APPROVALS, type ApprovalPolicy } from "./approvalPolicy";
+import { ASKING, type AskingMode } from "./askingMode";
 import { BotAutosave } from "./botAutosave";
 import { HelperAutosave } from "./helperModel";
+import { LEARNING, type LearningPolicy } from "./learningPolicy";
 import { type KeptModels, forgetModels } from "./models";
+import { PERMISSIONS, type PermissionPolicy } from "./permissionPolicy";
+import { PolicyAutosave } from "./policyAutosave";
 
 export interface AiSettingsSnapshot {
   /** The accounts and every bot's order; null until they first load. */
@@ -24,7 +28,10 @@ export interface AiSettingsSnapshot {
 export class AiSettings {
   readonly engineKey: string;
   readonly saver: BotAutosave;
-  readonly approvals: ApprovalAutosave;
+  readonly approvals: PolicyAutosave<ApprovalPolicy>;
+  readonly permissions: PolicyAutosave<PermissionPolicy>;
+  readonly asking: PolicyAutosave<AskingMode>;
+  readonly learning: PolicyAutosave<LearningPolicy>;
   readonly helper: HelperAutosave;
   /** The models its pages last showed, for `useModels`. */
   readonly models: KeptModels = new Map();
@@ -38,7 +45,10 @@ export class AiSettings {
     this.saver = new BotAutosave(engineKey, (choice) => {
       this.#saved(choice);
     });
-    this.approvals = new ApprovalAutosave(engineKey);
+    this.approvals = new PolicyAutosave(engineKey, APPROVALS);
+    this.permissions = new PolicyAutosave(engineKey, PERMISSIONS);
+    this.asking = new PolicyAutosave(engineKey, ASKING);
+    this.learning = new PolicyAutosave(engineKey, LEARNING);
     this.helper = new HelperAutosave(engineKey);
   }
 

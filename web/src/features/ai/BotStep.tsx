@@ -325,26 +325,22 @@ export function ModelPicker({
       aria-label={`Model ${String(number)}`}
       disabled={disabled}
       value={custom ? CUSTOM : model}
-      onChange={(event) => {
-        const next = event.target.value;
+      options={[
+        { value: "", label: AUTO_LABEL },
+        ...listed.map((option) => ({ value: option.id, label: option.label })),
+        ...(models === null && model !== "" && !custom
+          ? [{ value: model, label: model }]
+          : []),
+        ...(disabled ? [] : [{ value: CUSTOM, label: "Custom…" }]),
+      ]}
+      onValueChange={(next) => {
         if (next === CUSTOM) {
           onCustom();
         } else {
           onPick(next);
         }
       }}
-    >
-      <option value="">{AUTO_LABEL}</option>
-      {listed.map((option) => (
-        <option key={option.id} value={option.id}>
-          {option.label}
-        </option>
-      ))}
-      {models === null && model !== "" && !custom ? (
-        <option value={model}>{model}</option>
-      ) : null}
-      {disabled ? null : <option value={CUSTOM}>Custom…</option>}
-    </SettingsSelect>
+    />
   );
 }
 
