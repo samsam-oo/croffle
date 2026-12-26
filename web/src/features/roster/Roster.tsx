@@ -34,6 +34,8 @@ import type {
   TreeChange,
 } from "../connection";
 import { CreateBotDialog } from "../bots/CreateBotDialog";
+import { ProfileAvatar } from "../people/ProfileAvatar";
+import type { SharedThread } from "../people/threads";
 import { CroffleMark } from "../shell/CroffleMark";
 import {
   Button,
@@ -62,7 +64,12 @@ import {
   type Section,
 } from "./explorer";
 import { summarize } from "./summary";
-import { changeProblem, organizeProblem, undoProblem } from "./TreeDialogModel";
+import {
+  changeProblem,
+  organizeProblem,
+  searchKey,
+  undoProblem,
+} from "./TreeDialogModel";
 import { TreeDialogs, type TreeDialog } from "./TreeDialogs";
 import { LiftedRow, TreeRow, type QuickEvent } from "./TreeRow";
 import { useCompactChats } from "./useCompactChats";
@@ -181,6 +188,7 @@ export function Roster({
   ai,
   tree,
   selectedId,
+  shared,
   readingId = selectedId,
   asking = NO_CHATS,
   selectedRef,
@@ -198,6 +206,13 @@ export function Roster({
   readonly tree: ChatTree;
   /** The open chat. */
   readonly selectedId: number | null;
+  /** Human conversations have their own IDs and are never tree drag targets. */
+  readonly shared?: {
+    readonly threads: readonly SharedThread[];
+    readonly selected: string | null;
+    readonly hasFriends: boolean;
+    readonly open: (id: string) => void;
+  };
   /** The chat whose messages are on screen, by default the open one. */
   readonly readingId?: number | null | undefined;
   /** The chats where a bot's question waits for an answer. */
@@ -221,7 +236,8 @@ export function Roster({
   const { bots, events, deviceId, changeTree } = engine;
   const online = engine.status === "online";
   const canChange = online && changeTree !== undefined;
-  const canStart = canChange && bots.length > 0;
+  const canStart =
+    canChange && (bots.length > 0 || shared?.hasFriends === true);
   useWorkspaceShortcut("newChat", canStart ? onNewChat : null);
   /** Without a tree yet, an empty list says nothing. */
   const loaded = engine.tree !== undefined || changeTree === undefined;
@@ -689,6 +705,45 @@ export function Roster({
     });
 
   const results = query.trim() === "" ? null : search(explorer, names, query);
+  const words = results === null ? [] : searchKey(query).split(/\s+/u);
+  const sharedRows = shared?.threads
+    .filter((thread) => words.every((word) => thread.search.includes(word)))
+    .map(({ id, title, avatar, summary, unread, pending }) => {
+      const open = () => {
+        shared.open(id);
+      };
+      return (
+        <TreeRow
+          key={id}
+          rowKey={`shared:${id}`}
+          title={title}
+          owner={compact ? summary : undefined}
+          current={shared.selected === id}
+          selectedRef={selectedRef}
+          unread={unread}
+          state={pending ? "asking" : "idle"}
+          description={summary}
+          details={
+            compact
+              ? undefined
+              : { state: "idle", preview: summary, createdAtMs: 0 }
+          }
+          icon={
+            <ProfileAvatar
+              name={title}
+              avatar={avatar}
+              size={compact ? "sm" : "lg"}
+            />
+          }
+          onActivate={open}
+          onQuick={openQuick}
+          actions={() => [
+            { label: "Open chat", icon: MessageSquare, onSelect: open },
+          ]}
+        />
+      );
+    });
+  const hasShared = sharedRows !== undefined && sharedRows.length > 0;
   const pinned = rowsOf("pinned");
   const loose = rowsOf("loose");
   const pinning = drag.pinTarget === true;
@@ -937,12 +992,13 @@ export function Roster({
           }}
         >
           {results !== null ? (
-            results.length === 0 ? (
+            results.length === 0 && !hasShared ? (
               <p className="px-3 py-2 text-sm text-muted-foreground">
                 No matching chats
               </p>
             ) : (
               <ul aria-label="Search results" className="flex flex-col">
+                {sharedRows}
                 {results.map((chat) => chatRow(chat, null))}
               </ul>
             )
@@ -991,8 +1047,9 @@ export function Roster({
                 {pinned.length === 0 ? null : (
                   <div {...drag.bindPin(false)} className="h-3 shrink-0" />
                 )}
-                {loose.length > 0 ? (
+                {loose.length > 0 || hasShared ? (
                   <ul aria-label="Open chats" className="flex flex-col">
+                    {sharedRows}
                     {loose}
                   </ul>
                 ) : pinned.length > 0 || !online || !loaded ? null : (

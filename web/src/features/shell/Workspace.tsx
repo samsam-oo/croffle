@@ -40,7 +40,12 @@ import { NEW_SESSION, useNewChat } from "../chat/useNewChat";
 import { CreateBotDialog } from "../bots/CreateBotDialog";
 import { useCreateBot } from "../bots/useCreateBot";
 import type { PairingOffer } from "../pairing/usePairingOffer";
-import { usePeople } from "../people/People";
+import {
+  openThread,
+  PeoplePane,
+  PrivateRequests,
+  usePeople,
+} from "../people/People";
 import { archiveIndex, isUnusedPrimary } from "../roster/explorer";
 import { Roster } from "../roster/Roster";
 import { BROWSER, openTo, SCREEN } from "../screen/scopes";
@@ -95,7 +100,11 @@ function PaneContent({
   return (
     <div
       className={cn(
-        "flex min-h-0 flex-1 flex-col",
+        `
+          flex min-h-0 flex-1 flex-col
+          lg:chat-frame-inset lg:overflow-clip lg:rounded-xl lg:border
+          lg:border-border/60 lg:bg-background
+        `,
         fading && "motion-safe:animate-fade-in",
       )}
     >
@@ -157,7 +166,7 @@ function EmptyConversation({
         No bots yet
       </h2>
       <p className="text-center text-sm text-muted-foreground">
-        Create a bot to start a conversation.
+        Create a bot or add a friend in People to start a conversation.
       </p>
       <CreateBotDialog
         engineKey={engine.key}
@@ -231,8 +240,8 @@ export interface ActiveRoom {
 
 /**
  * The chat shown from `tree` (see `shownTree`): never one archived or under
- * an archived folder, nor one whose bot is unknown, nor, where a new chat can
- * be started (`editable`), a bot's own chat nobody used yet. The selected
+ * an archived folder, nor one whose bot is unknown. A bot's own unused chat
+ * can be opened explicitly from People, but is never a default. The selected
  * chat while it is among them, else the one with the latest activity; null
  * while the tree loads or when there is none.
  */
@@ -253,7 +262,7 @@ function pickRoom(
     if (
       bot === undefined ||
       hiddenChat(chat) ||
-      (editable && isUnusedPrimary(chat, bots))
+      (editable && chat.id !== selectedId && isUnusedPrimary(chat, bots))
     ) {
       continue;
     }
@@ -468,10 +477,11 @@ export function Workspace({
   const viewed = useRef<View | null>(null);
   const { status, bots } = engine;
   const { tree, active } = chat;
-  const people = usePeople(
-    engine,
-    active?.room.members.length === 0 ? active.bot : null,
-  );
+  const route = useRouteParam("chat");
+  const people = usePeople(engine, route);
+  const peoplePane = people.active || people.room !== null;
+  const hasFriends =
+    people.api?.contacts.some(({ relation }) => relation === "friend") === true;
   const bot = active?.bot ?? null;
   const roomId = active?.room.id ?? null;
   // The chat runs on its own session, with its bot's name and settings.
@@ -516,7 +526,6 @@ export function Workspace({
   const last = lastBot(active, tree, bots);
   const canStart =
     engine.changeTree !== undefined && tree !== null && last !== undefined;
-  const route = useRouteParam("chat");
   const named = useNewChatRecipients();
   // The chat of the message or screen the address names, if it names one.
   const routeId = parseRouteId(route);
@@ -533,12 +542,17 @@ export function Workspace({
   }
   const missing = tree !== null && linked !== reached;
   const page =
-    tree === null || missing ? route : pageFor(route, active, canStart, wide);
+    tree === null || missing || people.active
+      ? route
+      : wide && people.room !== null
+        ? `shared/${people.room}`
+        : pageFor(route, active, canStart || hasFriends, wide);
   if (created !== null && page !== String(created)) {
     setCreated(null);
   }
   // Without a chat to show, the new chat also waits behind the list.
-  const fresh = canStart && !missing && (page === "new" || active === null);
+  const fresh =
+    canStart && !missing && !peoplePane && (page === "new" || active === null);
   // A message on its way keeps who it is to, whatever page is opened then.
   const fixed = newChat.sending ? newChat.to : named;
   const left = present(fixed ?? newChat.to, bots);
@@ -551,9 +565,13 @@ export function Workspace({
     newChat.choose(to);
   }
   const lead = bots.find((entry) => entry.id === to?.[0]);
-  const composing = to !== null && lead !== undefined;
+  const composing =
+    (to !== null && lead !== undefined) ||
+    (page === "new" && hasFriends && last === undefined);
   const shown: View =
-    page === "new" || parseRouteId(page) !== null ? "chat" : "list";
+    people.active || page === "new" || parseRouteId(page) !== null
+      ? "chat"
+      : "list";
   const browserMoved = useBrowserMoved();
   const [arrival, setArrival] = useState<Arrival>({
     page,
@@ -574,7 +592,8 @@ export function Workspace({
   // Behind the list of a narrow screen the chat stays mounted, only hidden.
   const chatVisible = wide || shown === "chat";
   // The chat in the pane, unless something else stands in its place.
-  const selectedId = composing || missing || nobody ? null : roomId;
+  const selectedId =
+    composing || missing || nobody || peoplePane ? null : roomId;
   // A lost connection is already shown by the strip; other errors still show.
   const problem = engine.error === MESSAGES.unreachable ? null : engine.error;
 
@@ -667,6 +686,8 @@ export function Workspace({
     const everyone = usual();
     if (everyone !== null) {
       chooseNew(everyone);
+    } else if (hasFriends) {
+      navigate("chat", "new");
     }
   };
   // A message on its way keeps the draft, and who it is to, until it is sent.
@@ -688,6 +709,27 @@ export function Workspace({
   const openChat = (id: number) => {
     newBot.forget();
     navigate("chat", String(id));
+  };
+  // A bot's own contact opens its most recent direct chat, never a group
+  // or an archived conversation. Without one, address a new draft to it.
+  const openBot = (id: number) => {
+    newBot.forget();
+    let latest: ChatRoom | undefined;
+    if (tree !== null) {
+      const { hiddenChat } = archiveIndex(tree.folders);
+      for (const chat of tree.chats) {
+        if (
+          chat.botId === id &&
+          chat.members.length === 0 &&
+          !hiddenChat(chat) &&
+          (latest === undefined || latest.activity < chat.activity)
+        ) {
+          latest = chat;
+        }
+      }
+    }
+    if (latest === undefined) chooseNew([id]);
+    else navigate("chat", String(latest.id));
   };
 
   // What a bot may do here once this device's user approved it.
@@ -914,6 +956,15 @@ export function Workspace({
             ai={ai}
             tree={tree ?? NO_TREE}
             selectedId={selectedId}
+            shared={{
+              threads: people.threads,
+              selected: people.room,
+              hasFriends,
+              open: (id) => {
+                newBot.forget();
+                openThread(id);
+              },
+            }}
             readingId={chatVisible ? selectedId : null}
             asking={askingChats}
             selectedRef={selectedRow}
@@ -944,7 +995,8 @@ export function Workspace({
                     }
                   >
                     {canChangeServer() ? "This app" : "This browser"} is already
-                    paired. Pairing again replaces its device key.
+                    paired. Pairing again replaces its device key and clears
+                    unsent drafts. To switch back you’ll need a new link.
                   </Notice>
                 </div>
               ) : null
@@ -962,7 +1014,7 @@ export function Workspace({
           />
           <div className="shrink-0 px-3 pt-2 safe-bottom">
             {people.entry}
-            {controls(composing ? lead.id : bot?.id)}
+            {controls(peoplePane ? undefined : composing ? lead?.id : bot?.id)}
           </div>
         </div>
         <main
@@ -975,18 +1027,33 @@ export function Workspace({
               max-lg:edge-left
               lg:visible lg:col-start-2
             `,
+            (peoplePane || composing || selectedId !== null) && "lg:bg-sidebar",
             shown !== "chat"
               ? "invisible"
               : slides && "motion-safe:animate-pane-in",
           )}
         >
-          {composing ? (
+          {peoplePane ? (
+            <PaneContent
+              key={people.room ?? page}
+              fades={arrival.motion === "fade"}
+            >
+              <PeoplePane
+                people={people}
+                engine={engine}
+                navigation={back}
+                onBot={openBot}
+              />
+            </PaneContent>
+          ) : composing ? (
             <PaneContent key="new" fades={arrival.motion === "fade"}>
+              {people.notice}
               <NewChat
                 key={asked}
                 engine={engine}
+                people={people.api}
                 draft={newChat}
-                to={to}
+                to={to ?? []}
                 lead={lead}
                 drafts={drafts.texts}
                 ai={ai}
@@ -1048,6 +1115,9 @@ export function Workspace({
           ) : (
             <PaneContent key={active.room.id} fades={arrival.motion === "fade"}>
               {people.notice}
+              {active.room.members.length === 0 ? (
+                <PrivateRequests people={people} bot={active.bot} bots={bots} />
+              ) : null}
               <Conversation
                 engine={engine}
                 room={active.room}
