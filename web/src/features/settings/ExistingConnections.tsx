@@ -5,7 +5,7 @@ import { Button } from "../../ui";
 import * as api from "./integrations";
 import { Problem } from "./Problem";
 
-/** Where an account comes from: a connection the project has, or a sign-in. */
+/** Where an account comes from: a connection the profile has, or a sign-in. */
 export type Source = "existing" | "new";
 
 const SOURCES: readonly { readonly value: Source; readonly label: string }[] = [
@@ -13,132 +13,130 @@ const SOURCES: readonly { readonly value: Source; readonly label: string }[] = [
   { value: "new", label: "Connect new" },
 ];
 
-/** The most requests one load makes to get past pages without a connection. */
-const MAX_PAGES = 5;
+/** What a connection that cannot be added says instead. */
+const REASONS: Readonly<
+  Record<NonNullable<api.ExistingAccount["reason"]>, string>
+> = {
+  added: "Already added",
+  disabled: "Disabled",
+  expired: "Expired",
+  pending: "Pending",
+  failed: "Failed",
+  unavailable: "Unavailable",
+};
 
-/** The connections listed so far; `profileId` and `round` tell for what. */
+/** Where a load begins, and the connections an earlier one already found. */
+interface Start {
+  readonly cursor: string | null;
+  readonly accounts: readonly api.ExistingAccount[];
+}
+
+const FIRST_PAGE: Start = { cursor: null, accounts: [] };
+
+/** The connections found so far; `profileId` and `start` tell for what. */
 interface Listed {
   readonly profileId: string;
-  readonly round: number;
+  readonly start: Start;
   readonly accounts: readonly api.ExistingAccount[];
+  /** The next page, or after a failure the one to try again with. */
   readonly cursor: string | null;
-  /** Why the first load failed, or null. */
+  /** Why the load stopped early, or null. */
   readonly error: unknown;
-  readonly more: "idle" | "loading" | "failed";
 }
 
 export interface ExistingConnections {
-  /** Null while the first load runs. */
-  readonly list: Listed | null;
-  /** The project has no connection left to use. */
+  /** Those found so far, also the ones that cannot be added. */
+  readonly accounts: readonly api.ExistingAccount[];
+  readonly loading: boolean;
+  /** Why the load stopped early, or null. */
+  readonly error: unknown;
+  /** The profile has no connection at all. */
   readonly none: boolean;
   /** Drops the list and loads it again. */
   readonly reload: () => void;
-  readonly loadMore: () => void;
-}
-
-/** The next page with a connection on it, or the last one looked at. */
-async function nextPage(
-  engineKey: string,
-  profileId: string,
-  cursor: string | null,
-  wanted: () => boolean,
-): Promise<api.Existing> {
-  let page = await api.getExisting(engineKey, profileId, cursor);
-  for (
-    let pages = 1;
-    pages < MAX_PAGES &&
-    page.accounts.length === 0 &&
-    page.next_cursor !== null &&
-    wanted();
-    pages += 1
-  ) {
-    page = await api.getExisting(engineKey, profileId, page.next_cursor);
-  }
-  return page;
+  /** Goes on after a failure and keeps the list. */
+  readonly retry: () => void;
 }
 
 /**
- * The connections of a profile's project that no account here uses, loaded
- * while `wanted`. A caller that changes the profile also reloads, so a list
- * from before never comes back.
+ * Every connection of a profile, loaded page by page while `wanted`. A
+ * caller that changes the profile also reloads, so a list from before never
+ * comes back.
  */
 export function useExisting(
   engineKey: string,
   profileId: string,
   wanted: boolean,
 ): ExistingConnections {
-  const [round, setRound] = useState(0);
+  const [start, setStart] = useState(FIRST_PAGE);
   const [found, setFound] = useState<Listed | null>(null);
   const list =
-    found?.profileId === profileId && found.round === round ? found : null;
+    found?.profileId === profileId && found.start === start ? found : null;
 
   useEffect(() => {
     if (!wanted) return undefined;
     let current = true;
-    const answer = (page: api.Existing, error: unknown) => {
-      if (!current) return;
+    const accounts = new Map(
+      start.accounts.map((account) => [account.id, account]),
+    );
+    const show = (cursor: string | null, error: unknown) => {
       setFound({
         profileId,
-        round,
-        accounts: page.accounts,
-        cursor: page.next_cursor,
+        start,
+        accounts: [...accounts.values()],
+        cursor,
         error,
-        more: "idle",
       });
     };
-    nextPage(engineKey, profileId, null, () => current).then(
-      (page) => {
-        answer(page, null);
-      },
-      (error: unknown) => {
-        answer({ accounts: [], next_cursor: null }, error);
-      },
-    );
+    const load = async () => {
+      const asked = new Set<string | null>();
+      let cursor = start.cursor;
+      try {
+        do {
+          if (asked.has(cursor)) {
+            // The pages go in circles; only the first one is a way out.
+            cursor = null;
+            throw new Error("repeated cursor");
+          }
+          asked.add(cursor);
+          const page = await api.getExisting(engineKey, profileId, cursor);
+          if (!current) return;
+          for (const account of page.accounts) {
+            accounts.set(account.id, account);
+          }
+          cursor = page.next_cursor;
+          show(cursor, null);
+        } while (cursor !== null);
+      } catch (error) {
+        if (!current) return;
+        // A cursor the provider no longer takes would fail every time.
+        const refused =
+          error instanceof api.RequestError && error.code === "invalid";
+        show(refused ? null : cursor, error);
+      }
+    };
+    void load();
     return () => {
       current = false;
     };
-  }, [engineKey, profileId, round, wanted]);
+  }, [engineKey, profileId, start, wanted]);
 
-  const loadMore = () => {
-    if (list === null || list.cursor === null || list.more === "loading") {
-      return;
-    }
-    const from: Listed = { ...list, more: "loading" };
-    setFound(from);
-    nextPage(engineKey, profileId, list.cursor, () => true).then(
-      (page) => {
-        // A newer load replaced the list this page belongs to.
-        setFound((now) => {
-          if (now !== from) return now;
-          const known = new Set(from.accounts.map((account) => account.id));
-          return {
-            ...from,
-            accounts: [
-              ...from.accounts,
-              ...page.accounts.filter((account) => !known.has(account.id)),
-            ],
-            cursor: page.next_cursor,
-            more: "idle",
-          };
-        });
-      },
-      () => {
-        setFound((now) => (now === from ? { ...from, more: "failed" } : now));
-      },
-    );
-  };
-
+  const accounts = list?.accounts ?? start.accounts;
+  const error = list?.error ?? null;
+  const loading = list === null || (error === null && list.cursor !== null);
   return {
-    list,
-    none:
-      list?.error === null &&
-      list.accounts.length === 0 &&
-      list.cursor === null,
+    accounts,
+    loading,
+    error,
+    none: !loading && error === null && accounts.length === 0,
     reload: () => {
-      setRound((count) => count + 1);
+      setStart({ ...FIRST_PAGE });
     },
-    loadMore,
+    retry: () => {
+      if (list !== null) {
+        setStart({ cursor: list.cursor, accounts: list.accounts });
+      }
+    },
   };
 }
 
@@ -173,7 +171,25 @@ function detailsOf(accounts: readonly api.ExistingAccount[]): string[] {
   );
 }
 
-/** The choice between a connection the project has and a new sign-in. */
+/**
+ * The way from a project to the connections made on Composio's own site,
+ * which no project key can show.
+ */
+export function PersonalHint({ onAdd }: { readonly onAdd: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p className="min-w-0 flex-1 basis-1/2 text-xs text-muted-foreground">
+        Missing an app you connected in Composio For You? This developer project
+        does not include those.
+      </p>
+      <Button variant="secondary" size="sm" onClick={onAdd}>
+        Add Composio For You
+      </Button>
+    </div>
+  );
+}
+
+/** The choice between a connection the profile has and a new sign-in. */
 export function SourceChoice({
   source,
   onSource,
@@ -217,67 +233,85 @@ export function SourceChoice({
   );
 }
 
-/** The connections a project has; picking one goes on without a sign-in. */
+/**
+ * The connections a profile has; picking one goes on without a sign-in. One
+ * that cannot be added is listed too, and says why. When `full`, the list is
+ * only for reading.
+ */
 export function ExistingPicker({
-  connections: { list, none, reload, loadMore },
+  connections: { accounts, loading, none, retry },
+  personal,
+  full,
   failure,
   onPick,
 }: {
   readonly connections: ExistingConnections;
-  /** Why the first load failed, in words, or null. */
+  /** They are the user's own of Composio For You, not a project's. */
+  readonly personal: boolean;
+  /** The engine stores no further account. */
+  readonly full: boolean;
+  /** Why the load stopped early, in words, or null. */
   readonly failure: string | null;
   /** `detail` is how the list told the connection apart. */
   readonly onPick: (account: api.ExistingAccount, detail: string) => void;
 }) {
-  const accounts = list?.accounts ?? [];
   const details = detailsOf(accounts);
+  const some = accounts.length > 0;
+  const pickable =
+    !full && accounts.some((account) => account.reason === undefined);
   let status = "";
-  if (list === null) status = "Looking for existing connections…";
-  else if (none) {
+  if (loading) {
+    status = some
+      ? "Looking for more connections…"
+      : "Looking for existing connections…";
+  } else if (none) {
+    const empty = `No connections in ${personal ? "For You" : "this project"}.`;
+    status = full ? empty : `${empty} Use “Connect new” to sign in to an app.`;
+  } else if (failure === null && !full && !pickable) {
     status =
-      "No other connections in this project. Use “Connect new” to sign in to an app.";
-  } else if (failure === null && accounts.length === 0) {
-    status = "No connections found so far.";
+      "None of these can be added. Use “Connect new” to sign in to an app.";
   }
 
   return (
     <div className="flex flex-col gap-2">
-      <p
-        role="status"
-        className="
-          text-sm text-muted-foreground
-          empty:-mt-2
-        "
-      >
-        {status}
-      </p>
-      <Problem onRetry={reload}>{failure}</Problem>
-      {accounts.length > 0 ? (
+      {some ? (
         <>
-          <p className="text-xs text-muted-foreground">
-            Choose only accounts you are allowed to use. A project can hold
-            accounts of several people.
-          </p>
+          {full ? null : (
+            <p className="text-xs text-muted-foreground">
+              Choose only accounts you are allowed to use.
+              {personal
+                ? null
+                : " A project can hold accounts of several people."}
+            </p>
+          )}
           <ul
             aria-label="Existing connections"
+            // Without a row to focus, the list itself scrolls by keyboard.
+            tabIndex={pickable ? undefined : 0}
             className="
               flex bot-access-list flex-col overflow-y-auto rounded-lg bg-input
               p-1
+              focus-visible:outline-2 focus-visible:outline-offset-2
+              focus-visible:outline-ring
             "
           >
             {accounts.map((account, index) => {
               const detail = details[index] ?? "";
+              const { reason } = account;
               return (
                 <li key={account.id} className="flex min-w-0 flex-col">
                   <Button
                     variant="ghost"
                     size="sm"
+                    disabled={full || reason !== undefined}
                     onClick={() => {
                       onPick(account, detail);
                     }}
+                    // Not faded when disabled: the reason must stay readable.
                     className="
                       flex-wrap items-baseline justify-start gap-x-2 gap-y-0
                       py-1 text-left text-sm whitespace-normal text-foreground
+                      disabled:text-muted-foreground disabled:opacity-100
                     "
                   >
                     <span className="max-w-full min-w-0 wrap-break-word">
@@ -291,6 +325,14 @@ export function ExistingPicker({
                     >
                       {detail}
                     </span>
+                    {reason === undefined ? null : (
+                      <>
+                        {" "}
+                        <span className="ml-auto text-xs">
+                          {REASONS[reason]}
+                        </span>
+                      </>
+                    )}
                   </Button>
                 </li>
               );
@@ -298,19 +340,21 @@ export function ExistingPicker({
           </ul>
         </>
       ) : null}
-      {typeof list?.cursor === "string" ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={list.more === "loading"}
-          onClick={loadMore}
-          className="self-start"
-        >
-          {list.more === "failed"
-            ? "Could not load more. Try again"
-            : "More connections"}
-        </Button>
-      ) : null}
+      {/* Below the list, so that it never moves what is being chosen. */}
+      <p
+        role="status"
+        className="
+          text-sm text-muted-foreground
+          empty:-mt-2
+        "
+      >
+        {status}
+      </p>
+      <Problem onRetry={retry}>
+        {failure !== null && some
+          ? `Some connections may be missing. ${failure}`
+          : failure}
+      </Problem>
     </div>
   );
 }
