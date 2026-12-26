@@ -321,7 +321,7 @@ const BOT_ITEMS: readonly SettingsShellItem[] = [
     id: LEARNING_ID,
     title: "Automatic learning",
     keywords:
-      "learn memory memories remember facts skill skills review tool steps turn on new background",
+      "learn memory memories remember facts dream hour utc nightly ideas skill skills review tool steps turn on new background",
   },
   {
     id: CONNECTED_APPS_ID,

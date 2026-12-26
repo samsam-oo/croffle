@@ -64,6 +64,8 @@ const NAMES: Readonly<Record<string, string>> = {
 /** The fields of a bot's automatic learning, as its settings call them. */
 const LEARNING: Readonly<Record<string, string>> = {
   memory: "Learn memories",
+  dream: "Dream",
+  dream_hour: "Dream hour (UTC)",
   skills: "Learn skills",
   skill_steps: "Tool steps before a skill review",
   auto_enable: "Turn on new skills",

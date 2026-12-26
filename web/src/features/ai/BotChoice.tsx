@@ -438,6 +438,7 @@ export function BotChoice({
             <Learning
               key={`learning:${String(bot.id)}`}
               settings={learning}
+              engineKey={settings.engineKey}
               botId={bot.id}
               skillsApproval={
                 approvals.snapshot.stored?.get(bot.id)?.skills ?? null

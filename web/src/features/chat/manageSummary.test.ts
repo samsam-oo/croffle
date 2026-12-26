@@ -258,6 +258,8 @@ describe("a request in words", () => {
         bot_id: 2,
         learning: {
           memory: false,
+          dream: true,
+          dream_hour: 0,
           skills: true,
           skill_steps: 25,
           auto_enable: true,
@@ -266,6 +268,8 @@ describe("a request in words", () => {
     ).toEqual({
       Bot: "Maple",
       "Learn memories": "No",
+      Dream: "Yes",
+      "Dream hour (UTC)": "0",
       "Learn skills": "Yes",
       "Tool steps before a skill review": "25",
       "Turn on new skills": "Yes",

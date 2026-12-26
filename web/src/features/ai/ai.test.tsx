@@ -237,6 +237,8 @@ function enginePolicy(value: unknown): value is FakePolicy {
 /** What one bot learns as the engine stores and answers it. */
 interface FakeLearning {
   memory: boolean;
+  dream: boolean;
+  dream_hour: number;
   skills: boolean;
   skill_steps: number;
   auto_enable: boolean;
@@ -246,6 +248,8 @@ interface FakeLearning {
 function learning(extra: Partial<FakeLearning> = {}): FakeLearning {
   return {
     memory: true,
+    dream: true,
+    dream_hour: 3,
     skills: true,
     skill_steps: 10,
     auto_enable: true,
@@ -253,13 +257,15 @@ function learning(extra: Partial<FakeLearning> = {}): FakeLearning {
   };
 }
 
-/** The engine's strict check of what a bot learns: all four fields only. */
+/** The engine's strict check of what a bot learns: all six fields only. */
 function engineLearning(value: unknown): value is FakeLearning {
   if (typeof value !== "object" || value === null) {
     return false;
   }
   const {
     memory,
+    dream,
+    dream_hour: hour,
     skills,
     skill_steps: steps,
     auto_enable: enable,
@@ -267,7 +273,13 @@ function engineLearning(value: unknown): value is FakeLearning {
   } = value as Record<string, unknown>;
   return (
     Object.keys(rest).length === 0 &&
-    [memory, skills, enable].every((field) => typeof field === "boolean") &&
+    [memory, dream, skills, enable].every(
+      (field) => typeof field === "boolean",
+    ) &&
+    typeof hour === "number" &&
+    Number.isInteger(hour) &&
+    hour >= 0 &&
+    hour <= 23 &&
     typeof steps === "number" &&
     Number.isInteger(steps) &&
     steps >= 3 &&
@@ -303,6 +315,7 @@ const server = {
   asking: new Map<number, string>(),
   /** What each bot learns; a bot missing here learns everything. */
   learning: new Map<number, FakeLearning>(),
+  dreams: [] as { bot_id: number; ideas: string[]; expires_at_ms: number }[],
   /** What each bot may do in the app; a bot missing here may do nothing. */
   permissions: new Map<number, { manage: boolean }>(),
   /** The stored helper model; null account and "" for Automatic. */
@@ -493,6 +506,8 @@ function handle(path: string, init: RequestInit): Response {
       server.asking.set(id, mode);
       return json(200, { ok: true });
     }
+    case "GET /api/ai/dreams":
+      return json(200, { bots: server.dreams });
     case "GET /api/ai/learning":
       return json(200, {
         bots: server.bots
@@ -725,6 +740,7 @@ beforeEach(() => {
   server.approvalsError = null;
   server.asking.clear();
   server.learning.clear();
+  server.dreams = [];
   server.permissions.clear();
   server.models.clear();
   server.cancelDone = false;
@@ -3733,8 +3749,9 @@ describe("bot approvals", () => {
     server.approvals.set(1, policy("manual"));
     update({ page: "bot-settings" });
     expect(shownSteps()).toEqual([[WORK, "Fake Beta"]]);
+    expect(within(orderSection()).queryByText(/^Loading/u)).toBeNull();
     expect(modeSelect().textContent).toBe("Auto");
-    expect(screen.queryByText(/^Loading/u)).not.toBeInTheDocument();
+    expect(within(approvalsSection()).queryByText(/^Loading/u)).toBeNull();
 
     for (const release of releases) {
       release();
@@ -4119,7 +4136,14 @@ function learningSection() {
   return screen.getByRole("region", { name: "Automatic learning" });
 }
 
-type LearningSwitch = "Learn memories" | "Learn skills" | "Turn on new skills";
+type LearningSwitch =
+  "Learn memories" | "Dream" | "Learn skills" | "Turn on new skills";
+
+function dreamHour() {
+  return within(learningSection()).getByRole("combobox", {
+    name: "Dream hour (UTC)",
+  });
+}
 
 function learningSwitch(name: LearningSwitch) {
   return within(learningSection()).getByRole("switch", { name });
@@ -4143,6 +4167,8 @@ async function learningShown() {
 function shownLearning(): FakeLearning {
   return {
     memory: learningSwitch("Learn memories").matches('[aria-checked="true"]'),
+    dream: learningSwitch("Dream").matches('[aria-checked="true"]'),
+    dream_hour: Number.parseInt(dreamHour().textContent, 10),
     skills: learningSwitch("Learn skills").matches('[aria-checked="true"]'),
     skill_steps: Number(stepsField().value),
     auto_enable: learningSwitch("Turn on new skills").matches(
@@ -4177,6 +4203,84 @@ async function typeSteps(user: UserEvent, typed: string) {
 const MANUAL_HINT = "Skills is on Manual, so new skills wait as drafts too.";
 
 describe("automatic learning", () => {
+  it("keeps the UTC hour through both switches, without loading ideas while paused", async () => {
+    server.learning.set(1, learning({ memory: false, dream_hour: 0 }));
+    const user = userEvent.setup();
+    await showBot();
+    await learningShown();
+    expect(learningSwitch("Dream")).toBeDisabled();
+    expect(dreamHour()).toBeDisabled();
+    expect(dreamHour()).toHaveTextContent("00:00");
+    expect(server.calls.some(({ path }) => path === "/api/ai/dreams")).toBe(
+      false,
+    );
+
+    await user.click(learningSwitch("Learn memories"));
+    await within(learningSection()).findByText(
+      "No ideas in the last 24 hours.",
+    );
+    await pickOption(user, dreamHour(), "23:00");
+    await waitFor(() => {
+      expect(server.learning.get(1)).toEqual(learning({ dream_hour: 23 }));
+    });
+    await user.click(learningSwitch("Dream"));
+    expect(dreamHour()).toBeDisabled();
+    expect(within(learningSection()).queryByText("Ideas")).toBeNull();
+    await waitFor(() => {
+      expect(server.learning.get(1)).toEqual(
+        learning({ dream: false, dream_hour: 23 }),
+      );
+    });
+    await user.click(learningSwitch("Dream"));
+    expect(dreamHour()).toBeEnabled();
+    expect(dreamHour()).toHaveTextContent("23:00");
+    await within(learningSection()).findByText(
+      "No ideas in the last 24 hours.",
+    );
+  });
+
+  it("shows only this bot's ideas as text, expires them and refreshes on return", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const expires = Date.now() + 60_000;
+    const idea = "Compare <a> and <b>.";
+    server.dreams = [
+      { bot_id: 1, ideas: [idea], expires_at_ms: expires },
+      { bot_id: 2, ideas: ["Already gone."], expires_at_ms: expires - 60_000 },
+    ];
+    const view = await showBot();
+    const section = within(learningSection());
+    expect(await section.findByText(idea)).toBeVisible();
+    expect(section.queryByText("Already gone.")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(section.queryByText(idea)).toBeNull();
+
+    await chooseBot(view, "Second");
+    await within(learningSection()).findByText(
+      "No ideas in the last 24 hours.",
+    );
+    server.dreams = [
+      { bot_id: 1, ideas: ["New idea."], expires_at_ms: Date.now() + 60_000 },
+    ];
+    await chooseBot(view, "Helper");
+    expect(
+      await within(learningSection()).findByText("New idea."),
+    ).toBeVisible();
+    expect(learningWrites()).toEqual([]);
+  });
+
+  it("retries ideas separately without blocking or resaving learning settings", async () => {
+    server.offline.add("GET /api/ai/dreams");
+    const user = userEvent.setup();
+    await showBot();
+    const section = within(learningSection());
+    await section.findByText("Could not load ideas.");
+    expect(learningSwitch("Dream")).toBeEnabled();
+    server.offline.clear();
+    await user.click(section.getByRole("button", { name: "Try again" }));
+    await section.findByText("No ideas in the last 24 hours.");
+    expect(learningWrites()).toEqual([]);
+  });
+
   it("saves each choice for one bot only, and keeps what turning skills off hides", async () => {
     const user = userEvent.setup();
     const view = await showBot();
