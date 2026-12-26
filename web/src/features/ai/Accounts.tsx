@@ -1,7 +1,8 @@
 import { KeyRound, Plus } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { Button, SettingsGroup, SettingsPage, SettingsSection } from "../../ui";
+import { useSettingsDetail } from "../settings/detailRoute";
 import { AccountRow, type RowView } from "./AccountRow";
 import { AddAccount } from "./AddAccount";
 import * as api from "./api";
@@ -110,7 +111,9 @@ function EmptyState({
 /**
  * The AI Accounts page: the engine's CLI accounts grouped by provider. Each
  * one is its own sign-in on the engine; adding one, or signing one in
- * again, opens the shared sign-in dialog. `botId` is the bot the user works
+ * again, opens the shared sign-in dialog. The address names the account whose
+ * actions or name field are open, or the form for a new one, but never a
+ * sign-in or a removal to confirm. `botId` is the bot the user works
  * with, so a first sign-in can become its default; `onAccountsChanged`
  * tells the app about every change made here; `stale` says the newest
  * refresh failed and the accounts shown are the last loaded ones.
@@ -136,17 +139,51 @@ export function Accounts({
   /** The account just removed, until its row is gone. */
   const removed = useRef<number | null>(null);
   const [signing, setSigning] = useState<Signing | null>(null);
-  const [adding, setAdding] = useState(false);
-  const [active, setActive] = useState<{
-    accountId: number;
-    view: Exclude<RowView, null>;
-  } | null>(null);
+  const { id: openId, view: openView, show } = useSettingsDetail("ai-accounts");
+  /** The ID of the account the address opens, which may not exist. */
+  const openAccount = openId === "new" ? null : openId;
+  /** The form for a new account shows, also beside a row opened since. */
+  const [adding, setAdding] = useState(openId === "new");
+  /** `adding` as it is now, for requests that end late. */
+  const formOpen = useRef(adding);
+  /** The open account's removal waits for its confirmation. */
+  const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState<{
     accountId: number;
     step: Step;
   } | null>(null);
   const [failure, setFailure] = useState<Failed | null>(null);
   const [note, setNote] = useState<string | null>(null);
+
+  /** What the address opened last, and the accounts known at that moment. */
+  const [arrival, setArrival] = useState({ openId, openView, accounts });
+  if (arrival.openId !== openId || arrival.openView !== openView) {
+    // Back and Forward must not bring a question or a failure with them.
+    setArrival({ openId, openView, accounts });
+    setConfirming(false);
+    setFailure(null);
+    // A row keeps the form, and what was typed in it; the bare page does not.
+    setAdding(openId === "new" || (openId !== null && adding));
+  }
+
+  useLayoutEffect(() => {
+    formOpen.current = adding;
+  }, [adding]);
+
+  // An address may name an account added elsewhere since the last load, so
+  // only accounts loaded after it was opened tell that there is none.
+  const missing =
+    openAccount !== null &&
+    !accounts.some((account) => String(account.id) === openAccount);
+  const reloaded = accounts !== arrival.accounts;
+  useEffect(() => {
+    if (!missing) return;
+    if (reloaded) {
+      show(adding ? "new" : null, null, "replace");
+    } else {
+      void reload();
+    }
+  }, [missing, reloaded, reload, show, adding]);
 
   // A removed row took the focus with it: continue at "Add account".
   useLayoutEffect(() => {
@@ -173,13 +210,27 @@ export function Accounts({
     onAccountsChanged?.();
   };
 
-  /** Closes the row's view, unless the user has moved on meanwhile. */
-  const leave = (accountId: number, view: Exclude<RowView, null>) => {
-    setActive((current) =>
-      current?.accountId === accountId && current.view === view
-        ? null
-        : current,
-    );
+  /** What the row of an account shows besides itself. */
+  const viewOf = (account: api.Account): RowView => {
+    if (String(account.id) !== openAccount) return null;
+    if (confirming) return "confirm";
+    return openView === "edit" ? "rename" : "actions";
+  };
+
+  /**
+   * Closes the open row, back to the form if it still shows. `show` does
+   * nothing once the user has moved on; `replace` keeps Back from returning
+   * to a finished task.
+   */
+  const closeRow = (mode: "push" | "replace") => {
+    show(formOpen.current ? "new" : null, null, mode);
+  };
+
+  /** Closes the form for a new account; a row opened beside it stays. */
+  const closeForm = (mode: "push" | "replace") => {
+    formOpen.current = false;
+    setAdding(false);
+    if (openAccount === null) show(null, null, mode);
   };
 
   /** Runs one request of an account; a failure offers to run it again. */
@@ -219,7 +270,7 @@ export function Accounts({
   };
 
   const sign = (next: Signing) => {
-    setActive(null);
+    if (openAccount !== null) closeRow("push");
     setFailure(null);
     setNote(null);
     setSigning(next);
@@ -238,7 +289,7 @@ export function Accounts({
   const rename = (account: api.Account, name: string) => {
     if (working.current) return;
     if (name === account.label) {
-      leave(account.id, "rename");
+      closeRow("replace");
       setFailure(null);
       return;
     }
@@ -255,7 +306,7 @@ export function Accounts({
     run(account.id, "rename", async () => {
       await api.renameAccount(engineKey, account.id, name);
       await refresh();
-      leave(account.id, "rename");
+      closeRow("replace");
       return `Renamed to ${name}.`;
     });
   };
@@ -265,7 +316,7 @@ export function Accounts({
       await api.removeAccount(engineKey, account.id);
       removed.current = account.id;
       await refresh();
-      leave(account.id, "confirm");
+      closeRow("replace");
       return `${account.label} was removed.`;
     });
   };
@@ -286,7 +337,11 @@ export function Accounts({
           variant="secondary"
           aria-expanded={adding}
           onClick={() => {
-            setAdding((shown) => !shown);
+            if (adding) {
+              closeForm("push");
+            } else {
+              show("new");
+            }
           }}
         >
           <Plus aria-hidden="true" className="size-4" />
@@ -300,11 +355,11 @@ export function Accounts({
         <AddAccount
           disabled={signing !== null}
           onCancel={() => {
-            setAdding(false);
+            closeForm("push");
             addButton.current?.focus();
           }}
           onAdd={(provider, label) => {
-            setAdding(false);
+            closeForm("replace");
             sign({ provider, label });
           }}
         />
@@ -330,7 +385,7 @@ export function Accounts({
                 <li key={account.id}>
                   <AccountRow
                     account={account}
-                    view={active?.accountId === account.id ? active.view : null}
+                    view={viewOf(account)}
                     locked={locked}
                     pending={
                       pending?.accountId === account.id ? pending.step : null
@@ -338,9 +393,15 @@ export function Accounts({
                     failure={failureOf(account.id)}
                     onView={(view) => {
                       setFailure(null);
-                      setActive(
-                        view === null ? null : { accountId: account.id, view },
-                      );
+                      setConfirming(view === "confirm");
+                      if (view === null) {
+                        closeRow("push");
+                      } else {
+                        show(
+                          String(account.id),
+                          view === "rename" ? "edit" : null,
+                        );
+                      }
                     }}
                     onSignIn={() => {
                       sign({

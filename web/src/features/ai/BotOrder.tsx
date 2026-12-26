@@ -758,24 +758,27 @@ function StepCard({
         {/* Without an account the step is plain Auto: nothing to tune. */}
         {provider === null ? null : (
           <>
-            <EffortPicker
-              label={`Effort ${label}`}
-              models={models}
-              model={model}
-              value={effort}
-              onChange={(next) => {
-                onTune({ ...tuning, effort: next });
-              }}
-            />
-            {fast || supportsFast(models, model) ? (
-              <FastToggle
-                label={`Fast mode ${label}`}
-                pressed={fast}
+            {/* They wrap together, so Fast mode never has its own line. */}
+            <span className="flex max-w-full min-w-0 items-center gap-1">
+              <EffortPicker
+                label={`Effort ${label}`}
+                models={models}
+                model={model}
+                value={effort}
                 onChange={(next) => {
-                  onTune({ ...tuning, fast: next });
+                  onTune({ ...tuning, effort: next });
                 }}
               />
-            ) : null}
+              {fast || supportsFast(models, model) ? (
+                <FastToggle
+                  label={`Fast mode ${label}`}
+                  pressed={fast}
+                  onChange={(next) => {
+                    onTune({ ...tuning, fast: next });
+                  }}
+                />
+              ) : null}
+            </span>
             {models === null || models.length > 0 ? null : (
               <span className="px-1 text-sm text-muted-foreground">
                 Models unavailable.

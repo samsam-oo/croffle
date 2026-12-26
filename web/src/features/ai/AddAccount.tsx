@@ -14,6 +14,11 @@ import { PROVIDER_NAMES } from "./names";
 
 const PROVIDERS: readonly api.AccountProvider[] = ["codex", "claude"];
 
+const PROVIDER_OPTIONS = PROVIDERS.map((provider) => ({
+  value: provider,
+  label: PROVIDER_NAMES[provider],
+}));
+
 function isAccountProvider(value: string): value is api.AccountProvider {
   return PROVIDERS.some((provider) => provider === value);
 }
@@ -68,18 +73,11 @@ export function AddAccount({
               value={provider}
               disabled={disabled}
               onKeyDown={escape}
-              onChange={(event) => {
-                if (isAccountProvider(event.target.value)) {
-                  setProvider(event.target.value);
-                }
+              options={PROVIDER_OPTIONS}
+              onValueChange={(value) => {
+                if (isAccountProvider(value)) setProvider(value);
               }}
-            >
-              {PROVIDERS.map((option) => (
-                <option key={option} value={option}>
-                  {PROVIDER_NAMES[option]}
-                </option>
-              ))}
-            </SettingsSelect>
+            />
           }
         />
         <SettingsRow
@@ -98,6 +96,8 @@ export function AddAccount({
               aria-label="Account name"
               aria-invalid={problem !== null}
               data-settings-escape=""
+              // On a phone the field fills the line below its label.
+              className="max-sm:w-screen"
               value={label}
               maxLength={48}
               autoComplete="off"

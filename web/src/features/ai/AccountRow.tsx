@@ -15,6 +15,7 @@ import {
   type KeyboardEvent,
 } from "react";
 
+import { haptic } from "../../ios";
 import { Button, Input, cn } from "../../ui";
 import type * as api from "./api";
 import type { Step } from "./login";
@@ -45,7 +46,8 @@ function statusLine(account: api.Account): string {
 
 /**
  * The account's name as a field. Enter or leaving the field saves it,
- * Escape keeps the old name; nothing is saved after an Escape.
+ * Escape keeps the old name; nothing is saved after an Escape. Leaving the
+ * window with an unchanged name, such as to copy the address, keeps it open.
  */
 function RenameField({
   account,
@@ -65,7 +67,10 @@ function RenameField({
   const cancelled = useRef(false);
   const [name, setName] = useState(account.label);
 
+  // Not `autoFocus`: Settings focuses the title of a page opened by Back
+  // first, and losing the focus to it would close the field.
   useEffect(() => {
+    field.current?.focus();
     field.current?.select();
   }, []);
 
@@ -81,7 +86,6 @@ function RenameField({
       autoComplete="off"
       enterKeyHint="done"
       readOnly={busy}
-      autoFocus
       onChange={(event) => {
         setName(event.target.value);
       }}
@@ -96,8 +100,13 @@ function RenameField({
           onCancel();
         }
       }}
-      onBlur={() => {
-        if (!cancelled.current) {
+      onBlur={(event) => {
+        // A window that loses the focus keeps its active element.
+        const windowLeft = document.activeElement === event.currentTarget;
+        if (
+          !cancelled.current &&
+          !(windowLeft && name.trim() === account.label)
+        ) {
           onCommit(name.trim(), false);
         }
       }}
@@ -180,6 +189,7 @@ export function AccountRow({
 }) {
   const panelId = useId();
   const problemId = useId();
+  const row = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   /** The row closed on the user's request: the focus returns to the trigger. */
   const refocus = useRef(false);
@@ -190,6 +200,18 @@ export function AccountRow({
     if (view === null && refocus.current) {
       refocus.current = false;
       trigger.current?.focus();
+    }
+  }, [view]);
+
+  // A link, Back, or Forward may open a row that is out of sight.
+  useEffect(() => {
+    const element = row.current;
+    if (
+      view !== null &&
+      element !== null &&
+      typeof element.scrollIntoView === "function"
+    ) {
+      element.scrollIntoView({ block: "nearest" });
     }
   }, [view]);
 
@@ -212,6 +234,7 @@ export function AccountRow({
 
   return (
     <div
+      ref={row}
       role="group"
       aria-label={`Account ${label}`}
       aria-busy={pending !== null}
@@ -249,13 +272,25 @@ export function AccountRow({
           <span
             className="
               flex min-w-0 items-center gap-2 text-sm text-muted-foreground
+              max-sm:items-start
             "
           >
             <span
               aria-hidden="true"
-              className={cn("h-2 w-2 shrink-0 rounded-full", dot)}
+              className={cn(
+                `
+                  h-2 w-2 shrink-0 rounded-full
+                  max-sm:mt-1
+                `,
+                dot,
+              )}
             />
-            <span className="truncate">
+            <span
+              className="
+                truncate
+                max-sm:min-w-0 max-sm:wrap-break-word max-sm:whitespace-normal
+              "
+            >
               {pendingText ?? statusLine(account)}
             </span>
           </span>
@@ -268,7 +303,13 @@ export function AccountRow({
             disabled={locked}
             onClick={onSignIn}
           >
-            <LogIn aria-hidden="true" className="size-4" />
+            <LogIn
+              aria-hidden="true"
+              className="
+                size-4
+                max-sm:hidden
+              "
+            />
             Sign in
           </Button>
         ) : null}
@@ -280,7 +321,12 @@ export function AccountRow({
           aria-expanded={view === "actions"}
           aria-controls={view === "actions" ? panelId : undefined}
           onClick={() => {
-            onView(view === "actions" ? null : "actions");
+            if (view === "actions") {
+              onView(null);
+            } else {
+              haptic("selection");
+              onView("actions");
+            }
           }}
         >
           <Ellipsis aria-hidden="true" className="size-4" />
