@@ -62,7 +62,7 @@ function startOf(text: string, units: number): string {
  * the chat, such as `U+200B`, never cut in the middle; U+FEFF is one of them,
  * though `\s` matches it.
  */
-function oneLine(text: string): string {
+export function oneLine(text: string): string {
   const head = startOf(text.replace(/^[^\S\uFEFF]+/u, ""), PREVIEW_UNITS);
   let line = "";
   for (const segment of reveal(head.replace(/[^\S\uFEFF]+/gu, " "))) {
