@@ -235,9 +235,11 @@ function Session({
           chat={chat}
           appBadge={notifications.appBadge}
           prompt={<TelemetryNotice telemetry={telemetry} />}
-          controls={(botId) => (
+          controls={(botId, people, peopleNotice) => (
             <Controls
               engine={engine}
+              people={people}
+              peopleNotice={peopleNotice}
               telemetry={telemetry}
               notifications={notifications}
               aiRevision={revisions.ai}

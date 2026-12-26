@@ -617,14 +617,14 @@
   }
 }
 
-/* Width of a new chat's recipient list. */
-@utility recipients-width {
-  width: min(20rem, 100%);
+/* Leave room for the draft below; filtering doesn't move the search field. */
+@utility recipient-results {
+  height: clamp(10rem, var(--viewport-height) - 25rem, 22rem);
 }
 
-/* Stable recipient sheet height, capped by the visible viewport. */
+/* Keep search, results and the action together above the phone keyboard. */
 @utility recipient-dialog-height {
-  height: min(27.5rem, calc(var(--viewport-height) - 1.5rem));
+  height: min(40rem, calc(var(--viewport-height) - 1.5rem));
 }
 
 /*

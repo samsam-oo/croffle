@@ -6,12 +6,18 @@ import type { Bot, Engine } from "../connection";
 import { botLabels } from "../labels";
 import type { PeopleApi } from "../people/types";
 import { ProfileContext } from "../shell/navigation";
-import { Button } from "../../ui";
+import { Button, cn } from "../../ui";
 import { Composer } from "./Composer";
 import { participantsOf } from "./mention";
 import { RecipientPicker } from "./RecipientPicker";
-import { friendRecipients, namesOf, type Recipients } from "./recipients";
-import { SharedStart } from "./SharedStart";
+import {
+  friendRecipients,
+  namesOf,
+  type FriendRecipient,
+  type Recipients,
+  type Selection,
+} from "./recipients";
+import { SharedStart, type ChatOptions } from "./SharedStart";
 import { NEW_SESSION, type NewChatDraft } from "./useNewChat";
 
 interface BotDraft {
@@ -92,10 +98,11 @@ function BotComposer({
   );
 }
 
+const NO_OPTIONS: ChatOptions = { title: "", bot: null };
+
 /**
- * A private draft creates a chat with its first message. Picking friends
- * instead opens a separate start step, never carrying that text, its images
- * or model into a shared chat. Only the room knows how to send a brief.
+ * A private draft creates a chat with its first message. A shared audience
+ * never takes over that text, its images, or the private model choice.
  */
 export function NewChat({
   lead,
@@ -118,12 +125,20 @@ export function NewChat({
   const labels = useMemo(() => botLabels(bots), [bots]);
   const contacts = people?.contacts;
   const friends = useMemo(() => friendRecipients(contacts ?? []), [contacts]);
+  const [open, setOpen] = useState(false);
+  // null shows the private draft from the address. Clearing the last chip
+  // leaves an empty To field, not a fallback to that draft or its first bot.
+  const [keys, setKeys] = useState<readonly string[] | null>(null);
+  const [options, setOptions] = useState(NO_OPTIONS);
+  const privateChat = keys === null && lead !== undefined;
   // Keep only the addresses: re-check availability and permissions on refresh.
-  const [keys, setKeys] = useState<readonly string[]>([]);
-  const selected = keys.flatMap(
-    (key) => friends.find((choice) => choice.key === key) ?? [],
-  );
-  const shared = keys.length > 0;
+  const selected: Selection[] =
+    keys?.map(
+      (key) =>
+        friends.find((choice) => choice.key === key) ?? { key, friend: null },
+    ) ?? [];
+  const busy = draft.sending || (selected.length > 0 && people?.busy === true);
+  const editing = wide && open;
 
   return (
     <section
@@ -140,19 +155,23 @@ export function NewChat({
         {navigation}
       </div>
       <div
-        className="
-          flex min-h-0 new-chat-offset flex-1 flex-col overflow-y-auto
-          overscroll-contain px-3
-          max-lg:flex-col-reverse
-          sm:px-6
-        "
+        className={cn(
+          `
+            flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3
+            max-lg:flex-col-reverse
+            sm:px-6
+          `,
+          !editing && "new-chat-offset",
+        )}
       >
         <div
-          className="
-            mx-auto flex w-full thread-width flex-1 flex-col justify-end gap-3
-            pt-3 safe-bottom
-            new-chat-short:gap-2 new-chat-short:pt-1
-          "
+          className={cn(
+            `
+              mx-auto flex w-full thread-width flex-col gap-3 pt-3 safe-bottom
+              new-chat-short:gap-2 new-chat-short:pt-1
+            `,
+            editing ? "my-auto shrink-0" : "flex-1 justify-end",
+          )}
         >
           <h2
             id={headingId}
@@ -168,33 +187,31 @@ export function NewChat({
           >
             New chat
           </h2>
-          <div
-            className="
-              flex flex-col gap-1
-              new-chat-row:flex-row new-chat-row:items-center new-chat-row:gap-2
-            "
-          >
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <RecipientPicker
-                bots={bots}
-                labels={labels}
-                to={shared ? [] : to}
-                friends={friends}
-                selected={selected}
-                wide={wide}
-                disabled={draft.sending || (shared && people?.busy === true)}
-                onChoose={(next) => {
-                  if (shared) setKeys([]);
-                  onChoose(next);
-                }}
-                onSelect={(next) => {
-                  setKeys(next.map((choice) => choice.key));
-                }}
-              />
-              {!shared &&
-              to.length === 1 &&
-              lead !== undefined &&
-              profiles !== null ? (
+          <RecipientPicker
+            bots={bots}
+            labels={labels}
+            to={privateChat ? to : []}
+            friends={friends}
+            selected={selected}
+            wide={wide}
+            disabled={busy}
+            open={open}
+            setOpen={setOpen}
+            onChoose={(next) => {
+              if (next.length === 0) {
+                setKeys([]);
+              } else {
+                setKeys(null);
+                onChoose(next);
+              }
+            }}
+            onSelect={(next) => {
+              setKeys(next.map((choice) => choice.key));
+              // Never bring my bot, or a title, to a different audience.
+              setOptions(NO_OPTIONS);
+            }}
+            profile={
+              privateChat && to.length === 1 && profiles !== null ? (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -208,42 +225,53 @@ export function NewChat({
                 >
                   Profile
                 </Button>
-              ) : null}
-            </div>
-            {shared || to.length < 2 ? null : (
-              <p
-                className="
-                  px-2 text-xs text-muted-foreground
-                  new-chat-row:w-1/2 new-chat-row:shrink-0
-                "
-              >
-                Start with @ and a name to choose who answers, or @all for
-                everyone.
-              </p>
-            )}
-          </div>
-          {shared ? (
-            people === null || selected.length !== keys.length ? (
-              <p role="alert" className="px-2 text-sm text-destructive">
-                A friend or bot is no longer available. Choose recipients again.
-              </p>
-            ) : (
+              ) : null
+            }
+          >
+            {selected.length === 0 ? null : people !== null &&
+              selected.every(
+                (choice): choice is FriendRecipient => choice.friend !== null,
+              ) ? (
               <SharedStart
-                key={keys.join(",")}
+                key={keys?.join(",")}
                 people={people}
                 selected={selected}
                 labels={labels}
                 online={engine.status === "online"}
                 privateDraft={drafts.has(NEW_SESSION)}
+                options={options}
+                onChange={setOptions}
+                onStart={() => {
+                  setOpen(false);
+                }}
               />
-            )
-          ) : lead === undefined ? (
+            ) : (
+              <p role="alert" className="px-2 py-2 text-sm text-destructive">
+                A friend or bot is no longer available. Remove the unavailable
+                recipient to continue.
+              </p>
+            )}
+          </RecipientPicker>
+          {privateChat ? (
+            <>
+              {to.length > 1 ? (
+                <p className="px-2 text-xs text-muted-foreground">
+                  Start with @ and a name to choose who answers, or @all for
+                  everyone.
+                </p>
+              ) : null}
+              <BotComposer
+                {...local}
+                autoFocus={local.autoFocus && !open}
+                lead={lead}
+                labels={labels}
+              />
+            </>
+          ) : selected.length === 0 && !open ? (
             <p className="px-2 text-sm text-muted-foreground">
-              Choose a friend or a shared bot to start a chat.
+              Choose a friend or bot to start a chat.
             </p>
-          ) : (
-            <BotComposer {...local} lead={lead} labels={labels} />
-          )}
+          ) : null}
         </div>
       </div>
     </section>

@@ -1,154 +1,179 @@
-import { useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { useId, useState } from "react";
 
-import { Button, Input, SettingsSelect } from "../../ui";
+import { Button, cn, Input, SettingsSelect } from "../../ui";
 import type { PeopleApi } from "../people/types";
 import { PlainText } from "./PlainText";
-import type { FriendRecipient } from "./recipients";
+import { MAX_FRIENDS, type FriendRecipient } from "./recipients";
 import { byteLength } from "./text";
 
-/** Opens a room, not a message. A new audience starts with no sending bot. */
+export interface ChatOptions {
+  readonly title: string;
+  readonly bot: number | null;
+}
+
+/** Only opens a conversation. There is no access to the private composer. */
 export function SharedStart({
   people,
   selected,
   labels,
   online,
   privateDraft,
+  options,
+  onChange,
+  onStart,
 }: {
   readonly people: PeopleApi;
   readonly selected: readonly FriendRecipient[];
   readonly labels: ReadonlyMap<number, string>;
   readonly online: boolean;
   readonly privateDraft: boolean;
+  readonly options: ChatOptions;
+  readonly onChange: (options: ChatOptions) => void;
+  readonly onStart: () => void;
 }) {
-  const [name, setName] = useState("");
-  const [bot, setBot] = useState<number | null>(null);
-  const title = name.trim();
+  const optionsId = useId();
+  const { bot } = options;
+  const title = options.title.trim();
   const tooLong = byteLength(title) > 120;
   const group = selected.length > 1;
-  const options = [];
+  const [expanded, setExpanded] = useState(bot !== null || title !== "");
+  const available = [];
   for (const [id, label] of labels) {
     if (
       selected.every(({ friend }) =>
         friend.sharing.some((grant) => grant.bot_id === id),
       )
     ) {
-      options.push({ value: id, label });
+      available.push({ value: id, label });
     }
   }
-  const missing = bot !== null && !options.some(({ value }) => value === bot);
+  const missing = bot !== null && !available.some(({ value }) => value === bot);
   if (missing) {
-    options.push({ value: bot, label: "Unavailable", disabled: true });
+    available.push({ value: bot, label: "Unavailable", disabled: true });
   }
-  const disabled = !online || people.busy || missing || tooLong;
-
+  const hasOptions = group || available.length > 0;
+  const showOptions = hasOptions && (expanded || missing || tooLong);
+  const audience = selected
+    .map(({ friend }) => `@${friend.username}`)
+    .join(", ");
   return (
-    <form
-      className="flex flex-col items-start gap-3 rounded-2xl bg-surface p-4"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (disabled) return;
-        void people
-          .social({
-            op: "chat",
-            members: selected.map(({ friend, bot }) => ({
-              user: friend.id,
-              bot_id: bot?.id ?? null,
-            })),
-            bot_id: bot,
-            title,
-          })
-          .catch(() => {
-            // The shell reports the failure. Leave these choices for retry.
-          });
-      }}
-    >
-      <div className="flex flex-col gap-1 text-sm wrap-anywhere">
-        <p className="font-medium">Every message is visible to you and:</p>
-        <ul className="flex flex-col gap-1">
-          {selected.map(({ key, friend, bot, label }) => (
-            <li key={key}>
-              @{friend.username}
-              {bot === null ? null : (
-                <>
-                  {" — bot "}
-                  <bdi>
-                    <PlainText text={label} strict />
-                  </bdi>
-                  <span className="text-muted-foreground">
-                    {bot.allow_bots
-                      ? " · Other bots can ask"
-                      : " · Only people can ask"}
-                  </span>
-                </>
-              )}
-            </li>
-          ))}
-        </ul>
-      </div>
-      {group ? (
-        <>
-          <p className="text-sm text-muted-foreground">
-            Everyone must be friends with each other. Each bot must be shared
-            with everyone here.
+    <div className="flex min-w-0 flex-col gap-2 px-1 py-2 text-sm">
+      <div className="flex flex-col gap-1 wrap-anywhere text-muted-foreground">
+        <p className="font-medium text-foreground">
+          You and {audience} can see every message.
+        </p>
+        {group ? (
+          <p>
+            {selected.length + 1} of {MAX_FRIENDS + 1} people. Everyone must be
+            friends with each other and have access to each bot.
           </p>
-          <label className="flex w-full flex-col gap-1 text-sm font-medium">
-            Group name (optional)
-            <Input
-              value={name}
-              onChange={(event) => {
-                setName(event.target.value);
-              }}
-              autoComplete="off"
-              maxLength={120}
-              disabled={people.busy}
-              aria-invalid={tooLong}
-            />
-          </label>
+        ) : null}
+        {privateDraft ? <p>Your unsent bot chat draft stays private.</p> : null}
+      </div>
+      {showOptions ? (
+        <div id={optionsId} className="flex flex-col gap-2 py-1">
+          {group ? (
+            <label className="flex flex-col gap-1 font-medium">
+              Group name (optional)
+              <Input
+                value={options.title}
+                onChange={(event) => {
+                  onChange({ ...options, title: event.target.value });
+                }}
+                autoComplete="off"
+                maxLength={120}
+                disabled={people.busy}
+                aria-invalid={tooLong}
+              />
+            </label>
+          ) : null}
           {tooLong ? (
-            <p role="alert" className="text-sm text-destructive">
+            <p role="alert" className="text-destructive">
               Use at most 120 bytes for the group name.
             </p>
           ) : null}
-        </>
-      ) : null}
-      {options.length > 0 ? (
-        <div className="flex w-full flex-wrap items-center gap-2 text-sm">
-          <span className="font-medium">Bring a bot</span>
-          <SettingsSelect
-            aria-label="Bring a bot"
-            value={bot ?? ""}
-            options={[{ value: "", label: "No bot" }, ...options]}
-            disabled={people.busy}
-            onValueChange={(value) => {
-              setBot(value === "" ? null : Number(value));
-            }}
-          />
+          {available.length > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium">Bring a bot</span>
+              <SettingsSelect
+                aria-label="Bring a bot"
+                value={bot ?? ""}
+                options={[{ value: "", label: "No bot" }, ...available]}
+                disabled={people.busy}
+                onValueChange={(value) => {
+                  onChange({
+                    ...options,
+                    bot: value === "" ? null : Number(value),
+                  });
+                }}
+              />
+            </div>
+          ) : labels.size > 0 ? (
+            <p className="text-muted-foreground">
+              To bring your bot, share it with everyone here in Friends.
+            </p>
+          ) : null}
         </div>
-      ) : labels.size > 0 ? (
-        <p className="text-sm text-muted-foreground">
-          To bring your bot, share it with everyone here in People.
-        </p>
       ) : null}
       {missing ? (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-destructive">
           Your bot is no longer available to everyone. Choose another option.
         </p>
       ) : bot !== null ? (
-        <p className="text-sm text-muted-foreground">
-          Everyone here can ask your bot questions.
+        <p className="wrap-anywhere text-muted-foreground">
+          Everyone here can ask{" "}
+          <bdi>
+            <PlainText text={labels.get(bot) ?? "your bot"} strict />
+          </bdi>{" "}
+          questions.
           {selected.some(({ bot }) => bot?.allow_bots)
             ? " You can give it a private brief in the chat. Everyone sees the question it sends."
             : null}
         </p>
       ) : null}
-      {privateDraft ? (
-        <p className="text-sm text-muted-foreground">
-          Your unsent bot chat draft stays private.
-        </p>
-      ) : null}
-      <Button type="submit" disabled={disabled}>
-        Start chat
-      </Button>
-    </form>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {hasOptions ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mr-auto px-1"
+            aria-expanded={showOptions}
+            aria-controls={showOptions ? optionsId : undefined}
+            disabled={missing || tooLong || people.busy}
+            onClick={() => {
+              setExpanded(!expanded);
+            }}
+          >
+            Chat options
+            <ChevronDown
+              aria-hidden="true"
+              className={cn("size-4", showOptions && "rotate-180")}
+            />
+          </Button>
+        ) : null}
+        <Button
+          disabled={!online || people.busy || missing || tooLong}
+          onClick={() => {
+            onStart();
+            void people
+              .social({
+                op: "chat",
+                members: selected.map(({ friend, bot }) => ({
+                  user: friend.id,
+                  bot_id: bot?.id ?? null,
+                })),
+                bot_id: bot,
+                title,
+              })
+              .catch(() => {
+                // The shell reports the failure. Keep the choices for retry.
+              });
+          }}
+        >
+          {group ? "Start group chat" : "Message"}
+        </Button>
+      </div>
+    </div>
   );
 }

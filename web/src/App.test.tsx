@@ -605,12 +605,25 @@ describe("connection state", () => {
   });
 });
 
-describe("People", () => {
+describe("Friends", () => {
   const profile = { id: "a".repeat(32), name: "Jo" };
   const guest = { id: "b".repeat(32), name: "Bo" };
   const shared = "c".repeat(32);
+  const friend = {
+    ...guest,
+    username: "bo_here",
+    status: "",
+    avatar: "",
+    relation: "friend",
+    bots: [],
+    sharing: [],
+  };
 
-  function directory(path: string) {
+  function directory(path: string, role = "owner", contacts = [friend]) {
+    if (path === "/api/people")
+      return Promise.resolve(
+        Response.json({ profile, rooms: [], pending: [] }),
+      );
     if (path === "/api/accounts") {
       const me = {
         ...profile,
@@ -618,28 +631,19 @@ describe("People", () => {
         status: "",
         avatar: "",
         suspended: false,
-        role: "owner",
+        role,
       };
+      const canInvite = role !== "member";
       return Promise.resolve(
-        Response.json({ me, members: [me], can_invite: true }),
+        Response.json({
+          me,
+          members: canInvite ? [me] : [],
+          can_invite: canInvite,
+        }),
       );
     }
     if (path === "/api/social")
-      return Promise.resolve(
-        Response.json({
-          contacts: [
-            {
-              ...guest,
-              username: "bo_here",
-              status: "",
-              avatar: "",
-              relation: "friend",
-              bots: [],
-              sharing: [],
-            },
-          ],
-        }),
-      );
+      return Promise.resolve(Response.json({ contacts }));
     return Promise.reject(new TypeError("offline"));
   }
 
@@ -671,46 +675,68 @@ describe("People", () => {
     });
   }
 
-  it("starts a friend chat without requiring a bot or sending a private draft", async () => {
-    const user = userEvent.setup();
-    fake.set(makeEngine({ bots: [], tree: { chats: [], folders: [] } }));
-    const sent: unknown[] = [];
-    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
-      if (path === "/api/social" && typeof init.body === "string") {
-        sent.push(JSON.parse(init.body));
-        return Promise.resolve(Response.json({ room: shared }));
+  it.each(["without bots", "on desktop", "on a phone"])(
+    "opens the shared room from New chat %s without sending a private draft",
+    async (scenario) => {
+      stubViewport(scenario !== "on a phone");
+      const user = userEvent.setup();
+      const noBots = scenario === "without bots";
+      if (noBots)
+        fake.set(makeEngine({ bots: [], tree: { chats: [], folders: [] } }));
+      const sent: unknown[] = [];
+      vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+        if (path === "/api/social" && typeof init.body === "string") {
+          sent.push(JSON.parse(init.body));
+          return Promise.resolve(Response.json({ room: shared }));
+        }
+        if (path === "/api/people")
+          return Promise.resolve(
+            sent.length === 0
+              ? Response.json({ profile, rooms: [], pending: [] })
+              : direct([]),
+          );
+        return directory(path);
+      });
+      render(<App />);
+      if (!noBots) {
+        await startNew(user);
+        await user.type(messageField(), "Private notes");
       }
-      if (path === "/api/people")
-        return Promise.resolve(
-          sent.length === 0
-            ? Response.json({ profile, rooms: [], pending: [] })
-            : direct([]),
+      await user.click(
+        await screen.findByRole("button", {
+          name: noBots ? "To Choose recipients" : "To Research",
+        }),
+      );
+      await user.type(
+        screen.getByRole("searchbox", { name: "Search friends and bots" }),
+        "@bo_here{Enter}",
+      );
+      // Selecting a friend leaves the private draft's bot IDs in the URL.
+      if (!noBots) {
+        expect(window.location.pathname + window.location.search).toBe(
+          "/chats/new?bots=1",
         );
-      return directory(path);
-    });
-    render(<App />);
-    await user.click(
-      await screen.findByRole("button", { name: "To Choose recipients" }),
-    );
-    await user.type(
-      screen.getByRole("searchbox", { name: "Search friends and bots" }),
-      "@bo_here{Enter}",
-    );
-    await user.click(screen.getByRole("button", { name: "Start chat" }));
-    expect(
-      await screen.findByRole("textbox", { name: "Message everyone" }),
-    ).toHaveValue("");
-    expect(sent).toEqual([
-      {
-        op: "chat",
-        members: [{ user: guest.id, bot_id: null }],
-        bot_id: null,
-        title: "",
-      },
-    ]);
-    expect(fake.get().changeTree).not.toHaveBeenCalled();
-    expect(fake.get().send).not.toHaveBeenCalled();
-  });
+      }
+      await user.click(screen.getByRole("button", { name: "Message" }));
+      expect(
+        await screen.findByRole("textbox", { name: "Message everyone" }),
+      ).toHaveValue("");
+      expect(window.location.pathname + window.location.search).toBe(
+        `/chats/shared/${shared}`,
+      );
+      expect(newChat()).toBeNull();
+      expect(sent).toEqual([
+        {
+          op: "chat",
+          members: [{ user: guest.id, bot_id: null }],
+          bot_id: null,
+          title: "",
+        },
+      ]);
+      expect(fake.get().changeTree).not.toHaveBeenCalled();
+      expect(fake.get().send).not.toHaveBeenCalled();
+    },
+  );
 
   it("searches a shared chat by handle and marks new messages read on opening it", async () => {
     stubViewport(false);
@@ -890,7 +916,7 @@ describe("People", () => {
     const controls = within(
       screen.getByRole("group", { name: "App controls" }),
     );
-    await controls.findByRole("button", { name: /People.*1 pending/u });
+    await controls.findByRole("button", { name: "Friends, 1 pending" });
     // The group lead is Inbox. A group is not the owner's private chat.
     expect(screen.queryByDisplayValue("Private suggestion")).toBeNull();
     await user.click(chatRow("Research", "General"));
@@ -903,33 +929,186 @@ describe("People", () => {
     update({ key: "a-different-test-pairing" });
     expect(screen.queryByDisplayValue("Private suggestion")).toBeNull();
     expect(screen.queryByText("Planning together")).toBeNull();
-    expect(screen.getByRole("button", { name: "People" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Friends" })).toBeVisible();
   });
 
-  it("keeps the directory search on return and distinguishes matching bots", async () => {
+  it("keeps a friend search on return without listing private bots or server controls", async () => {
     const user = userEvent.setup();
-    vi.stubGlobal("fetch", (path: string) =>
-      path === "/api/people" ? Promise.resolve(direct([])) : directory(path),
-    );
+    vi.stubGlobal("fetch", (path: string) => directory(path));
     render(<App />);
-    listBots({ id: 3, name: "Research", sessionId: 13n });
-    await user.click(screen.getByRole("button", { name: "People" }));
+    const entry = screen.getByRole("button", { name: "Friends" });
+    await user.click(entry);
+    expect(entry).toHaveAttribute("aria-current", "page");
+    expect(window.location.pathname).toBe("/chats/people");
+    expect(screen.queryByRole("dialog")).toBeNull();
     const pane = within(screen.getByRole("main"));
-    const search = () =>
-      pane.getByRole("searchbox", { name: "Search friends and bots" });
-    await user.type(
-      await pane.findByRole("searchbox", { name: "Search friends and bots" }),
-      "@BO",
-    );
-    expect(pane.queryByRole("button", { name: "Inbox" })).toBeNull();
+    const search = await pane.findByRole("searchbox", {
+      name: "Search friends",
+    });
+    expect(
+      pane.queryByText(/^(?:Inbox|Research|Members|Other engines)$/u),
+    ).toBeNull();
+    await user.type(search, "@BO");
     await user.click(pane.getByRole("button", { name: /@bo_here/u }));
-    await user.click(pane.getByRole("button", { name: "Back to People" }));
-    expect(search()).toHaveValue("@BO");
-    await user.clear(search());
-    await user.type(search(), "research (2)");
-    expect(pane.getByRole("button", { name: "Research (2)" })).toBeVisible();
-    expect(pane.queryByRole("button", { name: "Research (1)" })).toBeNull();
+    expect(pane.getByRole("button", { name: "Message" })).toBeEnabled();
+    expect(pane.getByRole("button", { name: "Share my bots" })).toBeEnabled();
+    await user.click(pane.getByRole("button", { name: "Back to Friends" }));
+    const restored = pane.getByRole("searchbox", { name: "Search friends" });
+    expect(restored).toHaveValue("@BO");
+    await user.clear(restored);
+    await user.type(restored, "Research");
     expect(pane.queryByRole("button", { name: /@bo_here/u })).toBeNull();
+    expect(pane.queryByText("Research")).toBeNull();
+  });
+
+  it.each([
+    ["Accept", "accept"],
+    ["Decline", "reject"],
+  ])(
+    "lets me %s a request inline and clears the pending badge",
+    async (choice, op) => {
+      const user = userEvent.setup();
+      const sent: unknown[] = [];
+      let contacts = [{ ...friend, relation: "incoming" }];
+      vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+        if (path === "/api/social" && typeof init.body === "string") {
+          sent.push(JSON.parse(init.body));
+          contacts = op === "accept" ? [friend] : [];
+          return Promise.resolve(Response.json({}));
+        }
+        return directory(path, "member", contacts);
+      });
+      window.history.replaceState(null, "", "/chats/people");
+      render(<App />);
+      const controls = within(
+        screen.getByRole("group", { name: "App controls" }),
+      );
+      expect(
+        await controls.findByRole("button", { name: "Friends, 1 pending" }),
+      ).toHaveAttribute("aria-current", "page");
+      const pane = within(screen.getByRole("main"));
+      const request = await pane.findByRole("group", {
+        name: "Request from @bo_here",
+      });
+      await user.click(within(request).getByRole("button", { name: choice }));
+      await controls.findByRole("button", { name: "Friends" });
+      expect(request).not.toBeInTheDocument();
+      expect(sent).toEqual([{ op, user: guest.id }]);
+      const row = pane.queryByRole("button", { name: /@bo_here/u });
+      if (op === "accept") expect(row).toBeVisible();
+      else expect(row).toBeNull();
+    },
+  );
+
+  it("lets members request an existing account by handle but not create one", async () => {
+    const user = userEvent.setup();
+    const sent: unknown[] = [];
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+      if (path === "/api/social" && typeof init.body === "string") {
+        sent.push(JSON.parse(init.body));
+        return Promise.resolve(Response.json({}));
+      }
+      return directory(path, "member", []);
+    });
+    window.history.replaceState(null, "", "/chats/people");
+    render(<App />);
+    const pane = within(screen.getByRole("main"));
+    await user.click(await pane.findByRole("button", { name: "Add friend" }));
+    expect(pane.queryByRole("button", { name: "Invite by link" })).toBeNull();
+    await user.type(
+      pane.getByRole("textbox", { name: "Username" }),
+      "@BO_here",
+    );
+    await user.click(pane.getByRole("button", { name: "Send request" }));
+    expect(sent).toEqual([{ op: "request", username: "bo_here" }]);
+  });
+
+  it.each(["owner", "admin"])(
+    "lets an %s create an account without sending a friend request or pairing the issuer",
+    async (role) => {
+      const user = userEvent.setup();
+      const sent: unknown[] = [];
+      const token = "e".repeat(64);
+      vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+        if (
+          (path === "/api/accounts" || path === "/api/social") &&
+          typeof init.body === "string"
+        ) {
+          sent.push([path, JSON.parse(init.body)]);
+          return Promise.resolve(Response.json({ token }));
+        }
+        return directory(path, role, []);
+      });
+      window.history.replaceState(null, "", "/chats/people");
+      render(<App />);
+      const pane = within(screen.getByRole("main"));
+      await user.click(await pane.findByRole("button", { name: "Add friend" }));
+      await user.click(pane.getByRole("button", { name: "Invite by link" }));
+      await user.type(
+        pane.getByRole("textbox", { name: "Username" }),
+        "@Bo_here",
+      );
+      await user.type(
+        pane.getByRole("textbox", { name: "Display name" }),
+        "Bo",
+      );
+      await user.click(pane.getByRole("button", { name: "Create invite" }));
+      const link = `${window.location.origin}/#pair=${token}`;
+      expect(await pane.findByDisplayValue(link)).toHaveAttribute("readonly");
+      expect(window.location.href).not.toContain(token);
+      expect(
+        JSON.stringify([window.history.state, localStorage, sessionStorage]),
+      ).not.toContain(token);
+      await user.click(pane.getByRole("button", { name: "Done" }));
+      expect(pane.queryByDisplayValue(link)).toBeNull();
+      expect(fake.get().pair).not.toHaveBeenCalled();
+      expect(sent).toEqual([
+        ["/api/accounts", { op: "invite", username: "bo_here", name: "Bo" }],
+      ]);
+    },
+  );
+
+  it("closes a linked Members page and its unfinished invite when an admin loses access", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    let role = "admin";
+    vi.stubGlobal("fetch", (path: string) => directory(path, role));
+    window.history.replaceState(null, "", "/settings/members");
+    render(<App />);
+    const settings = within(
+      await screen.findByRole("dialog", { name: "Settings" }),
+    );
+    const invite = await settings.findByRole("button", {
+      name: "Invite member",
+    });
+    await waitFor(() => {
+      expect(invite).toBeEnabled();
+    });
+    await user.click(invite);
+    const field = await screen.findByRole("textbox", { name: "Username" });
+    await user.type(field, "new_member");
+    role = "member";
+    fireEvent(document, new Event("visibilitychange"));
+    await settings.findByRole("button", { name: "Other engines" });
+    expect(field).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/settings");
+    expect(settings.queryByRole("button", { name: "Members" })).toBeNull();
+  });
+
+  it("returns from a direct room link through Other engines to Settings", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("fetch", (path: string) => directory(path, "member"));
+    window.history.replaceState(null, "", "/chats/people/join");
+    render(<App />);
+    await screen.findByRole("textbox", { name: "One-use invite" });
+    await user.click(
+      screen.getByRole("button", { name: "Back to other engines" }),
+    );
+    expect(window.location.pathname).toBe("/chats/people/other");
+    await user.click(screen.getByRole("button", { name: "Back to Settings" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Settings" }),
+    ).toBeVisible();
   });
 
   it("requires fresh consent and bot choices when an invite changes before joining", async () => {
@@ -950,15 +1129,17 @@ describe("People", () => {
       return directory(path);
     });
     render(<App />);
-    const people = screen.getByRole("button", { name: "People" });
-    await user.click(people);
-    expect(people).toHaveAttribute("aria-current", "page");
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const settings = within(
+      await screen.findByRole("dialog", { name: "Settings" }),
+    );
+    await user.click(
+      await settings.findByRole("button", { name: "Other engines" }),
+    );
+    expect(window.location.pathname).toBe("/chats/people/other");
     const pane = within(screen.getByRole("main"));
-    expect(await pane.findByRole("heading", { name: "People" })).toBeVisible();
-    await user.click(await pane.findByRole("button", { name: "More" }));
-    await user.click(screen.getByRole("menuitem", { name: "Other engines" }));
     await user.click(await pane.findByRole("button", { name: "Join room" }));
+    expect(window.location.pathname).toBe("/chats/people/join");
     const input = screen.getByRole("textbox", { name: "One-use invite" });
     const submit = screen.getByRole("button", { name: "Join room" });
     const invite = (host: string) =>
@@ -1750,18 +1931,17 @@ describe("new chat", () => {
 
     await startNew(user);
     const list = await openRecipients(user, "Research");
-    // Only bots are offered, never a chat's bots together.
+    // Private bots are offered individually, never a previous chat's group.
     expect(
-      list
+      within(list.getByRole("list", { name: "My bots" }))
         .getAllByRole("button")
         .map(
           (button) => button.getAttribute("aria-label") ?? button.textContent,
         ),
     ).toEqual(["Research", "Remove Research", "Inbox", "Add Inbox"]);
-    // The only bot chosen stays.
-    expect(
-      list.getByRole("button", { name: "Remove Research" }),
-    ).toBeDisabled();
+    await user.click(list.getByRole("button", { name: "Remove Research" }));
+    expect(recipients("Choose recipients")).toBeVisible();
+    await user.click(list.getByRole("button", { name: "Add Research" }));
     await user.click(list.getByRole("button", { name: "Add Inbox" }));
     expect(recipients("Research, Inbox")).toBeInTheDocument();
     await user.type(messageField(), "hi both{Enter}");
@@ -1781,7 +1961,7 @@ describe("new chat", () => {
     await startNew(user);
     const list = await openRecipients(user, "Research");
     await user.type(
-      list.getByRole("searchbox", { name: "Search bots" }),
+      list.getByRole("searchbox", { name: "Search friends and bots" }),
       "inb{Enter}",
     );
     expect(
