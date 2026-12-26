@@ -5,8 +5,15 @@
 //! the `initialize` control request, then the user message, and reads JSON
 //! lines until the turn's `result`. Later turns pass `--resume` with the
 //! session id the CLI reported. Only top-level `text_delta` stream events
-//! become chat text; whole assistant messages, thinking, tool input, and the
-//! result prose are never forwarded, so nothing is duplicated.
+//! become chat text; the text of whole assistant messages, thinking, tool
+//! input, and the result prose are never forwarded, so nothing is
+//! duplicated.
+//!
+//! The pictures of a user message, steering included, are base64 `image`
+//! blocks before its text. `image` blocks of a top-level `assistant`
+//! message are the model's own and become one gallery
+//! ([`Turn::pictures`](super::Turn::pictures)); those in `user` messages
+//! only echo the user's pictures or tool results and are never forwarded.
 //!
 //! Built-in tools, filesystem settings, slash commands, and every MCP server
 //! except one are switched off, so the CLI has no shell (and cannot run the
@@ -18,7 +25,9 @@
 //! chat turn appends the engine's memory skill to the system prompt (see
 //! [`skill`]). A review ([`Ai::review`](super::Ai::review)) passes neither
 //! the server, the skill, nor `--resume`, and `--no-session-persistence`
-//! keeps it out of the profile's sessions. A group turn is a chat turn
+//! keeps it out of the profile's sessions; one that may only read its
+//! conversation (module [`lookup`](super::lookup)) gets the server with
+//! those reads, and nothing else. A group turn is a chat turn
 //! like any other, with the group guidance after the skill, but it is
 //! never resumed or persisted either. Error
 //! prose, tool payloads, and raw frames are never logged or returned;
@@ -48,14 +57,17 @@
 
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use serde_json::{Value, json};
 use tokio::io::BufReader;
 use tokio::process::Command;
 
-use super::{Turn, object, steer};
+use super::{Turn, object, steer, told};
 use crate::Fault;
+use crate::images::Picture;
 
 /// Name of the SDK-type MCP server and of its only tool.
 const SERVER: &str = "croffle";
@@ -89,8 +101,9 @@ const MCP_CONFIG: &str =
 const REPLAY: &str = "--replay-user-messages";
 /// Turns Fast mode on for this one process.
 const FAST: &str = r#"--settings={"fastMode":true}"#;
-/// The memory skill as system-level guidance of every chat turn, new or
-/// resumed, with the group guidance on a group turn; a review gets none.
+/// The memory skill as system-level guidance of every app chat turn, new or
+/// resumed, with the group guidance on a group turn; a channel turn and a
+/// review get none.
 /// The CLI's default system prompt snapshot would replay the prompt a
 /// session first recorded on every resume, so it is switched off: a
 /// resumed session gets the skill of this engine build, not of the one
@@ -104,8 +117,7 @@ fn skill(turn: &Turn<'_>) -> [&'static str; 3] {
 }
 
 /// Runs one turn and returns the CLI's session id for the next `--resume`.
-/// A review runs without the `croffle` server and without storing its
-/// session, so its id may be empty.
+/// A review runs without storing its session, so its id may be empty.
 pub(super) async fn run(mut command: Command, turn: &Turn<'_>) -> Result<String, Fault> {
     configure(&mut command, turn);
     // Dropping the process (on return, failure, or cancellation) kills its
@@ -156,7 +168,7 @@ pub(super) async fn run(mut command: Command, turn: &Turn<'_>) -> Result<String,
                         };
                         let text = std::mem::take(&mut input.text);
                         turn.dispatched(&mut input);
-                        turn.send(&mut stdin, &steering(text, &id)).await?;
+                        turn.send(&mut stdin, &steering(text, &input.images, &id)).await?;
                         offered = Some((input, id));
                         steered = true;
                     }
@@ -182,12 +194,12 @@ pub(super) async fn run(mut command: Command, turn: &Turn<'_>) -> Result<String,
                 started = true;
                 turn.send(
                     &mut stdin,
-                    &json!({
-                        "type": "user",
-                        "message": {"role": "user", "content": turn.prompt},
-                        "parent_tool_use_id": null,
-                        "session_id": "",
-                    }),
+                    &object([
+                        ("type", "user".into()),
+                        ("message", user(turn.prompt.to_owned(), turn.images)),
+                        ("parent_tool_use_id", Value::Null),
+                        ("session_id", "".into()),
+                    ]),
                 )
                 .await?;
             }
@@ -210,12 +222,25 @@ pub(super) async fn run(mut command: Command, turn: &Turn<'_>) -> Result<String,
                     && event["delta"]["type"] == "text_delta"
                     && let Some(text) = event["delta"]["text"].as_str()
                 {
-                    turn.text(text).await?;
+                    if !turn.channel {
+                        turn.text(text).await?;
+                    }
+                } else if event["type"] == "content_block_start"
+                    && event["content_block"]["type"] == "image"
+                {
+                    // The whole message with the image follows in one line.
+                    turn.expect_image();
                 }
             }
             Some("assistant") => {
                 if let Some(error) = message["error"].as_str() {
                     return Err(assistant_fault(error));
+                }
+                if message["parent_tool_use_id"].is_null()
+                    && let Some(blocks) = message["message"]["content"].as_array()
+                {
+                    let images: Vec<&str> = blocks.iter().filter_map(image).collect();
+                    turn.pictures(&images).await?;
                 }
             }
             Some("result") => {
@@ -236,6 +261,11 @@ pub(super) async fn run(mut command: Command, turn: &Turn<'_>) -> Result<String,
                         return Err(Fault::Conflict);
                     }
                     return Err(result_fault(&message));
+                }
+                if turn.channel
+                    && let Some(text) = message["result"].as_str()
+                {
+                    turn.text(text).await?;
                 }
                 session = uuid(&message["session_id"]).or(session);
                 // Steering still on its way, or an answer still owed to
@@ -262,15 +292,50 @@ async fn answer(message: Value, turn: &Turn<'_>) -> Value {
     control(&message, turn).await
 }
 
+/// The base64 data of an `image` content block; `None` for other blocks.
+fn image(block: &Value) -> Option<&str> {
+    let source = &block["source"];
+    (block["type"] == "image" && source["type"] == "base64")
+        .then(|| source["data"].as_str())
+        .flatten()
+}
+
+/// The user message of `text` and `images`: the plain text without images,
+/// else a block for each image in order, then the text unless it is empty.
+fn user(text: String, images: &[Picture]) -> Value {
+    let content = if images.is_empty() {
+        text.into()
+    } else {
+        let mut blocks: Vec<Value> = images
+            .iter()
+            .map(|image| {
+                object([
+                    ("type", "image".into()),
+                    (
+                        "source",
+                        object([
+                            ("type", "base64".into()),
+                            ("media_type", image.mime().into()),
+                            ("data", STANDARD.encode(image.bytes()).into()),
+                        ]),
+                    ),
+                ])
+            })
+            .collect();
+        if !text.is_empty() {
+            blocks.push(object([("type", "text".into()), ("text", text.into())]));
+        }
+        blocks.into()
+    };
+    object([("role", "user".into()), ("content", content)])
+}
+
 /// One steering input as a user message the CLI reads in the running
 /// turn, without stopping a croffle call that is still waiting.
-fn steering(text: String, id: &str) -> Value {
+fn steering(text: String, images: &[Picture], id: &str) -> Value {
     object([
         ("type", "user".into()),
-        (
-            "message",
-            object([("role", "user".into()), ("content", text.into())]),
-        ),
+        ("message", user(text, images)),
         ("parent_tool_use_id", Value::Null),
         ("session_id", "".into()),
         ("uuid", id.into()),
@@ -335,7 +400,7 @@ async fn control(message: &Value, turn: &Turn<'_>) -> Value {
     let request = &message["request"];
     let response = match request["subtype"].as_str() {
         Some("mcp_message") => {
-            let reply = if request["server_name"] == SERVER && !turn.isolated {
+            let reply = if request["server_name"] == SERVER && turn.has_tool() {
                 mcp(&request["message"], turn).await
             } else {
                 rpc_error(&request["message"]["id"], -32601, "Server not found")
@@ -373,16 +438,7 @@ async fn mcp(message: &Value, turn: &Turn<'_>) -> Value {
             "capabilities": {"tools": {}},
             "serverInfo": {"name": SERVER, "version": "1.0.0"},
         }),
-        Some("tools/list") => json!({"tools": [{
-            "name": SERVER,
-            "description": super::tool_description(),
-            "inputSchema": {
-                "type": "object",
-                "properties": {"action": {"type": "string"}},
-                "required": ["action"],
-                "additionalProperties": false,
-            },
-        }]}),
+        Some("tools/list") => json!({"tools": [turn.offered(SERVER)]}),
         Some("tools/call") => call(&message["params"], turn).await,
         Some("ping") => json!({}),
         // Notifications and responses carry no id and get a bare
@@ -398,7 +454,7 @@ async fn mcp(message: &Value, turn: &Turn<'_>) -> Value {
 }
 
 /// Runs one `croffle` tool call through the turn. A refused or failed action
-/// is reported to the model as a tool error with the fault code only. An
+/// is reported to the model as a tool error, as [`told`] words it. An
 /// answer's image follows its text as an MCP `image` block.
 async fn call(params: &Value, turn: &Turn<'_>) -> Value {
     let action = match (params["name"].as_str(), params["arguments"].as_object()) {
@@ -407,12 +463,12 @@ async fn call(params: &Value, turn: &Turn<'_>) -> Value {
     };
     let outcome = match action {
         Some(action) => turn.tool(action).await,
-        None => Err(Fault::Invalid),
+        None => Err(turn.malformed(true).await),
     };
     let output = match outcome {
         Ok(output) => output,
         Err(fault) => {
-            return json!({"content": [{"type": "text", "text": fault.code()}], "isError": true});
+            return json!({"content": [{"type": "text", "text": told(fault)}], "isError": true});
         }
     };
     let mut content = vec![object([
@@ -462,27 +518,27 @@ fn uuid(value: &Value) -> Option<String> {
     canonical.then(|| text.to_owned())
 }
 
-/// Adds the flags of `turn`: the fixed ones (for a chat turn with the
-/// `croffle` server and the memory skill), then its model, effort, Fast
-/// mode, and session, each only when set. Fast mode comes as flag settings,
-/// which `--setting-sources=` leaves in place.
+/// Adds the flags of `turn`: the fixed ones (with the `croffle` server if
+/// it has the tool, and the memory skill for an app chat turn), then its model,
+/// effort, Fast mode, and session, each only when set. Fast mode comes as
+/// flag settings, which `--setting-sources=` leaves in place.
 fn configure(command: &mut Command, turn: &Turn<'_>) {
-    if turn.isolated {
-        command
-            .args(
-                ARGS.iter()
-                    .filter(|arg| !arg.starts_with("--allowedTools=")),
-            )
-            .arg("--no-session-persistence");
+    if turn.has_tool() {
+        command.args(ARGS).arg(MCP_CONFIG);
     } else {
-        command
-            .args(ARGS)
-            .arg(MCP_CONFIG)
-            .arg(REPLAY)
-            .args(skill(turn));
-        if turn.unsaved() {
-            command.arg("--no-session-persistence");
+        command.args(
+            ARGS.iter()
+                .filter(|arg| !arg.starts_with("--allowedTools=")),
+        );
+    }
+    if !turn.isolated {
+        command.arg(REPLAY);
+        if turn.app_context() {
+            command.args(skill(turn));
         }
+    }
+    if turn.unsaved() {
+        command.arg("--no-session-persistence");
     }
     if !turn.model.is_empty() {
         command.arg(format!("--model={}", turn.model));
@@ -596,12 +652,12 @@ mod tests {
         );
     }
 
-    /// Every chat turn, new or resumed, carries this build's skill with the
-    /// snapshot off, whatever the turn's prompt or session: a session from
-    /// an older build (or with empty documents) gets the current guidance.
-    /// A review gets none.
+    /// Every app chat turn, new or resumed, carries this build's skill with
+    /// the snapshot off, whatever the turn's prompt or session: a session
+    /// from an older build (or with empty documents) gets the current
+    /// guidance. A channel turn and a review get none.
     #[test]
-    fn passes_the_memory_skill_to_every_chat_turn_only() {
+    fn passes_the_memory_skill_to_every_app_chat_turn_only() {
         use crate::ai::context::MEMORY_SKILL;
 
         let (tx, _rx) = mpsc::channel(1);
@@ -648,6 +704,12 @@ mod tests {
         }
         assert!(!MEMORY_SKILL.trim().is_empty());
 
+        let mut channel = Turn::new("hi", "", None, &tx, crate::ai::IDLE);
+        channel.channel = true;
+        let posted = args(&channel);
+        assert!(!posted.iter().any(|arg| arg.contains("system-prompt")));
+        assert!(posted.iter().any(|arg| arg == MCP_CONFIG));
+
         let mut review = Turn::new("hi", "", None, &tx, crate::ai::IDLE);
         review.isolated = true;
         let reviewed = args(&review);
@@ -673,6 +735,19 @@ mod tests {
         let tools = &list["response"]["response"]["mcp_response"]["result"]["tools"];
         assert_eq!(tools.as_array().map(Vec::len), Some(1));
         assert_eq!(tools[0]["name"], "croffle");
+        assert_eq!(tools[0]["description"], crate::ai::APP_DESCRIPTION);
+
+        let mut channel = Turn::new("hi", "", None, &tx, crate::ai::IDLE);
+        channel.channel = true;
+        let list = mcp(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            &channel,
+        )
+        .await;
+        assert_eq!(
+            list["result"]["tools"][0]["description"],
+            crate::ai::CHANNEL_DESCRIPTION
+        );
 
         let other = control(
             &json!({"type": "control_request", "request_id": "r2", "request": {
@@ -747,10 +822,9 @@ mod tests {
         drop(turn);
         drop(tx);
         let actions = gate.await.ok();
-        assert_eq!(
-            actions,
-            Some(vec!["/run ls".to_owned(), "/run rm -rf /".to_owned()])
-        );
+        // The chat counts a call without an action as an empty one.
+        let expected = ["/run ls", "/run rm -rf /", "", "", ""];
+        assert_eq!(actions, Some(expected.map(str::to_owned).to_vec()));
     }
 
     /// A screen observation's image reaches the CLI as an MCP `image` block
@@ -809,6 +883,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"session_i
                         }));
                     }
                     Piece::Text(text) => seen.push(text),
+                    Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
                     Piece::Fallback(next) => seen.push(next),
                     Piece::Steered(steered) => {
                         seen.push(format!("^{}", steered.user()));
@@ -843,6 +918,207 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"session_i
                 ]}}},
             }})
         );
+    }
+
+    /// Runs `script` as the CLI of a one-shot run that may read its
+    /// conversation again, or only its older messages on `provider`,
+    /// answered with `answers`. The script starts once the prompt came, and
+    /// only with exactly the flags of such a run; its
+    /// `mcp <server> <method> <params>` records the reply. Returns the
+    /// outcome, the text sent, the replies, and the actions asked for.
+    async fn look_up(
+        provider: Option<&'static str>,
+        script: &str,
+        answers: Vec<Result<String, Fault>>,
+    ) -> (Result<String, Fault>, Vec<String>, Vec<Value>, Vec<String>) {
+        use std::process::Stdio;
+
+        const START: &str = r#"
+args=" $0 $* "
+for flag in --tools= --setting-sources= --strict-mcp-config --disable-slash-commands \
+  --permission-mode=dontAsk --allowedTools=mcp__croffle__croffle --no-session-persistence \
+  '--mcp-config={"mcpServers":{"croffle":{"type":"sdk","name":"croffle"}}}'; do
+  case "$args" in *" $flag "*) ;; *) exit 1 ;; esac
+done
+case "$args" in *' --resume='*|*' --append-system-prompt '*|*' --replay-user-messages '*) exit 1 ;; esac
+mcp() {
+  printf '{"type":"control_request","request_id":"m1","request":{"subtype":"mcp_message","server_name":"%s","message":{"jsonrpc":"2.0","id":5,"method":"%s","params":%s}}}\n' "$1" "$2" "$3"
+  read -r l || exit 1
+  printf '%s\n' "$l" >> '@RECORD@'
+}
+act() { mcp croffle tools/call "{\"name\":\"croffle\",\"arguments\":{\"action\":\"$1\"}}"; }
+read -r l; case $l in *'"subtype":"initialize"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"croffle-init","response":{}}}'
+read -r l; case $l in *'"type":"user"'*) ;; *) exit 1 ;; esac
+"#;
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let record = dir.path().join("replies");
+        let script = format!("{START}{script}").replace("@RECORD@", &record.display().to_string());
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let (requests, served) = crate::ai::lookup::serve(provider, provider.is_none(), answers);
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut turn = Turn::new("hi", "", None, &tx, crate::ai::IDLE);
+        turn.isolated = true;
+        turn.lookup = Some(crate::ai::lookup::Lookup::new(&requests));
+        let outcome = run(command, &turn).await;
+        drop(turn);
+        drop(tx);
+        drop(requests);
+        let mut texts = Vec::new();
+        while let Some(piece) = rx.recv().await {
+            match piece {
+                Piece::Text(text) => texts.push(text),
+                other => panic!("a one-shot run sends only text, got {other:?}"),
+            }
+        }
+        let replies = std::fs::read_to_string(&record)
+            .expect("replies")
+            .lines()
+            .map(|line| {
+                let mut reply: Value = serde_json::from_str(line).expect("json");
+                reply["response"]["response"]["mcp_response"].take()
+            })
+            .collect();
+        (outcome, texts, replies, served.await.expect("served"))
+    }
+
+    /// A one-shot run with a lookup has the one action and no other: the
+    /// tools of chat turns are neither listed nor run.
+    #[tokio::test]
+    async fn a_one_shot_run_may_only_read_its_conversation_again() {
+        let (outcome, texts, replies, asked) = look_up(
+            None,
+            r#"
+mcp croffle tools/list '{}'
+mcp files tools/list '{}'
+act '/run ls'
+act '/channel-context C0OTHER'
+mcp croffle tools/call '{"name":"croffle","arguments":{"action":"/channel-context","room":"C0OTHER"}}'
+mcp croffle tools/call '{"name":"Bash","arguments":{"action":"/channel-context"}}'
+act '/channel-context'
+act '/channel-context'
+act '/channel-context'
+printf '%s\n' '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Done"}}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
+"#,
+            vec![Ok("recent".to_owned()), Err(Fault::Conflict)],
+        )
+        .await;
+        assert_eq!(outcome, Ok(String::new()));
+        assert_eq!(texts, ["Done"]);
+        assert_eq!(asked, ["/channel-context"; 2]);
+        let tools = &replies[0]["result"]["tools"];
+        assert_eq!(tools.as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            tools[0]["inputSchema"]["properties"],
+            json!({"action": {"type": "string", "enum": ["/channel-context"]}})
+        );
+        let description = tools[0]["description"].as_str().expect("description");
+        assert!(!description.contains("/run") && !description.contains("/history"));
+        assert_eq!(replies[1]["error"]["code"], -32601);
+        let failed =
+            |code: &str| json!({"content": [{"type": "text", "text": code}], "isError": true});
+        let results: Vec<_> = replies[2..].iter().map(|reply| &reply["result"]).collect();
+        assert_eq!(
+            results,
+            [
+                &failed("forbidden"),
+                &failed("forbidden"),
+                &failed("invalid"),
+                &failed("invalid"),
+                &json!({"content": [{"type": "text", "text": "recent"}]}),
+                &failed("conflict"),
+                &failed("limited"),
+            ]
+        );
+    }
+
+    /// Older messages come from the run's own provider only, and the action
+    /// reaches the reader as the model wrote it.
+    #[tokio::test]
+    async fn a_one_shot_run_may_read_older_messages() {
+        let (outcome, texts, replies, asked) = look_up(
+            Some("discord"),
+            r#"
+mcp croffle tools/list '{}'
+act '/run ls'
+act '/channel-context'
+mcp croffle tools/call '{"name":"croffle","arguments":{"action":"/slack {\"op\":\"history\"}"}}'
+mcp croffle tools/call '{"name":"croffle","arguments":{"action":"/discord {\"op\":\"history\",\"channel\":\"175928847299117063\"}"}}'
+mcp croffle tools/call '{"name":"croffle","arguments":{"action":"/discord {\"op\":\"history\",\"limit\":10}"}}'
+printf '%s\n' '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Done"}}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
+"#,
+            vec![Ok("older".to_owned())],
+        )
+        .await;
+        assert_eq!(outcome, Ok(String::new()));
+        assert_eq!(texts, ["Done"]);
+        assert_eq!(asked, [r#"/discord {"op":"history","limit":10}"#]);
+        let tools = &replies[0]["result"]["tools"];
+        assert_eq!(tools.as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            tools[0]["inputSchema"]["properties"],
+            json!({"action": {"type": "string"}})
+        );
+        for refused in &replies[1..5] {
+            assert_eq!(refused["result"]["isError"], true, "{refused}");
+        }
+        assert_eq!(
+            replies[5]["result"],
+            json!({"content": [{"type": "text", "text": "older"}]})
+        );
+    }
+
+    #[tokio::test]
+    async fn endless_lookups_end_the_run() {
+        let (outcome, texts, _, asked) = look_up(
+            None,
+            "while :; do act '/channel-context'; done\n",
+            vec![Ok("one".to_owned()), Ok("two".to_owned())],
+        )
+        .await;
+        assert_eq!(outcome, Err(Fault::Unavailable));
+        assert_eq!(texts, Vec::<String>::new());
+        assert_eq!(asked, ["/channel-context"; 2]);
+    }
+
+    /// Without a lookup, a one-shot run has no server to call at all.
+    #[tokio::test]
+    async fn a_plain_one_shot_run_has_no_tool() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut turn = Turn::new("hi", "", None, &tx, crate::ai::IDLE);
+        turn.isolated = true;
+        let mut command = Command::new("claude");
+        configure(&mut command, &turn);
+        assert!(!command.as_std().get_args().any(|arg| {
+            let arg = arg.to_string_lossy();
+            arg.starts_with("--mcp-config") || arg.starts_with("--allowedTools")
+        }));
+        for method in ["tools/list", "tools/call"] {
+            let reply = control(
+                &json!({"type": "control_request", "request_id": "r1", "request": {
+                    "subtype": "mcp_message", "server_name": "croffle",
+                    "message": {"jsonrpc": "2.0", "id": 1, "method": method, "params": {
+                        "name": "croffle", "arguments": {"action": "/channel-context"},
+                    }},
+                }}),
+                &turn,
+            )
+            .await;
+            assert_eq!(
+                reply["response"]["response"]["mcp_response"]["error"]["code"],
+                -32601
+            );
+        }
+        assert!(rx.try_recv().is_err());
     }
 
     /// The CLI side of a steered turn up to its first prompt, then `d`
@@ -914,6 +1190,7 @@ printf '%s\n' '{"type":"system","subtype":"init","session_id":"@SESSION@"}'
                             let _sent = reply.send(Ok("listing".to_owned().into()));
                         }
                     }
+                    Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
                     Piece::Fallback(next) => seen.push(next),
                 }
                 if let Some(input) = input.take() {
@@ -936,6 +1213,95 @@ printf '%s\n' '{"type":"system","subtype":"init","session_id":"@SESSION@"}'
             seen,
             outcome: outcome.await.ok(),
             line,
+        }
+    }
+
+    /// Two different PNG files.
+    const PICTURES: [&str; 2] = [
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQUDAAAACkAGE0Zn1yAAAAAElFTkSuQmCC",
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGMQUDAAIgACZwDBk0QOYQAAAABJRU5ErkJggg==",
+    ];
+
+    /// An `image` content block of a PNG.
+    fn block(data: &str) -> Value {
+        json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}})
+    }
+
+    /// The user's pictures go before the text, in order; the CLI's API
+    /// refuses an empty text block, so an image-only message has none.
+    #[test]
+    fn gives_pictures_before_the_text() {
+        let pictures = PICTURES.map(|data| {
+            Picture::new("image/png", STANDARD.decode(data).expect("base64")).expect("picture")
+        });
+        let [first, second] = PICTURES.map(block);
+        assert_eq!(
+            user("compare".to_owned(), &pictures),
+            json!({"role": "user", "content": [first, second, {"type": "text", "text": "compare"}]})
+        );
+        assert_eq!(
+            steering(String::new(), &pictures, "id")["message"],
+            json!({"role": "user", "content": [first, second]})
+        );
+        assert_eq!(
+            user("hi".to_owned(), &[]),
+            json!({"role": "user", "content": "hi"})
+        );
+    }
+
+    /// Image blocks of the model's own message arrive as one gallery with
+    /// no text around it, and only in an app chat; the echo of the user's
+    /// pictures and a subagent's message never do.
+    #[tokio::test]
+    async fn hands_on_only_the_models_own_images() {
+        use std::process::Stdio;
+
+        let [first, second] = PICTURES.map(block);
+        let line = |kind: &str, parent: Value, content: Value| {
+            let message = json!({
+                "type": kind,
+                "message": {"role": kind, "content": content},
+                "parent_tool_use_id": parent,
+            });
+            format!("printf '%s\\n' '{message}'\n")
+        };
+        let lines = [
+            line("user", Value::Null, json!([first])),
+            line("assistant", json!("toolu_01"), json!([first])),
+            line(
+                "assistant",
+                Value::Null,
+                json!([first, {"type": "text", "text": ""}, second]),
+            ),
+        ]
+        .concat();
+        let script = format!("{PRELUDE}{lines}done_\n").replace("@SESSION@", SESSION);
+        for app_chat in [true, false] {
+            let mut command = Command::new("/bin/sh");
+            command
+                .arg("-c")
+                .arg(&script)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            let (tx, mut rx) = mpsc::channel(8);
+            let mut turn = Turn::new("hi", "", None, &tx, crate::ai::IDLE);
+            turn.app_chat = app_chat;
+            assert_eq!(run(command, &turn).await, Ok(SESSION.to_owned()));
+            drop(turn);
+            drop(tx);
+            if app_chat {
+                let Some(Piece::Images(gallery)) = rx.recv().await else {
+                    panic!("expected the model's pictures");
+                };
+                let shown: Vec<_> = gallery
+                    .iter()
+                    .map(|picture| STANDARD.encode(picture.bytes()))
+                    .collect();
+                assert_eq!(shown, PICTURES);
+            }
+            assert!(rx.recv().await.is_none());
         }
     }
 

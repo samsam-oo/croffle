@@ -22,6 +22,7 @@ pub mod events;
 pub mod guard;
 pub mod healthcheck;
 pub mod http;
+mod images;
 pub mod ingress;
 mod integrations;
 pub mod logging;

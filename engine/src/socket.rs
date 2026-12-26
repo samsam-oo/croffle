@@ -24,6 +24,11 @@
 //! events and before every action, so a revoked device is disconnected
 //! within one poll and a long replay stops at the next page.
 //!
+//! With the Apple gateway configured, the connection pings the device
+//! after `Ready` and after each finished reply, question to the user, or
+//! approval request it streamed; the answer tells [`crate::notifications`]
+//! that the device has everything up to there.
+//!
 //! Clients may send `Ping` (echoed), `SendChat`, and `Decide`. A message
 //! runs in the background, at most [`MAX_CHATS`] per connection. Messages
 //! of one session, from every connection, are answered one at a time in
@@ -41,10 +46,13 @@
 //! An AI turn is cancelled over HTTP, not here. A message's model, effort,
 //! and Fast mode override, or the one account it pins, applies to its turn
 //! only (see [`crate::ai`]); `Ready` says that this engine honors a pinned
-//! account (`chat_account_override`). One
-//! that [`ModelOverride::new`] refuses (for example a model that looks like
-//! a credential, an effort its provider lacks, or Fast mode on a model
-//! without it) fails the message as `invalid` before anything is stored.
+//! account (`chat_account_override`) and takes messages with images
+//! (`chat_images`), which name uploads of this device (module `images`). An
+//! override that [`ModelOverride::new`] refuses (for example a model that
+//! looks like a credential, an effort its provider lacks, or Fast mode on a
+//! model without it), or any in a group chat, whose bots always answer with
+//! their saved choices, fails the message as `invalid` before anything is
+//! stored.
 //!
 //! A node action the chat layer releases (typed by a user and allowed by
 //! the classifier or its bot's approval policy, or approved) is sent as an MCP task
@@ -62,6 +70,7 @@
 use std::time::Duration;
 
 use axum::Extension;
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade, close_code};
@@ -76,10 +85,12 @@ use tokio::time::{self, MissedTickBehavior};
 use crate::Fault;
 use crate::ai::ModelOverride;
 use crate::auth::{Contact, Kind};
-use crate::chat::{Action, Pass, Ticket};
+use crate::chat::{self, Action, Pass, Ticket};
 use crate::guard;
 use crate::http::{self, AppState};
 use crate::ingress::ClientAddr;
+use crate::integrations::choices;
+use crate::settings;
 use crate::user_agent::Client;
 
 /// WebSocket subprotocol a client must offer: the wire package and version.
@@ -209,8 +220,10 @@ impl Connection {
             device_id: self.device,
             cursor: self.cursor,
             chat_account_override: true,
+            chat_images: true,
         }))
         .await?;
+        self.probe().await?;
         self.serve(&mut wakes).await
     }
 
@@ -302,7 +315,16 @@ impl Connection {
                     };
                 }
                 Some(Ok(Message::Text(_))) => return Err(Fault::Invalid.into()),
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                Some(Ok(Message::Pong(cursor))) => {
+                    // Answers `probe`; never more than was sent.
+                    if let Ok(cursor) = <[u8; 8]>::try_from(&cursor[..])
+                        && let cursor @ 1.. = i64::from_be_bytes(cursor)
+                        && cursor <= self.cursor
+                    {
+                        self.state.notifications.acknowledge(self.device, cursor);
+                    }
+                }
+                Some(Ok(Message::Ping(_))) => {}
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(Stop::Gone),
             }
         }
@@ -317,11 +339,29 @@ impl Connection {
             if through == self.cursor {
                 return Ok(());
             }
+            let notifies = page.iter().any(|event| match event.kind.as_str() {
+                "assistant" | "ask_requested" | "approval_requested" => true,
+                settings::EVENT_KIND => event.text == choices::EVENT,
+                _ => false,
+            });
             for event in page {
                 self.send(Payload::Event(event)).await?;
             }
             self.cursor = through;
+            if notifies {
+                self.probe().await?;
+            }
         }
+    }
+
+    /// Asks the device, when the Apple gateway is configured, to show
+    /// that it received everything up to the cursor: a pong returns it.
+    async fn probe(&mut self) -> Result<(), Stop> {
+        if !self.state.notifications.is_configured() {
+            return Ok(());
+        }
+        let cursor = Bytes::copy_from_slice(&self.cursor.to_be_bytes());
+        self.write(Message::Ping(cursor)).await
     }
 
     /// Answers a chat message at its place `ticket` in the background so
@@ -354,12 +394,17 @@ impl Connection {
                         )
                     })
                     .transpose()?;
+                let message = chat::Message {
+                    text: &send.text,
+                    uploads: &send.image_ids,
+                    model: model.as_ref(),
+                };
                 let action = state
                     .chat
-                    .send_queued(ticket, device, &send.text, model.as_ref(), &state.channels)
+                    .send_message(ticket, device, message, &state.channels)
                     .await?;
                 match action {
-                    Some(action) => release(&state, device, action, 0).await,
+                    Some(action) => release(&state, device, action, 0).await.map(drop),
                     None => Ok(()),
                 }
             };
@@ -400,7 +445,9 @@ impl Connection {
         // Detached: an approved action still runs and records its outcome
         // when this connection goes away.
         tokio::spawn(async move {
-            let outcome = release(&state, device, action, decide.approval_id).await;
+            let outcome = release(&state, device, action, decide.approval_id)
+                .await
+                .map(drop);
             let _ = finished.send((outcome, pass)).await;
         });
         Ok(true)
@@ -411,12 +458,11 @@ impl Connection {
             payload: Some(payload),
         })
         .map_err(|_| Fault::Unavailable)?;
-        match time::timeout(
-            SEND_TIMEOUT,
-            self.socket.send(Message::Binary(bytes.into())),
-        )
-        .await
-        {
+        self.write(Message::Binary(bytes.into())).await
+    }
+
+    async fn write(&mut self, message: Message) -> Result<(), Stop> {
+        match time::timeout(SEND_TIMEOUT, self.socket.send(message)).await {
             Ok(Ok(())) => Ok(()),
             _ => Err(Stop::Gone),
         }
@@ -429,7 +475,7 @@ impl Connection {
         }
         let code = match fault {
             Fault::Invalid => close_code::INVALID,
-            Fault::Limited => close_code::AGAIN,
+            Fault::Limited | Fault::Runaway => close_code::AGAIN,
             Fault::Unavailable => close_code::ERROR,
             Fault::Unauthorized | Fault::Forbidden | Fault::Conflict => close_code::POLICY,
         };
@@ -441,18 +487,24 @@ impl Connection {
     }
 }
 
-/// Runs `action` on a node for `device` and records the outcome as a
-/// `result` event, or the failure as an `error` event with its code. The
-/// device is checked before dispatch and again before anything is stored,
-/// so a revoked device releases and records nothing.
-async fn release(
+/// Runs `action` on a node open to its bot for `device` and records the
+/// outcome as a `result` event, or the failure as an `error` event with its
+/// code. The device is checked before dispatch and again before anything is
+/// stored, so a revoked device releases and records nothing. Returns the
+/// outcome once stored, its output exactly as in the event; the outer fault
+/// is one that kept it from being released or stored.
+pub(crate) async fn release(
     state: &AppState,
     device: i64,
     action: Action,
     approval_id: i64,
-) -> Result<(), Fault> {
+) -> Result<Result<String, Fault>, Fault> {
     state.auth.check(device, Kind::Device).await?;
-    let outcome = state.nodes.execute(&state.pool, device, &action.text).await;
+    let outcome = state
+        .nodes
+        .execute(&state.pool, device, action.bot_id, &action.text)
+        .await;
+    let failed = outcome.as_ref().err().copied();
     let (kind, text) = match outcome {
         Ok(output) => {
             // Withheld before the cut, which could hide a credential's shape.
@@ -463,7 +515,7 @@ async fn release(
         Err(fault) => ("error", fault.code().to_owned()),
     };
     state.auth.check(device, Kind::Device).await?;
-    state
+    let stored = state
         .events
         .append(
             device,
@@ -476,8 +528,8 @@ async fn release(
                 ..v1::Event::default()
             },
         )
-        .await
-        .map(drop)
+        .await?;
+    Ok(failed.map_or(Ok(stored.text), Err))
 }
 
 fn error(fault: Fault) -> Payload {
