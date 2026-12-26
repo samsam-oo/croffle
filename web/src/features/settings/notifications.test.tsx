@@ -1,0 +1,874 @@
+import { invoke } from "@tauri-apps/api/core";
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  type RenderHookResult,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { notifyLive } from "../../liveNotifications";
+import { openOverHttp, openSecurely } from "../../test/origin";
+import { NotificationsPage } from "./NotificationsPage";
+import { useNotifications, type Notifications } from "./useNotifications";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  isTauri: () => false,
+}));
+
+/** Not a real key or real tokens. */
+const KEY = "fake-device-key-for-tests-only";
+const GATEWAY = "https://gateway.example.com";
+const FIRST = `s1.${"1".repeat(64)}`;
+const SECOND = `s1.${"2".repeat(64)}`;
+const BINDING = "c".repeat(32);
+const PREVIEW_KEY = "d".repeat(64);
+const QUESTION = {
+  binding: BINDING,
+  session_id: "21",
+  kind: "answer_needed",
+  title: "Research · Question",
+  body: "Which day works best?",
+};
+
+type Action = "enable" | "disable" | "sync" | "renew";
+
+/** The engine: what it holds for this device, and what it was sent. */
+const engine = {
+  gateway: GATEWAY as string | null,
+  token: null as string | null,
+  /** Fails every request. */
+  down: false,
+  /** Every token or null posted to it, in order. */
+  posted: [] as unknown[],
+  registrations: [] as unknown[],
+  binding: BINDING,
+  previewRequests: [] as unknown[],
+  preview: QUESTION as unknown,
+};
+
+/** The app: its registration, and why it refuses an action. */
+const phone = {
+  token: null as string | null,
+  /** The token the next registration gets. */
+  next: FIRST,
+  refuses: {} as Partial<Record<Action, string>>,
+  /** Settled before a registration is answered, when set. */
+  hold: null as Promise<void> | null,
+  /** Every action asked of it, in order. */
+  asked: [] as Action[],
+};
+
+async function answerPhone(action: Action): Promise<unknown> {
+  phone.asked.push(action);
+  // Off comes first, whatever the gateway answers then.
+  if (action === "disable") phone.token = null;
+  const registers =
+    action === "enable" || (action === "renew" && phone.token !== null);
+  if (registers) await phone.hold;
+  const refusal = phone.refuses[action];
+  if (refusal !== undefined) {
+    // The app rejects with a bare word, not an `Error`.
+    return vi.fn<() => Promise<unknown>>().mockRejectedValue(refusal)();
+  }
+  if (registers) phone.token = phone.next;
+  return { send_token: phone.token };
+}
+
+function answerEngine(path: string, init: RequestInit): Response {
+  if (new Headers(init.headers).get("Authorization") !== `Bearer ${KEY}`) {
+    return new Response(`{"error":"invalid"}`, { status: 400 });
+  }
+  if (engine.down) {
+    return new Response(`{"error":"unavailable"}`, { status: 503 });
+  }
+  if (path === "/api/notifications/binding" && init.method === "GET") {
+    return Response.json({ binding: engine.binding });
+  }
+  if (path === "/api/notifications/preview" && typeof init.body === "string") {
+    engine.previewRequests.push(JSON.parse(init.body));
+    return Response.json(engine.preview);
+  }
+  if (path !== "/api/notifications") {
+    return new Response(null, { status: 404 });
+  }
+  if (init.method === "POST" && typeof init.body === "string") {
+    const registration = JSON.parse(init.body) as { send_token: string | null };
+    engine.registrations.push(registration);
+    const { send_token: token } = registration;
+    engine.posted.push(token);
+    engine.token = token;
+  }
+  return new Response(
+    JSON.stringify({
+      gateway: engine.gateway,
+      enabled: engine.token !== null,
+    }),
+  );
+}
+
+function Page({
+  deviceKey = KEY,
+  online = true,
+}: {
+  readonly deviceKey?: string;
+  readonly online?: boolean;
+}) {
+  return (
+    <NotificationsPage notifications={useNotifications(deviceKey, online)} />
+  );
+}
+
+/** The switch, once this device was checked. */
+function toggle() {
+  return screen.findByRole("switch", {
+    name: "Notify about finished replies and questions",
+  });
+}
+
+/** This device registered and the engine holding its token. */
+function turnedOn() {
+  phone.token = FIRST;
+  engine.token = FIRST;
+}
+
+beforeEach(() => {
+  Object.assign(engine, {
+    gateway: GATEWAY,
+    token: null,
+    down: false,
+    posted: [],
+    registrations: [],
+    binding: BINDING,
+    previewRequests: [],
+    preview: QUESTION,
+  });
+  Object.assign(phone, {
+    token: null,
+    next: FIRST,
+    refuses: {},
+    hold: null,
+    asked: [],
+  });
+  document.documentElement.dataset["croffleIos"] = "true";
+  vi.mocked(invoke)
+    .mockReset()
+    .mockImplementation((command, args) => {
+      if (command === "notification_key") return Promise.resolve(PREVIEW_KEY);
+      const { action, gateway } = args as { action: Action; gateway: string };
+      expect(command).toBe("ios_notifications");
+      expect(gateway).toBe(action === "disable" ? "" : GATEWAY);
+      return answerPhone(action);
+    });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((path: string, init: RequestInit) =>
+      Promise.resolve(answerEngine(path, init)),
+    ),
+  );
+});
+
+afterEach(() => {
+  document.documentElement.removeAttribute("data-croffle-ios");
+  document.documentElement.removeAttribute("data-croffle-mac");
+  localStorage.clear();
+});
+
+describe("turning notifications on and off", () => {
+  it("hands the app's token to the engine and keeps it nowhere", async () => {
+    openSecurely("https://engine.example.com");
+    const user = userEvent.setup();
+    render(<Page />);
+    const control = await toggle();
+    expect(control).not.toBeChecked();
+    expect(phone.asked).toEqual(["renew"]);
+    expect(fetch).toHaveBeenCalledOnce();
+
+    await user.click(control);
+    await waitFor(() => {
+      expect(control).toBeEnabled();
+    });
+    expect(control).toBeChecked();
+    expect(phone.asked).toEqual(["renew", "enable"]);
+    expect(engine.registrations).toEqual([
+      { send_token: FIRST, preview_key: PREVIEW_KEY },
+    ]);
+    expect(invoke).toHaveBeenCalledWith("notification_key", {
+      binding: BINDING,
+    });
+    expect(document.body.innerHTML).not.toContain(PREVIEW_KEY);
+    expect(document.body.innerHTML).not.toContain(FIRST);
+    expect(localStorage).toHaveLength(0);
+  });
+
+  it("does not request or send an Apple key to a remote HTTP origin", async () => {
+    openOverHttp();
+    turnedOn();
+    render(<Page />);
+    expect(await toggle()).toBeChecked();
+    expect(engine.registrations).toEqual([{ send_token: FIRST }]);
+    expect(fetch).not.toHaveBeenCalledWith(
+      "/api/notifications/binding",
+      expect.anything(),
+    );
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("ios_notifications", {
+      action: "sync",
+      gateway: GATEWAY,
+    });
+  });
+
+  it("keeps generic delivery on an older app without a key command", async () => {
+    turnedOn();
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({ send_token: FIRST })
+      .mockRejectedValueOnce(new Error("Command not found"));
+    render(<Page />);
+    expect(await toggle()).toBeChecked();
+    expect(engine.registrations).toEqual([{ send_token: FIRST }]);
+  });
+
+  it("keeps Apple delivery generic if the pairing binding is invalid", async () => {
+    openSecurely("https://engine.example.com");
+    engine.binding = "invalid";
+    turnedOn();
+    render(<Page />);
+    expect(await toggle()).toBeChecked();
+    expect(engine.registrations).toEqual([{ send_token: FIRST }]);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("ios_notifications", {
+      action: "sync",
+      gateway: GATEWAY,
+    });
+  });
+
+  it("explains a refused permission and tries again", async () => {
+    const user = userEvent.setup();
+    phone.refuses = { enable: "denied" };
+    render(<Page />);
+    await user.click(await toggle());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "iOS does not allow croffle to notify you.",
+    );
+    expect(await toggle()).not.toBeChecked();
+    expect(engine.posted).toEqual([]);
+
+    phone.refuses = {};
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(engine.posted).toEqual([FIRST]);
+    });
+    expect(await toggle()).toBeChecked();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("offers no retry for a gateway the app is not built for", async () => {
+    const user = userEvent.setup();
+    phone.refuses = { enable: "mismatch" };
+    render(<Page />);
+    await user.click(await toggle());
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Try again" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("ends the registration that the engine did not take", async () => {
+    const user = userEvent.setup();
+    render(<Page />);
+    const control = await toggle();
+    engine.down = true;
+    await user.click(control);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not turn on notifications.",
+    );
+    expect(control).not.toBeChecked();
+    expect(phone.asked).toEqual(["renew", "enable", "disable"]);
+  });
+
+  it("turns off on the phone and the engine", async () => {
+    const user = userEvent.setup();
+    turnedOn();
+    render(<Page />);
+    const control = await toggle();
+    expect(control).toBeChecked();
+    await user.click(control);
+    await waitFor(() => {
+      expect(control).not.toBeChecked();
+      expect(control).toBeEnabled();
+    });
+    expect(phone.token).toBeNull();
+    expect(engine.token).toBeNull();
+    expect(engine.registrations.at(-1)).toEqual({ send_token: null });
+  });
+
+  it("turns off without the engine, which hears of it on the next connection", async () => {
+    const user = userEvent.setup();
+    turnedOn();
+    const view = render(<Page />);
+    const control = await toggle();
+    view.rerender(<Page online={false} />);
+    engine.down = true;
+    await user.click(control);
+    await waitFor(() => {
+      expect(control).not.toBeChecked();
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(engine.token).toBe(FIRST);
+
+    engine.down = false;
+    view.rerender(<Page />);
+    await waitFor(() => {
+      expect(engine.token).toBeNull();
+    });
+    expect(phone.asked).not.toContain("enable");
+  });
+
+  it("is off while the gateway still has to be told, and tells it again", async () => {
+    const user = userEvent.setup();
+    turnedOn();
+    phone.refuses = { disable: "unavailable" };
+    render(<Page />);
+    const control = await toggle();
+    await user.click(control);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Notifications are off, but",
+    );
+    expect(control).not.toBeChecked();
+
+    phone.refuses = {};
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+    expect(control).not.toBeChecked();
+  });
+
+  it("can turn off what it could never check", async () => {
+    const user = userEvent.setup();
+    turnedOn();
+    engine.down = true;
+    render(<Page />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not check",
+    );
+    await user.click(screen.getByRole("button", { name: "Turn off" }));
+    await waitFor(() => {
+      expect(phone.token).toBeNull();
+    });
+
+    engine.down = false;
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitFor(async () => {
+      expect(await toggle()).toBeEnabled();
+    });
+    expect(await toggle()).not.toBeChecked();
+    expect(engine.token).toBeNull();
+  });
+});
+
+describe("keeping the registration", () => {
+  it("never turns itself on", async () => {
+    const view = render(<Page />);
+    await toggle();
+    view.rerender(<Page online={false} />);
+    view.rerender(<Page />);
+    await waitFor(() => {
+      expect(phone.asked).toEqual(["renew", "renew"]);
+    });
+    expect(await toggle()).not.toBeChecked();
+    expect(engine.posted).toEqual([]);
+  });
+
+  it("hands over a token the app replaced, at each connection", async () => {
+    turnedOn();
+    const view = render(<Page />);
+    await waitFor(() => {
+      expect(engine.posted).toEqual([FIRST]);
+    });
+    view.rerender(<Page online={false} />);
+    phone.token = SECOND;
+    view.rerender(<Page />);
+    await waitFor(() => {
+      expect(engine.posted).toEqual([FIRST, SECOND]);
+    });
+    expect(phone.asked).toEqual(["sync", "sync"]);
+  });
+
+  it("registers anew, once, after the engine dropped a dead token", async () => {
+    phone.token = FIRST;
+    phone.next = SECOND;
+    render(<Page />);
+    expect(await toggle()).toBeChecked();
+    expect(phone.asked).toEqual(["renew"]);
+    expect(engine.posted).toEqual([SECOND]);
+  });
+
+  it("registers once when the connection returns during a renewal", async () => {
+    let release: () => void = () => undefined;
+    phone.hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    phone.token = FIRST;
+    phone.next = SECOND;
+    const view = render(<Page />);
+    await waitFor(() => {
+      expect(phone.asked).toEqual(["renew"]);
+    });
+    view.rerender(<Page online={false} />);
+    view.rerender(<Page />);
+    release();
+    await waitFor(() => {
+      expect(phone.asked).toEqual(["renew", "sync"]);
+      expect(engine.posted).toEqual([SECOND, SECOND]);
+    });
+  });
+
+  it("never hands over the dead token when registering anew fails", async () => {
+    const user = userEvent.setup();
+    phone.token = FIRST;
+    phone.next = SECOND;
+    phone.refuses = { renew: "unavailable" };
+    render(<Page />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "could not register again",
+    );
+    expect(engine.posted).toEqual([]);
+
+    phone.refuses = {};
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(engine.posted).toEqual([SECOND]);
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("turns off at the engine when iOS withdrew the permission", async () => {
+    engine.token = FIRST;
+    render(<Page />);
+    expect(await toggle()).not.toBeChecked();
+    expect(engine.posted).toEqual([null]);
+  });
+
+  it("leaves the engine as it is while the app cannot tell", async () => {
+    const user = userEvent.setup();
+    turnedOn();
+    phone.refuses = { sync: "unavailable" };
+    render(<Page />);
+    expect(await toggle()).toBeChecked();
+    expect(engine.posted).toEqual([]);
+
+    phone.refuses = {};
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(engine.posted).toEqual([FIRST]);
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("hands no token over once the device was unpaired meanwhile", async () => {
+    const user = userEvent.setup();
+    let release: () => void = () => undefined;
+    phone.hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const view = render(<Page />);
+    await user.click(await toggle());
+    view.rerender(<Page deviceKey="" online={false} />);
+    release();
+    await waitFor(() => {
+      expect(phone.token).toBe(FIRST);
+    });
+    await new Promise((done) => {
+      setTimeout(done, 0);
+    });
+    expect(engine.posted).toEqual([]);
+  });
+});
+
+describe("without push delivery", () => {
+  it("says so on an engine without a gateway and asks the app nothing", async () => {
+    engine.gateway = null;
+    render(<Page />);
+    expect(await screen.findByText("Not set up")).toBeVisible();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(phone.asked).toEqual([]);
+  });
+
+  it("cannot be turned on in an app from before notifications", async () => {
+    phone.refuses = { renew: "Command ios_notifications not found" };
+    render(<Page />);
+    expect(await toggle()).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("Update it.");
+  });
+
+  it("remembers an HTTP tab choice without registering or asking for permission", async () => {
+    document.documentElement.removeAttribute("data-croffle-ios");
+    const requestPermission = vi.fn();
+    vi.stubGlobal("Notification", { requestPermission });
+    const user = userEvent.setup();
+    const view = render(<Page />);
+    expect(await toggle()).not.toBeChecked();
+    await user.click(await toggle());
+    view.unmount();
+    render(<Page />);
+    expect(await toggle()).toBeChecked();
+    expect(Object.entries(localStorage)).toEqual([
+      ["croffle.tab-notifications", "true"],
+    ]);
+    await user.click(await toggle());
+    expect(localStorage).toHaveLength(0);
+    expect(engine.registrations).toEqual([]);
+    expect(engine.previewRequests).toEqual([]);
+    expect(phone.asked).toEqual([]);
+    expect(requestPermission).not.toHaveBeenCalled();
+  });
+});
+
+describe("the banner of an open tab", () => {
+  const numbered = (cursor: number) => ({
+    ...QUESTION,
+    body: `Question ${String(cursor)}`,
+  });
+
+  function openTab() {
+    document.documentElement.removeAttribute("data-croffle-ios");
+    localStorage.setItem("croffle.tab-notifications", "true");
+    const view = renderHook((key: string) => useNotifications(key, true), {
+      initialProps: KEY,
+    });
+    const deliver = async (
+      cursor: number,
+      preview: unknown,
+      ...uncertain: [true?]
+    ) => {
+      engine.preview = preview;
+      await act(async () => {
+        notifyLive(BigInt(cursor), ...uncertain);
+        await new Promise((done) => {
+          setTimeout(done, 0);
+        });
+      });
+      return view.result.current.banner;
+    };
+    return { view, deliver };
+  }
+
+  /** The alert shown now. */
+  function shown({ result }: RenderHookResult<Notifications, string>) {
+    const { banner } = result.current;
+    if (banner === null) throw new Error("no banner");
+    return banner;
+  }
+
+  it("replaces an alert for an account choice, but not once none is open", async () => {
+    const { view, deliver } = openTab();
+    await deliver(1, numbered(1));
+    const first = shown(view);
+    expect(await deliver(2, { error: "invalid" }, true)).toBe(first);
+    expect(await deliver(3, numbered(3), true)).toEqual(numbered(3));
+    expect(await deliver(4, numbered(4))).toEqual(numbered(4));
+  });
+
+  it("takes only a whole question, approval or schedule mark that fits its kind", async () => {
+    const { deliver } = openTab();
+    const question = { request_id: "1".repeat(32), mode: "text" };
+    const reply = { ...QUESTION, kind: "reply_finished" };
+    const valid = [
+      { ...QUESTION, question },
+      { ...QUESTION, approval: true },
+      { ...QUESTION, approval: true, session_id: "0" },
+      { ...reply, scheduled: true },
+      reply,
+    ];
+    const invalid = [
+      { ...QUESTION, question: { ...question, request_id: "1" } },
+      { ...QUESTION, question: { ...question, mode: "form" } },
+      { ...QUESTION, scheduled: true },
+      { ...reply, question },
+      { ...reply, scheduled: false },
+      { ...QUESTION, approval: false },
+      { ...QUESTION, approval: true, question },
+      { ...QUESTION, session_id: "0" },
+      { ...QUESTION, session_id: "0", question },
+      { ...reply, approval: true },
+      { ...reply, approval: true, session_id: "0" },
+    ];
+    let cursor = 0;
+    for (const preview of valid) {
+      expect(await deliver(++cursor, preview)).toEqual(preview);
+    }
+    for (const preview of invalid) {
+      expect(await deliver(++cursor, preview)).toBeNull();
+    }
+  });
+
+  it("keeps an alert with a draft and then shows only the latest one", async () => {
+    const { view, deliver } = openTab();
+    await deliver(1, numbered(1));
+    const first = shown(view);
+    act(() => {
+      view.result.current.hold(first, true);
+    });
+    expect(await deliver(2, numbered(2))).toBe(first);
+    expect(await deliver(3, numbered(3))).toBe(first);
+    act(() => {
+      view.result.current.hold(first, false);
+    });
+    const third = shown(view);
+    expect(third).toEqual(numbered(3));
+    // A send that ends late closes nothing newer.
+    act(() => {
+      view.result.current.dismiss(first);
+      view.result.current.hold(first, true);
+    });
+    expect(shown(view)).toBe(third);
+    expect(await deliver(4, numbered(4))).toEqual(numbered(4));
+    const fourth = shown(view);
+    act(() => {
+      view.result.current.hold(fourth, true);
+    });
+    await deliver(5, numbered(5));
+    act(() => {
+      view.result.current.dismiss(fourth);
+    });
+    expect(shown(view)).toEqual(numbered(5));
+    act(() => {
+      view.result.current.dismiss(shown(view));
+    });
+    expect(view.result.current.banner).toBeNull();
+  });
+
+  it.each(["opting out", "another pairing"])(
+    "drops the draft's alert and the waiting one on %s",
+    async (reason) => {
+      const { view, deliver } = openTab();
+      await deliver(1, numbered(1));
+      const first = shown(view);
+      act(() => {
+        view.result.current.hold(first, true);
+      });
+      await deliver(2, numbered(2));
+      if (reason === "opting out") {
+        act(() => {
+          view.result.current.choose(false);
+        });
+        expect(view.result.current.banner).toBeNull();
+        act(() => {
+          view.result.current.choose(true);
+        });
+      } else {
+        view.rerender("another-fake-key");
+        expect(view.result.current.banner).toBeNull();
+        view.rerender(KEY);
+      }
+      act(() => {
+        view.result.current.dismiss(first);
+      });
+      expect(view.result.current.banner).toBeNull();
+      // The hold is gone too: each later alert replaces the one before.
+      await deliver(3, numbered(3));
+      expect(await deliver(4, numbered(4))).toEqual(numbered(4));
+    },
+  );
+});
+
+describe("the Mac app", () => {
+  beforeEach(() => {
+    document.documentElement.removeAttribute("data-croffle-ios");
+    document.documentElement.dataset["croffleMac"] = "true";
+  });
+
+  it.each([null, GATEWAY])(
+    "supports local alerts without a shared gateway (engine: %s)",
+    async (gateway) => {
+      engine.gateway = gateway;
+      let enabled = false;
+      vi.mocked(invoke).mockImplementation((command, args) => {
+        if (command === "macos_notify") return Promise.resolve();
+        const { action } = args as { action: Action };
+        if (action === "enable") enabled = true;
+        if (action === "disable") enabled = false;
+        return Promise.resolve(
+          enabled ? { send_token: null, local: true } : { send_token: null },
+        );
+      });
+      const user = userEvent.setup();
+      const view = render(<Page />);
+      const control = await toggle();
+      expect(control).not.toBeChecked();
+      notifyLive(1n);
+      expect(invoke).toHaveBeenCalledExactlyOnceWith("macos_notifications", {
+        action: gateway === null ? "sync" : "renew",
+        gateway: gateway ?? "",
+      });
+      await user.click(control);
+      await waitFor(() => {
+        expect(control).toBeEnabled();
+      });
+      expect(control).toBeChecked();
+      expect(screen.getByText(/only while croffle is running/)).toBeVisible();
+      expect(engine.posted).toEqual([]);
+
+      view.unmount();
+      render(<Page />);
+      expect(await toggle()).toBeChecked();
+      notifyLive(2n);
+      await waitFor(() => {
+        expect(invoke).toHaveBeenLastCalledWith("macos_notify", {
+          kind: "answer_needed",
+          sessionId: "21",
+          binding: BINDING,
+          title: QUESTION.title,
+          body: QUESTION.body,
+        });
+      });
+      expect(engine.previewRequests).toEqual([{ cursor: "2" }]);
+      expect(fetch).not.toHaveBeenCalledWith(
+        "/api/notifications/binding",
+        expect.anything(),
+      );
+      await user.click(await toggle());
+      await waitFor(async () => {
+        expect(await toggle()).not.toBeChecked();
+      });
+      vi.mocked(invoke).mockClear();
+      notifyLive(1n);
+      expect(invoke).not.toHaveBeenCalled();
+      expect(engine.previewRequests).toEqual([{ cursor: "2" }]);
+    },
+  );
+
+  it("shows the question and bound chat on a Mac even when Apple push is generic", async () => {
+    openOverHttp();
+    const user = userEvent.setup();
+    vi.mocked(invoke).mockImplementation((command, args) => {
+      if (command === "macos_notify") return Promise.resolve();
+      const { action } = args as { action: Action };
+      return answerPhone(action);
+    });
+    render(<Page />);
+    await user.click(await toggle());
+    await waitFor(() => {
+      expect(engine.token).toBe(FIRST);
+    });
+    expect(invoke).toHaveBeenCalledWith("macos_notifications", {
+      action: "enable",
+      gateway: GATEWAY,
+    });
+    expect(engine.registrations).toEqual([{ send_token: FIRST }]);
+    notifyLive(3n);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenLastCalledWith("macos_notify", {
+        kind: "answer_needed",
+        sessionId: "21",
+        binding: BINDING,
+        title: QUESTION.title,
+        body: QUESTION.body,
+      });
+    });
+    await user.click(await toggle());
+    await waitFor(() => {
+      expect(engine.token).toBeNull();
+    });
+    expect(phone.token).toBeNull();
+  });
+
+  it("hands the app what its reply and answer buttons need", async () => {
+    vi.mocked(invoke).mockImplementation((command) =>
+      Promise.resolve(
+        command === "macos_notify" ? null : { send_token: null, local: true },
+      ),
+    );
+    render(<Page />);
+    expect(await toggle()).toBeChecked();
+    const text = { title: QUESTION.title, body: QUESTION.body };
+    const question = { request_id: "1".repeat(32), mode: "boolean" };
+    const reply = { ...QUESTION, kind: "reply_finished", scheduled: true };
+    for (const [cursor, preview, extra] of [
+      [6n, { ...QUESTION, question }, { kind: "answer_needed", question }],
+      [7n, reply, { kind: "reply_finished", scheduled: true }],
+    ] as const) {
+      engine.preview = preview;
+      notifyLive(cursor);
+      await waitFor(() => {
+        expect(vi.mocked(invoke).mock.lastCall).toStrictEqual([
+          "macos_notify",
+          { ...text, ...extra, sessionId: "21", binding: BINDING },
+        ]);
+      });
+    }
+  });
+
+  it("keeps alerting when an older app refuses a channel approval", async () => {
+    vi.mocked(invoke).mockImplementation((command, args) => {
+      if (command !== "macos_notify") {
+        return Promise.resolve({ send_token: null, local: true });
+      }
+      const { sessionId } = args as { sessionId: string };
+      return sessionId === "0"
+        ? vi.fn<() => Promise<unknown>>().mockRejectedValue("denied")()
+        : Promise.resolve();
+    });
+    render(<Page />);
+    expect(await toggle()).toBeChecked();
+    const approval = { ...QUESTION, approval: true };
+    const { kind, title, body } = QUESTION;
+    const passed = { kind, title, body, binding: BINDING, approval: true };
+    for (const [cursor, session_id] of [
+      [8n, "0"],
+      [9n, "21"],
+    ] as const) {
+      engine.preview = { ...approval, session_id };
+      notifyLive(cursor);
+      await waitFor(() => {
+        expect(vi.mocked(invoke).mock.lastCall).toStrictEqual([
+          "macos_notify",
+          { ...passed, sessionId: session_id },
+        ]);
+      });
+      await act(async () => {
+        await new Promise((done) => {
+          setTimeout(done, 0);
+        });
+      });
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    }
+  });
+
+  it("explains revoked Mac permission and checks it again without enabling", async () => {
+    engine.gateway = null;
+    vi.mocked(invoke)
+      .mockRejectedValueOnce("denied")
+      .mockResolvedValue({ send_token: null, local: true });
+    const user = userEvent.setup();
+    render(<Page />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "System Settings → Notifications",
+    );
+    expect(await toggle()).toBeChecked();
+    notifyLive(4n);
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(engine.previewRequests).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+    expect(invoke).toHaveBeenLastCalledWith("macos_notifications", {
+      action: "sync",
+      gateway: "",
+    });
+    notifyLive(5n);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenLastCalledWith("macos_notify", {
+        kind: "answer_needed",
+        sessionId: "21",
+        binding: BINDING,
+        title: QUESTION.title,
+        body: QUESTION.body,
+      });
+    });
+  });
+});
