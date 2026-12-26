@@ -1,6 +1,6 @@
 import { Moon, Sun } from "lucide-react";
 import { Button } from "../../ui";
-import type { Theme } from "../theme/useTheme";
+import type { Theme } from "../theme/theme";
 
 /** Switches between the light and the dark theme; named for the theme it switches to. */
 export function ThemeToggle({

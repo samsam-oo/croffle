@@ -164,7 +164,7 @@ describe("the theme of the iOS app", () => {
   /** Imported anew, as by a page that just loaded: nothing was sent yet. */
   async function load() {
     vi.resetModules();
-    const { restoreTheme } = await import("./features/theme/useTheme");
+    const { restoreTheme } = await import("./features/theme/theme");
     return (theme: "light" | "dark") => {
       localStorage.setItem("croffle.theme", theme);
       restoreTheme();

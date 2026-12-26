@@ -4,7 +4,7 @@ import { displayLabels } from "../labels";
 import { SettingsDialog } from "../settings/SettingsDialog";
 import type { Notifications } from "../settings/useNotifications";
 import type { Telemetry } from "../settings/useTelemetry";
-import type { Theme } from "../theme/useTheme";
+import type { Theme } from "../theme/theme";
 import { deviceName } from "./DevicesList";
 import { DisconnectDialog } from "./DisconnectDialog";
 import { NodeStatus } from "./NodeStatus";

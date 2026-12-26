@@ -39,7 +39,8 @@ import { OfflineServer } from "./features/shell/OfflineServer";
 import { ThemeToggle } from "./features/shell/ThemeToggle";
 import { ThisComputer } from "./features/shell/ThisComputer";
 import { Workspace, useOpenChat } from "./features/shell/Workspace";
-import { useTheme, type Theme } from "./features/theme/useTheme";
+import type { Theme } from "./features/theme/theme";
+import { useTheme } from "./features/theme/useTheme";
 import {
   canChangeServer,
   setupTakesPairingLink,

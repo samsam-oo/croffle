@@ -91,8 +91,29 @@ function linkedDependencyMaps(): Plugin {
   };
 }
 
+/** Download the app alongside boot without making boot depend on it. */
+function preloadApp(): Plugin {
+  return {
+    name: "croffle:preload-app",
+    transformIndexHtml(_html, { chunk }) {
+      // In development Vite serves the source module directly.
+      const scripts = chunk ? chunk.dynamicImports : ["src/main.tsx"];
+      return scripts.map((script) => ({
+        tag: "link",
+        attrs: { rel: "modulepreload", href: `/${script}`, crossorigin: "" },
+      }));
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), localNetworkOnly(), linkedDependencyMaps()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    localNetworkOnly(),
+    linkedDependencyMaps(),
+    preloadApp(),
+  ],
   server: {
     host: LOOPBACK,
     strictPort: true,
