@@ -54,6 +54,9 @@
   allowlist adds the `claude.ai/oauth/authorize` form the pinned version
   prints, which this ADR's list missed, so the M6 Claude login could not
   show a link with the real CLI.
+- Note (2026-12-24): the proposed
+  [0156](0156-stop-replies-that-run-away-with-tool-calls.md) adds limits on
+  the tool calls of one turn to those on its time, silence, and size.
 - Note (2026-12-20, later): the proposed
   [0029](0029-per-conversation-model-choice.md) amends item 6: the saved
   model is the bot's default ("Auto" when empty), and a message may carry
