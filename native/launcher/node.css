@@ -38,13 +38,13 @@ header {
   background: var(--muted);
 }
 
-.symbol svg {
+.symbol > * {
   width: 1.5rem;
   height: 1.5rem;
 }
 
 .notice .computer,
-body:not(.notice) .brand {
+body:not(.notice) .mark {
   display: none;
 }
 

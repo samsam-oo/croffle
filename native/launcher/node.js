@@ -5,6 +5,7 @@ const cancel = byId("cancel");
 const accept = byId("accept");
 
 function fail(title) {
+  document.body.classList.add("notice");
   byId("actions").hidden = true;
   byId("review").hidden = true;
   byId("title").textContent = title;

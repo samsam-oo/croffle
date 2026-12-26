@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background>
+        <shape>
+            <solid android:color="#FFF7EE" />
+        </shape>
+    </background>
+    <foreground android:drawable="@drawable/croffle_foreground" />
+    <monochrome android:drawable="@drawable/croffle_foreground" />
+</adaptive-icon>

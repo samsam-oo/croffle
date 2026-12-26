@@ -126,7 +126,7 @@ internal object Alerts {
         val click = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE)
         val number = count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         val summary = NotificationCompat.Builder(context, UNREAD)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.croffle_mark)
             .setContentTitle(if (number == 1) "1 unread message" else "$number unread messages")
             .setNumber(number)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -170,7 +170,7 @@ internal object Alerts {
                 PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
             val body = alert?.body ?: notice.genericBody
             val notification = NotificationCompat.Builder(context, CHANNEL)
-                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setSmallIcon(R.drawable.croffle_mark)
                 .setContentTitle(alert?.title ?: "Croffle")
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
