@@ -938,6 +938,19 @@
     minmax(0, 1fr);
 }
 
+/* Let touch targets share a resized rail, including the tooltip wrappers
+ * and the pair of controls for Settings and pending nodes. */
+@utility rail-controls {
+  & > span,
+  & > span > span {
+    min-width: 0;
+  }
+
+  & button {
+    flex-shrink: 1;
+  }
+}
+
 /*
  * The chat header's Screen button: hidden, also from the keyboard, while the
  * floating preview lies over any of it (`data-over-trigger`, which ViewerFrame

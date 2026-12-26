@@ -353,11 +353,15 @@ prints a summary of the gates that passed. Gates, in order:
   computer": setup, start, and stop, the review of a node with another folder,
   a declined confirmation, an unfinished setup, and a home folder or server that
   is not available. Engine tests cover the link and its tokens. No gate shows
-  the operating system's confirmation or runs a tray, a real credential store,
+  the bundled [review window](adr/0165-people-and-node-controls.md) or
+  runs a tray, a real credential store,
   or the dialog inside the app, nor `native/scripts/stage-node.mjs` or a
   package. Check those by hand
   on a Mac and on Windows, with the *Done when* lists of the ADR and the
   [first-view review](#first-view-review).
+  Check that closing a review leaves access unchanged, that the engine
+  page cannot answer it, and that dismissing the still-open notice grants
+  nothing. On Mac, distinguish the local review from macOS privacy prompts.
 - **Image tests (gate 12 since M4).** `bash image/tests/run.sh` tests the
   node installer, the VM seed builder, first-boot bundle verification,
   and the macOS bundle packager `image/package-macos.sh` (from a fake

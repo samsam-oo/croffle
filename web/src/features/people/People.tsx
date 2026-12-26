@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { Badge, Button, cn } from "../../ui";
+import { Button, cn, Tooltip } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import type { Bot, Engine } from "../connection";
 import { botLabels } from "../labels";
@@ -224,25 +224,36 @@ export function usePeople(engine: Engine, route: string | null): PeopleView {
     },
     data: rooms.data,
     entry: (
-      <Button
-        variant="ghost"
-        aria-current={directory ? "page" : undefined}
-        className={cn(
-          "w-full justify-start px-2 text-base text-foreground",
-          directory && "bg-selected",
-        )}
-        onClick={() => {
-          show(HOME);
-        }}
+      <Tooltip
+        label={pending > 0 ? `People, ${String(pending)} pending` : "People"}
+        align="start"
       >
-        <Users aria-hidden="true" className="size-4" />
-        People{" "}
-        {pending > 0 ? (
-          <Badge className="ml-auto" variant="waiting">
-            {pending} pending
-          </Badge>
-        ) : null}
-      </Button>
+        {(trigger) => (
+          <Button
+            {...trigger}
+            variant="ghost"
+            size="icon"
+            aria-current={directory ? "page" : undefined}
+            className={cn(
+              "relative",
+              directory && "bg-selected text-foreground",
+            )}
+            onClick={() => {
+              show(HOME);
+            }}
+          >
+            <Users aria-hidden="true" className="size-4" />
+            {pending > 0 ? (
+              <span
+                aria-hidden="true"
+                className="
+                  absolute top-0.5 right-0.5 h-2 w-2 rounded-full bg-waiting
+                "
+              />
+            ) : null}
+          </Button>
+        )}
+      </Tooltip>
     ),
     notice:
       notice === "" ? null : (
