@@ -855,7 +855,13 @@ The icon buttons beside the croffle logo at its top are "Organize" and
   notice above "Settings" or Settings → Other → Archived chats brings it
   back; until then it cannot be opened.
 
-The menu button right of "Search chats" ("Chat list options") holds one
+On wide screens, the toolbar above both the sidebar and the chat holds
+**Back**, **Forward**, **Recent pages** (the clock), and **Search chats**.
+Use the arrows to retrace your steps or the clock to jump to a page.
+Both work only within the current workspace in this tab. On narrow screens,
+search stays in the chat list.
+
+The **Chat list options** menu holds one
 switch, **Compact Mode**. On, as at first, each chat takes one line. Turn
 it off for larger avatars, the time of the latest message, and one line of
 its text (proposed

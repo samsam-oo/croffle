@@ -551,6 +551,9 @@ export function Workspace({
   const rail = useRef<HTMLDivElement>(null);
   const selectedRow = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const [navigationBar, setNavigationBar] = useState<HTMLDivElement | null>(
+    null,
+  );
   // The list was asked for to search it, so its field takes the focus.
   const searching = useRef(false);
   const chatPane = useRef<HTMLElement>(null);
@@ -1057,15 +1060,35 @@ export function Workspace({
     </Button>
   );
 
+  const showServer = status === "offline" && canChangeServer();
   const content = (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <ConnectionStatus status={status} />
-      {status === "offline" && canChangeServer() ? <OfflineServer /> : null}
+      {showServer ? <OfflineServer /> : null}
       {problem === null ? null : (
         <Problem tone={status === "offline" ? "warning" : "destructive"}>
           {problem}
         </Problem>
       )}
+      {wide ? (
+        <div
+          role="group"
+          aria-label="Workspace navigation"
+          className={cn(
+            `
+              flex shrink-0 justify-center edge-right edge-left bg-sidebar px-4
+              pt-2 pb-1
+            `,
+            // A connection banner above us already clears the title bar.
+            !showServer && problem === null && "edge-top",
+          )}
+        >
+          <div
+            ref={setNavigationBar}
+            className="relative container flex w-4/5 items-center gap-2"
+          />
+        </div>
+      ) : null}
       <PaneColumns wide={wide} rosterId={rosterId}>
         <div
           ref={rail}
@@ -1075,9 +1098,10 @@ export function Workspace({
           className={cn(
             `
               edge-back-under col-start-1 row-start-1 flex min-h-0 min-w-0
-              flex-col edge-top edge-bottom edge-left bg-sidebar
+              flex-col edge-bottom edge-left bg-sidebar
               focus-visible:outline-none
-              max-lg:overflow-x-hidden max-lg:overflow-y-auto max-lg:edge-right
+              max-lg:overflow-x-hidden max-lg:overflow-y-auto max-lg:edge-top
+              max-lg:edge-right
               lg:visible
             `,
             shown !== "list"
@@ -1085,7 +1109,7 @@ export function Workspace({
               : slides && "motion-safe:animate-pane-back",
           )}
         >
-          {/* The brand and search stay at the top; the rest scrolls as one
+          {/* The brand and narrow search stay put; the rest scrolls as one
               column, so nothing is cut off on a short screen. The list keeps
               its full height and the open questions follow it, at the bottom
               when the list is short. Where a phone's keyboard leaves no room
@@ -1106,6 +1130,7 @@ export function Workspace({
             asking={askingChats}
             selectedRef={selectedRow}
             searchRef={search}
+            navigationBar={wide ? navigationBar : undefined}
             onSelect={openChat}
             onNewChat={startNew}
             onCreateBot={newBot.create}
@@ -1181,10 +1206,10 @@ export function Workspace({
           ref={chatPane}
           className={cn(
             `
-              col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col edge-top
-              edge-right edge-bottom bg-background
+              col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col edge-right
+              edge-bottom bg-background
               data-edge-back:shadow-md
-              max-lg:edge-left
+              max-lg:edge-top max-lg:edge-left
               lg:visible lg:col-start-2
             `,
             (inInbox ||

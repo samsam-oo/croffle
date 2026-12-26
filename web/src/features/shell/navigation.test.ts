@@ -12,6 +12,7 @@ import {
   useProfileNavigation,
   useRouteParam,
   useViewerRoute,
+  useWorkspaceHistory,
   viewerPage,
 } from "./navigation";
 
@@ -256,11 +257,194 @@ describe("a chat page behind Settings", () => {
   });
 });
 
+/** Wait for the browser, not just the request to move. */
+async function travel(go: (() => void) | null | undefined) {
+  if (!go) throw new Error("History action unavailable");
+  await act(async () => {
+    const arrived = new Promise((resolve) => {
+      window.addEventListener("popstate", resolve, { once: true });
+    });
+    go();
+    await arrived;
+  });
+}
+
+describe("workspace history", () => {
+  it("stops at the first workspace entry even with earlier browser history and repeated presses", async () => {
+    window.history.replaceState(null, "", "/authorize");
+    window.history.pushState({ other: 1 }, "", "/chats/21/messages/5");
+    const { result } = renderHook(useWorkspaceHistory);
+    expect(result.current.back).toBeNull();
+    expect(result.current.forward).toBeNull();
+    expect(window.history.state).toMatchObject({ other: 1 });
+    act(() => {
+      navigate("chat", "21/messages/5");
+      navigate("chat", "inbox");
+      navigate("chat", "inbox");
+    });
+    const { back, recent } = result.current;
+    await travel(() => {
+      back?.();
+      back?.();
+      recent[0]?.go();
+    });
+    expect(address()).toBe("/chats/21/messages/5");
+    expect(result.current.back).toBeNull();
+    expect(result.current.recent.map((page) => page.chat)).toEqual(["inbox"]);
+    await travel(() => {
+      back?.();
+      result.current.forward?.();
+    });
+    expect(address()).toBe("/chats/inbox");
+    expect(result.current.forward).toBeNull();
+  });
+
+  it("jumps to an existing visit, keeps Forward on replace and drops it on a new branch", async () => {
+    window.history.replaceState(null, "", "/chats/21");
+    const { result } = renderHook(useWorkspaceHistory);
+    act(() => {
+      navigate("chat", "inbox");
+      navigate("chat", "new?bots=7,3");
+      navigate("settings", "general");
+      navigate("chat", "21/messages/5");
+    });
+    await travel(result.current.recent[2]?.go);
+    expect(address()).toBe("/chats/21");
+    expect(result.current.back).toBeNull();
+    expect(result.current.recent).toMatchObject([
+      { chat: "21/messages/5", settings: "general" },
+      { chat: "new?bots=7,3", settings: null },
+      { chat: "inbox", settings: null },
+    ]);
+    await travel(result.current.recent[0]?.go);
+    expect(currentRoute()).toEqual({
+      chat: "21/messages/5",
+      settings: "general",
+    });
+    await travel(() => {
+      window.history.go(-2);
+    });
+    act(() => {
+      navigate("chat", "people", "replace");
+    });
+    expect(result.current.forward).not.toBeNull();
+    await travel(result.current.forward);
+    expect(address()).toBe("/chats/new?bots=7,3");
+    await travel(result.current.back);
+    expect(address()).toBe("/chats/people");
+    act(() => {
+      navigate("chat", "42");
+    });
+    expect(result.current.forward).toBeNull();
+    expect(result.current.recent.map((page) => page.chat)).toEqual([
+      "people",
+      "21",
+    ]);
+  });
+
+  it("lists the newest ten distinct other pages, keeping the latest visit", async () => {
+    window.history.replaceState(null, "", "/chats/1");
+    const { result } = renderHook(useWorkspaceHistory);
+    act(() => {
+      for (const id of idsTo(12)) navigate("chat", String(id));
+      navigate("chat", "3");
+      navigate("chat", "7");
+    });
+    expect(result.current.recent.map((page) => page.chat)).toEqual([
+      "3",
+      "12",
+      "11",
+      "10",
+      "9",
+      "8",
+      "6",
+      "5",
+      "4",
+      "2",
+    ]);
+    await travel(result.current.recent[0]?.go);
+    await travel(result.current.back);
+    expect(address()).toBe("/chats/12");
+  });
+
+  it("does not inherit a previous mount's visits or profile, even on native Back", async () => {
+    window.history.replaceState(null, "", "/chats/21");
+    const bot = { id: 7, name: "Scout", sessionId: 21n };
+    function usePages() {
+      return {
+        history: useWorkspaceHistory(),
+        profile: useProfileNavigation([bot], true),
+      };
+    }
+    const first = renderHook(usePages);
+    act(() => {
+      first.result.current.profile.show(7);
+      first.result.current.profile.show(7);
+      navigate("chat", "inbox");
+    });
+    expect(first.result.current.history.recent).toMatchObject([
+      { chat: "21", profileId: 7 },
+      { chat: "21", profileId: null },
+    ]);
+    await travel(first.result.current.history.back);
+    expect(first.result.current.profile.active).toBe(bot);
+    first.unmount();
+    const { result } = renderHook(usePages);
+    expect(result.current.profile.active).toBeNull();
+    expect(result.current.history.back).toBeNull();
+    expect(result.current.history.forward).toBeNull();
+    act(() => {
+      navigate("chat", "42");
+    });
+    expect(result.current.history.recent).toMatchObject([
+      { chat: "21", profileId: null },
+    ]);
+    await travel(() => {
+      window.history.go(-2);
+    });
+    expect(result.current.history.back).toBeNull();
+    expect(result.current.history.forward).toBeNull();
+    expect(result.current.history.recent).toEqual([]);
+  });
+
+  it("does not turn a foreign address or an unknown state into a way out", () => {
+    window.history.replaceState({ other: 1 }, "", "/authorize?code=2");
+    const { result } = renderHook(useWorkspaceHistory);
+    expect(window.history.state).toEqual({ other: 1 });
+    act(() => {
+      navigate("chat", "21");
+    });
+    expect(result.current.back).toBeNull();
+    act(() => {
+      navigate("chat", "inbox");
+    });
+    act(() => {
+      window.history.replaceState({ other: 2 }, "", "/chats/42");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(result.current.back).toBeNull();
+    expect(result.current.forward).toBeNull();
+    expect(result.current.recent).toEqual([]);
+    act(() => {
+      navigate("chat", "21");
+      navigate("chat", "42");
+    });
+    expect(result.current.back).not.toBeNull();
+    act(() => {
+      window.history.replaceState(window.history.state, "", "/authorize");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(result.current.back).toBeNull();
+    expect(result.current.recent).toEqual([]);
+  });
+});
+
 describe("an item opened from Inbox", () => {
-  it("keeps the particular private request only for this pairing and out of links", () => {
+  it("keeps the particular private request only for this pairing and out of links", async () => {
     const room = "a".repeat(32);
     const target = "b".repeat(32);
     const page = openAt("/chats/inbox");
+    const { result } = renderHook(useWorkspaceHistory);
     const first = renderHook(useInboxNavigation);
     act(() => {
       first.result.current.open({
@@ -284,6 +468,11 @@ describe("an item opened from Inbox", () => {
     expect(JSON.stringify(window.history.state)).not.toContain(
       "private question",
     );
+    act(() => {
+      navigate("chat", "21");
+    });
+    await travel(result.current.recent[0]?.go);
+    expect(first.result.current.destination?.target).toBe(target);
     first.unmount();
     expect(
       renderHook(useInboxNavigation).result.current.destination,
