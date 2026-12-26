@@ -58,6 +58,10 @@ export function isFresh(state: string | undefined): boolean {
   return state !== undefined && FRESH.includes(state);
 }
 
+/** The same failure can be reported by a start and by the next snapshot. */
+export const HOME_PROBLEM =
+  "Your home folder cannot be used right now. Check that you can open it.";
+
 function describe(code: string): string {
   switch (code) {
     case "unpaired":
@@ -67,7 +71,7 @@ function describe(code: string): string {
     case "invalid":
       return "The server or its bots changed. Check your choices and try again.";
     case "folder":
-      return "Your home folder can't be used right now. Check that you can open it, then try again.";
+      return HOME_PROBLEM;
     case "unsupported":
       return "Your server or this app may need an update.";
     case "forbidden":

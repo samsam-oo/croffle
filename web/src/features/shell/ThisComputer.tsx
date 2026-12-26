@@ -1,4 +1,15 @@
 import {
+  CircleAlert,
+  FolderSync,
+  Monitor,
+  Play,
+  RotateCw,
+  ShieldCheck,
+  SlidersHorizontal,
+  Square,
+  type LucideIcon,
+} from "lucide-react";
+import {
   useEffect,
   useRef,
   useState,
@@ -27,6 +38,7 @@ import {
 } from "../settings/NodesPage";
 import { Problem } from "../settings/Problem";
 import {
+  HOME_PROBLEM,
   isFresh,
   isRunning,
   useComputer,
@@ -42,7 +54,56 @@ const EVERY_SCOPE = SHELL | FILES | SCREEN | BROWSER | MCP;
 /** With any of these a bot can do what the user can, wherever it is. */
 const UNLIMITED = SHELL | SCREEN | MCP;
 
-const list = new Intl.ListFormat("en", { type: "conjunction" });
+/** Keep the dialog name stable. The live region announces the state, and
+ * the description gives the same server and node ID as the visual title. */
+function ComputerTitle({
+  status,
+  dot,
+  identity,
+}: {
+  readonly status: string;
+  readonly dot: string;
+  readonly identity: string;
+}) {
+  return (
+    <span className="flex min-w-0 items-center gap-3">
+      <span
+        aria-hidden="true"
+        className="
+          flex h-10 w-10 shrink-0 items-center justify-center rounded-lg
+          bg-secondary text-secondary-foreground
+        "
+      >
+        <Monitor className="size-5" />
+      </span>
+      <span className="flex min-w-0 flex-col gap-1">
+        Node on this computer
+        <span
+          aria-hidden="true"
+          className="
+            flex min-w-0 items-center gap-2 text-xs font-normal tracking-normal
+            text-muted-foreground
+          "
+        >
+          <span className="flex shrink-0 items-center gap-1 font-medium">
+            <span
+              className={cn(
+                "h-2 w-2 shrink-0 rounded-full forced-color-adjust-none",
+                dot,
+              )}
+            />
+            {status}
+          </span>
+          {identity === "" ? null : (
+            <span dir="ltr" className="truncate" title={identity}>
+              {identity}
+            </span>
+          )}
+        </span>
+      </span>
+    </span>
+  );
+}
 
 /** What to know or do about a state, where its name does not say it all. */
 function lead(state: string | undefined, problem: string | null): string {
@@ -50,9 +111,11 @@ function lead(state: string | undefined, problem: string | null): string {
     case "removed":
       return "The server no longer accepts this node. Set it up again.";
     case "orphan":
-      return "Allow access to set it up again, or cancel the setup.";
-    case "busy":
-      return "Stopping the node ends the current work.";
+      return "Finish setup or cancel it to remove the unfinished node.";
+    case "waiting":
+      return "The node is connected but isn’t sharing anything yet.";
+    case "denied":
+      return "This computer and the server allow different permissions.";
     case "error":
       if (problem === "folder") return "Your home folder could not be used.";
       return problem === "unsupported"
@@ -76,6 +139,7 @@ function audience({ scopes, access }: Choices): string {
   if ((scopes & UNLIMITED) !== 0) what = "act as you on this computer";
   else if ((scopes & FILES) !== 0) {
     what = "read and change files in your home folder";
+    if ((scopes & BROWSER) !== 0) what += " and use a browser";
   }
   return `${who} and your paired devices can ${what}.`;
 }
@@ -89,23 +153,58 @@ function Problems({
   /** Whether the node can be started from here. */
   readonly starts: boolean;
 }) {
+  const home =
+    starts && computer?.home_available === false ? HOME_PROBLEM : null;
+  if (home === null && problem === null && failure === null) return null;
   return (
-    <>
-      {starts && computer?.home_available === false ? (
-        <Problem onRetry={retry}>
-          Your home folder cannot be used right now. Check that you can open it,
-          then try again.
+    <div
+      className="
+        flex max-h-24 min-w-0 gap-2 overflow-y-auto overscroll-contain
+        rounded-lg bg-destructive/10 p-3 wrap-anywhere
+      "
+    >
+      <CircleAlert
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 text-destructive"
+      />
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <Problem>
+          {problem === failure || problem === home ? null : problem}
         </Problem>
-      ) : null}
-      <Problem>{problem === failure ? null : problem}</Problem>
-      <Problem onRetry={retry}>{failure}</Problem>
-    </>
+        <Problem>{failure !== null && home !== failure ? home : null}</Problem>
+        <Problem onRetry={retry}>{failure ?? home}</Problem>
+      </div>
+    </div>
   );
 }
 
-function StopButton({ node }: { readonly node: ComputerControl }) {
+/** Leave room for both action labels even in the narrowest sheet. */
+function ActionIcon({ icon: Icon }: { readonly icon: LucideIcon }) {
   return (
-    <Button variant="secondary" aria-busy={node.stopping} onClick={node.stop}>
+    <Icon
+      aria-hidden="true"
+      className="
+        size-4
+        max-sm:hidden
+      "
+    />
+  );
+}
+
+function StopButton({
+  node,
+  primary = false,
+}: {
+  readonly node: ComputerControl;
+  readonly primary?: boolean;
+}) {
+  return (
+    <Button
+      variant={primary ? "default" : "secondary"}
+      aria-busy={node.stopping}
+      onClick={node.stop}
+    >
+      <ActionIcon icon={Square} />
       {node.stopping ? "Stopping…" : "Stop node"}
     </Button>
   );
@@ -117,20 +216,31 @@ function AccessForm({
   computer,
   choices: { scopes, access },
   setup,
+  focusScreenRef,
 }: {
   readonly node: ComputerControl;
   readonly computer: Computer;
   readonly choices: Choices;
   readonly setup: ScreenSetupControl;
+  readonly focusScreenRef: RefObject<boolean>;
 }) {
   const locked = node.pending !== null || node.stopping;
   return (
     <>
       {computer.needs_review ? (
-        <p className="rounded-lg bg-warning/10 px-3 py-2 text-sm">
-          This node now works in your home folder, not the folder it was set up
-          with.
-        </p>
+        <div className="flex items-start gap-3 rounded-lg bg-warning/10 p-3">
+          <FolderSync
+            aria-hidden="true"
+            className="mt-0.5 size-4 shrink-0 text-warning"
+          />
+          <div className="text-sm">
+            <p className="font-semibold">Review access before starting</p>
+            <p>
+              This node now works in your home folder, not the folder it was set
+              up with.
+            </p>
+          </div>
+        </div>
       ) : null}
       <ScopeChoices
         roomy
@@ -143,6 +253,12 @@ function AccessForm({
       />
       {(scopes & SCREEN) === 0 ? null : (
         <ScreenSetup
+          ref={(section) => {
+            if (section !== null && focusScreenRef.current) {
+              focusScreenRef.current = false;
+              section.focus();
+            }
+          }}
           setup={setup}
           running={isRunning(node.state)}
           disabled={locked}
@@ -181,12 +297,13 @@ function AccessActions({
 
   let back = (
     <DialogClose key="close" asChild>
-      <Button variant="secondary" disabled={allowing}>
+      <Button variant="ghost" disabled={allowing}>
         Cancel
       </Button>
     </DialogClose>
   );
-  if (allowing && isRunning(state)) {
+  const running = isRunning(state);
+  if (allowing && running) {
     back = <StopButton key="stop" node={node} />;
   } else if (state === "orphan") {
     back = (
@@ -204,7 +321,7 @@ function AccessActions({
     back = (
       <Button
         key="back"
-        variant="secondary"
+        variant="ghost"
         disabled={locked}
         onClick={() => {
           node.edit(false);
@@ -214,13 +331,30 @@ function AccessActions({
       </Button>
     );
   }
-  let action = isRunning(state) ? "Allow and restart" : "Allow and start";
+  const NoticeIcon = missing === null ? ShieldCheck : CircleAlert;
+  let action = running ? "Allow and restart" : "Allow and start";
   if (allowing) action = "Starting…";
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <p className="text-sm text-foreground">{missing ?? audience(choices)}</p>
       <Problems node={node} starts />
+      <div className="flex items-start gap-2 text-sm" aria-live="polite">
+        <NoticeIcon
+          aria-hidden="true"
+          className={cn(
+            "mt-0.5 size-4 shrink-0",
+            missing === null ? "text-muted-foreground" : "text-warning",
+          )}
+        />
+        <div>
+          <p>{missing ?? audience(choices)}</p>
+          {running && !allowing ? (
+            <p className="text-muted-foreground">
+              Restarting the node ends its current work.
+            </p>
+          ) : null}
+        </div>
+      </div>
       <DialogFooter className="flex-row flex-wrap justify-end">
         {back}
         <Button
@@ -235,6 +369,7 @@ function AccessActions({
             node.allow(choices);
           }}
         >
+          <ActionIcon icon={running ? RotateCw : Play} />
           {action}
         </Button>
       </DialogFooter>
@@ -247,13 +382,32 @@ function sharesScreen({ scopes, granted_scopes: granted }: Computer): boolean {
   return (scopes & granted & SCREEN) !== 0;
 }
 
-/** The bots in `access` by name. */
-function names(access: Access, bots: Computer["bots"]): string {
+/** Keep even long, similar names distinct, including right-to-left text. */
+function AllowedBots({
+  access,
+  bots,
+}: {
+  readonly access: Access;
+  readonly bots: Computer["bots"];
+}) {
   if (access === null || access.length === 0) {
     return botCount(access?.length ?? null);
   }
   const labels = botLabels(bots);
-  return list.format(access.map((id) => labels.get(id) ?? `Bot ${String(id)}`));
+  return (
+    <ul className="flex min-w-0 flex-wrap gap-1" aria-label="Allowed bots">
+      {access.map((id) => (
+        <li
+          key={id}
+          className="
+            min-w-0 rounded-md bg-secondary px-2 py-0.5 text-xs wrap-anywhere
+          "
+        >
+          <bdi>{labels.get(id) ?? `Bot ${String(id)}`}</bdi>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /** What is shared, or will be once the node starts. */
@@ -271,28 +425,51 @@ function Shared({
   /** Whether the node is connected, so that it tells what works. */
   readonly online: boolean;
 }) {
-  // Only what both sides allow.
+  // A grant can be wider than this computer's choice. Neither alone
+  // makes a permission usable, and only a live node tells what works.
   const allowed = scopes & granted;
-  const usable = online && effective !== null ? allowed & effective : allowed;
-  const withheld = scopeNames(scopes & ~granted);
-  const failing = scopeNames(allowed & ~usable);
+  const known = online && effective !== null;
+  const usable = known ? allowed & effective : allowed;
+  const withheld = scopes & ~granted;
+  const local = granted & ~scopes;
+  const unavailable = allowed & ~usable;
   return (
-    <dl className="flex min-w-0 flex-col gap-3 text-sm">
-      <Fact label="Permissions">
-        {usable === 0 ? "None" : scopeNames(usable).join(", ")}
-        {withheld.length === 0 ? null : (
-          <span className="block text-muted-foreground">
-            Off on the server: {withheld.join(", ")}
+    <div className="flex min-w-0 flex-col gap-2">
+      <h3 className="flex items-center gap-2 text-sm font-semibold">
+        <ShieldCheck
+          aria-hidden="true"
+          className="size-4 text-muted-foreground"
+        />
+        {known ? "Current access" : "Saved access"}
+      </h3>
+      <dl className="flex flex-col gap-3 rounded-lg bg-input p-3 text-sm">
+        <Fact label={known ? "Available now" : "Allowed"}>
+          <span className="font-medium">
+            {usable === 0 ? "None" : scopeNames(usable).join(", ")}
           </span>
+        </Fact>
+        {unavailable === 0 ? null : (
+          <Fact label="Unavailable now">
+            {scopeNames(unavailable).join(", ")}
+          </Fact>
         )}
-        {failing.length === 0 ? null : (
-          <span className="block text-muted-foreground">
-            Not available right now: {failing.join(", ")}
-          </span>
+        {withheld === 0 ? null : (
+          <Fact label="Off on the server">
+            {scopeNames(withheld).join(", ")}
+          </Fact>
         )}
-      </Fact>
-      {allowed === 0 ? null : <Fact label="Bots">{names(access, bots)}</Fact>}
-    </dl>
+        {local === 0 ? null : (
+          <Fact label="Off on this computer">
+            {scopeNames(local).join(", ")}
+          </Fact>
+        )}
+        {allowed === 0 ? null : (
+          <Fact label="Bot access" wide>
+            <AllowedBots access={access} bots={bots} />
+          </Fact>
+        )}
+      </dl>
+    </div>
   );
 }
 
@@ -316,20 +493,29 @@ function OverviewActions({
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <Problems node={node} starts={!running} />
+      {state === "busy" ? (
+        <p className="text-sm text-muted-foreground">
+          Stopping the node ends the current work.
+        </p>
+      ) : null}
       <DialogFooter className="flex-row flex-wrap justify-end">
-        {running ? <StopButton key="stop" node={node} /> : null}
+        {unshared ? <StopButton key="stop" node={node} /> : null}
         {computer === null ? null : (
           <Button
             key="edit"
-            variant={unshared ? "default" : "secondary"}
+            variant={unshared ? "default" : "ghost"}
             disabled={locked}
             onClick={() => {
               node.edit(true);
             }}
           >
+            <ActionIcon icon={SlidersHorizontal} />
             {unshared ? "Review access" : "Change access"}
           </Button>
         )}
+        {running && !unshared ? (
+          <StopButton key="stop" node={node} primary />
+        ) : null}
         {computer === null || running ? null : (
           <Button
             key="start"
@@ -337,6 +523,7 @@ function OverviewActions({
             disabled={!computer.home_available || (locked && !starting)}
             onClick={node.start}
           >
+            <ActionIcon icon={Play} />
             {starting ? "Starting…" : "Start node"}
           </Button>
         )}
@@ -355,6 +542,7 @@ function ComputerDialog({
 }) {
   const phone = usePhoneLayout();
   const node = useComputer();
+  const focusScreenRef = useRef(false);
   const { state, computer, choices, editing, pending } = node;
   const running = isRunning(state);
   const shown = NODE_STATES[state ?? ""];
@@ -370,32 +558,41 @@ function ComputerDialog({
   }
   const setup = useMacScreen(screen, running && state !== "connecting");
 
-  let text = lead(state, computer?.problem ?? null);
+  const checking =
+    state !== "unsupported" && computer === null && node.failure === null;
+  const status = shown?.text ?? (checking ? "Checking…" : "Status unknown");
+  let identity = computer?.origin ?? "";
+  if (computer !== null && computer.node_id !== null) {
+    identity = `#${String(computer.node_id)} · ${identity}`;
+  }
+  let text = "";
   let content: ReactNode;
   let footer: ReactNode;
   if (state === "unsupported") {
     // Nothing to set up, now or later.
     content = null;
   } else if (computer === null || choices === null) {
-    text = node.failure === null ? "Checking the node…" : "";
+    if (checking && shown !== undefined) text = "Checking access…";
     if (running) footer = <OverviewActions node={node} computer={null} />;
     else content = <Problems node={node} starts />;
   } else if (form) {
-    if (running && pending !== "allow") {
-      text = "Restarting the node ends its current work.";
-    }
+    if (isFresh(state)) text = lead(state, computer.problem);
     content = (
       <AccessForm
         node={node}
         computer={computer}
         choices={choices}
         setup={setup}
+        focusScreenRef={focusScreenRef}
       />
     );
     footer = (
       <AccessActions node={node} computer={computer} choices={choices} />
     );
   } else {
+    if (computer.home_available || computer.problem !== "folder") {
+      text = lead(state, computer.problem);
+    }
     content = (
       <>
         <Shared
@@ -407,6 +604,7 @@ function ComputerDialog({
             setup={setup}
             disabled={pending !== null || node.stopping}
             onReview={() => {
+              focusScreenRef.current = true;
               node.edit(true);
             }}
           />
@@ -420,33 +618,25 @@ function ComputerDialog({
     <NodeDialog
       roomy
       phone={phone}
-      title="Node on this computer"
-      description="Its state, what bots may do on this computer, and which bots may use it."
+      title={
+        <ComputerTitle
+          status={status}
+          dot={shown?.dot ?? "bg-idle"}
+          identity={identity}
+        />
+      }
+      description={`${identity} ${form ? "Choose permissions and bots." : "Node status and access."}`}
       returnFocus={returnFocus}
       footer={footer}
       onClose={onClose}
     >
       <div className="flex min-w-0 flex-col gap-4">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-          <p
-            role="status"
-            className="flex items-center gap-2 font-medium text-foreground"
-          >
-            {shown === undefined ? null : (
-              <>
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "h-2 w-2 shrink-0 rounded-full forced-color-adjust-none",
-                    shown.dot,
-                  )}
-                />
-                {shown.text}
-              </>
-            )}
-          </p>
-          {text === "" ? null : <p className="text-muted-foreground">{text}</p>}
-        </div>
+        <span role="status" className="sr-only">
+          Node: {status}
+        </span>
+        {text === "" ? null : (
+          <p className="text-sm text-muted-foreground">{text}</p>
+        )}
         {content}
       </div>
     </NodeDialog>
@@ -455,7 +645,7 @@ function ComputerDialog({
 
 /**
  * The dialog about the node on this computer, in the macOS and Windows apps
- * only: setting it up, starting and stopping it, and what it shares. The dot
+ * only: setting it up, starting and stopping it, and what it shares. The icon
  * at the foot of the chat list and the menu of the app's icon open it, the
  * latter also before this app is paired. The app asks the user itself before
  * anything is shared.

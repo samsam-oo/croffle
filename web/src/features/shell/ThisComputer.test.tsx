@@ -140,6 +140,33 @@ it("starts a node that is set up without changing its access", async () => {
   expect(app.run.mock.calls).toEqual([["computer_start", { setup: null }]]);
 });
 
+it("distinguishes live access from a wider local or server grant", async () => {
+  const dialog = open({
+    ...STOPPED,
+    state: "ready",
+    scopes: 7,
+    granted_scopes: 14,
+    effective_scopes: 10,
+  });
+  const available = await dialog.findByText("Available now");
+  expect(available.parentElement).toHaveTextContent("Files");
+  expect(available.parentElement).not.toHaveTextContent(
+    /Shell|Screen|Browser/u,
+  );
+  expect(dialog.getByText("Unavailable now").parentElement).toHaveTextContent(
+    "Screen",
+  );
+  expect(dialog.getByText("Off on the server").parentElement).toHaveTextContent(
+    "Shell",
+  );
+  expect(
+    dialog.getByText("Off on this computer").parentElement,
+  ).toHaveTextContent("Browser");
+  expect(dialog.getByRole("list", { name: "Allowed bots" })).toHaveTextContent(
+    "Writer",
+  );
+});
+
 it("has a node with another folder allowed anew, with no more than before", async () => {
   const user = userEvent.setup();
   const dialog = open({ ...STOPPED, needs_review: true });
@@ -202,7 +229,9 @@ it("shows the access of now when the app refuses an outdated one", async () => {
     "Check what is shown now, then try again.",
   );
   expect(dialog.getByRole("button", { name: "Start node" })).toBeEnabled();
-  expect(dialog.getByText("Off on the server: Shell")).toBeVisible();
+  expect(dialog.getByText("Off on the server").parentElement).toHaveTextContent(
+    "Shell",
+  );
 });
 
 it("starts nothing without the home folder, until it is back", async () => {
@@ -222,6 +251,25 @@ it("starts nothing without the home folder, until it is back", async () => {
     expect(
       dialog.getByRole("button", { name: "Allow and start" }),
     ).toBeEnabled();
+  });
+  expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("offers one recovery if the home folder disappears during start", async () => {
+  const user = userEvent.setup();
+  const dialog = open(STOPPED);
+  const start = await dialog.findByRole("button", { name: "Start node" });
+  app.info.mockResolvedValue({ ...STOPPED, home_available: false });
+  app.run.mockRejectedValue("folder");
+  await user.click(start);
+  expect(await dialog.findByRole("alert")).toHaveTextContent(
+    "Your home folder cannot be used right now.",
+  );
+  expect(start).toBeDisabled();
+  app.info.mockResolvedValue(STOPPED);
+  await user.click(dialog.getByRole("button", { name: "Try again" }));
+  await waitFor(() => {
+    expect(start).toBeEnabled();
   });
   expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
 });

@@ -1,10 +1,13 @@
 import {
   Bot as BotIcon,
   Check,
+  ChevronDown,
   Clock,
   Info,
   Monitor,
   Pencil,
+  ShieldCheck,
+  Unlink,
   WifiOff,
 } from "lucide-react";
 import {
@@ -49,7 +52,7 @@ import {
   type NameEdit,
 } from "../screen/NodeNameField";
 import { nodeLabel } from "../screen/nodeLabel";
-import { BROWSER, MCP, SCOPES, grantable } from "../screen/scopes";
+import { BROWSER, MCP, SCOPES, SHELL, grantable } from "../screen/scopes";
 import { Address, Exact, deviceName } from "../shell/DevicesList";
 import { useSettingsSheet } from "./detailRoute";
 import { EntryLink } from "./EntryLink";
@@ -101,15 +104,15 @@ export function scopeNames(scopes: number): string[] {
   );
 }
 
-/** The monitor that leads a node's row and the empty list. */
+/** The same computer mark in the list, details, and access editor. */
 function Tile() {
   return (
     <span
       aria-hidden="true"
       className="
-        flex h-10 w-10 shrink-0 items-center justify-center rounded-lg
-        bg-secondary text-secondary-foreground
-        max-sm:h-8 max-sm:w-8 max-sm:self-center
+        flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-input
+        text-foreground
+        max-sm:h-8 max-sm:w-8
       "
     >
       <Monitor className="size-5" />
@@ -117,16 +120,44 @@ function Tile() {
   );
 }
 
+function NodeTitle({
+  action,
+  label,
+}: {
+  readonly action: string;
+  readonly label: string;
+}) {
+  return (
+    <span className="flex min-w-0 items-center gap-3">
+      <Tile />
+      <span className="sr-only">{`${action} · ${label}`}</span>
+      <span aria-hidden="true" className="flex min-w-0 flex-col gap-0.5">
+        <span className="text-xs font-medium text-muted-foreground">
+          {action}
+        </span>
+        <span className="wrap-anywhere">{label}</span>
+      </span>
+    </span>
+  );
+}
+
 /** What an approved node may do. */
 function AllowedScopes({ scopes }: { readonly scopes: number }) {
   return (
-    <span role="group" aria-label="Allowed scopes">
-      {scopeNames(scopes).map((name, at) => (
-        <Fragment key={name}>
-          {at === 0 ? null : ", "}
-          <span>{name}</span>
-        </Fragment>
-      ))}
+    <span
+      role="group"
+      aria-label="Allowed scopes"
+      className="inline-flex min-w-0 items-start gap-1"
+    >
+      <ShieldCheck aria-hidden="true" className="size-4 shrink-0" />
+      <span>
+        {scopeNames(scopes).map((name, at) => (
+          <Fragment key={name}>
+            {at === 0 ? null : ", "}
+            <span>{name}</span>
+          </Fragment>
+        ))}
+      </span>
     </span>
   );
 }
@@ -160,8 +191,16 @@ export function BotChoices({
   readonly onChange: (value: Access) => void;
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-2 border-t border-border pt-4">
-      <span className="text-sm font-medium text-foreground">Bot access</span>
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="flex items-center gap-2">
+        <BotIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+        <span className="text-sm font-semibold text-foreground">
+          Bot access
+        </span>
+        <span className="ml-auto text-xs text-muted-foreground">
+          {value === null ? "All bots" : botCount(value.length)}
+        </span>
+      </div>
       <AccessFields
         selectLabel="Bot access"
         listLabel="Bots"
@@ -192,34 +231,50 @@ export function ScopeChoices({
   readonly roomy?: boolean;
 }) {
   const labelId = useId();
+  const choices = SCOPES.filter(({ bit }) => (offered & bit) !== 0);
+  const selected = choices.reduce(
+    (count, { bit }) => count + Number((value & bit) !== 0),
+    0,
+  );
   return (
     <div
       role="group"
       aria-labelledby={labelId}
-      className="flex min-w-0 flex-col gap-1"
+      className="flex min-w-0 flex-col gap-2"
     >
-      <span id={labelId} className="text-sm font-medium text-foreground">
-        Permissions
-      </span>
+      <div className="flex items-center gap-2">
+        <ShieldCheck
+          aria-hidden="true"
+          className="size-4 text-muted-foreground"
+        />
+        <span id={labelId} className="text-sm font-semibold text-foreground">
+          Permissions
+        </span>
+        <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+          {selected} of {choices.length}
+        </span>
+      </div>
       <div
         className={cn(
-          "grid grid-cols-2 gap-x-4",
-          roomy ? "sm:grid-cols-5" : "sm:grid-cols-3",
+          "grid grid-cols-2 rounded-lg bg-input p-1",
+          roomy && choices.length > 3 ? "sm:grid-cols-5" : "sm:grid-cols-3",
         )}
       >
-        {SCOPES.filter(({ bit }) => (offered & bit) !== 0).map(
-          ({ bit, label }) => (
-            <Checkbox
-              key={bit}
-              label={label}
-              checked={(value & bit) !== 0}
-              disabled={disabled}
-              onCheckedChange={(checked) => {
-                onChange(checked ? value | bit : value & ~bit);
-              }}
-            />
-          ),
-        )}
+        {choices.map(({ bit, label }) => (
+          <Checkbox
+            key={bit}
+            label={label}
+            checked={(value & bit) !== 0}
+            disabled={disabled}
+            className="
+              gap-2 px-2
+              enabled:hover:bg-secondary
+            "
+            onCheckedChange={(checked) => {
+              onChange(checked ? value | bit : value & ~bit);
+            }}
+          />
+        ))}
       </div>
     </div>
   );
@@ -278,42 +333,65 @@ function Facts({
   let connection = "Unknown while the engine is offline";
   if (!disabled) connection = node.online ? "Online" : "Offline";
   return (
-    <dl className="flex min-w-0 flex-col gap-3 text-sm">
-      {onRename === undefined ? null : (
-        <Fact label="Name" wide>
-          <NodeNameField
-            node={node}
-            disabled={disabled}
-            edit={nameEdit}
-            onEdit={onNameEdit}
-            onRename={onRename}
-          />
-        </Fact>
-      )}
-      {node.hostname === undefined ? null : (
-        <Fact label="Host name">{node.hostname}</Fact>
-      )}
-      {owner === null ? null : (
-        <Fact label="Device" wide>
-          <EntryLink section="devices" id={owner.id} name={owner.name} />
-        </Fact>
-      )}
-      <Fact label="Connection">
-        {connection}
-        {owner === null || disabled || node.online ? null : (
-          <span className="block text-muted-foreground">
-            Start it from the croffle menu on {owner.current ? "this" : "that"}{" "}
-            computer.
+    <>
+      <dl className="flex min-w-0 flex-col gap-2 text-sm">
+        <Fact label="Connection">
+          <span role="status" className="inline-flex items-center gap-2">
+            <span
+              aria-hidden="true"
+              className={cn(
+                "h-2 w-2 shrink-0 rounded-full forced-color-adjust-none",
+                !disabled && node.online ? "bg-success" : "bg-muted-foreground",
+              )}
+            />
+            {connection}
           </span>
-        )}
-      </Fact>
-      {address === null ? null : (
-        <Fact label={connected === null ? "Paired from" : "Address"}>
-          <Address ip={address} clip={false} />
+          {owner === null || disabled || node.online ? null : (
+            <span className="block text-muted-foreground">
+              Start it from the croffle menu on{" "}
+              {owner.current ? "this" : "that"} computer.
+            </span>
+          )}
         </Fact>
-      )}
+        {onRename === undefined ? null : (
+          <Fact label="Name" wide>
+            <NodeNameField
+              node={node}
+              disabled={disabled}
+              edit={nameEdit}
+              onEdit={onNameEdit}
+              onRename={onRename}
+            />
+          </Fact>
+        )}
+        {node.hostname === undefined ? null : (
+          <Fact label="Host name">{node.hostname}</Fact>
+        )}
+        {owner === null ? null : (
+          <Fact label="Device" wide>
+            <EntryLink section="devices" id={owner.id} name={owner.name} />
+          </Fact>
+        )}
+      </dl>
+      <dl className="flex flex-col gap-2 rounded-lg bg-input p-3 text-sm">
+        <Fact label="Permissions">
+          {node.scopes === 0 ? (
+            <span className="font-medium text-warning">Pending approval</span>
+          ) : (
+            scopeNames(node.scopes).join(", ")
+          )}
+        </Fact>
+        {node.scopes === 0 || node.bot_ids === undefined ? null : (
+          <Fact label="Bots">{botCount(node.bot_ids?.length ?? null)}</Fact>
+        )}
+      </dl>
       {device === undefined ? null : (
-        <>
+        <dl className="flex min-w-0 flex-col gap-2 text-sm">
+          {address === null ? null : (
+            <Fact label={connected === null ? "Paired from" : "Address"}>
+              <Address ip={address} clip={false} />
+            </Fact>
+          )}
           <Fact label="Last connected">
             {connected === null ? (
               "No connection recorded"
@@ -324,9 +402,9 @@ function Facts({
           <Fact label="Paired">
             <Exact time={device.paired_at} />
           </Fact>
-        </>
+        </dl>
       )}
-    </dl>
+    </>
   );
 }
 
@@ -354,6 +432,7 @@ function RevokeNode({
             active:text-destructive
           "
         >
+          <Unlink aria-hidden="true" className="size-4" />
           Revoke
         </Button>
       </DialogTrigger>
@@ -438,12 +517,10 @@ function Removal({
     <div
       ref={panel}
       tabIndex={-1}
-      className="
-        flex min-w-0 flex-col gap-3 border-t border-border pt-4 outline-none
-      "
+      className="flex min-w-0 flex-col gap-3 outline-none"
     >
       {withdrawal === null ? (
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           {pending ? null : (
             <Button
               ref={withdrawButton}
@@ -512,7 +589,7 @@ export function NodeDialog({
   children,
 }: {
   readonly phone: boolean;
-  readonly title: string;
+  readonly title: ReactNode;
   /** For assistive technology only. */
   readonly description: string;
   /** What had the focus before, such as the button that opens it. */
@@ -588,7 +665,9 @@ export function NodeDialog({
             roomy ? "pt-6 pb-3 pl-6" : "pt-5 pb-3 pl-4",
           )}
         >
-          <DialogTitle className="wrap-anywhere">{title}</DialogTitle>
+          <DialogTitle className="detail-sheet-title overflow-y-auto">
+            {title}
+          </DialogTitle>
         </div>
         <DialogDescription className="sr-only">{description}</DialogDescription>
         {/* Its padding, also around what scrolls into view, keeps focus
@@ -752,7 +831,7 @@ function NodeRow({
   const absentNames = scopeNames(absent).join(", ");
   const absence =
     absent === 0 ? null : (
-      <p className="text-sm text-muted-foreground">
+      <p className="rounded-lg bg-warning/10 px-3 py-2 text-sm wrap-anywhere">
         {owner === null
           ? "This node is not offering MCP right now. If it stays so, update the node. If CROFFLE_NODE_SCOPES is set there, add mcp to it and restart the node."
           : `Not allowed or not available on ${owner.current ? "this" : "that"} computer, so still off: ${absentNames}.`}
@@ -772,7 +851,7 @@ function NodeRow({
     onClose();
   };
 
-  const details = (
+  const details = open === "details" && (
     <div ref={detailsBody} className="flex min-w-0 flex-col gap-4">
       <Facts
         node={node}
@@ -806,12 +885,12 @@ function NodeRow({
     </div>
   );
 
-  const form = (
+  const form = open === "scopes" && (
     <div ref={accessBody} className="flex min-w-0 flex-col gap-4">
       {pending ? (
         <p className="text-sm text-muted-foreground">
-          It does nothing until you approve it. Clear any scope it should not
-          have.
+          This node can’t act until you approve it. Clear any permissions it
+          shouldn’t have.
           {owner === null
             ? null
             : ` Only what is also allowed on ${owner.current ? "this" : "that"} computer works.`}
@@ -820,6 +899,7 @@ function NodeRow({
         absence
       )}
       <ScopeChoices
+        roomy
         offered={known}
         value={draft}
         onChange={(value) => {
@@ -828,23 +908,49 @@ function NodeRow({
         }}
         disabled={locked}
       />
+      {pending && (draft & SHELL) !== 0 ? (
+        <p className="text-sm text-muted-foreground">
+          <strong className="font-medium text-foreground">Shell</strong> lets
+          bots run commands as the computer’s user, beyond the working folder.
+        </p>
+      ) : null}
       {pending && (known & (BROWSER | MCP)) !== 0 ? (
-        <div className="flex flex-col gap-2 text-xs text-muted-foreground">
-          {(known & BROWSER) === 0 ? null : (
-            <p>
-              Browser lets bots use this node&apos;s own browser, and works only
-              with agent-browser and Chrome or Chromium set up there. The
-              default browser needs no node.
-            </p>
-          )}
-          {(known & MCP) === 0 ? null : (
-            <p>
-              MCP lets bots use the MCP servers you connect through this node.
-              Together with Shell, that includes programs you enter as a command
-              in MCP servers.
-            </p>
-          )}
-        </div>
+        <details className="group text-sm text-muted-foreground">
+          <summary
+            className="
+              flex min-h-8 cursor-pointer list-none items-center gap-1
+              rounded-md font-medium text-foreground
+              focus-visible:outline-2 focus-visible:outline-offset-2
+              focus-visible:outline-ring
+              pointer-coarse:min-h-11
+            "
+          >
+            <ChevronDown
+              aria-hidden="true"
+              className="
+                size-4 -rotate-90
+                group-open:rotate-0
+              "
+            />
+            About {scopeNames(known & (BROWSER | MCP)).join(" and ")}
+          </summary>
+          <div className="flex flex-col gap-2 pt-1 text-xs">
+            {(known & BROWSER) === 0 ? null : (
+              <p>
+                Browser lets bots use this node&apos;s own browser, and works
+                only with agent-browser and Chrome or Chromium set up there. The
+                default browser needs no node.
+              </p>
+            )}
+            {(known & MCP) === 0 ? null : (
+              <p>
+                MCP lets bots use the MCP servers you connect through this node.
+                Together with Shell, that includes programs you enter as a
+                command in MCP servers.
+              </p>
+            )}
+          </div>
+        </details>
       ) : null}
       {node.bot_ids === undefined ? null : (
         <BotChoices
@@ -858,8 +964,21 @@ function NodeRow({
           }}
         />
       )}
+    </div>
+  );
+  const footer = open === "scopes" && (
+    <div className="flex min-w-0 flex-col gap-2">
+      {disabled ? (
+        <p className="text-sm text-muted-foreground">
+          Connect to the engine to change access.
+        </p>
+      ) : draft === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          Select at least one permission.
+        </p>
+      ) : null}
       <Problem>{failure}</Problem>
-      <DialogFooter>
+      <DialogFooter className="max-sm:flex-row max-sm:justify-end">
         <Button variant="secondary" onClick={closeAccess}>
           Cancel
         </Button>
@@ -892,40 +1011,49 @@ function NodeRow({
       role="group"
       aria-labelledby={nameId}
       className="
-        grid step-columns gap-x-3 gap-y-0.5 p-3
-        max-sm:gap-x-2 max-sm:py-2
+        grid step-columns items-center gap-x-3 gap-y-1 px-4 py-3
+        max-sm:gap-x-2 max-sm:px-3
       "
     >
       <Tile />
-      <div className="flex min-w-0 flex-col justify-center gap-0.5">
+      <div
+        className="
+          flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5
+          max-sm:flex-col max-sm:items-start
+        "
+      >
         <p
           id={nameId}
-          className="truncate text-base font-semibold text-foreground"
+          className="
+            max-w-full truncate text-base font-semibold text-foreground
+          "
         >
           {label}
         </p>
         <p
           className="
-            flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground
-            max-sm:gap-x-2 max-sm:text-xs
+            flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground
           "
         >
           <span
             className={cn(
               "inline-flex items-center gap-1 font-medium",
-              pending ? "text-warning" : "text-success",
+              pending && "text-warning",
             )}
           >
             <StateIcon
               aria-hidden="true"
-              className="
-                size-4
-                max-sm:hidden
-              "
+              className={cn(
+                `
+                  size-4
+                  max-sm:hidden
+                `,
+                !pending && node.online && !disabled && "text-success",
+              )}
             />
             {pending ? "Pending approval" : "Approved"}
           </span>
-          {node.online ? null : (
+          {disabled || node.online ? null : (
             <span className="inline-flex items-center gap-1">
               <WifiOff aria-hidden="true" className="size-4" />
               Offline
@@ -933,34 +1061,7 @@ function NodeRow({
           )}
         </p>
       </div>
-      {pending ? null : (
-        <div
-          className="
-            col-span-2 col-start-2 row-start-2 flex min-w-0 flex-col gap-0.5
-            text-sm text-muted-foreground
-            max-sm:text-xs
-            sm:col-span-1 sm:col-start-2
-          "
-        >
-          <div className="flex flex-wrap items-center gap-x-3">
-            <AllowedScopes scopes={node.scopes} />
-            {node.bot_ids === undefined ? null : (
-              <AllowedBots access={access} />
-            )}
-          </div>
-          {absent === 0 ? null : <p>Not available: {absentNames}</p>}
-        </div>
-      )}
-      <div
-        className={cn(
-          `
-            col-start-3 row-start-1 flex items-center justify-end
-            sm:gap-1
-          `,
-          // The span alone would reset the row it starts in.
-          !pending && "sm:row-span-2 sm:row-start-1",
-        )}
-      >
+      <div className="col-start-3 row-start-1 flex items-center gap-1">
         <Button
           ref={detailsButton}
           variant="ghost"
@@ -970,13 +1071,7 @@ function NodeRow({
             onOpen("details");
           }}
         >
-          <Info
-            aria-hidden="true"
-            className="
-              size-5
-              sm:hidden
-            "
-          />
+          <Info aria-hidden="true" className="size-4" />
           <span className="max-sm:sr-only">Details</span>
         </Button>
         <Button
@@ -992,23 +1087,33 @@ function NodeRow({
             "Review"
           ) : (
             <>
-              <Pencil
-                aria-hidden="true"
-                className="
-                  size-5
-                  sm:hidden
-                "
-              />
+              <Pencil aria-hidden="true" className="size-4" />
               <span className="max-sm:sr-only">Edit access</span>
             </>
           )}
         </Button>
       </div>
+      {pending ? null : (
+        <div
+          className="
+            col-span-2 col-start-2 flex min-w-0 flex-wrap items-center gap-x-4
+            gap-y-1 text-xs text-muted-foreground
+          "
+        >
+          <AllowedScopes scopes={node.scopes} />
+          {node.bot_ids === undefined ? null : <AllowedBots access={access} />}
+          {absent === 0 ? null : (
+            <p className="basis-full text-warning">
+              Not available: {absentNames}
+            </p>
+          )}
+        </div>
+      )}
       {open === "details" ? (
         <NodeDialog
           key="details"
           phone={phone}
-          title={`Details · ${label}`}
+          title={<NodeTitle action="Details" label={label} />}
           description="Its name and connection, and removing what it may do."
           returnFocus={detailsButton}
           onClose={closeDetails}
@@ -1020,9 +1125,16 @@ function NodeRow({
         <NodeDialog
           key="scopes"
           phone={phone}
-          title={`${pending ? "Review" : "Edit"} access · ${label}`}
+          roomy
+          title={
+            <NodeTitle
+              action={pending ? "Review access" : "Edit access"}
+              label={label}
+            />
+          }
           description="What bots may do on this node, and which bots may use it."
           returnFocus={accessButton}
+          footer={footer}
           onClose={closeAccess}
         >
           {form}
@@ -1085,12 +1197,9 @@ export function NodesPage({
     if (missing) close();
   }, [missing, close]);
 
-  let empty = "No nodes yet. Choose Add node to pair a computer.";
-  if (!loaded) {
-    empty = online
-      ? "The node list is loading."
-      : "Nodes show here once the engine is connected.";
-  }
+  const empty = online
+    ? "The node list is loading."
+    : "Nodes show here once the engine is connected.";
   const labels = displayLabels(nodes, nodeLabel);
   const namesOfBots = botLabels(bots);
   const namesOfDevices = displayLabels(devices, deviceName);
@@ -1109,7 +1218,7 @@ export function NodesPage({
   return (
     <SettingsPage
       title="Nodes"
-      description="Approve computers here, and choose what bots may do on them."
+      description="Choose which bots can use each computer and what they can do."
       action={<AddNode engine={engine} />}
     >
       <SettingsSection
@@ -1122,24 +1231,33 @@ export function NodesPage({
         }
       >
         <Problem>{error}</Problem>
-        <SettingsGroup layout="list">
+        <SettingsGroup>
           <div ref={list} tabIndex={-1} className="outline-none">
             {nodes.length === 0 ? (
               <div
+                role="status"
                 className="
-                  flex items-center gap-3 rounded-xl bg-surface-raised p-3
+                  flex flex-col items-center gap-2 px-6 py-8 text-center text-sm
+                  text-muted-foreground
                 "
               >
                 <Tile />
-                <p
-                  role="status"
-                  className="min-w-0 text-sm text-muted-foreground"
-                >
-                  {empty}
-                </p>
+                {loaded ? (
+                  <>
+                    <p className="text-base font-semibold text-foreground">
+                      No nodes yet
+                    </p>
+                    <p>
+                      Use Add node to pair a computer. You’ll review its
+                      permissions before bots can use it.
+                    </p>
+                  </>
+                ) : (
+                  <p>{empty}</p>
+                )}
               </div>
             ) : (
-              <ul aria-label="Nodes" className="flex flex-col gap-2">
+              <ul aria-label="Nodes">
                 {ordered.map((node) => {
                   const device = devices.find(({ id }) => id === node.id);
                   let open: Part | null = null;
@@ -1149,7 +1267,6 @@ export function NodesPage({
                   return (
                     <li
                       key={node.id}
-                      className="rounded-xl bg-surface-raised"
                       // Also from its dialog, which React puts in here.
                       onFocus={() => {
                         focusedId.current = node.id;
