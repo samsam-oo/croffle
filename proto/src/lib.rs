@@ -67,6 +67,16 @@ pub const MAX_ACCOUNT_ID: i64 = (1 << 53) - 1;
 /// the latest time a JavaScript `Date` holds. Zero means unknown.
 pub const MAX_CREATED_AT_MS: i64 = 8_640_000_000_000_000;
 
+/// Most images of one message: [`v1::SendChat::image_ids`] and
+/// [`v1::Event::image_count`].
+pub const MAX_CHAT_IMAGES: usize = 6;
+
+/// Length of each of [`v1::SendChat::image_ids`], in bytes.
+pub const IMAGE_ID_BYTES: usize = 32;
+
+/// [`v1::Event::kind`] of a gallery the AI shows.
+pub const ASSISTANT_IMAGES: &str = "assistant_images";
+
 /// Values of [`v1::ChatModel::provider`].
 pub const MODEL_PROVIDERS: [&str; 2] = ["codex", "claude"];
 
@@ -89,7 +99,8 @@ pub enum WireError {
     MissingPayload,
     /// [`v1::Hello::protocol_version`] is zero.
     ZeroProtocolVersion,
-    /// A text field that must not be empty is empty.
+    /// A text field that must not be empty is empty; the text of a
+    /// [`v1::SendChat`] may be when it has images.
     EmptyChatText,
     /// A text field is longer than [`MAX_CHAT_TEXT_BYTES`].
     ChatTextTooLong {
@@ -99,7 +110,7 @@ pub enum WireError {
     /// The named schema field breaks its rule: a non-positive required ID, a
     /// negative optional ID or cursor, an event time out of range, or a
     /// malformed key, kind, code, provider, model, effort, saved-model flag,
-    /// fast mode, or account.
+    /// fast mode, account, image ID list, or image count.
     InvalidField(&'static str),
 }
 
@@ -175,7 +186,12 @@ pub fn validate(envelope: &Envelope) -> Result<(), WireError> {
         }
         Some(Payload::SendChat(send)) => {
             check(send.session_id > 0, "session_id")?;
-            required_text(&send.text)?;
+            check(are_image_ids(&send.image_ids), "image_ids")?;
+            if send.image_ids.is_empty() {
+                required_text(&send.text)?;
+            } else {
+                bounded_text(&send.text)?;
+            }
             match &send.model_override {
                 None => Ok(()),
                 Some(choice) => {
@@ -229,6 +245,15 @@ pub fn validate(envelope: &Envelope) -> Result<(), WireError> {
             check(
                 (0..=MAX_CREATED_AT_MS).contains(&event.created_at_ms),
                 "created_at_ms",
+            )?;
+            let images = event.image_count as usize;
+            check(
+                match event.kind.as_str() {
+                    "user" => images <= MAX_CHAT_IMAGES,
+                    ASSISTANT_IMAGES => (1..=MAX_CHAT_IMAGES).contains(&images),
+                    _ => images == 0,
+                },
+                "image_count",
             )?;
             bounded_text(&event.text)
         }
@@ -289,8 +314,21 @@ pub fn is_effort(effort: &str) -> bool {
 
 /// 1 to [`MAX_KEY_BYTES`] lowercase hexadecimal characters.
 fn is_key(key: &str) -> bool {
-    (1..=MAX_KEY_BYTES).contains(&key.len())
-        && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    (1..=MAX_KEY_BYTES).contains(&key.len()) && is_hex(key)
+}
+
+/// At most [`MAX_CHAT_IMAGES`] distinct IDs of [`IMAGE_ID_BYTES`] lowercase
+/// hexadecimal characters.
+fn are_image_ids(ids: &[String]) -> bool {
+    ids.len() <= MAX_CHAT_IMAGES
+        && ids
+            .iter()
+            .enumerate()
+            .all(|(i, id)| id.len() == IMAGE_ID_BYTES && is_hex(id) && !ids[..i].contains(id))
+}
+
+fn is_hex(text: &str) -> bool {
+    text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// 1 to [`MAX_NAME_BYTES`] lowercase ASCII letters, digits, and underscores,
@@ -337,6 +375,30 @@ mod tests {
             session_id: 1,
             text: "hi".to_owned(),
             model_override: Some(choice),
+            image_ids: Vec::new(),
+        }))
+    }
+
+    fn send_images(text: &str, image_ids: Vec<String>) -> Envelope {
+        envelope(Payload::SendChat(SendChat {
+            session_id: 1,
+            text: text.to_owned(),
+            model_override: None,
+            image_ids,
+        }))
+    }
+
+    /// `count` distinct image IDs.
+    fn image_ids(count: usize) -> Vec<String> {
+        (0..count).map(|i| format!("{i:032x}")).collect()
+    }
+
+    fn event_images(kind: &str, image_count: u32) -> Envelope {
+        envelope(Payload::Event(Event {
+            kind: kind.to_owned(),
+            text: String::new(),
+            image_count,
+            ..event()
         }))
     }
 
@@ -384,6 +446,7 @@ mod tests {
             approval_id: 0,
             actor_id: 1,
             created_at_ms: 1_797_759_000_000,
+            image_count: 0,
         }
     }
 
@@ -527,16 +590,39 @@ mod tests {
                     session_id: 0,
                     text: "hi".to_owned(),
                     model_override: None,
+                    image_ids: Vec::new(),
                 })),
                 invalid("session_id"),
             ),
+            (send_images("", Vec::new()), Err(WireError::EmptyChatText)),
+            (send_images("", image_ids(1)), Ok(())),
+            (send_images("hi", image_ids(MAX_CHAT_IMAGES)), Ok(())),
             (
-                envelope(Payload::SendChat(SendChat {
-                    session_id: 1,
-                    text: String::new(),
-                    model_override: None,
-                })),
-                Err(WireError::EmptyChatText),
+                send_images("hi", image_ids(MAX_CHAT_IMAGES + 1)),
+                invalid("image_ids"),
+            ),
+            (
+                send_images("hi", vec!["a".repeat(IMAGE_ID_BYTES); 2]),
+                invalid("image_ids"),
+            ),
+            (
+                send_images("hi", vec!["a".repeat(IMAGE_ID_BYTES - 1)]),
+                invalid("image_ids"),
+            ),
+            (
+                send_images("hi", vec!["a".repeat(IMAGE_ID_BYTES + 1)]),
+                invalid("image_ids"),
+            ),
+            (
+                send_images("hi", vec!["A".repeat(IMAGE_ID_BYTES)]),
+                invalid("image_ids"),
+            ),
+            (send_images("hi", vec![String::new()]), invalid("image_ids")),
+            (
+                send_images(&"a".repeat(MAX_CHAT_TEXT_BYTES + 1), image_ids(1)),
+                Err(WireError::ChatTextTooLong {
+                    len: MAX_CHAT_TEXT_BYTES + 1,
+                }),
             ),
             (send_with("claude", ""), Ok(())),
             (send_with("claude", "sonnet"), Ok(())),
@@ -708,6 +794,16 @@ mod tests {
                 })),
                 invalid("created_at_ms"),
             ),
+            (event_images("user", 0), Ok(())),
+            (event_images("user", 6), Ok(())),
+            (event_images("user", 7), invalid("image_count")),
+            (event_images("user", u32::MAX), invalid("image_count")),
+            (event_images("assistant_images", 1), Ok(())),
+            (event_images("assistant_images", 6), Ok(())),
+            (event_images("assistant_images", 0), invalid("image_count")),
+            (event_images("assistant_images", 7), invalid("image_count")),
+            (event_images("assistant", 1), invalid("image_count")),
+            (event_images("ai_tool", 1), invalid("image_count")),
             (
                 envelope(Payload::Error(Error {
                     code: "unauthorized".to_owned(),
@@ -725,6 +821,7 @@ mod tests {
                     device_id: 1,
                     cursor: 0,
                     chat_account_override: true,
+                    chat_images: true,
                 })),
                 Ok(()),
             ),
@@ -733,6 +830,7 @@ mod tests {
                     device_id: 1,
                     cursor: 0,
                     chat_account_override: false,
+                    chat_images: false,
                 })),
                 Ok(()),
             ),
@@ -741,6 +839,7 @@ mod tests {
                     device_id: 0,
                     cursor: 0,
                     chat_account_override: true,
+                    chat_images: true,
                 })),
                 invalid("device_id"),
             ),
@@ -749,6 +848,7 @@ mod tests {
                     device_id: 1,
                     cursor: -1,
                     chat_account_override: true,
+                    chat_images: true,
                 })),
                 invalid("cursor"),
             ),
@@ -774,9 +874,11 @@ mod tests {
             approval_id: -1,
             actor_id: -1,
             created_at_ms: -1,
+            image_count: u32::MAX,
         }));
-        // Negative IDs and times are invalid but encode to the longest
-        // varints, so this bounds the size of every valid event.
+        // Negative IDs and times and this many images are invalid but encode
+        // to the longest varints, so this bounds the size of every valid
+        // event.
         assert!(largest.encoded_len() < MAX_ENVELOPE_BYTES);
 
         let with_text = |text: String| envelope(Payload::Event(Event { text, ..event() }));
@@ -802,6 +904,7 @@ mod tests {
                 account_id: Some(MAX_ACCOUNT_ID),
                 ..chat_model("claude", &"m".repeat(MAX_MODEL_BYTES))
             }),
+            image_ids: image_ids(MAX_CHAT_IMAGES),
         }));
         let bytes = encode_envelope(&largest).expect("largest send chat encodes");
         assert!(bytes.len() < MAX_ENVELOPE_BYTES);
@@ -810,11 +913,7 @@ mod tests {
 
     #[test]
     fn keeps_empty_override_fields_apart_from_absent_ones() {
-        let none = envelope(Payload::SendChat(SendChat {
-            session_id: 1,
-            text: "hi".to_owned(),
-            model_override: None,
-        }));
+        let none = send_images("hi", Vec::new());
         let pairs = [
             (send_with("codex", ""), none),
             (send_effort("codex", ""), send_with("codex", "")),

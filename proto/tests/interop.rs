@@ -62,7 +62,19 @@ fn turn_event(cursor: i64, kind: &str, text: &str) -> Payload {
         approval_id: 0,
         actor_id: 9,
         created_at_ms: 0,
+        image_count: 0,
     })
+}
+
+/// [`turn_event`] with `image_count` images.
+fn images_event(cursor: i64, kind: &str, text: &str, image_count: u32) -> Payload {
+    match turn_event(cursor, kind, text) {
+        Payload::Event(event) => Payload::Event(Event {
+            image_count,
+            ..event
+        }),
+        other => other,
+    }
 }
 
 /// A "user" event "hi" at cursor 308 in bot 1, session 2, by device 9,
@@ -77,6 +89,7 @@ fn timed_event(created_at_ms: i64) -> Payload {
         approval_id: 0,
         actor_id: 9,
         created_at_ms,
+        image_count: 0,
     })
 }
 
@@ -97,6 +110,7 @@ fn send_hi(choice: ChatModel) -> Payload {
         session_id: 7,
         text: "hi".to_owned(),
         model_override: Some(choice),
+        image_ids: Vec::new(),
     })
 }
 
@@ -126,11 +140,13 @@ fn expected(name: &str) -> Envelope {
             session_id: 7,
             text: "hi \u{2615}".to_owned(),
             model_override: None,
+            image_ids: Vec::new(),
         }),
         "send-chat-model" => Payload::SendChat(SendChat {
             session_id: 7,
             text: "hi \u{2615}".to_owned(),
             model_override: Some(chat_model("claude", "sonnet")),
+            image_ids: Vec::new(),
         }),
         "send-chat-model-auto" => send_hi(chat_model("codex", "")),
         "send-chat-model-effort" => send_hi(ChatModel {
@@ -162,6 +178,18 @@ fn expected(name: &str) -> Envelope {
             account_id: Some(MAX_ACCOUNT_ID),
             ..chat_model("claude", "")
         }),
+        "send-chat-images" => Payload::SendChat(SendChat {
+            session_id: 7,
+            text: "hi".to_owned(),
+            model_override: None,
+            image_ids: vec!["0123456789abcdef".repeat(2), "f".repeat(32)],
+        }),
+        "send-chat-image-only" => Payload::SendChat(SendChat {
+            session_id: 7,
+            text: String::new(),
+            model_override: None,
+            image_ids: vec!["0123456789abcdef".repeat(2)],
+        }),
         "decide-approve" => Payload::Decide(Decide {
             approval_id: 3,
             approve: true,
@@ -179,6 +207,7 @@ fn expected(name: &str) -> Envelope {
             approval_id: 0,
             actor_id: 9,
             created_at_ms: 0,
+            image_count: 0,
         }),
         "event-max-ids" => Payload::Event(Event {
             cursor: i64::MAX,
@@ -189,6 +218,7 @@ fn expected(name: &str) -> Envelope {
             approval_id: i64::MAX,
             actor_id: i64::MAX,
             created_at_ms: 0,
+            image_count: 0,
         }),
         "event-ai-started" => turn_event(301, "ai_started", ""),
         "event-ai-delta" => turn_event(302, "ai_delta", "hel"),
@@ -205,10 +235,13 @@ fn expected(name: &str) -> Envelope {
             approval_id: 0,
             actor_id: 9,
             created_at_ms: 0,
+            image_count: 0,
         }),
         // 2026-12-20T09:30:00Z.
         "event-created-at" => timed_event(1_797_759_000_000),
         "event-created-at-max" => timed_event(MAX_CREATED_AT_MS),
+        "event-user-images" => images_event(309, "user", "", 6),
+        "event-assistant-images" => images_event(310, "assistant_images", "hi", 2),
         "error" => Payload::Error(Error {
             code: "unauthorized".to_owned(),
         }),
@@ -217,16 +250,26 @@ fn expected(name: &str) -> Envelope {
             device_id: 5,
             cursor: 300,
             chat_account_override: false,
+            chat_images: false,
         }),
         "ready-empty-log" => Payload::Ready(Ready {
             device_id: 5,
             cursor: 0,
             chat_account_override: false,
+            chat_images: false,
         }),
+        // Engines before chat images send Ready without field 4.
         "ready-chat-account" => Payload::Ready(Ready {
             device_id: 5,
             cursor: 300,
             chat_account_override: true,
+            chat_images: false,
+        }),
+        "ready-chat-images" => Payload::Ready(Ready {
+            device_id: 5,
+            cursor: 300,
+            chat_account_override: true,
+            chat_images: true,
         }),
         other => panic!("no expected message for vector {other:?}"),
     };
@@ -241,7 +284,7 @@ fn valid_vectors_round_trip_byte_for_byte() {
         .into_iter()
         .filter(|v| v.kind == "valid")
         .collect();
-    assert_eq!(valid.len(), 34, "every expected message has a vector");
+    assert_eq!(valid.len(), 39, "every expected message has a vector");
     for vector in valid {
         let message = expected(vector.name);
         assert_eq!(
@@ -315,7 +358,7 @@ fn invalid_vectors_are_rejected_by_field() {
         .into_iter()
         .filter(|v| v.kind == "invalid")
         .collect();
-    assert_eq!(invalid.len(), 12);
+    assert_eq!(invalid.len(), 15);
     for vector in invalid {
         let field = match vector.name {
             "send-chat-model-provider" => "provider",
@@ -329,6 +372,9 @@ fn invalid_vectors_are_rejected_by_field() {
             | "send-chat-account-negative"
             | "send-chat-account-unsafe" => "account_id",
             "event-created-at-negative" | "event-created-at-late" => "created_at_ms",
+            "event-user-images-many"
+            | "event-assistant-images-none"
+            | "event-assistant-image-count" => "image_count",
             other => panic!("no expected field for invalid vector {other:?}"),
         };
         assert_eq!(
