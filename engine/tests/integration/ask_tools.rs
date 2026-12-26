@@ -1,0 +1,994 @@
+//! `/ask` of AI turns, through the tool call and `GET`/`POST /api/asking`
+//! as paired devices send it: the turn that asked, and it alone, gets the
+//! first valid answer of any device; what is refused leaves the card open;
+//! cancelled, expired, and interrupted cards take no more answers; an
+//! automatic turn cannot ask; and only answers the user chose to have
+//! remembered are kept, never those of a group. The same over the CLIs is
+//! in `ai/asking.rs`. Nested in [`super`] for its [`Setup`].
+
+use super::*;
+use crate::support::{self, RawResponse};
+
+const ASKING: &str = "/api/asking";
+const MODES: &str = "/api/ai/asking";
+/// How long a card waits unless it says otherwise, in milliseconds.
+const DEFAULT_WAIT: i64 = 15 * 60 * 1000;
+/// Slack between the clocks of two database statements, in milliseconds.
+const SLACK: i64 = 1000;
+
+fn action(prompt: &Value) -> String {
+    format!("/ask {prompt}")
+}
+
+fn bearer(key: &str) -> String {
+    format!("Authorization: Bearer {key}")
+}
+
+/// `POST`s `body` to `path` as it is, so that it may be malformed.
+async fn send(setup: &Setup, path: &str, key: Option<&str>, body: &str) -> RawResponse {
+    let mut headers = vec!["Content-Type: application/json".to_owned()];
+    headers.extend(key.map(bearer));
+    let headers: Vec<&str> = headers.iter().map(String::as_str).collect();
+    support::request_with_body(setup.harness.addr(), "POST", path, &headers, body).await
+}
+
+async fn post(setup: &Setup, key: &str, body: &Value) -> RawResponse {
+    send(setup, ASKING, Some(key), &body.to_string()).await
+}
+
+async fn read(setup: &Setup, path: &str) -> Value {
+    let key = bearer(&setup.other.key);
+    let response = support::request(setup.harness.addr(), "GET", path, &[&key]).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    serde_json::from_str(&response.body).expect("JSON body")
+}
+
+/// The open cards as the other device is shown them.
+async fn open(setup: &Setup) -> Vec<Value> {
+    read(setup, ASKING).await["requests"]
+        .as_array()
+        .expect("requests")
+        .clone()
+}
+
+/// `(status, answers)` of the stored card `id`.
+async fn stored(setup: &Setup, id: &str) -> (String, Option<String>) {
+    sqlx::query_as("SELECT status, answers FROM croffle.asking WHERE request_id = $1")
+        .bind(id)
+        .fetch_one(setup.pool())
+        .await
+        .expect("read card")
+}
+
+async fn cards(setup: &Setup) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM croffle.asking")
+        .fetch_one(setup.pool())
+        .await
+        .expect("count cards")
+}
+
+async fn remembered(setup: &Setup) -> Vec<(i64, String, String)> {
+    sqlx::query_as(
+        "SELECT bot_id, question, answer::text FROM croffle.asking_preferences \
+         ORDER BY bot_id, question",
+    )
+    .fetch_all(setup.pool())
+    .await
+    .expect("read remembered answers")
+}
+
+/// Every `ask_requested` text and `ask_resolved` record about card `id`,
+/// in any session, in order, as (kind, session, bot, text).
+async fn events(setup: &Setup, id: &str) -> Vec<(String, i64, i64, String)> {
+    sqlx::query_as(
+        "SELECT kind, session_id, bot_id, text FROM croffle.events \
+         WHERE kind LIKE 'ask\\_%' AND strpos(text, $1) > 0 ORDER BY cursor",
+    )
+    .bind(id)
+    .fetch_all(setup.pool())
+    .await
+    .expect("read card events")
+}
+
+/// The one record that card `id` was closed.
+async fn resolved(setup: &Setup, id: &str) -> Value {
+    let events = events(setup, id).await;
+    let kinds: Vec<&str> = events.iter().map(|(kind, ..)| kind.as_str()).collect();
+    assert_eq!(kinds, ["ask_requested", "ask_resolved"], "{events:?}");
+    assert_eq!(events[0].3, id);
+    serde_json::from_str(&events[1].3).expect("JSON record")
+}
+
+/// A card a call waits on.
+struct Card {
+    call: JoinHandle<Result<String, Fault>>,
+    id: String,
+}
+
+impl Card {
+    async fn new(setup: &Setup, prompt: &Value) -> Self {
+        Self::of(setup, (setup.bot, setup.session, setup.turn), prompt).await
+    }
+
+    /// Asks `prompt` in the running turn `(bot, session, turn)`.
+    async fn of(setup: &Setup, (bot, session, turn): (i64, i64, i64), prompt: &Value) -> Self {
+        let call = setup.spawn_in(bot, session, turn, &action(prompt));
+        let id = tokio::time::timeout(WAIT, async {
+            loop {
+                let id: Option<String> = sqlx::query_scalar(
+                    "SELECT request_id FROM croffle.asking \
+                     WHERE turn = $1 AND status = 'pending'",
+                )
+                .bind(turn)
+                .fetch_optional(setup.pool())
+                .await
+                .expect("read cards");
+                if let Some(id) = id {
+                    return id;
+                }
+                assert!(!call.is_finished(), "the call ended without a card");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a card in time");
+        Self { call, id }
+    }
+
+    fn answer(&self, answers: &Value) -> Value {
+        json!({ "request_id": self.id, "status": "answered", "answers": answers })
+    }
+
+    fn cancel(&self) -> Value {
+        json!({ "request_id": self.id, "status": "cancelled" })
+    }
+
+    /// What the turn gets.
+    async fn result(self) -> Value {
+        let text = finished(self.call).await.expect("the card was closed");
+        serde_json::from_str(&text).expect("JSON result")
+    }
+
+    /// Answers as the other device, which must be taken.
+    async fn settle(self, setup: &Setup, body: &Value) -> Value {
+        post(setup, &setup.other.key, body)
+            .await
+            .assert_json(200, r#"{"ok":true}"#);
+        self.result().await
+    }
+}
+
+/// One required choice between `daily` and `weekly`.
+fn pick() -> Value {
+    json!({ "title": "Report", "questions": [choice()] })
+}
+
+fn choice() -> Value {
+    json!({
+        "id": "rhythm", "type": "single_select", "title": "How often?",
+        "options": [
+            { "id": "daily", "label": "Every day" },
+            { "id": "weekly", "label": "Once a week" },
+        ],
+        "recommended": "weekly", "recommendation_reason": "Less to read.",
+    })
+}
+
+fn picked(option: &str) -> Value {
+    json!({ "rhythm": { "state": "answered", "option": option } })
+}
+
+/// A form with one question of most kinds.
+fn form() -> Value {
+    json!({
+        "title": "Plan the launch",
+        "presentation": "form",
+        "questions": [
+            choice(),
+            { "id": "places", "type": "multi_select", "title": "Where?",
+              "options": [{ "id": "web", "label": "Website" }, { "id": "mail", "label": "Mail" },
+                          { "id": "shop", "label": "Shop" }],
+              "validation": { "min_selected": 1, "max_selected": 2 } },
+            { "id": "paid", "type": "boolean", "title": "Paid ads?" },
+            { "id": "budget", "type": "number", "title": "Budget?", "unit": "EUR",
+              "validation": { "min": 10, "max": 500 },
+              "visible_when": { "question": "paid", "equals": true } },
+            { "id": "why", "type": "textarea", "title": "Why not?",
+              "visible_when": { "question": "paid", "equals": false } },
+            { "id": "venue", "type": "single_select", "title": "Venue?", "allow_other": true,
+              "options": [{ "id": "hall", "label": "Hall" }, { "id": "park", "label": "Park" }] },
+            { "id": "color", "type": "color", "title": "Color?", "allow_delegate": true },
+            { "id": "notes", "type": "text", "title": "Anything else?", "required": false },
+            { "id": "days", "type": "date_range", "title": "When?" },
+            { "id": "order", "type": "ranking", "title": "What first?",
+              "options": [{ "id": "a", "label": "Speed" }, { "id": "b", "label": "Cost" }] },
+            { "id": "list", "type": "file", "title": "Guest list?" },
+        ],
+    })
+}
+
+/// A valid answer to every visible question of [`form`].
+fn filled() -> Value {
+    json!({
+        "rhythm": { "state": "answered", "option": "weekly" },
+        "places": { "state": "answered", "options": ["web", "mail"] },
+        "paid": { "state": "answered", "value": true },
+        "budget": { "state": "answered", "value": 120 },
+        "venue": { "state": "answered", "other": "The old mill" },
+        "color": { "state": "delegated" },
+        "notes": { "state": "skipped" },
+        "days": { "state": "answered", "value": { "start": "2030-05-01", "end": "2030-05-03" } },
+        "order": { "state": "answered", "options": ["b", "a"] },
+        "list": { "state": "answered",
+                  "value": { "name": "guests.csv", "content": "name\nguest-sentinel\n" } },
+    })
+}
+
+#[tokio::test]
+async fn a_mixed_answer_reaches_the_turn_and_only_a_summary_is_kept() {
+    let setup = Setup::start().await;
+    let before = support::database_millis(setup.pool()).await;
+    let card = Card::new(&setup, &form()).await;
+    let after = support::database_millis(setup.pool()).await;
+    let id = card.id.clone();
+    assert!(
+        id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "{id}"
+    );
+
+    // Any paired device finds it, also one that connects only now.
+    let shown = open(&setup).await;
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let shown = &shown[0];
+    assert_eq!(shown["request_id"], json!(id));
+    assert_eq!(shown["session_id"], json!(setup.session.to_string()));
+    assert_eq!(shown["bot_id"], json!(setup.bot.to_string()));
+    assert_eq!(shown["turn"], json!(setup.turn.to_string()));
+    assert_eq!(shown["can_remember"], json!(true));
+    let expires = shown["expires_at_ms"].as_i64().expect("expiry");
+    assert!(
+        (before + DEFAULT_WAIT - SLACK..=after + DEFAULT_WAIT + SLACK).contains(&expires),
+        "{expires}"
+    );
+    assert_eq!(shown["prompt"]["title"], "Plan the launch");
+    let asked: Vec<&Value> = shown["prompt"]["questions"]
+        .as_array()
+        .expect("questions")
+        .iter()
+        .map(|question| &question["id"])
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "rhythm", "places", "paid", "budget", "why", "venue", "color", "notes", "days",
+            "order", "list"
+        ]
+    );
+    assert!(!card.call.is_finished());
+
+    let answers = filled();
+    let body = card.answer(&answers);
+    let result = card.settle(&setup, &body).await;
+    assert_eq!(result, body, "exactly what the user answered");
+
+    assert!(open(&setup).await.is_empty());
+    let record = resolved(&setup, &id).await;
+    assert_eq!(record["request_id"], json!(id));
+    assert_eq!(record["status"], "answered");
+    assert_eq!(record["title"], "Plan the launch");
+    let summary = record["summary"].as_str().expect("summary");
+    assert!(summary.len() <= 1024, "{}", summary.len());
+    assert!(summary.contains("Once a week"), "labels: {summary}");
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM croffle.events e WHERE strpos(e::text, 'guest-sentinel') > 0",
+    )
+    .fetch_one(setup.pool())
+    .await
+    .expect("search the log");
+    assert_eq!(kept, 0, "no file content in the log");
+    // It is no approval, though risky actions wait for one here.
+    let approvals: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.approvals")
+        .fetch_one(setup.pool())
+        .await
+        .expect("count approvals");
+    assert_eq!(approvals, 0);
+    assert!(remembered(&setup).await.is_empty(), "nobody asked for that");
+
+    // The answers go with the turn; the card stays answered.
+    setup.expire(setup.turn).await;
+    assert_eq!(stored(&setup, &id).await, ("answered".to_owned(), None));
+    assert_eq!(resolved(&setup, &id).await, record);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn the_first_of_two_devices_answers() {
+    let setup = Setup::start().await;
+    let card = Card::new(&setup, &pick()).await;
+    let id = card.id.clone();
+    let (daily, weekly) = (
+        card.answer(&picked("daily")),
+        card.answer(&picked("weekly")),
+    );
+    let (first, second) = tokio::join!(
+        post(&setup, &setup.device.key, &daily),
+        post(&setup, &setup.other.key, &weekly)
+    );
+    let mut statuses = [first.status, second.status];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 409], "{first:?} {second:?}");
+    let won = if first.status == 200 { &daily } else { &weekly };
+    assert_eq!(card.result().await, *won);
+
+    // Too late for another answer, a cancellation, or a memory.
+    let mut late = weekly.clone();
+    late["remember"] = json!(["rhythm"]);
+    let cancel = json!({ "request_id": id, "status": "cancelled" });
+    for body in [&daily, &weekly, &late, &cancel] {
+        let response = post(&setup, &setup.other.key, body).await;
+        assert_eq!(response.status, 409, "{response:?}");
+    }
+    assert_eq!(resolved(&setup, &id).await["status"], "answered");
+    assert!(remembered(&setup).await.is_empty());
+    setup.harness.finish().await;
+}
+
+/// `answers` with `id` changed, or left out for null.
+fn with(mut answers: Value, id: &str, answer: Value) -> Value {
+    let map = answers.as_object_mut().expect("answers");
+    if answer.is_null() {
+        map.remove(id);
+    } else {
+        map.insert(id.to_owned(), answer);
+    }
+    answers
+}
+
+#[tokio::test]
+async fn a_refused_answer_leaves_the_card_open() {
+    let setup = Setup::start().await;
+    let card = Card::new(&setup, &form()).await;
+    let id = card.id.clone();
+    let answered = |value: Value| json!({ "state": "answered", "value": value });
+    let chosen = |options: Value| json!({ "state": "answered", "options": options });
+    for (question, answer) in [
+        // Left out though required, and given though hidden or unknown.
+        ("rhythm", Value::Null),
+        ("why", answered(json!("hidden"))),
+        ("stranger", answered(json!("x"))),
+        // No such choice, two answers in one, and nothing at all.
+        ("rhythm", json!({ "state": "answered", "option": "yearly" })),
+        (
+            "rhythm",
+            json!({ "state": "answered", "option": "daily", "other": "x" }),
+        ),
+        ("rhythm", json!({ "state": "answered" })),
+        ("rhythm", json!({ "state": "pending", "option": "daily" })),
+        // What this question does not offer.
+        ("rhythm", json!({ "state": "answered", "other": "Hourly" })),
+        ("rhythm", json!({ "state": "delegated" })),
+        ("rhythm", json!({ "state": "skipped" })),
+        ("places", chosen(json!([]))),
+        ("places", chosen(json!(["web", "mail", "shop"]))),
+        ("places", chosen(json!(["web", "web"]))),
+        ("paid", answered(json!("yes"))),
+        ("budget", answered(json!(501))),
+        ("budget", answered(json!("120"))),
+        ("budget", Value::Null),
+        (
+            "days",
+            answered(json!({ "start": "2030-05-03", "end": "2030-05-01" })),
+        ),
+        (
+            "days",
+            answered(json!({ "start": "2030-02-30", "end": "2030-05-01" })),
+        ),
+        ("order", chosen(json!(["a"]))),
+        (
+            "list",
+            answered(json!({ "name": "big.txt", "content": "x".repeat(16 * 1024 + 1) })),
+        ),
+        // The answer goes on to a model: no credentials.
+        (
+            "venue",
+            json!({ "state": "answered", "other": fake_credential() }),
+        ),
+    ] {
+        let answers = with(filled(), question, answer);
+        let response = post(&setup, &setup.other.key, &card.answer(&answers)).await;
+        assert_eq!(response.status, 400, "{question}: {answers}: {response:?}");
+    }
+
+    let whole = card.answer(&filled());
+    let mut bodies = vec![
+        json!({ "request_id": id, "status": "answered" }),
+        json!({ "request_id": id, "status": "expired" }),
+        json!({ "request_id": id }),
+        json!({ "request_id": "0".repeat(32), "status": "cancelled" }),
+        json!({ "request_id": "nope", "status": "cancelled" }),
+        json!([]),
+    ];
+    for (field, value) in [
+        ("session_id", json!(setup.session)),
+        ("remember", json!("rhythm")),
+        ("remember", json!(["stranger"])),
+        ("remember", json!(["rhythm", "rhythm"])),
+        // Nothing the user said is there to remember, and never a file.
+        ("remember", json!(["notes"])),
+        ("remember", json!(["color"])),
+        ("remember", json!(["list"])),
+    ] {
+        let mut body = whole.clone();
+        body[field] = value;
+        bodies.push(body);
+    }
+    let mut cancelled = card.cancel();
+    cancelled["remember"] = json!(["rhythm"]);
+    bodies.push(cancelled);
+    for body in &bodies {
+        let response = post(&setup, &setup.other.key, body).await;
+        assert_eq!(response.status, 400, "{body}: {response:?}");
+    }
+    // The same question answered twice in one body.
+    let twice = format!(
+        r#"{{"request_id":"{id}","status":"answered","answers":{{"rhythm":{one},"rhythm":{one}}}}}"#,
+        one = json!({ "state": "answered", "option": "daily" })
+    );
+    let response = send(&setup, ASKING, Some(&setup.other.key), &twice).await;
+    assert_eq!(response.status, 400, "{response:?}");
+
+    assert!(!card.call.is_finished());
+    assert_eq!(stored(&setup, &id).await, ("pending".to_owned(), None));
+    assert_eq!(events(&setup, &id).await.len(), 1, "only asked so far");
+    assert!(remembered(&setup).await.is_empty());
+    assert_eq!(card.settle(&setup, &whole).await, whole);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn only_an_active_paired_device_sees_and_answers_a_card() {
+    let setup = Setup::start().await;
+    let card = Card::new(&setup, &pick()).await;
+    let revoked = pair(setup.pool(), Kind::Device, 4).await;
+    Auth::new(setup.pool().clone())
+        .revoke(revoked.id)
+        .await
+        .expect("revoke a device");
+    let answer = card.answer(&picked("daily"));
+    for (key, status) in [
+        (None, 401),
+        (Some(setup.node.key.as_str()), 403),
+        (Some(revoked.key.as_str()), 401),
+    ] {
+        let headers: Vec<String> = key.map(bearer).into_iter().collect();
+        let headers: Vec<&str> = headers.iter().map(String::as_str).collect();
+        let seen = support::request(setup.harness.addr(), "GET", ASKING, &headers).await;
+        assert_eq!(seen.status, status, "{seen:?}");
+        assert!(!seen.body.contains(&card.id), "{seen:?}");
+        let refused = send(&setup, ASKING, key, &answer.to_string()).await;
+        assert_eq!(refused.status, status, "{refused:?}");
+    }
+    assert_eq!(card.settle(&setup, &answer).await, answer);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn cancelled_and_expired_cards_are_no_answers() {
+    let setup = Setup::start().await;
+    let card = Card::new(&setup, &pick()).await;
+    let id = card.id.clone();
+    let cancel = card.cancel();
+    assert_eq!(card.settle(&setup, &cancel).await, cancel);
+    let record = resolved(&setup, &id).await;
+    let closed = |id: &str, status: &str| json!({ "request_id": id, "status": status, "title": "Report", "summary": "" });
+    assert_eq!(record, closed(&id, "cancelled"));
+
+    // The same turn may ask again; the recommendation never stands in for
+    // an answer that does not come.
+    let mut brief = pick();
+    brief["timeout_seconds"] = json!(1);
+    let card = Card::new(&setup, &brief).await;
+    let id = card.id.clone();
+    let late = card.answer(&picked("weekly"));
+    let result = card.result().await;
+    assert_eq!(result, json!({ "request_id": id, "status": "expired" }));
+    let response = post(&setup, &setup.other.key, &late).await;
+    assert_eq!(response.status, 409, "{response:?}");
+    assert_eq!(resolved(&setup, &id).await, closed(&id, "expired"));
+    assert!(open(&setup).await.is_empty());
+
+    let asked = cards(&setup).await;
+    for seconds in [json!(0), json!(-1), json!(1801), json!(1.5), json!("60")] {
+        brief["timeout_seconds"] = seconds;
+        assert_eq!(
+            setup.execute(&action(&brief)).await,
+            Err(Fault::Invalid),
+            "{brief}"
+        );
+    }
+    assert_eq!(cards(&setup).await, asked);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn a_waiting_card_holds_up_no_other_call_but_a_second_card() {
+    let setup = Setup::start().await;
+    let card = Card::new(&setup, &pick()).await;
+    let second = setup.execute(&action(&form())).await.expect("told so");
+    assert!(second.starts_with("error: conflict"), "{second}");
+    let task = setup.execute(r#"/task {"op":"list"}"#).await;
+    assert!(task.is_ok(), "{task:?}");
+    assert!(!card.call.is_finished());
+    assert_eq!(cards(&setup).await, 1);
+    let answer = card.answer(&picked("daily"));
+    assert_eq!(card.settle(&setup, &answer).await, answer);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn a_card_dies_with_its_turn_and_not_with_another() {
+    let setup = Setup::start().await;
+    let device = &setup.other.key;
+
+    // Stopped: too late to answer, even before the turn has ended.
+    let stopped = Card::new(&setup, &pick()).await;
+    let id = stopped.id.clone();
+    let answer = stopped.answer(&picked("daily"));
+    let stop = setup
+        .chat
+        .cancel(setup.device.id, setup.session, setup.turn);
+    assert_eq!(stop.await, Ok(()));
+    let late = post(&setup, device, &answer).await;
+    assert_eq!(late.status, 409, "{late:?}");
+    assert!(open(&setup).await.is_empty());
+    assert_eq!(finished(stopped.call).await, Err(Fault::Conflict));
+    setup.expire(setup.turn).await;
+    assert_eq!(resolved(&setup, &id).await["status"], "interrupted");
+
+    // The next turn neither inherits it nor is answered by it.
+    let turn = appended(&setup, setup.session, "ai_started", "").await;
+    setup.update(turn, false, HOUR).await;
+    let next = Card::of(&setup, (setup.bot, setup.session, turn), &pick()).await;
+    assert_ne!(next.id, id);
+    let late = post(&setup, device, &answer).await;
+    assert_eq!(late.status, 409, "{late:?}");
+    assert!(!next.call.is_finished());
+
+    // The engine stopped while it waited; recovery closes it once.
+    let id = next.id.clone();
+    let answer = next.answer(&picked("daily"));
+    next.call.abort();
+    assert!(next.call.await.is_err_and(|end| end.is_cancelled()));
+    for _ in 0..2 {
+        croffle_engine::chat::recover(setup.pool())
+            .await
+            .expect("recover");
+    }
+    assert_eq!(stored(&setup, &id).await, ("interrupted".to_owned(), None));
+    assert_eq!(resolved(&setup, &id).await["status"], "interrupted");
+    let late = post(&setup, device, &answer).await;
+    assert_eq!(late.status, 409, "{late:?}");
+    assert!(open(&setup).await.is_empty());
+    setup.harness.finish().await;
+}
+
+/// Appends a `kind` event of the setup's bot to `session`; answers its
+/// cursor.
+async fn appended(setup: &Setup, session: i64, kind: &str, text: &str) -> i64 {
+    let event = v1::Event {
+        kind: kind.to_owned(),
+        bot_id: setup.bot,
+        session_id: session,
+        text: text.to_owned(),
+        ..v1::Event::default()
+    };
+    setup
+        .events
+        .append(setup.device.id, event)
+        .await
+        .expect("append event")
+        .cursor
+}
+
+/// Two bots answering together in a group and one of them in its own chat
+/// each ask: every answer goes to the turn that asked, no bot asks in
+/// another's turn, and the end of one turn leaves the other cards open.
+#[tokio::test]
+async fn cards_of_a_group_and_a_direct_chat_stay_apart() {
+    let setup = Setup::start().await;
+    let device = &setup.other.key;
+    let (member, direct, direct_turn) = setup.chat_of("member").await;
+    let lead = setup.bot;
+    let group: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, members, is_primary, title) \
+         VALUES ($1, ARRAY[$1, $2], false, 'Room') RETURNING id",
+    )
+    .bind(lead)
+    .bind(member)
+    .fetch_one(setup.pool())
+    .await
+    .expect("add group");
+    let mut turns = Vec::new();
+    for bot in [lead, member] {
+        let started = v1::Event {
+            kind: "ai_started".to_owned(),
+            bot_id: bot,
+            session_id: group,
+            ..v1::Event::default()
+        };
+        let started = setup.events.append(setup.device.id, started).await;
+        turns.push(started.expect("start turn").cursor);
+    }
+    sqlx::query(
+        "UPDATE croffle.sessions SET ai_turn = $2, parallel_turns = ARRAY[$3::bigint], \
+         lease = nextval('croffle.session_leases'), \
+         lease_expires = now() + interval '1 hour' WHERE id = $1",
+    )
+    .bind(group)
+    .bind(turns[0])
+    .bind(turns[1])
+    .execute(setup.pool())
+    .await
+    .expect("lease group");
+
+    for (bot, turn) in [(lead, turns[1]), (member, turns[0]), (lead, direct_turn)] {
+        let session = if turn == direct_turn { direct } else { group };
+        let call = setup.spawn_in(bot, session, turn, &action(&pick()));
+        let refused = match finished(call).await {
+            Ok(told) => told.starts_with("error: "),
+            Err(_) => true,
+        };
+        assert!(refused, "bot {bot} in turn {turn}");
+    }
+    assert_eq!(cards(&setup).await, 0);
+
+    let by_lead = Card::of(&setup, (lead, group, turns[0]), &pick()).await;
+    let by_member = Card::of(&setup, (member, group, turns[1]), &pick()).await;
+    let alone = Card::of(&setup, (member, direct, direct_turn), &pick()).await;
+    let mut shown: Vec<(Value, Value, Value, Value)> = open(&setup)
+        .await
+        .into_iter()
+        .map(|card| {
+            (
+                card["session_id"].clone(),
+                card["bot_id"].clone(),
+                card["request_id"].clone(),
+                card["can_remember"].clone(),
+            )
+        })
+        .collect();
+    let card = |session: i64, bot: i64, card: &Card, keep: bool| {
+        (
+            json!(session.to_string()),
+            json!(bot.to_string()),
+            json!(card.id),
+            json!(keep),
+        )
+    };
+    let mut expected = vec![
+        card(group, lead, &by_lead, false),
+        card(group, member, &by_member, false),
+        card(direct, member, &alone, true),
+    ];
+    shown.sort_by_key(|card| card.2.to_string());
+    expected.sort_by_key(|card| card.2.to_string());
+    assert_eq!(shown, expected);
+
+    // What is said in a group is not kept for later.
+    let mut answer = by_member.answer(&picked("daily"));
+    answer["remember"] = json!(["rhythm"]);
+    let refused = post(&setup, device, &answer).await;
+    assert_eq!(refused.status, 400, "{refused:?}");
+    assert!(!by_member.call.is_finished());
+
+    // The lead's turn ends first, unanswered.
+    let id = by_lead.id.clone();
+    let late = by_lead.answer(&picked("weekly"));
+    by_lead.call.abort();
+    assert!(by_lead.call.await.is_err_and(|end| end.is_cancelled()));
+    let mut tx = setup.pool().begin().await.expect("begin");
+    sqlx::query("UPDATE croffle.sessions SET ai_turn = $2, parallel_turns = '{}' WHERE id = $1")
+        .bind(group)
+        .bind(turns[1])
+        .execute(&mut *tx)
+        .await
+        .expect("end the lead's turn");
+    tools::expire(&mut tx, group, turns[0])
+        .await
+        .expect("expire");
+    tx.commit().await.expect("commit");
+    assert_eq!(stored(&setup, &id).await.0, "interrupted");
+    let late = post(&setup, device, &late).await;
+    assert_eq!(late.status, 409, "{late:?}");
+    for waiting in [&by_member, &alone] {
+        assert_eq!(stored(&setup, &waiting.id).await.0, "pending");
+        assert!(!waiting.call.is_finished());
+    }
+
+    let id = by_member.id.clone();
+    let answer = by_member.answer(&picked("daily"));
+    assert_eq!(by_member.settle(&setup, &answer).await, answer);
+    assert!(!alone.call.is_finished());
+    assert!(
+        events(&setup, &id)
+            .await
+            .iter()
+            .all(|(_, session, bot, _)| (*session, *bot) == (group, member))
+    );
+    let answer = alone.answer(&picked("weekly"));
+    assert_eq!(alone.settle(&setup, &answer).await, answer);
+    assert!(remembered(&setup).await.is_empty());
+    setup.harness.finish().await;
+}
+
+/// Nobody may be there for a turn that no message of the user started: it
+/// is told so at once and nothing is shown.
+#[tokio::test]
+async fn an_automatic_turn_cannot_ask() {
+    let setup = Setup::start().await;
+    for cause in [
+        "scheduled",
+        "check_back",
+        "assignment",
+        "bot_message",
+        "report",
+    ] {
+        let cursor = appended(&setup, setup.session, cause, "Look at the build.").await;
+        let turn = appended(&setup, setup.session, "ai_started", &cursor.to_string()).await;
+        setup.update(turn, false, HOUR).await;
+        let told = finished(setup.spawn(turn, &action(&pick()))).await;
+        let told = told.expect("told what to do instead");
+        assert!(told.starts_with("error: forbidden"), "{cause}: {told}");
+    }
+    // A queued message is the user's, though its turn names it too.
+    let cursor = appended(&setup, setup.session, "user", "And the docs?").await;
+    let turn = appended(&setup, setup.session, "ai_started", &cursor.to_string()).await;
+    setup.update(turn, false, HOUR).await;
+    assert_eq!(cards(&setup).await, 0);
+    let card = Card::of(&setup, (setup.bot, setup.session, turn), &pick()).await;
+    let asked: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM croffle.events WHERE kind = 'ask_requested'")
+            .fetch_one(setup.pool())
+            .await
+            .expect("count events");
+    assert_eq!(asked, 1);
+    let cancel = card.cancel();
+    assert_eq!(card.settle(&setup, &cancel).await, cancel);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn malformed_prompts_and_credentials_show_no_card() {
+    let setup = Setup::start().await;
+    let of = |question: Value| json!({ "title": "Report", "questions": [question] });
+    let changed = |field: &str, value: Value| {
+        let mut question = choice();
+        question[field] = value;
+        of(question)
+    };
+    let text = |id: &str| json!({ "id": id, "type": "text", "title": "Say more" });
+    let many: Vec<Value> = (0..13).map(|n| text(&format!("q{n}"))).collect();
+    let mut stray = pick();
+    stray["bot_id"] = json!(setup.bot);
+    for prompt in [
+        json!({}),
+        json!({ "title": "Report", "questions": [] }),
+        json!({ "title": "Report", "questions": many }),
+        json!({ "title": "Report", "questions": [text("a"), text("a")] }),
+        json!({ "title": "Report", "presentation": "popup", "questions": [choice()] }),
+        stray,
+        changed("type", json!("html")),
+        changed("options", json!([])),
+        changed(
+            "options",
+            json!([{ "id": "a", "label": "A" }, { "id": "a", "label": "B" }]),
+        ),
+        changed("recommended", json!("yearly")),
+        changed("default", json!("yearly")),
+        changed("url", json!("https://example.com")),
+        // Only an earlier question may decide what is shown.
+        changed(
+            "visible_when",
+            json!({ "question": "rhythm", "equals": "daily" }),
+        ),
+        changed("title", json!(fake_credential())),
+        // Nor may a card ask for one.
+        of(json!({ "id": "a", "type": "text", "title": "What is your GitHub token?" })),
+        // No picture was shown in this chat.
+        json!({ "title": "Report", "questions": [
+            { "id": "look", "type": "image_select", "title": "Which?",
+              "options": [{ "id": "a", "label": "A", "image": 0 },
+                          { "id": "b", "label": "B", "image": 1 }] },
+        ] }),
+    ] {
+        assert_eq!(
+            setup.execute(&action(&prompt)).await,
+            Err(Fault::Invalid),
+            "{prompt}"
+        );
+    }
+    for body in [
+        "How often?",
+        "[]",
+        r#"{"title":"A","title":"B","questions":[{"id":"a","type":"text","title":"T"}]}"#,
+    ] {
+        let refused = setup.execute(&format!("/ask {body}")).await;
+        assert_eq!(refused, Err(Fault::Invalid), "{body}");
+    }
+    assert_eq!(cards(&setup).await, 0);
+    assert!(
+        setup
+            .log()
+            .await
+            .iter()
+            .all(|(kind, ..)| !kind.starts_with("ask_"))
+    );
+    setup.harness.finish().await;
+}
+
+/// Pictures come from the asking bot's newest gallery of the chat, and bots
+/// from the engine, never from what the model claims.
+#[tokio::test]
+async fn pictures_and_bots_to_choose_from_are_real() {
+    let setup = Setup::start().await;
+    let (other, ..) = setup.chat_of("Helper").await;
+    let mut newest = 0;
+    for (bot, count) in [(setup.bot, 3), (setup.bot, 2), (other, 4)] {
+        let gallery = v1::Event {
+            kind: "assistant_images".to_owned(),
+            bot_id: bot,
+            session_id: setup.session,
+            image_count: count,
+            ..v1::Event::default()
+        };
+        let gallery = setup.events.append(setup.device.id, gallery).await;
+        let cursor = gallery.expect("add gallery").cursor;
+        for position in 0..i16::try_from(count).expect("position") {
+            sqlx::query(
+                "INSERT INTO croffle.chat_images (event_cursor, position, mime, data) \
+                 VALUES ($1, $2, 'image/png', '\\x00')",
+            )
+            .bind(cursor)
+            .bind(position)
+            .execute(setup.pool())
+            .await
+            .expect("add picture");
+        }
+        if bot == setup.bot {
+            newest = cursor;
+        }
+    }
+    let prompt = |last: i64| {
+        json!({ "title": "Choose", "questions": [
+            { "id": "look", "type": "image_select", "title": "Which one?",
+              "options": [{ "id": "a", "label": "Left", "image": 0 },
+                          { "id": "b", "label": "Right", "image": last }] },
+            { "id": "who", "type": "entity_select", "title": "Who does it?", "entity": "bot" },
+        ] })
+    };
+    assert_eq!(
+        setup.execute(&action(&prompt(2))).await,
+        Err(Fault::Invalid),
+        "the newest gallery has two pictures"
+    );
+
+    let card = Card::new(&setup, &prompt(1)).await;
+    let shown = open(&setup).await;
+    let questions = &shown[0]["prompt"]["questions"];
+    assert_eq!(questions[0]["image_cursor"], json!(newest.to_string()));
+    assert!(questions[1].get("image_cursor").is_none(), "{questions}");
+    let offered = questions[1]["options"].as_array().expect("bots");
+    assert!(
+        offered
+            .iter()
+            .any(|option| option["id"] == json!(other.to_string()) && option["label"] == "Helper"),
+        "{offered:?}"
+    );
+    let answers = |who: String| {
+        json!({
+            "look": { "state": "answered", "option": "b" },
+            "who": { "state": "answered", "option": who },
+        })
+    };
+    let unknown = card.answer(&answers((other + 1000).to_string()));
+    let refused = post(&setup, &setup.other.key, &unknown).await;
+    assert_eq!(refused.status, 400, "{refused:?}");
+    let answer = card.answer(&answers(other.to_string()));
+    assert_eq!(card.settle(&setup, &answer).await, answer);
+    setup.harness.finish().await;
+}
+
+/// Only the answers the user picks are kept, for the bot that asked, and a
+/// new answer to the same question replaces the old one.
+#[tokio::test]
+async fn only_answers_marked_to_remember_are_kept() {
+    let setup = Setup::start().await;
+    let card = Card::new(&setup, &form()).await;
+    let mut answer = card.answer(&filled());
+    answer["remember"] = json!(["rhythm"]);
+    let result = card.settle(&setup, &answer).await;
+    assert_eq!(result["answers"], filled());
+    assert_eq!(result["status"], "answered");
+    let kept = remembered(&setup).await;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!((kept[0].0, kept[0].1.as_str()), (setup.bot, "How often?"));
+    assert!(kept[0].2.contains("Once a week"), "{kept:?}");
+
+    let card = Card::new(&setup, &form()).await;
+    let mut answer = card.answer(&with(filled(), "rhythm", picked("daily")["rhythm"].clone()));
+    answer["remember"] = json!(["rhythm"]);
+    card.settle(&setup, &answer).await;
+    let kept = remembered(&setup).await;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].2.contains("Every day"), "{kept:?}");
+
+    // Without the mark a different answer changes nothing.
+    let card = Card::new(&setup, &form()).await;
+    let answer = card.answer(&filled());
+    card.settle(&setup, &answer).await;
+    assert_eq!(remembered(&setup).await, kept);
+
+    // The user can take it all back.
+    let forget = json!({ "bot_id": setup.bot, "forget": true }).to_string();
+    send(&setup, MODES, Some(&setup.other.key), &forget)
+        .await
+        .assert_json(200, r#"{"ok":true}"#);
+    assert!(remembered(&setup).await.is_empty());
+    setup.harness.finish().await;
+}
+
+/// How often a bot asks is a setting of each bot, apart from approvals.
+#[tokio::test]
+async fn each_bot_has_its_own_asking_mode() {
+    let setup = Setup::start().await;
+    let (other, ..) = setup.chat_of("Helper").await;
+    let listing = |first: &str, second: &str| {
+        json!({ "bots": [{ "bot_id": setup.bot, "mode": first },
+                         { "bot_id": other, "mode": second }] })
+    };
+    let approvals = read(&setup, "/api/ai/approvals").await;
+    assert_eq!(read(&setup, MODES).await, listing("balanced", "balanced"));
+    for mode in ["autonomous", "collaborative"] {
+        let body = json!({ "bot_id": other, "mode": mode }).to_string();
+        send(&setup, MODES, Some(&setup.device.key), &body)
+            .await
+            .assert_json(200, r#"{"ok":true}"#);
+        assert_eq!(read(&setup, MODES).await, listing("balanced", mode));
+    }
+    assert_eq!(read(&setup, "/api/ai/approvals").await, approvals);
+    let changes: Vec<String> = sqlx::query_scalar(
+        "SELECT text FROM croffle.events WHERE kind = 'settings_changed' ORDER BY cursor",
+    )
+    .fetch_all(setup.pool())
+    .await
+    .expect("read changes");
+    assert_eq!(changes, vec![format!("bot.{other}.asking"); 2]);
+
+    for (key, body, status) in [
+        (None, json!({ "bot_id": other, "mode": "balanced" }), 401),
+        (
+            Some(&setup.node.key),
+            json!({ "bot_id": other, "mode": "balanced" }),
+            403,
+        ),
+        (
+            Some(&setup.device.key),
+            json!({ "bot_id": other, "mode": "always" }),
+            400,
+        ),
+        (
+            Some(&setup.device.key),
+            json!({ "bot_id": other + 1000, "mode": "balanced" }),
+            400,
+        ),
+        (Some(&setup.device.key), json!({ "bot_id": other }), 400),
+    ] {
+        let refused = send(&setup, MODES, key.map(String::as_str), &body.to_string()).await;
+        assert_eq!(refused.status, status, "{body}: {refused:?}");
+    }
+    assert_eq!(
+        read(&setup, MODES).await,
+        listing("balanced", "collaborative")
+    );
+    setup.harness.finish().await;
+}
