@@ -1,0 +1,135 @@
+/**
+ * The images of a chat message, read one by one from the engine at
+ * `GET /api/chat/images/{cursor}/{index}`. The device key travels only in the
+ * `Authorization` header. The images live only in the memory of this page,
+ * and only while the message that shows them asks for them.
+ */
+import { useEffect, useRef, useState } from "react";
+
+import { picture } from "../browser/session";
+import { MAX_IMAGE_BYTES, type Engine } from "../connection";
+
+const NONE: ReadonlyMap<number, string | null> = new Map();
+
+/** The image as a `data:` URL; the app's policy allows no `blob:` picture. */
+export function dataUrl(image: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        resolve(reader.result);
+      } else {
+        reject(new Error("unreadable image"));
+      }
+    };
+    reader.onerror = () => {
+      reject(new Error("unreadable image"));
+    };
+    reader.readAsDataURL(image);
+  });
+}
+
+/** Loads image `index` of the event at `cursor`; rejects when it is none. */
+async function loadImage(
+  key: string,
+  cursor: bigint,
+  index: number,
+  signal: AbortSignal,
+): Promise<string> {
+  const response = await fetch(
+    `/api/chat/images/${String(cursor)}/${String(index)}`,
+    {
+      method: "GET",
+      headers: new Headers({
+        Accept: "image/png, image/jpeg",
+        Authorization: `Bearer ${key}`,
+      }),
+      cache: "no-store",
+      credentials: "same-origin",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+      signal,
+    },
+  );
+  const length = Number(response.headers.get("Content-Length") ?? "0");
+  if (!response.ok || length > MAX_IMAGE_BYTES) {
+    await response.body?.cancel();
+    throw new Error("no image");
+  }
+  // Its type comes from its first bytes, never from what the reply claims.
+  const image = picture(new Uint8Array(await response.arrayBuffer()));
+  if (image === null) {
+    throw new Error("no image");
+  }
+  return dataUrl(image);
+}
+
+export interface MessageImages {
+  /**
+   * The `data:` URL of each image by its index, null for one that could not
+   * be loaded; one still on its way is left out.
+   */
+  readonly urls: ReadonlyMap<number, string | null>;
+  /** Loads an image that failed again. */
+  readonly retry: (index: number) => void;
+}
+
+/**
+ * The `count` images of the event at `cursor`, loaded while `active`. Once it
+ * is not, or the message goes, what is on its way is dropped and what was
+ * loaded let go. Another device, event log, or message starts over.
+ */
+export function useMessageImages(
+  { key, log = 0 }: Pick<Engine, "key" | "log">,
+  cursor: bigint,
+  count: number,
+  active: boolean,
+): MessageImages {
+  const scope = active && key !== "" ? [key, log, cursor].join(":") : "";
+  const [held, setHeld] = useState({ scope, urls: NONE });
+  if (held.scope !== scope) {
+    setHeld({ scope, urls: NONE });
+  }
+  const load = useRef<((index: number) => void) | null>(null);
+
+  useEffect(() => {
+    if (scope === "") {
+      return;
+    }
+    const abort = new AbortController();
+    const start = (index: number) => {
+      const settle = (url: string | null) => {
+        if (!abort.signal.aborted) {
+          setHeld((current) =>
+            current.scope === scope
+              ? { scope, urls: new Map(current.urls).set(index, url) }
+              : current,
+          );
+        }
+      };
+      loadImage(key, cursor, index, abort.signal).then(settle, () => {
+        settle(null);
+      });
+    };
+    for (let index = 0; index < count; index += 1) {
+      start(index);
+    }
+    load.current = start;
+    return () => {
+      load.current = null;
+      abort.abort();
+    };
+  }, [scope, key, cursor, count]);
+
+  return {
+    urls: held.scope === scope ? held.urls : NONE,
+    retry: (index) => {
+      setHeld((current) => {
+        const urls = new Map(current.urls);
+        urls.delete(index);
+        return { ...current, urls };
+      });
+      load.current?.(index);
+    },
+  };
+}
