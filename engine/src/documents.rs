@@ -98,6 +98,16 @@ macro_rules! newest {
     };
 }
 
+/// The subset Dream can look up, both when choosing nearest passages and
+/// when building snippets. Metadata alone cannot override a context role.
+macro_rules! dream_topic {
+    () => {
+        r#"d.status = 'active' AND d.metadata @> '{"kind":"topic","learned":true}'
+           AND NOT EXISTS (SELECT 1 FROM croffle.bot_contexts x
+               WHERE x.bot_id = d.bot_id AND d.id IN (x.soul_document_id, x.memory_document_id))"#
+    };
+}
+
 pub(crate) mod embeddings;
 pub mod idle;
 pub(crate) mod search;
@@ -260,6 +270,25 @@ pub(crate) async fn execute(
     }
 }
 
+/// A paired device's disabled skill draft, committed atomically with
+/// consumption of an idea. The caller holds the active device lock and
+/// notifies subscribers only after commit.
+pub(crate) async fn draft_skill(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+    device: i64,
+    title: &str,
+    summary: &str,
+    content: &str,
+) -> Result<i64, Fault> {
+    let actor = Actor::Device(device);
+    let request = crate::ai::tools::skill::draft(title, summary, content)?;
+    guarded(&request)?;
+    let document = store::write(tx, bot, actor, request).await?;
+    announce(tx, bot, actor, None, &document).await?;
+    document["id"].as_i64().ok_or(Fault::Unavailable)
+}
+
 /// Runs one `create` or `edit` that the engine generated for the idle
 /// review `actor` inside `tx` and answers the resulting Document. Only
 /// MEMORY and engine-made documents may be written; [`store::review`] has
@@ -334,6 +363,108 @@ pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> R
     {
         Ok(answer) => api::respond(StatusCode::OK, &answer),
         Err(fault) => http::fault(fault),
+    }
+}
+
+/// Only the agent's explicit `/doc` call knows which page actually fit
+/// in the tool answer. Context, background reads and lists do not count.
+pub(crate) enum Recall {
+    Read,
+    Search(Vec<String>),
+}
+
+impl Recall {
+    pub(crate) fn requested(op: &str, request: &Map<String, Value>) -> Option<Self> {
+        match op {
+            "read" => Some(Self::Read),
+            "search" => {
+                let terms = match request.get("phrase").and_then(Value::as_str) {
+                    Some(phrase) if !phrase.trim().is_empty() => vec![phrase.to_owned()],
+                    _ => search::words(request.get("q")?.as_str()?),
+                };
+                (!terms.is_empty()).then_some(Self::Search(terms))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) async fn record(self, pool: &PgPool, bot: i64, answer: &Value) -> Result<(), Fault> {
+        let (hits, terms, read) = match self {
+            Self::Read => {
+                // A read has no search terms. Only a single, complete note
+                // identifies what was retrieved, not a whole page of MEMORY.
+                let Some(content) = answer["content"].as_str() else {
+                    return Ok(());
+                };
+                let mut lines = content.lines().filter(|line| !line.trim().is_empty());
+                let Some(line) = lines.next() else {
+                    return Ok(());
+                };
+                if lines.next().is_some()
+                    || !line.starts_with("- ")
+                    || answer.get("current_version").is_some()
+                {
+                    return Ok(());
+                }
+                (std::slice::from_ref(answer), Vec::new(), Some(line))
+            }
+            Self::Search(terms) => {
+                let Some(hits) = answer["results"].as_array() else {
+                    return Ok(());
+                };
+                (hits.as_slice(), terms, None)
+            }
+        };
+        let (ids, versions): (Vec<i64>, Vec<i64>) = hits
+            .iter()
+            .filter(|hit| hit["status"] == "active")
+            .filter_map(|hit| Some((hit["id"].as_i64()?, hit["version"].as_i64()?)))
+            .unzip();
+        if ids.is_empty() {
+            return Ok(());
+        }
+
+        let mut tx = pool.begin().await?;
+        crate::settings::lock_learning(&mut tx, bot).await?;
+        if !crate::settings::learning(&mut *tx, bot)
+            .await?
+            .dream_enabled()
+        {
+            return Ok(());
+        }
+        // Search centers its snippet on the first literal body hit, with
+        // phrase taking precedence. Hash that line, not the adjacent notes
+        // that happened to fit the same snippet. A title, a semantic-only
+        // hit or an older version cannot identify a current line.
+        sqlx::query(
+            r#"WITH shown AS MATERIALIZED (
+                SELECT d.id, COALESCE($4::text, (
+                    SELECT rtrim(line, E'\r')
+                    FROM string_to_table(d.content, E'\n') WITH ORDINALITY AS l(line, n)
+                    WHERE EXISTS (SELECT FROM unnest($5::text[]) t
+                                  WHERE strpos(lower(line), lower(t)) > 0)
+                    ORDER BY n LIMIT 1
+                )) AS note
+                FROM unnest($2::bigint[], $3::bigint[]) AS a(id, version)
+                JOIN croffle.documents d ON d.id = a.id AND d.version = a.version
+                WHERE d.bot_id = $1 AND d.status = 'active'
+                  AND EXISTS (SELECT FROM croffle.dream_strength s WHERE s.bot_id = $1
+                              AND s.document_id = d.id AND s.confidence IS NOT NULL)
+            )
+            UPDATE croffle.dream_strength s SET last_recalled_at = clock_timestamp()
+            FROM shown
+            WHERE s.bot_id = $1 AND s.document_id = shown.id AND s.confidence IS NOT NULL
+              AND s.note_hash = sha256(convert_to(shown.note, 'UTF8'))"#,
+        )
+        .bind(bot)
+        .bind(ids)
+        .bind(versions)
+        .bind(read)
+        .bind(terms)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 }
 
@@ -596,6 +727,117 @@ mod tests {
             "op": "create", "title": "Deploy", "summary": "How to deploy", "content": "1. Build",
             "metadata": {"kind": "skill", "learned": true},
         })
+    }
+
+    #[tokio::test]
+    async fn dream_search_excludes_foreign_inactive_and_non_topic_content() {
+        let db = Database::create().await;
+        let bot = Bot::create(&db).await;
+        let other = Bot::create(&db).await;
+        other
+            .review(&db, topic("Foreign"))
+            .await
+            .expect("other bot");
+        let kept = bot.review(&db, topic("Release")).await.expect("topic");
+        let mut archived = topic("Old");
+        archived["status"] = "archived".into();
+        let mut archive = topic("Archive");
+        archive["metadata"]["kind"] = "archive".into();
+        let mut draft = skill();
+        draft["content"] = "ships".into();
+        for request in [archived, archive, draft] {
+            bot.review(&db, request).await.expect("generated document");
+        }
+        bot.user(
+            &db,
+            json!({"op":"create", "title":"Manual", "content":"ships"}),
+        )
+        .await;
+        // A role comes from bot_contexts regardless of its metadata.
+        let context = bot.user(&db, json!({"op":"context"})).await;
+        for role in ["soul", "memory"] {
+            bot.user(
+                &db,
+                edit(
+                    &context[role],
+                    json!({"metadata":kept["metadata"], "content":"ships"}),
+                ),
+            )
+            .await;
+        }
+        let found = search::topics(&db.pool, bot.id, "ships".into(), 4)
+            .await
+            .expect("hybrid search");
+        assert_eq!(found["total"], 1);
+        assert_eq!(found["results"][0]["id"], kept["id"]);
+        assert_eq!(found["results"][0]["snippet"], "- ships weekly");
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn recall_marks_the_search_focus_or_a_single_current_read_not_neighbors() {
+        let db = Database::create().await;
+        let bot = Bot::create(&db).await;
+        let first = "- Ships weekly (#1)";
+        let second = "- Checklists before release (#2)";
+        let mut request = topic("Releases");
+        request["content"] = format!("{first}\n{second}").into();
+        let doc = bot.review(&db, request).await.expect("topic");
+        sqlx::query(
+            "INSERT INTO croffle.dream_strength (bot_id, document_id, note_hash, confidence, importance)
+             SELECT $1, $2, sha256(convert_to(line, 'UTF8')), 0.75, 0.3 FROM unnest($3::text[]) line",
+        )
+        .bind(bot.id)
+        .bind(doc["id"].as_i64())
+        .bind([first, second].as_slice())
+        .execute(&db.pool)
+        .await
+        .expect("two tracked notes");
+        let recalled = async |line: &str| {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT last_recalled_at IS NOT NULL FROM croffle.dream_strength
+                 WHERE bot_id = $1 AND note_hash = sha256(convert_to($2, 'UTF8'))",
+            )
+            .bind(bot.id)
+            .bind(line)
+            .fetch_one(&db.pool)
+            .await
+            .expect("recall timestamp")
+        };
+        Recall::Read
+            .record(&db.pool, bot.id, &doc)
+            .await
+            .expect("broad read");
+        let query = json!({"op":"search", "mode":"keyword", "q":"checklist"});
+        let found = bot.user(&db, query.clone()).await;
+        assert!(!recalled(first).await && !recalled(second).await);
+        let focus =
+            || Recall::requested("search", query.as_object().expect("request")).expect("query");
+        focus()
+            .record(&db.pool, bot.id, &found)
+            .await
+            .expect("agent search");
+        assert!(!recalled(first).await && recalled(second).await);
+
+        let single = bot
+            .review(&db, edit(&doc, json!({"content": first})))
+            .await
+            .expect("only one note");
+        let current = bot
+            .review(&db, edit(&single, json!({"title":"Renamed"})))
+            .await
+            .expect("rename");
+        Recall::Read
+            .record(&db.pool, bot.id, &single)
+            .await
+            .expect("stale read");
+        assert!(!recalled(first).await);
+        Recall::Read
+            .record(&db.pool, bot.id, &current)
+            .await
+            .expect("focused read");
+        assert!(recalled(first).await);
+        db.drop().await;
     }
 
     #[tokio::test]

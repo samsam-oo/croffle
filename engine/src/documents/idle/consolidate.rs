@@ -27,6 +27,8 @@
 //! nested below, and citing only recorded sources of MEMORY. Any other line
 //! changes only when a fact names it as replaced or a move names it.
 
+mod strength;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::time::Duration;
@@ -80,6 +82,10 @@ pub(super) struct Fact {
     pub(super) until: Option<String>,
     /// The line of MEMORY that it replaces.
     pub(super) replaces: Option<String>,
+    /// Confidence and importance of a Dream pattern, never a correction.
+    pub(super) strength: Option<(f64, f64)>,
+    /// Exact equivalent MEMORY lines named by Dream, checked again on filing.
+    pub(super) merge: Vec<String>,
 }
 
 /// A line of MEMORY to move into the document of a topic.
@@ -109,13 +115,11 @@ pub(super) async fn apply(
         .chain(moves.iter().map(|line| line.topic.as_str()))
         .map(lower)
         .collect();
-    let mut shelf = Shelf::open(tx, bot, topics, false).await?;
+    let patterns = facts.iter().any(|fact| fact.strength.is_some());
+    let mut shelf = Shelf::open(tx, bot, topics, false, patterns, sources).await?;
     if shelf.memory.stored.map(|(_, version)| version) != memory["version"].as_i64() {
         return Err(Fault::Conflict);
     }
-    shelf
-        .known
-        .extend(sources.iter().map(|source| (*source, true)));
     shelf.memory.sources.extend(sources);
     shelf.merge(facts, moves);
     shelf.finish(tx, bot, actor).await?;
@@ -177,7 +181,8 @@ async fn postpone(db: impl PgExecutor<'_>, bot: i64, delay: Duration) -> Result<
 /// `tx`, which a change of the switch writes too, so the switch cannot turn
 /// before `tx` ends.
 async fn tidy(pool: &PgPool, tx: &mut Transaction<'_, Postgres>, bot: i64) -> Result<bool, Fault> {
-    if !settings::learning(&mut **tx, bot).await?.memory {
+    let policy = settings::learning(&mut **tx, bot).await?;
+    if !policy.memory {
         return Ok(false);
     }
     let Some((source, device)) = newest(&mut **tx, bot).await? else {
@@ -189,7 +194,7 @@ async fn tidy(pool: &PgPool, tx: &mut Transaction<'_, Postgres>, bot: i64) -> Re
         memory: true,
     };
     authorize(pool, tx, bot, actor).await?;
-    let mut shelf = Shelf::open(tx, bot, Vec::new(), true).await?;
+    let mut shelf = Shelf::open(tx, bot, Vec::new(), true, policy.dream, &[]).await?;
     shelf.finish(tx, bot, actor).await
 }
 
@@ -203,6 +208,8 @@ struct Shelf {
     /// Cited cursors that are recorded sources of MEMORY, and whether
     /// another document may still cite them as its own sources.
     known: HashMap<i64, bool>,
+    /// Speaker of each Discord citation. A direct chat has no entry.
+    discord: HashMap<i64, String>,
 }
 
 impl Shelf {
@@ -216,6 +223,8 @@ impl Shelf {
         bot: i64,
         mut topics: Vec<String>,
         expired: bool,
+        decay: bool,
+        sources: &[i64],
     ) -> Result<Self, Fault> {
         type Row = (i64, i64, String, Vec<String>, bool, String);
         let (id, version, content, today): (i64, i64, String, String) = sqlx::query_as(
@@ -257,9 +266,11 @@ impl Shelf {
                      SELECT 1 FROM unnest(l.aliases) AS a WHERE lower(a) = n.name)) \
                  GROUP BY n.name \
                  UNION \
-                 (SELECT l.id FROM live l WHERE $3 AND NOT l.archive AND EXISTS (\
+                 (SELECT l.id FROM live l WHERE $3 AND NOT l.archive AND (EXISTS (\
                      SELECT 1 FROM regexp_matches(l.content, $4, 'g') AS m (hit) \
-                     WHERE m.hit[1] < $5) \
+                     WHERE m.hit[1] < $5) OR ($7 AND EXISTS (\
+                     SELECT 1 FROM croffle.dream_strength s WHERE s.bot_id = $1 \
+                     AND s.document_id = l.id AND croffle.dream_faded(s)))) \
                   ORDER BY l.id LIMIT $6)) \
              ORDER BY d.id FOR NO KEY UPDATE OF d",
         )
@@ -269,6 +280,7 @@ impl Shelf {
         .bind(r"\(until (\d{4}-\d{2}-\d{2})\) \(#")
         .bind(&today)
         .bind(SWEEP_TOPICS)
+        .bind(decay)
         .fetch_all(&mut **tx)
         .await?;
 
@@ -295,23 +307,38 @@ impl Shelf {
             .collect::<BTreeSet<i64>>()
             .into_iter()
             .collect();
-        let known: Vec<(i64, bool)> = sqlx::query_as(concat!(
-            "SELECT s.event_cursor, ",
+        let rows: Vec<(i64, bool, Option<String>)> = sqlx::query_as(concat!(
+            "SELECT e.cursor, ",
             reply!("e"),
-            " FROM croffle.document_sources s \
+            ", dt.sender FROM ( \
+                 SELECT event_cursor FROM croffle.document_sources \
+                 WHERE document_id = $1 AND event_cursor = ANY($2) \
+                 UNION SELECT unnest($3::bigint[])) s \
              JOIN croffle.events e ON e.cursor = s.event_cursor \
-             WHERE s.document_id = $1 AND s.event_cursor = ANY($2)",
+             LEFT JOIN croffle.discord_turns dt ON dt.reply_cursor = e.cursor",
         ))
         .bind(id)
         .bind(&cited)
+        .bind(sources)
         .fetch_all(&mut **tx)
         .await?;
-        Ok(Self {
+        let mut known = HashMap::with_capacity(rows.len());
+        let mut discord = HashMap::new();
+        for (source, citable, sender) in rows {
+            known.insert(source, citable);
+            if let Some(sender) = sender {
+                discord.insert(source, sender);
+            }
+        }
+        let mut shelf = Self {
             today,
             memory,
             pages,
-            known: known.into_iter().collect(),
-        })
+            known,
+            discord,
+        };
+        shelf.load_strength(tx, bot, decay).await?;
+        Ok(shelf)
     }
 
     /// Puts `facts` and `moves` where they belong.
@@ -323,6 +350,13 @@ impl Shelf {
                 continue;
             };
             let until = fact.until.as_deref().or(said.until);
+            if fact.replaces.is_none()
+                && until.is_none()
+                && said.cited.is_empty()
+                && self.pattern(fact)
+            {
+                continue;
+            }
             let line = |lead: &str| {
                 let until = until.map_or(String::new(), |until| format!(" (until {until})"));
                 format!("{lead}{}{until} {}", said.text, Citations(&fact.sources))
@@ -358,7 +392,7 @@ impl Shelf {
                     let gone = self
                         .memory
                         .retired(spot.at, Why::Replaced(fact.sources.clone()));
-                    self.memory.lines[spot.at] = new;
+                    self.memory.replace_auto(spot.at, new);
                     self.archive("MEMORY", vec![gone]);
                     continue;
                 }
@@ -374,11 +408,12 @@ impl Shelf {
             } else if let Some(topic) = topic {
                 let at = self.topic(topic);
                 let page = &mut self.pages[at];
-                page.insert(line("- "));
+                page.insert_auto(line("- "), strength::Experience::default());
                 page.sources.extend(&fact.sources);
                 page.point = page.point.max(fact.sources.iter().copied().max());
             } else {
-                self.memory.insert(line("- "));
+                self.memory
+                    .insert_auto(line("- "), strength::Experience::default());
             }
         }
         // A pointer is as new as the review that made it.
@@ -396,10 +431,10 @@ impl Shelf {
                 continue;
             };
             let cited = self.citable(&said.cited);
-            let filed = self.memory.take(spot.at);
+            let (filed, history) = self.memory.take(spot.at);
             let at = self.topic(topic);
             let page = &mut self.pages[at];
-            page.insert(filed);
+            page.insert_moved(filed, history);
             page.point = page.point.max(batch);
             page.sources.extend(cited);
         }
@@ -413,6 +448,7 @@ impl Shelf {
         bot: i64,
         actor: Actor,
     ) -> Result<bool, Fault> {
+        self.fade();
         let gone = self.memory.tidy(&self.known, &self.today);
         self.archive("MEMORY", gone);
         for at in 0..self.pages.len() {
@@ -433,6 +469,7 @@ impl Shelf {
         changed |= self.save(tx, bot, actor, Kind::Topic).await?;
         changed |= self.save(tx, bot, actor, Kind::Archive).await?;
         changed |= self.memory.save(tx, bot, actor).await?;
+        self.save_strength(tx, bot).await?;
         Ok(changed)
     }
 
@@ -522,8 +559,8 @@ impl Shelf {
             lines.push(self.memory.take(at));
         }
         let page = &mut self.pages[at_earlier];
-        for line in lines.into_iter().rev() {
-            page.insert(line);
+        for (line, history) in lines.into_iter().rev() {
+            page.insert_moved(line, history);
         }
         // Filed before under the same words: once is enough.
         let gone = page.tidy(&self.known, &self.today);
@@ -561,6 +598,7 @@ impl Shelf {
             let mut cited = note(&line).map_or_else(Vec::new, |said| self.citable(&said.cited));
             let why = match why {
                 Why::Expired => format!("Expired on {today}"),
+                Why::Faded => format!("Not reinforced or recalled in 90 days, archived on {today}"),
                 Why::Replaced(by) => {
                     cited.extend(self.citable(&by));
                     format!("Replaced on {today} by {}", Citations(&by))
@@ -631,6 +669,7 @@ enum Kind {
 /// Why a note no longer holds.
 enum Why {
     Expired,
+    Faded,
     /// By the note with these sources.
     Replaced(Vec<i64>),
 }
@@ -670,6 +709,8 @@ struct Page {
     sources: BTreeSet<i64>,
     /// Source to name when MEMORY should point here.
     point: Option<i64>,
+    /// Exact auto-written lines, with scores only for Dream patterns.
+    history: HashMap<Vec<u8>, strength::Experience>,
 }
 
 impl Page {
@@ -686,6 +727,7 @@ impl Page {
             linked: 0,
             sources: BTreeSet::new(),
             point: None,
+            history: HashMap::new(),
         }
     }
 
@@ -813,6 +855,7 @@ impl Page {
 
     fn remove(&mut self, at: usize) -> String {
         let line = self.lines.remove(at);
+        self.forget(&line);
         // The blank line that [`Self::insert`] put below it.
         if at == 0 && self.lines.first().is_some_and(String::is_empty) {
             self.lines.remove(0);
@@ -831,15 +874,16 @@ impl Page {
 
     /// The list item at `at`, taken out to stand elsewhere: with its
     /// heading, if any, in front of the text.
-    fn take(&mut self, at: usize) -> String {
+    fn take(&mut self, at: usize) -> (String, Option<strength::Experience>) {
         let heading = self.heading(at);
+        let history = self.experience(&self.lines[at]);
         let line = self.remove(at);
         match heading {
             Some(heading) => {
                 let (lead, text) = line.split_at(marker(&line));
-                format!("{lead}{heading}: {text}")
+                (format!("{lead}{heading}: {text}"), None)
             }
-            None => line,
+            None => (line, history),
         }
     }
 
@@ -943,7 +987,7 @@ impl Page {
     }
 
     /// Writes the page if needed; `true` when its content or links changed.
-    /// Sources beyond the newest [`MAX_SOURCES`] stay named in the text.
+    /// Carry long-lived notes' full provenance in bounded source-only writes.
     async fn save(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
@@ -955,13 +999,9 @@ impl Page {
         if !changed && self.sources.is_empty() {
             return Ok(false);
         }
-        let sources: Vec<i64> = self
-            .sources
-            .iter()
-            .rev()
-            .take(MAX_SOURCES)
-            .copied()
-            .collect();
+        let all: Vec<i64> = self.sources.iter().rev().copied().collect();
+        let mut groups = all.chunks(MAX_SOURCES);
+        let sources = groups.next().unwrap_or_default();
         let request = match (self.stored, self.kind) {
             (Some((id, version)), Kind::Memory) => json!({
                 "op": "edit", "id": id, "version": version, "content": content,
@@ -987,6 +1027,11 @@ impl Page {
         };
         let document = review_write(tx, bot, actor, request).await?;
         self.stored = document["id"].as_i64().zip(document["version"].as_i64());
+        for group in groups {
+            let (id, version) = self.stored.ok_or(Fault::Unavailable)?;
+            let add = json!({"op":"edit", "id":id, "version":version, "sources":group});
+            review_write(tx, bot, actor, add).await?;
+        }
         self.content = content;
         self.linked = self.links.len();
         self.sources.clear();
@@ -1053,6 +1098,21 @@ fn note(line: &str) -> Option<Note<'_>> {
         until: until.map(|(_, until)| until),
         cited,
     })
+}
+
+/// A possible target still needs an exact MEMORY match, the right speaker
+/// and a safe Markdown shape. Merges additionally require engine provenance.
+pub(super) fn dream_target(line: &str, merge: bool) -> Option<(&str, Option<i64>)> {
+    let said = note(line)?;
+    if indented(line)
+        || said.text.starts_with('#')
+        || said.text.contains("(doc ")
+        || said.cited.iter().any(|&source| source <= 0)
+        || (merge && (said.cited.is_empty() || said.until.is_some()))
+    {
+        return None;
+    }
+    Some((said.text, said.cited.into_iter().max()))
 }
 
 /// `text` without the citation at its end, and the cursors that names.
@@ -1184,26 +1244,29 @@ mod tests {
 
     /// A shelf on 2026-12-22 with this MEMORY (document 1), whose sources
     /// are the cursors 1 to 99.
-    fn shelf(memory: &str) -> Shelf {
+    pub(super) fn shelf(memory: &str) -> Shelf {
         Shelf {
             today: "2026-12-22".to_owned(),
             memory: Page::stored(Kind::Memory, (1, 1), memory.to_owned()),
             pages: Vec::new(),
             known: (1..100).map(|cursor| (cursor, true)).collect(),
+            discord: HashMap::new(),
         }
     }
 
-    fn fact(source: i64, text: &str) -> Fact {
+    pub(super) fn fact(source: i64, text: &str) -> Fact {
         Fact {
             sources: vec![source],
             text: text.to_owned(),
             topic: None,
             until: None,
             replaces: None,
+            strength: None,
+            merge: Vec::new(),
         }
     }
 
-    fn page(shelf: &Shelf, title: &str) -> String {
+    pub(super) fn page(shelf: &Shelf, title: &str) -> String {
         shelf
             .pages
             .iter()

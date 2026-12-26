@@ -196,7 +196,7 @@ async fn remember(env: &Env, memory: bool, steps: i64) {
         "/api/ai/learning",
         &json!({"bot_id": env.bot, "learning": {
             "memory": memory, "skills": true, "skill_steps": steps, "auto_enable": true,
-            "dream": true, "dream_hour": 3,
+            "dream": true, "dream_hour": 3, "dream_zone": "UTC",
         }}),
     )
     .await

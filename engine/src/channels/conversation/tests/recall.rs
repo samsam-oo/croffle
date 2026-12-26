@@ -107,7 +107,7 @@ async fn learn(live: &Live, memory: bool) {
     let key = settings::learning_key(live.c.config.owner);
     let value = json!({
         "memory": memory, "skills": true, "skill_steps": 10, "auto_enable": true,
-        "dream": true, "dream_hour": 3,
+        "dream": true, "dream_hour": 3, "dream_zone": "UTC",
     });
     let mut tx = live.db.pool.begin().await.expect("begin");
     settings::put(&mut tx, live.c.sponsor, &key, &value, false)

@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-26
 - Deciders: project owner
+- Superseded in part by [0164](0164-dream-evidence-and-ideas.md)
+  (proposed): timing and retries, comparing episodes, earlier evidence,
+  related topics, merging and retiring notes, and paired actions on ideas.
 - Owner-endorsed direction: each bot independently looks across chats at
   night, not just summarizing them. It looks for recurring patterns, changes
   to what it remembers, and ideas to offer the user.

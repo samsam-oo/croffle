@@ -192,18 +192,23 @@ pub(super) async fn execute(
     }
 }
 
+/// A disabled skill, whether drafted in a chat or by a paired device.
+pub(crate) fn draft(name: &str, description: &str, body: &str) -> Result<Value, Fault> {
+    let title = title(name)?;
+    summary(description)?;
+    content(body)?;
+    Ok(json!({
+        "op": "create",
+        "title": title,
+        "summary": description,
+        "content": body,
+        "metadata": {"kind": "skill"},
+    }))
+}
+
 async fn create(context: &super::Context<'_>, request: Create) -> Result<Value, Fault> {
-    let title = title(&request.title)?;
-    summary(&request.summary)?;
-    content(&request.content)?;
     let document = context
-        .document(json!({
-            "op": "create",
-            "title": title,
-            "summary": request.summary,
-            "content": request.content,
-            "metadata": {"kind": "skill"},
-        }))
+        .document(draft(&request.title, &request.summary, &request.content)?)
         .await?;
     let id = document
         .get("id")

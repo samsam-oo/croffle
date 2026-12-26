@@ -65,7 +65,8 @@ const NAMES: Readonly<Record<string, string>> = {
 const LEARNING: Readonly<Record<string, string>> = {
   memory: "Learn memories",
   dream: "Dream",
-  dream_hour: "Dream hour (UTC)",
+  dream_hour: "Dream hour",
+  dream_zone: "Dream time zone",
   skills: "Learn skills",
   skill_steps: "Tool steps before a skill review",
   auto_enable: "Turn on new skills",

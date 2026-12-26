@@ -221,24 +221,31 @@ A browser for the bots is another opt-in overlay,
 a direct chat or a [conversation in
 Discord](docs/channels.md#what-the-bot-learns-from-discord) goes quiet, or
 after six turns, the engine asks the bot's AI
-account what to remember. Once a day from 03:00 UTC, **Dream** can also
-compare separate chats with the same person, update notes and show ideas
-in bot settings for 24 hours. It does not act on ideas. After ten successful
-tool steps in a chat, the engine asks whether they make a reusable skill.
-A new skill applies at once, without anyone having read it. All three
-reviews default to on. Under Settings → Bot settings → the bot →
-"Automatic learning", turn reviews off, change the Dream hour (UTC),
-choose after how many steps to look for a skill, or keep new
-skills disabled until you have them enabled. If the bot's "Skills" approval
-is Manual, they always wait. See
-[Automatic learning](docs/documents.md#automatic-learning).
+account what to remember. After ten successful tool steps in a chat,
+the engine asks whether they make a reusable skill. A new learned skill
+applies at once unless you turn that off or set "Skills" approval to Manual.
+
+[Dream](docs/documents.md#dream) compares separate conversations with the
+same speaker, even in one long chat. It can update notes and offer ideas
+for 24 hours. Each bot runs when idle from 03:00 UTC by default, with up
+to two retries a day. Under Settings → Bot settings → the bot →
+"Automatic learning", choose the hour and time zone, change the skill
+threshold or turn off any review. All three reviews default to on.
+
+An [idea](docs/documents.md#ideas) does nothing on its own. Put it off for
+an hour, dismiss it, or edit and confirm a disabled skill draft or a
+recurring AI prompt. Check the prompt, times and zone before confirming:
+it will run in the bot's primary direct chat and can use tools under that
+bot's usual approvals.
 
 Upgrading: `CROFFLE_IDLE_REVIEW`, `CROFFLE_SKILL_REVIEW`, and
 `CROFFLE_SKILL_REVIEW_STEPS` no longer do anything. If you had turned
 learning off, turn it off again for each bot
 ([details](docs/documents.md#upgrading)). If you already use per-bot settings,
-those choices stay. With memory learning on, the first Dream can revisit
-up to seven days of eligible chat, including Discord.
+those choices stay, including the Dream hour in UTC until you choose
+another zone. With memory learning on, the first Dream can revisit up to
+seven days of eligible chat, including Discord. Later reviews can reuse
+up to 30 days of eligible exchanges as evidence.
 
 **Approvals are off by default.** Unless you change a bot's approvals,
 the engine runs what used to wait for an "Approval needed" card at

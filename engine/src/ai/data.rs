@@ -101,13 +101,14 @@
 //!   the bot's next gated action on; pending approvals stay pending.
 //! - `GET /api/ai/learning` answers `{"bots":[{"bot_id":n,"learning":
 //!   {"memory":true,"skills":true,"skill_steps":10,"auto_enable":true,
-//!   "dream":true,"dream_hour":3}}]}`,
+//!   "dream":true,"dream_hour":3,"dream_zone":"UTC"}}]}`,
 //!   every bot in ID order with its stored `bot.<id>.learning` (see
 //!   [`settings::Learning`]), else these defaults. A stored value that is not
 //!   valid is `unavailable`.
 //! - `POST /api/ai/learning` `{"bot_id":n,"learning":{…}}` stores an
-//!   existing bot's choice, all six fields required, `skill_steps` an integer
-//!   from 3 to 100 and `dream_hour` an integer from 0 to 23 UTC. It answers
+//!   existing bot's choice, all seven fields required, `skill_steps` an integer
+//!   from 3 to 100 and `dream_hour` an integer from 0 to 23 in the IANA time
+//!   zone `dream_zone`. It answers
 //!   `{"ok":true}`; anything else is `invalid`. Turning a review off also
 //!   stops it from writing and excludes turns before it is on again. Dream
 //!   needs both `memory` and `dream`.
@@ -115,6 +116,8 @@
 //!   "expires_at_ms":n}]}` for bots with unexpired ideas, in ID order.
 //!   Expiry is Unix time in milliseconds. Only paired devices can read
 //!   ideas; `/manage` has no operation for them.
+//! - `POST /api/ai/dreams` acts on one visible idea by its `bot_id`, exact
+//!   `idea` and `expires_at_ms`. See [`ideas`] for the paired device actions.
 //! - `GET /api/ai/permissions` answers `{"bots":[{"bot_id":n,"permissions":
 //!   {"manage":false}}]}`, every bot in ID order with its stored
 //!   `bot.<id>.permissions` (see [`settings::Permissions`]), else nothing
@@ -131,6 +134,8 @@
 //! untouched seeded default without a provider to the signed-in provider,
 //! once: every later sign-in, and a first one that did not switch, leaves
 //! the settings alone.
+
+pub(crate) mod ideas;
 
 use std::collections::HashSet;
 
@@ -825,9 +830,7 @@ pub(crate) async fn dreams(State(state): State<AppState>, headers: HeaderMap) ->
     let listed = async {
         device(&state, &headers).await?;
         let bots = sqlx::query_as(
-            "SELECT bot_id, ideas, floor(extract(epoch FROM ideas_until) * 1000)::bigint AS expires_at_ms \
-             FROM croffle.dream_reviews \
-             WHERE ideas_until > now() AND cardinality(ideas) > 0 ORDER BY bot_id",
+            "SELECT bot_id, ideas, expires_at_ms FROM croffle.current_dream_ideas ORDER BY bot_id",
         )
         .fetch_all(&state.pool)
         .await?;

@@ -59,7 +59,8 @@
 //! either way restarts the affected reviews at the `settings_changed` event
 //! of the change, in the same transaction: a running review can no longer
 //! commit, and what was said until then is never reviewed. Dream depends on
-//! both `memory` and `dream`; changing just the hour keeps its progress.
+//! both `memory` and `dream`; changing just the hour or time zone keeps
+//! its progress and the current day's attempt budget.
 //!
 //! How often a bot asks ([`Asking`]) is read when a turn starts, so a change
 //! applies from the bot's next turn on. It only guides the model and never
@@ -125,8 +126,8 @@ const MAX_HELPER_BYTES: usize = 256;
 /// Largest stored `bot.<id>.approvals`, in bytes: nine fields of the
 /// longest mode fit with room to spare.
 const MAX_APPROVALS_BYTES: usize = 256;
-/// Largest stored `bot.<id>.learning`, in bytes.
-const MAX_LEARNING_BYTES: usize = 128;
+/// Largest stored `bot.<id>.learning`, in bytes, including the IANA zone.
+const MAX_LEARNING_BYTES: usize = 256;
 /// Largest stored `bot.<id>.permissions`, in bytes.
 const MAX_PERMISSIONS_BYTES: usize = 64;
 /// The [`Learning::skill_steps`] that may be set.
@@ -357,7 +358,7 @@ pub struct Approvals {
 
 /// What one bot learns on its own from its direct chats and from what people
 /// ask it on Discord, stored under [`learning_key`]. Every field is required.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Learning {
     /// Whether it files confirmed facts in MEMORY and topic documents and
@@ -373,13 +374,15 @@ pub struct Learning {
     pub auto_enable: bool,
     /// Whether Dream compares chats while memory learning is on.
     pub dream: bool,
-    /// First hour of the UTC day when Dream may run (0 to 23).
+    /// First hour of the local day when Dream may run (0 to 23).
     pub dream_hour: i64,
+    /// IANA time zone for the day and hour, UTC until explicitly changed.
+    pub dream_zone: String,
 }
 
 impl Learning {
     /// Dream reviews only turns eligible for automatic memory learning.
-    pub fn dream_enabled(self) -> bool {
+    pub fn dream_enabled(&self) -> bool {
         self.memory && self.dream
     }
 }
@@ -393,6 +396,7 @@ impl Default for Learning {
             auto_enable: true,
             dream: true,
             dream_hour: 3,
+            dream_zone: "UTC".to_owned(),
         }
     }
 }
@@ -853,7 +857,10 @@ fn typed_learning(value: &Value) -> Result<Learning, Fault> {
         return Err(Fault::Invalid);
     }
     let learning: Learning = typed(value)?;
-    if !SKILL_STEPS.contains(&learning.skill_steps) || !(0..=23).contains(&learning.dream_hour) {
+    if !SKILL_STEPS.contains(&learning.skill_steps)
+        || !(0..=23).contains(&learning.dream_hour)
+        || learning.dream_zone.parse::<chrono_tz::Tz>().is_err()
+    {
         return Err(Fault::Invalid);
     }
     Ok(learning)
@@ -1002,13 +1009,13 @@ pub async fn put(
     Ok(written)
 }
 
-/// The reviews of `bot` that a change of its [`Learning`] switches, on or
-/// off, and that therefore start over.
+/// Reviews that restart on a switch, and any change of Dream's local clock.
 struct Restart {
     bot: i64,
     memory: bool,
     dream: bool,
     skills: bool,
+    zone_change: Option<(String, String)>,
 }
 
 impl Restart {
@@ -1020,14 +1027,26 @@ impl Restart {
         new: &Value,
     ) -> Result<Self, Fault> {
         let new: Learning = typed(new)?;
+        // PostgreSQL's zone database can differ from chrono-tz's. Dream
+        // uses the database clock, so the exact name must work in both.
+        let known: bool = sqlx::query_scalar("SELECT croffle.schedule_zone($1)")
+            .bind(&new.dream_zone)
+            .fetch_one(&mut **tx)
+            .await?;
+        if !known {
+            return Err(Fault::Invalid);
+        }
         let stored = current(tx, &learning_key(bot)).await?;
         let old = effective_learning(stored.map(|(value, _)| value)).ok();
-        let memory = old.is_none_or(|old| old.memory != new.memory);
+        let memory = old.as_ref().is_none_or(|old| old.memory != new.memory);
         Ok(Self {
             bot,
             memory,
-            dream: memory || old.is_some_and(|old| old.dream != new.dream),
-            skills: old.is_none_or(|old| old.skills != new.skills),
+            dream: memory || old.as_ref().is_some_and(|old| old.dream != new.dream),
+            skills: old.as_ref().is_none_or(|old| old.skills != new.skills),
+            zone_change: old
+                .filter(|old| old.dream_zone != new.dream_zone)
+                .map(|old| (old.dream_zone, new.dream_zone)),
         })
     }
 
@@ -1046,13 +1065,30 @@ impl Restart {
             .await?;
         }
         if self.dream {
-            // Clear the claim and ideas, but keep the day even across off/on.
+            // Cancel outstanding retries as well as the claim. An off/on
+            // cycle cannot spend an already reserved day again.
             sqlx::query(
                 "INSERT INTO croffle.dream_reviews (bot_id) VALUES ($1) \
                  ON CONFLICT (bot_id) DO UPDATE \
-                 SET claim = NULL, claim_expires = NULL, ideas = '{}', ideas_until = NULL",
+                 SET claim = NULL, claim_expires = NULL, retry_at = NULL, \
+                     window_start_ms = NULL, ideas = '{}', ideas_until = NULL",
             )
             .bind(self.bot)
+            .execute(&mut **tx)
+            .await?;
+        }
+        if let Some((from, to)) = &self.zone_change {
+            // Today remains today and a past reservation remains past, even
+            // across the date line. A running review keeps its lease.
+            sqlx::query(
+                "UPDATE croffle.dream_reviews SET last_day = last_day + \
+                    ((statement_timestamp() AT TIME ZONE $3)::date - \
+                     (statement_timestamp() AT TIME ZONE $2)::date) \
+                 WHERE bot_id = $1 AND last_day IS NOT NULL",
+            )
+            .bind(self.bot)
+            .bind(from)
+            .bind(to)
             .execute(&mut **tx)
             .await?;
         }

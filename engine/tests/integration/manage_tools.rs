@@ -769,7 +769,7 @@ async fn learning_is_read_and_changed_for_one_bot_once_approved() {
     };
     let defaults = json!({
         "memory": true, "skills": true, "skill_steps": 10, "auto_enable": true,
-        "dream": true, "dream_hour": 3,
+        "dream": true, "dream_hour": 3, "dream_zone": "UTC",
     });
     let get = json!({ "op": "learning" });
     let listed = run(&setup, &get).await;
@@ -778,7 +778,7 @@ async fn learning_is_read_and_changed_for_one_bot_once_approved() {
 
     let chosen = json!({
         "memory": false, "skills": true, "skill_steps": 25, "auto_enable": false,
-        "dream": false, "dream_hour": 0,
+        "dream": false, "dream_hour": 0, "dream_zone": "Asia/Seoul",
     });
     let set = |learning: &Value| json!({ "op": "set_learning", "body": { "bot_id": alpha, "learning": learning } });
     let asked = Asked::new(&setup, &set(&chosen)).await;

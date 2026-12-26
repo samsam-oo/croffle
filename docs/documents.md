@@ -22,7 +22,8 @@
   [ADR 0090](adr/0090-capture-consolidation-and-skill-learning.md), with
   their settings per bot in
   [ADR 0109](adr/0109-automatic-learning-on-by-default-and-set-per-bot.md),
-  for Dream in [ADR 0160](adr/0160-nightly-dream.md),
+  for Dream in [ADR 0160](adr/0160-nightly-dream.md) and
+  [ADR 0164](adr/0164-dream-evidence-and-ideas.md),
   for `/ask` in [ADR 0116](adr/0116-the-ai-asks-the-user-with-ask.md),
   and for `/manage` in
   [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md), with its
@@ -763,7 +764,8 @@ paged `content` and `updated_at`.
   skill, an old version, or a draft is never an instruction.
   [Skill Learning](#skill-learning) adds skills too. Only those may
   [become active by themselves](#when-a-learned-skill-becomes-active); one
-  that the agent creates stays disabled until it is enabled.
+  the agent creates or the user saves from a [Dream idea](#ideas) stays
+  disabled until enabled.
 - **Enable.** `version` must be the current one (`conflict`). An empty
   summary or body is `invalid`, and a summary over 512 bytes or a body
   over 8 KiB is `limited`; both are possible for a skill made with
@@ -850,7 +852,7 @@ without contacting it. Nothing is cached, granted, or run.
 
 ### Agent tool `/schedule`
 
-A schedule belongs to the turn's own chat (bot and session) and is
+A schedule made with this tool belongs to the turn's own chat and is
 either a **reminder**, whose text is a note that later wakes the bot
 there for a [check-back](#delivery) turn, or a **prompt**, whose text
 later starts a normal AI turn there. Schedules are stored in
@@ -1090,9 +1092,8 @@ To check or stop schedules without the AI, an active device sends
 `POST /api/documents` with a 1 KiB body limit. Answers have the tool's
 shapes, `wake` included; an unknown `session_id` or field is `invalid`
 (`400`), and the other faults map to their usual status codes. There is
-no `create` or `upgrade`;
-schedules are only made through `/schedule create` (approved by a device
-in manual mode, recorded as approved by the turn's device in auto mode).
+no `create` or `upgrade` here. Use `/schedule create` in chat. A paired
+device can also confirm a recurring prompt from a [Dream idea](#ideas).
 
 ### Agent tool `/bots`
 
@@ -1929,7 +1930,7 @@ are `invalid`, and so is a request that contains a credential.
 | `set_ai` | `bot_id`, `steps` | `POST /api/ai/settings` |
 | `helper`, `set_helper` | none; `account_id`, `model` | `GET`, `POST /api/ai/helper` |
 | `approvals`, `set_approvals` | none; `bot_id`, `approvals` with all nine categories | `GET`, `POST /api/ai/approvals` |
-| `learning`, `set_learning` | none; `bot_id`, `learning` with all six [settings](#settings), not Dream ideas | `GET`, `POST /api/ai/learning` |
+| `learning`, `set_learning` | none; `bot_id`, `learning` with all seven [settings](#settings), not Dream ideas | `GET`, `POST /api/ai/learning` |
 | `mcp` | none | `GET /api/mcp` |
 | `mcp_node` (`id`) | none | `GET /api/mcp/nodes/{id}` |
 | `change_mcp` | `op` `add`, `assign`, `remove` | `POST /api/mcp` |
@@ -1950,7 +1951,7 @@ The fields, limits, and faults of each route are in the
 /manage {"op":"change_mcp","body":{"op":"add","name":"Docs","url":"https://mcp.example.com/mcp","bot_ids":[3]}}
 /manage {"op":"change_mcp","body":{"op":"add","name":"Files","node_id":7,"stdio":{"command":"npx","args":["-y","<PACKAGE>"]},"bot_ids":[3]}}
 /manage {"op":"node_name","id":7,"body":{"name":"Living room"}}
-/manage {"op":"set_learning","body":{"bot_id":3,"learning":{"memory":true,"dream":true,"dream_hour":3,"skills":true,"skill_steps":10,"auto_enable":false}}}
+/manage {"op":"set_learning","body":{"bot_id":3,"learning":{"memory":true,"dream":true,"dream_hour":3,"dream_zone":"Asia/Seoul","skills":true,"skill_steps":10,"auto_enable":false}}}
 /manage {"op":"login","body":{"account_id":2,"action":"start"}}
 /manage {"op":"local","body":{"op":"theme","theme":"dark"}}
 ```
@@ -2163,15 +2164,16 @@ Besides what the agent saves during a chat, the engine keeps things on its
 own while a bot is quiet
 ([ADR 0090](adr/0090-capture-consolidation-and-skill-learning.md),
 [ADR 0109](adr/0109-automatic-learning-on-by-default-and-set-per-bot.md),
-[ADR 0144](adr/0144-discord-learning-without-account-linking.md), and
-[ADR 0160](adr/0160-nightly-dream.md),
+[ADR 0144](adr/0144-discord-learning-without-account-linking.md),
+[ADR 0160](adr/0160-nightly-dream.md) and
+[ADR 0164](adr/0164-dream-evidence-and-ideas.md),
 proposed). All of it is on by default and can be [set for each
 bot](#settings):
 
 | Review | When | Result |
 |---|---|---|
 | [Capture](#capture) | 2 quiet minutes or 6 waiting turns | Confirmed facts in MEMORY and topic documents |
-| [Dream](#dream) | Daily from 03:00 UTC by default | Patterns across chats, corrections to MEMORY and temporary ideas |
+| [Dream](#dream) | Daily from 03:00 UTC by default | Patterns across episodes, corrections to MEMORY and temporary ideas |
 | Consolidation (no model call) | After filing and hourly | Sorts MEMORY, topic documents and the archive |
 | [Skill Learning](#skill-learning) | After 10 successful tool steps in a chat | At most one reusable skill, which may [become active by itself](#when-a-learned-skill-becomes-active) |
 
@@ -2218,8 +2220,8 @@ the same transaction that the review is still on for this bot, that the
 device behind the newest reply is active, that no direct chat of the bot is
 answering, that no newer reply came, and that each document is still at the
 version that was read. Otherwise it writes nothing; unless the review was
-turned off meanwhile, it tries again later. For Dream that means another
-UTC day. For the others, if a newer reply came or a direct
+turned off meanwhile, it tries again later. Dream has a [daily limit](#dream).
+For the others, if a newer reply came or a direct
 chat is answering, that is after 15 minutes, with another model call, and does
 not count as a failure. So a bot that is busy all the time, also in Discord,
 may learn late. Each change is a normal
@@ -2287,44 +2289,87 @@ writes.
 
 ### Dream
 
-Dream compares separate chats rather than summarizing the latest one.
-At startup and every ten minutes, the engine looks for idle bots at or
-past their chosen UTC hour. A bot needs at least two eligible chats with
-one speaker. Direct chats count together; each Discord sender counts
-separately. Two turns in the same chat are not enough.
+Dream compares **episodes** for the same speaker. A new episode starts
+in another chat, on a new request date in the bot's Dream time zone or
+after at least six hours between a reply and the next request. Monday's
+and Tuesday's conversations in one chat can show a recurring preference.
+Direct chats count as one speaker; each Discord ID counts separately,
+even in the same channel.
 
-- **Input.** The first review looks back up to seven days, never before
-  memory learning began. Later reviews use replies after Dream's own
-  position, independent of Capture. The bot's AI gets recent exchanges
-  from at most 20 chats, marked with chat, speaker and reply ID, plus
-  MEMORY and up to 20 topic titles. Per chat: up to four recent turns
-  (1,500 bytes of user text and 500 of reply per turn), 4,000 bytes per
-  chat, 40,000 total. The engine may shorten the sample to fit.
-- **Evidence.** Each pattern or idea needs exact quotes from the user's
-  messages in at least two different chats with the same speaker. Dream
-  can file up to six patterns with model confidence from 0.7 to 1, in
-  MEMORY or under a topic. It can correct up to five outdated notes, each
-  naming the exact MEMORY line and citing at least one explicit change
-  from that speaker. Notes keep the cited replies as sources. Neither
-  quotes nor confidence prove that the model's inference is right.
-- **Timing.** A busy bot or one without a qualifying pair can still run
-  later that day. Starting a review spends that UTC day's attempt, even
-  on failure or restart. A failed or stale review leaves the position
-  unchanged. Success, even `NO_CHANGE`, advances to the newest eligible
-  reply, so omitted turns are not a backlog.
-- **Ideas.** The latest successful review replaces the previous list.
-  Up to three plain-text suggestions appear under "Automatic learning"
-  for 24 hours. No notification, task or memory is made from an idea.
+- **When.** At startup and every ten minutes the engine looks for idle
+  bots at or past their chosen hour. A busy bot or one without a qualifying
+  pair can still run later. With a pair, the engine reserves one of three
+  attempts for that local day. One success, even `NO_CHANGE`, ends the
+  day's work. Failed and stale reviews leave progress unchanged and wait
+  15, then 30 minutes before retrying. A crash still costs an attempt.
+  The 15-minute lease covers lookup and model calls together.
+- **Selection.** Start with up to seven days, never before learning
+  began. Take fresh eligible replies oldest first, independently of
+  Capture. Per speaker, compare up to 32 earlier turns from the last
+  30 days within the learning window. Include at most one, preferring
+  shared user words, then recency. A previously reviewed turn never
+  counts as fresh again. If a long episode fills its share, a later
+  episode can supply a comparison without skipping intervening turns.
+  Only success advances the position, and not past work that overflowed.
+- **Limits.** Up to 20 episodes, four turns and 4,000 bytes per episode,
+  1,500 bytes of user text and 500 of reply per turn, 40,000 bytes of
+  exchanges in all. To fit the prompt, the engine can shorten text,
+  omit titles and excerpts and trim MEMORY at line boundaries, without
+  dropping selected turns.
+- **Context.** The bot's AI also gets MEMORY, up to 20 topic titles
+  and up to four related titles with excerpts of up to 240 characters
+  each. A hybrid search uses up to 16 distinct words (512 characters)
+  from fresh user messages. Without a keyword match, a topic needs at
+  least 0.8 cosine similarity. Without [local embeddings](#embedding-service),
+  only keywords count. Only this bot's active, automatically learned
+  topic documents qualify. Neither those documents, MEMORY nor assistant
+  replies count as evidence. No SOUL, USER, skills or tools.
+- **Evidence.** Each pattern or idea needs exact user quotes from at
+  least two episodes of one speaker, including a fresh turn. Up to five
+  turns can support one item. New numbers, paths and URLs must appear
+  in fresh quotes. The model judges meaning, not the engine.
+- **Corrections.** Up to five `outdated` items can replace an exact
+  MEMORY bullet, even a manual one, for an explicit change by that
+  speaker. Only fresh quotes newer than the old citations count. The
+  correction must introduce at least one word, and every new word must
+  appear in the newest cited quote. The newest valid correction takes
+  precedence over a merge.
+- **Patterns.** Up to six `learned` patterns go to MEMORY or a topic.
+  A pattern without a topic can name up to five equivalent MEMORY lines
+  in `merge` instead of filing a near-duplicate. It must keep concrete
+  details. Only exact, standalone, cited bullets of the same
+  speaker that the engine can trace to its own writes qualify. No manual
+  lines, headings, links or dated notes. The replacement keeps the union
+  of sources and [Consolidation](#consolidation) archives the old wording.
 
-`GET /api/ai/dreams` needs a paired device key. It returns only bots with
-unexpired ideas, in bot ID order. `expires_at_ms` is Unix time in milliseconds:
+#### Ideas
 
 ```json
 {"bots":[{"bot_id":3,"ideas":["Compare the two release checklists."],"expires_at_ms":1798765200000}]}
 ```
 
-There is no `/manage` read for ideas: untrusted suggestions stay out of
-agent prompts. The switch and hour are ordinary [settings](#settings).
+Both reading and acting require an active device paired to this account.
+`/manage` covers [settings](#settings), not ideas. `POST /api/ai/dreams`
+takes a JSON object (up to 64 KiB) with `bot_id`, `idea` (exact text),
+`expires_at_ms` from the read and `op`:
+
+| Choice | `op` | Additional fields and effect |
+|---|---|---|
+| Later | `later` | Hide for one hour, only with at least 75 minutes left. Does not extend the lifetime. |
+| Don’t suggest again | `dismiss` | Suppress the same text for this bot, ignoring case and spacing, including in future reviews. |
+| Create automation | `schedule` | Write `text` (AI prompt, 1 to 2048 bytes). Check `cron` ([five fields](#cron-expressions), initially 09:00 on weekdays) and `zone` (initially the bot's Dream zone), then choose "Confirm automation". |
+| Save skill draft | `skill` | Supply `title` and `summary`, review the idea in `content` ([skill limits](#agent-tool-skill)), then choose "Save disabled draft". |
+
+Opening a form or cancelling creates nothing. The final schedule request
+**is the approval**, even with "Schedules" on Manual. It records the exact
+recurring prompt and timing for the confirming device in this bot's primary
+direct chat. Normal [delivery, tool approvals and revocation](#delivery)
+apply. Each run can cost a model call. The draft stays disabled even with
+"Turn on new skills" and Auto; enabling it is a separate action.
+
+Success returns `{"ok":true}`, with a numeric `id` for a schedule or skill.
+Refresh after acting: an expired, hidden or already used idea or a stale
+expiry cannot authorize another action (`409`).
 
 ### Consolidation
 
@@ -2366,9 +2411,20 @@ direct chat is answering, it tries again 15 minutes later.
   moved or archived word for word. A line that the agent wrote with such a
   valid reference counts as a note. Headings and longer paragraphs never
   change.
-- **What it cannot do.** Notes that say the same in other words stay side
-  by side. Contradictions are noticed only for MEMORY lines a review sees,
-  not inside topic documents.
+- **Dream strength.** A Dream pattern carries model `confidence` (0.7
+  to 1) and optional `importance` (0 to 1, default 0.5). Equivalent notes
+  keep the higher scores. New cited evidence, even from Capture, reinforces
+  a pattern once per review. Reusing a source does not. With Dream and
+  memory learning on, a targeted `/doc` read of a current note or a search
+  snippet that directly matches it records a recall. Loading MEMORY,
+  listing documents, semantic neighbours and background searches do not.
+- **Aging.** When filing Dream patterns and hourly while both Dream and
+  memory learning are on, Consolidation can archive a pattern after 90
+  days only if confidence is below 0.85 **and** importance below 0.5,
+  with no reinforcement or recall. This rule never ages out manual or
+  Capture-only notes. Expiry and explicit replacements still apply separately.
+- **Limits.** Without a Dream proposal, different wordings can stay side
+  by side. Dream corrects MEMORY lines, not the contents of topic documents.
 
 ### Skill Learning
 
@@ -2450,15 +2506,17 @@ applies at once, without a restart.
 | In the app | Field | Default | Effect |
 |---|---|---|---|
 | Learn memories | `memory` | on | Capture and Consolidation, also required for Dream |
-| Dream | `dream` | on | Nightly review across chats |
-| Dream hour (UTC) | `dream_hour` | 3 | Earliest hour for Dream, 0 to 23 |
+| Dream | `dream` | on | Nightly review across episodes |
+| Dream hour | `dream_hour` | 3 | Earliest local hour, 0 to 23 |
+| Dream time zone | `dream_zone` | `UTC` | IANA name, for example `Asia/Seoul` |
 | Learn skills | `skills` | on | Skill Learning, whatever the first says |
 | Tool steps before a skill review | `skill_steps` | 10 | Successful tool steps in a chat before a review, 3 to 100 |
 | Turn on new skills | `auto_enable` | on | [Above](#when-a-learned-skill-becomes-active) |
 
-Turning off "Learn memories" disables both Dream controls but keeps their
-values. With Dream off, its hour is disabled. Reopen the page to fetch
-fresh ideas.
+"Use my local time" saves this device's current zone for the bot; it
+does not follow the device when you travel. Turning off "Learn memories"
+disables Dream without losing its settings. With Dream off, its hour and
+zone are disabled.
 
 The last two matter only while Skill Learning is on. While it is off, the app
 hides them, and they keep their values. The 2 minutes and the 6 turns of
@@ -2470,9 +2528,11 @@ Capture are fixed.
 - **Turned on again,** it starts from there. A turn whose message was sent
   before is never reviewed, even if its reply ended later. The same goes for
   turns that were still waiting when it was turned off.
-- **Changing `memory` or `dream`** clears ideas and restarts Dream at
-  that change. Changing the hour alone keeps its position. Neither gives
-  a bot another attempt on the same UTC day.
+- **Changing `memory` or `dream`** clears current ideas, cancels pending
+  reviews and retries, and restarts Dream at that change. Earlier exchanges
+  cannot return as evidence. Changing only the hour or zone keeps progress,
+  ideas and reservations. Today's usage carries over to today in the new
+  zone; changing settings does not grant an extra run.
 - **Other changes,** to the number of steps or to `auto_enable`, keep the
   steps counted so far.
 - **What is there stays.** Turning learning off deletes no note, document,
@@ -2483,12 +2543,13 @@ Capture are fixed.
 `POST /api/ai/learning` stores those of one bot and answers `{"ok":true}`:
 
 ```json
-{"bots":[{"bot_id":3,"learning":{"memory":true,"dream":true,"dream_hour":3,"skills":true,"skill_steps":10,"auto_enable":true}}]}
-{"bot_id":3,"learning":{"memory":true,"dream":true,"dream_hour":3,"skills":false,"skill_steps":10,"auto_enable":true}}
+{"bots":[{"bot_id":3,"learning":{"memory":true,"dream":true,"dream_hour":3,"dream_zone":"UTC","skills":true,"skill_steps":10,"auto_enable":true}}]}
+{"bot_id":3,"learning":{"memory":true,"dream":true,"dream_hour":3,"dream_zone":"Asia/Seoul","skills":false,"skill_steps":10,"auto_enable":true}}
 ```
 
-All six fields are required. A missing or unknown field, a wrong type,
-a fractional or out-of-range number, or an unknown bot is
+All seven fields are required. Use the exact spelling of a zone known
+to both PostgreSQL and the engine. A missing or unknown field, a wrong type,
+an unknown zone, a fractional or out-of-range number, or an unknown bot is
 `invalid` and changes nothing. If a stored value cannot be read, that bot
 does not learn, and `GET` answers `unavailable`. Both need a device key. The
 AI can do the
@@ -2496,6 +2557,18 @@ same with [`/manage`](#agent-tool-manage) (`learning`, `set_learning`),
 which asks you first, if the bot [may use it](#who-may-use-it).
 
 ### Upgrading
+
+**Dream time zones, notes and ideas (migrations `0088` to `0090`).**
+Existing hours stay in UTC. Update six-field clients before saving.
+`croffle.dream_reviews` keeps the attempt count, retry time and start of
+the eligible window. An earlier reservation still counts for that day.
+For bots already past the first review, historical evidence starts no
+earlier than seven days before this upgrade. `croffle.dream_strength`
+records line fingerprints and metrics, not another copy of MEMORY. Older
+lines are not assumed to have been written automatically. Removing,
+changing or duplicating a line clears its tracking. `croffle.dream_idea_choices`
+keeps fingerprints for deferrals and dismissals per bot. Dismissals
+survive turning learning off and on.
 
 **Adding Dream (migration `0084`).** Existing per-bot choices stay.
 The upgrade adds `dream: true` and `dream_hour: 3`. Where memory learning
@@ -2525,8 +2598,8 @@ delete them from `.env`.
 ### Cost and privacy
 
 - **Cost.** Each review is a real model call on the bot's account, like a
-  chat reply, also when it finds nothing. Dream adds at most one review
-  per bot per UTC day. For Capture and Skill Learning a failing batch is
+  chat reply, also when it finds nothing. Dream can make up to three
+  attempts per bot per local day. For Capture and Skill Learning a failing batch is
   charged at most 3 times, not counting reviews that a newer reply overtook,
   which are charged and repeated. A long conversation brings a Capture call about
   every six turns, a short one a call soon after it ends. On top come the
@@ -2557,8 +2630,9 @@ The engine tests cover the API, the agent tool, search, versions, and
 Capture (with shortened timings) against fake `codex` and `claude`
 executables on plain PostgreSQL test clusters. Such tests show that the
 engine sends, checks, and files things as described, not how well a real
-model picks facts or skills; Capture, Consolidation, Skill Learning, and
-`/thread` (ADR 0090) have not run against a real CLI. Semantic search is
+model picks facts or skills. For Dream, real-model evidence selection,
+merging and idea quality are unverified. Capture, Consolidation, Skill
+Learning and `/thread` (ADR 0090) have not run against a real CLI. Semantic search is
 tested there only in its `unavailable` case. No real Codex or Claude Code CLI
 and no real node has been used with `/history`, `/task`, `/skill`,
 `/nodes`, the conversation

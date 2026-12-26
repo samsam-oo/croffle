@@ -50,6 +50,8 @@
 //! Device-authenticated `POST /api/schedules` ([`handle`]) lists and
 //! cancels the same schedules for any active device, so they stay
 //! manageable without a working AI account.
+//! [`confirmed_prompt`] registers only the recurring prompt an active
+//! device explicitly approved on a current idea, in its bot's primary chat.
 //!
 //! A request is an object with an `op` and no unknown fields; JSON `null`
 //! counts as an omitted field.
@@ -391,10 +393,7 @@ async fn prepare(context: &super::Context<'_>, body: Value) -> Result<Plan, Faul
     interactive(context).await?;
     let kind = choice(&request.kind, &KINDS)?;
     let text = request.text;
-    if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES || text.contains('\0') {
-        return Err(Fault::Invalid);
-    }
-    guard::check(&text)?;
+    check_text(&text)?;
     let repeat = match request.repeat.as_deref() {
         None => "once",
         Some(repeat) => choice(repeat, &REPEATS)?,
@@ -458,6 +457,13 @@ async fn prepare(context: &super::Context<'_>, body: Value) -> Result<Plan, Faul
         return Err(Fault::Limited);
     }
     Ok(plan)
+}
+
+fn check_text(text: &str) -> Result<(), Fault> {
+    if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES || text.contains('\0') {
+        return Err(Fault::Invalid);
+    }
+    guard::check(text)
 }
 
 impl Plan {
@@ -564,6 +570,68 @@ async fn insert(
         Some((_, approval)) => approval,
         None => super::approved(&mut tx, context, &plan.approval_text()).await?,
     };
+    let row = register(
+        &mut tx,
+        context.session,
+        decider,
+        approval,
+        Some(context.turn),
+        plan,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+/// The device's final confirmation supplies every field. No text or timing
+/// is taken from the suggestion. The caller holds the active device and
+/// consumes the idea in this transaction, or rolls back on any failure.
+pub(in crate::ai) async fn confirmed_prompt(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+    device: i64,
+    text: String,
+    cron: String,
+    zone: String,
+) -> Result<i64, Fault> {
+    check_text(&text)?;
+    let plan = Plan {
+        kind: "prompt",
+        text,
+        at: None,
+        after: None,
+        zone,
+        repeat: "cron",
+        every: None,
+        cron: Some(cron),
+    };
+    let session = sqlx::query_scalar(
+        "SELECT id FROM croffle.sessions WHERE bot_id = $1 AND is_primary \
+         AND members = '{}' AND NOT channel_only FOR NO KEY UPDATE",
+    )
+    .bind(bot)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(Fault::Conflict)?;
+    if count(&mut **tx, session).await? >= MAX_ACTIVE {
+        return Err(Fault::Limited);
+    }
+    let approval = super::preapproved(tx, session, device, None, &plan.approval_text()).await?;
+    Ok(register(tx, session, device, approval, None, &plan)
+        .await?
+        .0)
+}
+
+/// Insert exactly what the caller has approved under the session lock.
+/// A device-confirmed prompt has no AI turn; a tool always has one.
+async fn register(
+    tx: &mut Transaction<'_, Postgres>,
+    session: i64,
+    decider: i64,
+    approval: i64,
+    turn: Option<i64>,
+    plan: &Plan,
+) -> Result<Row, Fault> {
     let first = match &plan.cron {
         Some(cron) => {
             let decided: Option<i64> = sqlx::query_scalar(
@@ -571,7 +639,7 @@ async fn insert(
                  FROM croffle.approvals WHERE id = $1 AND state = 'approved'",
             )
             .bind(approval)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
             let decided = decided.ok_or(Fault::Invalid)?;
             Some(schedule_cron::next(cron, &plan.zone, decided)?)
@@ -590,7 +658,8 @@ async fn insert(
          CROSS JOIN LATERAL (SELECT coalesce(to_timestamp($12::bigint), ",
         due!("a.decided_at"),
         ") AS due) x \
-         WHERE a.id = $6 AND a.session_id = $4 AND a.ai_turn = $11 AND a.state = 'approved' \
+         WHERE a.id = $6 AND a.session_id = $4 AND a.ai_turn IS NOT DISTINCT FROM $11 \
+           AND a.state = 'approved' \
            AND a.decided_by = $5 AND croffle.schedule_zone($2::text) AND x.due > a.decided_at \
            AND ($9 <> 'weekdays' OR extract(isodow FROM x.due AT TIME ZONE $2::text) < 6) \
          RETURNING *) \
@@ -601,21 +670,19 @@ async fn insert(
     .bind(&plan.at)
     .bind(&plan.zone)
     .bind(plan.after)
-    .bind(context.session)
+    .bind(session)
     .bind(decider)
     .bind(approval)
     .bind(plan.kind)
     .bind(&plan.text)
     .bind(plan.repeat)
     .bind(plan.every)
-    .bind(context.turn)
+    .bind(turn)
     .bind(first)
     .bind(&plan.cron)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
-    let row = row.ok_or(Fault::Invalid)?;
-    tx.commit().await?;
-    Ok(row)
+    row.ok_or(Fault::Invalid)
 }
 
 /// Re-approves the legacy reminder named by `body` so it wakes the bot,

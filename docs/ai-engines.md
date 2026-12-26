@@ -527,8 +527,9 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   six turns wait, the engine runs a separate one-shot review, **Capture**,
   through the bot's steps and models (no tools, no session resume). It
   keeps confirmed facts in MEMORY and documents. [Dream](documents.md#dream)
-  compares chats at most once a day to find patterns, correct notes and
-  offer ideas without acting on them. After ten successful
+  compares separate conversations and related learned notes to find
+  patterns, correct notes and offer ideas. It can try up to three times
+  per local day, stopping after one success. After ten successful
   tool steps in a chat, **Skill Learning** makes a call of its own and may
   write a skill. Each call uses the account's quota like a chat reply, even
   when nothing changes. All three are on by default and set per bot under
@@ -1124,8 +1125,10 @@ when you press Enter or leave it
    memories", "Learn skills", and, while that one is on, "Tool steps before
    a skill review" (3 to 100, saved on Enter or when you leave the field)
    and "Turn on new skills". Dream needs "Learn memories" and has its own
-   switch and hour (0 to 23 UTC). Look here for read-only ideas from the
-   last 24 hours. Defaults are all on, 03:00 UTC and 10 steps.
+   switch, hour (0 to 23) and time zone. Defaults are all on, 03:00 UTC
+   and 10 steps. "Use my local time" saves this device's current zone for
+   the bot. Under [Ideas](documents.md#ideas), defer or dismiss a
+   suggestion, or edit and confirm a recurring prompt or disabled draft.
    While the bot's "Skills" approval is Manual, new skills wait as disabled
    drafts whatever "Turn on new skills" says, and the page says so. Turning
    "Learn skills" off hides the two fields and keeps their values. Each

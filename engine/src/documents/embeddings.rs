@@ -104,6 +104,7 @@ pub(super) async fn nearest(
     pool: &PgPool,
     bot: i64,
     q: &str,
+    topics_only: bool,
 ) -> Result<Vec<(i64, f64, String)>, Fault> {
     let query = embed(&[format!("{QUERY}{q}")], QUERY_TIMEOUT)
         .await
@@ -113,13 +114,16 @@ pub(super) async fn nearest(
         })?
         .pop()
         .ok_or(Fault::Unavailable)?;
-    let rows = sqlx::query_as(
+    let rows = sqlx::query_as(concat!(
         "WITH scored AS (
              SELECT c.document_id, c.content, c.position,
                     c.embedding::vector(384) <=> $2::real[]::vector(384) AS distance
              FROM croffle.document_chunks AS c
              JOIN croffle.documents AS d ON d.id = c.document_id
              WHERE d.bot_id = $1 AND c.embedding_model = $3
+               AND (NOT $5 OR (",
+        dream_topic!(),
+        "))
          ), best AS (
              SELECT DISTINCT ON (document_id) document_id, content, distance
              FROM scored
@@ -129,11 +133,12 @@ pub(super) async fn nearest(
          FROM best
          ORDER BY distance, document_id
          LIMIT $4",
-    )
+    ))
     .bind(bot)
     .bind(query)
     .bind(MODEL)
     .bind(CANDIDATES)
+    .bind(topics_only)
     .fetch_all(pool)
     .await?;
     Ok(rows)

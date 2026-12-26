@@ -156,6 +156,7 @@ function learningChoices() {
         memory: true,
         dream: true,
         dream_hour: 3,
+        dream_zone: "UTC",
         skills: true,
         skill_steps: 10,
         auto_enable: true,

@@ -223,6 +223,7 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 
 import { AxeBuilder } from "@axe-core/playwright";
 import { chromium } from "playwright";
@@ -3465,9 +3466,14 @@ function learningOf(bot) {
     memories: toggle("Learn memories"),
     dream: toggle("Dream"),
     hour: section.getByRole("combobox", {
-      name: "Dream hour (UTC)",
+      name: "Dream hour",
       exact: true,
     }),
+    zone: section.getByRole("combobox", {
+      name: "Dream time zone",
+      exact: true,
+    }),
+    local: section.getByRole("button", { name: "Use my local time" }),
     ideas: section.getByText("Ideas", { exact: true }),
     skills: toggle("Learn skills"),
     steps: section.getByRole("textbox", {
@@ -6399,7 +6405,7 @@ async function setManualApprovals(page) {
   log(`${DEFAULT_BOT}'s approvals were set to Manual in Bot settings`);
 }
 
-/** Only the two Ideas reads here are staged. The switches use the engine. */
+/** Only Ideas reads and actions are staged. The policy uses the engine. */
 async function checkDreamIdeas(page, shots, settings, learning) {
   const error = await visible(
     learning.section.getByText("Could not load ideas."),
@@ -6409,49 +6415,136 @@ async function checkDreamIdeas(page, shots, settings, learning) {
   await screenshot(page, shots, "settings-dream-error");
   const id = Number(new URL(page.url()).pathname.split("/")[3]);
   check(Number.isSafeInteger(id) && id > 0, "No bot in the settings address");
-  const idea =
+  const budget =
     "Compare the last two trip budgets before planning the next one.";
+  const packing = "Keep a packing list for weekend train trips.";
+  const routes = "Review the train schedule every Friday.";
+  const fares = "Look for cheaper fares.";
+  const expires = Date.now() + 86_400_000;
   const ready = Promise.withResolvers();
-  await page.route(
-    "**/api/ai/dreams",
-    async (route) => {
-      await ready.promise;
+  const posted = [];
+  // A second batch arrives after the first two suggestions are handled.
+  const batches = [[budget, packing], [packing], [routes, fares], [fares], []];
+  const fixture = async (route) => {
+    const request = route.request();
+    if (request.method() === "POST") {
+      const body = request.postDataJSON();
+      posted.push(body);
       await route.fulfill({
-        json: {
-          bots: [
-            {
-              bot_id: id,
-              ideas: [idea, "Keep a packing list for weekend train trips."],
-              expires_at_ms: Date.now() + 86_400_000,
-            },
-          ],
-        },
+        json:
+          body.op === "schedule" || body.op === "skill"
+            ? { ok: true, id: 21 }
+            : { ok: true },
       });
-    },
-    { times: 1 },
-  );
+      return;
+    }
+    await ready.promise;
+    const ideas = batches[posted.length] ?? [];
+    await route.fulfill({
+      json: {
+        bots:
+          ideas.length === 0
+            ? []
+            : [{ bot_id: id, ideas, expires_at_ms: expires - posted.length }],
+      },
+    });
+  };
+  const path = "**/api/ai/dreams";
+  const before = page.viewportSize() ?? DESKTOP;
+  const section = learning.section;
+  const item = (idea) =>
+    section.getByRole("listitem").filter({ hasText: idea });
+  const button = (idea, name) =>
+    item(idea).getByRole("button", { name, exact: true });
+  const field = (name) => section.getByRole("textbox", { name, exact: true });
+  const capture = async (target, name) => {
+    for (const viewport of [before, SMALLEST]) {
+      await page.setViewportSize(viewport);
+      await target.scrollIntoViewIfNeeded();
+      await assertDialogFits(settings.dialog, name);
+      await screenshot(page, shots, viewport === before ? name : `${name}-320`);
+    }
+    await page.setViewportSize(before);
+  };
+  await page.route(path, fixture);
   try {
-    await learning.section.getByRole("button", { name: "Try again" }).click();
-    await visible(learning.section.getByText("Loading ideas…"));
+    await section.getByRole("button", { name: "Try again" }).click();
+    await visible(section.getByText("Loading ideas…"));
     await screenshot(page, shots, "settings-dream-loading");
+    ready.resolve();
+    await visible(item(budget));
+    await capture(
+      section.getByRole("list").filter({ hasText: budget }),
+      "settings-dream-ideas",
+    );
+    await button(budget, "Later (1 hour)").click();
+    await gone(item(budget));
+    await button(packing, "Don’t suggest again").click();
+    await button(routes, "Create automation").click();
+    const text = "List morning trains to the coast.";
+    const cron = "0 8 * * FRI";
+    await field("Prompt").fill(text);
+    await field("Cron expression").fill(cron);
+    const zone = section.getByRole("combobox", {
+      name: "Automation time zone",
+    });
+    check(
+      (await selectedLabel(zone)) === "Asia/Seoul",
+      "Automation did not start in the chosen zone",
+    );
+    await pickOption(zone, "America/New_York");
+    await capture(item(routes), "settings-dream-automation");
+    check(posted.length === 2, "Automation created before confirmation");
+    await button(routes, "Confirm automation").click();
+    await gone(item(routes));
+    await button(fares, "Save skill draft").click();
+    const title = "Fare comparison";
+    const summary = "Compare train fares for a trip.";
+    const content =
+      "List the prices for each route and note any transfer fees.";
+    await field("Skill title").fill(title);
+    await field("Summary").fill(summary);
+    await field("Instructions").fill(content);
+    await capture(item(fares), "settings-dream-skill");
+    check(posted.length === 3, "Draft saved before confirmation");
+    await button(fares, "Save disabled draft").click();
+    await visible(section.getByText("Skill draft saved and disabled."));
+    await visible(section.getByText("No ideas in the last 24 hours."));
+    check(
+      isDeepStrictEqual(posted, [
+        { bot_id: id, idea: budget, expires_at_ms: expires, op: "later" },
+        {
+          bot_id: id,
+          idea: packing,
+          expires_at_ms: expires - 1,
+          op: "dismiss",
+        },
+        {
+          bot_id: id,
+          idea: routes,
+          expires_at_ms: expires - 2,
+          op: "schedule",
+          text,
+          cron,
+          zone: "America/New_York",
+        },
+        {
+          bot_id: id,
+          idea: fares,
+          expires_at_ms: expires - 3,
+          op: "skill",
+          title,
+          summary,
+          content,
+        },
+      ]),
+      "Ideas actions did not carry the chosen batch and reviewed fields",
+    );
   } finally {
     ready.resolve();
+    await page.unroute(path, fixture);
+    await page.setViewportSize(before);
   }
-  const list = await visible(
-    learning.section.getByRole("list").filter({ hasText: idea }),
-  );
-  const before = page.viewportSize() ?? DESKTOP;
-  for (const viewport of [before, SMALLEST]) {
-    await page.setViewportSize(viewport);
-    await list.scrollIntoViewIfNeeded();
-    await assertDialogFits(settings.dialog, "Dream ideas");
-    await screenshot(
-      page,
-      shots,
-      viewport === before ? "settings-dream-ideas" : "settings-dream-ideas-320",
-    );
-  }
-  await page.setViewportSize(before);
 }
 
 /**
@@ -6482,7 +6575,8 @@ async function checkLearning(page, shots, manual) {
   await shows(`${stage} by default`, defaults);
   check(
     (await learning.dream.isChecked()) &&
-      (await selectedLabel(learning.hour)) === "03:00",
+      (await selectedLabel(learning.hour)) === "03:00" &&
+      (await selectedLabel(learning.zone)) === "UTC",
     "Dream is not on at 03:00 UTC",
   );
   await visible(learning.section.getByText("No ideas in the last 24 hours."));
@@ -6540,8 +6634,21 @@ async function checkLearning(page, shots, manual) {
     await countIs("Dream hours", hours.getByRole("option"), 24);
     await screenshot(page, shots, "settings-dream-hour");
     await closeOptions(hours);
+    await saved("Dream in local time", () => learning.local.click());
+    check(
+      (await selectedLabel(learning.zone)) === "Asia/Seoul" &&
+        (await selectedLabel(learning.hour)) === "03:00",
+      "Choosing the device time zone shifted the saved hour",
+    );
+    await learning.zone.scrollIntoViewIfNeeded();
+    await screenshot(page, shots, "settings-dream-local");
+    await page.setViewportSize(SMALLEST);
+    await learning.zone.scrollIntoViewIfNeeded();
+    await assertDialogFits(settings.dialog, "Dream in local time");
+    await screenshot(page, shots, "settings-dream-local-320");
+    await page.setViewportSize(before);
   }
-  await saved("Dream at 23:00 UTC", () => pickOption(learning.hour, "23:00"));
+  await saved("Dream at 23:00", () => pickOption(learning.hour, "23:00"));
   await saved("Dream off", () => learning.dream.click());
   await gone(learning.ideas);
   await settings.close();
@@ -6550,8 +6657,12 @@ async function checkLearning(page, shots, manual) {
   check(
     !(await learning.dream.isChecked()) &&
       (await learning.hour.isDisabled()) &&
+      (await learning.zone.isDisabled()) &&
+      (await learning.local.isDisabled()) &&
+      (await selectedLabel(learning.zone)) ===
+        (staged ? "Asia/Seoul" : "UTC") &&
       (await selectedLabel(learning.hour)) === "23:00",
-    "Dream or its hour changed on reopening Settings",
+    "Dream, its hour or zone changed on reopening Settings",
   );
   await learning.hour.scrollIntoViewIfNeeded();
   await settled(settings.dialog, "Dream off");
@@ -6562,7 +6673,10 @@ async function checkLearning(page, shots, manual) {
     });
   }
   await saved("Dream on", () => learning.dream.click());
-  if (staged) await checkDreamIdeas(page, shots, settings, learning);
+  if (staged) {
+    await checkDreamIdeas(page, shots, settings, learning);
+    await saved("Dream back to UTC", () => pickOption(learning.zone, "UTC"));
+  }
   await saved("Dream at 03:00 UTC", () => pickOption(learning.hour, "03:00"));
   await saved("Learn memories off", () => learning.memories.click());
   await gone(learning.ideas);
@@ -6996,6 +7110,9 @@ async function launchPersistent(profile, origin) {
     headless: true,
     viewport: DESKTOP,
     locale: "en-US",
+    ...(process.env.CROFFLE_E2E_ONLY === "learning"
+      ? { timezoneId: "Asia/Seoul" }
+      : {}),
     colorScheme: "light",
     serviceWorkers: "block",
     acceptDownloads: false,

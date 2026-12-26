@@ -35,8 +35,8 @@ const DEFAULT_LIMIT: i64 = 10;
 const MAX_LIMIT: i64 = 50;
 const MAX_OFFSET: i64 = 10_000;
 /// Most characters of `q` or `phrase`.
-const MAX_QUERY: usize = 512;
-const MAX_WORDS: usize = 16;
+pub(super) const MAX_QUERY: usize = 512;
+pub(super) const MAX_WORDS: usize = 16;
 const MAX_TAGS: usize = 32;
 const MAX_TAG: usize = 180;
 const STATUSES: [&str; 5] = ["active", "proposed", "accepted", "superseded", "archived"];
@@ -96,8 +96,9 @@ impl Mode {
 /// Parameters: $1 bot, $2 words, $3 trimmed q, $4 phrase, $5 tags,
 /// $6 status, $7 metadata, $8 from, $9 to, $10 linked_from, $11 linked_to,
 /// $12..$14 semantic ids, similarities, chunks, $15 keyword matching on,
-/// $16 limit, $17 offset.
-const QUERY: &str = r#"
+/// $16 limit, $17 offset, $18 only active learned topics for Dream.
+const QUERY: &str = concat!(
+    r#"
 WITH toks AS (
     SELECT DISTINCT lower(t) AS tok FROM unnest($2::text[]) AS t
 ),
@@ -111,6 +112,9 @@ base AS MATERIALIZED (
            d.metadata, d.updated_at, d.content, lower(d.content) AS body
     FROM croffle.documents d
     WHERE d.bot_id = $1
+      AND (NOT $18 OR ("#,
+    dream_topic!(),
+    r#"))
       AND CASE WHEN $6::text IS NULL THEN d.status <> 'archived' ELSE d.status = $6 END
       AND d.tags @> $5::text[]
       AND d.metadata @> $7::jsonb
@@ -176,7 +180,7 @@ ranked AS (
            s.similarity, s.rank AS sem_rank, s.chunk
     FROM base b
     LEFT JOIN matches m ON m.id = b.id
-    LEFT JOIN sem s ON s.id = b.id
+    LEFT JOIN sem s ON s.id = b.id AND (NOT $18 OR strpos(b.content, s.chunk) > 0)
 ),
 kept AS (
     SELECT r.*,
@@ -231,14 +235,29 @@ SELECT
             END, '\s+', ' ', 'g')) AS snippet
         ) AS x
     ), '[]'::jsonb)
-"#;
+"#
+);
 
 /// Runs a `search` request for `bot`. [`Fault::Invalid`] for malformed or
 /// out-of-bounds fields; [`Fault::Unavailable`] when `mode` is `semantic`
 /// and embeddings cannot be used.
 pub(crate) async fn run(pool: &PgPool, bot: i64, request: Value) -> Result<Value, Fault> {
+    find(pool, bot, request, false).await
+}
+
+pub(super) async fn topics(pool: &PgPool, bot: i64, q: String, limit: i64) -> Result<Value, Fault> {
+    find(
+        pool,
+        bot,
+        json!({"op":"search", "q": q, "limit": limit}),
+        true,
+    )
+    .await
+}
+
+async fn find(pool: &PgPool, bot: i64, request: Value, topics_only: bool) -> Result<Value, Fault> {
     let request: Request = serde_json::from_value(request).map_err(|_| Fault::Invalid)?;
-    let q = request.q.as_deref().unwrap_or("").trim().to_owned();
+    let q = request.q.as_deref().unwrap_or("").trim();
     let phrase = request.phrase.filter(|phrase| !phrase.is_empty());
     let tags = request.tags.unwrap_or_default();
     let metadata = request.metadata.unwrap_or_default();
@@ -267,7 +286,7 @@ pub(crate) async fn run(pool: &PgPool, bot: i64, request: Value) -> Result<Value
     {
         return Err(Fault::Invalid);
     }
-    guard::check(&q)?;
+    guard::check(q)?;
     if let Some(phrase) = &phrase {
         guard::check(phrase)?;
     }
@@ -280,7 +299,7 @@ pub(crate) async fn run(pool: &PgPool, bot: i64, request: Value) -> Result<Value
     let (semantic, candidates) = if q.is_empty() || mode == Mode::Keyword {
         ("skipped", Vec::new())
     } else {
-        match super::embeddings::nearest(pool, bot, &q).await {
+        match super::embeddings::nearest(pool, bot, q, topics_only).await {
             Ok(candidates) => ("ok", candidates),
             Err(Fault::Unavailable) if mode == Mode::Hybrid => ("unavailable", Vec::new()),
             Err(fault) => return Err(fault),
@@ -302,8 +321,8 @@ pub(crate) async fn run(pool: &PgPool, bot: i64, request: Value) -> Result<Value
         .await?;
     let (total, Json(results)): (i64, Json<Value>) = sqlx::query_as(QUERY)
         .bind(bot)
-        .bind(words(&q))
-        .bind(&q)
+        .bind(words(q))
+        .bind(q)
         .bind(phrase)
         .bind(tags)
         .bind(request.status)
@@ -318,6 +337,7 @@ pub(crate) async fn run(pool: &PgPool, bot: i64, request: Value) -> Result<Value
         .bind(mode != Mode::Semantic)
         .bind(limit)
         .bind(offset)
+        .bind(topics_only)
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -334,7 +354,7 @@ pub(crate) async fn run(pool: &PgPool, bot: i64, request: Value) -> Result<Value
 
 /// The distinct match words of `q`: split on whitespace, surrounding
 /// punctuation and a trailing Korean particle dropped.
-fn words(q: &str) -> Vec<String> {
+pub(super) fn words(q: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     for word in q.split_whitespace() {
         let word = stem(word.trim_matches(|c: char| !c.is_alphanumeric()));

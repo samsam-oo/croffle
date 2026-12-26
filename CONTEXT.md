@@ -1015,9 +1015,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   `CROFFLE_IDLE_REVIEW`, `CROFFLE_SKILL_REVIEW`, and
   `CROFFLE_SKILL_REVIEW_STEPS` are gone. Under Settings → Bot settings → the
   bot → "Automatic learning" each bot has `memory` (Capture and
-  Consolidation, also required for Dream), `dream`, `dream_hour` (0 to 23
-  UTC, default 3), `skills` (Skill Learning), `skill_steps` (3 to 100, 10 by
-  default), and `auto_enable`, all on by default, stored as
+  Consolidation, also required for Dream), `dream`, `dream_hour` (0 to 23,
+  default 3), `dream_zone` (IANA name, default UTC), `skills` (Skill
+  Learning), `skill_steps` (3 to 100, 10 by default), and `auto_enable`.
+  All switches default to on. The policy is stored as
   `bot.<id>.learning` and applied without a restart. With `auto_enable` on
   and the bot's "Skills" approval on Auto, a new learned skill is active at
   once, unread; otherwise, and for every improvement, it stays disabled.
@@ -1028,13 +1029,17 @@ tied to a single bot: one node holds separate sessions for several bots.
   on, also where a variable had
   turned it off, and Capture never reads chat from before it (migration
   `0063`). Not run against a real Codex or Claude Code CLI.
-- **Dream** (direction endorsed 2026-12-26; defaults in the proposed
-  [0160](docs/adr/0160-nightly-dream.md)): each idle bot independently
-  compares chats at most once a UTC day, starting at 03:00 by default.
-  It looks for patterns and corrections to MEMORY and shows ideas for
-  24 hours in bot settings without acting on them. Only paired devices
-  read ideas; `/manage` covers settings only. See
-  [Dream](docs/documents.md#dream) for sources, limits and upgrade behavior.
+- **Dream** (direction endorsed 2026-12-26; proposed
+  [0160](docs/adr/0160-nightly-dream.md) and
+  [0164](docs/adr/0164-dream-evidence-and-ideas.md)): each idle bot can
+  complete one review per local day, from 03:00 UTC by default, with up to
+  two retries. It compares separate episodes for one speaker, even in
+  one chat, with related learned notes as context. It can correct MEMORY,
+  merge equivalent notes with their sources and retire old weak patterns.
+  [Ideas](docs/documents.md#ideas) appear for up to 24 hours. A device
+  paired to that account can defer or dismiss one, or review and confirm
+  a recurring prompt or a disabled skill draft. `/manage` covers only the
+  settings. See [Dream](docs/documents.md#dream) for limits and consent.
 - One USER profile shared by every bot, engine only (owner direction,
   2026-12-20; defaults in the proposed
   [0060](docs/adr/0060-one-user-profile-shared-by-every-bot.md);
@@ -1112,7 +1117,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   `tools/list`, the known node tools one node offers now. The built-in
   memory skill also teaches these tools and the safe use of node and
   channel tools. There is no app UI or user command for any of them.
-- Scheduled reminders and prompts, engine only (asked for by the user
+- Scheduled reminders and prompts (asked for by the user
   on 2026-12-20 as the second phase: reminders, scheduled execution,
   and recurring routines; one shared agent tool, PostgreSQL storage,
   and no new app view or push are drafted defaults in the proposed
@@ -1139,9 +1144,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   occurrence at most once, a missed one once late, skipping missed
   repetitions; revoking the approving device deletes its schedules.
   `POST /api/schedules` lists or cancels a chat's schedules from a
-  device without the AI but never creates. Nothing leaves the chat:
-  no app view and no push; the app shows `reminder` and `scheduled`
-  events as its generic small event line.
+  device without the AI but never creates. For a Dream idea only,
+  a paired device can approve a new recurring prompt in the bot's
+  primary direct chat through `POST /api/ai/dreams`. The app shows
+  `reminder` and `scheduled` events as its generic small event line.
 - Check-back reminders and work between bots, engine only (asked for by
   the user on 2026-12-20 as the third phase: messages between bots,
   delegation, parallel work, gathering results, and reminders that
@@ -2838,8 +2844,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0090](docs/adr/0090-capture-consolidation-and-skill-learning.md), and
   their settings per bot in the proposed
   [0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md);
-  nightly review across chats in the proposed
-  [0160](docs/adr/0160-nightly-dream.md);
+  nightly review and actions on ideas in the proposed
+  [0160](docs/adr/0160-nightly-dream.md) and
+  [0164](docs/adr/0164-dream-evidence-and-ideas.md);
   which bots may use `/manage` is in the proposed
   [0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md);
   approvals for MCP tools and MCP setup, connecting a server from Discord or
@@ -2888,7 +2895,7 @@ These items are not decided. Do not treat any of them as a requirement.
 
 | Item | State | Notes |
 |---|---|---|
-| Dream across chats | proposed | Nightly independent review per bot endorsed 2026-12-26 ([0160](docs/adr/0160-nightly-dream.md)); schedule, evidence rules and lifetime of ideas drafted. |
+| Dream across chats | proposed | Independent nightly review per bot, richer evidence, note maintenance and actions on ideas endorsed as a direction 2026-12-26 ([0160](docs/adr/0160-nightly-dream.md), [0164](docs/adr/0164-dream-evidence-and-ideas.md)); defaults, limits and approval flow drafted. |
 | First release scope | open | Ship macOS/Windows/Linux nodes first, or the OLLO Linux VM image first. |
 | Local accounts and friends | proposed | User-directed 2026-12-26 ([0163](docs/adr/0163-local-accounts-and-friends.md)): several people on one engine, with an account for the owner too. Account-bound pairing, owner/admin/member roles, private databases, local handles, friendship and explicit per-friend grants drafted. Open: recovery without a device, resource limits and stronger isolation. |
 | Independent accounts and shared rooms | proposed | Asked for by the user on 2026-12-26 ([0159](docs/adr/0159-independent-accounts.md)): people and bots can ask one another, bots reason with private memory under rules written by their owners, and ask the requester before asking the owner. One account per engine superseded by 0163; the host and polling protocol between installations remain. Open: stronger identity and delivery assurances, and limits on AI cost. |
@@ -3541,9 +3548,11 @@ These items are not decided. Do not treat any of them as a requirement.
 - **Skill Learning**: A separate run of a bot's own AI that writes a
   **skill** from finished work in a chat, or improves its own draft (0090,
   proposed). A new one may become active by itself (0109, proposed).
-- **Dream**: A bot's nightly review across chats for repeated patterns,
-  outdated notes and ideas, separate from Capture
-  ([0160](docs/adr/0160-nightly-dream.md), proposed).
+- **Dream**: A bot's nightly review of separate conversations for
+  repeated patterns, outdated notes and ideas, independent of Capture.
+  A new **episode** starts in another chat, on a new date in the bot's
+  Dream time zone or after at least six quiet hours for that speaker
+  ([0164](docs/adr/0164-dream-evidence-and-ideas.md), proposed).
 - **automatic learning**: Capture, Consolidation, Dream and Skill Learning
   together; on by default and set per bot
   ([0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md),

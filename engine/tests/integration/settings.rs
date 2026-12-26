@@ -62,6 +62,8 @@ const BEFORE_AUTO: i64 = 18;
 const BEFORE_LEARNING: i64 = 62;
 /// Last migration with the four-field automatic learning setting.
 const BEFORE_DREAM: i64 = 83;
+/// Last migration with a UTC-only Dream hour.
+const BEFORE_DREAM_CLOCK: i64 = 87;
 /// Fixed answer time, so the upgrade check compares exact values.
 const ANSWERED_AT: &str = "2026-01-02 03:04:05+00";
 /// Shaped like a provider API key, which must never be stored. Built at run
@@ -1636,7 +1638,7 @@ async fn damaged_stored_approvals_fail_closed() {
 fn learned(memory: bool, skills: bool, steps: i64, enable: bool) -> Value {
     json!({
         "memory": memory, "skills": skills, "skill_steps": steps, "auto_enable": enable,
-        "dream": true, "dream_hour": 3,
+        "dream": true, "dream_hour": 3, "dream_zone": "UTC",
     })
 }
 
@@ -1674,6 +1676,8 @@ async fn every_bot_learns_by_default_and_keeps_its_own_choice() {
     let mut custom = learned(true, false, 3, false);
     custom["dream"] = json!(false);
     custom["dream_hour"] = json!(0);
+    // A long canonical zone, not an alias that needs optional legacy tzdata.
+    custom["dream_zone"] = json!("America/Argentina/Buenos_Aires");
     set_learning(&harness, &key, second, &custom)
         .await
         .assert_json(200, r#"{"ok":true}"#);
@@ -1694,6 +1698,7 @@ async fn every_bot_learns_by_default_and_keeps_its_own_choice() {
             auto_enable: false,
             dream: false,
             dream_hour: 0,
+            dream_zone: "America/Argentina/Buenos_Aires".to_owned(),
         })
     );
     assert_eq!(
@@ -1735,7 +1740,7 @@ async fn learning_writes_are_strict_and_refusals_leave_no_trace() {
         json!(null),
         json!(true),
         json!({}),
-        json!([false, false, 10, false, true, 3]),
+        json!([false, false, 10, false, true, 3, "UTC"]),
         json!({"memory": false, "skills": false, "skill_steps": 10, "auto_enable": false}),
     ];
     for field in [
@@ -1745,6 +1750,7 @@ async fn learning_writes_are_strict_and_refusals_leave_no_trace() {
         "auto_enable",
         "dream",
         "dream_hour",
+        "dream_zone",
     ] {
         let mut missing = off.clone();
         missing.as_object_mut().expect("object").remove(field);
@@ -1759,6 +1765,18 @@ async fn learning_writes_are_strict_and_refusals_leave_no_trace() {
     for hour in [json!(true), json!(24), json!("3"), json!(3.0), json!(3.5)] {
         let mut wrong = off.clone();
         wrong["dream_hour"] = hour;
+        learnings.push(wrong);
+    }
+    for zone in [
+        "",
+        "utc",
+        "UTC+01",
+        "Asia/Seoul ",
+        "Mars/Olympus",
+        "Factory",
+    ] {
+        let mut wrong = off.clone();
+        wrong["dream_zone"] = json!(zone);
         learnings.push(wrong);
     }
     for steps in [json!(0), json!(-3), json!(101), json!(10.0), json!(10.5)] {
@@ -1782,7 +1800,7 @@ async fn learning_writes_are_strict_and_refusals_leave_no_trace() {
         json!({ "bot_id": bot + 1000, "learning": off }).to_string(),
         json!({ "bot_id": bot, "learning": off, "memory": true }).to_string(),
         format!(
-            r#"{{"bot_id":{bot},"learning":{{"memory":true,"memory":false,"skills":false,"skill_steps":10,"auto_enable":false,"dream":true,"dream_hour":3}}}}"#
+            r#"{{"bot_id":{bot},"learning":{{"memory":true,"memory":false,"skills":false,"skill_steps":10,"auto_enable":false,"dream":true,"dream_hour":3,"dream_zone":"UTC"}}}}"#
         ),
     ]);
     for body in &bodies {
@@ -1977,6 +1995,9 @@ async fn only_paired_devices_can_read_fresh_dream_ideas_and_switching_off_discar
     let expired = bot(pool, device).await;
     let empty = bot(pool, device).await;
     let last = bot(pool, device).await;
+    let mut policy = learned(true, true, 10, true);
+    policy["dream_zone"] = json!("Pacific/Honolulu");
+    store_learning(pool, device, first, policy.clone()).await;
     sqlx::query(
         "INSERT INTO croffle.dream_reviews \
             (bot_id, since, cursor, last_day, claim, claim_expires, ideas, ideas_until) \
@@ -1993,6 +2014,14 @@ async fn only_paired_devices_can_read_fresh_dream_ideas_and_switching_off_discar
     .execute(pool)
     .await
     .expect("store ideas");
+    sqlx::query(
+        "UPDATE croffle.dream_reviews SET attempts = 1, retry_at = claim_expires, \
+            window_start_ms = 123 WHERE bot_id = $1",
+    )
+    .bind(first)
+    .execute(pool)
+    .await
+    .expect("start a review");
 
     let addr = harness.addr();
     support::request(addr, "GET", DREAMS, &[])
@@ -2001,21 +2030,29 @@ async fn only_paired_devices_can_read_fresh_dream_ideas_and_switching_off_discar
     support::request(addr, "GET", DREAMS, &[&bearer(&node_key)])
         .await
         .assert_json(403, r#"{"error":"forbidden"}"#);
-    support::request(addr, "POST", DREAMS, &[&bearer(&key)])
+    support::request(addr, "PUT", DREAMS, &[&bearer(&key)])
         .await
         .assert_json(405, r#"{"error":"method_not_allowed"}"#);
 
-    let mut policy = learned(true, true, 10, true);
+    // These zones are exactly one day apart. Moving the clock either
+    // way keeps the same reservation, retry budget and history window.
     policy["dream_hour"] = json!(0);
-    store_learning(pool, device, first, policy.clone()).await;
-    assert_eq!(dream_position(pool, first).await, (2, 7));
-    let claimed: bool =
-        sqlx::query_scalar("SELECT claim IS NOT NULL FROM croffle.dream_reviews WHERE bot_id = $1")
-            .bind(first)
-            .fetch_one(pool)
-            .await
-            .expect("read claim");
-    assert!(claimed);
+    for (zone, shift) in [("Pacific/Kiritimati", 1), ("Pacific/Honolulu", 0)] {
+        policy["dream_zone"] = json!(zone);
+        store_learning(pool, device, first, policy.clone()).await;
+        assert_eq!(dream_position(pool, first).await, (2, 7));
+        let claimed: bool = sqlx::query_scalar(
+            "SELECT claim IS NOT NULL AND attempts = 1 AND retry_at = claim_expires \
+                AND last_day = DATE '2026-01-02' + $2::integer AND window_start_ms = 123 \
+             FROM croffle.dream_reviews WHERE bot_id = $1",
+        )
+        .bind(first)
+        .bind(shift)
+        .fetch_one(pool)
+        .await
+        .expect("read claim");
+        assert!(claimed);
+    }
     let remaining = json!({"bot_id": last, "ideas": ["three"], "expires_at_ms": 4102444800000_i64});
     let listed = support::request(addr, "GET", DREAMS, &[&bearer(&key)]).await;
     assert_eq!(
@@ -2033,7 +2070,8 @@ async fn only_paired_devices_can_read_fresh_dream_ideas_and_switching_off_discar
         assert_eq!(memory_position(pool, first).await, None);
         let cleared: bool = sqlx::query_scalar(
             "SELECT claim IS NULL AND claim_expires IS NULL AND ideas = '{}' AND ideas_until IS NULL \
-                    AND last_day = DATE '2026-01-02' FROM croffle.dream_reviews WHERE bot_id = $1",
+                    AND last_day = DATE '2026-01-02' AND attempts = 1 AND retry_at IS NULL \
+                    AND window_start_ms IS NULL FROM croffle.dream_reviews WHERE bot_id = $1",
         )
         .bind(first)
         .fetch_one(pool)
@@ -2057,10 +2095,13 @@ async fn damaged_stored_learning_fails_closed_and_starts_over_when_saved() {
     extra["model"] = json!("");
     let mut bad_hour = learned(true, true, 10, true);
     bad_hour["dream_hour"] = json!(24);
+    let mut bad_zone = learned(true, true, 10, true);
+    bad_zone["dream_zone"] = json!("Mars/Olympus");
     for value in [
         json!({ "memory": true }),
-        json!([true, true, 10, true, true, 3]),
+        json!([true, true, 10, true, true, 3, "UTC"]),
         bad_hour,
+        bad_zone,
         extra,
         learned(true, true, 2, true),
         learned(true, true, 101, true),
@@ -2468,6 +2509,49 @@ async fn chat_from_before_the_learning_settings_is_never_reviewed_for_memory() {
         skill_positions(&pool, stale).await,
         [(chat, 1, 2, 1, 7, 2, true, true)]
     );
+    teardown(test_db, pool).await;
+}
+
+#[tokio::test]
+async fn dream_clock_upgrade_keeps_the_utc_hour_and_the_day_already_used() {
+    let test_db = TestDb::create().await;
+    let pool = test_db.pool().await;
+    db::migrator()
+        .run_to(BEFORE_DREAM_CLOCK, &pool)
+        .await
+        .expect("migrate before Dream time zones");
+    let device = device(&pool, "device", 1).await;
+    let bot = bot(&pool, device).await;
+    let key = learning_key(bot);
+    let mut old = json!({
+        "memory": true, "skills": false, "skill_steps": 100, "auto_enable": false,
+        "dream": true, "dream_hour": 23,
+    });
+    store_legacy(&pool, &key, &old, Some(device)).await;
+    sqlx::query(
+        "INSERT INTO croffle.dream_reviews (bot_id, since, cursor, last_day) \
+         VALUES ($1, 3, 12, DATE '2026-01-02')",
+    )
+    .bind(bot)
+    .execute(&pool)
+    .await
+    .expect("store Dream progress");
+
+    db::migrate(&pool).await.expect("upgrade");
+    old["dream_zone"] = json!("UTC");
+    assert_eq!(rows(&pool).await, [(key, old, Some(device))]);
+    assert_kept_times(&pool).await;
+    assert!(events(&pool).await.is_empty());
+    assert_eq!(dream_position(&pool, bot).await, (3, 12));
+    let used: bool = sqlx::query_scalar(
+        "SELECT last_day = DATE '2026-01-02' AND attempts = 1 AND retry_at IS NULL \
+            AND window_start_ms IS NOT NULL FROM croffle.dream_reviews WHERE bot_id = $1",
+    )
+    .bind(bot)
+    .fetch_one(&pool)
+    .await
+    .expect("read previous review");
+    assert!(used);
     teardown(test_db, pool).await;
 }
 
