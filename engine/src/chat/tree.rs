@@ -15,15 +15,24 @@
 //! (`sessions.channel_only`) is internal: it is in no list below, counts
 //! towards no limit here, and is an unknown item to every change.
 //!
+//! An external app the user lets chat with a bot has one direct chat of its
+//! own ([`connected_session`]), listed and changed like any other.
+//!
 //! - `GET /api/chat/tree` answers `{"folders":[{"id":n,"title":"…",
 //!   "archived":bool}],"chats":[{"id":n,"bot_id":n,"members":[n],
 //!   "title":"…","folder_id":n|null,"pinned":bool,"archived":bool,
-//!   "activity":n}],"order":[{"kind":"chat"|"folder","id":n}]}`, folders
+//!   "activity":n,"last_message":{"cursor":n,"kind":"user"|"assistant",
+//!   "bot_id":n,"actor_id":n,"created_at_ms":n,"text":"…","image_count":n}}],
+//!   "order":[{"kind":"chat"|"folder","id":n}]}`, folders
 //!   and chats oldest first. `activity` is the cursor of the chat's newest
 //!   event other than its creation and channel messages, or 0, so an unused
 //!   primary chat has 0.
+//!   `last_message` is the newest message of the user or a bot, its `text`
+//!   the start of it on one line, at most 120 characters (module `latest`);
+//!   it is absent in a chat without one. `image_count` is there only for a
+//!   message with images, whose `text` may be empty.
 //!   A chat still titled [`NEW_CHAT`] shows the start of its first `user`
-//!   message instead, so the title follows the first message without a
+//!   message with text instead, so the title follows that message without a
 //!   write.
 //!   `order` lists every chat and folder once, those in a folder or
 //!   archived included: the ones created since the last `reorder` first,
@@ -73,11 +82,14 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use croffle_proto::v1;
 use serde::{Deserialize, Deserializer, Serialize};
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 
+use crate::ai::catalog::invisible;
 use crate::http::{self, AppState, MAX_TREE_BYTES};
+use crate::mcp::oauth;
 use crate::{Fault, api, events, guard};
 
+mod latest;
 mod organize;
 
 /// The SQL expression of a chat's `activity`, the session being aliased
@@ -94,15 +106,16 @@ use activity;
 
 /// The SQL expression of a chat's displayed title, the session being
 /// aliased `s`: its own, or for one titled `$1` ([`NEW_CHAT`]) the first
-/// `$2` characters of its first `user` message, if any, on one line. Reads
-/// that message by `events_session_cursor`.
+/// `$2` characters of its first `user` message with text, if any, on one
+/// line; only a message of images alone has none. Reads that message by
+/// `events_session_cursor`.
 macro_rules! displayed_title {
     () => {
         "CASE WHEN s.title = $1 THEN coalesce(( \
             SELECT nullif(btrim(left(btrim(regexp_replace( \
                 e.text, '[[:space:][:cntrl:]]+', ' ', 'g')), $2)), '') \
             FROM croffle.events e \
-            WHERE e.session_id = s.id AND e.kind = 'user' \
+            WHERE e.session_id = s.id AND e.kind = 'user' AND e.text <> '' \
             ORDER BY e.cursor LIMIT 1 \
         ), s.title) ELSE s.title END"
     };
@@ -182,6 +195,9 @@ struct Chat {
     pinned: bool,
     archived: bool,
     activity: i64,
+    #[sqlx(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_message: Option<latest::Message>,
 }
 
 /// A chat or folder in the order.
@@ -319,18 +335,20 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
     }
 }
 
-/// Folders, chats, and their order from one snapshot.
+/// Folders, chats with their latest messages, and their order from one
+/// snapshot.
 async fn load(state: &AppState) -> Result<Tree, Fault> {
     let mut tx = state.pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
     let folders = sqlx::query_as(FOLDERS).fetch_all(&mut *tx).await?;
-    let chats = sqlx::query_as(CHATS)
+    let mut chats: Vec<Chat> = sqlx::query_as(CHATS)
         .bind(NEW_CHAT)
         .bind(MAX_TITLE_CHARS as i32)
         .fetch_all(&mut *tx)
         .await?;
+    latest::fill(&mut tx, &mut chats).await?;
     let order = entries(&mut tx).await?;
     tx.commit().await?;
     Ok(Tree {
@@ -393,6 +411,102 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fau
     tx.commit().await?;
     state.events.notify();
     Ok(id)
+}
+
+/// The device that approved connection `grant` of an external app to `bot`,
+/// and the connection's own direct chat, created with its `chat_tree` event
+/// if this is the first use and marked `connected_app` for good.
+/// `Unauthorized` when the connection is gone, `Forbidden` when it may not
+/// chat, and `Limited` past [`MAX_CHATS`].
+pub(crate) async fn connected_session(
+    state: &AppState,
+    grant: i64,
+    bot: i64,
+) -> Result<(i64, i64), Fault> {
+    let known = connection(&state.pool, CONNECTION, grant, bot).await?;
+    if let Some(session) = known.session_id {
+        return Ok((known.device_id, session));
+    }
+    let mut tx = state.pool.begin().await?;
+    // The device row before the connection, in the order of a revocation.
+    oauth::active(&mut tx, known.device_id).await?;
+    lock(&mut tx).await?;
+    let held = connection(&mut *tx, HOLD_CONNECTION, grant, bot).await?;
+    // Another message of the app may have created it meanwhile.
+    if let Some(session) = held.session_id {
+        return Ok((held.device_id, session));
+    }
+    let title = connected_title(&held.client_name);
+    let session = create_chat(&mut tx, bot, &[], &title, None).await?;
+    sqlx::query("UPDATE croffle.sessions SET connected_app = true WHERE id = $1")
+        .bind(session)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE croffle.connect_grants SET session_id = $2 WHERE id = $1")
+        .bind(grant)
+        .bind(session)
+        .execute(&mut *tx)
+        .await?;
+    events::append_in(&mut tx, held.device_id, notice()).await?;
+    tx.commit().await?;
+    state.events.notify();
+    Ok((held.device_id, session))
+}
+
+/// Connection `$1` of an external app to bot `$2`.
+const CONNECTION: &str = "\
+    SELECT device_id, session_id, client_name, 'questions:ask' = ANY (scopes) AS chats \
+    FROM croffle.connect_grants WHERE id = $1 AND bot_id = $2 AND expires_at > now()";
+/// [`CONNECTION`], kept as it is until the transaction ends.
+const HOLD_CONNECTION: &str = "\
+    SELECT device_id, session_id, client_name, 'questions:ask' = ANY (scopes) AS chats \
+    FROM croffle.connect_grants WHERE id = $1 AND bot_id = $2 AND expires_at > now() \
+    FOR UPDATE";
+
+#[derive(sqlx::FromRow)]
+struct Connection {
+    device_id: i64,
+    session_id: Option<i64>,
+    client_name: String,
+    chats: bool,
+}
+
+/// The connection `query` finds, when it may chat.
+async fn connection(
+    executor: impl PgExecutor<'_>,
+    query: &'static str,
+    grant: i64,
+    bot: i64,
+) -> Result<Connection, Fault> {
+    let found: Connection = sqlx::query_as(query)
+        .bind(grant)
+        .bind(bot)
+        .fetch_optional(executor)
+        .await?
+        .ok_or(Fault::Unauthorized)?;
+    if found.chats {
+        Ok(found)
+    } else {
+        Err(Fault::Forbidden)
+    }
+}
+
+/// Title of the chat of the external app `app`, whose name is its own
+/// claim: always marked as MCP, and cut to [`MAX_TITLE_CHARS`]. A name that
+/// makes no valid title is left out.
+fn connected_title(app: &str) -> String {
+    let mut title = format!("MCP · {}", app.trim());
+    if title.chars().count() > MAX_TITLE_CHARS {
+        title = title
+            .chars()
+            .take(MAX_TITLE_CHARS - 1)
+            .chain(['…'])
+            .collect();
+    }
+    if title.chars().any(invisible) || checked(&title).is_err() {
+        return "MCP".to_owned();
+    }
+    title
 }
 
 /// Makes `tx` the only one changing the tree until it ends.
@@ -617,4 +731,23 @@ async fn check_folder(
             .fetch_one(&mut **tx)
             .await?;
     if exists { Ok(()) } else { Err(Fault::Invalid) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connected_chat_always_gets_a_valid_marked_title() {
+        assert_eq!(connected_title(" Desk app "), "MCP · Desk app");
+        assert_eq!(connected_title(NEW_CHAT), "MCP · New chat");
+        let fits = "가".repeat(MAX_TITLE_CHARS - "MCP · ".chars().count());
+        assert_eq!(connected_title(&fits), format!("MCP · {fits}"));
+        let cut = connected_title(&format!("{fits}가"));
+        assert_eq!(cut.chars().count(), MAX_TITLE_CHARS);
+        assert!(cut.starts_with("MCP · 가") && cut.ends_with("가…"), "{cut}");
+        for hostile in ["a\nb", "a\u{202E}b", "password: hunter22x"] {
+            assert_eq!(connected_title(hostile), "MCP");
+        }
+    }
 }

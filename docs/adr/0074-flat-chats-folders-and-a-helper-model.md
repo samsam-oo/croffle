@@ -68,6 +68,16 @@
   (items 1 and 7) floats at the bottom of the chat list, directly above
   "Settings", and stays there while the list scrolls; its `×` only
   dismisses it. The text above and below is unchanged.
+- Amended in part by:
+  [0085](0085-lead-answers-and-may-bring-in-others.md) item 10
+  (proposed; owner-directed on 2026-12-22), only in item 4: a draft with
+  several bots has no account and model controls, and adding a second
+  bot drops a choice made for the first.
+- Superseded in part by:
+  [0104](0104-the-ai-manages-croffle-itself.md)
+  (proposed), only in items 6 and 7: a bot can name chats and start
+  "Organize" again, through `/manage` and with an approval each time. The
+  former `/chat` action stays removed.
 - Note (2026-12-22, new bots): the user asked that creating a bot
   immediately shows a chat with that bot selected. The page that created
   it opens the draft of item 4 with only the new bot under "To", instead
@@ -112,6 +122,72 @@
   - A chat whose shown title changed meanwhile stays where it is. The
     undo covers both kinds of folders.
   - When nothing was filed, the notice reads "No related chats found".
+- Amended in part by (2026-12-22):
+  [0101](0101-new-chat-keeps-the-bots-of-the-open-group.md) (proposed; the
+  user asked that a new chat started from a group chat keep all its bots),
+  only in item 4: such a draft starts with every bot of the open group
+  chat, the lead first, instead of the lead alone. Saved or suggested sets
+  of bots remain ruled out, and the text below is unchanged.
+- Amended in part by:
+  [0103](0103-compact-mode-for-the-chat-list.md) (proposed), only what a
+  row in item 1 shows (a second line with Compact Mode off, and an unread
+  badge), the optional `last_message` of a chat in item 10, and,
+  owner-directed on 2026-12-22, that on mobile also the open chat is
+  archived only from "Actions for <title>". The text below is unchanged.
+- Amended in part (2026-12-23; proposed
+  [0126](0126-chat-list-and-live-viewer-controls.md)): the chat-list top
+  actions are Organize, New folder, and Chat list options; search is
+  full-width. The first Organize press keeps its icon footprint and shows
+  a small confirmation prompt. Escape, an outside press, or blur cancels;
+  a separate press runs Organize. The prompt copy is not prescribed. The
+  successful Organize "Undo" notice has a bottom progress strip and expires
+  after six seconds, paused by hover or focus; the archive notice and
+  three-second no-match notice are unchanged (proposed 0126).
+  Since 2026-12-24 (owner-directed, note in 0126) the first press instead
+  expands the button to the left to show "Organize", without a separate
+  prompt or cancel button.
+- Note (2026-12-22, Organize again): a user reported that Organize in
+  effect still did nothing, and asked for a second press, so that it does
+  not start by accident, and for the notice "No related chats found" to
+  go away after three seconds. How this is done below is drafted, not
+  approved by the owner. Items 7 and 10 and the earlier Organize note
+  keep their text; the draft now differs from them as follows:
+  - The first press sends nothing and turns the button into "Confirm
+    organize"; a separate second press starts Organize. "Cancel
+    organize", which stands in for "New folder" meanwhile, Escape, a
+    press elsewhere, the focus leaving, or a lost connection cancels. The
+    later clicks of a double click and a held Enter do not confirm. This
+    is only in the app; the API is unchanged.
+  - A notice with "Undo" stays until dismissed or replaced; an earlier
+    one is replaced only once a new Organize is confirmed.
+  - A helper that has no signed-in account, fails, or answers wrongly no
+    longer stops the grouping in the engine. A wrong answer is still
+    discarded whole. The helper's error (`conflict`, `limited`, or
+    `unavailable`) is answered only when nothing was filed, and 0 only
+    when no related chats were found without such an error. A revoked
+    device and database errors are reported as before.
+  - The helper is told to find every clear recurring topic, also among
+    titles that share no word or are different tasks of one project; two
+    related chats are enough. What it gets is unchanged.
+  - Excerpts and titles that are left out no longer take up places in the
+    limit of 150.
+  - In the engine's grouping, a single shared word also counts when it is
+    one of a title's first two telling words. Two titles that share
+    several words are grouped wherever the words stand, also when other
+    titles contain one of them.
+  - A Korean noun that carries 은 or 는 in every title is recognized unless
+    its last syllable could end a verb. A Korean compound of four or more
+    syllables counts as its two parts when other offered titles show the
+    first part as a word and the second is one too or a filler word.
+    Two-letter acronyms in capitals count, except in titles written all
+    in capitals. Nothing else is matched by parts of words.
+- Superseded in part by:
+  [0155](0155-organize-with-bounded-chat-context.md) (proposed; the owner
+  approved the direction on 2026-12-24), only in item 7 and the Organize
+  notes above: the helper also gets short excerpts of the user's messages,
+  bot names, and existing folder titles, "New chat" and used "General" chats
+  are offered to it, one chat may join an existing folder, and a repeated
+  chat no longer refuses the answer. The text above and below is unchanged.
 
 ## Context
 

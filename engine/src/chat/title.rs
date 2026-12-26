@@ -1,12 +1,14 @@
 //! Automatic titles of new chats, direct and group alike.
 //!
 //! A chat created as [`NEW_CHAT`](super::tree::NEW_CHAT) is marked
-//! `auto_title` until it is named. Once its first `user` message is
-//! committed, and only then, a background task asks the engine's helper
+//! `auto_title` until it is named. Once its first `user` message with text
+//! is committed, and only then, a background task asks the engine's helper
 //! model ([`Ai::assist`](crate::ai::Ai::assist)) for a title, at most once
 //! per chat. The reply neither waits for it nor ends it: cancelling the
 //! turn or closing the socket leaves the title alone. A first message that
 //! is a node action is never sent to a model, so its chat stays unnamed.
+//! Images are not sent for a title either: a message of images alone leaves
+//! the title to the next message with text.
 //!
 //! The title is stored only while the chat is still marked, so a rename by
 //! hand made meanwhile always wins, and only while the device that sent the
@@ -48,8 +50,8 @@ const WRAPPERS: [(&str, &str); 9] = [
 
 impl Chat {
     /// Names the unnamed chat `session` in the background if the committed
-    /// `user` event at cursor `user`, sent by `device`, is its first.
-    /// `opening` is that message without a group's leading mentions.
+    /// `user` event at cursor `user`, sent by `device`, is its first with
+    /// text. `opening` is that message without a group's leading mentions.
     pub(super) fn name_later(&self, device: i64, session: i64, user: i64, opening: &str) {
         let opening = opening.trim();
         if opening.is_empty() {
@@ -69,11 +71,13 @@ impl Chat {
     }
 
     async fn name(&self, device: i64, session: i64, user: i64, prompt: &str) -> Result<(), Fault> {
-        // Cursors commit in order, so exactly one message is the first.
+        // Cursors commit in order, so exactly one message is the first. Only
+        // a message of images alone has empty text.
         let first: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM croffle.sessions WHERE id = $1 AND auto_title) \
                 AND NOT EXISTS (SELECT 1 FROM croffle.events \
-                    WHERE session_id = $1 AND kind = 'user' AND cursor < $2)",
+                    WHERE session_id = $1 AND kind = 'user' AND cursor < $2 \
+                      AND text <> '')",
         )
         .bind(session)
         .bind(user)
