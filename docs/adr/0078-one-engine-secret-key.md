@@ -28,7 +28,18 @@
     the operator sets up a sealing key.
 - The texts of these ADRs are not rewritten beyond a note.
 - Used by: [0076](0076-channel-connections-owned-by-one-bot.md) item 10
-  (proposed), whose channel secrets take a purpose key of their own.
+  (proposed), whose channel secrets take a purpose key of their own, and
+  [0107](0107-phone-notifications-without-an-account.md) (proposed), the
+  same for the send tokens of phone notifications. As with the others, a
+  damaged file of these stops the start while the database names it.
+- Used by [0127](0127-notifications-on-mac-iphone-and-web.md) (proposed)
+  for sealed browser subscriptions and a separate derivation for the
+  engine's Web Push signing identity.
+- Used by [0130](0130-notification-previews-and-opening-the-chat.md)
+  (proposed) to seal an Apple preview key with its send token.
+- Used by [0159](0159-independent-accounts.md) (proposed) to derive
+  credentials for rooms hosted by other engines. The engine secret key
+  itself is never shared with a host.
 - Builds on: [0021](0021-m6-cli-ai-engines-multi-login-and-streaming.md)
   (no secret in PostgreSQL), which stays as it is.
 - Note: for API keys and channel secrets, the rule that item 9 repeats is

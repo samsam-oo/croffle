@@ -16,7 +16,7 @@ use std::path::Path;
 use sqlx::PgPool;
 
 use crate::mcp::oauth::store::{self, Vault};
-use crate::{Fault, channels, integrations, settings};
+use crate::{Fault, channels, integrations, notifications, settings};
 
 /// One kind of sealed file.
 struct Kind {
@@ -31,7 +31,7 @@ struct Kind {
 
 /// Every kind, in the order their rows are locked. `FOR NO KEY UPDATE` keeps
 /// out every writer of a file or its row, but not rows that reference one.
-const KINDS: [Kind; 3] = [
+const KINDS: [Kind; 4] = [
     // The URL comes from the whole registry, not a bot's view of it: a
     // server without bots keeps its sign-in.
     Kind {
@@ -56,6 +56,12 @@ const KINDS: [Kind; 3] = [
         domain: super::CHANNEL_DOMAIN,
         files: "SELECT id, provider, generation FROM croffle.channel_connections \
                 ORDER BY id FOR NO KEY UPDATE",
+    },
+    Kind {
+        dir: notifications::DIR,
+        domain: notifications::DOMAIN,
+        files: "SELECT device_id::text, scope, generation FROM croffle.notifications \
+                ORDER BY device_id, web_push FOR NO KEY UPDATE",
     },
 ];
 

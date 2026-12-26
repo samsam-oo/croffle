@@ -260,6 +260,7 @@ fn changed(actor: i64) -> v1::Event {
         approval_id: 0,
         actor_id: actor,
         created_at_ms: 0,
+        image_count: 0,
     }
 }
 
@@ -540,6 +541,7 @@ async fn every_device_sees_an_answer_live_without_its_value() {
         approval_id: 0,
         actor_id: watching_id,
         created_at_ms: 0,
+        image_count: 0,
     };
     assert_eq!(
         logged(&engine.pool).await,
