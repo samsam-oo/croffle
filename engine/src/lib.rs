@@ -32,6 +32,8 @@ pub mod nodes;
 pub mod notifications;
 pub mod outbound;
 pub mod risk;
+mod schedule_cron;
+mod screenshots;
 pub mod secrets;
 pub mod server;
 pub mod settings;
