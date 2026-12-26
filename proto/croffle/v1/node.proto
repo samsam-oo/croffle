@@ -10,7 +10,10 @@
 // repeated fields). Fields a kind does not use must be zero or empty.
 // Receivers reject any other frame.
 //
-// Scope bits: 1 shell, 2 files, 4 screen, 8 browser. No other bit may be set.
+// Scope bits: 1 shell, 2 files, 4 screen, 8 browser, 16 mcp. No other bit may
+// be set. A node offers 16 only when the engine's upgrade response carries the
+// header x-croffle-node-mcp, since older engines refuse the bit; the engine
+// answers only with scopes the node offered.
 //
 // Kinds:
 //   auth    node to engine, first frame. text: the node key, 64 lowercase
@@ -30,6 +33,10 @@
 //           nonzero width and height first, IEND last) or a JPEG (start of
 //           image and a marker first, end of image last); the receiver
 //           infers the MIME type from these bytes.
+//   mcp_result
+//           node to engine. id: the task id. text: the JSON-RPC response, 1
+//           to 1049600 bytes of UTF-8. Sent instead of result only for the
+//           final reply of an MCP server that is too large for one.
 //   open    engine to node. id: positive screen stream id.
 //   opened  node to engine. id: the stream id, sent once the local stream is
 //           connected.
@@ -46,11 +53,12 @@ package croffle.v1;
 
 // One frame of the node link.
 message NodeFrame {
-  // Frame kind: auth, ready, task, result, open, opened, close, or rfb.
+  // Frame kind: auth, ready, task, result, mcp_result, open, opened, close, or
+  // rfb.
   string kind = 1;
   // Task or stream id; positive where the kind uses it.
   uint64 id = 2;
-  // Node key (auth) or JSON-RPC message (task, result).
+  // Node key (auth) or JSON-RPC message (task, result, mcp_result).
   string text = 3;
   // Stream bytes (rfb) or an image (result).
   bytes data = 4;

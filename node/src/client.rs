@@ -15,13 +15,15 @@
 //!   the link a `101`.
 //!
 //! The node key lives only in the state file and the `auth` frame; it is
-//! never logged or passed to a child process.
+//! never logged or passed to a child process. A node run by the desktop app
+//! has no state file (see [`crate::managed`]).
 //!
 //! The computer's host name (see [`crate::host`]) is the node's default name
 //! in the app. It is sent only in the `auth` frame, beside the node key, and
 //! only to an engine that announces [`wire::HOSTNAME_HEADER`] when it accepts
 //! the link; older engines refuse the field. The pairing request never
-//! carries it.
+//! carries it. The `mcp` scope is likewise offered only to an engine that
+//! announces [`wire::MCP_HEADER`]; an older one gets the other scopes.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -53,18 +55,21 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use url::{Host, Position, Url};
 
 use crate::mcp::Computer;
+use crate::ops::Root;
+use crate::relay::{Programs, Relay};
 use crate::screen::Screen;
 use crate::wire::{self, Frame};
 
-/// Scopes offered when `CROFFLE_NODE_SCOPES` is unset: `shell` and `files`,
-/// plus `screen` on macOS, where the node serves its own screen. `browser` is
-/// never among them. The engine still has to grant each one.
+/// Scopes offered when `CROFFLE_NODE_SCOPES` is unset: `shell`, `files`, and
+/// `mcp`, plus `screen` on macOS, where the node serves its own screen.
+/// `browser` is never among them. The engine still has to grant each one.
 pub const DEFAULT_SCOPES: u32 = if cfg!(target_os = "macos") {
-    wire::SHELL | wire::FILES | wire::SCREEN
+    wire::SHELL | wire::FILES | wire::MCP | wire::SCREEN
 } else {
-    wire::SHELL | wire::FILES
+    wire::SHELL | wire::FILES | wire::MCP
 };
-/// MCP tasks served at once per link; more get a "node busy" error.
+/// Node tool tasks served at once per link; more get a "node busy" error.
+/// Requests to MCP servers have limits of their own.
 pub const MAX_TASKS: usize = 4;
 /// Shortest and longest wait before reconnecting after a failure.
 pub const BACKOFF_MIN: Duration = Duration::from_secs(1);
@@ -80,6 +85,9 @@ const PING_INTERVAL: Duration = Duration::from_secs(20);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const OUTBOUND_QUEUE: usize = 32;
+/// How long [`Status::Busy`] outlasts the last task: most take only
+/// milliseconds, too short to be seen.
+const BUSY_LINGER: Duration = Duration::from_secs(1);
 const MAX_STATE_BYTES: u64 = 4096;
 const MAX_RESPONSE_BYTES: usize = 4096;
 
@@ -88,7 +96,7 @@ const BAD_ENGINE: &str = "invalid engine URL: expected a bare http or https orig
 const PLAIN_HTTP: &str =
     "plain http is allowed only for localhost or a loopback, private, or link-local IP address";
 const BAD_SCOPES: &str =
-    "invalid CROFFLE_NODE_SCOPES: use none or a comma list of shell, files, screen, browser";
+    "invalid CROFFLE_NODE_SCOPES: use none or a comma list of shell, files, screen, browser, mcp";
 const BAD_STATE: &str = "the state file is not a valid croffle node state";
 const UNREACHABLE: &str = "could not connect to the engine";
 const PAIR_FAILED: &str = "pairing request failed";
@@ -101,7 +109,7 @@ const LOST: &str = "the link to the engine was lost";
 
 /// Parses `CROFFLE_NODE_SCOPES`: unset means [`DEFAULT_SCOPES`], `none` means
 /// no scope, otherwise a comma list of distinct `shell`, `files`, `screen`,
-/// `browser`.
+/// `browser`, `mcp`.
 pub fn parse_scopes(text: Option<&str>) -> Result<u32, &'static str> {
     let Some(text) = text else {
         return Ok(DEFAULT_SCOPES);
@@ -116,6 +124,7 @@ pub fn parse_scopes(text: Option<&str>) -> Result<u32, &'static str> {
             "files" => wire::FILES,
             "screen" => wire::SCREEN,
             "browser" => wire::BROWSER,
+            "mcp" => wire::MCP,
             _ => return Err(BAD_SCOPES),
         };
         if scopes & bit != 0 {
@@ -133,6 +142,7 @@ pub fn scope_names(scopes: u32) -> String {
         (wire::FILES, "files"),
         (wire::SCREEN, "screen"),
         (wire::BROWSER, "browser"),
+        (wire::MCP, "mcp"),
     ]
     .into_iter()
     .filter(|(bit, _)| scopes & bit != 0)
@@ -256,7 +266,7 @@ fn clean_link(raw: &[u8]) -> Result<String, &'static str> {
 }
 
 /// Exactly 64 lowercase hex characters: the engine's token and key form.
-fn is_secret(text: &str) -> bool {
+pub(crate) fn is_secret(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -318,6 +328,10 @@ impl State {
 
     pub fn id(&self) -> i64 {
         self.id
+    }
+
+    pub(crate) fn key(&self) -> &str {
+        &self.key
     }
 
     /// Checks that `path` is a usable new state file: absolute, in an
@@ -489,19 +503,82 @@ pub fn check_root(root: &Path, state: &Path) -> Result<PathBuf, &'static str> {
     Ok(root)
 }
 
-/// Everything `run` needs.
-#[derive(Debug)]
+/// What the link is doing, for a parent process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Status {
+    /// No accepted link, or it was lost; the node retries by itself.
+    Connecting,
+    /// Accepted, with at least one usable scope.
+    Ready,
+    /// Accepted, but no scope is both granted and offered.
+    Waiting,
+    /// Serving a task, or did so within [`BUSY_LINGER`].
+    Busy,
+    /// The engine refused the key; the node ends.
+    Rejected,
+    /// The node could not start.
+    Error,
+}
+
+/// Where a running node tells what it is doing.
+enum Reports {
+    /// Lines on stderr, naming the node by its id.
+    Log { id: i64 },
+    /// The latest status only, and nothing on stderr.
+    Status(watch::Sender<Status>),
+}
+
+impl Reports {
+    fn log(&self, message: &str) {
+        if let Self::Log { .. } = self {
+            eprintln!("croffle-node: {message}");
+        }
+    }
+
+    fn status(&self, status: Status) {
+        if let Self::Status(current) = self {
+            current.send_if_modified(|current| std::mem::replace(current, status) != status);
+        }
+    }
+
+    fn connected(&self, engine: &Engine, effective: u32) {
+        match self {
+            Self::Log { id } => self.log(&format!(
+                "connected to {} as node {id}; {}",
+                engine.origin(),
+                if effective == 0 {
+                    "waiting for approval in the app".to_owned()
+                } else {
+                    format!("serving {}", scope_names(effective))
+                }
+            )),
+            Self::Status(_) => self.status(if effective == 0 {
+                Status::Waiting
+            } else {
+                Status::Ready
+            }),
+        }
+    }
+}
+
+/// Everything `run` needs. No `Debug`, as it holds the node key.
 pub struct Config {
-    state: State,
-    root: PathBuf,
+    engine: Engine,
+    key: String,
+    root: Root,
     scopes: u32,
     computer: Computer,
+    programs: Arc<Programs>,
+    reports: Reports,
 }
 
 impl Config {
-    /// Loads the state file and checks the working directory. `scopes` are
-    /// the locally offered capabilities and `computer` the local Computer
-    /// Use checked once for them (see [`Computer`]).
+    /// Loads the state file and checks the working directory and, when
+    /// `scopes` offer MCP, the operator's stdio programs in
+    /// `CROFFLE_NODE_MCP_STDIO`. `scopes` are the locally offered
+    /// capabilities and `computer` the local Computer Use checked once for
+    /// them (see [`Computer`]).
     pub fn new(
         state: &Path,
         root: &Path,
@@ -509,13 +586,38 @@ impl Config {
         computer: Computer,
     ) -> Result<Self, &'static str> {
         // Load first: without a pairing, the root does not matter yet.
-        let state_file = State::load(state)?;
+        let State { engine, id, key } = State::load(state)?;
         Ok(Self {
-            root: check_root(root, state)?,
-            state: state_file,
+            root: Root::new(check_root(root, state)?),
+            engine,
+            key,
             scopes,
             computer,
+            programs: Arc::new(Programs::from_env(scopes)?),
+            reports: Reports::Log { id },
         })
+    }
+
+    /// A node of the desktop app: it offers exactly `scopes` in the checked
+    /// `root`, whatever the engine grants, and tells what it is doing only
+    /// through `status`. The programs that a node set up by hand names for
+    /// MCP are not its own.
+    pub(crate) fn managed(
+        engine: Engine,
+        key: String,
+        root: Root,
+        scopes: u32,
+        status: watch::Sender<Status>,
+    ) -> Self {
+        Self {
+            engine,
+            key,
+            root,
+            scopes,
+            computer: Computer::available(scopes),
+            programs: Arc::default(),
+            reports: Reports::Status(status),
+        }
     }
 
     /// Local Computer Use; its `Display` is the start-up summary line.
@@ -588,7 +690,7 @@ fn plain_stays_local(host: &Host<&str>, addrs: &[SocketAddr]) -> bool {
 }
 
 /// TLS client settings over the operating system trust store, loaded once.
-fn tls_config() -> Result<Arc<rustls::ClientConfig>, &'static str> {
+pub(crate) fn tls_config() -> Result<Arc<rustls::ClientConfig>, &'static str> {
     static CONFIG: LazyLock<Option<Arc<rustls::ClientConfig>>> = LazyLock::new(|| {
         let mut roots = rustls::RootCertStore::empty();
         roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
@@ -621,7 +723,12 @@ struct Paired {
 /// invalid one) without spending it; only a successful redemption spends it.
 pub async fn pair(link: &str) -> Result<State, &'static str> {
     let (engine, token) = parse_link(link)?;
-    timeout(PAIR_TIMEOUT, redeem(engine, &token))
+    pair_token(engine, &token).await
+}
+
+/// [`pair`] with the parts of a link; `token` must pass [`is_secret`].
+pub(crate) async fn pair_token(engine: Engine, token: &str) -> Result<State, &'static str> {
+    timeout(PAIR_TIMEOUT, redeem(engine, token))
         .await
         .map_err(|_| "pairing timed out")?
 }
@@ -700,6 +807,7 @@ pub async fn run(config: Config, mut shutdown: watch::Receiver<bool>) -> Result<
         let delay = match session(&config, &mut shutdown).await {
             Outcome::Shutdown => return Ok(()),
             Outcome::Rejected => {
+                config.reports.status(Status::Rejected);
                 return Err(
                     "the engine rejected this node: its key is revoked or another \
                             process now uses it",
@@ -707,16 +815,19 @@ pub async fn run(config: Config, mut shutdown: watch::Receiver<bool>) -> Result<
             }
             Outcome::Ended => {
                 backoff = BACKOFF_MIN;
-                report("disconnected; reconnecting");
+                config.reports.log("disconnected; reconnecting");
                 BACKOFF_MIN
             }
             Outcome::Failed(reason) => {
                 let delay = backoff;
                 backoff = (backoff * 2).min(BACKOFF_MAX);
-                report(&format!("{reason}; retrying in {}s", delay.as_secs()));
+                config
+                    .reports
+                    .log(&format!("{reason}; retrying in {}s", delay.as_secs()));
                 delay
             }
         };
+        config.reports.status(Status::Connecting);
         tokio::select! {
             () = sleep(delay) => {}
             () = stopped(&mut shutdown) => return Ok(()),
@@ -726,26 +837,22 @@ pub async fn run(config: Config, mut shutdown: watch::Receiver<bool>) -> Result<
 
 /// Resolves once shutdown is requested or its sender is gone. The borrow
 /// of the watched value ends here, so callers stay `Send`.
-async fn stopped(shutdown: &mut watch::Receiver<bool>) {
+pub(crate) async fn stopped(shutdown: &mut watch::Receiver<bool>) {
     let _ = shutdown.wait_for(|stop| *stop).await;
-}
-
-fn report(message: &str) {
-    eprintln!("croffle-node: {message}");
 }
 
 /// One link: connect, authenticate, wait for `ready`, then serve.
 async fn session(config: &Arc<Config>, shutdown: &mut watch::Receiver<bool>) -> Outcome {
     let connect = async {
-        let io = open(&config.state.engine).await?;
-        // Only outgoing `result` frames may carry an image; nothing the
-        // engine sends needs that room.
+        let io = open(&config.engine).await?;
+        // Only outgoing `result` images and `mcp_result` texts are large;
+        // nothing the engine sends needs that room.
         let inbound = wire::MAX_FRAME - wire::MAX_IMAGE;
         let limits = WebSocketConfig::default()
             .max_message_size(Some(inbound))
             .max_frame_size(Some(inbound));
         let handshake = tokio_tungstenite::client_async_with_config(
-            config.state.engine.socket_url(),
+            config.engine.socket_url(),
             io,
             Some(limits),
         );
@@ -753,10 +860,15 @@ async fn session(config: &Arc<Config>, shutdown: &mut watch::Receiver<bool>) -> 
             .await
             .map_err(|_| UNREACHABLE)?
             .map_err(|_| "the engine refused the node link")?;
+        let offered = if response.headers().contains_key(wire::MCP_HEADER) {
+            config.scopes
+        } else {
+            config.scopes & !wire::MCP
+        };
         let auth = Frame {
             kind: "auth".to_owned(),
-            text: config.state.key.clone(),
-            scopes: config.scopes,
+            text: config.key.clone(),
+            scopes: offered,
             // Read anew for every link, so a renamed computer shows up.
             hostname: if response.headers().contains_key(wire::HOSTNAME_HEADER) {
                 crate::host::name()
@@ -770,11 +882,11 @@ async fn session(config: &Arc<Config>, shutdown: &mut watch::Receiver<bool>) -> 
             .send(Message::Binary(auth.into()))
             .await
             .map_err(|_| LOST)?;
-        Ok::<_, &'static str>(socket)
+        Ok::<_, &'static str>((socket, offered))
     };
-    let mut socket = tokio::select! {
-        socket = connect => match socket {
-            Ok(socket) => socket,
+    let (mut socket, offered) = tokio::select! {
+        connected = connect => match connected {
+            Ok(connected) => connected,
             Err(reason) => return Outcome::Failed(reason),
         },
         () = stopped(shutdown) => return Outcome::Shutdown,
@@ -796,17 +908,13 @@ async fn session(config: &Arc<Config>, shutdown: &mut watch::Receiver<bool>) -> 
             return Outcome::Shutdown;
         }
     };
-    let effective = granted & config.scopes;
-    report(&format!(
-        "connected to {} as node {}; {}",
-        config.state.engine.origin(),
-        config.state.id,
-        if effective == 0 {
-            "waiting for approval in the app".to_owned()
-        } else {
-            format!("serving {}", scope_names(effective))
-        }
-    ));
+    if offered != config.scopes {
+        config
+            .reports
+            .log("mcp is off: this engine does not support it; update the engine");
+    }
+    let effective = granted & offered;
+    config.reports.connected(&config.engine, effective);
     let (sink, mut stream) = socket.split();
     let (tx, rx) = mpsc::channel(OUTBOUND_QUEUE);
     let (stop, stopped) = oneshot::channel();
@@ -876,14 +984,27 @@ async fn serve(
 ) -> Outcome {
     let mut screen = Screen::new(tx.clone());
     let slots = Arc::new(Semaphore::new(MAX_TASKS));
+    let relay = Relay::new(&config.root, &config.programs, effective);
+    // Dropped with the link, which ends every task and MCP session of it.
     let mut tasks = JoinSet::new();
     let mut deadline = Instant::now() + IDLE_TIMEOUT;
+    let mut in_use = false;
+    // When a link in use without tasks counts as ready again.
+    let mut quiet = Instant::now();
     loop {
         let message = tokio::select! {
             () = stopped(shutdown) => return Outcome::Shutdown,
             _ = &mut *writer => return Outcome::Failed(LOST),
             () = sleep_until(deadline) => return Outcome::Failed("the engine stopped responding"),
-            Some(_) = tasks.join_next() => continue,
+            Some(_) = tasks.join_next() => {
+                quiet = Instant::now() + BUSY_LINGER;
+                continue;
+            }
+            () = sleep_until(quiet), if in_use && tasks.is_empty() => {
+                in_use = false;
+                config.reports.status(Status::Ready);
+                continue;
+            }
             message = stream.next() => message,
         };
         let raw = match message {
@@ -902,11 +1023,18 @@ async fn serve(
         };
         match frame.kind.as_str() {
             "task" => {
+                if relay.serve(frame.id, &frame.text, &tx, &mut tasks) {
+                    continue;
+                }
                 let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
                     // Dropped when the queue is full; the engine times out.
                     let _ = tx.try_send(reply(frame.id, busy(frame.id), Vec::new()));
                     continue;
                 };
+                if effective != 0 {
+                    in_use = true;
+                    config.reports.status(Status::Busy);
+                }
                 let config = Arc::clone(config);
                 let tx = tx.clone();
                 tasks.spawn(async move {
@@ -919,9 +1047,12 @@ async fn serve(
                     )
                     .await;
                     // A closed queue means the link is gone; nothing to tell.
-                    let _ = tx
-                        .send(reply(frame.id, response.text, response.image))
-                        .await;
+                    let reply = if response.file {
+                        file_reply(frame.id, response.text, response.image)
+                    } else {
+                        reply(frame.id, response.text, response.image)
+                    };
+                    let _ = tx.send(reply).await;
                     drop(permit);
                 });
             }
@@ -932,6 +1063,24 @@ async fn serve(
             "ready" => return Outcome::Ended,
             _ => return Outcome::Failed(PROTOCOL),
         }
+    }
+}
+
+/// A `file_result` frame carries raw bytes only for the dedicated file-read
+/// tool; its task text remains a bounded JSON-RPC response.
+fn file_reply(id: u64, text: String, data: Vec<u8>) -> Frame {
+    let (text, data) =
+        if text.is_empty() || text.len() > wire::MAX_TEXT || data.len() > wire::MAX_FILE_DATA {
+            (error_response(id, "file result too large"), Vec::new())
+        } else {
+            (text, data)
+        };
+    Frame {
+        kind: "file_result".to_owned(),
+        id,
+        text,
+        data,
+        ..Frame::default()
     }
 }
 
@@ -1003,21 +1152,27 @@ mod tests {
     #[test]
     fn scopes_default_per_platform_and_parse_strictly() {
         let default = if cfg!(target_os = "macos") {
-            wire::SHELL | wire::FILES | wire::SCREEN
+            wire::SHELL | wire::FILES | wire::MCP | wire::SCREEN
         } else {
-            wire::SHELL | wire::FILES
+            wire::SHELL | wire::FILES | wire::MCP
         };
         assert_eq!(parse_scopes(None), Ok(default));
         assert_eq!(parse_scopes(Some("none")), Ok(0));
         assert_eq!(parse_scopes(Some("screen")), Ok(wire::SCREEN));
         assert_eq!(parse_scopes(Some("files,shell,screen")), Ok(7));
         assert_eq!(parse_scopes(Some("browser")), Ok(wire::BROWSER));
+        assert_eq!(parse_scopes(Some("mcp")), Ok(wire::MCP));
+        assert_eq!(
+            parse_scopes(Some("shell,files,screen,browser,mcp")),
+            Ok(wire::ALL)
+        );
         for bad in [
             "",
             "shell,",
             ",shell",
             "shell,shell",
             "browser,browser",
+            "mcp,mcp",
             "Shell",
             "shell files",
             "all",
@@ -1026,7 +1181,7 @@ mod tests {
             assert_eq!(parse_scopes(Some(bad)), Err(BAD_SCOPES), "{bad:?}");
         }
         assert_eq!(scope_names(0), "none");
-        assert_eq!(scope_names(wire::ALL), "shell,files,screen,browser");
+        assert_eq!(scope_names(wire::ALL), "shell,files,screen,browser,mcp");
     }
 
     #[test]

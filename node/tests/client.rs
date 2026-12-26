@@ -11,7 +11,7 @@ use croffle_node::wire::{self, Frame};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
@@ -264,6 +264,36 @@ async fn accept(listener: &TcpListener) -> Socket {
         .expect("upgrade")
 }
 
+/// [`accept`] as an engine whose upgrade response has `headers`, each with
+/// the value `1`.
+async fn accept_announcing(listener: &TcpListener, headers: &[&str]) -> Socket {
+    let (mut stream, _) = timeout(WAIT, listener.accept())
+        .await
+        .expect("node connects")
+        .expect("accept");
+    let request = read_request(&mut stream).await;
+    let key = request
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("sec-websocket-key")
+                .then(|| value.trim())
+        })
+        .expect("websocket key");
+    let mut response = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nconnection: Upgrade\r\nupgrade: websocket\r\n\
+         sec-websocket-accept: {}\r\n",
+        derive_accept_key(key.as_bytes())
+    );
+    for header in headers {
+        response.push_str(header);
+        response.push_str(": 1\r\n");
+    }
+    response.push_str("\r\n");
+    stream.write_all(response.as_bytes()).await.expect("write");
+    WebSocketStream::from_raw_socket(stream, Role::Server, None).await
+}
+
 /// The next frame from the node, skipping keepalives.
 async fn next_frame(socket: &mut Socket) -> Frame {
     loop {
@@ -328,27 +358,7 @@ async fn host_name_goes_only_to_an_engine_that_takes_it() {
     let paths = paths();
     let (listener, origin) = bind().await;
     let (stop, node) = start(&paths, &origin, wire::FILES);
-    let (mut stream, _) = timeout(WAIT, listener.accept())
-        .await
-        .expect("node connects")
-        .expect("accept");
-    let request = read_request(&mut stream).await;
-    let key = request
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("sec-websocket-key")
-                .then(|| value.trim())
-        })
-        .expect("websocket key");
-    let response = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nconnection: Upgrade\r\nupgrade: websocket\r\n\
-         sec-websocket-accept: {}\r\n{}: 1\r\n\r\n",
-        derive_accept_key(key.as_bytes()),
-        wire::HOSTNAME_HEADER
-    );
-    stream.write_all(response.as_bytes()).await.expect("write");
-    let mut socket = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
+    let mut socket = accept_announcing(&listener, &[wire::HOSTNAME_HEADER]).await;
     let auth = next_frame(&mut socket).await;
     assert_eq!(
         auth,
@@ -363,6 +373,68 @@ async fn host_name_goes_only_to_an_engine_that_takes_it() {
         timeout(WAIT, node).await.expect("stops").expect("join"),
         Ok(())
     );
+}
+
+/// Engines from before the `mcp` scope drop a link that offers it, so they
+/// get the other scopes only.
+#[tokio::test]
+async fn mcp_is_offered_only_to_an_engine_that_knows_it() {
+    let cases: [(&[&str], u32); 2] = [
+        (&[], wire::FILES),
+        (&[wire::MCP_HEADER], wire::FILES | wire::MCP),
+    ];
+    for (headers, offered) in cases {
+        let paths = paths();
+        let (listener, origin) = bind().await;
+        let (stop, node) = start(&paths, &origin, wire::FILES | wire::MCP);
+        let mut socket = accept_announcing(&listener, headers).await;
+        expect_auth(&mut socket, offered).await;
+        stop.send(true).expect("stop");
+        finish(socket).await;
+        assert_eq!(
+            timeout(WAIT, node).await.expect("stops").expect("join"),
+            Ok(())
+        );
+    }
+}
+
+/// The real program offers `mcp` when `CROFFLE_NODE_SCOPES` is unset, and an
+/// explicit list without it opts out, even where the engine takes it.
+#[tokio::test]
+async fn run_offers_mcp_unless_an_explicit_scope_list_leaves_it_out() {
+    let screen = if cfg!(target_os = "macos") {
+        wire::SCREEN
+    } else {
+        0
+    };
+    let cases = [
+        (None, wire::SHELL | wire::FILES | wire::MCP | screen),
+        (Some("shell,files"), wire::SHELL | wire::FILES),
+    ];
+    for (scopes, offered) in cases {
+        let paths = paths();
+        let (listener, origin) = bind().await;
+        save(&paths.state, &origin);
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_croffle-node"));
+        command
+            .arg("run")
+            .env_clear()
+            .env("CROFFLE_NODE_STATE", &paths.state)
+            .env("CROFFLE_NODE_ROOT", &paths.root)
+            .kill_on_drop(true);
+        // Windows checks access lists with the system's PowerShell.
+        #[cfg(windows)]
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", root);
+        }
+        if let Some(scopes) = scopes {
+            command.env("CROFFLE_NODE_SCOPES", scopes);
+        }
+        let mut node = command.spawn().expect("spawn");
+        let mut socket = accept_announcing(&listener, &[wire::MCP_HEADER]).await;
+        expect_auth(&mut socket, offered).await;
+        node.kill().await.expect("kill");
+    }
 }
 
 #[tokio::test]
@@ -517,6 +589,153 @@ async fn protocol_violations_end_the_link_and_retry() {
     // The node drops the link and retries after the first backoff step.
     let mut socket = accept(&listener).await;
     expect_auth(&mut socket, wire::FILES).await;
+    stop.send(true).expect("stop");
+    finish(socket).await;
+    assert_eq!(
+        timeout(WAIT, node).await.expect("stops").expect("join"),
+        Ok(())
+    );
+}
+
+/// A loopback MCP server naming its sessions `s1`, `s2`, and so on. Its one
+/// tool has a long description and never answers a call. The receiver gets
+/// the name of each session the node ends.
+async fn mcp_server() -> (String, mpsc::UnboundedReceiver<String>) {
+    let (listener, origin) = bind().await;
+    let (ended, sessions) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut opened = 0;
+        loop {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let request = read_request(&mut stream).await;
+            let session = request
+                .lines()
+                .find_map(|line| line.strip_prefix("mcp-session-id: "))
+                .unwrap_or_default()
+                .to_owned();
+            if request.starts_with("DELETE ") {
+                ended.send(session).expect("test listens");
+            }
+            let body = request.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+            let message: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+            let (header, result) = match message["method"].as_str() {
+                Some("initialize") => {
+                    opened += 1;
+                    let version = &message["params"]["protocolVersion"];
+                    let result = serde_json::json!({
+                        "protocolVersion": version,
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "mock", "version": "1"},
+                    });
+                    (format!("mcp-session-id: s{opened}\r\n"), result)
+                }
+                Some("tools/list") => {
+                    let description = "x".repeat(wire::MAX_TEXT);
+                    let tool = serde_json::json!({"name": "slow", "description": description});
+                    (String::new(), serde_json::json!({ "tools": [tool] }))
+                }
+                Some("tools/call") => {
+                    tokio::spawn(async move {
+                        // Until the node gives up and closes the connection.
+                        let _ = stream.read(&mut [0u8; 1]).await;
+                    });
+                    continue;
+                }
+                _ => {
+                    let accepted = "HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\n\r\n";
+                    let _ = stream.write_all(accepted.as_bytes()).await;
+                    continue;
+                }
+            };
+            let body = serde_json::json!({"jsonrpc": "2.0", "id": message["id"], "result": result})
+                .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n{header}\
+                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+        }
+    });
+    (format!("{origin}/mcp"), sessions)
+}
+
+async fn send_task(socket: &mut Socket, id: u64, method: &str, params: serde_json::Value) {
+    let text = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+        .to_string();
+    send(socket, frame("task", id, &text, 0)).await;
+}
+
+/// The kind of the next frame, which answers task `id`, and its response.
+async fn response(socket: &mut Socket, id: u64) -> (String, serde_json::Value) {
+    let frame = next_frame(socket).await;
+    assert_eq!(frame.id, id);
+    let response: serde_json::Value = serde_json::from_str(&frame.text).expect("json");
+    assert_eq!(response["id"], id);
+    (frame.kind, response)
+}
+
+/// MCP sessions need the `mcp` scope alone, run beside other tasks, and end
+/// with their link.
+#[tokio::test]
+async fn mcp_sessions_run_beside_other_tasks_and_end_with_the_link() {
+    let paths = paths();
+    let (listener, origin) = bind().await;
+    let (url, mut ended) = mcp_server().await;
+    let (stop, node) = start(&paths, &origin, wire::MCP);
+    let mut socket = accept_announcing(&listener, &[wire::MCP_HEADER]).await;
+    expect_auth(&mut socket, wire::MCP).await;
+    send(&mut socket, frame("ready", 0, "", wire::MCP)).await;
+
+    for id in 1..=3 {
+        let open = serde_json::json!({ "url": url });
+        send_task(&mut socket, id, "croffle/mcp.open", open).await;
+        let (kind, opened) = response(&mut socket, id).await;
+        assert_eq!(kind, "result");
+        assert_eq!(opened["result"], serde_json::json!({}), "{opened}");
+    }
+
+    let list = serde_json::json!({"session": 1, "method": "tools/list", "params": null});
+    send_task(&mut socket, 4, "croffle/mcp.request", list).await;
+    let (kind, listed) = response(&mut socket, 4).await;
+    assert_eq!(kind, "mcp_result");
+    assert_eq!(listed["result"]["tools"][0]["name"], "slow");
+    let session = timeout(WAIT, ended.recv()).await.expect("session ends");
+    assert_eq!(session.as_deref(), Some("s1"));
+
+    let call = serde_json::json!({
+        "session": 2,
+        "method": "tools/call",
+        "params": {"name": "slow", "arguments": {}},
+    });
+    send_task(&mut socket, 5, "croffle/mcp.request", call).await;
+    send_task(&mut socket, 6, "ping", serde_json::json!({})).await;
+    let (kind, pong) = response(&mut socket, 6).await;
+    assert_eq!(kind, "result");
+    assert_eq!(pong["result"], serde_json::json!({}));
+
+    // One session is in use and one still waits.
+    let again = CloseFrame {
+        code: CloseCode::Again,
+        reason: "".into(),
+    };
+    socket.close(Some(again)).await.expect("close");
+    finish(socket).await;
+    let mut left = Vec::new();
+    for _ in 0..2 {
+        let session = timeout(WAIT, ended.recv()).await.expect("session ends");
+        left.extend(session);
+    }
+    left.sort();
+    assert_eq!(left, ["s2", "s3"]);
+
+    let mut socket = accept_announcing(&listener, &[wire::MCP_HEADER]).await;
+    expect_auth(&mut socket, wire::MCP).await;
+    send(&mut socket, frame("ready", 0, "", wire::MCP)).await;
+    let list = serde_json::json!({"session": 3, "method": "tools/list", "params": null});
+    send_task(&mut socket, 7, "croffle/mcp.request", list).await;
+    let (_, refused) = response(&mut socket, 7).await;
+    assert_eq!(refused["error"]["code"], -32000, "{refused}");
     stop.send(true).expect("stop");
     finish(socket).await;
     assert_eq!(
