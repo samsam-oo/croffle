@@ -1,4 +1,4 @@
-import { ChevronLeft, LockKeyhole, Users } from "lucide-react";
+import { LockKeyhole, Users } from "lucide-react";
 import {
   useLayoutEffect,
   useMemo,
@@ -11,7 +11,7 @@ import { Button, cn, Tooltip } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import type { Bot, Engine } from "../connection";
 import { botLabels } from "../labels";
-import { currentRoute, navigate } from "../shell/navigation";
+import { currentRoute, navigate, useRouteParam } from "../shell/navigation";
 import {
   accounts,
   changeAccount,
@@ -40,6 +40,26 @@ function show(page: string) {
   navigate("chat", page);
 }
 
+function isMembers(settings: string | null) {
+  return settings === "members" || settings === "members/items/members";
+}
+
+const backToSettings = {
+  label: "Back to Settings",
+  open() {
+    // Closing Settings must not reopen Other engines underneath it.
+    navigate("chat", "list", "replace");
+    navigate("settings", "list", "replace");
+  },
+};
+
+const backToEngines = {
+  label: "Back to other engines",
+  open() {
+    navigate("chat", OTHER, "replace");
+  },
+};
+
 export function openThread(id: string) {
   show(`shared/${id}`);
 }
@@ -57,6 +77,8 @@ interface PeopleView {
   data: People | null;
   entry: ReactNode;
   notice: ReactNode;
+  membersNotice: ReactNode;
+  back: { label: string; open: () => void } | null;
   review: (id: string) => void;
   inbox: boolean;
 }
@@ -69,23 +91,26 @@ export function usePeople(engine: Engine, route: string | null): PeopleView {
     import.meta.env.DEV && window.location.hash === "#design-preview-app";
   const online = engine.status === "online" && !preview;
   const opened = /^shared\/([a-f0-9]{32})$/.exec(route ?? "")?.[1] ?? null;
-  const directory =
-    route === HOME || route === OTHER || route === CREATE || route === JOIN;
+  const members = isMembers(useRouteParam("settings"));
+  const home = route === HOME;
+  const directory = home || members;
+  const external = route === OTHER || route === CREATE || route === JOIN;
   // Behind the list on a phone keep the draft, but stop marking messages read.
   const [selected, setSelected] = useState(opened);
   const room = route === "list" ? selected : opened;
   if (selected !== room) setSelected(room);
   const [inbox, setInbox] = useState<string | null>(null);
-  const active = directory || opened !== null;
+  const active = home || external || opened !== null;
   const rooms = usePoll(key, online, active, load);
   const users = usePoll(key, online, directory, accounts);
   const social = usePoll(key, online, directory, contacts);
   const threads = useThreads(rooms.data, social.data, opened);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
-  const [page, setPage] = useState(route);
-  if (page !== route) {
-    setPage(route);
+  const target = members ? "settings/members" : route;
+  const [page, setPage] = useState(target);
+  if (page !== target) {
+    setPage(target);
     setError("");
     if (room !== inbox) setInbox(null);
   }
@@ -109,16 +134,26 @@ export function usePeople(engine: Engine, route: string | null): PeopleView {
     done?: (result: T) => void,
   ): Promise<T> => {
     if (!isMounted() || !online) throw new Error("Disconnected");
+    // Compare full addresses. The pane's route is just "new" even when
+    // the address names recipients, and those may change during the write.
     const source = currentRoute().chat;
+    const stillHere = () => {
+      const current = currentRoute();
+      return (
+        isMounted() &&
+        (members
+          ? isMembers(current.settings)
+          : current.settings === null && current.chat === source)
+      );
+    };
     setError("");
     setWorking(true);
     try {
       const result = await write();
-      if (isMounted() && currentRoute().chat === source) done?.(result);
+      if (stillHere()) done?.(result);
       return result;
     } catch (reason) {
-      if (isMounted() && currentRoute().chat === source)
-        setError(explain(reason));
+      if (stillHere()) setError(explain(reason));
       throw reason;
     } finally {
       setWorking(false);
@@ -197,16 +232,42 @@ export function usePeople(engine: Engine, route: string | null): PeopleView {
     (rooms.data?.pending.length ?? 0) +
     (social.data?.filter(({ relation }) => relation === "incoming").length ??
       0);
-  const failed = route === HOME ? users.failed || social.failed : rooms.failed;
-  const notice =
+  const failed = directory ? users.failed || social.failed : rooms.failed;
+  const subject = members ? "Members" : home ? "Friends" : "shared chats";
+  const message =
     error ||
-    (active && !online
+    ((active || members) && !online
       ? preview
-        ? "People is unavailable in the design preview."
-        : "Offline. Reconnect to update People."
-      : active && failed
-        ? "Could not refresh People. Details may be out of date."
+        ? "This page is unavailable in the design preview."
+        : `Offline. Reconnect to update ${subject}.`
+      : (active || members) && failed
+        ? `Could not refresh ${subject}. Details may be out of date.`
         : "");
+  const notice =
+    message === "" ? null : (
+      <div
+        role="alert"
+        className={cn(
+          "flex shrink-0 flex-wrap items-center gap-2 rounded-lg p-2",
+          "bg-destructive/10 text-sm text-destructive",
+          !directory && !external && "mx-3 my-2",
+        )}
+      >
+        {message}
+        {online ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={working}
+            onClick={() => {
+              void refresh();
+            }}
+          >
+            Refresh
+          </Button>
+        ) : null}
+      </div>
+    );
   return {
     active,
     room,
@@ -223,9 +284,10 @@ export function usePeople(engine: Engine, route: string | null): PeopleView {
       openThread(id);
     },
     data: rooms.data,
+    back: route === OTHER ? backToSettings : external ? backToEngines : null,
     entry: (
       <Tooltip
-        label={pending > 0 ? `People, ${String(pending)} pending` : "People"}
+        label={pending > 0 ? `Friends, ${String(pending)} pending` : "Friends"}
         align="start"
       >
         {(trigger) => (
@@ -233,11 +295,8 @@ export function usePeople(engine: Engine, route: string | null): PeopleView {
             {...trigger}
             variant="ghost"
             size="icon"
-            aria-current={directory ? "page" : undefined}
-            className={cn(
-              "relative",
-              directory && "bg-selected text-foreground",
-            )}
+            aria-current={home ? "page" : undefined}
+            className={cn("relative", home && "bg-selected text-foreground")}
             onClick={() => {
               show(HOME);
             }}
@@ -255,31 +314,8 @@ export function usePeople(engine: Engine, route: string | null): PeopleView {
         )}
       </Tooltip>
     ),
-    notice:
-      notice === "" ? null : (
-        <div
-          role="alert"
-          className={cn(
-            "flex shrink-0 flex-wrap items-center gap-2 rounded-lg p-2",
-            "bg-destructive/10 text-sm text-destructive",
-            !directory && "mx-3 my-2",
-          )}
-        >
-          {notice}
-          {online ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={working}
-              onClick={() => {
-                void refresh();
-              }}
-            >
-              Refresh
-            </Button>
-          ) : null}
-        </div>
-      ),
+    notice: members ? null : notice,
+    membersNotice: members ? notice : null,
   };
 }
 
@@ -343,18 +379,16 @@ export function PeoplePane({
   people,
   engine,
   navigation,
-  onBot,
 }: {
   readonly people: PeopleView;
   readonly engine: Engine;
   readonly navigation: ReactNode;
-  readonly onBot: (id: number) => void;
 }) {
   const { api, data, route, room, threads, submit, run, busy } = people;
   const loading = people.notice === null &&
     (route === HOME ? api === null : data === null) && (
       <p role="status" className="text-muted-foreground">
-        Loading People&#8230;
+        {route === HOME ? "Loading Friends" : "Loading shared chats"}&#8230;
       </p>
     );
 
@@ -395,7 +429,7 @@ export function PeoplePane({
 
   const home = route === HOME;
   const title = home
-    ? "People"
+    ? "Friends"
     : route === OTHER
       ? "Other engines"
       : route === CREATE
@@ -441,47 +475,17 @@ export function PeoplePane({
             notices={notices}
             api={api}
             bots={engine.bots}
-            onBot={onBot}
             onPair={engine.pair}
-            onExternal={() => {
-              show(OTHER);
-            }}
           />
         ) : (
           <>
             <div className="flex min-h-12 items-center gap-2">
               {navigation}
-              {!home && (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={
-                    route === OTHER ? "Back to People" : "Back to other engines"
-                  }
-                  onClick={() => {
-                    show(route === OTHER ? HOME : OTHER);
-                  }}
-                >
-                  <ChevronLeft aria-hidden="true" className="size-5" />
-                </Button>
-              )}
               <h2 className="text-xl font-semibold">{title}</h2>
             </div>
             {notices}
             {loading}
-            {home ? (
-              data !== null && people.notice !== null ? (
-                <Button
-                  variant="secondary"
-                  className="self-start"
-                  onClick={() => {
-                    show(OTHER);
-                  }}
-                >
-                  Other engines
-                </Button>
-              ) : null
-            ) : route === OTHER ? (
+            {route === OTHER ? (
               <>
                 <p className="text-muted-foreground">
                   Invite someone with their own croffle engine, or join with a
@@ -505,7 +509,7 @@ export function PeoplePane({
                   </Button>
                 </div>
               </>
-            ) : data === null ? null : (
+            ) : home || data === null ? null : (
               <RoomForm
                 key={data.profile.name}
                 mode={route === CREATE ? "create" : "join"}

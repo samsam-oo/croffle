@@ -1,35 +1,19 @@
 import {
   ChevronLeft,
-  Ellipsis,
-  Globe,
-  MailPlus,
+  ChevronRight,
+  Link2,
   Search,
   UserPlus,
-  Users,
 } from "lucide-react";
-import {
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-import {
-  Button,
-  Input,
-  Tooltip,
-  useQuickActions,
-  type QuickAction,
-} from "../../ui";
-import { BotAvatar } from "../bots/BotAvatar";
+import { Button, Input } from "../../ui";
 import type { Bot } from "../connection";
 import { searchKey } from "../roster/TreeDialogModel";
 import { AccountForm } from "./AccountForms";
 import { ContactDetail } from "./ContactDetail";
-import { MemberAccess, roles } from "./MemberAccess";
 import { PersonRow } from "./ProfileAvatar";
-import { botNames, ShareBots } from "./ShareBots";
+import { ShareBots } from "./ShareBots";
 import type { Contact, PeopleApi } from "./types";
 
 interface Props {
@@ -37,246 +21,222 @@ interface Props {
   readonly bots: readonly Bot[];
   readonly navigation: ReactNode;
   readonly notices: ReactNode;
-  readonly onBot: (id: number) => void;
-  readonly onExternal: () => void;
   readonly onPair: (input: string) => void;
 }
 
-const sections = {
-  incoming: "Friend requests",
-  friend: "Friends",
+const titles = {
+  home: "Friends",
+  profile: "Edit profile",
+  request: "Add friend",
+  invite: "Invite by link",
   outgoing: "Sent requests",
   blocked: "Blocked",
 };
-const titles = {
-  profile: "Edit profile",
-  request: "Add friend",
-  invite: "Invite member",
-  members: "Members",
-};
-type Page =
-  | "home"
-  | keyof typeof titles
-  | { member: string }
-  | { contact: string; sharing: boolean };
+type Page = keyof typeof titles | { contact: string; sharing: boolean };
+type Destination = Page | "directInvite";
+type Show = (page: Destination) => void;
 
-type Show = (page: Page) => void;
-
-function DirectoryActions({
-  api,
+function ContactRow({
+  person,
   show,
-  onExternal,
-}: Pick<Props, "api" | "onExternal"> & { readonly show: Show }) {
-  const { open, menu } = useQuickActions();
-  function actions() {
-    const items: QuickAction[] = [];
-    if (api.accounts.can_invite) {
-      items.push({
-        label: titles.invite,
-        icon: MailPlus,
-        onSelect: () => {
-          show("invite");
-        },
-      });
-    }
-    if (api.accounts.me.role !== "member") {
-      items.push({
-        label: titles.members,
-        icon: Users,
-        onSelect: () => {
-          show("members");
-        },
-      });
-    }
-    items.push({ label: "Other engines", icon: Globe, onSelect: onExternal });
-    return items;
-  }
+}: {
+  readonly person: Contact;
+  readonly show: Show;
+}) {
   return (
-    <div className="flex items-center gap-1">
-      <Button
-        variant="secondary"
-        size="sm"
-        className="
-          rounded-full px-2 text-sm
-          sm:px-3
-        "
-        onClick={() => {
-          show("request");
-        }}
-      >
-        <UserPlus aria-hidden="true" className="size-4" />
-        {titles.request}
-      </Button>
-      <Tooltip label="More" align="end" placement="below">
-        {(trigger) => (
-          <Button
-            {...trigger}
-            variant="ghost"
-            size="icon"
-            aria-haspopup="menu"
-            onClick={(event) => {
-              open(event, actions);
-            }}
-          >
-            <Ellipsis aria-hidden="true" className="size-5" />
-          </Button>
-        )}
-      </Tooltip>
-      {menu}
-    </div>
+    <PersonRow
+      person={person}
+      onClick={() => {
+        show({ contact: person.id, sharing: false });
+      }}
+    >
+      <ChevronRight
+        aria-hidden="true"
+        className="size-4 shrink-0 text-muted-foreground"
+      />
+    </PersonRow>
   );
 }
 
 function Directory({
   api,
-  bots,
   show,
-  onBot,
   query,
   setQuery,
-}: Pick<Props, "api" | "bots" | "onBot"> & {
+}: Pick<Props, "api"> & {
   readonly show: Show;
   readonly query: string;
   readonly setQuery: (query: string) => void;
 }) {
   const key = searchKey(query);
-  const groups = new Map<Contact["relation"], Contact[]>();
-  for (const contact of api.contacts) {
-    if (key && !searchKey(`${contact.name} @${contact.username}`).includes(key))
-      continue;
-    const group = groups.get(contact.relation);
-    if (group) group.push(contact);
-    else groups.set(contact.relation, [contact]);
+  const friends: Contact[] = [];
+  const incoming: Contact[] = [];
+  const counts = { outgoing: 0, blocked: 0 };
+  for (const person of api.contacts) {
+    if (person.relation === "friend") {
+      if (!key || searchKey(`${person.name} @${person.username}`).includes(key))
+        friends.push(person);
+    } else if (person.relation === "incoming") incoming.push(person);
+    else counts[person.relation]++;
   }
-  // Number equal names before filtering so a search never renames a bot.
-  const labels = useMemo(() => botNames(bots), [bots]);
-  const matches =
-    key === ""
-      ? bots
-      : bots.filter(({ id, name }) =>
-          searchKey(labels.get(id) ?? name).includes(key),
-        );
+  function respond(user: string, op: "accept" | "reject") {
+    // The workspace announces refusals and keeps the request available.
+    api.social({ op, user }).catch(() => undefined);
+  }
   return (
     <>
-      {api.contacts.length > 0 || bots.length > 0 || query !== "" ? (
-        <div className="relative flex items-center">
-          <Search
-            aria-hidden="true"
-            className="
-              pointer-events-none absolute left-3 size-4 text-muted-foreground
-            "
-          />
-          <Input
-            type="search"
-            aria-label="Search friends and bots"
-            placeholder="Search friends and bots"
-            autoComplete="off"
-            spellCheck={false}
-            className="rounded-xl pl-10"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-            }}
-          />
-        </div>
-      ) : null}
-      {key === "" ? (
-        <PersonRow
-          profile
-          person={api.accounts.me}
-          onClick={() => {
-            show("profile");
+      <div className="relative flex items-center">
+        <Search
+          aria-hidden="true"
+          className="
+            pointer-events-none absolute left-3 size-4 text-muted-foreground
+          "
+        />
+        <Input
+          type="search"
+          aria-label="Search friends"
+          placeholder="Search by name or @username"
+          autoComplete="off"
+          spellCheck={false}
+          className="rounded-xl pl-10"
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
           }}
         />
-      ) : null}
-      {key !== "" && groups.size === 0 && matches.length === 0 ? (
-        <p
-          role="status"
-          className="py-4 text-center text-sm text-muted-foreground"
-        >
-          No matching friends or bots
-        </p>
-      ) : null}
-      {(["incoming", "friend", "outgoing", "blocked"] as const).map(
-        (section) => {
-          const contacts = groups.get(section);
-          if (!contacts) return null;
-          return (
-            <section key={section} className="flex flex-col gap-1">
-              <h3 className="text-sm font-medium text-muted-foreground">
-                {sections[section]}
-              </h3>
-              {contacts.map((person) => (
-                <PersonRow
-                  key={person.id}
-                  person={person}
-                  onClick={() => {
-                    show({ contact: person.id, sharing: false });
-                  }}
-                >
-                  {section === "incoming" ? (
-                    <span>Review</span>
-                  ) : person.bots.length > 0 ? (
-                    <span className="font-normal text-muted-foreground">
-                      {person.bots.length}{" "}
-                      {person.bots.length === 1 ? "bot" : "bots"}
-                    </span>
-                  ) : null}
-                </PersonRow>
-              ))}
-            </section>
-          );
-        },
-      )}
-      {matches.length > 0 ? (
+      </div>
+      {!key ? (
         <section className="flex flex-col gap-1">
           <h3 className="text-sm font-medium text-muted-foreground">
-            Your bots
+            My profile
           </h3>
-          <ul
-            className="
-              flex flex-wrap gap-x-2 gap-y-1
-              sm:gap-x-4
-            "
-          >
-            {matches.map(({ id, name }) => {
-              const label = labels.get(id) ?? name;
-              // Keep the distinguishing number visible even on a long label.
-              const suffix = / \(\d+\)$/u.exec(label);
-              return (
-                <li
-                  key={id}
-                  className="
-                    w-20
-                    sm:w-24
-                  "
-                >
-                  <Button
-                    variant="ghost"
-                    className="
-                      w-full flex-col rounded-xl px-1 py-2 text-foreground
-                    "
-                    title={label}
-                    aria-label={label}
-                    onClick={() => {
-                      onBot(id);
-                    }}
-                  >
-                    <BotAvatar name={name} size="lg" />
-                    <bdi className="flex max-w-full overflow-hidden">
-                      <span className="truncate">
-                        {label.slice(0, suffix?.index)}
-                      </span>
-                      {suffix ? (
-                        <span className="whitespace-pre">{suffix[0]}</span>
-                      ) : null}
-                    </bdi>
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
+          <PersonRow
+            profile
+            person={api.accounts.me}
+            onClick={() => {
+              show("profile");
+            }}
+          />
         </section>
+      ) : null}
+      {!key && incoming.length > 0 ? (
+        <section className="flex flex-col gap-2">
+          <h3 className="flex items-center gap-2 text-sm font-medium">
+            Friend requests
+            <span className="rounded-full bg-secondary px-2">
+              {incoming.length}
+            </span>
+          </h3>
+          {incoming.map((person) => (
+            <div
+              key={person.id}
+              className="
+                flex min-w-0 flex-col
+                sm:flex-row sm:items-center sm:gap-4
+              "
+            >
+              <div className="flex min-w-0 flex-1 flex-col">
+                <ContactRow person={person} show={show} />
+              </div>
+              <div
+                role="group"
+                aria-label={`Request from @${person.username}`}
+                className="
+                  flex gap-2 pl-12
+                  sm:pl-0
+                "
+              >
+                <Button
+                  size="sm"
+                  className="text-sm"
+                  disabled={api.busy}
+                  onClick={() => {
+                    respond(person.id, "accept");
+                  }}
+                >
+                  Accept
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="text-sm"
+                  disabled={api.busy}
+                  onClick={() => {
+                    respond(person.id, "reject");
+                  }}
+                >
+                  Decline
+                </Button>
+              </div>
+            </div>
+          ))}
+        </section>
+      ) : null}
+      <section className="flex flex-col gap-1">
+        <h3 className="text-sm font-medium text-muted-foreground">
+          Friends · {friends.length}
+        </h3>
+        {friends.map((person) => (
+          <ContactRow key={person.id} person={person} show={show} />
+        ))}
+        {friends.length === 0 ? (
+          <div
+            role="status"
+            className="flex flex-col items-center gap-1 py-6 text-center"
+          >
+            <p className="font-medium">
+              {key ? "No matching friends" : "No friends yet"}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              {key
+                ? "Try another name or use Add friend to send a request."
+                : incoming.length > 0
+                  ? "Accept a request above to start chatting."
+                  : api.accounts.can_invite
+                    ? "Use Add friend for an existing @username, or invite someone new."
+                    : "Choose Add friend to send a request by @username."}
+            </p>
+            {key ? (
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setQuery("");
+                }}
+              >
+                Clear search
+              </Button>
+            ) : incoming.length === 0 && api.accounts.can_invite ? (
+              <Button
+                variant="ghost"
+                className="text-foreground"
+                onClick={() => {
+                  show("directInvite");
+                }}
+              >
+                <Link2 aria-hidden="true" className="size-4" /> Invite by link
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+      </section>
+      {!key && (counts.outgoing > 0 || counts.blocked > 0) ? (
+        <div className="flex flex-wrap gap-2">
+          {(["outgoing", "blocked"] as const).map((relation) =>
+            counts[relation] > 0 ? (
+              <Button
+                key={relation}
+                variant="secondary"
+                size="sm"
+                className="rounded-full text-sm"
+                onClick={() => {
+                  show(relation);
+                }}
+              >
+                {titles[relation]} · {counts[relation]}
+              </Button>
+            ) : null,
+          )}
+        </div>
       ) : null}
     </>
   );
@@ -292,49 +252,61 @@ function Detail({
   readonly page: Exclude<Page, "home">;
   readonly show: Show;
 }) {
-  const { me, members } = api.accounts;
+  // A write can finish after Back has already opened another page.
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const home = () => {
-    show("home");
+    if (mounted.current) show("home");
   };
+  if (page === "outgoing" || page === "blocked") {
+    const contacts = api.contacts.filter(({ relation }) => relation === page);
+    return contacts.length === 0 ? (
+      <p className="text-muted-foreground">
+        {page === "outgoing" ? "No pending requests." : "Nobody is blocked."}
+      </p>
+    ) : (
+      <div className="flex flex-col gap-1">
+        {contacts.map((person) => (
+          <ContactRow key={person.id} person={person} show={show} />
+        ))}
+      </div>
+    );
+  }
   if (typeof page === "string") {
-    if (page === "members") {
-      const others = members.filter(({ id }) => id !== me.id);
-      return others.length === 0 ? (
-        <p className="text-muted-foreground">No other members yet.</p>
-      ) : (
-        <div className="flex flex-col gap-1">
-          {others.map((member) => (
-            <PersonRow
-              key={member.id}
-              person={member}
+    if (page === "invite" && !api.accounts.can_invite)
+      return <p role="alert">Only owners and admins can invite new members.</p>;
+    return (
+      <>
+        <AccountForm
+          mode={page}
+          api={api}
+          onPair={onPair}
+          done={home}
+          offerRequest={page === "invite"}
+        />
+        {page === "request" && api.accounts.can_invite ? (
+          <div className="mt-4 flex flex-col items-start gap-2">
+            <p className="font-medium">New to this server?</p>
+            <p className="text-sm text-muted-foreground">
+              Create a separate account for them first.
+            </p>
+            <Button
+              variant="secondary"
+              disabled={api.busy}
               onClick={() => {
-                show({ member: member.id });
+                show("invite");
               }}
             >
-              {member.suspended ? (
-                <span className="text-warning">Suspended</span>
-              ) : (
-                <span className="font-normal text-muted-foreground">
-                  {roles[member.role]}
-                </span>
-              )}
-            </PersonRow>
-          ))}
-        </div>
-      );
-    }
-    return <AccountForm mode={page} api={api} onPair={onPair} done={home} />;
-  }
-  if ("member" in page) {
-    const member = members.find(({ id }) => id === page.member);
-    return member ? (
-      <MemberAccess
-        key={`${me.role}:${member.username}:${member.role}:${String(member.suspended)}`}
-        member={member}
-        api={api}
-      />
-    ) : (
-      <p>This member is no longer available.</p>
+              <Link2 aria-hidden="true" className="size-4" /> Invite by link
+            </Button>
+          </div>
+        ) : null}
+      </>
     );
   }
   const contact = api.contacts.find(({ id }) => id === page.contact);
@@ -342,18 +314,19 @@ function Detail({
   if (page.sharing && contact.relation === "friend") {
     return (
       <ShareBots
+        key={contact.id}
         api={api}
         bots={bots}
         contact={contact}
         done={() => {
-          show({ contact: contact.id, sharing: false });
+          if (mounted.current) show({ contact: contact.id, sharing: false });
         }}
       />
     );
   }
   return (
     <ContactDetail
-      key={contact.relation}
+      key={`${contact.id}:${contact.relation}`}
       api={api}
       bots={bots}
       contact={contact}
@@ -365,53 +338,45 @@ function Detail({
   );
 }
 
-export function Contacts({
-  api,
-  bots,
-  navigation,
-  notices,
-  onBot,
-  onExternal,
-  onPair,
-}: Props) {
-  const [page, show] = useState<Page>("home");
+export function Contacts({ api, bots, navigation, notices, onPair }: Props) {
+  const [destination, show] = useState<Destination>("home");
+  const page = destination === "directInvite" ? "invite" : destination;
   const [query, setQuery] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
-  const member = typeof page === "object" && "member" in page;
-  const friend = typeof page === "object" && "contact" in page ? page : null;
-  const back = member ? "members" : friend?.sharing ? "contact" : "People";
+  const sharing = typeof page === "object" && page.sharing;
   const title =
     typeof page === "string"
-      ? page === "home"
-        ? "People"
-        : titles[page]
-      : member
-        ? "Member access"
-        : friend?.sharing
-          ? "Share bots"
-          : "Contact";
+      ? titles[page]
+      : sharing
+        ? "Share my bots"
+        : "Contact";
   useLayoutEffect(() => {
     heading.current?.focus();
   }, [page]);
   return (
     <div key={title} className="flex min-w-0 flex-col gap-4">
       <header className="flex min-h-12 items-center gap-2">
-        {navigation}
-        {page !== "home" ? (
+        {page === "home" ? (
+          navigation
+        ) : (
           <Button
             variant="ghost"
             size="icon"
-            aria-label={`Back to ${back}`}
+            aria-label={
+              sharing
+                ? "Back to contact"
+                : destination === "invite"
+                  ? "Back to Add friend"
+                  : "Back to Friends"
+            }
             onClick={() => {
-              if (member) show("members");
-              else if (friend?.sharing)
-                show({ contact: friend.contact, sharing: false });
-              else show("home");
+              if (sharing) show({ contact: page.contact, sharing: false });
+              else show(destination === "invite" ? "request" : "home");
             }}
           >
             <ChevronLeft aria-hidden="true" className="size-5" />
           </Button>
-        ) : null}
+        )}
         <h2
           tabIndex={-1}
           ref={heading}
@@ -423,19 +388,24 @@ export function Contacts({
           {title}
         </h2>
         {page === "home" ? (
-          <DirectoryActions api={api} show={show} onExternal={onExternal} />
+          <Button
+            size="sm"
+            className="
+              rounded-full px-2 text-sm
+              sm:px-3
+            "
+            onClick={() => {
+              setQuery("");
+              show("request");
+            }}
+          >
+            <UserPlus aria-hidden="true" className="size-4" /> Add friend
+          </Button>
         ) : null}
       </header>
       {notices}
       {page === "home" ? (
-        <Directory
-          api={api}
-          bots={bots}
-          onBot={onBot}
-          show={show}
-          query={query}
-          setQuery={setQuery}
-        />
+        <Directory api={api} show={show} query={query} setQuery={setQuery} />
       ) : (
         <Detail page={page} show={show} api={api} bots={bots} onPair={onPair} />
       )}
