@@ -50,6 +50,36 @@
   already exist in a Composio project can be added without a new sign-in.
   This also answers the open question about importing them. The text below
   is unchanged.
+- Amended in part by:
+  [0094](0094-composio-for-you-connections.md)
+  (proposed, owner-directed), in item 9: a profile can also be one
+  person's Composio For You, opened with a user API key. The text below is
+  unchanged.
+- Amended in part by:
+  [0104](0104-the-ai-manages-croffle-itself.md)
+  (proposed), in item 10: the API key can also be typed in the approval
+  card of a request the AI made. The text below is unchanged.
+- Amended in part by:
+  [0095](0095-composio-pages-from-the-app-window.md)
+  (proposed, owner-directed), in items 6 and 9: the desktop app can enter
+  keys and connect apps too, and opens the provider's page in the system's
+  browser. The decision text below is unchanged; the note about the
+  desktop app under
+  [Implementation status](#implementation-status) was updated.
+- Amended in part by:
+  [0111](0111-find-service-tools-by-query-before-the-browser.md)
+  (proposed), in items 8 and 9: the tools of one account can be searched
+  through Composio's tool catalog, and only those that the account's own
+  closed session offers are answered. The text below is unchanged.
+- Amended in part by:
+  [0140](0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
+  (proposed): calls follow the approval category `mcp` instead of `commands`.
+  The text below is unchanged.
+- Superseded in part by:
+  [0145](0145-one-all-checkbox-for-bot-access.md)
+  (proposed; user direction of 2026-12-24), only in item 3: giving an account
+  to all bots, later ones included, no longer asks first. The text below is
+  unchanged.
 
 ## Context
 
@@ -476,8 +506,9 @@ As of 2026-12-22. This describes the code, not further approval.
     the mapping.
   - Item 6: only apps for which Composio manages the sign-in are offered.
     Only a Google address or a GitHub login counts as a verified identity,
-    so any other app gets a new account at every reconnect. The desktop
-    app cannot enter a key or sign in; a web browser can.
+    so any other app gets a new account at every reconnect. How the
+    desktop app opens the sign-in page is in
+    [0095](0095-composio-pages-from-the-app-window.md).
   - Item 6, revoking: an app without revocation is deleted at Composio and
     the user is told that the app may still trust it. If revoking merely
     failed, nothing is deleted, so that a retry can still revoke.
@@ -490,6 +521,10 @@ As of 2026-12-22. This describes the code, not further approval.
     connection is deleted at Composio without revoking the app's grant,
     which the new one may share.
   - Composio's EU region is not supported.
+  - Item 6, on a phone (2026-12-24, after a user report; drafted, not
+    approved by the owner): in windows narrower than 48rem each account is
+    one compact row that opens its access, label, and removal in a sheet
+    from the bottom. Wider windows and page addresses are unchanged.
 
 ## Open questions
 

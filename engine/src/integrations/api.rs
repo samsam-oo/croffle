@@ -3,38 +3,56 @@
 //! sealed API keys [`vault`]'s, and every provider request [`provider`]'s.
 //!
 //! - `GET /api/integrations` answers `{"enabled":bool,
-//!   "profiles":[{"id":"…","name":"…","provider":"composio"}],
+//!   "profiles":[{"id":"…","name":"…","provider":"composio"|
+//!   "composio_personal"}],
 //!   "accounts":[{"id":"…","profile_id":"…","app":"…","label":"…",
 //!   "identity":"…"|null,"status":"connected"|"reconnect"|
 //!   "revocation_failed","bot_ids":[n]|null,"confirm_bot_ids":[n],
 //!   "imported"?:true}]}`. `enabled` is whether keys can be stored
-//!   ([`vault::enabled`]). `imported` is there only for an account added by
-//!   `import`: its connection is managed at the provider, so croffle neither
-//!   signs in to it again nor revokes or deletes it.
+//!   ([`vault::enabled`]). A `composio_personal` profile has a person's own
+//!   key and only their connections, a `composio` one a project's key.
+//!   `imported` is there only for an account added by `import`: its
+//!   connection is managed at the provider, so croffle neither signs in to
+//!   it again nor revokes or deletes it.
 //! - `POST /api/integrations` (JSON of at most [`MAX_INTEGRATIONS_BYTES`])
 //!   takes one of these and answers `{"ok":true}` unless noted:
 //!   - `{"op":"add_profile","provider":"composio","name":"…",
-//!     "api_key":"…"}` → `{"id":"…"}`: checks the key with the provider and
-//!     stores it. A key the provider refuses is `invalid`.
-//!   - `{"op":"replace_key","id":"…","api_key":"…"}`: accepted only when the
-//!     new key reads a connection the profile already has, which proves the
-//!     same project; `conflict` when it reads none or there is none.
+//!     "api_key":"…","org_id"?:"…"}` → `{"id":"…"}` or
+//!     `{"organizations":[{"id":"…","name":"…"}]}`: checks the key with the
+//!     provider and stores it. A key the provider refuses is `invalid`. A
+//!     user key (`uak_…`) makes a `composio_personal` profile. When its
+//!     owner is in several organizations, nothing is stored and they are
+//!     answered: send the same again with the `org_id` of one. `invalid`
+//!     for an organization the owner is not in, and for an `org_id` with a
+//!     project key.
+//!   - `{"op":"replace_key","id":"…","api_key":"…"}`: `invalid` for a key of
+//!     the other kind. A project key is accepted only when it reads a
+//!     connection the profile already has, which proves the same project;
+//!     `conflict` when it reads none or there is none. A user key is
+//!     accepted only for the same person in the same organization, else
+//!     `conflict`.
 //!   - `{"op":"remove_profile","id":"…"}`: forgets the profile, its key, and
 //!     its accounts; the provider keeps their sign-ins.
 //!   - `{"op":"apps","profile_id":"…","search":"…","cursor"?:"…"}` →
 //!     `{"apps":[{"slug":"…","name":"…"}],"next_cursor":"…"|null}`.
 //!   - `{"op":"existing","profile_id":"…","cursor"?:"…"|null}` →
 //!     `{"accounts":[{"id":"…","app":"…","identity":"…"|null,
-//!     "alias":"…"|null,"needs_user_id":bool}],"next_cursor":"…"|null}`: a
-//!     page of the usable connections of the profile's project that no
-//!     account here uses yet, whoever made them. `id` is the provider's. A
-//!     page may be empty and still have a next one.
+//!     "alias":"…"|null,"needs_user_id":bool,"reason"?:"added"|"disabled"|
+//!     "expired"|"pending"|"failed"|"unavailable"}],
+//!     "next_cursor":"…"|null}`: a page of all connections of the profile's
+//!     project, whoever made them, or for a `composio_personal` profile of
+//!     its person's alone. `id` is the provider's. `reason` is there only
+//!     for one that cannot be imported now: `added` when an account here,
+//!     of any profile, uses it, else its state at the provider;
+//!     `needs_user_id` is then false. A page may be empty and still have a
+//!     next one.
 //!   - `{"op":"import","profile_id":"…","id":"…","app":"…",
 //!     "identity":"…"|null,"user_id"?:"…"|null,"label":"…",
 //!     "bot_ids":[n]|null}` → `{"id":"…"}`: adds such a connection as an
 //!     account without a sign-in, once the provider confirms it again.
 //!     `identity` is the one `existing` answered, `user_id` its owner at the
-//!     provider, needed when `needs_user_id`. `bot_ids` is never assumed.
+//!     provider, needed when `needs_user_id` and `invalid` for a
+//!     `composio_personal` profile. `bot_ids` is never assumed.
 //!     `invalid` when the project has no such connection or `user_id` is
 //!     missing or not its owner; `conflict` when the connection changed
 //!     since, or it, its identity, or the label is already in use.
@@ -95,9 +113,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use super::provider::{Client, Connection};
+use super::provider::{Client, Connection, Enrollment};
 use super::registry::{self, NewAccount};
-use super::{Account, CONNECTED, Profile, REVOCATION_FAILED, Target, vault};
+use super::{
+    Account, COMPOSIO, COMPOSIO_PERSONAL, CONNECTED, Profile, REVOCATION_FAILED, Target, client,
+    vault,
+};
 use crate::api::{device, read_json_within, respond};
 use crate::http::{self, AppState, MAX_INTEGRATIONS_BYTES};
 use crate::{Fault, guard};
@@ -108,8 +129,10 @@ const FLOW_LIFETIME: Duration = Duration::from_secs(600);
 const MAX_FLOWS: usize = 64;
 /// Random bytes of an attempt ID.
 const ATTEMPT_BYTES: usize = 32;
-/// Upper bound for proving that a new key opens the same project.
+/// Upper bound for checking what a submitted key opens.
 const PROOF_TIMEOUT: Duration = Duration::from_secs(40);
+/// Start of a Composio user key, which no other kind of its keys has.
+const USER_KEY: &str = "uak_";
 /// Upper bound for deleting the connection a reconnect replaced.
 const DISCARD_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -297,6 +320,8 @@ enum Op {
         provider: String,
         name: String,
         api_key: String,
+        #[serde(default)]
+        org_id: Option<String>,
     },
     ReplaceKey {
         id: String,
@@ -449,9 +474,10 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Value, Fault> {
             provider,
             name,
             api_key,
+            org_id,
         } => {
-            let id = add_profile(state, device, &provider, &name, api_key.into()).await?;
-            json!({"id": id})
+            let key = api_key.into();
+            return add_profile(state, device, &provider, &name, key, org_id.as_deref()).await;
         }
         Op::Finish {
             attempt,
@@ -485,30 +511,70 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Value, Fault> {
     Ok(answer)
 }
 
-/// Stores a new profile whose key the provider accepts; returns its ID.
+/// Stores a new profile whose key the provider accepts; answers as
+/// documented for `add_profile`.
 async fn add_profile(
     state: &AppState,
     device: i64,
     provider: &str,
     name: &str,
     key: Zeroizing<String>,
-) -> Result<String, Fault> {
+    org_id: Option<&str>,
+) -> Result<Value, Fault> {
+    if provider != COMPOSIO {
+        return Err(Fault::Invalid);
+    }
+    let user_key = user_key(&key);
+    let provider = match (&user_key, org_id) {
+        (Some(_), _) => COMPOSIO_PERSONAL,
+        (None, None) => COMPOSIO,
+        (None, Some(_)) => return Err(Fault::Invalid),
+    };
     let profile = Profile::new(name, provider)?;
-    Client::new(&profile, key.clone())
-        .map_err(submitted)?
-        .check()
-        .await
-        .map_err(submitted)?;
+    let enrolled = proven(async {
+        let enrolled = match user_key {
+            Some(key) => Client::enroll(&profile, key, org_id).await?,
+            None => Enrollment::Ready(key),
+        };
+        if let Enrollment::Ready(key) = &enrolled {
+            Client::new(&profile, key.clone())?.check().await?;
+        }
+        Ok(enrolled)
+    });
+    let key = match enrolled.await? {
+        Enrollment::Ready(key) => key,
+        Enrollment::Choose(organizations) => {
+            return Ok(json!({"organizations": organizations}));
+        }
+    };
     vault::write(&profile, &key)?;
     let added = registry::add_profile(&state.pool, device, &profile).await;
     if added.is_err() {
         // Kept if the row was committed after all.
         vault::discard(&state.pool, &profile.generation).await;
     }
-    added.map(|()| profile.id)
+    added?;
+    state.events.notify();
+    Ok(json!({"id": profile.id}))
 }
 
-/// Replaces profile `id`'s key by one proven to open the same project.
+/// The submitted `key`, trimmed, when it is a person's own and not a
+/// project's.
+fn user_key(key: &str) -> Option<Zeroizing<String>> {
+    let key = key.trim();
+    key.starts_with(USER_KEY).then(|| key.to_owned().into())
+}
+
+/// The outcome of `check`ing a key just entered, within [`PROOF_TIMEOUT`].
+async fn proven<T>(check: impl Future<Output = Result<T, Fault>>) -> Result<T, Fault> {
+    tokio::time::timeout(PROOF_TIMEOUT, check)
+        .await
+        .unwrap_or(Err(Fault::Unavailable))
+        .map_err(submitted)
+}
+
+/// Replaces profile `id`'s key by one of the same kind proven to open the
+/// same project or, for a personal profile, the same person's connections.
 async fn replace_key(
     state: &AppState,
     device: i64,
@@ -516,16 +582,29 @@ async fn replace_key(
     key: Zeroizing<String>,
 ) -> Result<(), Fault> {
     let current = registry::profile(&state.pool, id).await?;
-    let (_, mut accounts) = registry::overview(&state.pool).await?;
-    accounts.retain(|account| account.profile_id == current.id);
-    // The likeliest to still exist at the provider first.
-    accounts.sort_by_key(|account| account.status != CONNECTED);
-    let client = Client::new(&current, key.clone()).map_err(submitted)?;
-    tokio::time::timeout(PROOF_TIMEOUT, same_project(&client, &accounts))
-        .await
-        .map_err(|_| Fault::Unavailable)??;
     let mut next = current.clone();
     next.generation = registry::new_generation()?;
+    let key = match (current.provider == COMPOSIO_PERSONAL, user_key(&key)) {
+        (true, Some(key)) => {
+            let previous = client(&current)?;
+            proven(async {
+                let key = previous.rotate(key).await?;
+                Client::new(&next, key.clone())?.check().await?;
+                Ok(key)
+            })
+            .await?
+        }
+        (false, None) => {
+            let (_, mut accounts) = registry::overview(&state.pool).await?;
+            accounts.retain(|account| account.profile_id == current.id);
+            // The likeliest to still exist at the provider first.
+            accounts.sort_by_key(|account| account.status != CONNECTED);
+            let client = Client::new(&current, key.clone()).map_err(submitted)?;
+            proven(same_project(&client, &accounts)).await?;
+            key
+        }
+        _ => return Err(Fault::Invalid),
+    };
     vault::write(&next, &key)?;
     let replaced = registry::replace_key(&state.pool, device, &current, &next.generation).await;
     // Whichever key no profile names; both calls keep one still in use.
@@ -542,7 +621,7 @@ async fn same_project(client: &Client, accounts: &[Account]) -> Result<(), Fault
             Ok(_) => return Ok(()),
             // Not in this key's project, or deleted there.
             Err(Fault::Invalid) => {}
-            Err(fault) => return Err(submitted(fault)),
+            Err(fault) => return Err(fault),
         }
     }
     Err(Fault::Conflict)
@@ -563,17 +642,22 @@ async fn apps(
     serde_json::to_value(apps).map_err(|_| Fault::Unavailable)
 }
 
-/// One page of the project's connections that no account uses, under any
-/// profile: two profiles may hold keys of one project.
+/// One page of the project's connections. One that an account uses is
+/// `added`, whatever its state and under any profile: two profiles may hold
+/// keys of one project.
 async fn existing(state: &AppState, profile: &str, cursor: Option<&str>) -> Result<Value, Fault> {
     let profile = registry::profile(&state.pool, profile).await?;
     let mut page = client(&profile)?.existing(cursor).await.map_err(stored)?;
     let (_, accounts) = registry::overview(&state.pool).await?;
-    page.accounts.retain(|candidate| {
-        accounts
+    for candidate in &mut page.accounts {
+        if accounts
             .iter()
-            .all(|account| account.connection_id != candidate.id)
-    });
+            .any(|account| account.connection_id == candidate.id)
+        {
+            candidate.reason = Some("added");
+            candidate.needs_user_id = false;
+        }
+    }
     serde_json::to_value(page).map_err(|_| Fault::Unavailable)
 }
 
@@ -846,13 +930,6 @@ async fn disconnect(state: &AppState, device: i64, id: &str, revoke: bool) -> Re
     Ok(json!({"revoked": revoked, "deleted": deleted}))
 }
 
-/// The provider client of `profile` with its stored key.
-fn client(profile: &Profile) -> Result<Client, Fault> {
-    vault::read(profile)
-        .and_then(|key| Client::new(profile, key))
-        .map_err(stored)
-}
-
 /// A provider fault under a stored key: `unauthorized` would tell the web
 /// UI that the device was revoked. `Forbidden` is an address the engine does
 /// not allow, such as an unexpected sign-in host.
@@ -865,9 +942,11 @@ fn stored(fault: Fault) -> Fault {
 }
 
 /// A provider fault under a key just entered: a refused key is bad input.
+/// `Forbidden` is as in [`stored`], and would read as a refused stored key.
 fn submitted(fault: Fault) -> Fault {
     match fault {
         Fault::Unauthorized => Fault::Invalid,
+        Fault::Forbidden => Fault::Unavailable,
         fault => fault,
     }
 }
@@ -1026,6 +1105,18 @@ mod tests {
         assert_eq!(stored(Fault::Unauthorized), Fault::Forbidden);
         assert_eq!(submitted(Fault::Unauthorized), Fault::Invalid);
         assert_eq!(stored(Fault::Forbidden), Fault::Unavailable);
+        assert_eq!(submitted(Fault::Forbidden), Fault::Unavailable);
         assert_eq!(submitted(Fault::Limited), Fault::Limited);
+        assert_eq!(submitted(Fault::Conflict), Fault::Conflict);
+    }
+
+    #[test]
+    fn only_the_prefix_makes_a_key_personal() {
+        let personal = |key: &str| user_key(key).map(|key| key.to_string());
+        assert_eq!(personal(" uak_fake\n").as_deref(), Some("uak_fake"));
+        // Among them a stored personal key as it is sealed.
+        for key in ["ak_fake", "oak_fake", "x_uak_fake", r#"{"key":"uak_fake"}"#] {
+            assert_eq!(personal(key), None, "{key}");
+        }
     }
 }

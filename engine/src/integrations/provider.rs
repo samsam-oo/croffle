@@ -1,5 +1,6 @@
 //! The Composio adapter: every request the engine makes to it, for one
-//! profile (one project key and one opaque `user_id`).
+//! profile: one project key and one opaque `user_id` of ours, or one User
+//! API key and the Composio For You user it belongs to ([`personal`]).
 //!
 //! Written to Composio's public REST v3.1 description
 //! (<https://backend.composio.dev/api/v3.1/openapi.json>, read on
@@ -13,29 +14,48 @@
 //! **Connections** are read through the list endpoint filtered by our
 //! `user_id`, since Composio no longer promises that field in answers.
 //!
-//! **Reuse.** The project also holds connections other users made, which
-//! [`Client::existing`] lists for the user to pick from. A private one is
-//! used as its owner, whom only a list filtered by that owner proves. A
+//! **Reuse.** The project also holds connections other users made.
+//! [`Client::existing`] lists all of them for the user to pick from, those
+//! that cannot be used with the reason. The list grants nothing:
+//! [`Client::import`] checks the picked one again. A private one is used as
+//! its owner, whom only a list filtered by that owner proves. A
 //! shared one is used as our `user_id`, pinned like any other; that its
 //! access rules allow this shows only in opening a session with it, so
 //! [`Client::import`] does. Who owns a connection never goes into an answer
 //! for a device or an agent.
 //!
-//! **Running.** [`Client::tools`] and [`Client::prepare`] each open a
-//! session of their own: one toolkit, exactly one connected account, and
-//! everything that could reach further switched off ([`closed`]). The
-//! configuration Composio echoes must say the same ([`Session::open`]), and
-//! only tools of that toolkit may be listed. A prepared call's session
-//! exposes exactly the one tool. Sessions never expire at Composio, so each
-//! is deleted when dropped.
+//! **For You.** The consumer project of an organization holds connections
+//! of all its members, and a User API key reaches further still. So such a
+//! profile has only the connections of its own user: every request names
+//! the organization and project, every list is filtered by that user, a
+//! connection of anyone else is left out or refused, and no other user can
+//! be entered. Sign-ins started here belong to that user too.
+//!
+//! **App slugs** are lower-case here. Composio's answers may spell them in
+//! any ASCII case.
+//!
+//! **Running.** [`Client::tools`], [`Client::search`], and
+//! [`Client::prepare`] each open a session of their own: one toolkit,
+//! exactly one connected account, and everything that could reach further
+//! switched off ([`closed`]). The configuration Composio echoes must say the
+//! same ([`Session::open`]), and only tools of that toolkit may be listed. A
+//! prepared call's session exposes exactly the one tool. Sessions never
+//! expire at Composio, so each is deleted when dropped.
+//!
+//! **Finding tools.** [`Client::search`] asks Composio's public catalog for
+//! the app's tools that match a few plain words, and only for their slugs.
+//! What it answers are the tools a session of the account, limited to those
+//! slugs, offers: the catalog alone makes no tool known, and the session's
+//! own search stays off.
 //!
 //! Faults besides those of [`wire`]: `Invalid` for malformed input, an
 //! unknown or meta tool, or a connection that this profile does not have;
-//! `Conflict` from `tools` and `prepare` when the account's connection is
+//! `Conflict` from `tools`, `search`, and `prepare` when the connection is
 //! not usable and has to be reconnected, and from `import` when it is not
 //! usable or no longer what the user picked; `Forbidden` when an answer is
 //! wider than what was asked for.
 
+mod personal;
 mod wire;
 
 #[cfg(test)]
@@ -45,18 +65,22 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use reqwest::StatusCode;
-use reqwest::header::HeaderValue;
+use reqwest::header::HeaderMap;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use url::Url;
 use zeroize::Zeroizing;
 
+pub(crate) use self::personal::Enrollment;
+use self::personal::Scope;
 use self::wire::Wire;
-use crate::integrations::{Account, COMPOSIO, CONNECTED, Profile, RECONNECT, Target};
+use crate::integrations::{
+    Account, COMPOSIO, COMPOSIO_PERSONAL, CONNECTED, Profile, RECONNECT, Target,
+};
 use crate::{Fault, guard};
 
-/// Shortest and longest project key accepted.
+/// Shortest and longest key accepted.
 const KEY_BYTES: std::ops::RangeInclusive<usize> = 8..=512;
 /// Longest ID or tool slug accepted.
 const MAX_ID: usize = 128;
@@ -75,8 +99,12 @@ const MAX_IDENTITY: usize = 256;
 const MAX_USER: usize = 256;
 /// Path of the list of connections.
 const CONNECTIONS: &str = "/connected_accounts";
-/// Connections asked for per page.
-const CONNECTIONS_PAGE: &str = "50";
+/// Connections asked for per page. Each may carry several long tokens, and
+/// a page over the body limit of [`wire`] could not be read at all.
+const CONNECTIONS_PAGE: &str = "20";
+/// [`Candidate::reason`] of a connection that is unusable for any other
+/// cause, or not understood.
+const UNAVAILABLE: &str = "unavailable";
 /// Apps asked for per page.
 const APPS_PAGE: &str = "100";
 /// Pages read before answering one without any app that can be connected.
@@ -84,21 +112,33 @@ const MAX_APP_PAGES: usize = 5;
 /// Tools per page. Schemas are long, and one answer to the agent holds
 /// about this many.
 const TOOLS_PAGE: &str = "20";
+/// Most tools of the catalog one search looks at, one page of a session.
+const MAX_FOUND: usize = 20;
+/// Longest tool query accepted, in bytes.
+const MAX_QUERY: usize = 256;
+/// Most words of a tool query sent to the catalog.
+const MAX_WORDS: usize = 8;
 /// Time for one tool call, as for MCP servers.
 const CALL_TIMEOUT: Duration = Duration::from_secs(300);
 /// Most accounts of one app Composio lets a linking session allow.
 const MAX_LINKED: u8 = 10;
+/// Stands for an ID of a [`Scope`] in a tool's answer.
+const PRIVATE: &str = "[withheld]";
 /// Hosts of a Connect Link.
 const LINK_HOSTS: [&str; 2] = ["connect.composio.dev", "app.composio.dev"];
 
 /// One profile's access to Composio. The key is never logged or answered.
 pub(crate) struct Client {
+    /// The user at Composio whose connections these are: the profile's, or
+    /// the one of `scope`.
     user: String,
     profile: String,
     generation: String,
     base: Cow<'static, str>,
     key: Zeroizing<String>,
-    header: HeaderValue,
+    headers: HeaderMap,
+    /// Where `key` is used, for a User API key only.
+    scope: Option<Scope>,
 }
 
 /// One page of apps the user can connect.
@@ -133,7 +173,7 @@ pub(crate) struct Connection {
     pub verified: bool,
 }
 
-/// One page of the project's usable connections, whoever made them.
+/// One page of the connections a profile may pick from.
 #[derive(Serialize)]
 pub(crate) struct Existing {
     /// May be empty although there is a next page.
@@ -141,8 +181,7 @@ pub(crate) struct Existing {
     pub next_cursor: Option<String>,
 }
 
-/// A connection that [`Client::import`] may accept. Serializes to what a
-/// device may see of it.
+/// A connection made elsewhere. Serializes to what a device may see of it.
 #[derive(Serialize)]
 pub(crate) struct Candidate {
     /// Composio's ID of the connection.
@@ -154,6 +193,11 @@ pub(crate) struct Candidate {
     pub alias: Option<String>,
     /// Whether Composio does not say who owns it, so that the user must.
     pub needs_user_id: bool,
+    /// Why it cannot be imported: `disabled`, `expired`, `pending`,
+    /// `failed`, or `unavailable`. `None` when [`Client::import`] may
+    /// accept it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
 }
 
 /// One tool of one account, ready to run once. Nothing has run yet; dropped
@@ -193,8 +237,6 @@ struct Remote {
     is_disabled: bool,
     status: String,
     user_id: Option<String>,
-    alias: Option<String>,
-    word_id: Option<String>,
     experimental: Option<Sharing>,
     state: Option<State>,
 }
@@ -237,6 +279,20 @@ impl Remote {
         }
     }
 
+    /// [`Candidate::reason`] as far as its state decides it.
+    fn reason(&self) -> Option<&'static str> {
+        if self.is_disabled || self.auth_config.is_disabled {
+            return Some("disabled");
+        }
+        match self.status.as_str() {
+            "ACTIVE" => None,
+            "EXPIRED" => Some("expired"),
+            "INITIALIZING" | "INITIATED" => Some("pending"),
+            "FAILED" => Some("failed"),
+            _ => Some(UNAVAILABLE),
+        }
+    }
+
     /// Whether users other than its owner may be allowed to use it.
     /// Composio's default is that they are not.
     fn shared(&self) -> Result<bool, Fault> {
@@ -264,6 +320,25 @@ struct Tool {
     input_parameters: Map<String, Value>,
 }
 
+impl Tool {
+    /// It as MCP lists it.
+    fn listed(self) -> Value {
+        json!({
+            "name": self.slug,
+            "description": self.description,
+            "inputSchema": self.input_parameters,
+        })
+    }
+}
+
+/// A tool of the catalog, by what it is looked up by: nothing else of it is
+/// used.
+#[derive(Deserialize)]
+struct Found {
+    slug: String,
+    toolkit: Slug,
+}
+
 #[derive(Deserialize)]
 struct Opened {
     session_id: String,
@@ -277,6 +352,30 @@ fn checked(text: &str) -> Result<&str, Fault> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
     if valid { Ok(text) } else { Err(Fault::Invalid) }
+}
+
+/// `Ok` for what can be a key of any kind.
+fn checked_key(key: &str) -> Result<&str, Fault> {
+    let valid = KEY_BYTES.contains(&key.len())
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\'));
+    if valid { Ok(key) } else { Err(Fault::Invalid) }
+}
+
+/// `Ok` for the ID of a connection's owner, any text its project chose,
+/// such as an email address or `auth0|…`: one value of a list filter, and
+/// no credential, least of all `key`.
+fn checked_user<'a>(user: &'a str, key: &str) -> Result<&'a str, Fault> {
+    let valid = !user.is_empty()
+        && user.len() <= MAX_USER
+        && user.trim() == user
+        && !user
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ',' | '[' | ']' | '"' | '\\'))
+        && !user.contains(key)
+        && guard::check(user).is_ok();
+    if valid { Ok(user) } else { Err(Fault::Invalid) }
 }
 
 /// An app that may be connected: a lower-case slug that is not one of
@@ -297,6 +396,30 @@ fn meta(tool: &str) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(COMPOSIO))
 }
 
+/// The words of a tool `query` that may leave for the catalog: the first
+/// [`MAX_WORDS`] made of letters, also joined by `_` or `-`. So no address,
+/// link, number, or ID goes along. `Invalid` when none is left.
+fn keywords(query: &str) -> Result<String, Fault> {
+    if query.len() > MAX_QUERY {
+        return Err(Fault::Invalid);
+    }
+    let words: Vec<&str> = query
+        .split_whitespace()
+        .map(|word| word.trim_matches(['.', ',', ';', ':', '!', '?', '"', '\'', '(', ')']))
+        .filter(|word| {
+            word.contains(char::is_alphabetic)
+                && word
+                    .chars()
+                    .all(|c| c.is_alphabetic() || matches!(c, '_' | '-'))
+        })
+        .take(MAX_WORDS)
+        .collect();
+    if words.is_empty() {
+        return Err(Fault::Invalid);
+    }
+    Ok(words.join(" "))
+}
+
 fn checked_cursor(cursor: &str) -> Result<&str, Fault> {
     let valid = !cursor.is_empty()
         && cursor.len() <= MAX_CURSOR
@@ -309,31 +432,65 @@ fn checked_cursor(cursor: &str) -> Result<&str, Fault> {
 }
 
 impl Client {
-    /// `Invalid` when the profile is another provider's or `key` cannot be
-    /// a project key. Nothing is contacted.
-    pub(crate) fn new(profile: &Profile, key: Zeroizing<String>) -> Result<Self, Fault> {
-        if profile.provider != COMPOSIO
-            || !KEY_BYTES.contains(&key.len())
-            || !key
-                .bytes()
-                .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\'))
-        {
-            return Err(Fault::Invalid);
-        }
-        let mut header = HeaderValue::from_str(&key).map_err(|_| Fault::Invalid)?;
-        header.set_sensitive(true);
+    /// `stored` is the vault's plaintext: a project key, or what
+    /// [`Self::enroll`] or [`Self::rotate`] made of a User API key.
+    /// `Invalid` when the profile is of another kind. Nothing is contacted.
+    pub(crate) fn new(profile: &Profile, stored: Zeroizing<String>) -> Result<Self, Fault> {
+        let (key, scope) = match profile.provider.as_str() {
+            COMPOSIO if !stored.starts_with(personal::PREFIX) => {
+                checked_key(&stored)?;
+                (stored, None)
+            }
+            COMPOSIO_PERSONAL => {
+                let (key, scope) = personal::open(&stored)?;
+                (key, Some(scope))
+            }
+            _ => return Err(Fault::Invalid),
+        };
+        let headers = match &scope {
+            Some(scope) => scope.headers(&key)?,
+            None => wire::headers(&[("x-api-key", key.as_str())])?,
+        };
+        let user = scope.as_ref().map_or(&profile.user_id, |scope| &scope.user);
         Ok(Self {
-            user: profile.user_id.clone(),
+            user: user.clone(),
             profile: profile.id.clone(),
             generation: profile.generation.clone(),
             base: base(&key),
             key,
-            header,
+            headers,
+            scope,
         })
     }
 
+    /// Finds out whose connections the User API key `key`, as entered, is
+    /// for, in the organization `org_id` when the user picked one. May
+    /// create the organization's consumer project. `Invalid` when the
+    /// profile is of another kind, or the key or `org_id` is not one of the
+    /// user's.
+    pub(crate) async fn enroll(
+        profile: &Profile,
+        key: Zeroizing<String>,
+        org_id: Option<&str>,
+    ) -> Result<Enrollment, Fault> {
+        if profile.provider != COMPOSIO_PERSONAL {
+            return Err(Fault::Invalid);
+        }
+        let key = personal::raw(&key)?;
+        personal::enroll(base(key), key, org_id).await
+    }
+
+    /// What to store for the User API key `key`, as entered, in place of
+    /// this client's. `Conflict` unless it is for the same user in the same
+    /// organization and project; `Invalid` for a key of another kind.
+    pub(crate) async fn rotate(&self, key: Zeroizing<String>) -> Result<Zeroizing<String>, Fault> {
+        let current = self.scope.as_ref().ok_or(Fault::Invalid)?;
+        let key = personal::raw(&key)?;
+        personal::rotate(base(key), key, current).await
+    }
+
     async fn wire(&self) -> Result<Wire, Fault> {
-        Wire::open(self.base.clone(), self.header.clone()).await
+        Wire::open(self.base.clone(), self.headers.clone()).await
     }
 
     /// `Ok` when Composio accepts the key for reading connections.
@@ -445,8 +602,10 @@ impl Client {
 
     async fn reached(&self, wire: &Wire, account: &Account) -> Result<Connection, Fault> {
         let (app, id) = (&account.app, &account.connection_id);
-        let Some(user) = &account.import_user_id else {
-            return self.connection(wire, app, id).await;
+        let user = match &account.import_user_id {
+            Some(user) if self.scope.is_none() => user,
+            Some(user) if *user != self.user => return Err(Fault::Forbidden),
+            _ => return self.connection(wire, app, id).await,
         };
         // Our user is the owner of a private connection but only a guest of
         // a shared one, which a list filtered by it leaves out.
@@ -460,6 +619,10 @@ impl Client {
     }
 
     async fn connection(&self, wire: &Wire, app: &str, id: &str) -> Result<Connection, Fault> {
+        if self.scope.is_some() {
+            // Its owner may have shared it at Composio since.
+            return self.describe(&lookup(wire, app, id, Some(&self.user)).await?);
+        }
         let query = [
             ("connected_account_ids", checked(id)?),
             ("user_ids", self.user.as_str()),
@@ -481,87 +644,106 @@ impl Client {
         })
     }
 
-    /// `name` when it can be shown: an [`identity`] without the project key.
+    /// `name` when it can be shown: an [`identity`] that reveals nothing.
     fn shown<'a>(&self, name: &'a str) -> Option<&'a str> {
-        identity(name).filter(|name| !name.contains(self.key.as_str()))
+        identity(name).filter(|name| !self.reveals(name))
     }
 
-    /// `Ok` for the ID of a connection's owner, any text its project chose,
-    /// such as an email address or `auth0|…`: one value of a list filter,
-    /// and no credential.
-    fn checked_user<'a>(&self, user: &'a str) -> Result<&'a str, Fault> {
-        let valid = !user.is_empty()
-            && user.len() <= MAX_USER
-            && user.trim() == user
-            && !user
-                .chars()
-                .any(|c| c.is_control() || matches!(c, ',' | '[' | ']' | '"' | '\\'))
-            && !user.contains(self.key.as_str())
-            && guard::check(user).is_ok();
-        if valid { Ok(user) } else { Err(Fault::Invalid) }
+    /// Whether `text` contains the key or an ID of its scope.
+    fn reveals(&self, text: &str) -> bool {
+        text.contains(self.key.as_str())
+            || self
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scope.ids().iter().any(|id| text.contains(id)))
     }
 
-    /// One page of the project's connections that can be used now, newest
-    /// first, whichever user made them and whether shared or not.
+    /// One page of all the project's connections, whichever user made them,
+    /// or for a User API key all of its own user's; whether shared or not,
+    /// and whatever their status. Of these, only those whose ID or app slug
+    /// is malformed are left out.
     pub(crate) async fn existing(&self, cursor: Option<&str>) -> Result<Existing, Fault> {
-        let mut query = vec![
-            ("account_type", "ALL"),
-            ("statuses", "ACTIVE"),
-            ("limit", CONNECTIONS_PAGE),
-        ];
+        let mut query = vec![("account_type", "ALL"), ("limit", CONNECTIONS_PAGE)];
+        if self.scope.is_some() {
+            query.push(("user_ids", &self.user));
+        }
         if let Some(cursor) = cursor {
             query.push(("cursor", checked_cursor(cursor)?));
         }
         let wire = self.wire().await?;
-        let page: Page<Remote> = wire.get(CONNECTIONS, &query).await?.json(Fault::Invalid)?;
+        // Read one by one, so that an unexpected one does not hide the rest.
+        let page: Page<Value> = wire.get(CONNECTIONS, &query).await?.json(Fault::Invalid)?;
         let next_cursor = next(page.next_cursor)?;
         let mut accounts: Vec<Candidate> = page
             .items
             .iter()
-            .filter_map(|remote| self.candidate(remote))
+            .filter_map(|item| self.candidate(item))
             .collect();
-        self.recognize(&wire, &mut accounts).await?;
+        self.recognize(&wire, &mut accounts).await;
         Ok(Existing {
             accounts,
             next_cursor,
         })
     }
 
-    /// `remote` as offered to the user, if it is usable.
-    fn candidate(&self, remote: &Remote) -> Option<Candidate> {
-        if remote.status() != Ok(CONNECTED) {
+    /// The listed connection `item` as shown to the user. `None` when its ID
+    /// or app slug is malformed, or it is not this [`Scope`]'s.
+    fn candidate(&self, item: &Value) -> Option<Candidate> {
+        let owner = &item["user_id"];
+        if self.scope.is_some() && !owner.is_null() && *owner != self.user {
             return None;
         }
-        let shared = remote.shared().ok()?;
-        if let (false, Some(owner)) = (shared, &remote.user_id) {
-            self.checked_user(owner).ok()?;
-        }
-        Some(Candidate {
-            id: checked(&remote.id).ok()?.to_owned(),
-            app: checked_app(&remote.toolkit.slug).ok()?.to_owned(),
-            identity: remote
-                .display_name()
+        let id = checked(item["id"].as_str()?).ok()?;
+        let app = checked(item["toolkit"]["slug"].as_str()?)
+            .ok()?
+            .to_ascii_lowercase();
+        let importable = match (checked_app(&app), Remote::deserialize(item)) {
+            (Ok(_), Ok(remote)) => self.importable(&remote),
+            _ => Err(UNAVAILABLE),
+        };
+        let shown = |name: &Value| {
+            name.as_str()
                 .and_then(|name| self.shown(name))
-                .map(str::to_owned),
-            alias: [&remote.alias, &remote.word_id]
-                .into_iter()
-                .flatten()
-                .find_map(|name| self.shown(name))
-                .map(str::to_owned),
-            needs_user_id: !shared && remote.user_id.is_none(),
+                .map(str::to_owned)
+        };
+        Some(Candidate {
+            id: id.to_owned(),
+            identity: shown(&item["state"]["val"]["displayName"]),
+            alias: shown(&item["alias"]).or_else(|| shown(&item["word_id"])),
+            needs_user_id: importable == Ok(true),
+            reason: importable.err(),
+            app,
         })
     }
 
+    /// Whether importing `remote` takes the ID of its owner, or the
+    /// [`Candidate::reason`] why it cannot be imported.
+    fn importable(&self, remote: &Remote) -> Result<bool, &'static str> {
+        if let Some(reason) = remote.reason() {
+            return Err(reason);
+        }
+        if remote.shared().map_err(|_| UNAVAILABLE)? {
+            return Ok(false);
+        }
+        match &remote.user_id {
+            Some(owner) => checked_user(owner, &self.key)
+                .map(|_| false)
+                .map_err(|_| UNAVAILABLE),
+            None => Ok(self.scope.is_none()),
+        }
+    }
+
     /// Clears `needs_user_id` for connections of our own user, whose ID the
-    /// user was never shown and could not enter.
-    async fn recognize(&self, wire: &Wire, accounts: &mut [Candidate]) -> Result<(), Fault> {
+    /// user was never shown and could not enter. It only spares a question,
+    /// so when Composio does not answer it, the accounts stay as they are.
+    async fn recognize(&self, wire: &Wire, accounts: &mut [Candidate]) {
         let unknown: Vec<&str> = accounts
             .iter()
             .filter(|account| account.needs_user_id)
             .map(|account| account.id.as_str())
             .collect();
         if unknown.is_empty() {
-            return Ok(());
+            return;
         }
         // Composio's own client sends several values as one, comma-joined.
         let unknown = unknown.join(",");
@@ -570,20 +752,26 @@ impl Client {
             ("user_ids", self.user.as_str()),
             ("limit", CONNECTIONS_PAGE),
         ];
-        let own: Page<Id> = wire.get(CONNECTIONS, &query).await?.json(Fault::Invalid)?;
+        let own = wire
+            .get(CONNECTIONS, &query)
+            .await
+            .and_then(|reply| reply.json::<Page<Id>>(Fault::Invalid));
+        let Ok(own) = own else {
+            return;
+        };
         for account in accounts {
             if own.items.iter().any(|own| own.id == account.id) {
                 account.needs_user_id = false;
             }
         }
-        Ok(())
     }
 
     /// Checks again that the connection `id` to `app` is usable and still
     /// `identity`'s, as [`Self::existing`] showed it, and answers it with
     /// the user to use it as. `user_id` is the owner the user entered for a
-    /// private connection. `Invalid` when the project has no such
-    /// connection or its owner is another or unknown.
+    /// private connection, never accepted with a User API key. `Invalid`
+    /// when the project has no such connection or its owner is another or
+    /// unknown.
     pub(crate) async fn import(
         &self,
         app: &str,
@@ -592,19 +780,23 @@ impl Client {
         user_id: Option<&str>,
     ) -> Result<(Connection, String), Fault> {
         let entered = user_id
-            .map(|user| self.checked_user(user.trim()))
+            .map(|user| checked_user(user.trim(), &self.key))
             .transpose()?;
+        if self.scope.is_some() && entered.is_some() {
+            return Err(Fault::Invalid);
+        }
         let wire = self.wire().await?;
-        let mut remote = lookup(&wire, app, id, None).await?;
+        let owner = self.scope.as_ref().map(|scope| scope.user.as_str());
+        let mut remote = lookup(&wire, app, id, owner).await?;
         let shared = remote.shared()?;
-        let user = if shared {
+        let user = if shared || owner.is_some() {
             if entered.is_some() {
                 return Err(Fault::Invalid);
             }
             self.user.clone()
         } else {
             let user = match entered.or(remote.user_id.as_deref()) {
-                Some(owner) => self.checked_user(owner)?.to_owned(),
+                Some(owner) => checked_user(owner, &self.key)?.to_owned(),
                 None => self.user.clone(),
             };
             remote = lookup(&wire, app, id, Some(&user)).await?;
@@ -634,6 +826,9 @@ impl Client {
     /// that has nothing left to revoke, is deleted without it. When the
     /// revocation merely failed, the connection is kept so that a retry can
     /// still revoke it. A connection that is already gone counts as deleted.
+    ///
+    /// Composio documents revoking for project keys only. Where it refuses a
+    /// User API key, no retry would help, so the connection is deleted.
     pub(crate) async fn disconnect(&self, connection_id: &str) -> Result<(bool, bool), Fault> {
         #[derive(Deserialize)]
         struct Revoked {
@@ -649,6 +844,12 @@ impl Client {
         let reply = match wire.post(&format!("{path}/revoke"), &json!({})).await {
             Ok(reply) => reply,
             Err(Fault::Unavailable) => return Ok((false, false)),
+            Err(Fault::Unauthorized) if self.scope.is_some() => {
+                return match delete(&wire, &path).await {
+                    Err(Fault::Unauthorized) => Err(Fault::Unauthorized),
+                    deleted => Ok((false, deleted.is_ok())),
+                };
+            }
             Err(fault) => return Err(fault),
         };
         let revoked = match reply.status {
@@ -680,17 +881,7 @@ impl Client {
         let session = self.session(target, None).await?;
         let page = session.tools(cursor).await?;
         let next = next(page.next_cursor)?;
-        let tools: Vec<Value> = page
-            .items
-            .into_iter()
-            .map(|tool| {
-                json!({
-                    "name": tool.slug,
-                    "description": tool.description,
-                    "inputSchema": tool.input_parameters,
-                })
-            })
-            .collect();
+        let tools: Vec<Value> = page.items.into_iter().map(Tool::listed).collect();
         let mut result = json!({ "tools": tools });
         if let Some(next) = next {
             result["nextCursor"] = next.into();
@@ -699,21 +890,96 @@ impl Client {
         Ok(result)
     }
 
+    /// The account's tools that Composio's catalog finds for `query`, at
+    /// most [`MAX_FOUND`] in its order, as one MCP `tools/list` result;
+    /// `truncated` when it found more. Only the [`keywords`] of `query` are
+    /// sent; `Invalid`, with nothing sent, when it has none or carries a
+    /// credential or an ID of the scope. `Unavailable` also when Composio
+    /// refuses the search, which says nothing about the account.
+    pub(crate) async fn search(&self, target: &Target, query: &str) -> Result<Value, Fault> {
+        guard::check(query)?;
+        if self.reveals(query) {
+            return Err(Fault::Invalid);
+        }
+        let words = keywords(query)?;
+        let wire = self.connected(target).await?;
+        let Account {
+            app, connection_id, ..
+        } = &target.account;
+        let user = self.user_of(&target.account);
+        let limit = MAX_FOUND.to_string();
+        let filter = [
+            ("toolkit_slug", app.as_str()),
+            ("query", words.as_str()),
+            ("include_deprecated", "false"),
+            // Else tools of the project's custom apps could be missing.
+            ("user_id", user),
+            ("limit", limit.as_str()),
+        ];
+        let page: Page<Found> = wire
+            .get("/tools", &filter)
+            .await
+            .map_err(|fault| match fault {
+                // The key just read the connection: it may lack only this.
+                Fault::Unauthorized => Fault::Unavailable,
+                fault => fault,
+            })?
+            .json(Fault::Unavailable)?;
+        let mut slugs: Vec<String> = Vec::new();
+        for Found { slug, toolkit } in page.items {
+            if !toolkit.slug.eq_ignore_ascii_case(app) || meta(&slug) {
+                return Err(Fault::Forbidden);
+            }
+            // One with another kind of slug could not be called either.
+            if checked(&slug).is_ok() && !slugs.contains(&slug) {
+                slugs.push(slug);
+            }
+        }
+        let mut truncated = slugs.len() > MAX_FOUND || next(page.next_cursor)?.is_some();
+        slugs.truncate(MAX_FOUND);
+        let mut tools = Vec::new();
+        if !slugs.is_empty() {
+            let session = Session::open(
+                wire,
+                user,
+                app,
+                connection_id,
+                Some(&slugs),
+                Fault::Unavailable,
+            )
+            .await?;
+            let offered = session.tools(None).await?;
+            truncated |= next(offered.next_cursor)?.is_some();
+            for tool in offered.items {
+                let place = slugs.iter().position(|slug| *slug == tool.slug);
+                tools.push((place.ok_or(Fault::Forbidden)?, tool));
+            }
+            tools.sort_by_key(|(place, _)| *place);
+        }
+        let tools: Vec<Value> = tools.into_iter().map(|(_, tool)| tool.listed()).collect();
+        let mut result = json!({ "tools": tools, "nextCursor": null });
+        if truncated {
+            result["truncated"] = true.into();
+        }
+        self.withhold(&mut result);
+        Ok(result)
+    }
+
     /// Opens a session for one call of the tool `name` with the account.
     /// `Invalid` when the app has no such tool. Nothing runs yet.
     pub(crate) async fn prepare(&self, target: &Target, name: &str) -> Result<Prepared, Fault> {
-        let name = checked(name)?;
-        if meta(name) {
+        let name = checked(name)?.to_owned();
+        if meta(&name) {
             return Err(Fault::Invalid);
         }
-        let session = self.session(target, Some(name)).await?;
+        let only = std::slice::from_ref(&name);
+        let session = self.session(target, Some(only)).await?;
         let page = session.tools(None).await?;
         match page.items.as_slice() {
             [] => Err(Fault::Invalid),
-            [tool] if tool.slug == name && page.next_cursor.is_none() => Ok(Prepared {
-                session,
-                name: name.to_owned(),
-            }),
+            [tool] if tool.slug == name && page.next_cursor.is_none() => {
+                Ok(Prepared { session, name })
+            }
             _ => Err(Fault::Forbidden),
         }
     }
@@ -749,8 +1015,30 @@ impl Client {
     }
 
     /// A session for `target`'s account alone, after checking that its
-    /// connection is usable; for all its tools, or only `tool`.
-    async fn session(&self, target: &Target, tool: Option<&str>) -> Result<Session, Fault> {
+    /// connection is usable; for all its tools, or only the distinct `tools`.
+    async fn session(&self, target: &Target, tools: Option<&[String]>) -> Result<Session, Fault> {
+        let wire = self.connected(target).await?;
+        // Composio names an unknown tool as a bad request.
+        let refused = tools.map_or(Fault::Unavailable, |_| Fault::Invalid);
+        Session::open(
+            wire,
+            self.user_of(&target.account),
+            &target.account.app,
+            &target.account.connection_id,
+            tools,
+            refused,
+        )
+        .await
+    }
+
+    /// The user at Composio that `account` is used as.
+    fn user_of<'a>(&'a self, account: &'a Account) -> &'a str {
+        account.import_user_id.as_deref().unwrap_or(&self.user)
+    }
+
+    /// The wire to use `target` with, after checking that it is this
+    /// client's and its connection usable.
+    async fn connected(&self, target: &Target) -> Result<Wire, Fault> {
         let Target { profile, account } = target;
         if profile.id != self.profile
             || profile.generation != self.generation
@@ -764,32 +1052,28 @@ impl Client {
             Ok(_) | Err(Fault::Invalid) => return Err(Fault::Conflict),
             Err(fault) => return Err(fault),
         }
-        let user = account.import_user_id.as_ref().unwrap_or(&self.user);
-        // Composio names an unknown tool as a bad request.
-        let refused = tool.map_or(Fault::Unavailable, |_| Fault::Invalid);
-        Session::open(
-            wire,
-            user,
-            &account.app,
-            &account.connection_id,
-            tool,
-            refused,
-        )
-        .await
+        Ok(wire)
     }
 
-    /// Replaces every string or key of `value` that contains the project
-    /// key whole.
+    /// Replaces every string of `value` that contains the key, and every
+    /// object with a field name that [`Self::reveals`] something, whole;
+    /// within other strings, only the IDs of the scope.
     fn withhold(&self, value: &mut Value) {
         match value {
             Value::String(text) => {
                 if text.contains(self.key.as_str()) {
                     guard::WITHHELD.clone_into(text);
+                    return;
+                }
+                for id in self.scope.iter().flat_map(Scope::ids) {
+                    if text.contains(id) {
+                        *text = text.replace(id, PRIVATE);
+                    }
                 }
             }
             Value::Array(items) => items.iter_mut().for_each(|item| self.withhold(item)),
             Value::Object(fields) => {
-                if fields.keys().any(|name| name.contains(self.key.as_str())) {
+                if fields.keys().any(|name| self.reveals(name)) {
                     *value = guard::WITHHELD.into();
                 } else {
                     fields.values_mut().for_each(|field| self.withhold(field));
@@ -809,23 +1093,23 @@ struct Session {
 }
 
 impl Session {
-    /// Opens a session pinned to `connection` of `app`, and to `tool` if
-    /// given, and checks that Composio's echoed configuration says so.
-    /// `refused` when Composio refuses to open it.
+    /// Opens a session pinned to `connection` of `app`, and to the distinct
+    /// `tools` if given, and checks that Composio's echoed configuration
+    /// says so. `refused` when Composio refuses to open it.
     async fn open(
         wire: Wire,
         user: &str,
         app: &str,
         connection: &str,
-        tool: Option<&str>,
+        tools: Option<&[String]>,
         refused: Fault,
     ) -> Result<Self, Fault> {
         let mut config = closed(user, app);
         config["multi_account"] = json!({ "enable": false });
         config["connected_accounts"] = json!({ app: [connection] });
         config["preload"] = json!({ "tools": "all" });
-        if let Some(tool) = tool {
-            config["tools"] = json!({ app: { "enable": [tool] } });
+        if let Some(tools) = tools {
+            config["tools"] = json!({ app: { "enable": tools } });
         }
         let answer: Value = wire
             .post("/tool_router/session", &config)
@@ -837,7 +1121,7 @@ impl Session {
             id: checked(id).map_err(|_| Fault::Unavailable)?.to_owned(),
             app: app.to_owned(),
         };
-        if pinned(&answer, user, app, connection, tool) {
+        if pinned(&answer, user, app, connection, tools) {
             Ok(session)
         } else {
             Err(Fault::Forbidden)
@@ -855,7 +1139,7 @@ impl Session {
         if page
             .items
             .iter()
-            .any(|tool| tool.toolkit.slug != self.app || meta(&tool.slug))
+            .any(|tool| !tool.toolkit.slug.eq_ignore_ascii_case(&self.app) || meta(&tool.slug))
         {
             return Err(Fault::Forbidden);
         }
@@ -888,8 +1172,8 @@ async fn lookup(wire: &Wire, app: &str, id: &str, user: Option<&str>) -> Result<
     only(wire, &query, checked_app(app)?, id, user).await
 }
 
-/// The one connection `query` finds. `Invalid` when that is none, several,
-/// or not `id` to `app` of `user`.
+/// The one connection `query` finds, its app slug in lower case. `Invalid`
+/// when that is none, several, or not `id` to `app` of `user`.
 async fn only(
     wire: &Wire,
     query: &[(&str, &str)],
@@ -898,9 +1182,10 @@ async fn only(
     user: Option<&str>,
 ) -> Result<Remote, Fault> {
     let mut page: Page<Remote> = wire.get(CONNECTIONS, query).await?.json(Fault::Invalid)?;
-    let (Some(remote), true) = (page.items.pop(), page.items.is_empty()) else {
+    let (Some(mut remote), true) = (page.items.pop(), page.items.is_empty()) else {
         return Err(Fault::Invalid);
     };
+    remote.toolkit.slug.make_ascii_lowercase();
     let another = match (&remote.user_id, user) {
         (Some(owner), Some(user)) => owner != user,
         _ => false,
@@ -931,15 +1216,47 @@ fn closed(user: &str, app: &str) -> Value {
     })
 }
 
+/// The value of `fields` if its only key is `app`.
+fn sole<'a>(fields: &'a Value, app: &str) -> Option<&'a Value> {
+    let mut fields = fields.as_object()?.iter();
+    match (fields.next(), fields.next()) {
+        (Some((name, value)), None) if name.eq_ignore_ascii_case(app) => Some(value),
+        _ => None,
+    }
+}
+
+/// Whether `limit` enables the distinct `tools`, in any order, and says
+/// nothing else.
+fn only_enables(limit: &Value, tools: &[String]) -> bool {
+    limit.as_object().is_some_and(|fields| fields.len() == 1)
+        && limit["enabled"].as_array().is_some_and(|enabled| {
+            enabled.len() == tools.len()
+                && tools
+                    .iter()
+                    .all(|tool| enabled.iter().any(|enabled| enabled == tool))
+        })
+}
+
 /// Whether the session `answer` describes is limited as asked. A limit
 /// Composio does not state is not assumed, except proxy execution, which
 /// its documentation says is off outside the workbench when left out.
-fn pinned(answer: &Value, user: &str, app: &str, connection: &str, tool: Option<&str>) -> bool {
+fn pinned(
+    answer: &Value,
+    user: &str,
+    app: &str,
+    connection: &str,
+    tools: Option<&[String]>,
+) -> bool {
     let config = &answer["config"];
-    let tools = match tool {
-        Some(tool) => config["tools"] == json!({ app: { "enabled": [tool] } }),
+    let tools = match tools {
+        Some(tools) => sole(&config["tools"], app).is_some_and(|limit| only_enables(limit, tools)),
         None => true,
     };
+    let toolkit = config["toolkits"]["enabled"].as_array().is_some_and(
+        |enabled| matches!(enabled.as_slice(), [Value::String(name)] if name.eq_ignore_ascii_case(app)),
+    );
+    let account = sole(&config["connected_accounts"], app)
+        .is_some_and(|connections| *connections == json!([connection]));
     let meta_free = answer["tool_router_tools"].as_array().is_some_and(|tools| {
         tools
             .iter()
@@ -949,8 +1266,8 @@ fn pinned(answer: &Value, user: &str, app: &str, connection: &str, tool: Option<
     tools
         && meta_free
         && config["user_id"] == user
-        && config["toolkits"]["enabled"] == json!([app])
-        && config["connected_accounts"] == json!({ app: [connection] })
+        && toolkit
+        && account
         && config["instant"] == false
         && config["manage_connections"]["enabled"] == false
         && config["workbench"]["enable"] == false
