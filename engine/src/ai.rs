@@ -45,7 +45,10 @@
 //! device approval); each account attempt is bounded by [`MAX`]. When the
 //! provider no longer knows the session stored for this account (the
 //! adapter reports [`Fault::Conflict`] before any output), the attempt is
-//! tried once more with a new session. Provider sessions are kept per chat
+//! tried once more with a new session. A private direct app chat also
+//! recovers this way after confirmed context overflow, carrying forward
+//! the answering account's own completed exchanges (module `compact`).
+//! Provider sessions are kept per chat
 //! session and account, so the same account with another model resumes
 //! the same session. A bot without runnable steps (none, or only the
 //! unbound Auto step) fails its turn as [`Fault::Unauthorized`].
@@ -172,6 +175,7 @@ pub(crate) mod assist;
 pub(crate) mod catalog;
 mod claude;
 mod codex;
+pub(crate) mod compact;
 mod context;
 pub mod data;
 mod group;
@@ -181,6 +185,7 @@ pub(crate) mod lookup;
 mod review;
 pub(crate) mod steer;
 pub mod tools;
+mod warm;
 
 /// Absolute directory holding the account profiles.
 pub const HOME: &str = "CROFFLE_AI_HOME";
@@ -432,6 +437,8 @@ pub struct Ai {
     catalog: catalog::Catalog,
     /// Bounds the helper runs at a time; see module `assist`.
     assists: assist::Slots,
+    warm: warm::Pool,
+    compaction: compact::jobs::Jobs,
 }
 
 #[derive(Clone)]
@@ -464,6 +471,8 @@ struct AttemptRun<'a> {
     session: i64,
     prompt: Cow<'a, str>,
     attempts: Vec<data::Attempt>,
+    /// One-message tuning only applies to this provider in step zero.
+    overridden: Option<Provider>,
     source: Source,
     stream: steer::Stream,
 }
@@ -505,6 +514,8 @@ impl Ai {
             signing: Signing::default(),
             catalog: catalog::Catalog::default(),
             assists: assist::Slots::default(),
+            warm: warm::Pool::default(),
+            compaction: compact::jobs::Jobs::default(),
         }
     }
 
@@ -551,6 +562,7 @@ impl Ai {
         };
         self.run_interactive(pool, bot, session, prompt, model, stream)
             .await
+            .map(drop)
     }
 
     /// Answers a channel prompt with the bot's selected provider, without
@@ -579,18 +591,21 @@ impl Ai {
                 session,
                 prompt: prompt.into(),
                 attempts: data::choices(pool, bot).await?,
+                overridden: None,
                 source: Source::Channel,
                 stream,
             },
         )
         .await
+        .map(drop)
     }
 
     /// [`Ai::run`], sending the reply to `stream.tx` and also offering the
     /// CLI the inputs of `stream.inbox`, if any, as steering of the running
     /// turn (module `steer`). Inputs still in the inbox when the turn ends
     /// are dropped undelivered. Every attempt gets `stream.images` with the
-    /// prompt.
+    /// prompt. Only a private app turn returns a completion to commit with
+    /// its `assistant` event; standalone callers store no such association.
     pub(crate) async fn run_interactive(
         &self,
         pool: &PgPool,
@@ -599,7 +614,7 @@ impl Ai {
         prompt: &str,
         model: Option<&ModelOverride>,
         stream: steer::Stream,
-    ) -> Result<(), Fault> {
+    ) -> Result<Option<compact::Completion>, Fault> {
         let app_chat = stream.app_chat;
         if prompt.len() > MAX_PROMPT {
             return Err(Fault::Invalid);
@@ -609,6 +624,7 @@ impl Ai {
         // session of its own. Read once, so every attempt of the turn gets
         // the same revision.
         let source = if members.is_empty() {
+            self.compaction.cancel(session);
             Source::Direct(context::Context::load(pool, bot, session).await?)
         } else if !members.contains(&bot) {
             return Err(Fault::Invalid);
@@ -649,6 +665,7 @@ impl Ai {
                 session,
                 prompt,
                 attempts,
+                overridden: model.map(|chosen| chosen.provider),
                 source,
                 stream,
             },
@@ -657,12 +674,17 @@ impl Ai {
     }
 
     /// Runs the selected accounts for any chat or channel source.
-    async fn run_attempts(&self, pool: &PgPool, run: AttemptRun<'_>) -> Result<(), Fault> {
+    async fn run_attempts(
+        &self,
+        pool: &PgPool,
+        run: AttemptRun<'_>,
+    ) -> Result<Option<compact::Completion>, Fault> {
         let AttemptRun {
             bot,
             session,
             prompt,
             attempts,
+            overridden,
             source,
             stream,
         } = run;
@@ -676,12 +698,12 @@ impl Ai {
         // Accounts found signed out during this turn: their later steps
         // are skipped without asking the CLI again.
         let mut signed_out = HashSet::new();
-        for (index, attempt) in attempts.iter().enumerate() {
+        for (index, mut attempt) in attempts.into_iter().enumerate() {
             if signed_out.contains(&attempt.account_id) {
                 last = Fault::Unauthorized;
                 continue;
             }
-            let _hold = self.hold(attempt.account_id).await;
+            let hold = self.hold(attempt.account_id).await;
             // Removed while waiting for the lock.
             let Ok(profile) = data::profile(pool, attempt.account_id).await else {
                 continue;
@@ -700,6 +722,7 @@ impl Ai {
             match login::signed_in(self, pool, &profile).await {
                 Ok(true) => {}
                 Ok(false) => {
+                    self.warm.evict(profile.id);
                     signed_out.insert(profile.id);
                     last = Fault::Unauthorized;
                     continue;
@@ -710,7 +733,7 @@ impl Ai {
                 }
             }
             let model = attempt.model.as_str();
-            let fast = attempt.fast && self.supports_fast(&profile, model).await;
+            attempt.fast = attempt.fast && self.supports_fast(&profile, model).await;
             if index > 0 {
                 let next = format!("{}:{}", profile.provider.as_str(), profile.id);
                 tx.send(Piece::Fallback(next))
@@ -718,60 +741,85 @@ impl Ai {
                     .map_err(|_| Fault::Unavailable)?;
             }
             let effort = attempt.effort.as_deref();
-            let mut resume = match &source {
+            let resume = match &source {
                 Source::Direct(context) if !context.detached() => {
-                    data::resume(pool, session, profile.id).await?
+                    compact::Resume::load(pool, bot, session, profile.id, app_chat).await?
                 }
-                _ => None,
+                _ => compact::Resume::default(),
             };
+            let mut recovering = false;
             let (finished, fault) = loop {
                 let text = match &source {
                     Source::Direct(context) => {
-                        let received = resume.as_ref().map(|(_, stamp)| stamp.as_deref());
-                        context.prompt(&prompt, received)
+                        resume
+                            .prompt(
+                                pool,
+                                (bot, session, profile.id),
+                                context,
+                                &prompt,
+                                recovering,
+                            )
+                            .await?
                     }
                     Source::Group(room) => Cow::Owned(room.prompt(&prompt)),
-                    Source::Channel => prompt.clone(),
+                    Source::Channel => Cow::Borrowed(prompt.as_ref()),
                 };
-                let remote = resume.as_ref().map(|(remote, _)| remote.as_str());
+                let remote = resume.remote(recovering);
                 let mut turn = Turn::new(&text, model, remote, &tx, self.settings.idle);
                 turn.inbox = inbox.as_ref();
                 turn.attach(&images);
                 turn.app_chat = app_chat;
                 turn.effort = effort;
-                turn.fast = fast;
+                turn.fast = attempt.fast;
                 turn.group = matches!(source, Source::Group(_));
-                turn.detached = matches!(&source, Source::Direct(context) if context.detached());
+                turn.detached = resume.detached()
+                    || matches!(&source, Source::Direct(context) if context.detached());
                 turn.channel = matches!(source, Source::Channel);
-                let run = self.attempt(&profile, bot, session, &turn);
+                let run = async {
+                    if resume.app && resume.keep_warm && !recovering {
+                        self.interactive_attempt(&profile, bot, session, &turn)
+                            .await
+                    } else {
+                        self.attempt(&profile, bot, session, &turn).await
+                    }
+                };
                 let outcome = tokio::time::timeout(self.settings.max, run).await;
                 if let Some(label) = turn.label.get() {
                     // Metadata only: a failed write leaves the turn alone.
                     let _ = data::checked(pool, profile.id, true, Some(label)).await;
                 }
                 let fault = match (outcome, &source) {
-                    (Ok(Ok(remote)), Source::Direct(context)) if !context.detached() => {
-                        return data::remember(
-                            pool,
-                            session,
-                            profile.id,
-                            &remote,
-                            Some(context.stamp()),
-                        )
-                        .await;
+                    (Ok(Ok(remote)), Source::Direct(context)) if resume.app => {
+                        if !data::is_uuid(&remote) {
+                            return Err(Fault::Invalid);
+                        }
+                        let reading = turn.meter.snapshot();
+                        // Native compaction can drop the documents or chat notes.
+                        let stamp = (!reading.compacted).then(|| context.stamp().to_vec());
+                        return Ok(Some(compact::Completion {
+                            _hold: hold,
+                            profile,
+                            overridden: attempt.step == 0 && overridden == Some(attempt.provider),
+                            attempt,
+                            remote,
+                            stamp,
+                            reading,
+                            recovered: recovering,
+                        }));
+                    }
+                    (Ok(Ok(remote)), Source::Direct(context)) if !turn.detached => {
+                        data::remember(pool, session, profile.id, &remote, Some(context.stamp()))
+                            .await?;
+                        return Ok(None);
                     }
                     // Neither a group's nor a detached turn's provider
                     // session is stored.
-                    (Ok(Ok(_)), _) => return Ok(()),
+                    (Ok(Ok(_)), _) => return Ok(None),
                     (Ok(Err(fault)), _) => fault,
                     (Err(_), _) => return Err(Fault::Unavailable),
                 };
-                // The provider no longer knows the stored session: start a
-                // new one on the same account, once, as nothing happened yet
-                // (dispatched steering input counts as acting).
-                if fault == Fault::Conflict && resume.is_some() && !turn.acted() && !turn.stalled()
-                {
-                    resume = None;
+                if resume.retry(&turn, fault) {
+                    recovering = true;
                     continue;
                 }
                 break (turn.acted() || turn.stalled(), fault);
@@ -791,6 +839,7 @@ impl Ai {
             if fault == Fault::Unauthorized
                 && let Ok(false) = login::signed_in(self, pool, &profile).await
             {
+                self.warm.evict(profile.id);
                 signed_out.insert(profile.id);
             }
             last = fault;
@@ -969,6 +1018,7 @@ impl Ai {
     /// finish ([`Fault::Conflict`] after that). New users queue behind the
     /// waiting claim.
     pub async fn claim(&self, account: i64, wait: Duration) -> Result<Exclusive, Fault> {
+        self.warm.evict(account);
         let lock = self
             .locks
             .lock()
@@ -979,6 +1029,8 @@ impl Ai {
         let guard = tokio::time::timeout(wait, lock.write_owned())
             .await
             .map_err(|_| Fault::Conflict)?;
+        // A finishing foreground reader may just have parked a new child.
+        self.warm.evict(account);
         Ok(Exclusive(Slot {
             guard: Some(guard),
             locks: self.locks.clone(),
@@ -992,6 +1044,7 @@ impl Ai {
     /// for the account are forgotten, as the login may change its identity.
     pub fn signing(&self, lock: &Exclusive) -> Signer {
         let account = lock.0.account;
+        self.warm.evict(account);
         self.signing
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1027,6 +1080,7 @@ impl Ai {
     /// Exclusive use of the profile of `account`, for removal.
     /// [`Fault::Conflict`] while a run, check, or login holds it.
     pub fn exclusive(&self, account: i64) -> Result<Exclusive, Fault> {
+        self.warm.evict(account);
         // Tried under the map's mutex so a refused attempt cannot keep an
         // entry alive behind a releasing holder.
         let guard = self
@@ -1038,6 +1092,7 @@ impl Ai {
             .clone()
             .try_write_owned()
             .map_err(|_| Fault::Conflict)?;
+        self.warm.evict(account);
         Ok(Exclusive(Slot {
             guard: Some(guard),
             locks: self.locks.clone(),
@@ -1195,6 +1250,7 @@ struct Turn<'a> {
     fast: bool,
     /// Provider session to resume, from an earlier turn on this account.
     resume: Option<&'a str>,
+    meter: compact::Meter,
     /// A one-shot run ([`Ai::one_shot`]): no tool but `lookup`, no stored
     /// provider session.
     isolated: bool,
@@ -1260,6 +1316,7 @@ impl<'a> Turn<'a> {
             effort: None,
             fast: false,
             resume,
+            meter: compact::Meter::default(),
             isolated: false,
             lookup: None,
             group: false,

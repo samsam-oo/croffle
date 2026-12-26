@@ -54,7 +54,7 @@ the sign-in prompt is unverified until the
   an empty, read-only `work` directory outside every profile. A chat run
   (never a login or status check) also gets the
   [channel helper](#channel-tools) variables.
-- **Metadata only in PostgreSQL.** The database holds the provider, your
+- **Login metadata in PostgreSQL.** The database holds the provider, your
   account name, the directory name, the sign-in status, the time of the
   last check, and an account label (an email or user name) only when the
   CLI reports one in a form the engine can parse safely. No token, OAuth
@@ -102,7 +102,9 @@ the sign-in prompt is unverified until the
 - **Streaming.** Replies arrive as events in the shared event log while
   they are written, so every paired device sees them live and a
   reconnecting device catches up from its cursor. The provider's session
-  ID is stored per chat and account and resumed on the next turn.
+  ID is stored per chat and account and normally resumed on the next
+  turn. [Compaction and recovery](#context-in-long-chats) can replace
+  that session without replacing the chat.
 - **Tools.** The CLIs get no shell, file, or other built-in tool on the
   engine. Their only tool is croffle's own, which carries one node command
   (`/run`, `/read`, `/write`, `/computer`) through the same risk
@@ -500,7 +502,8 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
 - **Bot documents.** A new direct-chat CLI session starts with the bot's
   SOUL and MEMORY and the shared USER profile as one `<croffle-context>`
   block before the message (nothing while all three are empty); a
-  resumed session gets it again only after one changed. The agent
+  resumed session gets it again after a change or when compaction
+  clears the record of which versions it received. The agent
   reaches its bot's documents and USER with `/doc` through the
   `croffle` tool. A direct chat with notes of its own gets them in a
   separate `<croffle-chat-notes>` block, by the same rule.
@@ -598,6 +601,122 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   one report turn. A delegation therefore costs up to five turns of
   quota. At most 4 automatic turns of all kinds (scheduled prompts,
   check-backs, and bot work) run at once per workspace.
+
+### Context in long chats
+
+A model can use only a limited amount of text and other input at once.
+**Compacting** shortens what it carries into the next reply. It does not
+delete messages, images or tool steps from your history. It does not
+change MEMORY or replace [automatic learning](documents.md#automatic-learning).
+
+In an existing, unarchived private chat with one bot, enter either command
+by itself, without attachments. The app handles these as controls, not
+messages to the bot. They do not apply to groups, shared rooms, connected
+apps, channel replies or scheduled work.
+
+- **`/context`** or **Context** beside the model picker shows the last
+  reading, the last compaction when available, and the bot's two switches.
+  If you picked an account for this chat, you see that account's context.
+  Otherwise you see the last account that answered in this chat, which
+  may be a fallback. Checking does not call a model. The numbers describe the last measured
+  context, not the total tokens billed or a count of your visible messages.
+  A CLI may report usage but no window size, or neither. There is no
+  estimated percentage. A compaction can clear the old reading until
+  the CLI reports another.
+- **`/compact`** opens Context and starts a request immediately, even
+  with Auto Compact off. To check the account first, open `/context`
+  and use **Compact now** for the account shown there.
+  Wait for a reply to finish first. It needs a completed exchange on
+  that account and won't compact the same point twice. Check `/context`
+  for progress. A prepared context takes effect on your next message
+  to that account. If preparation fails, keep chatting or try again
+  later; the original messages are still there.
+
+**Both switches start on.** They apply to this bot across your devices
+and its private direct chats. Unlike a model choice for one chat, they
+persist after a reload.
+
+- **Keep Warm** can start the next CLI early after a measured reply. It
+  uses memory, not a model prompt or a periodic paid ping. At most two
+  idle processes across the engine wait up to three minutes. Each is for
+  one matching attempt only. A miss starts the CLI normally. This does
+  not keep the provider's prompt cache alive or guarantee a faster reply.
+- **Auto Compact** lets croffle prepare a shorter context during idle time.
+  Turning it off does not prevent the CLI itself from compacting, disable
+  manual compaction or prevent recovery of a lost or full session.
+
+**Cost.** Compaction can send earlier text to the same AI account and
+use its quota or paid credits, even if you leave the chat or interrupt
+preparation. A failed native attempt can be followed by a separate model
+call for a summary. Input sent to a fresh session can also count against
+your allowance.
+This is not the Helper model used to name chats. Automatic preparation
+can use the model options of the reply that triggered it. A temporary
+model choice is not saved for later manual requests; the CLI may use its
+default on that account.
+
+#### When the engine prepares context
+
+The engine uses the latest usage the CLI reports for the turn, not the
+session's cumulative usage. Claude Code input can include tokens read
+from or written to its cache. Percentages below need a reported context
+window. The shortest applicable idle delay wins:
+
+| CLI | Last reading | Idle delay and action |
+| --- | --- | --- |
+| Claude Code | At least 100,000 tokens or 50% of the window | 3 minutes, try `/compact` on a fork |
+| Claude Code | At least 70% | 10 seconds, same operation |
+| Claude Code | At least 80% | 1 second, same operation |
+| Codex | At most 5% or 10,000 tokens left, whichever is **less** | 1 second, prepare a fresh session if Codex did not compact |
+
+A new message takes priority over idle preparation. The engine discards
+outdated results and limits compaction to two jobs at once per workspace.
+If the first reading after a switch to a fork or a fresh session is still
+at least 90% of the previous size, it suppresses further automatic attempts
+to avoid a costly loop. Manual compaction is still available after a new
+exchange.
+
+#### What carries over
+
+- **Native compaction.** If the CLI compacts during chat, croffle does
+  not add a second summary or replay the chat. For a manual request
+  Codex gets `thread/compact/start` on the existing thread while it is
+  reserved for that operation. Claude Code gets `/compact` on a separate
+  copy (`--fork-session`), not the live session. The engine switches
+  only to a confirmed fork, then supplies recent exchanges on the next
+  turn, not another summary. What the CLI itself retains is up to it.
+- **Fresh session.** If native compaction isn't available, croffle can
+  ask the same account, without tools, to update a summary. It sets the
+  latest six exchanges aside first. From the earlier exchanges it keeps
+  a short quote marked as yours alongside the summary, favoring an
+  accepted correction in the last exchange summarized. If more than 32
+  earlier exchanges have accumulated since the previous summary, it
+  samples the opening request as well as the last 32 and marks the gap.
+  It uses excerpts instead if it can't get a usable summary within
+  20 seconds.
+  When continuing, it includes the six recent exchanges as written where
+  they fit, with
+  accepted corrections sent during a reply. One exchange is your request
+  and its completed answer. A large message can leave room for fewer
+  exchanges or only parts of them. Old images are referenced, not
+  uploaded again. The engine can include [open task references](documents.md#agent-tool-task).
+  After a successful switch, normal replies resume the new session
+  without adding the same continuation again. A scheduled turn while a
+  switch is pending runs separately; it does not take your place.
+- **Recovery.** If the CLI no longer knows a session or explicitly reports
+  a context overflow before output or a tool call, the engine can try a
+  fresh session once on the same account. It uses available summary,
+  excerpts and recent text, not another account's conversation. It
+  cannot reliably reconstruct turns from before this upgrade. A rate or
+  quota limit isn't a context overflow. It never repeats a partial
+  answer or tool call to recover context. If your new request alone is
+  too large, shorten it or split it across messages.
+
+Summaries can omit or misstate details. Repeat an important correction
+and check the state of a task before asking the bot to continue it.
+See [security and storage](security.md#direct-chat-context) and proposed
+[ADR 0191](adr/0191-context-compaction-in-direct-chats.md). Real provider
+behavior, cache reuse, latency and charges are unverified.
 
 ### Without Docker
 
@@ -1706,6 +1825,14 @@ sign-in link.
 
 12. Save the bot with only `codex-1` again, remove `codex-2` in the
     app, and repeat step 11: its directory is gone.
+13. Optional, **uses quota**: in a private chat on each account, finish
+    seven short exchanges, including a correction in the last one.
+    Open `/context`, request `/compact` and check the reported result.
+    Record the method and any missing readings, not a guessed percentage.
+    Ask about the correction twice. Check that the original history
+    remains, neither command appears as a message, and only the two
+    new questions get replies. A correct answer alone does not prove
+    that the provider used its cache or compacted natively.
 
 Write down what you saw, including anything that differs from this
 page; failures of the real CLIs are findings to report, not to hide.

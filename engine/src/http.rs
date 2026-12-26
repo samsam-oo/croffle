@@ -18,6 +18,8 @@
 //! `GET /api/devices`
 //! and `POST /api/devices/{id}/revoke`, `POST /api/chat/history` (see
 //! [`crate::api`]), `GET`/`POST /api/chat/tree` (see `chat/tree.rs`),
+//! `POST /api/chat/context`, `POST /api/chat/compact` and
+//! `POST /api/chat/context/settings` (see `ai/compact/api.rs`),
 //! `GET`/`POST /api/telemetry` and `POST /api/telemetry/report` (see
 //! [`crate::telemetry`]), `GET`/`POST /api/notifications`, `/api/notifications/web`,
 //! `GET /api/notifications/binding` and `POST /api/notifications/preview`
@@ -260,6 +262,9 @@ const JSON_ROUTES: &[&str] = &[
     "/api/ai/login",
     "/api/ai/cancel",
     "/api/chat/history",
+    "/api/chat/context",
+    "/api/chat/compact",
+    "/api/chat/context/settings",
     "/api/schedules",
     "/api/connect/consent",
 ];
@@ -536,6 +541,18 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/chat/history",
             post(account(api::chat_history)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/chat/context",
+            post(account(ai::compact::api::context)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/chat/compact",
+            post(account(ai::compact::api::compact)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/chat/context/settings",
+            post(account(ai::compact::api::settings)).fallback(method_not_allowed),
         )
         .route(
             "/api/chat/images",
@@ -1383,6 +1400,9 @@ mod tests {
             ("/api/social", MAX_SOCIAL_BYTES),
             ("/api/people", MAX_PEOPLE_BYTES),
             ("/api/people/exchange", MAX_PEOPLE_BYTES),
+            ("/api/chat/context", MAX_JSON_BYTES),
+            ("/api/chat/compact", MAX_JSON_BYTES),
+            ("/api/chat/context/settings", MAX_JSON_BYTES),
             ("/api/chat/images", images::MAX_BYTES),
             ("/mcp", MAX_CONNECT_BYTES),
             ("/api/connect", MAX_CONNECT_BYTES),

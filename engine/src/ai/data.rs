@@ -484,7 +484,9 @@ pub async fn resume(
 /// Stores `remote`, a lowercase hyphenated UUID, as the provider session of
 /// `session` with `account`, replacing the previous one, with `context` as
 /// the stamp of the SOUL, MEMORY, and USER revision, the chat's own notes,
-/// and whether a skill index was included (`None` when unknown).
+/// and whether a skill index was included (`None` when unknown). This is
+/// not a completed app message: it invalidates the last measurement, and
+/// may never replace a pending app continuation.
 pub async fn remember(
     pool: &PgPool,
     session: i64,
@@ -496,10 +498,13 @@ pub async fn remember(
         return Err(Fault::Invalid);
     }
     sqlx::query(
-        "INSERT INTO croffle.ai_sessions (session_id, account_id, remote, context) \
+        "INSERT INTO croffle.ai_sessions AS a (session_id, account_id, remote, context) \
          VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (session_id, account_id) \
-         DO UPDATE SET remote = EXCLUDED.remote, context = EXCLUDED.context, updated_at = now()",
+         ON CONFLICT (session_id, account_id) DO UPDATE SET \
+             remote = EXCLUDED.remote, context = EXCLUDED.context, updated_at = now(), \
+             used_tokens = NULL, window_tokens = NULL, last_turn = NULL, \
+             last_model = '', last_effort = NULL, last_fast = false \
+         WHERE a.pending IS NULL",
     )
     .bind(session)
     .bind(account)
@@ -1459,7 +1464,7 @@ fn account_label(label: &str) -> bool {
 }
 
 /// Whether `text` is a UUID in lowercase hyphenated form, of any version.
-fn is_uuid(text: &str) -> bool {
+pub(super) fn is_uuid(text: &str) -> bool {
     text.len() == 36
         && text.bytes().enumerate().all(|(i, byte)| {
             if matches!(i, 8 | 13 | 18 | 23) {

@@ -221,7 +221,10 @@ case "${1:-} ${2:-}" in
   printf '{"tokens":{"refresh_token":"%s"}}\n' "$value" > "$cred"
   printf 'Successfully logged in\n'
   exit 0 ;;
-"app-server --listen") ;;
+"app-server --listen")
+  if [ "$plan" = measured ] && [ -n "$CROFFLE_HELPER_SESSION" ]; then
+    printf '%s\n' "$$" >> "$REC/launched-codex-$tag"
+  fi ;;
 *) exit 64 ;;
 esac
 # The model gets no shell of Codex's own, while code mode, which carries the
@@ -302,6 +305,7 @@ case "$line" in
     cat > /dev/null
     exit 1
   fi
+  [ "$plan" != overflow ] || plan=overflow-resume
   thread="$asked"
   printf '%s resume %s %s\n' "$tag" "$thread" "${model:--}" >> "$REC/threads-codex" ;;
 *'"method":"thread/start"'*)
@@ -330,7 +334,26 @@ esac
 [ ! -f "$REC/plan-codex-$tag-${model:--}" ] || plan=$(cat "$REC/plan-codex-$tag-${model:--}")
 say "{\"id\":$(rid "$line"),\"result\":{\"thread\":{\"id\":\"$thread\",\"preview\":\"\",\"cwd\":\"/\"},\"model\":\"fake\"}}"
 say "{\"method\":\"thread/started\",\"params\":{\"thread\":{\"id\":\"$thread\"}}}"
-expect turn/start
+take
+case "$line" in
+*'"method":"thread/compact/start"'*)
+  need "\"threadId\":\"$thread\""
+  printf '%s\n' "$line" >> "$REC/compact-codex-$tag"
+  case "$plan" in
+  measured)
+    say "{\"id\":$(rid "$line"),\"result\":{}}"
+    say "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"$thread\",\"turn\":{\"id\":\"tc\",\"status\":\"inProgress\"}}}"
+    say "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"tc\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"c\"}}}"
+    say "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"$thread\",\"turn\":{\"id\":\"tc\",\"status\":\"completed\",\"error\":null}}}" ;;
+  reject-compact)
+    say "{\"id\":$(rid "$line"),\"error\":{\"code\":-32601,\"message\":\"not supported\"}}" ;;
+  *) exit 3 ;;
+  esac
+  cat > /dev/null
+  exit 0 ;;
+*'"method":"turn/start"'*) ;;
+*) exit 3 ;;
+esac
 need "\"threadId\":\"$thread\"" '"environments":[]' '"approvalPolicy":"never"'
 if [ -n "$review" ]; then
   if naming "$line"; then
@@ -381,6 +404,15 @@ reply)
   delta m2 'Bye.'
   say "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"item\":{\"type\":\"agentMessage\",\"id\":\"m2\",\"text\":\"Bye.\"}}}"
   finish ;;
+measured|auto-native)
+  say "{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"tokenUsage\":{\"last\":{\"totalTokens\":12345},\"total\":{\"totalTokens\":987654},\"modelContextWindow\":200000}}}"
+  if [ "$plan" = auto-native ]; then
+    say "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"c\"}}}"
+  fi
+  delta m1 'measured reply'
+  finish ;;
+overflow-resume) fail '"contextWindowExceeded"' ;;
+overflow) delta m1 'recovered'; finish ;;
 limit) fail '"usageLimitExceeded"' ;;
 throttled) fail '{"responseStreamConnectionFailed":{"httpStatusCode":429}}' ;;
 retrying)
@@ -444,12 +476,12 @@ tool)
   printf '%s\n' "$line" > "$REC/tool-codex-$tag"
   delta m1 'tool done'
   finish ;;
-toolfail)
+toolfail|tooloverflow)
   action=$(cat "$REC/action")
   say "{\"id\":\"t1\",\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"callId\":\"c1\",\"tool\":\"croffle\",\"arguments\":{\"action\":\"$action\"}}}"
   take
   printf '%s\n' "$line" > "$REC/tool-codex-$tag"
-  fail '"usageLimitExceeded"' ;;
+  if [ "$plan" = tooloverflow ]; then fail '"contextWindowExceeded"'; else fail '"usageLimitExceeded"'; fi ;;
 pictures)
   # Generated pictures: one item per line of `$REC/pictures` (base64),
   # each completed twice, as a repeated notification would be, after the
@@ -573,9 +605,10 @@ esac
 [ "${1:-}" = -p ] || exit 64
 resume=$(printf '%s\n' "$@" | sed -n 's/^--resume=//p')
 model=$(printf '%s\n' "$@" | sed -n 's/^--model=//p')
-# `--effort <level>` (or `--effort=<level>`) and Fast mode as the single
-# `--settings={"fastMode":true}`, as the pinned release takes them; a level
-# not shaped like one or any other settings is a usage error.
+# `--effort <level>` (or `--effort=<level>`) and one settings argument.
+# Prepared processes suppress idle compaction; forks disable hooks.
+args=" $* "
+settings=
 effort=-
 fast=-
 want=
@@ -585,9 +618,14 @@ for arg in "$@"; do
   --effort) want=1; effort= ;;
   --effort=*) effort=${arg#--effort=} ;;
   --settings=*)
-    [ "$arg" = '--settings={"fastMode":true}' ] || exit 2
-    [ "$fast" = - ] || exit 2
-    fast=fast ;;
+    [ -z "$settings" ] || exit 2
+    settings=$arg
+    case "$arg" in
+    '--settings={"fastMode":true}'|'--settings={"idleCompaction":false,"fastMode":true}') fast=fast ;;
+    '--settings={"idleCompaction":false}') ;;
+    *'"disableAllHooks":true'*) case "$args" in *' --fork-session '*) ;; *) exit 2 ;; esac ;;
+    *) exit 2 ;;
+    esac ;;
   --settings) exit 2 ;;
   esac
 done
@@ -599,8 +637,14 @@ case "$effort" in
 esac
 case "$tag" in alpha) session=@CLAUDE_ALPHA@ ;; *) session=@CLAUDE_BRAVO@ ;; esac
 # A one-shot review runs without the croffle server and keeps no session.
-args=" $* "
+fork=
 case "$args" in
+*' --fork-session '*)
+  [ "$plan" = hot ] && [ -n "$resume" ] || exit 3
+  case "$settings" in *'"disableAllHooks":true'*) ;; *) exit 3 ;; esac
+  case "$args" in *' --mcp-config='*|*' --no-session-persistence '*|*' --allowedTools='*) exit 3 ;; esac
+  fork=1
+  review= ;;
 *' --mcp-config='*) review=; remember "$@" ;;
 *)
   review=1
@@ -622,6 +666,7 @@ elif [ -n "$resume" ]; then
     say "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"num_turns\":0,\"session_id\":\"$resume\",\"errors\":[\"No conversation found with session ID: $resume\"]}"
     exit 1
   fi
+  [ "$plan" != overflow ] || plan=overflow-resume
   session="$resume"
   printf '%s resume %s %s\n' "$tag" "$session" "${model:--}" >> "$REC/threads-claude"
 else
@@ -636,7 +681,7 @@ mcp() {
   take
   printf '%s\n' "$line" >> "$REC/mcp-claude-$tag"
 }
-if [ -z "$review" ]; then
+if [ -z "$review$fork" ]; then
   mcp 0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d4b01 '{"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"0.0.0"}},"jsonrpc":"2.0","id":0}'
   mcp 0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d4b02 '{"method":"notifications/initialized","jsonrpc":"2.0"}'
   mcp 0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d4b03 '{"method":"tools/list","jsonrpc":"2.0","id":1}'
@@ -662,6 +707,17 @@ if ! IFS= read -r line; then
   exit 0
 fi
 case "$line" in *'"type":"user"'*) ;; *) exit 3 ;; esac
+if [ -n "$fork" ]; then
+  case "$line" in *'"content":"/compact '[!\"[:space:]]*) ;; *) exit 3 ;; esac
+  printf '%s\n' "$resume" >> "$REC/fork-claude-$tag"
+  # Keep the original reading observable even on a slow test worker.
+  while [ ! -f "$REC/gate" ]; do sleep 0.05; done
+  session=5e1f0c7a-7c1e-4000-8000-0000000000f2
+  say "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$session\",\"tools\":[],\"model\":\"fake\"}"
+  say "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"session_id\":\"$session\",\"compact_metadata\":{\"trigger\":\"manual\",\"pre_tokens\":165432}}"
+  say "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1,\"session_id\":\"$session\",\"result\":\"\"}"
+  exit 0
+fi
 if [ -n "$review" ]; then
   if naming "$line"; then
     plan=title
@@ -705,6 +761,14 @@ limit)
   say '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}'
   say "{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"limit reached for $token\"}]},\"error\":\"rate_limit\",\"parent_tool_use_id\":null,\"session_id\":\"$session\"}"
   fail 429 ;;
+hot)
+  delta 'answer seven'
+  say "{\"type\":\"assistant\",\"message\":{\"model\":\"fake\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"answer seven\"}],\"usage\":{\"input_tokens\":5000,\"cache_creation_input_tokens\":400,\"cache_read_input_tokens\":160000,\"output_tokens\":32}},\"parent_tool_use_id\":null,\"session_id\":\"$session\"}"
+  say "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1,\"result\":\"answer seven\",\"session_id\":\"$session\",\"modelUsage\":{\"fake\":{\"contextWindow\":200000,\"inputTokens\":320000,\"outputTokens\":12000}}}" ;;
+overflow-resume)
+  say "{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Prompt is too long\"}]},\"error\":\"invalid_request\",\"parent_tool_use_id\":null,\"session_id\":\"$session\"}"
+  fail 400 ;;
+overflow) delta 'recovered'; finish 'recovered' ;;
 throttled) fail 429 ;;
 unauth)
   say "{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Not logged in · Please run /login\"}]},\"error\":\"authentication_failed\",\"parent_tool_use_id\":null,\"session_id\":\"$session\"}"
@@ -1007,7 +1071,13 @@ impl Fakes {
     /// [`Fakes::pictures`]),
     /// `helper` (runs [`Fakes::helper`]), `deltas`
     /// (Claude only, streams [`Fakes::deltas`]), `leak`, or `lost`
-    /// (forgets the resumed session). A one-shot review (a Codex
+    /// (forgets the resumed session). `overflow` exceeds a resumed
+    /// context only. Codex `measured` supports manual compaction,
+    /// `auto-native` reports one mid-turn, `reject-compact` refuses
+    /// it, and `tooloverflow` overflows after a tool call. Claude `hot`
+    /// reports heavy cache use and holds a `/compact` fork until
+    /// [`Fakes::open_gate`].
+    /// A one-shot review (a Codex
     /// `ephemeral` thread, a Claude run without the croffle server)
     /// answers [`Fakes::review`] unless [`Fakes::plan_model`] says
     /// otherwise.

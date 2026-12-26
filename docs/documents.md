@@ -194,9 +194,9 @@ When SOUL, USER or MEMORY has content or the bot has been explicitly
 renamed, the engine puts one `<croffle-context>` block before the
 user's message whenever a
 Codex or Claude Code session of a direct chat starts (the first turn, a
-fallback to another account, or a retry after a lost session). The
-block is one escaped JSON object, so no document text can break out of
-it, with the string keys `soul`, `user`, and `memory` in that order,
+fallback to another account, or a fresh session after compaction or
+recovery). The block is one escaped JSON object, so no document text can
+break out of it, with the string keys `soul`, `user`, and `memory` in that order,
 all present, an empty one as `""`. After a rename the final key
 `bot_name` gives the display name as an escaped string, even if all
 three documents are empty. Before a rename the block can look like this:
@@ -205,7 +205,9 @@ three documents are empty. Before a rename the block can look like this:
 <croffle-context>{"soul":"","user":"The user's name is Minji. The user prefers to be addressed as 대표님. The user prefers short answers.","memory":""}</croffle-context>
 ```
 
-A resumed session gets the block again when a version changes. Clearing a
+A resumed session gets the block again when a version changes or
+[native compaction](ai-engines.md#context-in-long-chats) clears the
+record of which versions it received. Clearing a
 document and changing the display name both count; a rename advances the
 SOUL version. The session is not restarted for an edit. The session's stamp holds
 the IDs and versions of SOUL, MEMORY, and USER. A session stored before
@@ -823,6 +825,11 @@ schedule beyond the document version.
 Task and skill bodies are paged exactly like `/doc` bodies: up to
 16 KiB as escaped in JSON per answer, with byte offsets.
 
+When [rebuilding chat context](ai-engines.md#context-in-long-chats), the
+engine can include references to up to eight open tasks of the bot, even
+from other chats. It sends their IDs, titles, states and priorities, not
+their bodies. This neither updates a task nor starts work on it.
+
 ### Agent tool `/thread`
 
 A direct chat can have **chat notes**: one short text that belongs to
@@ -847,7 +854,8 @@ and nothing copies them to MEMORY, USER, another chat, or another bot.
   `<croffle-chat-notes>` block after `<croffle-context>`: one escaped
   JSON object with `version` and `content`. A new CLI session gets them
   when they are not empty, a resumed one when they changed since it last
-  got them, a clear included.
+  got them, a clear included. After compaction the current notes can
+  be sent again even without an edit.
 - **Which turns.** Only the chat's own bot, in that chat. `write` and
   `clear` work only while it answers the user's own message; scheduled,
   check-back, and report turns can only `read`. Group chats and turns
@@ -2789,6 +2797,11 @@ delete them from `.env`.
   "Only me", see [what became of it](channels.md#memory-and-profile).
 
 ### Cost and privacy
+
+[Context compaction](ai-engines.md#context-in-long-chats) is separate
+from these reviews. Turning off learning does not turn off compaction
+or its possible model calls, and a chat with private notes can still
+be compacted.
 
 - **Cost.** Each review is a real model call on the bot's account, like a
   chat reply, also when it finds nothing. Dream can make up to three

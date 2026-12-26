@@ -33,6 +33,10 @@
 //! prose, tool payloads, and raw frames are never logged or returned;
 //! failures become a coarse [`Fault`].
 //!
+//! A prepared process receives nothing until [`run_child`]. Only the
+//! separate, tool-free [`compact`] process may run a slash command: one
+//! literal `/compact`, on a fork, never on the stored session itself.
+//!
 //! A chat turn may be steered ([`super::steer`]) once its first prompt
 //! runs (the first `system`/`init` line): the input goes to the CLI as one
 //! more `user` message with a fresh `uuid`, `priority` `now`, and
@@ -68,6 +72,11 @@ use tokio::process::Command;
 use super::{Turn, object, steer, told};
 use crate::Fault;
 use crate::images::Picture;
+
+mod fork;
+mod usage;
+
+pub(super) use fork::compact;
 
 /// Name of the SDK-type MCP server and of its only tool.
 const SERVER: &str = "croffle";
@@ -118,24 +127,49 @@ fn skill(turn: &Turn<'_>) -> [&'static str; 3] {
 
 /// Runs one turn and returns the CLI's session id for the next `--resume`.
 /// A review runs without storing its session, so its id may be empty.
-pub(super) async fn run(mut command: Command, turn: &Turn<'_>) -> Result<String, Fault> {
-    configure(&mut command, turn);
-    // Dropping the process (on return, failure, or cancellation) kills its
-    // whole process group.
-    let mut process = super::spawn(command)?;
+pub(super) async fn run(command: Command, turn: &Turn<'_>) -> Result<String, Fault> {
+    run_child(launch(command, turn, false)?, turn).await
+}
+
+/// Spawn only. Dropping the process kills its whole process group.
+pub(super) fn launch(
+    mut command: Command,
+    turn: &Turn<'_>,
+    warm: bool,
+) -> Result<super::Process, Fault> {
+    configure(&mut command, turn, warm);
+    super::spawn(command)
+}
+
+fn initialize() -> Value {
+    json!({
+        "type": "control_request",
+        "request_id": INIT,
+        "request": {"subtype": "initialize", "hooks": null},
+    })
+}
+
+fn prompt(turn: &Turn<'_>) -> Value {
+    object([
+        ("type", "user".into()),
+        ("message", user(turn.prompt.to_owned(), turn.images)),
+        ("parent_tool_use_id", Value::Null),
+        ("session_id", "".into()),
+    ])
+}
+
+/// Initialize and consume one process, prepared or cold.
+pub(super) async fn run_child(
+    mut process: super::Process,
+    turn: &Turn<'_>,
+) -> Result<String, Fault> {
     let mut stdin = process.stdin().take().ok_or(Fault::Unavailable)?;
     let mut reader = BufReader::new(process.stdout().take().ok_or(Fault::Unavailable)?);
-    turn.send(
-        &mut stdin,
-        &json!({
-            "type": "control_request",
-            "request_id": INIT,
-            "request": {"subtype": "initialize", "hooks": null},
-        }),
-    )
-    .await?;
+    turn.send(&mut stdin, &initialize()).await?;
+    let mut usage = usage::Usage::default();
     let mut session = None;
     let mut started = false;
+    let mut awaiting_failure = false;
     // Whether the first prompt runs; steering before it could overtake it.
     let mut open = false;
     // Steering written to the CLI and its `uuid`, until taken or refused.
@@ -186,22 +220,24 @@ pub(super) async fn run(mut command: Command, turn: &Turn<'_>) -> Result<String,
                 input.reject();
             }
         }
+        usage.observe(&message, &turn.meter)?;
+        if awaiting_failure {
+            // The synthetic assistant error can be generic; the result
+            // carries the reason. Do not dispatch tools or forward further
+            // model output while waiting for this failed turn to end.
+            match message["type"].as_str() {
+                Some("system" | "rate_limit_event" | "command_lifecycle") => continue,
+                Some("result") => return Err(result_fault(&message)),
+                _ => return Err(Fault::Unavailable),
+            }
+        }
         match message["type"].as_str() {
             Some("control_response") if message["response"]["request_id"] == INIT => {
-                if message["response"]["subtype"] != "success" {
+                if started || message["response"]["subtype"] != "success" {
                     return Err(Fault::Unavailable);
                 }
                 started = true;
-                turn.send(
-                    &mut stdin,
-                    &object([
-                        ("type", "user".into()),
-                        ("message", user(turn.prompt.to_owned(), turn.images)),
-                        ("parent_tool_use_id", Value::Null),
-                        ("session_id", "".into()),
-                    ]),
-                )
-                .await?;
+                turn.send(&mut stdin, &prompt(turn)).await?;
             }
             Some("control_request") => answering.push(answer(message, turn)),
             Some("system") if message["subtype"] == "init" => {
@@ -234,6 +270,13 @@ pub(super) async fn run(mut command: Command, turn: &Turn<'_>) -> Result<String,
             }
             Some("assistant") => {
                 if let Some(error) = message["error"].as_str() {
+                    if message["parent_tool_use_id"].is_null()
+                        && matches!(error, "invalid_request" | "unknown")
+                    {
+                        awaiting_failure = true;
+                        open = false;
+                        continue;
+                    }
                     return Err(assistant_fault(error));
                 }
                 if message["parent_tool_use_id"].is_null()
@@ -510,19 +553,22 @@ fn result_fault(message: &Value) -> Fault {
 /// Accepts only a canonical lowercase hyphenated UUID, as the CLI writes it.
 fn uuid(value: &Value) -> Option<String> {
     let text = value.as_str()?;
-    let canonical = text.len() == 36
+    canonical(text).then(|| text.to_owned())
+}
+
+fn canonical(text: &str) -> bool {
+    text.len() == 36
         && text.bytes().enumerate().all(|(index, byte)| match index {
             8 | 13 | 18 | 23 => byte == b'-',
             _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
-        });
-    canonical.then(|| text.to_owned())
+        })
 }
 
 /// Adds the flags of `turn`: the fixed ones (with the `croffle` server if
 /// it has the tool, and the memory skill for an app chat turn), then its model,
 /// effort, Fast mode, and session, each only when set. Fast mode comes as
 /// flag settings, which `--setting-sources=` leaves in place.
-fn configure(command: &mut Command, turn: &Turn<'_>) {
+fn configure(command: &mut Command, turn: &Turn<'_>, warm: bool) {
     if turn.has_tool() {
         command.args(ARGS).arg(MCP_CONFIG);
     } else {
@@ -540,14 +586,26 @@ fn configure(command: &mut Command, turn: &Turn<'_>) {
     if turn.unsaved() {
         command.arg("--no-session-persistence");
     }
+    // A resumed CLI may otherwise compact on its own *before* the first
+    // message when the cache has expired. Keep normal in-turn compaction.
+    let settings = match (warm, turn.fast) {
+        (true, true) => Some(r#"--settings={"idleCompaction":false,"fastMode":true}"#),
+        (true, false) => Some(r#"--settings={"idleCompaction":false}"#),
+        (false, true) => Some(FAST),
+        (false, false) => None,
+    };
+    options(command, turn, settings);
+}
+
+fn options(command: &mut Command, turn: &Turn<'_>, settings: Option<&str>) {
     if !turn.model.is_empty() {
         command.arg(format!("--model={}", turn.model));
     }
     if let Some(effort) = turn.effort {
         command.arg(format!("--effort={effort}"));
     }
-    if turn.fast {
-        command.arg(FAST);
+    if let Some(settings) = settings {
+        command.arg(settings);
     }
     if let Some(session) = turn.resume {
         command.arg(format!("--resume={session}"));
@@ -606,7 +664,7 @@ mod tests {
 
     fn flags(turn: &Turn<'_>) -> Vec<String> {
         let mut command = Command::new("claude");
-        configure(&mut command, turn);
+        configure(&mut command, turn, false);
         command
             .as_std()
             .get_args()
@@ -638,7 +696,7 @@ mod tests {
         turn.isolated = true;
         turn.effort = Some("low");
         let mut command = Command::new("claude");
-        configure(&mut command, &turn);
+        configure(&mut command, &turn, false);
         let args: Vec<_> = command.as_std().get_args().collect();
         assert_eq!(
             args.last().map(|arg| arg.to_str()),
@@ -663,7 +721,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(1);
         let args = |turn: &Turn<'_>| -> Vec<String> {
             let mut command = Command::new("claude");
-            configure(&mut command, turn);
+            configure(&mut command, turn, false);
             command
                 .as_std()
                 .get_args()
@@ -1097,7 +1155,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
         let mut turn = Turn::new("hi", "", None, &tx, crate::ai::IDLE);
         turn.isolated = true;
         let mut command = Command::new("claude");
-        configure(&mut command, &turn);
+        configure(&mut command, &turn, false);
         assert!(!command.as_std().get_args().any(|arg| {
             let arg = arg.to_string_lossy();
             arg.starts_with("--mcp-config") || arg.starts_with("--allowedTools")
@@ -1140,6 +1198,30 @@ printf '%s\n' '{"type":"control_response","response":{"subtype":"success","reque
 read -r l; case $l in *'"type":"user"'*) ;; *) exit 1 ;; esac
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"@SESSION@"}'
 "#;
+
+    #[tokio::test]
+    async fn an_opaque_assistant_error_can_precede_the_structured_overflow_reason() {
+        use std::process::Stdio;
+
+        let script = format!(
+            "{PRELUDE}{}",
+            r#"
+echo '{"type":"assistant","error":"invalid_request","message":{"model":"<synthetic>"}}'
+echo '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"prompt_too_long"}'
+"#
+        );
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(script.replace("@SESSION@", SESSION))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let (tx, _rx) = mpsc::channel(1);
+        let turn = Turn::new("hi", "", Some(SESSION), &tx, crate::ai::IDLE);
+        assert_eq!(run(command, &turn).await, Err(Fault::Limited));
+        assert!(turn.meter.snapshot().overflow);
+    }
 
     /// What a steered turn left: its outcome, its pieces (`^<cursor>` for
     /// steering taken in), the steering's answer, and the steering line.

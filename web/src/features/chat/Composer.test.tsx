@@ -1037,6 +1037,25 @@ describe("Composer images", () => {
     ).toBe(true);
   });
 
+  it("keeps images and a local context command out of chat", async () => {
+    const user = userEvent.setup();
+    const engine = engineWith({ uploadImage: upload });
+    render(
+      <Composer engine={engine} bot={bot} turn={0n} contextAccounts={null} />,
+    );
+    await user.upload(chooser(), png(1));
+    await user.type(field(), "/compact{Enter}");
+    expect(
+      await screen.findByText(
+        "A command takes no images. Remove them or the command.",
+      ),
+    ).toBeVisible();
+    expect(sendButton()).toBeDisabled();
+    expect(engine.send).not.toHaveBeenCalled();
+    expect(field()).toHaveValue("/compact");
+    expect(preview(1)).toBeInTheDocument();
+  });
+
   it("holds back a command with images", async () => {
     const { engine, user } = show();
     await user.upload(chooser(), png(1));
@@ -1087,6 +1106,98 @@ describe("Composer images", () => {
     setup();
     expect(screen.queryByRole("button", { name: "Attach images" })).toBeNull();
     expect(document.querySelector("input[type=file]")).toBeNull();
+  });
+});
+
+describe("Composer context commands", () => {
+  it("inspects and compacts only the pinned account, without posting either command", async () => {
+    const user = userEvent.setup();
+    const engine = engineWith();
+    const requests: unknown[] = [];
+    const compactions: unknown[] = [];
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+      if (typeof init.body !== "string") throw new Error("expected JSON");
+      const body = JSON.parse(init.body) as unknown;
+      requests.push(body);
+      if (path === "/api/chat/compact") compactions.push(body);
+      const compacted = compactions.length > 0;
+      return Promise.resolve(
+        Response.json({
+          account_id: 5,
+          used_tokens: 30,
+          window_tokens: 150,
+          compact_count: compacted ? 1 : 0,
+          compact_kind: compacted ? "summary" : null,
+          compact_at_ms: null,
+          before_tokens: null,
+          auto_compact: true,
+          keep_warm: false,
+          status: compacted ? "ready" : "idle",
+          can_compact: !compacted,
+        }),
+      );
+    });
+    const drafts = new Map<bigint, string>();
+    const contextAccounts = new Map([
+      [5, "Claude Code account Home"],
+      [7, "Codex account Work"],
+    ]);
+    const view = (accountId: number) => (
+      <Composer
+        engine={engine}
+        bot={bot}
+        turn={0n}
+        drafts={drafts}
+        contextAccounts={contextAccounts}
+        override={{ provider: "claude", model: "", accountId }}
+      />
+    );
+    const { rerender } = render(view(5));
+    const field = screen.getByRole("textbox", { name: "Message" });
+    await user.type(field, " /context {Enter}");
+    expect(await screen.findByText("Claude Code account Home")).toBeVisible();
+    expect(compactions).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await user.type(field, "/compact{Enter}");
+    expect(
+      await screen.findByText(/ready for your next message/u),
+    ).toBeVisible();
+    expect(engine.send).not.toHaveBeenCalled();
+    expect(field).toHaveValue("");
+    expect(drafts.has(bot.sessionId)).toBe(false);
+    expect(compactions).toEqual([{ session_id: 10, account_id: 5 }]);
+    for (const body of requests)
+      expect(body).toEqual({ session_id: 10, account_id: 5 });
+    // A stale reply naming account 5 must not be shown or enable a write for 7.
+    rerender(view(7));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.type(field, "/context{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /could not load context/i,
+    );
+    expect(screen.queryByText("Claude Code account Home")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Compact now" })).toBeNull();
+  });
+
+  it("keeps ordinary text and first messages out of the command path", async () => {
+    const user = userEvent.setup();
+    const engine = engineWith();
+    const onSend = vi.fn();
+    const { rerender } = render(
+      <Composer engine={engine} bot={bot} turn={0n} contextAccounts={null} />,
+    );
+    const field = screen.getByRole("textbox", { name: "Message" });
+    await user.type(field, "/compact this paragraph{Enter}");
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(
+      10n,
+      "/compact this paragraph",
+    );
+    rerender(
+      <Composer engine={engine} bot={bot} turn={0n} onSend={onSend} large />,
+    );
+    await user.type(field, "/context{Enter}");
+    expect(onSend).toHaveBeenCalledExactlyOnceWith("/context", undefined);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 

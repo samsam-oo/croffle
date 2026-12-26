@@ -13,7 +13,7 @@ use croffle_engine::chat::schedule;
 use croffle_engine::documents::idle;
 use serde_json::{Value, json};
 
-use super::{Env, answer, ending, entry, failed, memory, tool_log};
+use super::{Env, answer, ending, entry, failed, memory, replayed, tool_log};
 use crate::fakes::{CODEX_ALPHA, TOKEN_A};
 
 const NOTE: &str = "- 이 채팅의 암호명은 <OSPREY>";
@@ -72,6 +72,16 @@ async fn run(
 async fn next(env: &Env, session: i64, text: &str) -> Option<Value> {
     assert_eq!(ending(&env.say(session, text).await), "assistant");
     noted(&env.prompt("codex"), text)
+}
+
+/// Notes must come only from the current notes block, never from replay.
+async fn recovered_notes(env: &Env, text: &str, previous: &[&str]) -> Option<Value> {
+    env.fakes.plan("codex", TOKEN_A, "lost");
+    assert_eq!(ending(&env.say(env.session, text).await), "assistant");
+    let prompt = env.prompt("codex");
+    let tail = replayed(&prompt, text, previous);
+    assert!(!tail.contains("OSPREY"), "{tail}");
+    noted(&prompt, tail)
 }
 
 /// Has the bot of `source` send the first bot a brief and runs its turn
@@ -168,8 +178,10 @@ async fn notes_reach_later_messages_of_their_chat() {
         .concat()
     );
 
-    env.fakes.plan("codex", TOKEN_A, "lost");
-    assert_eq!(next(&env, env.session, "three").await, Some(notes(1, NOTE)));
+    assert_eq!(
+        recovered_notes(&env, "three", &["keep this here only", "one", "two"]).await,
+        Some(notes(1, NOTE))
+    );
 
     let (answers, _) = run(
         &env,
@@ -182,8 +194,23 @@ async fn notes_reach_later_messages_of_their_chat() {
     assert_eq!(answer(&answers[1]), notes(2, ""));
     assert_eq!(next(&env, env.session, "four").await, Some(notes(2, "")));
     assert_eq!(next(&env, env.session, "five").await, None);
-    env.fakes.plan("codex", TOKEN_A, "lost");
-    assert_eq!(next(&env, env.session, "six").await, None);
+    assert_eq!(
+        recovered_notes(
+            &env,
+            "six",
+            &[
+                "keep this here only",
+                "one",
+                "two",
+                "three",
+                "forget it",
+                "four",
+                "five",
+            ]
+        )
+        .await,
+        None
+    );
     env.finish().await;
 }
 

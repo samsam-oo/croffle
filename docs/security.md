@@ -2242,6 +2242,73 @@ login, AI settings, Settings, AI runs, Actions and approvals).
   output, and rate-limit errors) is not verified. The owner's manual check is
   in [ai-engines.md](ai-engines.md).
 
+### Direct chat context
+
+[Context compaction](ai-engines.md#context-in-long-chats) concerns what
+a CLI carries into the next reply, not retention of the event log.
+[ADR 0191](adr/0191-context-compaction-in-direct-chats.md) is proposed.
+
+- **Access.** `POST /api/chat/context`, `POST /api/chat/compact` and
+  `POST /api/chat/context/settings` require an active device in the
+  workspace. The engine derives the bot from the unarchived private
+  direct chat. Unknown chats, groups, channel-only and connected-app
+  chats are invalid. A room is not a direct chat. These are not
+  agent tools. Any paired device of that workspace can spend quota
+  on a manual request or change the bot's defaults.
+- **Account selection.** The first two routes take `session_id` and
+  optionally `account_id` as positive integers. Omitting the account
+  selects the most recently used eligible session for that chat.
+  An explicit account never falls back to another; an unknown account
+  or explicit `null` is invalid. With no eligible app turn, the context
+  response has `account_id: null`. Manual compaction requires an eligible
+  completed turn, no pending switch and no competing turn or job; a
+  conflict returns `409`. Admission does not mean the job succeeded.
+- **Returned data.** Both routes return `account_id`, `used_tokens`,
+  `window_tokens`, `compact_count`, `compact_kind` (`native`, `fork`,
+  `summary`, `excerpts` or `recovery`), `compact_at_ms`, `before_tokens`,
+  `status` (`idle`, `busy`, `compacting`, `ready` for a pending switch,
+  or `failed`), `can_compact`, `auto_compact` and `keep_warm`.
+  `can_compact` is false without an eligible account, while busy or
+  awaiting a switch, and when the last exchange was already compacted.
+  The engine checks again on request: a repeat at the same point is
+  `409` even after native compaction. Unavailable readings and absent
+  compaction details are null. No prompts, summaries, remote IDs
+  or vendor diagnostics. The settings route takes `session_id`,
+  `auto_compact` and `keep_warm`, saves the two switches for the bot,
+  not the device, and returns
+  `{"ok":true}`. No route accepts a proposed summary or a CLI command.
+- **At rest.** In addition to the remote ID, the workspace database can
+  hold usage, compaction state and a **plain-text summary or excerpts**
+  per chat and AI account. Protect database access and backups as for
+  chat content. The engine associates completed app turns with the
+  account that answered; it does not guess ownership of older history
+  after upgrade. The boundary is the AI account record, not the identity
+  of the person completing a new vendor sign-in for that record. Use a
+  separate account for a different login. Removing an AI account drops
+  its context records, not the chat log. Compaction and archiving are
+  not erasure requests.
+  The CLI may keep the old session and copies in its profile, and the
+  vendor has already seen the content.
+- **What goes out.** A native compaction can use the provider's session.
+  A separate summary request uses that same AI account and a bounded
+  selection of its completed exchanges in this chat, not raw tool events
+  or image bytes. A continuation can include earlier text and titles,
+  IDs, states and priorities of up to eight open tasks **across this
+  bot's chats**, not task bodies. Even a reply can quote sensitive tool
+  output. The secret guard recognizes only some credential shapes.
+  Packaging previous text as untrusted data cannot prevent a model
+  following a malicious instruction or a false summary. This information
+  grants no permissions or approvals. Compaction itself runs no croffle
+  tool. Normal checks still apply to the next reply.
+- **Process lifetime.** Keep Warm prepares a new, one-use CLI for the
+  same workspace, bot, chat, AI profile, provider session and runtime
+  choices. It has a fresh helper credential but no listening helper
+  socket, handshake, prompt or tool service while waiting. Reuse still
+  requires a matching signed-in attempt. This limits carryover of
+  authority, not what a malicious CLI running as the engine UID could
+  read. Starting a CLI can itself cause vendor traffic. Automatic and
+  manual compaction can incur charges even for discarded work.
+
 ### Shell commands of the agent
 
 Proposed in

@@ -39,6 +39,7 @@ import {
 } from "../../ui";
 import { attachmentsOf, IMAGE_TYPES } from "./attachments";
 import { AttachmentStrip } from "./AttachmentStrip";
+import { ChatContext, type ContextHandle } from "./ChatContext";
 import { blockquote, format, type Format } from "./format";
 import { FormatTools, shortcutFormat } from "./FormatTools";
 import {
@@ -205,6 +206,7 @@ export function Composer({
   replies = 1,
   model,
   modelRow = false,
+  contextAccounts,
   override,
   onRecipient,
   autoFocus = false,
@@ -244,6 +246,8 @@ export function Composer({
   readonly model?: ReactNode;
   /** The row of `model` keeps its place while there is nothing in it. */
   readonly modelRow?: boolean;
+  /** Only for an existing direct chat. Null until its AI choices are known. */
+  readonly contextAccounts?: ReadonlyMap<number, string> | null | undefined;
   /**
    * What a message asks for instead of the bot's saved first step; never
    * given in a group.
@@ -275,6 +279,7 @@ export function Composer({
   const toolsId = useId();
   const listId = useId();
   const field = useRef<HTMLTextAreaElement>(null);
+  const context = useRef<ContextHandle>(null);
   const chooser = useRef<HTMLInputElement>(null);
   /** Send, or Stop in its place. */
   const mainButton = useRef<HTMLButtonElement>(null);
@@ -394,7 +399,9 @@ export function Composer({
       ? undefined
       : recipientsOf(message, participants);
   const several = (recipients?.length ?? 0) > 1;
-  const modelShown = !several && model !== undefined && model !== null;
+  const modelShown =
+    !several &&
+    ((model !== null && model !== undefined) || contextAccounts !== undefined);
   // On a phone, a group's buttons take a row of their own under the field,
   // which stands in for the model's while that one is empty.
   const stacked = participants !== undefined && !large;
@@ -411,10 +418,17 @@ export function Composer({
     onRecipient?.(recipientId);
   }, [onRecipient, recipientId]);
   const unknownMention = recipients === null;
+  const trimmed = message.trim();
+  const local =
+    contextAccounts !== undefined &&
+    (trimmed === "/context" || trimmed === "/compact")
+      ? trimmed
+      : null;
   // A node command runs once, by one bot: the lead when it names none.
   const command =
     (several || hasImages) &&
-    parseAction(unmentioned(message, participants)) !== null;
+    (local !== null ||
+      parseAction(unmentioned(message, participants)) !== null);
   const sharedCommand = several && command;
   const imageCommand = hasImages && command;
   const refusedImages = hasImages && !takesImages;
@@ -428,11 +442,11 @@ export function Composer({
     !unknownMention &&
     !command &&
     !refusedImages &&
-    (text.trim() !== "" || hasImages);
+    (trimmed !== "" || hasImages);
   // Anything entered, or an image still being read, keeps the button Send,
   // also while it cannot be sent.
   const showsStop =
-    turn > 0n && text.trim() === "" && !hasImages && attached.reading === 0;
+    turn > 0n && trimmed === "" && !hasImages && attached.reading === 0;
   const canStop = turn > 0n && stopping !== turn && engine.status === "online";
   const hint = tooLong
     ? `Too long: ${bytes.toString()} of ${MAX_MESSAGE_BYTES.toString()} bytes.`
@@ -555,6 +569,13 @@ export function Composer({
 
   const send = () => {
     if (!canSend) {
+      return;
+    }
+    if (local !== null) {
+      context.current?.show(local);
+      setFailed(false);
+      write("");
+      setTools(null);
       return;
     }
     const { sessionId } = bot;
@@ -1200,13 +1221,27 @@ export function Composer({
         <div
           className={cn(
             `
-              -mt-1 flex min-w-0 px-1
-              chat-flat:mb-1 chat-flat:max-w-2/5
+              -mt-1 flex h-8 min-w-0 items-center px-1
+              pointer-coarse:h-12
+              chat-flat:mb-1 chat-flat:max-w-1/2
             `,
             attachBelow && "composer-beside:pr-12",
           )}
         >
           {model}
+          {contextAccounts !== undefined ? (
+            <ChatContext
+              key={`${String(bot.sessionId)}:${String(override?.accountId)}`}
+              ref={context}
+              engineKey={engine.key}
+              sessionId={bot.sessionId}
+              bot={bot.name}
+              pin={override?.accountId}
+              accounts={contextAccounts}
+              replying={turn !== 0n}
+              events={engine.events}
+            />
+          ) : null}
         </div>
       ) : modelRow ? (
         // As tall as the choices, so the field stays put when they show, and

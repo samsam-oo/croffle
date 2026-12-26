@@ -567,14 +567,12 @@ export function ChatAccountPicker({
           active && "bg-surface text-foreground",
         )}
       >
-        {/* On a phone the model gives way first and a long account name
-            stops at 6rem, so a short one never truncates; wider, both
-            shrink by their length. */}
+        {/* Leave room for the model and context even on the smallest phones. */}
         <span
           className={cn(
             `
-              max-w-24 min-w-0 shrink-0 truncate
-              sm:max-w-full sm:shrink
+              max-w-24 min-w-0 truncate
+              sm:max-w-full
             `,
             signedOut && "text-destructive line-through",
           )}

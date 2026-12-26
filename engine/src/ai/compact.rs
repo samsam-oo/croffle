@@ -1,0 +1,385 @@
+//! Context of a stored direct app turn, scoped to its actual answering
+//! account. The CLI's own session is authoritative until it goes away or
+//! a checkpoint is ready. Never replay history on an ordinary resume.
+
+use std::borrow::Cow;
+use std::sync::{Mutex, PoisonError};
+
+use sqlx::{PgPool, Postgres, Transaction};
+
+use super::{Ai, Hold, Profile, Turn, context, data};
+use crate::Fault;
+
+/// Same access boundary at admission, publication and foreground resume.
+/// `s` is the session row, `$1` the requested chat.
+macro_rules! private_chat {
+    () => {
+        concat!("s.id = $1 AND ", private_chat!(scope))
+    };
+    (scope) => {
+        "s.members = '{}' AND NOT s.channel_only AND NOT s.connected_app AND NOT s.archived \
+         AND NOT EXISTS (SELECT 1 FROM croffle.chat_folders f \
+                         WHERE f.id = s.folder_id AND f.archived) \
+         AND NOT EXISTS (SELECT 1 FROM croffle.connect_grants g WHERE g.session_id = s.id)"
+    };
+}
+
+pub(crate) mod api;
+mod history;
+pub(super) mod jobs;
+
+/// Space for the continuation and current input together, before the
+/// ordinary document, skill and service blocks. Never cut the user's input.
+const REPLAY_BYTES: usize = 48 * 1024;
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct Reading {
+    pub(super) used: Option<i64>,
+    pub(super) window: Option<i64>,
+    pub(super) compacted: bool,
+    pub(super) before: Option<i64>,
+    pub(super) overflow: bool,
+}
+
+/// The latest observation in one attempt, not a sum of billable work. A
+/// compact boundary invalidates the old count, not the model's capacity.
+#[derive(Default)]
+pub(super) struct Meter(Mutex<Reading>);
+
+fn tokens(value: i64) -> Option<i64> {
+    (1..=i64::from(i32::MAX)).contains(&value).then_some(value)
+}
+
+impl Meter {
+    fn reading(&self) -> std::sync::MutexGuard<'_, Reading> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn usage(&self, used: i64, window: Option<i64>) {
+        let mut reading = self.reading();
+        if let Some(used) = tokens(used) {
+            reading.used = Some(used);
+        }
+        if let Some(window) = window.and_then(tokens) {
+            reading.window = Some(window);
+        }
+    }
+
+    pub(super) fn window(&self, window: i64) {
+        if let Some(window) = tokens(window) {
+            self.reading().window = Some(window);
+        }
+    }
+
+    pub(super) fn compacted(&self) {
+        let mut reading = self.reading();
+        reading.compacted = true;
+        if let Some(before) = reading.used.take() {
+            reading.before = Some(before);
+        }
+    }
+
+    pub(super) fn overflow(&self) {
+        self.reading().overflow = true;
+    }
+
+    pub(super) fn snapshot(&self) -> Reading {
+        *self.reading()
+    }
+}
+
+/// An automatic turn or a standalone caller must neither consume a
+/// pending continuation nor advance the provider session it belongs to.
+#[derive(Default, sqlx::FromRow)]
+pub(super) struct Resume {
+    remote: Option<String>,
+    context: Option<Vec<i64>>,
+    pending: Option<String>,
+    pub(super) app: bool,
+    pub(super) keep_warm: bool,
+}
+
+impl Resume {
+    pub(super) async fn load(
+        pool: &PgPool,
+        bot: i64,
+        session: i64,
+        account: i64,
+        app_chat: bool,
+    ) -> Result<Self, Fault> {
+        Ok(sqlx::query_as(concat!(
+            "SELECT a.remote, a.context, a.pending, COALESCE(p.keep_warm, true) AS keep_warm, \
+                    $4 AND s.bot_id = $3 AND s.ai_turn IS NOT NULL AND ",
+            private_chat!(scope),
+            " AS app \
+             FROM croffle.sessions s \
+             LEFT JOIN croffle.ai_sessions a ON a.session_id = s.id AND a.account_id = $2 \
+             LEFT JOIN croffle.chat_context_settings p ON p.bot_id = s.bot_id \
+             WHERE s.id = $1",
+        ))
+        .bind(session)
+        .bind(account)
+        .bind(bot)
+        .bind(app_chat)
+        .fetch_one(pool)
+        .await?)
+    }
+
+    pub(super) fn detached(&self) -> bool {
+        !self.app && self.pending.is_some()
+    }
+
+    pub(super) fn remote(&self, recovering: bool) -> Option<&str> {
+        if recovering || self.detached() || self.pending.as_deref() == Some("fold") {
+            None
+        } else {
+            self.remote.as_deref()
+        }
+    }
+
+    pub(super) async fn prompt<'a>(
+        &self,
+        pool: &PgPool,
+        ids: (i64, i64, i64),
+        context: &context::Context,
+        input: &'a str,
+        recovering: bool,
+    ) -> Result<Cow<'a, str>, Fault> {
+        let received = self.remote(recovering).map(|_| self.context.as_deref());
+        let budget = REPLAY_BYTES.saturating_sub(input.len());
+        if !self.app || (self.pending.is_none() && !recovering) || budget == 0 {
+            return Ok(context.prompt(input, received));
+        }
+        let (bot, session, account) = ids;
+        // A confirmed fork already has the compacted context. If that fork
+        // itself was lost, recover with the usual checkpoint and excerpts.
+        let (summary, through): (String, i64) =
+            if !recovering && self.pending.as_deref() == Some("fork") {
+                (String::new(), -1)
+            } else {
+                sqlx::query_as(
+                    "SELECT summary, through_turn FROM croffle.ai_sessions \
+                 WHERE session_id = $1 AND account_id = $2",
+                )
+                .bind(session)
+                .bind(account)
+                .fetch_one(pool)
+                .await?
+            };
+        let mut block =
+            history::replay(pool, bot, session, account, &summary, through, budget).await?;
+        if block.is_empty() {
+            return Ok(context.prompt(input, received));
+        }
+        let prefix = context.prompt("", received);
+        if prefix.is_empty() {
+            block.push_str(input);
+            return Ok(Cow::Owned(block));
+        }
+        let mut text = prefix.into_owned();
+        text.reserve(block.len() + input.len());
+        text.push_str(&block);
+        text.push_str(input);
+        Ok(Cow::Owned(text))
+    }
+
+    /// A retry always starts cold, so it has no `turn.resume` of its own.
+    /// A rate limit is not context overflow. Nothing, including a dispatched
+    /// steering message or a timeout, may already have acted.
+    pub(super) fn retry(&self, turn: &Turn<'_>, fault: Fault) -> bool {
+        turn.resume.is_some()
+            && !turn.acted()
+            && !turn.stalled()
+            && (fault == Fault::Conflict
+                || (self.app && fault == Fault::Limited && turn.meter.snapshot().overflow))
+    }
+}
+
+/// Hand the winning account to the chat, keeping it held until the ending
+/// transaction commits. A failed, cancelled or revoked turn just drops it.
+pub(crate) struct Completion {
+    pub(super) _hold: Hold,
+    pub(super) profile: Profile,
+    pub(super) attempt: data::Attempt,
+    pub(super) overridden: bool,
+    pub(super) remote: String,
+    pub(super) stamp: Option<Vec<i64>>,
+    pub(super) reading: Reading,
+    pub(super) recovered: bool,
+}
+
+impl Completion {
+    /// In the transaction that locked and checked the live `ai_started`
+    /// cursor and stores `assistant`. No event is needed for the checkpoint.
+    pub(crate) async fn store(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        session: i64,
+        turn: i64,
+    ) -> Result<Option<(bool, bool)>, Fault> {
+        let reading = self.reading;
+        let kind = if reading.compacted {
+            Some("native")
+        } else if self.recovered {
+            Some("recovery")
+        } else {
+            None
+        };
+        // A per-message choice stays ephemeral, even though an idle job in
+        // this process may still use the effective options of the attempt.
+        let (model, effort, fast) = if self.overridden {
+            ("", None, false)
+        } else {
+            (
+                self.attempt.model.as_str(),
+                self.attempt.effort.as_deref(),
+                self.attempt.fast,
+            )
+        };
+        Ok(sqlx::query_as(concat!(
+            "WITH saved AS ( \
+                INSERT INTO croffle.ai_sessions AS a \
+                    (session_id, account_id, remote, context, last_turn, last_model, last_effort, \
+                     last_fast, used_tokens, window_tokens, compact_kind, compact_count, \
+                     compact_at, compact_turn, before_tokens, after_tokens) \
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, \
+                        CASE WHEN $11::text IS NULL THEN 0 ELSE 1 END, \
+                        CASE WHEN $11 IS NOT NULL THEN now() END, \
+                        CASE WHEN $11 IS NOT NULL THEN $5::bigint END, $12, \
+                        CASE WHEN $11 IS NOT NULL THEN $9::bigint END) \
+                ON CONFLICT (session_id, account_id) DO UPDATE SET \
+                    remote = EXCLUDED.remote, context = EXCLUDED.context, updated_at = now(), \
+                    last_turn = EXCLUDED.last_turn, last_model = EXCLUDED.last_model, \
+                    last_effort = EXCLUDED.last_effort, last_fast = EXCLUDED.last_fast, \
+                    used_tokens = EXCLUDED.used_tokens, window_tokens = EXCLUDED.window_tokens, \
+                    pending = NULL, compact_count = a.compact_count + EXCLUDED.compact_count, \
+                    compact_kind = COALESCE(EXCLUDED.compact_kind, a.compact_kind), \
+                    compact_at = COALESCE(EXCLUDED.compact_at, a.compact_at), \
+                    compact_turn = COALESCE(EXCLUDED.compact_turn, a.compact_turn), \
+                    before_tokens = CASE WHEN $11 IS NULL THEN a.before_tokens \
+                                         ELSE COALESCE(EXCLUDED.before_tokens, a.used_tokens) END, \
+                    after_tokens = CASE WHEN $11 IS NOT NULL THEN EXCLUDED.after_tokens \
+                                        WHEN a.compact_count > 0 THEN COALESCE(a.after_tokens, $9) END \
+                RETURNING session_id, account_id, last_turn \
+             ), associated AS ( \
+                INSERT INTO croffle.ai_context_turns (session_id, account_id, turn_id) \
+                SELECT session_id, account_id, last_turn FROM saved \
+             ) \
+             SELECT COALESCE(p.auto_compact, true), COALESCE(p.keep_warm, true) \
+             FROM croffle.sessions s \
+             LEFT JOIN croffle.chat_context_settings p ON p.bot_id = s.bot_id \
+             WHERE ",
+            private_chat!(),
+        ))
+        .bind(session)
+        .bind(self.profile.id)
+        .bind(&self.remote)
+        .bind(self.stamp.as_deref())
+        .bind(turn)
+        .bind(model)
+        .bind(effort)
+        .bind(fast)
+        .bind(reading.used)
+        .bind(reading.window)
+        .bind(kind)
+        .bind(reading.before)
+        .fetch_optional(&mut **tx)
+        .await?)
+    }
+
+    /// Never start idle work for an uncommitted reply or a guessed reading.
+    pub(crate) fn committed(
+        self,
+        ai: &Ai,
+        pool: &PgPool,
+        bot: i64,
+        session: i64,
+        turn: i64,
+        (auto, keep): (bool, bool),
+    ) {
+        let Some(used) = self.reading.used else {
+            return;
+        };
+        let imminent = auto
+            && !self.reading.compacted
+            && ai.compaction.schedule(
+                ai,
+                pool,
+                session,
+                &self.attempt,
+                (turn, used, self.reading.window),
+            );
+        if keep && !imminent {
+            ai.prepare_next(&self.profile, bot, session, &self.attempt, &self.remote);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn boundary_forgets_pre_compact_usage_until_an_actual_reading() {
+        let meter = Meter::default();
+        meter.window(100_000);
+        meter.usage(70_000, None);
+        meter.usage(82_000, Some(0));
+        meter.compacted();
+        meter.usage(-1, None);
+        meter.compacted();
+        let reading = meter.snapshot();
+        assert_eq!(reading.before, Some(82_000));
+        assert_eq!(reading.used, None);
+        assert_eq!(reading.window, Some(100_000));
+        meter.usage(3_000, Some(120_000));
+        meter.usage(i64::MAX, None);
+        assert_eq!(meter.snapshot().used, Some(3_000));
+        assert_eq!(meter.snapshot().window, Some(120_000));
+    }
+
+    #[test]
+    fn pending_fork_and_fold_only_continue_in_a_private_app_turn() {
+        let mut resume = Resume {
+            remote: Some("forked".into()),
+            pending: Some("fork".into()),
+            ..Resume::default()
+        };
+        assert!(resume.detached());
+        assert_eq!(resume.remote(false), None);
+        resume.app = true;
+        assert_eq!(resume.remote(false), Some("forked"));
+        assert_eq!(resume.remote(true), None);
+        resume.pending = Some("fold".into());
+        assert!(!resume.detached());
+        assert_eq!(resume.remote(false), None);
+    }
+
+    #[test]
+    fn overflow_is_not_quota_and_never_retries_after_work_or_a_stall() {
+        let (tx, _) = mpsc::channel(1);
+        let mut turn = Turn::new("question", "", Some("remote"), &tx, super::super::IDLE);
+        let app = Resume {
+            app: true,
+            ..Resume::default()
+        };
+        assert!(!app.retry(&turn, Fault::Limited));
+        turn.meter.overflow();
+        assert!(!Resume::default().retry(&turn, Fault::Limited));
+        assert!(app.retry(&turn, Fault::Limited));
+        assert!(app.retry(&turn, Fault::Conflict));
+        turn.acted.store(true, Ordering::Relaxed);
+        assert!(!app.retry(&turn, Fault::Limited));
+        assert!(!app.retry(&turn, Fault::Conflict));
+        turn.acted.store(false, Ordering::Relaxed);
+        turn.stalled.store(true, Ordering::Relaxed);
+        assert!(!app.retry(&turn, Fault::Conflict));
+        turn.stalled.store(false, Ordering::Relaxed);
+        turn.resume = None;
+        assert!(!app.retry(&turn, Fault::Limited));
+        assert!(!app.retry(&turn, Fault::Conflict));
+    }
+}

@@ -14,7 +14,7 @@ use croffle_engine::chat::schedule;
 use croffle_engine::documents::idle;
 use serde_json::{Value, json};
 
-use super::{Env, ending};
+use super::{Env, ending, replayed};
 use crate::fakes::TOKEN_A;
 use crate::mcp::{add, add_on, assign, id_of};
 
@@ -99,6 +99,13 @@ async fn service_names_follow_the_answering_bot(provider: &str) {
         env.forget_runs(provider);
         let prompt = said(&env, provider, env.session, text).await;
         assert_eq!(named(&prompt), Some(own.clone()), "{prompt}");
+        if plan == "lost" {
+            let tail = replayed(&prompt, text, &["before", "what is new?"]);
+            assert!(
+                !tail.contains("Tracker"),
+                "service names are live context only: {tail}"
+            );
+        }
         for hidden in [
             "example",
             "192.0.2.10",

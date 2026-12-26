@@ -9,7 +9,7 @@
 //! - the directory is `0700`, random-named, outside every profile, and
 //!   removed with everything in it when the [`Helper`] is dropped;
 //! - `s` is the Unix socket the engine listens on, only while the attempt
-//!   runs ([`Helper::serve`]); `bin/croffle` links to the helper executable,
+//!   runs ([`Active::serve`]); `bin/croffle` links to the helper executable,
 //!   so only `croffle` goes on the CLI's `PATH`;
 //! - the credential ([`TOKEN`]) is `croffle_run_` plus 64 lowercase hex
 //!   digits (256 random bits), fresh per attempt. It lives only in engine
@@ -30,7 +30,7 @@
 //! gate as the CLI's own tool calls, approvals and room checks included.
 //! The answer is the tool's output or a [`Fault`] code, nothing else.
 //!
-//! Everything a call runs belongs to the [`Helper::serve`] future: when the
+//! Everything a call runs belongs to the [`Active::serve`] future: when the
 //! attempt ends, open calls are dropped with it and their connections
 //! closed; no task outlives the attempt.
 
@@ -74,10 +74,9 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 /// Longest wait to write an answer.
 const WRITE_LIMIT: Duration = Duration::from_secs(5);
 
-/// The helper of one account attempt. Dropping it closes the socket and
-/// removes its directory.
+/// The private directory and environment of one account attempt. A CLI
+/// waiting for a turn has these but no socket, not even a listen backlog.
 pub struct Helper {
-    listener: UnixListener,
     socket: OsString,
     bin: PathBuf,
     token: Zeroizing<String>,
@@ -89,8 +88,21 @@ pub struct Helper {
     owner: u32,
     /// Connections accepted so far.
     calls: AtomicUsize,
-    // Last, so the socket is closed before its directory goes.
     _dir: TempDir,
+}
+
+/// Drop the socket before removing its directory.
+pub(super) struct Active {
+    listener: UnixListener,
+    helper: Helper,
+}
+
+impl std::ops::Deref for Active {
+    type Target = Helper;
+
+    fn deref(&self) -> &Helper {
+        &self.helper
+    }
 }
 
 impl Helper {
@@ -99,11 +111,23 @@ impl Helper {
     /// own (or one level up, for test binaries under `deps`); missing, or
     /// any failure here, is [`Fault::Unavailable`]. Call inside the Tokio
     /// runtime.
-    pub(super) fn start(bot: i64, session: i64) -> Result<Self, Fault> {
+    pub(super) fn start(bot: i64, session: i64) -> Result<Active, Fault> {
+        Self::prepare(bot, session)?.activate()
+    }
+
+    pub(super) fn prepare(bot: i64, session: i64) -> Result<Self, Fault> {
         Self::with_program(&program()?, bot, session)
     }
 
-    fn with_program(program: &Path, bot: i64, session: i64) -> Result<Self, Fault> {
+    pub(super) fn activate(self) -> Result<Active, Fault> {
+        let listener = UnixListener::bind(&self.socket).map_err(|_| Fault::Unavailable)?;
+        Ok(Active {
+            listener,
+            helper: self,
+        })
+    }
+
+    pub(super) fn with_program(program: &Path, bot: i64, session: i64) -> Result<Self, Fault> {
         let dir = tempfile::Builder::new()
             .prefix("croffle-")
             .rand_bytes(10)
@@ -121,9 +145,7 @@ impl Helper {
             .map_err(|_| Fault::Unavailable)?;
         std::os::unix::fs::symlink(program, bin.join("croffle")).map_err(|_| Fault::Unavailable)?;
         let socket = dir.path().join(SOCKET_NAME);
-        let listener = UnixListener::bind(&socket).map_err(|_| Fault::Unavailable)?;
         Ok(Self {
-            listener,
             socket: socket.into_os_string(),
             bin,
             token: token()?,
@@ -153,7 +175,9 @@ impl Helper {
         ]
         .into_iter()
     }
+}
 
+impl Active {
     /// Serves calls through `turn`'s tool until dropped. Never returns in
     /// practice: a failed accept is retried after a short pause.
     pub(super) async fn serve(&self, turn: &Turn<'_>) -> Fault {
@@ -349,9 +373,11 @@ mod tests {
         items.iter().map(|item| (*item).to_owned()).collect()
     }
 
-    fn start(bot: i64, session: i64) -> Helper {
+    fn start(bot: i64, session: i64) -> Active {
         let program = std::env::current_exe().expect("test binary");
-        Helper::with_program(&program, bot, session).expect("helper")
+        Helper::with_program(&program, bot, session)
+            .and_then(Helper::activate)
+            .expect("helper")
     }
 
     fn env_of(helper: &Helper) -> HashMap<String, OsString> {
@@ -364,7 +390,7 @@ mod tests {
     /// Runs the `croffle` client with `env` against `helper` serving a turn
     /// whose tool answers `"done"` and records each action it got.
     async fn run(
-        helper: &Helper,
+        helper: &Active,
         env: HashMap<String, OsString>,
         argv: Vec<String>,
     ) -> (Result<String, Failure>, Vec<String>) {
@@ -395,7 +421,7 @@ mod tests {
     }
 
     /// Sends raw bytes as one call and returns the parsed answer.
-    async fn raw(helper: &Helper, bytes: Vec<u8>) -> (Value, usize) {
+    async fn raw(helper: &Active, bytes: Vec<u8>) -> (Value, usize) {
         let (tx, mut rx) = mpsc::channel(8);
         let turn = Turn::new("", "", None, &tx, Duration::from_secs(5));
         let socket = helper.socket.clone();
@@ -511,6 +537,19 @@ mod tests {
         refused |= stream.finish().is_err();
         assert!(refused);
         assert!(!released.contains(&first[PREFIX.len()..PREFIX.len() + 20]));
+    }
+
+    #[tokio::test]
+    async fn a_prepared_helper_cannot_queue_calls_for_a_future_turn() {
+        let program = std::env::current_exe().expect("test binary");
+        let helper = Helper::with_program(&program, 7, 9).expect("prepare");
+        let socket = helper.socket.clone();
+        assert!(!Path::new(&socket).exists());
+        assert!(UnixStream::connect(&socket).await.is_err());
+        let active = helper.activate().expect("activate");
+        UnixStream::connect(&socket).await.expect("active socket");
+        drop(active);
+        assert!(!Path::new(&socket).exists());
     }
 
     #[tokio::test]
