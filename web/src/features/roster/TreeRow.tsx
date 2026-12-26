@@ -1,10 +1,12 @@
 import {
   Archive,
+  ChevronRight,
   CircleAlert,
   CircleCheck,
   Cog,
   Ellipsis,
   LoaderCircle,
+  MessageCircleQuestionMark,
   ShieldAlert,
   type LucideIcon,
 } from "lucide-react";
@@ -14,10 +16,14 @@ import {
   type MouseEvent,
   type ReactNode,
   type Ref,
+  type TouchEvent,
 } from "react";
+import { createPortal } from "react-dom";
 
-import { Button, cn, type QuickAction } from "../../ui";
+import { Badge, Button, cn, type QuickAction } from "../../ui";
+import { chatTime, useToday } from "./chatTime";
 import type { Busy, ChatState, RowKey } from "./explorer";
+import type { ChatSummary } from "./summary";
 import type { Mark, TreeDragProps } from "./useTreeDrag";
 
 /** A state a chat row shows; idle shows nothing. */
@@ -27,6 +33,7 @@ type ShownState = Exclude<ChatState, "idle">;
 const stateLabels: Readonly<Record<ShownState, string>> = {
   thinking: "Replying",
   working: "Running",
+  asking: "Needs your answer",
   waiting: "Needs approval",
   blocked: "Failed",
   done: "Done",
@@ -44,6 +51,7 @@ const stateIcons: Readonly<
     className: "sign-in-spinner text-thinking",
   },
   working: { Icon: Cog, className: "sign-in-spinner text-working" },
+  asking: { Icon: MessageCircleQuestionMark, className: "text-waiting" },
   waiting: { Icon: ShieldAlert, className: "text-waiting" },
   blocked: { Icon: CircleAlert, className: "text-blocked" },
   done: { Icon: CircleCheck, className: "text-done" },
@@ -64,6 +72,7 @@ function StateIcon({ state }: { readonly state: ShownState }) {
 const busyDots: Readonly<Record<Busy, string>> = {
   thinking: "bg-thinking",
   working: "bg-working",
+  asking: "bg-waiting",
   waiting: "bg-waiting",
 };
 
@@ -79,18 +88,83 @@ function BusyDot({ busy }: { readonly busy: Busy }) {
   );
 }
 
-export type QuickEvent = MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>;
+/** How many messages came unseen; the row's description says it in words. */
+function UnreadBadge({ count }: { readonly count: number }) {
+  return (
+    <Badge
+      aria-hidden="true"
+      className="min-w-5 justify-center rounded-full px-1 tabular-nums"
+    >
+      {count > 99 ? "99+" : count}
+    </Badge>
+  );
+}
+
+/**
+ * The copy of a row that a finger holds up: its icon, title, and `detail`
+ * line on a small card that follows the finger from just above it. Only a
+ * picture: touches pass through it, and readers skip it for the row itself.
+ */
+export function LiftedRow({
+  ref,
+  icon,
+  title,
+  detail = "",
+}: {
+  readonly ref: Ref<HTMLDivElement>;
+  readonly icon: ReactNode;
+  readonly title: string;
+  readonly detail?: string | undefined;
+}) {
+  return createPortal(
+    <div
+      ref={ref}
+      aria-hidden="true"
+      data-lifted="true"
+      className="pointer-events-none drag-card z-overlay select-none"
+    >
+      <div
+        className="
+          flex drag-card-face items-center gap-2 rounded-lg bg-popover p-2
+          text-foreground
+        "
+      >
+        {icon}
+        <div className="flex min-w-0 flex-col pr-1">
+          <span className="truncate text-sm font-medium">{title}</span>
+          {detail === "" ? null : (
+            <span className="truncate text-xs text-muted-foreground">
+              {detail}
+            </span>
+          )}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+export type QuickEvent =
+  | MouseEvent<HTMLElement>
+  | KeyboardEvent<HTMLElement>
+  | TouchEvent<HTMLElement>;
 
 /**
  * One row of the list as a button: its icon, title, and what it is doing.
  * Its accessible name starts with the title; the owner follows, shown
- * dimmed. A right click, the context-menu key, Shift+F10, or its "Actions
- * for" button opens its actions; F2 renames it, and a chat's archive button
- * archives it. The two buttons cover the row's end on hover and focus. On
- * touch they take their own room: the actions on every row, the archive
- * button on the open chat's alone, so titles stay readable and a tap
- * archives no other chat. A folder's chats follow in a labelled group, only
- * while expanded.
+ * dimmed. With `details` a chat's row has two lines instead: the title and
+ * the time of its latest message, then that message and what the chat is
+ * doing; the owner is left to the name and the title's tooltip. The unread
+ * count, the time, and the message are read as the row's description.
+ *
+ * A right click, the context-menu key, Shift+F10, or its "Actions for"
+ * button opens its actions, that button also on a long press, while one on
+ * the row drags it; F2 renames it, and a chat's archive button
+ * archives it. The two buttons cover the row's end on hover and focus, of
+ * two lines only the first. On touch, and where the list fills a narrow
+ * screen, every row always shows its actions button in room of its own, and
+ * no archive button: the actions archive too. A folder's chats follow in a
+ * labelled group, only while expanded.
  */
 export function TreeRow({
   rowKey,
@@ -103,9 +177,13 @@ export function TreeRow({
   current = false,
   selectedRef,
   description,
+  details,
+  unread = 0,
+  folderCount,
   busy,
   mark,
   source = false,
+  lifted = false,
   drag,
   actions,
   groupLabel,
@@ -128,11 +206,19 @@ export function TreeRow({
   readonly current?: boolean | undefined;
   readonly selectedRef?: Ref<HTMLButtonElement> | undefined;
   readonly description?: string | undefined;
+  /** What the second line and the time show; absent for a one-line row. */
+  readonly details?: ChatSummary | undefined;
+  /** How many messages came unseen. */
+  readonly unread?: number | undefined;
+  /** How many chats are listed in this folder. */
+  readonly folderCount?: number | undefined;
   readonly busy?: Busy | undefined;
   /** Where a dragged item would land on this row. */
   readonly mark?: Mark | undefined;
   /** Whether the row is being dragged or cut. */
   readonly source?: boolean | undefined;
+  /** Whether a finger holds the row up, which leaves a faint one here. */
+  readonly lifted?: boolean | undefined;
   readonly drag?: TreeDragProps | undefined;
   readonly actions: () => readonly QuickAction[];
   readonly groupLabel?: string | undefined;
@@ -147,19 +233,64 @@ export function TreeRow({
   readonly children?: ReactNode;
 }) {
   const descriptionId = useId();
+  const today = useToday();
+  const time =
+    details === undefined ? null : chatTime(details.createdAtMs, today);
+  const folder = expanded !== undefined;
+  const folderDescription =
+    folderCount === undefined
+      ? null
+      : `${String(folderCount)} ${folderCount === 1 ? "chat" : "chats"}`;
+  const described = [
+    unread > 0 ? `${String(unread)} unread` : null,
+    time,
+    description,
+    folderDescription,
+  ]
+    .filter((part) => part !== null && part !== undefined)
+    .join(". ");
   const shown = state === undefined || state === "idle" ? null : state;
   const dropping = mark === "into";
+  const status = (
+    <>
+      {unread > 0 ? <UnreadBadge count={unread} /> : null}
+      {shown !== null ? (
+        <StateIcon state={shown} />
+      ) : busy === undefined ? null : (
+        <BusyDot busy={busy} />
+      )}
+    </>
+  );
   return (
-    <li className="relative flex flex-col">
+    <li
+      className={cn(
+        "relative flex flex-col",
+        folder &&
+          `
+            mb-2
+            last:mb-0
+          `,
+      )}
+    >
       {/* The row's fill sits on this line, so the tools laid over its end
           take the same fill and cover the title instead of pushing it. */}
       <div
+        data-drop-line=""
         className={cn(
           `
             group relative flex min-w-0 items-center rounded-md
+            transition-colors duration-100 ease-standard
             focus-within:bg-muted
             hover:bg-muted
           `,
+          !current &&
+            !dropping &&
+            folder &&
+            `
+              bg-muted/40
+              focus-within:bg-muted/60
+              hover:bg-muted/60
+            `,
           (current || dropping) &&
             `
               bg-selected
@@ -167,6 +298,7 @@ export function TreeRow({
               hover:bg-selected
             `,
           dropping && "ring-2 ring-border ring-inset",
+          lifted && "opacity-40",
         )}
       >
         <Button
@@ -179,9 +311,7 @@ export function TreeRow({
           data-source={source ? "true" : undefined}
           aria-expanded={expanded}
           aria-current={current ? "true" : undefined}
-          aria-describedby={
-            description === undefined ? undefined : descriptionId
-          }
+          aria-describedby={described === "" ? undefined : descriptionId}
           aria-haspopup="menu"
           {...drag}
           onClick={onActivate}
@@ -199,56 +329,143 @@ export function TreeRow({
             }
             onQuick(event, actions);
           }}
-          // No fade: the fill and the text swap together.
+          // The line above it fades the fill; the text swaps at once.
           className={cn(
             `
               min-w-0 flex-1 justify-start gap-2 px-2 text-left text-sm
               font-normal text-foreground transition-none
               hover:bg-transparent
               active:bg-transparent
+              data-held:native-drag-none
             `,
-            current && "font-medium",
+            folder
+              ? `
+                font-semibold
+                max-lg:pr-2
+                lg:pr-10
+                pointer-coarse:pr-2
+              `
+              : (current || unread > 0 || details !== undefined) &&
+                  "font-medium",
+            // Actions shown beside it for good bring their own room.
+            details !== undefined &&
+              `
+                py-2
+                max-lg:pr-0
+                pointer-coarse:pr-0
+              `,
             // Dimmed by a muted color, not opacity, to keep its contrast.
             source && "text-muted-foreground",
           )}
         >
+          {folder ? (
+            <ChevronRight
+              aria-hidden="true"
+              className={cn(
+                `
+                  size-4 shrink-0 transition-transform duration-150
+                  motion-reduce:transition-none
+                `,
+                expanded && "rotate-90",
+              )}
+            />
+          ) : null}
           {icon}
-          <span className="flex min-w-0 flex-1 items-baseline gap-2">
-            {/* The title wins the room: the owner gives way first. */}
-            <span title={title} className="max-w-full shrink-0 truncate">
-              {title}
-            </span>
-            {owner === undefined ? null : (
+          {details === undefined ? (
+            <>
+              <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                {/* The title wins the room: the owner gives way first. */}
+                <span title={title} className="max-w-full shrink-0 truncate">
+                  {title}
+                </span>
+                {owner === undefined ? null : (
+                  <span
+                    className="
+                      min-w-0 flex-1 truncate text-xs text-muted-foreground
+                    "
+                  >
+                    <span className="sr-only">, </span>
+                    {owner}
+                  </span>
+                )}
+              </span>
+              {folderCount === undefined ? null : (
+                <span
+                  aria-hidden="true"
+                  className="
+                    shrink-0 text-xs text-muted-foreground tabular-nums
+                  "
+                >
+                  {folderCount}
+                </span>
+              )}
+              {status}
+            </>
+          ) : (
+            <span className="flex min-w-0 flex-1 flex-col gap-1">
+              {/* One line tall: where the title would get less than 4rem,
+                  the time wraps out of sight and leaves it the line. */}
               <span
                 className="
-                  min-w-0 flex-1 truncate text-xs text-muted-foreground
+                  flex h-5 flex-wrap items-baseline gap-x-2 overflow-hidden
                 "
               >
-                <span className="sr-only">, </span>
-                {owner}
+                <span
+                  title={owner === undefined ? title : `${title}, ${owner}`}
+                  className="min-w-16 flex-1 truncate"
+                >
+                  {title}
+                </span>
+                {time === null ? null : (
+                  <time
+                    aria-hidden="true"
+                    dateTime={new Date(details.createdAtMs).toISOString()}
+                    className="
+                      shrink-0 text-xs font-normal text-muted-foreground
+                    "
+                  >
+                    {time}
+                  </time>
+                )}
               </span>
-            )}
-          </span>
-          {shown !== null ? (
-            <StateIcon state={shown} />
-          ) : busy === undefined ? null : (
-            <BusyDot busy={busy} />
+              {owner === undefined ? null : (
+                <span className="sr-only">, {owner}</span>
+              )}
+              <span className="flex h-5 items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className="
+                    min-w-0 flex-1 truncate text-xs font-normal
+                    text-muted-foreground
+                  "
+                >
+                  {details.preview ?? "No messages yet"}
+                </span>
+                {status}
+              </span>
+            </span>
           )}
         </Button>
-        {/* With a state shown, the tools stop short of its icon, which
-            keeps its place and its hover title. */}
+        {/* On one line with a state shown, the tools stop short of its icon,
+            which keeps its place and its hover title. On two lines they
+            cover the first alone, as tall as it and the padding above. */}
         <div
           className={cn(
             `
-              absolute inset-y-0 hidden items-center bg-inherit
+              absolute hidden items-center bg-inherit
               group-focus-within:flex
               group-hover:flex
+              motion-safe:animate-fade-in
+              max-lg:static max-lg:flex max-lg:animate-none
+              max-lg:bg-transparent
               pointer-coarse:static pointer-coarse:flex
-              pointer-coarse:bg-transparent
+              pointer-coarse:animate-none pointer-coarse:bg-transparent
             `,
-            shown === null && busy === undefined
-              ? "right-0 rounded-r-md"
-              : "right-6",
+            details !== undefined
+              ? "top-0 right-0 rounded-tr-md"
+              : shown === null && busy === undefined
+                ? "inset-y-0 right-0 rounded-r-md"
+                : "inset-y-0 right-6",
           )}
         >
           <Button
@@ -256,6 +473,9 @@ export function TreeRow({
             size="icon"
             aria-label={`Actions for ${title}`}
             aria-haspopup="menu"
+            onTouchStart={(event) => {
+              onQuick(event, actions);
+            }}
             onClick={(event) => {
               onQuick(event, actions);
             }}
@@ -273,27 +493,33 @@ export function TreeRow({
               aria-label={`Archive ${title}`}
               title="Archive"
               onClick={onClose}
-              className={cn(
-                `
-                  rounded-md
-                  hover:bg-secondary
-                `,
-                !current && "pointer-coarse:hidden",
-              )}
+              className="
+                rounded-md
+                hover:bg-secondary
+                max-lg:hidden
+                pointer-coarse:hidden
+              "
             >
               <Archive aria-hidden="true" className="size-4" />
             </Button>
           )}
         </div>
       </div>
-      {description === undefined ? null : (
+      {described === "" ? null : (
         <span id={descriptionId} hidden>
-          {description}
+          {described}
         </span>
       )}
       {expanded === true ? (
         // The group wraps a real list, so its rows stay list items.
-        <div role="group" aria-label={groupLabel} className="pl-4">
+        <div role="group" aria-label={groupLabel} className="relative pl-3">
+          <span
+            aria-hidden="true"
+            className="
+              pointer-events-none absolute inset-y-0 left-2 border-l
+              border-border/50
+            "
+          />
           <ul className="flex flex-col">{children}</ul>
         </div>
       ) : null}

@@ -1,3 +1,4 @@
+import { leadFirst } from "../chat/recipients";
 import type {
   Bot,
   ChatFolder,
@@ -33,10 +34,9 @@ export function recipients(
   chat: ChatRoom,
   names: ReadonlyMap<number, string>,
 ): string[] {
-  return [
-    chat.botId,
-    ...chat.members.filter((member) => member !== chat.botId),
-  ].map((id) => names.get(id) ?? "Unknown bot");
+  return leadFirst(chat.botId, chat.members).map(
+    (id) => names.get(id) ?? "Unknown bot",
+  );
 }
 
 /**
@@ -58,19 +58,24 @@ export function isUnusedPrimary(chat: ChatRoom, bots: readonly Bot[]): boolean {
 
 /**
  * A chat's state for the explorer: what its bot is doing now, or else
- * whether its last turn failed or its last node action completed.
+ * whether its last turn failed or its last node action completed. `asking`
+ * is a bot's question that waits for an answer, `waiting` an approval.
  */
 export type ChatState =
-  "idle" | "thinking" | "working" | "waiting" | "blocked" | "done";
+  "idle" | "thinking" | "working" | "asking" | "waiting" | "blocked" | "done";
 
 /** A busy state, the ones a collapsed folder shows for its chats. */
-export type Busy = Extract<ChatState, "thinking" | "working" | "waiting">;
+export type Busy = Extract<
+  ChatState,
+  "thinking" | "working" | "asking" | "waiting"
+>;
 
 /** Which busy state a folder shows when several of its chats are busy. */
 const busyRank: Readonly<Record<Busy, number>> = {
   thinking: 1,
   working: 2,
-  waiting: 3,
+  asking: 3,
+  waiting: 4,
 };
 
 /**
@@ -166,7 +171,12 @@ export function explore(
     else list.push(item);
     if (typeof section !== "number") continue;
     const state = states.get(item.id);
-    if (state !== "thinking" && state !== "working" && state !== "waiting") {
+    if (
+      state !== "thinking" &&
+      state !== "working" &&
+      state !== "asking" &&
+      state !== "waiting"
+    ) {
       continue;
     }
     const known = busy.get(section);
@@ -181,6 +191,26 @@ export function explore(
     sectionOf,
     busy,
   };
+}
+
+/** Whether `a` and `b` show the same items in the same places. */
+export function sameArrangement(a: Explorer, b: Explorer): boolean {
+  const same = (section: Section) => {
+    const items = a.items(section);
+    const others = b.items(section);
+    return (
+      items.length === others.length &&
+      items.every((item, at) => {
+        const other = others[at];
+        return other !== undefined && sameItem(item, other);
+      })
+    );
+  };
+  if (a === b) return true;
+  // The same loose items include the same folders.
+  if (!same("pinned") || !same("loose")) return false;
+  for (const id of a.folders.keys()) if (!same(id)) return false;
+  return true;
 }
 
 /** The folder a chat lies in, pinned or not; one that is gone is none. */

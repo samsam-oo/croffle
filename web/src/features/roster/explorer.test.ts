@@ -150,6 +150,16 @@ describe("explore", () => {
     );
     expect(Array.from(busy)).toEqual([[1, "working"]]);
   });
+
+  it("puts a waiting question above work, but below an approval", () => {
+    const states = new Map<number, ChatState>([
+      [20, "asking"],
+      [21, "working"],
+    ]);
+    expect(Array.from(view(shelf, states).busy)).toEqual([[1, "asking"]]);
+    states.set(21, "waiting");
+    expect(Array.from(view(shelf, states).busy)).toEqual([[1, "waiting"]]);
+  });
 });
 
 describe("landingChanges", () => {

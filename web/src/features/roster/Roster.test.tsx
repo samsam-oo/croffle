@@ -1,17 +1,22 @@
+import { create } from "@bufbuild/protobuf";
 import {
+  act,
+  cleanup,
   createEvent,
   fireEvent,
   render,
   screen,
-  waitFor,
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { createRef } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { haptic } from "../../ios";
 import type {
   Bot,
+  ChatEvent,
   ChatRoom,
   ChatTree,
   Engine,
@@ -20,7 +25,15 @@ import type {
 import { RequestError } from "../connection/http";
 import { Roster } from "./Roster";
 
-type ChangeTree = (change: TreeChange) => Promise<number>;
+vi.mock(import("../../ios"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  haptic: vi.fn(),
+}));
+
+type ChangeTree = (
+  change: TreeChange,
+  ...then: readonly TreeChange[]
+) => Promise<number>;
 
 const bots: readonly Bot[] = [
   { id: 1, name: "Scout", sessionId: 10n },
@@ -75,20 +88,28 @@ const tree: ChatTree = {
 function show(
   changeTree: ChangeTree = vi.fn<ChangeTree>(() => Promise.resolve(1)),
   shown: ChatTree = tree,
+  known: readonly Bot[] = bots,
+  logged: readonly ChatEvent[] = [],
+  asking: ReadonlySet<number> = new Set(),
 ) {
   const onSelect = vi.fn();
   const onNewChat = vi.fn();
   const selectedRef = createRef<HTMLButtonElement>();
-  const view = (now: ChatTree) => {
+  const view = (
+    now: ChatTree,
+    events: readonly ChatEvent[],
+    status: Engine["status"] = "online",
+  ) => {
     const engine: Engine = {
-      status: "online",
+      status,
       error: null,
       deviceId: 3n,
       key: "",
-      bots,
+      bots: known,
       nodes: [],
+      defaultBrowser: false,
       devices: [],
-      events: [],
+      events,
       pair: vi.fn(),
       disconnect: vi.fn(),
       send: vi.fn(() => true),
@@ -104,22 +125,33 @@ function show(
     return (
       <Roster
         engine={engine}
+        ai={{
+          state: null,
+          reload: () => Promise.resolve(),
+          applyBot: vi.fn(),
+        }}
         tree={now}
         selectedId={41}
+        asking={asking}
         selectedRef={selectedRef}
+        searchRef={createRef<HTMLInputElement>()}
         onSelect={onSelect}
         onNewChat={onNewChat}
         onCreateBot={vi.fn()}
       />
     );
   };
-  const { rerender } = render(view(shown));
+  const { rerender } = render(view(shown, logged));
   return {
     onSelect,
     onNewChat,
-    /** What a device sees once the engine's tree changed. */
-    update: (next: ChatTree) => {
-      rerender(view(next));
+    /** What a device sees once the engine's tree, log, or status changed. */
+    update: (
+      next: ChatTree,
+      events = logged,
+      status: Engine["status"] = "online",
+    ) => {
+      rerender(view(next, events, status));
     },
   };
 }
@@ -144,6 +176,18 @@ async function menuOf(user: UserEvent, title: string) {
   return within(screen.getByRole("menu", { name: "Quick actions" }));
 }
 
+describe("a question that waits", () => {
+  it("shows on its chat, and on the folder that hides it", async () => {
+    const user = userEvent.setup();
+    show(undefined, tree, bots, [], new Set([40]));
+    expect(notes()).toHaveAccessibleName(/Needs your answer/u);
+    expect(trip()).not.toHaveAccessibleName(/Needs your answer/u);
+
+    await user.click(work());
+    expect(row(/^Work/u)).toHaveAccessibleName(/Needs your answer/u);
+  });
+});
+
 describe("Roster", () => {
   it("lists the chats of every bot side by side, each once", () => {
     show();
@@ -154,6 +198,7 @@ describe("Roster", () => {
     expect(standup()).toHaveAccessibleName(/^Standup,\s*Scout, Ada$/u);
     expect(trip()).toHaveAccessibleName(/^Trip,\s*Ada$/u);
     expect(trip()).toHaveAttribute("aria-current", "true");
+    expect(work()).toHaveAccessibleDescription("1 chat");
     // Bots are no rows of their own, nor is a primary chat nobody used.
     expect(screen.queryByRole("button", { name: "Scout" })).toBeNull();
     expect(
@@ -171,6 +216,44 @@ describe("Roster", () => {
     await user.click(row("New chat"));
     expect(onNewChat).toHaveBeenCalledOnce();
     expect(changeTree).not.toHaveBeenCalled();
+  });
+
+  it("asks for a draft by shortcut only while New chat can be pressed", async () => {
+    const user = userEvent.setup();
+    const { onNewChat } = show();
+    await user.keyboard("{Control>}n{/Control}");
+    expect(onNewChat).toHaveBeenCalledOnce();
+    await user.keyboard("{Control>}{Shift>}O{/Shift}{/Control}");
+    expect(onNewChat).toHaveBeenCalledTimes(2);
+    cleanup();
+
+    const without = show(undefined, { chats: [], folders: [] }, []);
+    expect(row("New chat")).toBeDisabled();
+    await user.keyboard("{Control>}n{Shift>}O{/Shift}{/Control}");
+    expect(without.onNewChat).not.toHaveBeenCalled();
+    expect(onNewChat).toHaveBeenCalledTimes(2);
+  });
+
+  it("describes the number of visible chats in folders, excluding pinned and archived chats", async () => {
+    const user = userEvent.setup();
+    const shown: ChatTree = {
+      chats: [
+        chat(50, "Visible", { folderId: 5 }),
+        chat(51, "Pinned", { folderId: 5, pinned: true }),
+        chat(52, "Archived", { folderId: 5, archived: true }),
+        chat(53, "Also visible", { folderId: 5 }),
+      ],
+      folders: [{ id: 5, title: "Work", archived: false }],
+    };
+    show(undefined, shown);
+
+    expect(work()).toHaveAccessibleName("Work");
+    expect(work()).toHaveAccessibleDescription("2 chats");
+    const userFolder = work();
+    await user.click(userFolder);
+    expect(userFolder).toHaveAttribute("aria-expanded", "false");
+    expect(userFolder).toHaveAccessibleName("Work");
+    expect(userFolder).toHaveAccessibleDescription("2 chats");
   });
 
   it("collapses and expands a folder by click and arrow keys", async () => {
@@ -216,6 +299,124 @@ describe("Roster", () => {
   });
 });
 
+describe("Roster Compact Mode", () => {
+  const ENTRY = "croffle.compact-chats";
+  const options = () => row("Chat list options");
+  const compactMode = () =>
+    screen.getByRole("switch", { name: "Compact Mode" });
+  const search = () => screen.getByRole("searchbox", { name: "Search chats" });
+  const reply = (cursor: number, text: string, sessionId = 30n): ChatEvent =>
+    create(EventSchema, {
+      cursor: BigInt(cursor),
+      kind: "assistant",
+      botId: 1n,
+      sessionId,
+      text,
+    });
+
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it("starts on, shows the latest messages while off, and is remembered here", async () => {
+    const user = userEvent.setup();
+    const log = [reply(1, "Dinner at seven")];
+    const described = "Scout: Dinner at seven. With Scout, Ada";
+    show(undefined, tree, bots, log);
+    const preview = () => within(standup()).queryByText(/Dinner at seven/u);
+    expect(preview()).toBeNull();
+    expect(standup()).toHaveAccessibleDescription(described);
+
+    await user.click(options());
+    expect(compactMode()).toBeChecked();
+    expect(localStorage.length).toBe(0);
+    await user.click(compactMode());
+    // It applies at once, with the switch still at hand.
+    expect(compactMode()).not.toBeChecked();
+    expect(preview()).toBeInTheDocument();
+    expect(standup()).toHaveAccessibleDescription(described);
+    // The choice alone is kept, nothing of the chats.
+    expect(Object.entries(localStorage)).toEqual([[ENTRY, "false"]]);
+    cleanup();
+
+    show(undefined, tree, bots, log);
+    expect(preview()).toBeInTheDocument();
+    await user.click(options());
+    await user.click(compactMode());
+    expect(preview()).toBeNull();
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("switches for this page load when storage is refused", async () => {
+    for (const method of ["getItem", "setItem", "removeItem"] as const) {
+      vi.spyOn(Storage.prototype, method).mockImplementation(() => {
+        throw new DOMException("denied", "SecurityError");
+      });
+    }
+    const user = userEvent.setup();
+    show();
+
+    await user.click(options());
+    expect(compactMode()).toBeChecked();
+    await user.click(compactMode());
+    expect(compactMode()).not.toBeChecked();
+    await user.click(compactMode());
+    expect(compactMode()).toBeChecked();
+  });
+
+  it("is worked from the keyboard and closes back to its button", async () => {
+    const user = userEvent.setup();
+    show();
+
+    options().focus();
+    expect(options()).toHaveFocus();
+    expect(options()).toHaveAttribute("aria-expanded", "false");
+    await user.keyboard("{Enter}{ArrowDown}");
+    expect(compactMode()).toHaveFocus();
+    await user.keyboard(" ");
+    expect(compactMode()).not.toBeChecked();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(options()).toHaveFocus();
+
+    // A press elsewhere closes it too, and the focus goes where it went.
+    await user.click(options());
+    await user.click(search());
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(search()).toHaveFocus();
+  });
+
+  it("counts new messages either way, but none of the chat being read", async () => {
+    const user = userEvent.setup();
+    const past = reply(1, "Earlier");
+    const { update } = show(undefined, tree, bots, [past]);
+    expect(standup()).not.toHaveAccessibleDescription(/unread/u);
+
+    update(tree, [past, reply(2, "Later"), reply(3, "Read at once", 41n)]);
+    expect(standup()).toHaveAccessibleDescription(/^1 unread\./u);
+    expect(within(standup()).getByText("1")).toBeInTheDocument();
+    expect(trip()).not.toHaveAccessibleDescription(/unread/u);
+
+    await user.click(options());
+    await user.click(compactMode());
+    expect(standup()).toHaveAccessibleDescription(/^1 unread\./u);
+    expect(within(standup()).getByText("1")).toBeInTheDocument();
+  });
+
+  it("keeps the search and its results while it is switched", async () => {
+    const user = userEvent.setup();
+    show();
+
+    await user.type(search(), "scout");
+    const found = keysOf("Search results");
+    await user.click(options());
+    await user.click(compactMode());
+    expect(search()).toHaveValue("scout");
+    expect(keysOf("Search results")).toEqual(found);
+    expect(notes()).toHaveAccessibleDescription("No messages yet. In Work");
+  });
+});
+
 describe("Roster archiving", () => {
   it("archives from the row, moves focus to the next row, and undoes it", async () => {
     const user = userEvent.setup();
@@ -252,6 +453,157 @@ describe("Roster archiving", () => {
 });
 
 describe("Roster organize", () => {
+  const confirm = () => row("Confirm organize");
+  const asks = () =>
+    screen.queryByRole("button", { name: "Confirm organize" }) !== null;
+  /** Presses Organize and then the same button to confirm. */
+  const organize = async (user: UserEvent) => {
+    await user.click(row("Organize"));
+    await user.click(confirm());
+  };
+
+  it("only asks at first, naming itself in the same button, and starts once on the second press", async () => {
+    const user = userEvent.setup();
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(7));
+    show(changeTree);
+
+    const button = row("Organize");
+    await user.click(button);
+    expect(confirm()).toBe(button);
+    expect(button).toHaveFocus();
+    const label = within(button).getByText("Organize");
+    expect(label).toBeVisible();
+    expect(screen.getByText(/^Press Organize again/u)).toHaveRole("status");
+    expect(screen.getByRole("button", { name: "New folder" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Chat list options" }),
+    ).toBeEnabled();
+    // WebKit would let a press on it take the focus away, unless prevented.
+    expect(fireEvent.mouseDown(label)).toBe(false);
+    expect(changeTree).not.toHaveBeenCalled();
+
+    await user.click(label);
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith({ op: "organize" });
+    expect(await screen.findByText("Organized chats")).toBeInTheDocument();
+    expect(row("Organize")).toBe(button);
+    expect(row("New folder")).toBeEnabled();
+  });
+
+  it("does not take a double-click or a held Enter for the second press", async () => {
+    const user = userEvent.setup();
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(7));
+    show(changeTree);
+
+    await user.tripleClick(row("Organize"));
+    expect(confirm()).toHaveFocus();
+    expect(changeTree).not.toHaveBeenCalled();
+
+    // Kept from the browser, a repeated key presses nothing.
+    const enter = { key: "Enter", repeat: true };
+    expect(fireEvent.keyDown(confirm(), enter)).toBe(false);
+    expect(asks()).toBe(true);
+    await user.keyboard("{Enter}");
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith({ op: "organize" });
+    expect(await screen.findByText("Organized chats")).toBeInTheDocument();
+  });
+
+  it("takes two presses of a key or of assistive technology right after each other", async () => {
+    const user = userEvent.setup();
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(0));
+    show(changeTree);
+
+    const button = row("Organize");
+    button.focus();
+    await user.keyboard("{Enter} ");
+    expect(changeTree).toHaveBeenCalledOnce();
+    expect(
+      await screen.findByText("No related chats found"),
+    ).toBeInTheDocument();
+    // Such a click counts no presses of a pointer.
+    fireEvent.click(button, { detail: 0 });
+    fireEvent.click(button, { detail: 0 });
+    expect(changeTree).toHaveBeenCalledTimes(2);
+    expect(
+      await screen.findByText("No related chats found"),
+    ).toBeInTheDocument();
+  });
+
+  it.each<{
+    readonly how: string;
+    readonly leave: (user: UserEvent) => unknown;
+    readonly returns?: true;
+  }>([
+    {
+      how: "Escape",
+      leave: (user) => user.keyboard("{Escape}"),
+      returns: true,
+    },
+    {
+      how: "a click elsewhere",
+      leave: (user) =>
+        user.click(screen.getByRole("searchbox", { name: "Search chats" })),
+    },
+    {
+      how: "a touch elsewhere",
+      leave: () => fireEvent.pointerDown(standup(), { pointerType: "touch" }),
+    },
+    {
+      how: "the focus moving on",
+      leave: async (user) => {
+        await user.tab();
+        expect(row("New folder")).toHaveFocus();
+      },
+    },
+    {
+      how: "the window losing the focus",
+      leave: () => fireEvent.blur(confirm()),
+    },
+  ])("takes the question back on $how", async ({ leave, returns }) => {
+    const user = userEvent.setup();
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(7));
+    show(changeTree);
+
+    await user.click(row("Organize"));
+    await leave(user);
+    expect(asks()).toBe(false);
+    if (returns === true) expect(row("Organize")).toHaveFocus();
+
+    // The next press is a first one again.
+    await user.click(row("Organize"));
+    expect(asks()).toBe(true);
+    expect(changeTree).not.toHaveBeenCalled();
+  });
+
+  it("does not ask on after the connection was lost", async () => {
+    const user = userEvent.setup();
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(7));
+    const { update } = show(changeTree);
+
+    await user.click(row("Organize"));
+    update(tree, [], "offline");
+    expect(row("Organize")).toBeDisabled();
+    update(tree);
+    expect(row("Organize")).toBeEnabled();
+    expect(asks()).toBe(false);
+    expect(changeTree).not.toHaveBeenCalled();
+  });
+
+  it("keeps the last Undo until it is confirmed", async () => {
+    const user = userEvent.setup();
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(7));
+    show(changeTree);
+
+    await organize(user);
+    expect(await screen.findByText("Organized chats")).toBeInTheDocument();
+    await user.click(row("Organize"));
+    expect(row("Undo")).toBeEnabled();
+    await user.keyboard("{Escape}");
+    await user.click(row("Undo"));
+    expect(changeTree).toHaveBeenCalledTimes(2);
+    expect(changeTree).toHaveBeenLastCalledWith({ op: "undo_organize", id: 7 });
+    expect(await screen.findByText("Organizing undone")).toBeInTheDocument();
+  });
+
   it("waits for the engine, then offers to undo what it did", async () => {
     const user = userEvent.setup();
     let finish: (id: number) => void = () => undefined;
@@ -265,11 +617,12 @@ describe("Roster organize", () => {
       .mockRejectedValueOnce(new RequestError(409, "conflict"));
     show(changeTree);
 
-    await user.click(row("Organize"));
-    // At work it keeps the focus but starts nothing more.
+    await organize(user);
+    // At work it keeps the focus but asks and starts nothing more.
     expect(row("Organizing…")).toHaveAttribute("aria-disabled", "true");
     expect(row("Organizing…")).toHaveFocus();
     await user.keyboard("{Enter}");
+    await user.click(row("Organizing…"));
     expect(changeTree).toHaveBeenCalledExactlyOnceWith({ op: "organize" });
     finish(7);
     expect(await screen.findByText("Organized chats")).toBeInTheDocument();
@@ -291,24 +644,141 @@ describe("Roster organize", () => {
     const user = userEvent.setup();
     show(vi.fn<ChangeTree>(() => Promise.resolve(0)));
 
-    await user.click(row("Organize"));
+    await organize(user);
     expect(
       await screen.findByText("No related chats found"),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   });
 
-  it("points to the helper model when no account can organize", async () => {
-    const user = userEvent.setup();
-    show(
-      vi.fn<ChangeTree>(() =>
-        Promise.reject(new RequestError(409, "conflict")),
-      ),
-    );
+  it.each([
+    [409, "conflict", "the helper model has no connected account"],
+    [503, "unavailable", "Nothing was changed; try again later."],
+  ])(
+    "says why nothing was organized on %i, and asks again before a retry",
+    async (status, code, reason) => {
+      const user = userEvent.setup();
+      const changeTree = vi.fn<ChangeTree>(() =>
+        Promise.reject(new RequestError(status, code)),
+      );
+      show(changeTree);
 
-    await user.click(row("Organize"));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Helper model");
-    expect(row("Organize")).toBeEnabled();
+      await organize(user);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(reason);
+      expect(alert).toHaveTextContent("Helper model in Settings > Other");
+      expect(row("Organize")).toHaveFocus();
+      await user.click(row("Organize"));
+      expect(asks()).toBe(true);
+      expect(changeTree).toHaveBeenCalledOnce();
+    },
+  );
+
+  describe("notice", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+    const wait = (ms: number) => {
+      act(() => {
+        vi.advanceTimersByTime(ms);
+      });
+    };
+    /** Clicks `button` and lets the engine's answer arrive. */
+    const press = async (button: HTMLElement) => {
+      await act(async () => {
+        fireEvent.click(button);
+        await Promise.resolve();
+      });
+    };
+    const run = async () => {
+      await press(row("Organize"));
+      await press(confirm());
+    };
+    const noMatch = () => screen.queryByText("No related chats found");
+
+    it("dismisses the organized notice after six active seconds", async () => {
+      show(vi.fn<ChangeTree>(() => Promise.resolve(7)));
+
+      await run();
+      wait(3000);
+      expect(screen.getByText("Organized chats")).toBeInTheDocument();
+      fireEvent.pointerEnter(row("Undo"), { pointerType: "mouse" });
+      wait(4000);
+      expect(screen.getByText("Organized chats")).toBeInTheDocument();
+
+      fireEvent.pointerLeave(row("Undo"), { pointerType: "mouse" });
+      wait(1999);
+      expect(screen.getByText("Organized chats")).toBeInTheDocument();
+      wait(1);
+      fireEvent.focus(row("Undo"));
+      wait(1000);
+      expect(screen.getByText("Organized chats")).toBeInTheDocument();
+
+      fireEvent.blur(row("Undo"));
+      wait(999);
+      expect(screen.getByText("Organized chats")).toBeInTheDocument();
+      wait(1);
+      expect(screen.queryByText("Organized chats")).toBeNull();
+    });
+
+    it("does not pause when touched", async () => {
+      show(vi.fn<ChangeTree>(() => Promise.resolve(7)));
+
+      await run();
+      fireEvent.pointerEnter(row("Undo"), { pointerType: "touch" });
+      wait(5999);
+      expect(screen.getByText("Organized chats")).toBeInTheDocument();
+      wait(1);
+      expect(screen.queryByText("Organized chats")).toBeNull();
+    });
+
+    it("restarts its six-second dismissal for a replacement organized notice", async () => {
+      show(vi.fn<ChangeTree>(() => Promise.resolve(7)));
+
+      await run();
+      wait(4000);
+      await run();
+      wait(2000);
+      expect(screen.getByText("Organized chats")).toBeInTheDocument();
+      wait(3999);
+      expect(screen.getByText("Organized chats")).toBeInTheDocument();
+      wait(1);
+      expect(screen.queryByText("Organized chats")).toBeNull();
+    });
+
+    it("goes three seconds after the latest run without a match", async () => {
+      show(vi.fn<ChangeTree>(() => Promise.resolve(0)));
+
+      await run();
+      wait(2999);
+      expect(noMatch()).toBeInTheDocument();
+      wait(1);
+      expect(noMatch()).toBeNull();
+
+      await run();
+      wait(2000);
+      await run();
+      // Past the first notice's end, the second has its own time.
+      wait(2999);
+      expect(noMatch()).toBeInTheDocument();
+      wait(1);
+      expect(noMatch()).toBeNull();
+    });
+
+    it("replaces a no-match notice with an archive notice that offers Undo", async () => {
+      show(vi.fn<ChangeTree>().mockResolvedValueOnce(0).mockResolvedValue(30));
+
+      await run();
+      wait(2000);
+      await press(row("Archive Standup"));
+      expect(noMatch()).toBeNull();
+      wait(60_000);
+      expect(screen.getByText("Archived Standup")).toBeInTheDocument();
+      expect(row("Undo")).toBeEnabled();
+    });
   });
 });
 
@@ -318,16 +788,336 @@ const dataTransfer = () => ({
   dropEffect: "",
 });
 
-/** Fires a drag event at `y` on a row 20 pixels tall from the top. */
-function dragAt(kind: "dragOver" | "drop", target: HTMLElement, y: number) {
+/**
+ * Fires a drag event at `y` on a row 20 pixels tall from the top. False when
+ * the page took the drag.
+ */
+function dragAt(
+  kind: "dragOver" | "drop",
+  target: HTMLElement,
+  y: number,
+): boolean {
   vi.spyOn(target, "getBoundingClientRect").mockReturnValue({
     top: 0,
     height: 20,
   } as DOMRect);
   const event = createEvent[kind](target, { dataTransfer: dataTransfer() });
   Object.defineProperty(event, "clientY", { value: y });
-  fireEvent(target, event);
+  return fireEvent(target, event);
 }
+
+/**
+ * Fires a touch event with one finger at `y`, gone on `touchEnd` and
+ * `touchCancel`. As on a device, `target` is what the touch began on,
+ * wherever the finger is by now. False when the page kept the browser from
+ * its own answer: scrolling, or the click that opens a chat.
+ */
+function touchAt(
+  kind: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+  target: Element,
+  y: number,
+  init: EventInit = {},
+): boolean {
+  const event = createEvent[kind](target, init);
+  Object.defineProperty(event, "touches", {
+    value:
+      kind === "touchEnd" || kind === "touchCancel"
+        ? []
+        : [{ clientX: 0, clientY: y }],
+  });
+  return fireEvent(target, event);
+}
+
+/** The card of a row a finger picked up, which screen readers skip. */
+const lifted = () =>
+  document.querySelector<HTMLElement>(
+    '[data-lifted="true"][aria-hidden="true"]',
+  );
+/** The height on the screen the card is given to follow. */
+const liftedAt = () => lifted()?.style.getPropertyValue("--finger-y");
+
+describe("Roster long press", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(haptic).mockClear();
+    // jsdom has no layout, and so no such method.
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: () => null,
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    Reflect.deleteProperty(document, "elementFromPoint");
+  });
+  const wait = (ms: number) => {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  };
+
+  it("lifts a row off the list with one haptic, and has it follow the finger", () => {
+    show();
+    touchAt("touchStart", trip(), 10);
+    wait(399);
+    expect(haptic).not.toHaveBeenCalled();
+    expect(lifted()).toBeNull();
+    wait(1);
+    // Felt and seen at once, before the finger moves.
+    expect(haptic).toHaveBeenCalledExactlyOnceWith("lift");
+    expect(lifted()).toHaveTextContent("Trip");
+    expect(liftedAt()).toBe("10px");
+    // Its place in the list stays.
+    expect(trip()).toHaveAttribute("data-source", "true");
+    touchAt("touchMove", trip(), 40);
+    expect(liftedAt()).toBe("40px");
+    wait(1000);
+    touchAt("touchMove", trip(), 80);
+    expect(liftedAt()).toBe("80px");
+    touchAt("touchEnd", trip(), 80);
+    expect(trip()).not.toHaveAttribute("data-source");
+    expect(lifted()).toBeNull();
+    expect(haptic).toHaveBeenCalledOnce();
+  });
+
+  it("lifts nothing for a tap or a swipe that scrolls", () => {
+    show();
+    touchAt("touchStart", trip(), 0);
+    wait(100);
+    touchAt("touchEnd", trip(), 0);
+    wait(1000);
+    expect(lifted()).toBeNull();
+    touchAt("touchStart", trip(), 0);
+    touchAt("touchMove", trip(), 20);
+    wait(1000);
+    expect(lifted()).toBeNull();
+    touchAt("touchEnd", trip(), 20);
+    expect(haptic).not.toHaveBeenCalled();
+  });
+
+  /** Lays out the open rows from the top, 20 pixels each; none below 80. */
+  const layOut = () => {
+    const rows = [standup(), work(), notes(), trip()];
+    rows.forEach((each, index) => {
+      vi.spyOn(each, "getBoundingClientRect").mockReturnValue({
+        top: index * 20,
+        bottom: index * 20 + 20,
+        height: 20,
+      } as DOMRect);
+    });
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: (_x: number, y: number) => rows[Math.floor(y / 20)] ?? null,
+    });
+  };
+  const intoWork = { op: "move", kind: "chat", id: 41, folder_id: 5 };
+
+  it("drops a chat into the folder under the finger without scrolling or opening it", () => {
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    show(changeTree);
+    layOut();
+    touchAt("touchStart", trip(), 70);
+    wait(400);
+    expect(touchAt("touchMove", trip(), 50)).toBe(false);
+    expect(touchAt("touchMove", trip(), 30)).toBe(false);
+    expect(work()).toHaveAttribute("data-drop", "true");
+    // Marking the folder does not send the card back to where it began.
+    expect(liftedAt()).toBe("30px");
+    expect(changeTree).not.toHaveBeenCalled();
+    expect(touchAt("touchEnd", trip(), 30)).toBe(false);
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith(intoWork);
+    expect(work()).not.toHaveAttribute("data-drop");
+    expect(lifted()).toBeNull();
+  });
+
+  it("drops on iOS, which settles as the finger lands whether a touch can be held", () => {
+    const listen = vi.spyOn(EventTarget.prototype, "addEventListener");
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    show(changeTree);
+    layOut();
+    // Without such a listener by now, WebKit scrolls and the page only watches.
+    const cancelable = listen.mock.calls.some(([type, , options], index) => {
+      const on = listen.mock.contexts[index];
+      return (
+        type === "touchmove" &&
+        typeof options === "object" &&
+        options.passive === false &&
+        on instanceof Node &&
+        on.contains(trip())
+      );
+    });
+    listen.mockRestore();
+    touchAt("touchStart", trip(), 70);
+    wait(400);
+    touchAt("touchMove", trip(), 30, { cancelable });
+    touchAt("touchEnd", trip(), 30, { cancelable });
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith(intoWork);
+  });
+
+  it("carries on when a reply ends and takes the icon under the finger away", () => {
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    const event = (cursor: number, kind: string, text: string): ChatEvent =>
+      create(EventSchema, {
+        cursor: BigInt(cursor),
+        kind,
+        botId: 2n,
+        sessionId: 41n,
+        text,
+      });
+    const replying = [
+      event(1, "user", "Where to?"),
+      event(2, "ai_started", "1"),
+    ];
+    const { update } = show(changeTree, tree, bots, replying);
+    layOut();
+    const icon = within(trip()).getByTitle("Replying").querySelector("svg");
+    if (icon === null) throw new Error("no icon");
+    touchAt("touchStart", icon, 70);
+    wait(400);
+    update(tree, [...replying, event(3, "assistant", "Lisbon")]);
+    expect(icon).not.toBeInTheDocument();
+    touchAt("touchMove", icon, 30);
+    touchAt("touchEnd", icon, 30);
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith(intoWork);
+    expect(trip()).not.toHaveAttribute("data-source");
+  });
+
+  it("drops onto a folder by the actions button at the end of its line", () => {
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    show(changeTree);
+    layOut();
+    const button = row("Actions for Work");
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: () => button,
+    });
+    touchAt("touchStart", trip(), 70);
+    wait(400);
+    touchAt("touchMove", trip(), 30);
+    touchAt("touchEnd", trip(), 30);
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith(intoWork);
+  });
+
+  it("drops a folder where the finger lets go, not at a row it passed", () => {
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    show(changeTree);
+    layOut();
+    touchAt("touchStart", work(), 30);
+    wait(400);
+    expect(lifted()).toHaveTextContent("Work");
+    touchAt("touchMove", work(), 76);
+    touchAt("touchMove", work(), 4);
+    touchAt("touchEnd", work(), 4);
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+      op: "reorder",
+      kind: "folder",
+      id: 5,
+      target_kind: "chat",
+      target_id: 30,
+      after: false,
+    });
+  });
+
+  it("moves nothing when a finger trembles onto the next row or lets go off the list", () => {
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    show(changeTree);
+    layOut();
+    touchAt("touchStart", trip(), 62);
+    wait(400);
+    touchAt("touchMove", trip(), 58);
+    // Nor does letting go open the chat.
+    expect(touchAt("touchEnd", trip(), 58)).toBe(false);
+    expect(trip()).not.toHaveAttribute("data-source");
+
+    touchAt("touchStart", trip(), 70);
+    wait(400);
+    touchAt("touchMove", trip(), 30);
+    touchAt("touchMove", trip(), 200);
+    expect(work()).not.toHaveAttribute("data-drop");
+    touchAt("touchEnd", trip(), 200);
+    expect(changeTree).not.toHaveBeenCalled();
+  });
+
+  it("leaves a tap and a swipe over other rows to the browser", () => {
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    show(changeTree);
+    layOut();
+    touchAt("touchStart", trip(), 70);
+    wait(100);
+    expect(touchAt("touchEnd", trip(), 70)).toBe(true);
+
+    touchAt("touchStart", trip(), 70);
+    expect(touchAt("touchMove", trip(), 66)).toBe(true);
+    expect(touchAt("touchMove", trip(), 40)).toBe(true);
+    wait(1000);
+    expect(touchAt("touchMove", trip(), 30)).toBe(true);
+    expect(touchAt("touchEnd", trip(), 30)).toBe(true);
+    expect(changeTree).not.toHaveBeenCalled();
+  });
+
+  it("picks nothing up when the system takes the touch before the hold is over", () => {
+    show();
+    touchAt("touchStart", trip(), 70);
+    wait(200);
+    touchAt("touchCancel", trip(), 70);
+    wait(1000);
+    expect(trip()).not.toHaveAttribute("data-source");
+    expect(lifted()).toBeNull();
+    expect(haptic).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the system cancels the touch", () => touchAt("touchCancel", trip(), 30)],
+    [
+      "the browser scrolls after all",
+      () => touchAt("touchMove", trip(), 34, { cancelable: false }),
+    ],
+    [
+      "Escape is pressed",
+      () => {
+        // Used up here, so it does not stop the open chat's reply too.
+        expect(fireEvent.keyDown(document.body, { key: "Escape" })).toBe(false);
+      },
+    ],
+  ])("puts the row back when %s, for another try", (_, interrupt) => {
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    show(changeTree);
+    layOut();
+    touchAt("touchStart", trip(), 70);
+    wait(400);
+    touchAt("touchMove", trip(), 30);
+    expect(work()).toHaveAttribute("data-drop", "true");
+    expect(lifted()).toBeInTheDocument();
+    interrupt();
+    expect(lifted()).toBeNull();
+    expect(trip()).not.toHaveAttribute("data-source");
+    expect(work()).not.toHaveAttribute("data-drop");
+    touchAt("touchEnd", trip(), 30);
+    expect(changeTree).not.toHaveBeenCalled();
+
+    touchAt("touchStart", trip(), 70);
+    wait(400);
+    touchAt("touchMove", trip(), 30);
+    touchAt("touchEnd", trip(), 30);
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith(intoWork);
+  });
+
+  it("keeps the browser's own drag from taking the row off the finger", () => {
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    show(changeTree);
+    layOut();
+    const lift = () =>
+      fireEvent.dragStart(trip(), { dataTransfer: dataTransfer() });
+    touchAt("touchStart", trip(), 70);
+    wait(200);
+    expect(lift()).toBe(false);
+    wait(200);
+    expect(lift()).toBe(false);
+    touchAt("touchMove", trip(), 30);
+    touchAt("touchEnd", trip(), 30);
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith(intoWork);
+  });
+});
 
 describe("Roster moves", () => {
   const edges = () =>
@@ -342,6 +1132,8 @@ describe("Roster moves", () => {
     fireEvent.dragStart(trip(), { dataTransfer: dataTransfer() });
 
     dragAt("dragOver", work(), 2);
+    // The browser draws what a mouse drags.
+    expect(lifted()).toBeNull();
     expect(edges()).toEqual(["before"]);
     expect(work()).not.toHaveAttribute("data-drop");
     dragAt("dragOver", work(), 10);
@@ -358,25 +1150,24 @@ describe("Roster moves", () => {
     expect(work()).not.toHaveAttribute("data-drop");
   });
 
-  it("takes a chat out of its folder to the place it is dropped at", async () => {
+  it("takes a chat out of its folder to the place it is dropped at", () => {
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
     show(changeTree);
     fireEvent.dragStart(notes(), { dataTransfer: dataTransfer() });
     dragAt("drop", standup(), 5);
 
-    await waitFor(() => {
-      expect(changeTree.mock.calls.map(([change]) => change)).toEqual([
-        { op: "move", kind: "chat", id: 40, folder_id: null },
-        {
-          op: "reorder",
-          kind: "chat",
-          id: 40,
-          target_kind: "chat",
-          target_id: 30,
-          after: false,
-        },
-      ]);
-    });
+    // As one change, so that the list never shows it halfway.
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith(
+      { op: "move", kind: "chat", id: 40, folder_id: null },
+      {
+        op: "reorder",
+        kind: "chat",
+        id: 40,
+        target_kind: "chat",
+        target_id: 30,
+        after: false,
+      },
+    );
   });
 
   it("reorders with Alt+Arrow keys, keeping focus on the row", async () => {
@@ -423,19 +1214,17 @@ describe("Roster moves", () => {
     await user.keyboard("{Control>}x{/Control}");
     work().focus();
     await user.keyboard("{Control>}v{/Control}");
-    await waitFor(() => {
-      expect(changeTree.mock.calls.map(([change]) => change)).toEqual([
-        { op: "move", kind: "chat", id: 40, folder_id: null },
-        {
-          op: "reorder",
-          kind: "chat",
-          id: 40,
-          target_kind: "folder",
-          target_id: 5,
-          after: true,
-        },
-      ]);
-    });
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith(
+      { op: "move", kind: "chat", id: 40, folder_id: null },
+      {
+        op: "reorder",
+        kind: "chat",
+        id: 40,
+        target_kind: "folder",
+        target_id: 5,
+        after: true,
+      },
+    );
   });
 
   it("forgets a cut on Escape", async () => {
@@ -449,5 +1238,287 @@ describe("Roster moves", () => {
     work().focus();
     await user.keyboard("{Control>}v{/Control}");
     expect(changeTree).not.toHaveBeenCalled();
+  });
+});
+
+/** A drag under way: it rests on a target, then lets go there or gives up. */
+interface Lifted {
+  readonly over: (target: HTMLElement) => void;
+  readonly drop: () => void;
+  readonly cancel: () => void;
+}
+
+function liftByMouse(source: HTMLElement): Lifted {
+  let target: HTMLElement | null = null;
+  fireEvent.dragStart(source, { dataTransfer: dataTransfer() });
+  return {
+    over: (next) => {
+      // A browser drops only where the page took the drag.
+      target = dragAt("dragOver", next, 5) ? null : next;
+    },
+    drop: () => {
+      if (target !== null) dragAt("drop", target, 5);
+      fireEvent.dragEnd(source);
+    },
+    cancel: () => {
+      fireEvent.dragEnd(source);
+    },
+  };
+}
+
+/** Needs fake timers, for the long press. */
+function liftByFinger(source: HTMLElement): Lifted {
+  touchAt("touchStart", source, 100);
+  act(() => {
+    vi.advanceTimersByTime(400);
+  });
+  return {
+    over: (target) => {
+      vi.spyOn(target, "getBoundingClientRect").mockReturnValue({
+        top: 0,
+        height: 20,
+      } as DOMRect);
+      Object.defineProperty(document, "elementFromPoint", {
+        configurable: true,
+        value: () => target,
+      });
+      touchAt("touchMove", source, 5);
+    },
+    drop: () => {
+      touchAt("touchEnd", source, 5);
+    },
+    cancel: () => {
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      touchAt("touchEnd", source, 5);
+    },
+  };
+}
+
+describe("Roster pinned divider", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    Reflect.deleteProperty(document, "elementFromPoint");
+  });
+
+  /** The same tree with only the chats of `ids` pinned. */
+  const pinning = (...ids: readonly number[]): ChatTree => ({
+    ...tree,
+    chats: tree.chats.map((each) => ({
+      ...each,
+      pinned: ids.includes(each.id),
+    })),
+  });
+  const pin = (id: number, pinned: boolean) => ({ op: "pin", id, pinned });
+  const launch = () => row(/^Launch plan,/u);
+  const divider = () =>
+    screen.queryByRole("separator", { name: "Pinned chats" });
+  const headings = () => screen.queryAllByRole("heading", { name: "Pinned" });
+  const heading = () => screen.getByRole("heading", { name: "Pinned" });
+  /** The areas that pin (true) or unpin a chat, from the top. */
+  const areas = (pinned: boolean) =>
+    document.querySelectorAll<HTMLElement>(
+      `[data-pin-target="${String(pinned)}"]`,
+    );
+  /** Rows and areas as they stand below each other. */
+  const layout = () =>
+    Array.from(
+      document.querySelectorAll<HTMLElement>(
+        "[data-pin-target], [data-tree-row]",
+      ),
+      (each) => each.dataset["treeRow"] ?? each.dataset["pinTarget"],
+    );
+
+  it("parts the pinned chats from the rest only while some are pinned", () => {
+    const { update } = show();
+    expect(divider()).toBeInTheDocument();
+    expect(layout().join(" ")).toBe(
+      "true c:31 c:20 true false c:30 f:5 c:40 c:41 false",
+    );
+
+    update({ ...pinning(20, 30, 31, 40, 41), folders: [] });
+    expect(screen.queryByRole("list", { name: "Open chats" })).toBeNull();
+    expect(divider()).toBeInTheDocument();
+
+    update(pinning());
+    expect(divider()).toBeNull();
+    expect(headings()).toEqual([]);
+  });
+
+  it("shows no line or drop area among search results", () => {
+    show();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search chats" }), {
+      target: { value: "plan" },
+    });
+    expect(launch()).toBeInTheDocument();
+    expect(divider()).toBeNull();
+    expect(layout()).toEqual(["r:31"]);
+  });
+
+  it("opens no area to pin the first chat for one that is only cut", () => {
+    show(undefined, pinning());
+    fireEvent.keyDown(trip(), { key: "x", ctrlKey: true });
+    expect(trip()).toHaveAttribute("data-source", "true");
+    expect(headings()).toEqual([]);
+    expect(divider()).toBeNull();
+  });
+
+  describe.each([
+    ["mouse", liftByMouse],
+    ["finger", liftByFinger],
+  ])("by %s", (_, lift) => {
+    const start = (shown: ChatTree) => {
+      const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+      const { update } = show(changeTree, shown);
+      return {
+        changeTree,
+        update,
+        changes: () => changeTree.mock.calls.map(([change]) => change),
+      };
+    };
+
+    it("only pins a chat dropped on the heading or just above the line", () => {
+      const { changes } = start(tree);
+      for (const area of areas(true)) {
+        const drag = lift(notes());
+        drag.over(area);
+        drag.drop();
+      }
+      // Neither moved out of its folder nor put in another place.
+      expect(changes()).toEqual([pin(40, true), pin(40, true)]);
+      expect(notes()).not.toHaveAttribute("data-source");
+    });
+
+    it("only unpins a chat dropped just below the line or under the list", () => {
+      const { changes, update } = start(pinning(40));
+      expect(keysOf("Pinned chats")).toEqual(["c:40"]);
+      for (const area of areas(false)) {
+        const drag = lift(notes());
+        drag.over(area);
+        drag.drop();
+      }
+      expect(changes()).toEqual([pin(40, false), pin(40, false)]);
+
+      // Back in the folder it was in all along.
+      update(pinning());
+      const folder = screen.getByRole("group", { name: "Work contents" });
+      expect(folder).toContainElement(notes());
+    });
+
+    it("unpins into the empty space when every chat is pinned", () => {
+      const { changes } = start({
+        ...pinning(20, 30, 31, 40, 41),
+        folders: [],
+      });
+      for (const area of areas(false)) {
+        const drag = lift(trip());
+        drag.over(area);
+        drag.drop();
+      }
+      expect(changes()).toEqual([pin(41, false), pin(41, false)]);
+    });
+
+    it("opens an area for the first pin while a chat is dragged", () => {
+      const { changes, update } = start(pinning());
+      const drag = lift(trip());
+      expect(divider()).toBeInTheDocument();
+      drag.over(heading());
+      drag.drop();
+      expect(changes()).toEqual([pin(41, true)]);
+      expect(headings()).toEqual([]);
+
+      update(pinning(41));
+      expect(keysOf("Pinned chats")).toEqual(["c:41"]);
+      expect(headings()).toHaveLength(1);
+      expect(divider()).toBeInTheDocument();
+    });
+
+    it("closes that area and pins nothing when the drag gives up or ends elsewhere", () => {
+      const { changes } = start(pinning());
+      const canceled = lift(trip());
+      canceled.over(heading());
+      canceled.cancel();
+      expect(headings()).toEqual([]);
+      expect(trip()).not.toHaveAttribute("data-source");
+
+      const missed = lift(trip());
+      missed.over(heading());
+      missed.over(row("Organize"));
+      missed.drop();
+      expect(headings()).toEqual([]);
+      expect(changes()).toEqual([]);
+    });
+
+    it("changes nothing for a chat dropped on the side it is on", () => {
+      const { changes } = start(tree);
+      for (const [side, held] of [
+        [true, launch],
+        [false, trip],
+      ] as const) {
+        for (const area of areas(side)) {
+          const drag = lift(held());
+          drag.over(area);
+          drag.drop();
+        }
+      }
+      expect(changes()).toEqual([]);
+    });
+
+    it("neither pins a folder nor opens an area for it", () => {
+      const { changes, update } = start(tree);
+      for (const area of [...areas(true), ...areas(false)]) {
+        const drag = lift(work());
+        drag.over(area);
+        drag.drop();
+      }
+      expect(changes()).toEqual([]);
+
+      update(pinning());
+      lift(work());
+      expect(work()).toHaveAttribute("data-source", "true");
+      expect(headings()).toEqual([]);
+      expect(divider()).toBeNull();
+    });
+
+    it("still puts a chat in its place among the pinned rows", () => {
+      const { changeTree } = start(tree);
+      const drag = lift(trip());
+      drag.over(launch());
+      drag.drop();
+      expect(changeTree).toHaveBeenCalledExactlyOnceWith(pin(41, true), {
+        op: "reorder",
+        kind: "chat",
+        id: 41,
+        target_kind: "chat",
+        target_id: 31,
+        after: false,
+      });
+    });
+
+    it("follows what another device does to the chat meanwhile", () => {
+      const { changes, update } = start(pinning());
+      const pinned = lift(trip());
+      // Its row stands in another list now, the old one is gone.
+      update(pinning(41));
+      pinned.over(heading());
+      pinned.drop();
+      expect(changes()).toEqual([]);
+      expect(trip()).not.toHaveAttribute("data-source");
+
+      update(pinning());
+      const archived = lift(trip());
+      expect(headings()).toHaveLength(1);
+      update({
+        ...pinning(),
+        chats: pinning().chats.map((each) =>
+          each.id === 41 ? { ...each, archived: true } : each,
+        ),
+      });
+      expect(headings()).toEqual([]);
+      archived.drop();
+      expect(changes()).toEqual([]);
+    });
   });
 });

@@ -4,16 +4,15 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
-  LoaderCircle,
   MessageSquare,
   MessageSquarePlus,
   Pencil,
   Pin,
   PinOff,
-  Sparkles,
   X,
 } from "lucide-react";
 import {
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -23,7 +22,10 @@ import {
   type Ref,
 } from "react";
 
+import type { AiView } from "../ai/ChatAi";
+import { useLocalAction } from "../chat/manageLocal";
 import type {
+  BotModel,
   ChatFolder,
   ChatRoom,
   ChatRoot,
@@ -33,8 +35,21 @@ import type {
 } from "../connection";
 import { CreateBotDialog } from "../bots/CreateBotDialog";
 import { CroffleMark } from "../shell/CroffleMark";
-import { Button, cn, Input, useQuickActions, type QuickAction } from "../../ui";
+import {
+  Button,
+  cn,
+  Input,
+  shortcutAria,
+  shortcutLabel,
+  Tooltip,
+  useQuickActions,
+  useWorkspaceShortcut,
+  type QuickAction,
+} from "../../ui";
 import { ChatAvatar } from "./ChatAvatar";
+import { ChatListOptions } from "./ChatListOptions";
+import { OrganizeButton } from "./OrganizeButton";
+import { RowGlide } from "./RowGlide";
 import {
   explore,
   folderKey,
@@ -49,28 +64,29 @@ import {
 import { summarize } from "./summary";
 import { changeProblem, organizeProblem, undoProblem } from "./TreeDialogModel";
 import { TreeDialogs, type TreeDialog } from "./TreeDialogs";
-import { TreeRow, type QuickEvent } from "./TreeRow";
+import { LiftedRow, TreeRow, type QuickEvent } from "./TreeRow";
+import { useCompactChats } from "./useCompactChats";
 import { useTreeDrag } from "./useTreeDrag";
+import { useUnread } from "./useUnread";
+
+/** How long a notice stays that leaves nothing to do. */
+const BRIEF_MS = 3000;
+
+const NO_CHATS: ReadonlySet<number> = new Set();
 
 /** What the last change did, and how to take it back. */
 interface Outcome {
   readonly text: string;
+  /** Whether the notice goes by itself, after `BRIEF_MS`. */
+  readonly brief?: true;
+  /** Unique animation instance for the successful Organize notice. */
+  readonly progress?: number;
   readonly undo?: {
     readonly change: TreeChange;
     /** What to say once it is undone. */
     readonly done: string;
     readonly problem: (error: unknown) => string;
   };
-}
-
-type ChangeTree = (change: TreeChange) => Promise<number>;
-
-/** Makes changes one after another, up to the first that fails. */
-async function applyAll(
-  changeTree: ChangeTree,
-  changes: readonly TreeChange[],
-): Promise<void> {
-  for (const change of changes) await changeTree(change);
 }
 
 /** The rows under `list`, in the order shown. */
@@ -133,42 +149,70 @@ function treeKeys(
  * the bots it talks to and its own session's state; it is in one place
  * only. Archived chats and folders, and primary chats nobody used, stay out.
  *
- * "New chat" asks the caller to open a draft, and "New bot" to create a bot;
- * nothing is created here.
- * "Organize" lets the engine's helper model sort loose chats into folders by
- * their titles. It and archiving, as with a chat's archive button, can be
- * undone from the notice they leave, which floats over the bottom of the list.
+ * "New chat", also by its shortcut, asks the caller to open a draft, and
+ * "New bot" to create a bot; nothing is created here.
+ * "Organize", pressed again to confirm, lets the engine sort loose chats into
+ * folders by topic. It and archiving, as with a chat's archive button,
+ * can be undone from the notice they leave, which floats over the bottom of
+ * the list; that no chats were related goes away by itself.
  * Rows open chats; their actions rename, pin, and archive.
  * Dragging reorders rows and moves chats between folders and in and out of
- * the pinned ones; see `useTreeDrag`. Which folders are collapsed lives in
- * this page only.
+ * the pinned ones; see `useTreeDrag`. A line ends the pinned chats: a chat
+ * dropped just above it or on their heading is pinned, one dropped just
+ * below it or on the free space under the list unpinned, and neither moves
+ * otherwise. With nothing pinned, the heading and line show only during a
+ * chat's drag, over the search field so that no row shifts under the
+ * pointer. Which folders are collapsed lives in this page only.
+ *
+ * Compact Mode, in the menu beside the top actions, keeps every chat on one
+ * line.
+ * Off, a chat's row also shows its latest message and when it came. Both
+ * count the messages that arrived unread since the page loaded.
  *
  * The header, led by the app's mark and name, stays put while everything
  * under it scrolls: `above` and `below` scroll with the list, so a short
- * screen cuts nothing off. A new query shows its results from the first.
+ * screen cuts nothing off. On a phone on its side the header is one row. On
+ * narrow screens the list keeps room for a row or two, and the pane around it
+ * scrolls when that does not fit. A new query shows its results from the
+ * first.
  */
 export function Roster({
   engine,
+  ai,
   tree,
   selectedId,
+  readingId = selectedId,
+  asking = NO_CHATS,
   selectedRef,
+  searchRef,
   onSelect,
   onNewChat,
   onCreateBot,
+  onReveal,
   above,
   below,
 }: {
   readonly engine: Engine;
+  /** The accounts a new bot can answer with. */
+  readonly ai: AiView;
   readonly tree: ChatTree;
   /** The open chat. */
   readonly selectedId: number | null;
+  /** The chat whose messages are on screen, by default the open one. */
+  readonly readingId?: number | null | undefined;
+  /** The chats where a bot's question waits for an answer. */
+  readonly asking?: ReadonlySet<number> | undefined;
   /** Receives the open chat's row, to return focus to it. */
   readonly selectedRef: Ref<HTMLButtonElement>;
+  /** Receives the search field, for the shortcut that focuses it. */
+  readonly searchRef: Ref<HTMLInputElement>;
   readonly onSelect: (id: number) => void;
   /** Opens the draft of a new chat. */
   readonly onNewChat: () => void;
-  /** Creates a bot of that name. */
-  readonly onCreateBot: (name: string) => void;
+  /** Creates a bot of that name, answered by `model` if one was picked. */
+  readonly onCreateBot: (name: string, model?: BotModel) => void;
+  /** Brings the list into view for a change a bot was allowed to make in it. */
+  readonly onReveal?: (() => void) | undefined;
   /** Scrolls in above the list, under the header. */
   readonly above?: ReactNode;
   /** Scrolls in below the list, at the bottom when the list is short. */
@@ -177,27 +221,79 @@ export function Roster({
   const { bots, events, deviceId, changeTree } = engine;
   const online = engine.status === "online";
   const canChange = online && changeTree !== undefined;
+  const canStart = canChange && bots.length > 0;
+  useWorkspaceShortcut("newChat", canStart ? onNewChat : null);
   /** Without a tree yet, an empty list says nothing. */
   const loaded = engine.tree !== undefined || changeTree === undefined;
   const quick = useQuickActions();
+  const { compact, setCompact } = useCompactChats();
+  const unread = useUnread(engine, readingId);
   const [query, setQuery] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
   const [dialog, setDialog] = useState<TreeDialog | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const organizedNotice = useRef(0);
+  const progressClock = useRef<{
+    readonly outcome: Outcome;
+    remaining: number;
+    startedAt: number;
+  } | null>(null);
+  const [hoveredNotice, setHoveredNotice] = useState<Outcome | null>(null);
+  const [focusedNotice, setFocusedNotice] = useState<Outcome | null>(null);
   const [organizing, setOrganizing] = useState(false);
   const [undoing, setUndoing] = useState(false);
+  const noticePaused =
+    outcome?.progress !== undefined &&
+    (hoveredNotice === outcome || focusedNotice === outcome || undoing);
   const [closed, setClosed] = useState<ReadonlySet<number>>(() => new Set());
+
+  useEffect(() => {
+    if (outcome?.brief !== true) return;
+    const timer = setTimeout(() => {
+      setOutcome((now) => (now === outcome ? null : now));
+    }, BRIEF_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [outcome]);
+
+  useEffect(() => {
+    if (outcome?.progress === undefined) return;
+    let clock = progressClock.current;
+    if (clock?.outcome !== outcome) {
+      clock = { outcome, remaining: 6000, startedAt: 0 };
+      progressClock.current = clock;
+    }
+    if (noticePaused) return;
+    clock.startedAt = Date.now();
+    const timer = setTimeout(() => {
+      setOutcome((now) => (now === outcome ? null : now));
+    }, clock.remaining);
+    return () => {
+      clearTimeout(timer);
+      clock.remaining = Math.max(
+        0,
+        clock.remaining - (Date.now() - clock.startedAt),
+      );
+    };
+  }, [outcome, noticePaused]);
 
   const summaries = useMemo(
     () => summarize(events, tree.chats, bots, { deviceId }),
     [events, tree.chats, bots, deviceId],
   );
-  const explorer = useMemo(() => {
-    const states = new Map<number, ChatState>();
-    for (const [id, summary] of summaries) states.set(id, summary.state);
-    return explore(tree, bots, states);
-  }, [tree, bots, summaries]);
+  const states = useMemo(() => {
+    const shown = new Map<number, ChatState>();
+    for (const [id, { state }] of summaries) {
+      shown.set(id, asking.has(id) && state !== "waiting" ? "asking" : state);
+    }
+    return shown;
+  }, [summaries, asking]);
+  const explorer = useMemo(
+    () => explore(tree, bots, states),
+    [tree, bots, states],
+  );
   const names = useMemo(
     () => new Map(bots.map((bot) => [bot.id, bot.name])),
     [bots],
@@ -212,6 +308,26 @@ export function Roster({
       return next;
     });
   };
+
+  const searchFor = (text: string) => {
+    setQuery(text);
+    if (scroller.current !== null) scroller.current.scrollTop = 0;
+  };
+
+  useLocalAction("compact_chats", (action) => {
+    setCompact(action.compact);
+  });
+  useLocalAction("search_chats", (action) => {
+    searchFor(action.query);
+    onReveal?.();
+  });
+  useLocalAction("folder", (action) => {
+    if (!explorer.folders.has(action.folder_id)) {
+      throw new Error("That folder is archived or gone.");
+    }
+    toggle(action.folder_id, action.open);
+    onReveal?.();
+  });
 
   // A newly opened chat shows where it lies: its folder expands again.
   const [revealed, setRevealed] = useState(selectedId);
@@ -243,9 +359,10 @@ export function Roster({
 
   /** Makes `changes`; `then` is what to say once all of them are made. */
   const run = (changes: readonly TreeChange[], then?: Outcome) => {
-    if (changeTree === undefined) return;
+    const [first, ...rest] = changes;
+    if (changeTree === undefined || first === undefined) return;
     setProblem(null);
-    void applyAll(changeTree, changes).then(
+    void changeTree(first, ...rest).then(
       () => {
         if (then !== undefined) setOutcome(then);
       },
@@ -266,9 +383,10 @@ export function Roster({
         setOrganizing(false);
         setOutcome(
           id === 0
-            ? { text: "No related chats found" }
+            ? { text: "No related chats found", brief: true }
             : {
                 text: "Organized chats",
+                progress: ++organizedNotice.current,
                 undo: {
                   change: { op: "undo_organize", id },
                   done: "Organizing undone",
@@ -389,6 +507,7 @@ export function Roster({
       : [];
 
   const drag = useTreeDrag({
+    list: scroller,
     explorer,
     canChange,
     isOpen: (folderId) => !closed.has(folderId),
@@ -403,6 +522,7 @@ export function Roster({
     return {
       mark: drag.over?.key === key ? drag.over.mark : undefined,
       source: drag.source === key,
+      lifted: drag.lifted !== null && itemKey(drag.lifted) === key,
       drag: drag.bind(item),
     };
   };
@@ -431,8 +551,10 @@ export function Roster({
         parentKey={typeof section === "number" ? folderKey(section) : undefined}
         title={chat.title}
         owner={talksTo.join(", ")}
-        state={summary?.state}
-        icon={<ChatAvatar names={talksTo} />}
+        state={states.get(chat.id)}
+        details={compact ? undefined : summary}
+        unread={unread.get(chat.id)}
+        icon={<ChatAvatar names={talksTo} large={!compact} />}
         current={chat.id === selectedId}
         selectedRef={selectedRef}
         description={[
@@ -464,24 +586,60 @@ export function Roster({
     );
   };
 
+  const folderIcon = (folder: ChatFolder) => {
+    const FolderIcon = closed.has(folder.id) ? Folder : FolderOpen;
+    return (
+      <span className="flex h-6 w-6 shrink-0 items-center justify-center">
+        <FolderIcon
+          aria-hidden="true"
+          className="size-4 shrink-0 text-muted-foreground"
+        />
+      </span>
+    );
+  };
+
+  /** The copy of an item's row that follows the finger holding it. */
+  const liftedRow = (item: ChatRoot) => {
+    if (item.kind === "folder") {
+      const folder = explorer.folders.get(item.id);
+      return folder === undefined ? null : (
+        <LiftedRow
+          ref={drag.cardRef}
+          icon={folderIcon(folder)}
+          title={folder.title}
+        />
+      );
+    }
+    const chat = explorer.chats.get(item.id);
+    if (chat === undefined) return null;
+    const talksTo = recipients(chat, names);
+    const details = compact ? undefined : summaries.get(chat.id);
+    return (
+      <LiftedRow
+        ref={drag.cardRef}
+        icon={<ChatAvatar names={talksTo} large={!compact} />}
+        title={chat.title}
+        detail={
+          details === undefined
+            ? talksTo.join(", ")
+            : (details.preview ?? "No messages yet")
+        }
+      />
+    );
+  };
+
   const folderRow = (folder: ChatFolder) => {
     const key = folderKey(folder.id);
     const open = !closed.has(folder.id);
-    const FolderIcon = open ? FolderOpen : Folder;
+    const children = explorer.items(folder.id);
     return (
       <TreeRow
         key={key}
         rowKey={key}
         title={folder.title}
-        icon={
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center">
-            <FolderIcon
-              aria-hidden="true"
-              className="size-4 shrink-0 text-muted-foreground"
-            />
-          </span>
-        }
+        icon={folderIcon(folder)}
         expanded={open}
+        folderCount={children.length}
         busy={open ? undefined : explorer.busy.get(folder.id)}
         {...dragOf({ kind: "folder", id: folder.id })}
         actions={folderActions(folder)}
@@ -509,7 +667,7 @@ export function Roster({
                 : "Empty folder"}
             </li>
           ) : (
-            rowsOf(folder.id)
+            rowsOf(folder.id, children)
           )
         ) : null}
       </TreeRow>
@@ -517,8 +675,11 @@ export function Roster({
   };
 
   /** The rows of a section, in their order. */
-  const rowsOf = (section: Section): ReactNode[] =>
-    explorer.items(section).map((item) => {
+  const rowsOf = (
+    section: Section,
+    items: readonly ChatRoot[] = explorer.items(section),
+  ): ReactNode[] =>
+    items.map((item) => {
       if (item.kind === "folder") {
         const folder = explorer.folders.get(item.id);
         return folder === undefined ? null : folderRow(folder);
@@ -530,107 +691,204 @@ export function Roster({
   const results = query.trim() === "" ? null : search(explorer, names, query);
   const pinned = rowsOf("pinned");
   const loose = rowsOf("loose");
+  const pinning = drag.pinTarget === true;
+  const unpinning = drag.pinTarget === false;
+  /** Ends the pinned chats. Drags pass through to the area it lies in. */
+  const pinDivider = (
+    <div
+      role="separator"
+      aria-label="Pinned chats"
+      className={cn(
+        `
+          pointer-events-none absolute inset-x-2 bottom-0 border-t
+          transition-colors duration-100 ease-standard
+        `,
+        drag.pinTarget === null ? "border-border" : "border-ring",
+      )}
+    />
+  );
 
   return (
-    <nav aria-label="Chats" className="relative flex min-h-0 flex-1 flex-col">
+    <nav
+      aria-label="Chats"
+      className="
+        relative flex flex-1 flex-col
+        lg:min-h-0
+      "
+    >
       {/* Outside the scrolling part, with room for its focus outline. */}
       <div
         className="
-          flex shrink-0 flex-col gap-2 px-3 pt-1 pb-2
-          lg:pt-4
-          sm:pointer-fine:pt-4
+          flex shrink-0 flex-col gap-2 px-3 titlebar-pt-1 pb-2
+          lg:titlebar-pt-4
+          sm:pointer-fine:titlebar-pt-4
+          sm:max-lg:pointer-coarse:phone-stage:flex-row
+          sm:max-lg:pointer-coarse:phone-stage:flex-wrap
+          sm:max-lg:pointer-coarse:phone-stage:items-center
         "
       >
-        {/* As tall as the chat header's row, so both stand level. */}
+        {/* As tall as the chat header's row, so both stand level. The buttons
+            keep to its right edge, also in the narrowest list; in one row
+            with the search its width is fixed, so opening Organize moves
+            nothing beside it. */}
         <div
           className="
-            flex min-h-12 items-center
+            flex min-h-12 items-center justify-end
             lg:min-h-10
             sm:pointer-fine:min-h-10
+            sm:max-lg:pointer-coarse:phone-stage:roster-bar-width
           "
         >
-          <div className="flex flex-1 items-center gap-2 pl-2">
-            <CroffleMark size="sm" />
+          {/* One line high: where the name does not fit beside the opened
+              Organize, it wraps out of sight and the mark stays. */}
+          <div
+            className="
+              flex h-6 min-w-0 flex-1 flex-wrap content-start gap-2
+              overflow-hidden pl-2
+            "
+          >
+            <span className="flex h-6 items-center">
+              <CroffleMark size="sm" />
+            </span>
             <span className="text-lg font-semibold tracking-tight">
               croffle
             </span>
             <h2 className="sr-only">Chats</h2>
           </div>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={organizing ? "Organizing…" : "Organize"}
-            title={
-              organizing
-                ? "Organizing…"
-                : "Organize: sort loose chats into folders by their titles"
-            }
-            disabled={!canChange}
-            // At work it stays focusable, so keyboard use keeps its place.
-            aria-disabled={organizing || undefined}
-            aria-busy={organizing || undefined}
-            onClick={organize}
-            className="
-              rounded-md
-              aria-disabled:cursor-not-allowed aria-disabled:opacity-50
-              aria-disabled:hover:bg-transparent
-              aria-disabled:hover:text-muted-foreground
-              aria-disabled:active:bg-transparent
-              aria-disabled:active:text-muted-foreground
-            "
+          <div className="relative flex shrink-0 items-center">
+            <OrganizeButton
+              busy={organizing}
+              disabled={!canChange}
+              onOrganize={organize}
+            />
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="New folder"
+              title="New folder"
+              disabled={!canChange}
+              onClick={() => {
+                setDialog({ op: "folder" });
+              }}
+              className="rounded-md"
+            >
+              <FolderPlus aria-hidden="true" className="size-4" />
+            </Button>
+            <ChatListOptions compact={compact} onCompactChange={setCompact} />
+          </div>
+        </div>
+        {/* Its own layer, so the hint of "New chat" stays under the buttons
+            above; stacked, it is narrow enough to stand beside them. */}
+        <div
+          className="
+            relative z-base flex min-w-0 gap-2
+            sm:max-lg:pointer-coarse:phone-stage:shrink-0
+          "
+        >
+          <Tooltip
+            label="New chat"
+            shortcut={shortcutLabel("newChat")}
+            align="start"
+            placement="below"
+            stacked
+            className="min-w-0 flex-1"
           >
-            {organizing ? (
-              <LoaderCircle
-                aria-hidden="true"
-                className="size-4 sign-in-spinner"
-              />
-            ) : (
-              <Sparkles aria-hidden="true" className="size-4" />
+            {(trigger) => (
+              <Button
+                {...trigger}
+                variant="secondary"
+                size="sm"
+                aria-keyshortcuts={shortcutAria("newChat")}
+                disabled={!canStart}
+                onClick={onNewChat}
+                className="w-full min-w-0 px-2"
+              >
+                <MessageSquarePlus aria-hidden="true" className="size-4" />
+                New chat
+              </Button>
             )}
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="New folder"
-            title="New folder"
-            disabled={!canChange}
-            onClick={() => {
-              setDialog({ op: "folder" });
-            }}
-            className="rounded-md"
-          >
-            <FolderPlus aria-hidden="true" className="size-4" />
-          </Button>
+          </Tooltip>
+          <CreateBotDialog
+            engineKey={engine.key}
+            ai={ai}
+            onCreate={onCreateBot}
+            disabled={!online}
+          />
         </div>
-        <div className="flex min-w-0 gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!canChange || bots.length === 0}
-            onClick={onNewChat}
-            className="min-w-0 flex-1 px-2"
-          >
-            <MessageSquarePlus aria-hidden="true" className="size-4" />
-            New chat
-          </Button>
-          <CreateBotDialog onCreate={onCreateBot} disabled={!online} />
+        <div
+          className="
+            relative flex min-w-0 items-center gap-1
+            sm:max-lg:pointer-coarse:phone-stage:flex-1
+          "
+        >
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <Input
+              ref={searchRef}
+              type="search"
+              aria-label="Search chats"
+              aria-keyshortcuts={shortcutAria("searchChats")}
+              data-workspace-shortcuts=""
+              placeholder="Search chats"
+              autoComplete="off"
+              value={query}
+              onChange={(event) => {
+                searchFor(event.target.value);
+              }}
+              // In the narrowest list the hint still clears the placeholder.
+              className={cn(
+                query === "" &&
+                  `
+                    pr-12
+                    pointer-coarse:pr-3
+                  `,
+              )}
+            />
+            {query === "" ? (
+              <kbd
+                aria-hidden="true"
+                className="
+                  pointer-events-none absolute right-2 font-sans text-xs
+                  text-muted-foreground
+                  pointer-coarse:hidden
+                "
+              >
+                {shortcutLabel("searchChats")}
+              </kbd>
+            ) : null}
+          </div>
+          {/* Where the first chat is pinned: down to the list's edge, as
+              wide as its rows, and gone with the drag. */}
+          {drag.draggingChat && results === null && pinned.length === 0 ? (
+            <div
+              className="
+                absolute -inset-x-1 -top-1 -bottom-2 flex bg-sidebar
+                motion-safe:animate-fade-in
+              "
+            >
+              <h3
+                {...drag.bindPin(true)}
+                className={cn(
+                  `
+                    flex flex-1 items-center rounded-t-md px-2 text-xs
+                    font-medium transition-colors duration-100 ease-standard
+                  `,
+                  pinning
+                    ? "bg-muted text-foreground"
+                    : "text-muted-foreground",
+                )}
+              >
+                Pinned
+              </h3>
+              {pinDivider}
+            </div>
+          ) : null}
         </div>
-        <Input
-          type="search"
-          aria-label="Search chats"
-          placeholder="Search chats"
-          autoComplete="off"
-          value={query}
-          onChange={(event) => {
-            setQuery(event.target.value);
-            if (scroller.current !== null) scroller.current.scrollTop = 0;
-          }}
-        />
         {problem === null ? null : (
           <div
             className="
-              flex min-w-0 items-start gap-2 rounded-xl bg-accent py-1 pr-1 pl-3
-              text-xs text-foreground shadow-sm
+              flex w-full min-w-0 items-start gap-2 rounded-xl bg-accent py-1
+              pr-1 pl-3 text-xs text-foreground shadow-sm
+              motion-safe:animate-fade-in
             "
           >
             <CircleAlert
@@ -660,13 +918,20 @@ export function Roster({
       <div
         ref={scroller}
         className={cn(
-          "flex min-h-0 flex-1 scroll-pt-1 flex-col overflow-y-auto",
+          `
+            flex min-h-20 grow basis-0 scroll-pt-1 flex-col overflow-y-auto
+            lg:min-h-0
+          `,
           outcome === null ? "scroll-pb-1" : "scroll-pb-16 pb-16",
         )}
       >
         {above}
         <div
-          className="flex flex-1 flex-col gap-2 px-2 pt-1 pb-3"
+          className={cn(
+            "flex flex-1 flex-col px-2 pt-1",
+            // The tree's free space, which takes drops, stands in for it.
+            results !== null && "pb-3",
+          )}
           onKeyDown={(event) => {
             treeKeys(event, toggle);
           }}
@@ -683,29 +948,70 @@ export function Roster({
             )
           ) : (
             <>
+              {/* Each side of the line lights up as a whole. The areas that
+                  take a drop by the line touch the rows and each other. */}
               {pinned.length === 0 ? null : (
-                <section aria-label="Pinned">
-                  <h3
-                    className="
-                      px-2 py-1 text-xs font-medium text-muted-foreground
-                    "
-                  >
-                    Pinned
-                  </h3>
-                  <ul aria-label="Pinned chats" className="flex flex-col">
-                    {pinned}
+                <div
+                  className={cn(
+                    `
+                      -mt-1 shrink-0 rounded-t-md transition-colors duration-100
+                      ease-standard
+                    `,
+                    pinning && "bg-muted",
+                  )}
+                >
+                  <section aria-label="Pinned">
+                    <h3
+                      {...drag.bindPin(true)}
+                      className={cn(
+                        "px-2 pt-2 pb-1 text-xs font-medium",
+                        pinning ? "text-foreground" : "text-muted-foreground",
+                      )}
+                    >
+                      Pinned
+                    </h3>
+                    <ul aria-label="Pinned chats" className="flex flex-col">
+                      {pinned}
+                    </ul>
+                  </section>
+                  <div {...drag.bindPin(true)} className="relative h-3">
+                    {pinDivider}
+                  </div>
+                </div>
+              )}
+              <div
+                className={cn(
+                  `
+                    flex shrink-0 grow flex-col rounded-b-md transition-colors
+                    duration-100 ease-standard
+                  `,
+                  unpinning && "bg-muted",
+                )}
+              >
+                {pinned.length === 0 ? null : (
+                  <div {...drag.bindPin(false)} className="h-3 shrink-0" />
+                )}
+                {loose.length > 0 ? (
+                  <ul aria-label="Open chats" className="flex flex-col">
+                    {loose}
                   </ul>
-                </section>
-              )}
-              {loose.length > 0 ? (
-                <ul aria-label="Open chats" className="flex flex-col">
-                  {loose}
-                </ul>
-              ) : pinned.length > 0 || !online || !loaded ? null : (
-                <p className="px-3 py-2 text-sm text-muted-foreground">
-                  {bots.length === 0 ? "No bots yet" : "No chats yet"}
-                </p>
-              )}
+                ) : pinned.length > 0 || !online || !loaded ? null : (
+                  <p className="px-3 py-2 text-sm text-muted-foreground">
+                    {bots.length === 0 ? "No bots yet" : "No chats yet"}
+                  </p>
+                )}
+                {/* With no loose row to drop beside, a full list makes room
+                    at its end, which shifts no row. */}
+                <div
+                  {...drag.bindPin(false)}
+                  className={cn(
+                    "grow",
+                    drag.draggingChat && loose.length === 0
+                      ? "min-h-12"
+                      : "min-h-3",
+                  )}
+                />
+              </div>
             </>
           )}
         </div>
@@ -714,15 +1020,38 @@ export function Roster({
       {/* Floats over the list. Always there, so its next text is announced;
           a row dragged over the list passes through it. */}
       <div
+        onPointerEnter={(event) => {
+          if (event.pointerType !== "touch") setHoveredNotice(outcome);
+        }}
+        onPointerLeave={(event) => {
+          if (event.pointerType !== "touch") setHoveredNotice(null);
+        }}
+        onFocus={(event) => {
+          if (
+            !(event.relatedTarget instanceof Node) ||
+            !event.currentTarget.contains(event.relatedTarget)
+          ) {
+            setFocusedNotice(outcome);
+          }
+        }}
+        onBlur={(event) => {
+          if (
+            !(event.relatedTarget instanceof Node) ||
+            !event.currentTarget.contains(event.relatedTarget)
+          ) {
+            setFocusedNotice(null);
+          }
+        }}
         className={cn(
           outcome === null
             ? "sr-only"
             : `
               absolute inset-x-3 bottom-2 z-sticky flex items-center gap-1
-              rounded-full bg-sidebar-raised py-0.5 pr-0.5 pl-3 text-xs
-              text-foreground shadow-md
+              overflow-hidden rounded-full bg-sidebar-raised py-0.5 pr-0.5 pl-3
+              text-xs text-foreground shadow-md
+              motion-safe:animate-rise-in
             `,
-          drag.over !== null && "pointer-events-none",
+          (drag.draggingChat || drag.over !== null) && "pointer-events-none",
         )}
       >
         <p role="status" className="min-w-0 flex-1 truncate">
@@ -730,6 +1059,17 @@ export function Roster({
             <span title={outcome.text}>{outcome.text}</span>
           )}
         </p>
+        {outcome?.progress === undefined ? null : (
+          <span
+            key={outcome.progress}
+            aria-hidden="true"
+            data-paused={noticePaused || undefined}
+            className="
+              absolute inset-x-0 bottom-0 h-0.5 organized-notice-progress
+              bg-primary
+            "
+          />
+        )}
         {outcome === null ? null : (
           <>
             {outcome.undo === undefined ? null : (
@@ -762,6 +1102,12 @@ export function Roster({
       <p role="status" className="sr-only">
         {drag.announcement}
       </p>
+      <RowGlide
+        list={scroller}
+        explorer={explorer}
+        lifted={drag.lifted === null ? null : itemKey(drag.lifted)}
+      />
+      {drag.lifted === null ? null : liftedRow(drag.lifted)}
       {quick.menu}
       {dialog === null ? null : (
         <TreeDialogs

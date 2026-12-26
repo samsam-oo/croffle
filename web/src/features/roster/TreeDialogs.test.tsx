@@ -37,6 +37,7 @@ function show(
     key: "",
     bots,
     nodes: [],
+    defaultBrowser: false,
     devices: [],
     events: [],
     pair: vi.fn(),
