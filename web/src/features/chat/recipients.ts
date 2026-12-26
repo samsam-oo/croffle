@@ -3,6 +3,24 @@ import type { Bot } from "../connection";
 /** The bots a new chat is to, by ID, the lead first. */
 export type Recipients = readonly number[];
 
+/**
+ * The bots of a chat, its `lead` first and the others as in `members`, which
+ * is empty for a direct chat and else lists each bot once, the lead included.
+ */
+export function leadFirst(
+  lead: number,
+  members: readonly number[],
+): Recipients {
+  return members[0] === lead
+    ? members
+    : [lead, ...members.filter((id) => id !== lead)];
+}
+
+/** Whether both are to the same bots in the same order. */
+export function sameRecipients(a: Recipients, b: Recipients | null): boolean {
+  return a === b || (a.length === b?.length && a.every((id, i) => id === b[i]));
+}
+
 /** `ids` by name, in order, as people tell the bots apart. */
 export function namesOf(
   ids: Recipients,

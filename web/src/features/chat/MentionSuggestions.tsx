@@ -66,8 +66,8 @@ export function MentionSuggestions({
       <p
         role="status"
         className="
-          mb-2 max-w-full shrink-0 rounded-xl bg-surface-raised px-3 py-1
-          text-xs text-muted-foreground shadow-sm
+          mb-2 max-w-full shrink-0 animate-fade-in rounded-xl bg-surface-raised
+          px-3 py-1 text-xs text-muted-foreground shadow-sm
         "
       >
         No matching participants
@@ -103,6 +103,7 @@ export function MentionSuggestions({
     }
   };
 
+  // It rises rather than scales in: the effect above measures the options.
   return (
     <div
       ref={list}
@@ -114,9 +115,9 @@ export function MentionSuggestions({
       }
       tabIndex={0}
       className="
-        mb-2 flex mention-list w-max max-w-full min-w-24 shrink-0 flex-col
-        overflow-y-auto overscroll-contain rounded-xl bg-surface-raised p-1
-        text-foreground shadow-md
+        mb-2 flex mention-list w-max max-w-full min-w-24 shrink-0
+        animate-rise-in flex-col overflow-y-auto overscroll-contain rounded-xl
+        bg-surface-raised p-1 text-foreground shadow-md
         focus-visible:outline-2 focus-visible:outline-ring
       "
       onMouseDown={(event) => {

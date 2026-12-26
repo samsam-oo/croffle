@@ -1,4 +1,5 @@
 import { botLabels } from "../labels";
+import { leadFirst } from "./recipients";
 
 /** A bot of a group chat that a message can be addressed to. */
 export interface Participant {
@@ -66,7 +67,7 @@ export function participantsOf(
   if (members.length === 0) {
     return undefined;
   }
-  const ids = [lead, ...members.filter((id) => id !== lead)];
+  const ids = leadFirst(lead, members);
   const names = new Map(bots.map((bot) => [bot.id, bot.name]));
   const labels = botLabels([
     ...bots,

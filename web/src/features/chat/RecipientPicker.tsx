@@ -1,12 +1,22 @@
-import { Check, ChevronDown, Plus, SearchIcon } from "lucide-react";
+import { Check, ChevronDown, Plus, SearchIcon, XIcon } from "lucide-react";
 import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
 
-import { useFloatingList } from "../ai/floatingList";
+import { moveInList, useFloatingList } from "../ai/floatingList";
 import { BotAvatar } from "../bots/BotAvatar";
 import type { Bot } from "../connection";
 import { MAX_MEMBERS } from "../connection/tree";
 import { searchKey } from "../roster/TreeDialogModel";
-import { Button, cn, Input } from "../../ui";
+import {
+  BottomSheetContent,
+  Button,
+  cn,
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger,
+  Input,
+} from "../../ui";
 import { namesOf, type Recipients } from "./recipients";
 
 /** Avatars the button shows at most; the names say the rest. */
@@ -44,17 +54,19 @@ function Choice({
       "
     >
       {media}
-      <span className="flex min-w-0 flex-1 flex-col items-start">
+      <span
+        className="
+          flex min-w-0 flex-1 flex-col items-start
+          max-lg:flex-row max-lg:items-center max-lg:gap-2
+        "
+      >
         <span
           className={cn("min-w-0 wrap-break-word", pressed && "font-medium")}
         >
           {label}
         </span>
         {detail === undefined ? null : (
-          <>
-            {/* Parts the words of the button's name, as under To. */}{" "}
-            <span className="text-xs text-muted-foreground">{detail}</span>
-          </>
+          <span className="text-xs text-muted-foreground">{detail}</span>
         )}
       </span>
     </Button>
@@ -75,6 +87,7 @@ export function RecipientPicker({
   to,
   disabled,
   onChoose,
+  wide,
 }: {
   readonly bots: readonly Bot[];
   /** Each bot's name, told apart from others of the same name. */
@@ -82,24 +95,32 @@ export function RecipientPicker({
   readonly to: Recipients;
   readonly disabled: boolean;
   readonly onChoose: (to: Recipients) => void;
+  readonly wide: boolean;
 }) {
   const listId = useId();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const shown = open && !disabled;
+  const floatingShown = shown && wide;
   const { root, trigger, list, attributes, close, onKeyDown, onBlur } =
-    useFloatingList<HTMLDivElement>(shown, setOpen, "above");
+    useFloatingList<HTMLDivElement>(floatingShown, setOpen, "above");
 
   const names = namesOf(to, labels);
   const several = to.length > 1;
   const full = to.length >= MAX_MEMBERS;
   const key = searchKey(query);
-  const matches = bots.filter((bot) =>
-    searchKey(labels.get(bot.id) ?? bot.name).includes(key),
-  );
+  const matches = shown
+    ? bots.filter((bot) =>
+        searchKey(labels.get(bot.id) ?? bot.name).includes(key),
+      )
+    : [];
 
+  const closeList = () => {
+    if (wide) close();
+    else setOpen(false);
+  };
   const pick = (id: number) => {
-    close();
+    closeList();
     onChoose([id]);
   };
   const inSearch = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -114,144 +135,233 @@ export function RecipientPicker({
     if (key !== "" && first !== undefined) pick(first.id);
   };
 
-  return (
-    <div
-      ref={root}
-      className="relative flex w-full min-w-0"
-      onKeyDown={onKeyDown}
-      onBlur={onBlur}
+  const triggerButton = (
+    <Button
+      ref={trigger}
+      variant="ghost"
+      title={names}
+      aria-expanded={shown}
+      aria-controls={shown ? listId : undefined}
+      disabled={disabled}
+      onClick={
+        wide
+          ? () => {
+              if (shown) closeList();
+              else {
+                setQuery("");
+                setOpen(true);
+              }
+            }
+          : undefined
+      }
+      className="
+        max-w-full min-w-0 shrink self-start px-2 text-base text-foreground
+      "
     >
-      <Button
-        ref={trigger}
-        variant="ghost"
-        title={names}
-        aria-expanded={shown}
-        aria-controls={shown ? listId : undefined}
-        disabled={disabled}
-        onClick={() => {
-          if (shown) {
-            close();
-          } else {
-            setQuery("");
-            setOpen(true);
-          }
-        }}
-        className="max-w-full min-w-0 shrink px-2 text-base text-foreground"
+      <span className="shrink-0 font-normal text-muted-foreground">To</span>
+      {/* Parts the words of the button's name; a flex row shows no space. */}{" "}
+      <span className="flex shrink-0 -space-x-2">
+        {to.slice(0, SHOWN_AVATARS).map((id) => (
+          <span key={id} className="flex rounded-full ring-2 ring-background">
+            <BotAvatar
+              name={bots.find((bot) => bot.id === id)?.name ?? ""}
+              size="sm"
+            />
+          </span>
+        ))}
+      </span>
+      <span className="min-w-0 truncate">{names}</span>
+      <ChevronDown
+        aria-hidden="true"
+        className={cn(
+          `
+            size-4 shrink-0 text-muted-foreground transition-transform
+            duration-150 ease-standard
+          `,
+          shown && "rotate-180",
+        )}
+      />
+    </Button>
+  );
+
+  const listContent = shown ? (
+    <>
+      <div
+        className={cn(
+          "relative flex shrink-0 items-center",
+          wide ? "p-1" : "px-1 py-1",
+        )}
       >
-        <span className="shrink-0 font-normal text-muted-foreground">To</span>
-        {/* Parts the words of the button's name; a flex row shows no space. */}{" "}
-        <span className="flex shrink-0 -space-x-2">
-          {to.slice(0, SHOWN_AVATARS).map((id) => (
-            <span key={id} className="flex rounded-full ring-2 ring-background">
-              <BotAvatar
-                name={bots.find((bot) => bot.id === id)?.name ?? ""}
-                size="sm"
-              />
-            </span>
-          ))}
-        </span>
-        <span className="min-w-0 truncate">{names}</span>
-        <ChevronDown
+        <SearchIcon
           aria-hidden="true"
-          className={cn(
-            `
-              size-4 shrink-0 text-muted-foreground transition-transform
-              duration-150 ease-standard
-            `,
-            shown && "rotate-180",
-          )}
-        />
-      </Button>
-      {shown ? (
-        <div
-          {...attributes}
-          ref={list}
-          id={listId}
-          role="group"
-          aria-label="Recipients"
-          // Focusable, so a press on its padding keeps the focus inside.
-          tabIndex={-1}
           className="
-            step-popover z-overlay flex recipients-width flex-col gap-1
-            overflow-y-auto overscroll-contain rounded-xl bg-surface-raised p-1
-            text-foreground shadow-md
-            focus-visible:outline-none
+            pointer-events-none absolute left-4 size-4 text-muted-foreground
           "
-        >
-          <div className="relative flex shrink-0 items-center p-1">
-            <SearchIcon
-              aria-hidden="true"
-              className="
-                pointer-events-none absolute left-4 size-4 text-muted-foreground
-              "
-            />
-            <Input
-              type="search"
-              aria-label="Search bots"
-              placeholder="Search bots"
-              autoComplete="off"
-              spellCheck={false}
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-              }}
-              onKeyDown={inSearch}
-              className="pl-10"
-            />
-          </div>
-          {matches.length === 0 ? (
-            <p
-              role="status"
-              className="px-2 py-4 text-center text-sm text-muted-foreground"
-            >
-              No matching bots
-            </p>
-          ) : (
-            <ul aria-label="Bots" className="flex flex-col">
-              {matches.map((bot) => {
-                const label = labels.get(bot.id) ?? bot.name;
-                const on = to.includes(bot.id);
-                return (
-                  <li key={bot.id} className="flex items-center gap-1">
-                    <Choice
-                      label={label}
-                      detail={several && bot.id === to[0] ? "Lead" : undefined}
-                      media={<BotAvatar name={bot.name} />}
-                      pressed={on}
-                      onPick={() => {
-                        pick(bot.id);
-                      }}
-                    />
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`${on ? "Remove" : "Add"} ${label}`}
-                      title={`${on ? "Remove" : "Add"} ${label}`}
-                      disabled={on ? !several : full}
-                      onClick={() => {
-                        onChoose(
-                          on
-                            ? to.filter((id) => id !== bot.id)
-                            : [...to, bot.id],
-                        );
-                      }}
-                    >
-                      {on ? (
-                        <Check
-                          aria-hidden="true"
-                          className="size-4 text-foreground"
-                        />
-                      ) : (
-                        <Plus aria-hidden="true" className="size-4" />
-                      )}
-                    </Button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      ) : null}
+        />
+        <Input
+          type="search"
+          aria-label="Search bots"
+          placeholder="Search bots"
+          autoComplete="off"
+          spellCheck={false}
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+          }}
+          onKeyDown={inSearch}
+          className="pl-10"
+        />
+      </div>
+      <div
+        className={cn(
+          "min-h-0 flex-1",
+          !wide && "overflow-y-auto overscroll-contain",
+        )}
+      >
+        {matches.length === 0 ? (
+          <p
+            role="status"
+            className="px-2 py-4 text-center text-sm text-muted-foreground"
+          >
+            No matching bots
+          </p>
+        ) : (
+          <ul aria-label="Bots" className="flex flex-col">
+            {matches.map((bot) => {
+              const label = labels.get(bot.id) ?? bot.name;
+              const on = to.includes(bot.id);
+              return (
+                <li key={bot.id} className="flex items-center gap-1">
+                  <Choice
+                    label={label}
+                    detail={several && bot.id === to[0] ? "Lead" : undefined}
+                    media={<BotAvatar name={bot.name} />}
+                    pressed={on}
+                    onPick={() => {
+                      pick(bot.id);
+                    }}
+                  />
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`${on ? "Remove" : "Add"} ${label}`}
+                    title={`${on ? "Remove" : "Add"} ${label}`}
+                    disabled={on ? !several : full}
+                    onClick={() => {
+                      onChoose(
+                        on ? to.filter((id) => id !== bot.id) : [...to, bot.id],
+                      );
+                    }}
+                  >
+                    {on ? (
+                      <Check
+                        aria-hidden="true"
+                        className="size-4 text-foreground"
+                      />
+                    ) : (
+                      <Plus aria-hidden="true" className="size-4" />
+                    )}
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </>
+  ) : null;
+
+  const listElement = floatingShown ? (
+    <div
+      {...attributes}
+      ref={list}
+      id={listId}
+      role="group"
+      aria-label="Recipients"
+      tabIndex={-1}
+      className="
+        step-popover z-overlay flex recipients-width animate-pop-in flex-col
+        gap-1 overflow-y-auto overscroll-contain rounded-xl bg-surface-raised
+        p-1 text-foreground
+        focus-visible:outline-none
+      "
+    >
+      {listContent}
     </div>
+  ) : null;
+
+  if (wide) {
+    return (
+      <div
+        ref={root}
+        className="relative flex w-full min-w-0"
+        onKeyDown={onKeyDown}
+        onBlur={onBlur}
+      >
+        {triggerButton}
+        {listElement}
+      </div>
+    );
+  }
+
+  return (
+    <Dialog
+      open={shown}
+      onOpenChange={(next) => {
+        if (next) setQuery("");
+        setOpen(next);
+      }}
+    >
+      <DialogTrigger asChild>{triggerButton}</DialogTrigger>
+      {shown ? (
+        <BottomSheetContent
+          className="recipient-dialog-height"
+          onDismiss={() => {
+            setOpen(false);
+          }}
+          tabIndex={-1}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            const content = event.currentTarget;
+            if (content instanceof HTMLElement) {
+              content.focus({ preventScroll: true });
+            }
+          }}
+          onKeyDown={(event) => {
+            moveInList(event, list.current);
+          }}
+        >
+          <div className="relative grid h-12 shrink-0 place-items-center">
+            <DialogTitle className="text-lg font-semibold">
+              Recipients
+            </DialogTitle>
+            <DialogClose asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Close"
+                title="Close"
+                className="absolute right-3"
+              >
+                <XIcon aria-hidden="true" className="size-4" />
+              </Button>
+            </DialogClose>
+          </div>
+          <DialogDescription className="sr-only">
+            Choose a bot name to make it this chat's only recipient, or use the
+            add and remove buttons to change multiple recipients.
+          </DialogDescription>
+          <div
+            ref={list}
+            id={listId}
+            role="group"
+            aria-label="Recipients"
+            className="flex min-h-0 flex-1 flex-col gap-1 px-3"
+          >
+            {listContent}
+          </div>
+        </BottomSheetContent>
+      ) : null}
+    </Dialog>
   );
 }
