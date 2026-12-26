@@ -1,0 +1,192 @@
+package app.croffle.client
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.os.BadParcelableException
+import android.os.Handler
+import android.os.Looper
+import android.webkit.WebView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.Lifecycle
+import app.tauri.annotation.Command
+import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSObject
+import app.tauri.plugin.Plugin
+import java.io.IOException
+import java.lang.ref.WeakReference
+import java.security.GeneralSecurityException
+import java.security.ProviderException
+import java.util.concurrent.Executors
+import org.json.JSONException
+import org.json.JSONObject
+
+/** Internal to the shell. The Rust plugin rejects page invokes before Tauri's mobile fallback. */
+@TauriPlugin
+class CrofflePlugin(activity: Activity) : Plugin(activity) {
+    private val context = activity.applicationContext
+    private val token = PushToken(context, main)
+    // Keep taps, reads, writes and clearing in IPC order, off the Android UI thread.
+    private val storage = Executors.newSingleThreadExecutor()
+
+    override fun load(webView: WebView) {
+        if (window?.get() === webView) return
+        window = WeakReference(webView)
+        val host = webView.context as AppCompatActivity
+        // Wry otherwise injects its bridge asynchronously in onPageStarted. The app
+        // could mistake itself for a browser and save a device key in web storage.
+        if (webView !is RustWebView || !webView.isDocumentStartScriptEnabled) {
+            webView.settings.javaScriptEnabled = false
+            AlertDialog.Builder(host)
+                .setMessage("Update Android System WebView to use Croffle, then reopen the app.")
+                .setCancelable(false)
+                .setPositiveButton("Close") { _, _ -> host.finish() }
+                .show()
+            return
+        }
+        // A plugin can load after onResume. Cold launches do not call onNewIntent.
+        foreground = host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        host.intent?.let(::onNewIntent)
+    }
+
+    override fun onResume(activity: AppCompatActivity) {
+        foreground = true
+    }
+
+    override fun onPause(activity: AppCompatActivity) {
+        foreground = false
+    }
+
+    override fun onDestroy(activity: AppCompatActivity) {
+        if (window?.get()?.context !== activity) return
+        foreground = false
+        window = null
+        // PluginManager survives activity recreation and otherwise skips load()
+        // on the next WebView, including its document-start check and launch tap.
+        handle?.loaded = false
+        token.cancel()
+        proofs.cancel()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        storage.execute {
+            if (accessStore { Alerts.acceptTap(context, intent) } == true) {
+                main.post {
+                    window?.get()?.evaluateJavascript(
+                        "window.dispatchEvent(new Event('croffle-notification-open'))", null,
+                    )
+                }
+            }
+        }
+    }
+
+    @Command
+    fun pushToken(invoke: Invoke) {
+        token.request(invoke, invoke.getArgs().getBoolean("ask"), foreground)
+    }
+
+    @Command
+    fun expectProof(invoke: Invoke) {
+        invoke.resolve(JSObject().put("nonce", proofs.expect()))
+    }
+
+    @Command
+    fun proof(invoke: Invoke) {
+        proofs.take { value ->
+            if (value == null) invoke.reject("unavailable")
+            else invoke.resolve(JSObject().put("proof", value))
+        }
+    }
+
+    @Command
+    fun unregisterPush(invoke: Invoke) {
+        proofs.cancel()
+        token.unregister()
+        invoke.resolve()
+    }
+
+    @Command
+    fun previewKey(invoke: Invoke) = stored(invoke) {
+        val args = invoke.getArgs()
+        val key = Alerts.previewKey(context, args.getString("origin"), args.getString("binding"))
+        invoke.resolve(JSObject().put("key", key))
+    }
+
+    @Command
+    fun clearPreview(invoke: Invoke) = stored(invoke) {
+        Alerts.clear(context)
+        invoke.resolve()
+    }
+
+    @Command
+    fun takeOpen(invoke: Invoke) = stored(invoke) {
+        invoke.resolve(JSObject().put("target", Alerts.takeOpen() ?: JSONObject.NULL))
+    }
+
+    @Command
+    fun readSecret(invoke: Invoke) = stored(invoke) {
+        val value = Secrets.read(context, invoke.getArgs().getString("name"))
+        invoke.resolve(JSObject().put("value", value ?: JSONObject.NULL))
+    }
+
+    @Command
+    fun writeSecret(invoke: Invoke) = stored(invoke) {
+        val args = invoke.getArgs()
+        val value = args.get("value")
+        require(value === JSONObject.NULL || value is String)
+        Secrets.write(context, args.getString("name"), value as? String)
+        invoke.resolve()
+    }
+
+    private fun stored(invoke: Invoke, work: () -> Unit) {
+        storage.execute {
+            if (accessStore(work) == null) invoke.reject("unavailable")
+        }
+    }
+
+    internal companion object {
+        private val main = Handler(Looper.getMainLooper())
+        private var window: WeakReference<WebView>? = null
+        private val proofs = RegistrationProof(
+            schedule = { task, delay -> main.postDelayed(task, delay) },
+            remove = main::removeCallbacks,
+        )
+
+        @Volatile
+        var foreground = false
+            private set
+
+        fun registration(data: Map<String, String>) {
+            main.post { proofs.receive(data) }
+        }
+
+        fun tokenChanged() {
+            // No payload. Rust asks Firebase for the current token on the next sync.
+            main.post {
+                window?.get()?.evaluateJavascript(
+                    "window.dispatchEvent(new Event('croffle-push-token-changed'))", null,
+                )
+            }
+        }
+    }
+}
+
+// Neither IPC nor the OS log may see store errors, untrusted extras or secret values.
+internal inline fun <T : Any> accessStore(work: () -> T): T? = try {
+    work()
+} catch (_: IOException) {
+    null
+} catch (_: GeneralSecurityException) {
+    null
+} catch (_: ProviderException) {
+    null
+} catch (_: SecurityException) {
+    null
+} catch (_: BadParcelableException) {
+    null
+} catch (_: JSONException) {
+    null
+} catch (_: IllegalArgumentException) {
+    null
+}
