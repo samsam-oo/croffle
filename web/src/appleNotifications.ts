@@ -1,0 +1,156 @@
+import { invoke } from "@tauri-apps/api/core";
+
+import type { NotificationResponse } from "./features/settings/notificationReply";
+import {
+  isRequestId,
+  notificationTarget,
+  type NotificationAlert,
+  type NotificationTarget,
+} from "./liveNotifications";
+
+export function inMacApp(): boolean {
+  return document.documentElement.dataset["croffleMac"] === "true";
+}
+
+export type NotificationsFault =
+  "denied" | "mismatch" | "unavailable" | "unsupported";
+
+export type NotificationsAnswer =
+  | { readonly token: string | null; readonly local?: true }
+  | { readonly fault: NotificationsFault };
+
+/** The gateway's send token, never a push or revoke token. */
+const SEND_TOKEN = /^s1\.[A-Za-z0-9_-]{64,6144}$/;
+
+function fault(error: unknown): NotificationsFault {
+  return error === "denied" || error === "mismatch" || error === "unavailable"
+    ? error
+    : "unsupported";
+}
+
+/**
+ * Only `enable` may ask for permission. `sync` checks the registration;
+ * `renew` replaces it when the engine no longer has a usable token. A Mac
+ * without a gateway can still opt in to local alerts. `disable` interrupts
+ * registration and turns it off here even if revocation has to wait.
+ */
+export async function appleNotifications(
+  action: "enable" | "disable" | "sync" | "renew",
+  gateway: string,
+): Promise<NotificationsAnswer> {
+  const mac = inMacApp();
+  const command = mac ? "macos_notifications" : "ios_notifications";
+  let answer: unknown;
+  try {
+    answer = await invoke<unknown>(command, { action, gateway });
+  } catch (error) {
+    return { fault: fault(error) };
+  }
+  if (
+    typeof answer !== "object" ||
+    answer === null ||
+    !("send_token" in answer)
+  ) {
+    return { fault: "unsupported" };
+  }
+  const token = answer.send_token;
+  if (token === null) {
+    return mac && "local" in answer && answer.local === true
+      ? { token, local: true }
+      : { token };
+  }
+  return typeof token === "string" && SEND_TOKEN.test(token)
+    ? { token }
+    : { fault: "unsupported" };
+}
+
+/** Look up the pairing only on origins where the app can share its key. */
+export async function notificationKey(
+  getBinding: () => Promise<string | null>,
+): Promise<string | null> {
+  if (
+    location.protocol !== "https:" &&
+    !(
+      location.protocol === "http:" &&
+      /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(location.hostname)
+    )
+  ) {
+    return null;
+  }
+  try {
+    const binding = await getBinding();
+    if (binding === null) return null;
+    const key = await invoke<unknown>("notification_key", { binding });
+    return typeof key === "string" && /^[a-f0-9]{64}$/.test(key) ? key : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What a system notification can send: text or a yes or no, never an option. */
+export type NativeResponse = Exclude<
+  NotificationResponse,
+  { readonly option: string }
+>;
+
+export interface TakenNotification {
+  readonly target: NotificationTarget;
+  /** Absent for a click; null for a response that cannot be read. */
+  readonly response?: NativeResponse | null;
+}
+
+function nativeResponse(value: unknown): NativeResponse | null {
+  if (typeof value !== "object" || value === null || !("type" in value)) {
+    return null;
+  }
+  const text =
+    "text" in value && typeof value.text === "string" ? value.text : null;
+  if (value.type === "reply") {
+    return text === null ? null : { type: "reply", text };
+  }
+  if (
+    value.type !== "answer" ||
+    !("request_id" in value) ||
+    !isRequestId(value.request_id)
+  ) {
+    return null;
+  }
+  const answer = { type: "answer", request_id: value.request_id } as const;
+  const flag =
+    "value" in value && typeof value.value === "boolean" ? value.value : null;
+  if (text !== null) return flag === null ? { ...answer, text } : null;
+  return flag === null ? null : { ...answer, value: flag };
+}
+
+/**
+ * Takes the oldest click or response that waits in the app, or null. Only
+ * this command supplies them; DOM events just wake us.
+ */
+export async function takeAppleNotification(): Promise<TakenNotification | null> {
+  let taken: unknown;
+  try {
+    taken = await invoke<unknown>("notification_open");
+  } catch {
+    return null;
+  }
+  const target = notificationTarget(taken);
+  if (target === null) return null;
+  const { response } = taken as { readonly response?: unknown };
+  return response === undefined
+    ? { target }
+    : { target, response: nativeResponse(response) };
+}
+
+/** A live Mac alert never requests permission. */
+export async function notifyMac({
+  session_id: sessionId,
+  ...alert
+}: NotificationAlert): Promise<NotificationsFault | null> {
+  try {
+    // Without `scheduled` and `question` unless the alert has them.
+    await invoke("macos_notify", { ...alert, sessionId });
+    return null;
+  } catch (error) {
+    return fault(error);
+  }
+}
