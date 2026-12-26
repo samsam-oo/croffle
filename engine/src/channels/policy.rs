@@ -10,8 +10,17 @@
 //! Outside threads any one trigger is enough: a mention, a reply to the bot,
 //! a keyword, or `all`. In threads, `threads` decides which count: `never`
 //! none; `mention` only a mention, every time; `after_mention` a mention and
-//! then what follows it; `after_reply` also a reply to the bot and a
-//! keyword, and then what follows any answer; `all` everything.
+//! then what follows it, and a reply to the bot, which starts nothing;
+//! `after_reply` also a keyword, and then what follows any answer; `all`
+//! everything.
+//!
+//! What other bots and the platform's webhooks post counts only in rooms,
+//! under the same access, and only where `read_bots` or `read_webhooks` is
+//! on. It is background: nothing in it is a trigger but, with `answer_bots`,
+//! a mention that is not itself a reply to this bot, and never one by
+//! another connected bot, so that no two bots keep answering each other. It
+//! neither takes nor extends a hold. An edit only corrects what is known of
+//! its message and is never answered.
 //!
 //! After an answer the bot may hold the conversation of that thread or room
 //! (`croffle.channel_follows`) and go on without a mention, for
@@ -83,13 +92,40 @@ pub(crate) struct Rules {
     pub(crate) context: u32,
     /// Seconds messages without a trigger are kept; 0 discards them.
     pub(crate) retention: u32,
+    /// Take the posts of other bots as background.
+    pub(crate) read_bots: bool,
+    /// The same for posts through a webhook of the platform.
+    pub(crate) read_webhooks: bool,
+    /// Take the edits of messages, to correct what is quoted of them.
+    pub(crate) read_edits: bool,
+    /// Take what arrives while an answer is being written into account.
+    pub(crate) live_updates: bool,
+    /// Answer a bot or webhook that is read and mentions this bot.
+    pub(crate) answer_bots: bool,
+    /// Let the AI read older messages of the conversation it answers a
+    /// person in from the platform, also ones from before the connection.
+    /// Without `context` it reads none. Discord and Slack only; another
+    /// owner turns it off. What a bot reads on its own is up to
+    /// [`Grant::history`](registry::Grant::history).
+    pub(crate) platform_history: bool,
+    /// Allow approved app tools in this connection's conversations. Discord
+    /// and Slack only; these tools still obey their own approval and scope.
+    pub(crate) app_tools: bool,
     /// Let the AI read the owner's MEMORY notes for an automatic answer to
-    /// someone [`Config::users`](registry::Config::users) names; a role alone
-    /// is not enough. The answer may disclose them to everyone in the
-    /// conversation. Discord and Slack only; another owner turns it off.
+    /// a person of `memory_scope`. The answer may disclose them to everyone
+    /// in the conversation. Discord and Slack only.
     pub(crate) memory: bool,
     /// The same for the USER notes, which all bots share.
     pub(crate) user_profile: bool,
+    /// Whose answers may use those notes: `selected`, `memory_users`; `all`,
+    /// whoever is allowed; or `listed`, whom
+    /// [`Config::users`](registry::Config::users) names, as before there was
+    /// a choice. A role alone never counts for `listed`.
+    pub(crate) memory_scope: String,
+    /// User IDs for `selected`.
+    pub(crate) memory_users: Vec<String>,
+    /// Also outside direct messages. `listed` always does and ignores this.
+    pub(crate) memory_in_rooms: bool,
 }
 
 impl Default for Rules {
@@ -116,18 +152,40 @@ impl Default for Rules {
             failed: String::new(),
             context: 10,
             retention: 0,
+            read_bots: false,
+            read_webhooks: false,
+            read_edits: false,
+            live_updates: false,
+            answer_bots: false,
+            platform_history: false,
+            app_tools: false,
             memory: false,
             user_profile: false,
+            memory_scope: "listed".to_owned(),
+            memory_users: Vec::new(),
+            memory_in_rooms: false,
         }
     }
 }
 
 impl Rules {
     /// `Invalid` for unknown choices, values out of bounds, settings the
-    /// provider lacks, and settings that contradict each other.
+    /// provider lacks, and settings that contradict each other. The IDs in
+    /// `memory_users` are the registry's to check, like all others.
     pub(crate) fn validate(&self, provider: &str) -> Result<(), Fault> {
         let mut seen = BTreeSet::new();
         let marks = [&self.processing, &self.completed, &self.failed];
+        let chat_only = [
+            self.read_bots,
+            self.read_webhooks,
+            self.read_edits,
+            self.live_updates,
+            self.answer_bots,
+            self.platform_history,
+            self.app_tools,
+            self.memory,
+            self.user_profile,
+        ];
         let valid = matches!(
             self.match_mode.as_str(),
             "contains" | "starts" | "exact" | "regex"
@@ -136,6 +194,7 @@ impl Rules {
                 self.threads.as_str(),
                 "mention" | "after_mention" | "after_reply" | "all" | "never"
             )
+            && matches!(self.memory_scope.as_str(), "selected" | "all" | "listed")
             && self.context <= MAX_CONTEXT
             && [self.channel_follow, self.thread_follow, self.retention]
                 .iter()
@@ -149,7 +208,7 @@ impl Rules {
             })
             && !(self.broadcast && (provider != "slack" || self.reply == "channel"))
             && !(self.initiator_only && self.threads == "all")
-            && (matches!(provider, "discord" | "slack") || !(self.memory || self.user_profile))
+            && (matches!(provider, "discord" | "slack") || !chat_only.contains(&true))
             && marks.iter().enumerate().all(|(at, mark)| {
                 mark.is_empty() || (emoji(provider, mark) && !marks[..at].contains(mark))
             });
@@ -243,8 +302,8 @@ fn emoji(provider: &str, value: &str) -> bool {
     }
 }
 
-/// A message a person wrote, as the platform reported it, or a webhook
-/// delivery (room `hook`, sender `webhook`).
+/// A message as the platform reported it, or a delivery to an incoming
+/// webhook connection (room `hook`, sender `webhook`).
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Incoming {
@@ -254,8 +313,21 @@ pub(crate) struct Incoming {
     /// Slack's `thread_ts`, or the channel ID of the Discord thread.
     pub(crate) thread: Option<String>,
     pub(crate) sender: String,
+    /// What the sender goes by on the platform, if it was told with the
+    /// message. Anyone can choose any name: it is untrusted text and decides
+    /// nothing about access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sender_name: Option<String>,
+    /// The Slack workspace of a person who is the sender, if known. It only
+    /// addresses what is shown to them and says nothing about access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) team: Option<String>,
     pub(crate) roles: Vec<String>,
     pub(crate) text: String,
+    /// Original provider body length when safe file metadata was appended to
+    /// `text`; keyword triggers must ignore that appended portion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) trigger_bytes: Option<usize>,
     pub(crate) dm: bool,
     /// Mentions this connection's bot.
     pub(crate) mentioned: bool,
@@ -263,19 +335,41 @@ pub(crate) struct Incoming {
     pub(crate) replied: bool,
     /// Mentions someone other than this connection's bot.
     pub(crate) other_mention: bool,
+    /// Posted by a bot or app of the platform. For one that has a user ID,
+    /// `sender` is that ID, by which connected bots are recognized.
+    pub(crate) bot: bool,
+    /// Posted through a webhook of the platform, whatever `bot` says.
+    pub(crate) webhook: bool,
+    /// The new text of the message `id`, not a new message.
+    pub(crate) edited: bool,
+}
+
+impl Incoming {
+    /// The provider-authored prefix used for keyword matching.
+    pub(crate) fn trigger_text(&self) -> &str {
+        self.trigger_bytes.map_or(self.text.as_str(), |bytes| {
+            self.text.get(..bytes).unwrap_or("")
+        })
+    }
+
+    /// Whether no person wrote it.
+    pub(crate) fn automated(&self) -> bool {
+        self.bot || self.webhook
+    }
 }
 
 /// What happens to a message.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Decision {
     /// `respond`; `store`, to record it without an answer: for good when the
-    /// reason is `receive_only`, else only for the rules' `retention`; or
+    /// reason is `receive_only`, only in place of the known text of the same
+    /// message when it is `edited`, else for the rules' `retention`; or
     /// `ignore`.
     pub(crate) action: String,
     /// The trigger (`hook`, `dm`, `mention`, `reply`, `keyword`, `all`,
-    /// `follow`), or why there is no answer: `receive_only`, `disabled`,
-    /// `invalid`, `self`, `unauthorized`, `threads_off`, `other_mention`,
-    /// `other_bot`, `unmatched`.
+    /// `follow`), or why there is no answer: a [`refusal`], `receive_only`,
+    /// `edited`, `threads_off`, `bot`, `other_mention`, `other_bot`,
+    /// `unmatched`.
     pub(crate) reason: String,
     /// The thread to answer in, `None` for the room itself. The message's
     /// own ID when the answer opens a thread on it.
@@ -283,7 +377,8 @@ pub(crate) struct Decision {
 }
 
 /// Why `m` may not reach `c` at all, whatever the triggers: `disabled`,
-/// `invalid`, `self`, or `unauthorized`.
+/// `invalid`, `self`, `unauthorized`, or, of a kind that the rules there do
+/// not take, `webhooks_off`, `bots_off`, or `edits_off`.
 pub(crate) fn refusal(c: &Connection, m: &Incoming) -> Option<&'static str> {
     let config = &c.config;
     if !config.enabled {
@@ -296,18 +391,44 @@ pub(crate) fn refusal(c: &Connection, m: &Incoming) -> Option<&'static str> {
     if m.sender == c.identity {
         return Some("self");
     }
-    let user = config.users.contains(&m.sender);
     let allowed = match config.provider.as_str() {
         "incoming" => m.room == "hook" && m.sender == "webhook" && !m.dm,
-        "discord" | "slack" if m.dm => config.rules.dm && user,
-        "discord" => {
-            config.rooms.contains(&m.room)
-                && (user || m.roles.iter().any(|role| config.roles.contains(role)))
+        "discord" | "slack" => {
+            let place = if m.dm {
+                config.rules.dm && !m.automated()
+            } else {
+                config.allows_room(&m.room)
+            };
+            place && config.allows_user(&m.sender, &m.roles, m.dm)
         }
-        "slack" => config.rooms.contains(&m.room) && user,
         _ => false,
     };
-    (!allowed).then_some("unauthorized")
+    if !allowed {
+        return Some("unauthorized");
+    }
+    let rules = rules(c, m);
+    if m.webhook && !rules.read_webhooks {
+        Some("webhooks_off")
+    } else if m.bot && !m.webhook && !rules.read_bots {
+        Some("bots_off")
+    } else if m.edited && !rules.read_edits {
+        Some("edits_off")
+    } else {
+        None
+    }
+}
+
+/// Whether `m`, which [`decide`] finds `unmatched`, may still become a
+/// follow-up: once an earlier message of the room that is waiting or being
+/// answered has its answer in the place of `m`, or in a thread it opens
+/// there. Until then such a message has to wait for its turn; any other can
+/// be stored at once. For messages that [`refusal`] lets through.
+pub(crate) fn may_follow(c: &Connection, m: &Incoming) -> bool {
+    let rules = rules(c, m);
+    c.config.provider != "incoming"
+        && !(m.dm || m.edited || m.automated() || rules.receive_only)
+        && !past(m, rules)
+        && rules.window(place(m.thread.as_ref())) != Some(0)
 }
 
 /// Decides about `m`. Unless this is a `preview`, a mention that will be
@@ -331,16 +452,19 @@ pub(crate) async fn decide(
         return Ok(decision(RESPOND, "hook", None));
     }
     let rules = rules(c, m);
+    let thread = m.thread.as_ref();
+    if m.edited {
+        return Ok(decision(STORE, "edited", thread));
+    }
     let trigger = if m.dm {
         Ok("dm")
     } else {
         trigger(pool, c, m, rules).await?
     };
-    let thread = m.thread.as_ref();
     match trigger {
         Ok(_) if rules.receive_only => Ok(decision(STORE, "receive_only", thread)),
         Ok(reason) => {
-            if m.mentioned && !m.dm && !preview {
+            if m.mentioned && !m.dm && !m.automated() && !preview {
                 hold(pool, c, m, rules, place(thread), false).await?;
             }
             let thread = match rules.reply.as_str() {
@@ -358,14 +482,14 @@ pub(crate) async fn decide(
 /// Records that `m` was answered as `d` decided, so that `c` may hold the
 /// conversation where the message was written and where the answer went.
 /// Call only after the automatic answer was sent; a message sent on a bot's
-/// request holds nothing.
+/// request holds nothing, nor does an answer to a bot or webhook.
 pub(crate) async fn participated(
     pool: &PgPool,
     c: &Connection,
     m: &Incoming,
     d: &Decision,
 ) -> Result<(), Fault> {
-    if d.action != RESPOND || m.dm || c.config.provider == "incoming" {
+    if d.action != RESPOND || m.dm || m.automated() || c.config.provider == "incoming" {
         return Ok(());
     }
     let rules = rules(c, m);
@@ -382,7 +506,7 @@ pub(crate) async fn participated(
 }
 
 /// The rules for `m`; those of a room never reach a direct message.
-fn rules<'a>(c: &'a Connection, m: &Incoming) -> &'a Rules {
+pub(super) fn rules<'a>(c: &'a Connection, m: &Incoming) -> &'a Rules {
     if m.dm {
         &c.config.rules
     } else {
@@ -395,6 +519,24 @@ fn place(thread: Option<&String>) -> &str {
     thread.map_or("", String::as_str)
 }
 
+/// Whether `m` is meant for someone else and `rules` leave it alone.
+fn past(m: &Incoming, rules: &Rules) -> bool {
+    m.other_mention && !m.mentioned && rules.ignore_others
+}
+
+/// Whether the platform bot that sent `m` belongs to a connection, whatever
+/// its state.
+async fn connected(pool: &PgPool, c: &Connection, m: &Incoming) -> Result<bool, Fault> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.channel_connections \
+                        WHERE provider = $1 AND identity = $2)",
+    )
+    .bind(&c.config.provider)
+    .bind(&m.sender)
+    .fetch_one(pool)
+    .await?)
+}
+
 /// The trigger of a message in an allowed room, or why there is none.
 async fn trigger(
     pool: &PgPool,
@@ -405,21 +547,31 @@ async fn trigger(
     if m.thread.is_some() && rules.threads == "never" {
         return Ok(Err("threads_off"));
     }
+    if m.automated() {
+        let asked = rules.answer_bots && rules.mention && m.mentioned && !m.replied;
+        return Ok(if asked && !connected(pool, c, m).await? {
+            Ok("mention")
+        } else {
+            Err("bot")
+        });
+    }
     if m.mentioned && rules.mention {
         return Ok(Ok("mention"));
     }
-    if m.other_mention && !m.mentioned && rules.ignore_others {
+    if past(m, rules) {
         return Ok(Err("other_mention"));
     }
-    // Whether more than a mention counts here, and whether everything does.
-    let (more, every) = match (&m.thread, rules.threads.as_str()) {
-        (None, _) => (true, rules.all),
-        (Some(_), threads) => (matches!(threads, "after_reply" | "all"), threads == "all"),
+    // Whether replies and keywords count here, and whether everything does.
+    let (replies, keywords, every) = match (&m.thread, rules.threads.as_str()) {
+        (None, _) => (true, true, rules.all),
+        (Some(_), "all") => (true, true, true),
+        (Some(_), "after_reply") => (true, true, false),
+        (Some(_), threads) => (threads == "after_mention", false, false),
     };
-    if more && m.replied && rules.replied {
+    if replies && m.replied && rules.replied {
         return Ok(Ok("reply"));
     }
-    let ambient = if more && rules.keyword(&m.text)? {
+    let ambient = if keywords && rules.keyword(m.trigger_text())? {
         Some("keyword")
     } else {
         every.then_some("all")
@@ -632,6 +784,14 @@ mod tests {
         assert_eq!(rules(json!({})), Rules::default());
         assert!(rules(json!({})).typing && !rules(json!({"typing": false})).typing);
         assert!(!rules(json!({})).memory && !rules(json!({})).user_profile);
+        // What else reads messages does not open the platform's history.
+        let reading = json!({"context": 40, "retention": 60, "live_updates": true});
+        assert!(!rules(reading).platform_history);
+        // Notes shared before there was a choice stay with the same people,
+        // and a new choice does not reach rooms by omission.
+        let shared = rules(json!({"memory": true}));
+        assert_eq!(shared.memory_scope, "listed");
+        assert!(!rules(json!({"memory": true, "memory_scope": "all"})).memory_in_rooms);
         assert!(serde_json::from_value::<Rules>(json!({"mentions": true})).is_err());
         for provider in ["discord", "slack", "incoming", "outgoing"] {
             assert_eq!(Rules::default().validate(provider), Ok(()));
@@ -672,6 +832,14 @@ mod tests {
             ("incoming", json!({"user_profile": true})),
             ("outgoing", json!({"memory": true})),
             ("outgoing", json!({"user_profile": true})),
+            ("slack", json!({"memory_scope": "everyone"})),
+            ("discord", json!({"memory_scope": "owner"})),
+            ("discord", json!({"memory_scope": ""})),
+            ("incoming", json!({"read_bots": true})),
+            ("incoming", json!({"read_edits": true})),
+            ("outgoing", json!({"answer_bots": true})),
+            ("incoming", json!({"platform_history": true})),
+            ("outgoing", json!({"platform_history": true})),
         ] {
             assert_eq!(
                 rules(value.clone()).validate(provider),
@@ -698,6 +866,12 @@ mod tests {
             ),
             ("slack", json!({"memory": true})),
             ("discord", json!({"user_profile": true})),
+            ("discord", json!({"platform_history": true})),
+            ("slack", json!({"platform_history": true, "context": 0})),
+            (
+                "slack",
+                json!({"memory": true, "memory_scope": "selected", "read_webhooks": true}),
+            ),
         ] {
             assert_eq!(
                 rules(value.clone()).validate(provider),
@@ -717,7 +891,7 @@ mod tests {
             json!({
                 "name": "Bot", "provider": provider, "owner": 1, "enabled": true,
                 "rooms": ["10", "11"], "users": ["1"], "rate": 7,
-                "grants": [{"bot": 1, "send": true, "react": false, "read": true}],
+                "grants": [{"bot": 1, "send": true, "react": false}],
                 "rules": {"typing": typing, "receive_only": false, "keywords": ["false"]},
                 "overrides": overrides,
             })
@@ -795,6 +969,110 @@ mod tests {
         db.drop().await;
     }
 
+    /// The one-time answer-default migration overwrites the former defaults
+    /// at both levels, even for disabled connections, without changing
+    /// unrelated configuration or affecting webhook connections.
+    #[tokio::test]
+    async fn the_answer_defaults_upgrade_rewrites_discord_and_slack_rules() {
+        let db = Database::create().await;
+        let sponsor = db.pair().await;
+        let defaults = json!({
+            "memory": true, "user_profile": true, "memory_scope": "all",
+            "memory_in_rooms": true, "app_tools": true, "context": 40,
+            "retention": 2_592_000, "read_bots": true, "read_webhooks": true,
+            "read_edits": true, "live_updates": true, "platform_history": true,
+        });
+        let discord = json!({
+            "name": "Discord", "provider": "discord", "owner": 1, "enabled": true,
+            "rooms": ["10"], "users": ["1"], "rate": 7,
+            "grants": [{"bot": 1, "send": true, "react": false}],
+            "answer_bots": false, "triggers": ["mention"],
+            "rules": {
+                "memory": false, "user_profile": false, "memory_scope": "owner",
+                "memory_in_rooms": false, "app_tools": false, "context": 3,
+                "retention": 600, "read_bots": false, "read_webhooks": false,
+                "read_edits": false, "live_updates": false, "platform_history": false,
+                "answer_bots": false, "keywords": ["deploy"],
+            },
+            "overrides": {
+                "10": {"memory": false, "memory_scope": "selected", "context": 2,
+                       "memory_users": ["1"], "dm": false}
+            },
+        });
+        let slack = json!({
+            "name": "Slack", "provider": "slack", "owner": 1, "enabled": false,
+            "rooms": ["C12345678"], "users": ["U12345678"], "rate": 7,
+            "grants": [{"bot": 1, "send": true, "react": false}],
+            "rules": {"context": 0, "memory": false},
+        });
+        let incoming = json!({
+            "name": "Hook", "provider": "incoming", "owner": 1, "enabled": false,
+            "rooms": [], "users": [], "rate": 7,
+            "rules": {"context": 0, "memory": false},
+        });
+        for (id, config, identity) in [
+            ('a', &discord, "123"),
+            ('b', &slack, "456"),
+            ('c', &incoming, ""),
+        ] {
+            sqlx::query(
+                "INSERT INTO croffle.channel_connections \
+                     (id, sponsor, identity, generation, config) VALUES ($1, $2, $3, $4, $5)",
+            )
+            .bind(id.to_string().repeat(32))
+            .bind(sponsor)
+            .bind(identity)
+            .bind(id.to_string().repeat(64))
+            .bind(Json(config))
+            .execute(&db.pool)
+            .await
+            .expect("store the connection");
+        }
+
+        sqlx::raw_sql(include_str!(
+            "../../migrations/0074_channel_answer_defaults.sql"
+        ))
+        .execute(&db.pool)
+        .await
+        .expect("upgrade");
+        let stored: Vec<(String, i64, Json<Value>)> = sqlx::query_as(
+            "SELECT id, revision, config FROM croffle.channel_connections ORDER BY position",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .expect("read connections");
+        assert_eq!(stored.len(), 3);
+
+        let (id, revision, Json(upgraded)) = &stored[0];
+        assert_eq!(id, &"a".repeat(32));
+        assert_eq!(*revision, 2);
+        for (key, value) in defaults.as_object().expect("defaults are an object") {
+            assert_eq!(upgraded["rules"][key], *value);
+            assert_eq!(upgraded["overrides"]["10"][key], *value);
+        }
+        assert_eq!(upgraded["rules"]["answer_bots"], false);
+        assert_eq!(upgraded["rules"]["keywords"], json!(["deploy"]));
+        assert_eq!(upgraded["overrides"]["10"]["memory_users"], json!(["1"]));
+        assert_eq!(upgraded["overrides"]["10"]["dm"], false);
+        assert_eq!(upgraded["grants"], discord["grants"]);
+        assert_eq!(upgraded["answer_bots"], false);
+        assert_eq!(upgraded["triggers"], json!(["mention"]));
+
+        let (id, revision, Json(upgraded)) = &stored[1];
+        assert_eq!(id, &"b".repeat(32));
+        assert_eq!(*revision, 2);
+        assert_eq!(upgraded["enabled"], false);
+        assert_eq!(upgraded["rules"]["memory_scope"], "all");
+        assert_eq!(upgraded["rules"]["context"], 40);
+
+        let (id, revision, Json(untouched)) = &stored[2];
+        assert_eq!(id, &"c".repeat(32));
+        assert_eq!(*revision, 1);
+        assert_eq!(untouched, &incoming);
+
+        db.drop().await;
+    }
+
     #[test]
     fn keywords_match_by_mode_and_case() {
         for (mode, sensitive, keyword, text, matches) in [
@@ -814,6 +1092,29 @@ mod tests {
             }));
             assert_eq!(rules.keyword(text), Ok(matches), "{mode} {keyword} {text}");
         }
+    }
+
+    #[test]
+    fn keywords_ignore_appended_file_metadata() {
+        let rules = rules(json!({"keywords": ["secret.txt"]}));
+        let incoming = Incoming {
+            text: "What is this? [file: secret.txt; id: F0TEST; size: 10]".to_owned(),
+            trigger_bytes: Some("What is this? ".len()),
+            ..Incoming::default()
+        };
+        assert_eq!(rules.keyword(incoming.trigger_text()), Ok(false));
+        let file_only = Incoming {
+            text: "[file: secret.txt; id: F0TEST; size: 10]".to_owned(),
+            trigger_bytes: Some(0),
+            ..Incoming::default()
+        };
+        assert_eq!(rules.keyword(file_only.trigger_text()), Ok(false));
+        let original = Incoming {
+            text: "secret.txt [file: other.txt; id: F0TEST; size: 10]".to_owned(),
+            trigger_bytes: Some("secret.txt".len()),
+            ..Incoming::default()
+        };
+        assert_eq!(rules.keyword(original.trigger_text()), Ok(true));
     }
 
     #[test]
@@ -863,6 +1164,222 @@ mod tests {
         assert_eq!(refusal(&c, &m), Some("unauthorized"));
         c.config.enabled = false;
         assert_eq!(refusal(&c, &m), Some("disabled"));
+    }
+
+    #[test]
+    fn bots_webhooks_and_edits_need_their_switch_and_the_same_access() {
+        let mut c = connection('a', &json!({"dm": true}));
+        let person = message("100", None);
+        let bot = Incoming {
+            bot: true,
+            ..person.clone()
+        };
+        // Discord marks what a webhook posts as a bot's, too.
+        let webhook = Incoming {
+            webhook: true,
+            ..bot.clone()
+        };
+        let edited = Incoming {
+            edited: true,
+            ..person.clone()
+        };
+        for (m, reason) in [
+            (&bot, "bots_off"),
+            (&webhook, "webhooks_off"),
+            (&edited, "edits_off"),
+        ] {
+            assert_eq!(refusal(&c, m), Some(reason));
+        }
+        c.config.rules.read_bots = true;
+        assert_eq!(refusal(&c, &bot), None);
+        assert_eq!(refusal(&c, &webhook), Some("webhooks_off"));
+        c.config.rules.read_bots = false;
+        c.config.rules.read_webhooks = true;
+        assert_eq!(refusal(&c, &webhook), None);
+        assert_eq!(refusal(&c, &bot), Some("bots_off"));
+
+        // The switches open neither a room, a sender, nor direct messages.
+        c.config.rules.read_bots = true;
+        c.config.rules.read_edits = true;
+        assert_eq!(refusal(&c, &edited), None);
+        for m in [&bot, &webhook, &edited] {
+            let stranger = Incoming {
+                sender: "3".to_owned(),
+                ..m.clone()
+            };
+            let elsewhere = Incoming {
+                room: "11".to_owned(),
+                ..m.clone()
+            };
+            assert_eq!(refusal(&c, &stranger), Some("unauthorized"));
+            assert_eq!(refusal(&c, &elsewhere), Some("unauthorized"));
+        }
+        for m in [&bot, &webhook] {
+            let dm = Incoming {
+                dm: true,
+                ..m.clone()
+            };
+            assert_eq!(refusal(&c, &dm), Some("unauthorized"));
+        }
+        let own = Incoming {
+            sender: c.identity.clone(),
+            ..bot.clone()
+        };
+        assert_eq!(refusal(&c, &own), Some("self"));
+
+        // A room's own rules decide there.
+        c.config.overrides.insert("10".to_owned(), rules(json!({})));
+        assert_eq!(refusal(&c, &bot), Some("bots_off"));
+    }
+
+    #[test]
+    fn open_access_still_leaves_out_what_is_blocked() {
+        let mut c = connection('a', &json!({"dm": true, "read_bots": true}));
+        c.config.all_rooms = true;
+        c.config.all_users = true;
+        c.config.blocked_rooms = vec!["12".to_owned()];
+        c.config.blocked_users = vec!["4".to_owned()];
+        let from = |sender: &str, room: &str| Incoming {
+            room: room.to_owned(),
+            sender: sender.to_owned(),
+            ..message("100", None)
+        };
+        assert_eq!(refusal(&c, &from("3", "11")), None);
+        assert_eq!(refusal(&c, &from("3", "12")), Some("unauthorized"));
+        let blocked = from("4", "11");
+        assert_eq!(refusal(&c, &blocked), Some("unauthorized"));
+        for blocked in [
+            Incoming {
+                dm: true,
+                ..blocked.clone()
+            },
+            Incoming {
+                bot: true,
+                ..blocked
+            },
+        ] {
+            assert_eq!(refusal(&c, &blocked), Some("unauthorized"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bot_is_answered_only_for_a_mention_and_never_followed() {
+        let db = Database::create().await;
+        let mut c = stored(
+            &db,
+            'a',
+            json!({
+                "threads": "after_reply", "all": true, "replied": true, "channel_follow": 60,
+                "keywords": ["resolved"], "read_bots": true, "read_webhooks": true,
+            }),
+        )
+        .await;
+        let alert = |m: Incoming| Incoming {
+            bot: true,
+            text: "resolved".to_owned(),
+            ..m
+        };
+        // No trigger of a person counts, nor does a mention by default.
+        let background = Incoming {
+            replied: true,
+            ..alert(message("100", None))
+        };
+        for m in [&background, &alert(mention("100", None))] {
+            let d = decided(&db, &c, m).await;
+            assert_eq!((d.action.as_str(), d.reason.as_str()), (IGNORE, "bot"));
+        }
+        c.config.rules.retention = 60;
+        let d = decided(&db, &c, &background).await;
+        assert_eq!((d.action.as_str(), d.reason.as_str()), (STORE, "bot"));
+
+        c.config.rules.answer_bots = true;
+        assert_eq!(reason(&db, &c, &background).await, "bot");
+        let asked = alert(mention("101", Some("50")));
+        answer(&db, &c, &asked).await;
+        let through_webhook = Incoming {
+            webhook: true,
+            ..asked.clone()
+        };
+        assert_eq!(reason(&db, &c, &through_webhook).await, "mention");
+        // The answer starts nothing, for people either.
+        let next = message("102", Some("50"));
+        assert_eq!(reason(&db, &c, &next).await, "unmatched");
+        // Nor is a bot followed where a person is.
+        answer(&db, &c, &mention("103", Some("50"))).await;
+        assert_eq!(reason(&db, &c, &message("104", Some("50"))).await, "follow");
+        let late = alert(message("104", Some("50")));
+        assert_eq!(reason(&db, &c, &late).await, "bot");
+
+        // A bot that answers this one, and one that is connected as well,
+        // could go on forever.
+        let back = Incoming {
+            replied: true,
+            ..asked.clone()
+        };
+        assert_eq!(reason(&db, &c, &back).await, "bot");
+        let other = stored(&db, 'b', json!({})).await;
+        c.config.users.push(other.identity.clone());
+        let connected = Incoming {
+            sender: other.identity,
+            ..asked.clone()
+        };
+        assert_eq!(reason(&db, &c, &connected).await, "bot");
+        c.config.rules.mention = false;
+        assert_eq!(reason(&db, &c, &asked).await, "bot");
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn an_edit_is_recorded_but_never_answered() {
+        let db = Database::create().await;
+        let c = stored(&db, 'a', json!({"dm": true, "read_edits": true})).await;
+        let edit = Incoming {
+            edited: true,
+            ..mention("100", None)
+        };
+        let direct = Incoming {
+            dm: true,
+            ..edit.clone()
+        };
+        for m in [&edit, &direct] {
+            let d = decided(&db, &c, m).await;
+            assert_eq!((d.action.as_str(), d.reason.as_str()), (STORE, "edited"));
+        }
+        db.drop().await;
+    }
+
+    #[test]
+    fn only_what_an_answer_could_make_a_follow_up_has_to_wait() {
+        let mut c = connection(
+            'a',
+            &json!({"receive_only": false, "threads": "after_mention"}),
+        );
+        let next = message("101", Some("100"));
+        assert!(may_follow(&c, &next));
+        // The room itself is not followed.
+        assert!(!may_follow(&c, &message("101", None)));
+        for never in [
+            Incoming {
+                bot: true,
+                ..next.clone()
+            },
+            Incoming {
+                edited: true,
+                ..next.clone()
+            },
+            Incoming {
+                other_mention: true,
+                ..next.clone()
+            },
+        ] {
+            assert!(!may_follow(&c, &never));
+        }
+        c.config.rules.channel_follow = 60;
+        assert!(may_follow(&c, &message("101", None)));
+        c.config.rules.threads = "mention".to_owned();
+        assert!(!may_follow(&c, &next));
+        c.config.rules.receive_only = true;
+        assert!(!may_follow(&c, &message("101", None)));
     }
 
     #[tokio::test]
@@ -942,12 +1459,24 @@ mod tests {
         assert_eq!(reason(&db, &c, &keyword("103", None)).await, "keyword");
         assert_eq!(reason(&db, &c, &replied("103", None)).await, "reply");
 
-        // Nothing but a mention starts a thread, not even the thread that an
-        // answer to a keyword opened.
+        // A reply to the bot is answered, but only a mention starts a
+        // thread, not even the thread that an answer to a keyword opened.
         c.config.rules.threads = "after_mention".to_owned();
-        for m in [keyword("101", Some("60")), replied("101", Some("60"))] {
-            assert_eq!(reason(&db, &c, &m).await, "unmatched");
-        }
+        assert_eq!(
+            reason(&db, &c, &keyword("101", Some("60"))).await,
+            "unmatched"
+        );
+        let to_other = Incoming {
+            other_mention: true,
+            ..replied("101", Some("60"))
+        };
+        assert_eq!(reason(&db, &c, &to_other).await, "other_mention");
+        let d = answer(&db, &c, &replied("101", Some("60"))).await;
+        assert_eq!(d.reason, "reply");
+        assert_eq!(
+            reason(&db, &c, &message("102", Some("60"))).await,
+            "unmatched"
+        );
         c.config.rules.reply = "thread".to_owned();
         answer(&db, &c, &keyword("60", None)).await;
         let next = message("102", Some("60"));

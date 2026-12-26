@@ -11,11 +11,20 @@
 //! [`accept`] stores a message (`croffle.channel_inbox`, migration `0044`)
 //! before the provider is told that it arrived, once however often it is
 //! delivered. Text of a sender or room the connection does not allow is
-//! never stored. The worker takes a message out of its row before it
-//! processes it, so a failure, a stop, or a crash can lose a reply but never
-//! repeat one. A message still waiting after [`EXPIRY`], or when its
-//! connection is disabled, given to another bot, or changed so that it no
-//! longer allows the message, is dropped.
+//! never stored. Only what may still get an answer waits for the worker.
+//! Everything else becomes background at once ([`conversation::ambient`]),
+//! also while an answer is being written, so talk in a busy room neither
+//! waits nor takes the place of a question. Half of the places are kept for
+//! messages of people that address the bot. An edit changes the message
+//! wherever it is by then, and never asks for an answer.
+//!
+//! The worker takes a message out of its row before it processes it, so a
+//! failure, a stop, or a crash can lose a reply but never repeat one. Each
+//! answer counts against the rate of the connection and of its sender, and
+//! nothing else does; a message over either becomes background. A message
+//! still waiting after [`EXPIRY`], or when its connection is disabled, given
+//! to another bot, or changed so that it no longer allows the message, is
+//! dropped.
 //!
 //! Logs carry connection IDs and fault codes only. Run a single engine
 //! instance with connections enabled, as for the linked rooms.
@@ -29,9 +38,9 @@ use croffle_proto::MAX_CHAT_TEXT_BYTES;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
 use sqlx::types::Json;
-use tokio::sync::Notify;
+use sqlx::{PgPool, Postgres, Transaction};
+use tokio::sync::{self, Notify, OwnedMutexGuard};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
@@ -43,8 +52,13 @@ use crate::{Fault, guard};
 
 /// Longest webhook payload, in bytes; a longer one is refused, never cut.
 const MAX_HOOK_BYTES: usize = 64 * 1024;
-/// Most messages of one connection waiting at once.
+/// Most messages of one connection waiting at once; those of [`Class::Spare`]
+/// only while less than half of the places are taken.
 const MAX_WAITING: i64 = 100;
+/// Most answers a minute to one platform bot or webhook where the
+/// connection sets no limit per user, so that two bots cannot keep each
+/// other going.
+const BOT_RATE: u32 = 5;
 /// How long a message may wait for its turn, in seconds.
 const EXPIRY: f64 = 30.0 * 60.0;
 /// How long a chat message is recognized as delivered before, in days. A
@@ -65,6 +79,12 @@ struct Live {
     status: &'static str,
     /// Wakes the worker after a message was stored.
     wake: Arc<Notify>,
+    /// The message being answered.
+    answering: Option<Arc<Incoming>>,
+    /// Held while a message is taken out of the inbox until it is stored as
+    /// part of its conversation, and while an edit is applied, which so
+    /// finds the message in one of the two.
+    moving: Arc<sync::Mutex<()>>,
 }
 
 /// The running connections by ID; IDs are random and never reused.
@@ -77,6 +97,27 @@ fn live() -> MutexGuard<'static, HashMap<String, Live>> {
 fn set(id: &str, status: &'static str) {
     if let Some(live) = live().get_mut(id) {
         live.status = status;
+    }
+}
+
+/// Names the message connection `.0` answers until this is dropped, also by
+/// the abort that follows a change.
+struct Answering<'a>(&'a str);
+
+impl<'a> Answering<'a> {
+    fn start(id: &'a str, m: Arc<Incoming>) -> Self {
+        if let Some(live) = live().get_mut(id) {
+            live.answering = Some(m);
+        }
+        Self(id)
+    }
+}
+
+impl Drop for Answering<'_> {
+    fn drop(&mut self) {
+        if let Some(live) = live().get_mut(self.0) {
+            live.answering = None;
+        }
     }
 }
 
@@ -210,6 +251,8 @@ fn open(c: &Connection) -> Arc<Notify> {
     let live = live.entry(c.id.clone()).or_insert_with(|| Live {
         status: CONNECTING,
         wake: Arc::default(),
+        answering: None,
+        moving: Arc::default(),
     });
     // A webhook has no session that could be down.
     live.status = match c.config.provider.as_str() {
@@ -291,10 +334,28 @@ async fn session(state: &AppState, c: &Connection) -> Result<(), Fault> {
     }
 }
 
-/// Stores `m` for the worker of `c`. After `Ok` the provider may be told
+/// How a message may wait for the worker.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    /// Not at all, since nothing answers it.
+    Background,
+    /// Only in places to spare: what does not address the bot itself, may
+    /// need an answer only after the one before it, or is from a bot.
+    Spare,
+    /// In any place: a person addresses the bot, or a webhook delivers.
+    Addressed,
+}
+
+/// Stores `m` for the worker of `c`, or as background when nothing would
+/// answer it or too much waits already. After `Ok` the provider may be told
 /// that it arrived; that is also the answer for a message stored before and
-/// for a chat message that is ignored: refused by [`policy::refusal`],
-/// without a usable ID, or past [`MAX_WAITING`]. After an error nothing is stored.
+/// for a chat message that is ignored: refused by [`policy::refusal`] or
+/// without a usable ID. After an error nothing is stored. An edit only
+/// changes what is stored ([`revise`]).
+///
+/// Where the answers to one sender are limited ([`each`]), at most twice as
+/// many of their messages wait, and one of [`Class::Spare`] only while fewer
+/// than that limit do.
 ///
 /// A webhook payload counts as the same when its text is, whatever its ID.
 /// For webhooks a sender that is not one is `Forbidden`, a bad ID or a text
@@ -310,9 +371,9 @@ pub(crate) async fn accept(state: &AppState, c: &Connection, mut m: Incoming) ->
         Some(_) if hook => return Err(Fault::Forbidden),
         Some(_) => return Ok(()),
     }
-    let named = [Some(&m.id), Some(&m.room), m.thread.as_ref()]
+    let named = [&m.id, &m.room, &m.sender]
         .into_iter()
-        .flatten()
+        .chain(&m.thread)
         .all(|id| super::valid_id(id));
     if hook && (!named || m.text.len() > MAX_HOOK_BYTES) {
         return Err(Fault::Invalid);
@@ -331,62 +392,241 @@ pub(crate) async fn accept(state: &AppState, c: &Connection, mut m: Incoming) ->
     if !hook && m.text.len() > MAX_CHAT_TEXT_BYTES {
         m.text = super::fit(&m.text, MAX_CHAT_TEXT_BYTES).to_owned();
     }
-    m.roles.retain(|role| c.config.roles.contains(role));
+    if m.edited {
+        return revise(state, c, &m).await;
+    }
+    let class = if hook {
+        Class::Addressed
+    } else {
+        classify(&state.pool, c, &m).await?
+    };
 
-    let mut tx = registry::pin(&state.pool, c).await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('channel_inbox ' || $1, 0))")
-        .bind(&c.id)
-        .execute(&mut *tx)
-        .await?;
-    let (known, waiting): (bool, i64) = sqlx::query_as(
+    let mut tx = lock(&state.pool, c).await?;
+    let (known, waiting, own): (bool, i64, i64) = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM croffle.channel_inbox \
                         WHERE connection_id = $1 AND room = $2 AND message_id = $3) \
              OR EXISTS (SELECT 1 FROM croffle.channel_inbox \
                         WHERE connection_id = $1 AND digest = $4), \
-                (SELECT count(*) FROM croffle.channel_inbox \
-                 WHERE connection_id = $1 AND message IS NOT NULL)",
+             count(*), count(*) FILTER (WHERE sender = $5) \
+         FROM croffle.channel_inbox WHERE connection_id = $1 AND message IS NOT NULL",
     )
     .bind(&c.id)
     .bind(&m.room)
     .bind(&m.id)
     .bind(digest.as_deref())
+    .bind(&m.sender)
     .fetch_one(&mut *tx)
     .await?;
     if known {
         return Ok(());
     }
-    if waiting >= MAX_WAITING || hook && !within_rate(&mut *tx, c).await? {
+    let each = each(c, &m);
+    let place = match class {
+        Class::Background => false,
+        Class::Spare => waiting < MAX_WAITING / 2 && (each == 0 || own < each),
+        Class::Addressed => waiting < MAX_WAITING && (each == 0 || own < 2 * each),
+    };
+    let admitted = place && (!hook || within_rate(&mut *tx, c, &m).await?);
+    if !admitted && class != Class::Background {
         tracing::warn!(connection = c.id, "channel message over the limit");
-        return if hook { Err(Fault::Limited) } else { Ok(()) };
+        if hook {
+            return Err(Fault::Limited);
+        }
     }
     sqlx::query(
         "INSERT INTO croffle.channel_inbox \
-             (connection_id, room, message_id, digest, message, counted_at) \
-         VALUES ($1, $2, $3, $4, $5, CASE WHEN $6 THEN now() END)",
+             (connection_id, room, message_id, sender, digest, message, counted_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7 THEN now() END)",
     )
     .bind(&c.id)
     .bind(&m.room)
     .bind(&m.id)
+    .bind(&m.sender)
     .bind(digest.as_deref())
-    .bind(Json(&m))
+    .bind(admitted.then_some(Json(&m)))
     .bind(hook)
     .execute(&mut *tx)
     .await?;
+    if !admitted {
+        conversation::ambient(&mut tx, c, &m).await?;
+    }
     tx.commit().await?;
-    if let Some(live) = live().get(&c.id) {
+    if admitted && let Some(live) = live().get(&c.id) {
         live.wake.notify_one();
     }
     Ok(())
 }
 
-/// Whether `c` may answer another message this minute.
-async fn within_rate(db: impl sqlx::PgExecutor<'_>, c: &Connection) -> Result<bool, Fault> {
+/// A transaction of [`registry::pin`] that is the only one to accept
+/// something for `c`.
+async fn lock(pool: &PgPool, c: &Connection) -> Result<Transaction<'static, Postgres>, Fault> {
+    let mut tx = registry::pin(pool, c).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('channel_inbox ' || $1, 0))")
+        .bind(&c.id)
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+/// Waits for [`Live::moving`] of `c`. Take it before any transaction.
+async fn moving(c: &Connection) -> OwnedMutexGuard<()> {
+    let lock = live()
+        .get(&c.id)
+        .map(|live| Arc::clone(&live.moving))
+        .unwrap_or_default();
+    lock.lock_owned().await
+}
+
+/// How the chat message `m` may wait.
+async fn classify(pool: &PgPool, c: &Connection, m: &Incoming) -> Result<Class, Fault> {
+    let person = !m.automated();
+    // Before the decision, which sees what an answer that ends in between
+    // has changed.
+    let awaited = person && !m.dm && awaited(pool, c, m).await?;
+    let decision = policy::decide(pool, c, m, true).await?;
+    Ok(match (decision.action.as_str(), decision.reason.as_str()) {
+        ("respond", "dm" | "mention" | "reply") if person => Class::Addressed,
+        ("respond", _) | (_, "receive_only") => Class::Spare,
+        (_, "other_bot") if awaited => Class::Spare,
+        (_, "unmatched") if awaited && policy::may_follow(c, m) => Class::Spare,
+        _ => Class::Background,
+    })
+}
+
+/// Whether `c` still has to answer a message after which it may hold the
+/// conversation `m` is part of, so that `m` may follow.
+async fn awaited(pool: &PgPool, c: &Connection, m: &Incoming) -> Result<bool, Fault> {
+    let rules = c.config.rules_for(&m.room);
+    let leads = |before: &Incoming| {
+        before.room == m.room
+            && (!rules.initiator_only || before.sender == m.sender)
+            && match &m.thread {
+                None => before.thread.is_none() || rules.reply == "channel",
+                // The answer may open the thread on the message itself.
+                Some(thread) => before.thread.as_ref() == Some(thread) || before.id == *thread,
+            }
+    };
+    let waiting: Vec<Json<Value>> = sqlx::query_scalar(
+        "SELECT message - 'text' FROM croffle.channel_inbox \
+         WHERE connection_id = $1 AND room = $2 AND message IS NOT NULL",
+    )
+    .bind(&c.id)
+    .bind(&m.room)
+    .fetch_all(pool)
+    .await?;
+    // A message is being answered before it stops waiting, so in this order
+    // it is not missed.
+    Ok(waiting
+        .iter()
+        .any(|Json(before)| Incoming::deserialize(before).is_ok_and(|before| leads(&before)))
+        || live()
+            .get(&c.id)
+            .and_then(|live| live.answering.as_deref())
+            .is_some_and(leads))
+}
+
+/// Applies the edit `m` to the message of the same sender accepted before,
+/// waiting or not; any other edit is ignored. A message that would need an
+/// answer only because of the edit gets none and becomes background.
+async fn revise(state: &AppState, c: &Connection, m: &Incoming) -> Result<(), Fault> {
+    let pool = &state.pool;
+    let _moving = moving(c).await;
+    let known: Option<(i64, Option<Json<Value>>)> = sqlx::query_as(
+        "SELECT position, message FROM croffle.channel_inbox \
+         WHERE connection_id = $1 AND room = $2 AND message_id = $3 AND sender = $4",
+    )
+    .bind(&c.id)
+    .bind(&m.room)
+    .bind(&m.id)
+    .bind(&m.sender)
+    .fetch_optional(pool)
+    .await?;
+    let Some((position, waiting)) = known else {
+        return Ok(());
+    };
+    let revised = if let Some(Json(waiting)) = waiting {
+        let Ok(original) = serde_json::from_value::<Incoming>(waiting) else {
+            return Ok(());
+        };
+        if (
+            &original.thread,
+            original.dm,
+            original.bot,
+            original.webhook,
+        ) != (&m.thread, m.dm, m.bot, m.webhook)
+        {
+            return Ok(());
+        }
+        let before = triggered(pool, c, &original).await?;
+        let revised = Incoming {
+            text: m.text.clone(),
+            ..original
+        };
+        let keep = before || !triggered(pool, c, &revised).await?;
+        Some((revised, keep))
+    } else {
+        None
+    };
+
+    let mut tx = lock(pool, c).await?;
+    if let Some((revised, keep)) = &revised {
+        // Not one that waited too long and was dropped since.
+        let waits = sqlx::query(
+            "UPDATE croffle.channel_inbox SET message = $2 \
+             WHERE position = $1 AND message IS NOT NULL",
+        )
+        .bind(position)
+        .bind(keep.then_some(Json(revised)))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            == 1;
+        if waits && !keep {
+            conversation::ambient(&mut tx, c, revised).await?;
+        }
+    } else {
+        conversation::ambient(&mut tx, c, m).await?;
+    }
+    Ok(tx.commit().await?)
+}
+
+/// Whether `m` has a trigger of its own, and does not only follow.
+async fn triggered(pool: &PgPool, c: &Connection, m: &Incoming) -> Result<bool, Fault> {
+    let decision = policy::decide(pool, c, m, true).await?;
+    Ok(decision.reason == "receive_only"
+        || decision.action == "respond" && decision.reason != "follow")
+}
+
+/// Most answers a minute to the sender of `m`; 0 has no limit.
+fn each(c: &Connection, m: &Incoming) -> i64 {
+    i64::from(match c.config.user_rate {
+        0 if m.automated() => BOT_RATE,
+        rate => rate,
+    })
+}
+
+/// Whether `c` may answer another message this minute, and one of the
+/// sender of `m`. Bots are answered only while less than half of the rate
+/// is used, so people always have the rest.
+async fn within_rate(
+    db: impl sqlx::PgExecutor<'_>,
+    c: &Connection,
+    m: &Incoming,
+) -> Result<bool, Fault> {
+    let rate = if m.automated() {
+        c.config.rate.div_ceil(2)
+    } else {
+        c.config.rate
+    };
     Ok(sqlx::query_scalar(
-        "SELECT count(*) < $2 FROM croffle.channel_inbox \
+        "SELECT count(*) < $2 AND ($4 = 0 OR count(*) FILTER (WHERE sender = $3) < $4) \
+         FROM croffle.channel_inbox \
          WHERE connection_id = $1 AND counted_at > now() - interval '1 minute'",
     )
     .bind(&c.id)
-    .bind(i64::from(c.config.rate))
+    .bind(i64::from(rate))
+    .bind(&m.sender)
+    .bind(each(c, m))
     .fetch_one(db)
     .await?)
 }
@@ -436,14 +676,16 @@ async fn prune(pool: &PgPool, c: &Connection) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Takes the oldest waiting message of `c` and processes it to its end;
-/// `false` when none may be taken now.
+/// Takes the oldest waiting message of `c` and processes it to its end; one
+/// that gets no answer becomes background as it is taken. `false` when none
+/// may be taken now.
 async fn next(state: &AppState, c: &Connection) -> Result<bool, Fault> {
     // A draining engine leaves its messages to the one that replaces it.
     let Ok(_pass) = state.drain().automatic() else {
         return Ok(false);
     };
     registry::current(&state.pool, c).await?;
+    let moving = moving(c).await;
     let waiting: Option<(i64, Json<Value>)> = sqlx::query_as(
         "SELECT position, message FROM croffle.channel_inbox \
          WHERE connection_id = $1 AND message IS NOT NULL \
@@ -458,44 +700,53 @@ async fn next(state: &AppState, c: &Connection) -> Result<bool, Fault> {
         return Ok(false);
     };
     // The connection may have changed since the message was accepted.
-    let mut message = serde_json::from_value::<Incoming>(message)
+    let message = serde_json::from_value::<Incoming>(message)
         .ok()
-        .filter(|m| policy::refusal(c, m).is_none());
-    let mut counted = false;
+        .filter(|m| policy::refusal(c, m).is_none())
+        .map(Arc::new);
+    let (mut counted, mut process) = (false, true);
     // Only what would be answered counts, so talk in a busy room does not
     // use up the rate. A webhook was counted when it was accepted.
     if c.config.provider != "incoming"
         && let Some(m) = &message
     {
-        counted = match policy::decide(&state.pool, c, m, true).await {
-            Ok(decision) => decision.action == "respond",
-            Err(Fault::Unavailable) => return Err(Fault::Unavailable),
-            Err(_) => false,
-        };
-        if counted && !within_rate(&state.pool, c).await? {
+        let decision = policy::decide(&state.pool, c, m, true).await?;
+        counted = decision.action == "respond";
+        if counted && !within_rate(&state.pool, c, m).await? {
             tracing::warn!(connection = c.id, "channel message over the limit");
             counted = false;
-            message = None;
         }
+        process = counted || decision.reason == "receive_only";
     }
+    // Before the claim, as [`awaited`] looks here after the inbox.
+    let _answering = message
+        .as_ref()
+        .filter(|_| counted)
+        .map(|m| Answering::start(&c.id, Arc::clone(m)));
     // A message accepted since a change is for the worker that follows.
+    let mut tx = registry::pin(&state.pool, c).await?;
     let claimed = sqlx::query(
         "UPDATE croffle.channel_inbox \
          SET message = NULL, counted_at = CASE WHEN $2 THEN now() ELSE counted_at END \
-         WHERE position = $1 AND message IS NOT NULL AND EXISTS ( \
-             SELECT 1 FROM croffle.channel_connections WHERE id = $3 AND revision = $4)",
+         WHERE position = $1 AND message IS NOT NULL",
     )
     .bind(position)
     .bind(counted)
-    .bind(&c.id)
-    .bind(c.revision)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected()
         == 1;
     if claimed
+        && !process
         && let Some(m) = &message
-        && let Err(fault) = conversation::process(state, c, m).await
+    {
+        conversation::ambient(&mut tx, c, m).await?;
+    }
+    tx.commit().await?;
+    if claimed
+        && process
+        && let Some(m) = &message
+        && let Err(fault) = conversation::process(state, c, m, moving).await
     {
         tracing::warn!(connection = c.id, fault = %fault, "channel message not processed");
     }
@@ -536,13 +787,24 @@ mod tests {
         )
     }
 
+    /// One that mentions the bot.
     fn message(id: &str, text: &str) -> Incoming {
         Incoming {
             id: id.to_owned(),
             room: ROOM.to_owned(),
             sender: USER.to_owned(),
             text: text.to_owned(),
+            mentioned: true,
             ..Incoming::default()
+        }
+    }
+
+    /// One that needs no answer by itself.
+    fn chatter(id: &str, thread: Option<&str>) -> Incoming {
+        Incoming {
+            thread: thread.map(str::to_owned),
+            mentioned: false,
+            ..message(id, "by the way")
         }
     }
 
@@ -550,6 +812,7 @@ mod tests {
         Incoming {
             room: "hook".to_owned(),
             sender: "webhook".to_owned(),
+            mentioned: false,
             ..message(id, text)
         }
     }
@@ -598,6 +861,53 @@ mod tests {
 
     fn row(id: &str, text: Option<&str>) -> (String, Option<String>) {
         (id.to_owned(), text.map(str::to_owned))
+    }
+
+    /// The IDs of the waiting messages, in order.
+    async fn waiting(db: &Database) -> Vec<String> {
+        rows(db)
+            .await
+            .into_iter()
+            .filter_map(|(id, text)| text.map(|_| id))
+            .collect()
+    }
+
+    /// The ID and text of everything kept as background.
+    async fn background(db: &Database) -> Vec<(String, String)> {
+        sqlx::query_as(
+            "SELECT message_id, text FROM croffle.channel_history \
+             WHERE conversation_id IS NULL ORDER BY id",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .expect("history")
+    }
+
+    /// Lets `count` messages of others wait for `c`.
+    async fn fill(db: &Database, c: &Connection, count: i64) {
+        sqlx::query(
+            "INSERT INTO croffle.channel_inbox (connection_id, room, message_id, sender, message) \
+             SELECT $1, 'C0BUSY', 'fill' || n, 'U0BUSY', \
+                 jsonb_build_object('id', 'fill' || n, 'room', 'C0BUSY', 'sender', 'U0BUSY') \
+             FROM generate_series(1, $2) n",
+        )
+        .bind(&c.id)
+        .bind(count)
+        .execute(&db.pool)
+        .await
+        .expect("fill the inbox");
+    }
+
+    /// Counts an answer to the message `id` now.
+    async fn answered(db: &Database, id: &str) {
+        sqlx::query(
+            "UPDATE croffle.channel_inbox SET message = NULL, counted_at = now() \
+             WHERE message_id = $1",
+        )
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .expect("answer");
     }
 
     #[test]
@@ -788,19 +1098,10 @@ mod tests {
         c.config.rate = 1;
         store(&db, &mut c).await;
         for id in ["1", "2"] {
-            let m = Incoming {
-                mentioned: true,
-                ..message(id, "hello")
-            };
+            let m = message(id, "hello");
             accept(&state, &c, m).await.expect("accept");
         }
-        sqlx::query(
-            "UPDATE croffle.channel_inbox SET message = NULL, counted_at = now() \
-             WHERE message_id = '1'",
-        )
-        .execute(&db.pool)
-        .await
-        .expect("answer the first");
+        answered(&db, "1").await;
         assert_eq!(next(&state, &c).await, Ok(true));
         assert_eq!(rows(&db).await, [row("1", None), row("2", None)]);
         let counted: i64 =
@@ -809,6 +1110,319 @@ mod tests {
                 .await
                 .expect("count");
         assert_eq!(counted, 1);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn talk_in_a_busy_room_leaves_the_places_to_questions() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = slack('a');
+        c.config.rules.retention = 3600;
+        store(&db, &mut c).await;
+        for n in 0..MAX_WAITING + 5 {
+            let m = chatter(&format!("talk{n}"), None);
+            accept(&state, &c, m).await.expect("accept");
+        }
+        accept(&state, &c, message("question", "help"))
+            .await
+            .expect("accept");
+        assert_eq!(waiting(&db).await, ["question"]);
+        let kept = background(&db).await;
+        assert_eq!(
+            kept.last().map(|(id, _)| id.as_str()),
+            Some("talk104"),
+            "the newest talk is there before any answer"
+        );
+
+        // Delivered again, it is not another message.
+        accept(&state, &c, chatter("talk104", None))
+            .await
+            .expect("accept");
+        assert_eq!(background(&db).await, kept);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn what_may_follow_an_open_answer_waits_for_it() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = slack('b');
+        c.config.rules.threads = "after_mention".to_owned();
+        c.config.rules.reply = "thread".to_owned();
+        c.config.rules.retention = 3600;
+        store(&db, &mut c).await;
+        open(&c);
+
+        accept(&state, &c, message("10.1", "help"))
+            .await
+            .expect("accept");
+        // In the thread the answer will open, in another one, in the room.
+        for (id, thread) in [
+            ("10.2", Some("10.1")),
+            ("10.3", Some("9.1")),
+            ("10.4", None),
+        ] {
+            accept(&state, &c, chatter(id, thread))
+                .await
+                .expect("accept");
+        }
+        assert_eq!(waiting(&db).await, ["10.1", "10.2"]);
+
+        // The same once the first is being answered.
+        sqlx::query("UPDATE croffle.channel_inbox SET message = NULL")
+            .execute(&db.pool)
+            .await
+            .expect("claim");
+        let answering = Answering::start(&c.id, Arc::new(message("10.1", "help")));
+        accept(&state, &c, chatter("10.5", Some("10.1")))
+            .await
+            .expect("accept");
+        assert_eq!(waiting(&db).await, ["10.5"]);
+        drop(answering);
+        answered(&db, "10.5").await;
+        // Nothing holds the thread: that answer failed.
+        accept(&state, &c, chatter("10.6", Some("10.1")))
+            .await
+            .expect("accept");
+        assert!(waiting(&db).await.is_empty());
+
+        // Too many of them leave the rest of the places to questions.
+        accept(&state, &c, message("11.1", "help"))
+            .await
+            .expect("accept");
+        fill(&db, &c, MAX_WAITING / 2).await;
+        accept(&state, &c, chatter("11.2", Some("11.1")))
+            .await
+            .expect("accept");
+        accept(&state, &c, message("11.3", "help"))
+            .await
+            .expect("accept");
+        let waiting = waiting(&db).await;
+        assert!(!waiting.contains(&"11.2".to_owned()));
+        assert!(waiting.contains(&"11.3".to_owned()));
+        let kept = background(&db).await;
+        assert!(kept.iter().any(|(id, _)| id == "11.2"), "still background");
+        live().remove(&c.id);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn one_user_cannot_use_up_the_rate_or_the_places() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = slack('c');
+        c.config.rate = 3;
+        c.config.user_rate = 1;
+        c.config.users.push("U0OTHER".to_owned());
+        store(&db, &mut c).await;
+        let other = |id: &str| Incoming {
+            sender: "U0OTHER".to_owned(),
+            ..message(id, "hello")
+        };
+        for m in [
+            message("1", "hello"),
+            message("2", "hello"),
+            message("3", "hello"),
+            other("4"),
+        ] {
+            accept(&state, &c, m).await.expect("accept");
+        }
+        assert_eq!(waiting(&db).await, ["1", "2", "4"]);
+
+        answered(&db, "1").await;
+        assert_eq!(next(&state, &c).await, Ok(true));
+        assert_eq!(waiting(&db).await, ["4"], "the second is over the limit");
+        let within = within_rate(&db.pool, &c, &other("4")).await;
+        assert_eq!(within, Ok(true), "a dropped one costs nobody anything");
+        answered(&db, "4").await;
+        let within = within_rate(&db.pool, &c, &other("5")).await;
+        assert_eq!(within, Ok(false));
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn bots_leave_half_of_everything_to_people() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = slack('d');
+        c.config.rate = 4;
+        c.config.users.push("B0ALERT".to_owned());
+        c.config.rules.read_bots = true;
+        c.config.rules.answer_bots = true;
+        store(&db, &mut c).await;
+        let alert = |id: &str| Incoming {
+            sender: "B0ALERT".to_owned(),
+            bot: true,
+            ..message(id, "resolved")
+        };
+        accept(&state, &c, alert("1")).await.expect("accept");
+        accept(&state, &c, alert("2")).await.expect("accept");
+        assert_eq!(waiting(&db).await, ["1", "2"]);
+        for id in ["1", "2"] {
+            let m = alert(id);
+            assert_eq!(within_rate(&db.pool, &c, &m).await, Ok(true));
+            answered(&db, id).await;
+        }
+        assert_eq!(within_rate(&db.pool, &c, &alert("3")).await, Ok(false));
+        let person = message("4", "hello");
+        assert_eq!(within_rate(&db.pool, &c, &person).await, Ok(true));
+
+        fill(&db, &c, MAX_WAITING / 2).await;
+        accept(&state, &c, alert("5")).await.expect("accept");
+        accept(&state, &c, person).await.expect("accept");
+        let waiting = waiting(&db).await;
+        assert!(!waiting.contains(&"5".to_owned()));
+        assert!(waiting.contains(&"4".to_owned()));
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn an_edit_changes_the_message_but_asks_for_nothing() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = slack('e');
+        c.config.users.push("U0OTHER".to_owned());
+        c.config.rules.threads = "after_reply".to_owned();
+        c.config.rules.keywords = vec!["deploy".to_owned()];
+        c.config.rules.retention = 3600;
+        c.config.rules.read_edits = true;
+        store(&db, &mut c).await;
+        let edit = |m: Incoming, text: &str| Incoming {
+            text: text.to_owned(),
+            edited: true,
+            ..m
+        };
+
+        let question = Incoming {
+            thread: Some("1.0".to_owned()),
+            ..message("1.1", "is it down?")
+        };
+        let follow = chatter("1.2", Some("1.0"));
+        let aside = chatter("1.3", None);
+        for m in [&question, &follow, &aside] {
+            accept(&state, &c, m.clone()).await.expect("accept");
+        }
+        assert_eq!(waiting(&db).await, ["1.1", "1.2"]);
+
+        let stranger = Incoming {
+            sender: "U0OTHER".to_owned(),
+            ..question.clone()
+        };
+        let unmentioned = Incoming {
+            mentioned: false,
+            ..question
+        };
+        for m in [
+            edit(stranger, "forged"),
+            edit(chatter("9.9", None), "never seen"),
+            edit(unmentioned, "is it still down?"),
+            edit(follow, "deploy it"),
+            edit(aside, "deploy resolved"),
+        ] {
+            accept(&state, &c, m).await.expect("accept");
+        }
+        assert_eq!(
+            rows(&db).await,
+            [
+                row("1.1", Some("is it still down?")),
+                row("1.2", None),
+                row("1.3", None),
+            ]
+        );
+        let kept = background(&db).await;
+        assert_eq!(kept.len(), 2);
+        assert!(kept.contains(&("1.2".to_owned(), "deploy it".to_owned())));
+        assert!(kept.contains(&("1.3".to_owned(), "deploy resolved".to_owned())));
+
+        // The waiting question is still one that can be answered.
+        let Json(stored): Json<Value> = sqlx::query_scalar(
+            "SELECT message FROM croffle.channel_inbox WHERE message IS NOT NULL",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .expect("question");
+        let question = Incoming::deserialize(stored).expect("message");
+        let decision = policy::decide(&db.pool, &c, &question, true)
+            .await
+            .expect("decide");
+        assert_eq!(decision.reason, "mention");
+        db.drop().await;
+    }
+
+    /// Between its claim and its first record a message neither waits nor is
+    /// part of a conversation, so an edit of it has to wait.
+    #[tokio::test]
+    async fn an_edit_of_a_message_just_taken_is_not_lost() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = slack('0');
+        c.config.rules.read_edits = true;
+        c.config.rules.retention = 3600;
+        store(&db, &mut c).await;
+        open(&c);
+        let question = message("1", "is it down?");
+        accept(&state, &c, question.clone()).await.expect("accept");
+        let moving = moving(&c).await;
+        answered(&db, "1").await;
+
+        let edit = Incoming {
+            text: "resolved".to_owned(),
+            edited: true,
+            ..question.clone()
+        };
+        let mut late = Box::pin(accept(&state, &c, edit));
+        let waited = time::timeout(Duration::from_millis(300), &mut late).await;
+        assert!(waited.is_err(), "the edit did not wait");
+        // Other messages come in meanwhile.
+        accept(&state, &c, message("2", "hello"))
+            .await
+            .expect("accept");
+        assert_eq!(waiting(&db).await, ["2"]);
+
+        let mut tx = registry::pin(&db.pool, &c).await.expect("pin");
+        conversation::ambient(&mut tx, &c, &question)
+            .await
+            .expect("store");
+        tx.commit().await.expect("commit");
+        drop(moving);
+        late.await.expect("edit");
+        assert_eq!(
+            background(&db).await,
+            [("1".to_owned(), "resolved".to_owned())]
+        );
+        live().remove(&c.id);
+        db.drop().await;
+    }
+
+    /// Whoever is blocked while their message waits gets no answer, though
+    /// their role meant nothing when it was accepted.
+    #[tokio::test]
+    async fn a_role_blocked_later_drops_what_its_members_wrote() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = connection(
+            'f',
+            json!({
+                "provider": "discord", "rooms": ["100"], "all_users": true,
+                "rules": { "receive_only": false },
+            }),
+        );
+        store(&db, &mut c).await;
+        for (id, sender, role) in [("1", "7", "70"), ("2", "8", "80")] {
+            let m = Incoming {
+                room: "100".to_owned(),
+                sender: sender.to_owned(),
+                roles: vec![role.to_owned()],
+                ..message(id, "hello")
+            };
+            accept(&state, &c, m).await.expect("accept");
+        }
+        assert_eq!(waiting(&db).await, ["1", "2"]);
+        c.config.blocked_roles.push("70".to_owned());
+        update(&db, &mut c).await;
+        prune(&db.pool, &c).await.expect("prune");
+        assert_eq!(waiting(&db).await, ["2"]);
         db.drop().await;
     }
 

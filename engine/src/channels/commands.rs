@@ -4,18 +4,21 @@
 //! asks for ([`crate::ai::tools`]), which checks the bot's grant and any
 //! approval first, and for the fixed answers and status marks of a
 //! conversation. It refuses a malformed operation, a room the connection
-//! does not name, and credential-shaped text, and rechecks that the
+//! does not allow, and credential-shaped text, and rechecks that the
 //! connection is still enabled at the caller's revision with an active
 //! sponsor before its secrets are read. Nothing is ever resent: an
 //! `Unavailable` answer may follow a message the provider did post.
 //!
 //! `typing`, `stop_typing`, and the drafts serve a running answer only: the
-//! agent's commands do not offer them.
+//! agent's commands do not offer them. Neither do they offer
+//! [`prepare_thread`], which opens the Discord thread of an automatic answer
+//! before there is one.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
 
+use super::policy::Incoming;
 use super::registry::{self, Connection};
 use super::{discord, slack, webhook};
 use crate::{Fault, documents, guard};
@@ -40,6 +43,16 @@ pub(crate) struct Operation {
     pub(crate) emoji: String,
     /// The JSON body of an outgoing webhook.
     pub(crate) payload: Option<Value>,
+    /// `channel` is the direct message being answered. Only the engine sets
+    /// this, from the accepted message: a Discord ID does not tell a direct
+    /// message from a room, and an agent's operation never reaches one.
+    #[serde(skip)]
+    pub(crate) dm: bool,
+    /// The Discord thread of `message` that this `reply` goes to was opened
+    /// by [`prepare_thread`], so it is not started again. Only the engine
+    /// sets this.
+    #[serde(skip)]
+    pub(crate) prepared: bool,
 }
 
 impl Operation {
@@ -50,8 +63,9 @@ impl Operation {
     /// nothing more. `thread` is optional in a chat, except that Slack's
     /// `typing` and `stop_typing` need it. Slack's `draft` takes nothing
     /// more; `finish_draft` and `discard_draft` name the draft as `message`,
-    /// the first with the final `text`. The providers check their own ID and
-    /// emoji formats and text length.
+    /// the first with the final `text`. Only a Discord `reply` in the thread
+    /// of its own message can be `prepared`. The providers check their own ID
+    /// and emoji formats and text length.
     pub(crate) fn validate(&self, provider: &str) -> Result<(), Fault> {
         let (message, text, emoji) = match (provider, self.op.as_str()) {
             ("outgoing", "send") => {
@@ -82,7 +96,12 @@ impl Operation {
             && self.emoji.is_empty() != emoji
             && self.emoji.len() <= MAX_ID_BYTES
             && !self.emoji.contains(char::is_control)
-            && self.payload.is_none();
+            && self.payload.is_none()
+            && (!self.prepared
+                || (provider == "discord"
+                    && self.op == "reply"
+                    && !self.dm
+                    && self.thread.as_ref() == Some(&self.message)));
         valid.then_some(()).ok_or(Fault::Invalid)
     }
 }
@@ -96,14 +115,14 @@ fn id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
 
-/// Whether `c` reaches `op`'s room: one it names or, with direct messages
-/// on, another one for an answer only. The caller answers just messages the
-/// policy accepted, so such a room is the direct message it came from; an
-/// agent's operation never gets here with one.
+/// Whether `c` reaches `op`'s room: one it allows or, with direct messages
+/// on, the direct message an answer goes to. The providers check that the
+/// room really is what `op` calls it.
 fn reaches(c: &Connection, op: &Operation) -> bool {
-    c.config.provider == "outgoing"
-        || c.config.rooms.contains(&op.channel)
-        || (op.op != "send" && c.config.rules_for(&op.channel).dm)
+    if op.dm {
+        return op.op != "send" && c.config.rules.dm;
+    }
+    c.config.provider == "outgoing" || c.config.allows_room(&op.channel)
 }
 
 /// Runs `op` on `c`, as it was when the caller chose it, and answers the
@@ -134,11 +153,270 @@ pub(crate) async fn deliver(
     }
 }
 
+/// Whether the answer to `m` in `thread` opens a Discord thread of its own,
+/// which [`prepare_thread`] does.
+pub(crate) fn opens_thread(c: &Connection, m: &Incoming, thread: Option<&str>) -> bool {
+    c.config.provider == "discord" && !m.dm && m.thread.is_none() && thread == Some(m.id.as_str())
+}
+
+/// Opens the Discord thread on `m` that its answer goes to in `thread`, or
+/// finds it if another answer already did, before anything is written there.
+/// `false`, without any request, where the answer opens no thread: on other
+/// platforms, in direct messages, in existing threads, and in the room.
+/// After an error nothing may be posted; fails as [`deliver`] does.
+pub(crate) async fn prepare_thread(
+    pool: &PgPool,
+    c: &Connection,
+    m: &Incoming,
+    thread: Option<&str>,
+) -> Result<bool, Fault> {
+    if !opens_thread(c, m, thread) {
+        return Ok(false);
+    }
+    if !c.config.allows_room(&m.room) {
+        return Err(Fault::Forbidden);
+    }
+    registry::current(pool, c).await?;
+    let secrets = registry::secrets(c)?;
+    discord::prepare(c, &secrets, &m.room, &m.id, &m.text).await?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, Mutex};
+
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::extract::State;
+    use axum::http::{Method, StatusCode, Uri};
     use serde_json::json;
+    use tokio::net::TcpListener;
+    use url::Url;
 
     use super::*;
+    use crate::channels::registry::Secrets;
+    use crate::channels::testing::Database;
+    use crate::ingress::IngressPolicy;
+
+    /// A Discord with the room 100, which knows the threads started there.
+    #[derive(Default)]
+    struct Guild {
+        threads: Mutex<BTreeSet<String>>,
+        /// Every request but lookups.
+        writes: Mutex<Vec<(String, Value)>>,
+    }
+
+    impl Guild {
+        fn take(&self) -> Vec<(String, Value)> {
+            std::mem::take(&mut *self.writes.lock().expect("writes"))
+        }
+    }
+
+    async fn guild(
+        State(guild): State<Arc<Guild>>,
+        method: Method,
+        uri: Uri,
+        body: Bytes,
+    ) -> (StatusCode, String) {
+        let path: Vec<_> = uri.path().trim_start_matches('/').split('/').collect();
+        let mut threads = guild.threads.lock().expect("threads");
+        let thread = |id: &str| json!({ "id": id, "type": 11, "parent_id": "100" });
+        if method != Method::GET {
+            let body = serde_json::from_slice(&body).unwrap_or_default();
+            let call = (uri.path().to_owned(), body);
+            guild.writes.lock().expect("writes").push(call);
+        }
+        let (status, answer) = match path[..] {
+            ["channels", "100"] => (StatusCode::OK, json!({ "id": "100", "type": 0 })),
+            ["channels", id] if threads.contains(id) => (StatusCode::OK, thread(id)),
+            ["channels", "100", "messages", id, "threads"] => {
+                if threads.insert(id.to_owned()) {
+                    (StatusCode::CREATED, thread(id))
+                } else {
+                    (StatusCode::BAD_REQUEST, json!({ "code": 160_004 }))
+                }
+            }
+            ["channels", _, "messages"] => (StatusCode::OK, json!({ "id": "400" })),
+            _ => (StatusCode::NOT_FOUND, Value::Null),
+        };
+        (status, answer.to_string())
+    }
+
+    fn asked() -> Incoming {
+        Incoming {
+            id: "201".to_owned(),
+            room: "100".to_owned(),
+            sender: "7".to_owned(),
+            text: "<@900> Is the site down?".to_owned(),
+            ..Incoming::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn only_an_answer_that_opens_a_discord_thread_prepares_one() {
+        // Neither this database nor any platform can be reached.
+        let pool = PgPool::connect_lazy("postgres://croffle@127.0.0.1:1/croffle").expect("lazy");
+        let connection = |provider: &str| Connection {
+            id: "0".repeat(32),
+            revision: 1,
+            sponsor: 1,
+            identity: "900".to_owned(),
+            generation: String::new(),
+            config: serde_json::from_value(json!({ "provider": provider, "rooms": ["100"] }))
+                .expect("a configuration"),
+        };
+        let discord = connection("discord");
+        let m = asked();
+        let within = Incoming {
+            thread: Some("300".to_owned()),
+            ..m.clone()
+        };
+        let post = Incoming {
+            thread: Some(m.id.clone()),
+            ..m.clone()
+        };
+        let direct = Incoming {
+            dm: true,
+            ..m.clone()
+        };
+        for (c, m, thread) in [
+            (&discord, &m, None),
+            (&discord, &m, Some("300")),
+            (&discord, &within, Some("300")),
+            (&discord, &post, Some("201")),
+            (&discord, &direct, Some("201")),
+            (&connection("slack"), &m, Some("201")),
+        ] {
+            assert_eq!(prepare_thread(&pool, c, m, thread).await, Ok(false));
+        }
+        let elsewhere = Incoming {
+            room: "101".to_owned(),
+            ..m
+        };
+        assert_eq!(
+            prepare_thread(&pool, &discord, &elsewhere, Some("201")).await,
+            Err(Fault::Forbidden)
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_at_the_same_time_share_one_prepared_thread() {
+        let db = Database::create().await;
+        let sponsor = db.pair().await;
+        let owner: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.bots (name, created_by) VALUES ('owner', $1) RETURNING id",
+        )
+        .bind(sponsor)
+        .fetch_one(&db.pool)
+        .await
+        .expect("add a bot");
+        let connect = async |name: &str, identity: &str| {
+            let config = serde_json::from_value(json!({
+                "name": name, "provider": "discord", "owner": owner, "enabled": true,
+                "rooms": ["100"], "users": ["7"],
+            }))
+            .expect("a configuration");
+            let secrets = Secrets {
+                token: "not-a-real-token".to_owned(),
+                app_token: String::new(),
+            };
+            registry::insert(&db.pool, sponsor, config, secrets, identity)
+                .await
+                .expect("add a connection")
+        };
+        let first = connect("First", "900").await;
+        let second = connect("Second", "901").await;
+
+        let discord = Arc::new(Guild::default());
+        let app = Router::new()
+            .fallback(guild)
+            .with_state(Arc::clone(&discord));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        tokio::spawn(crate::server::serve(
+            listener,
+            app,
+            IngressPolicy::default(),
+            std::future::pending(),
+        ));
+        let api = Url::parse(&format!("http://{address}")).expect("URL");
+
+        let m = asked();
+        let prepare = |c| {
+            let prepared = prepare_thread(&db.pool, c, &m, Some("201"));
+            discord::TEST_API.scope(api.clone(), prepared)
+        };
+        let both = tokio::join!(prepare(&first), prepare(&second));
+        assert_eq!(both, (Ok(true), Ok(true)));
+        let start = (
+            "/channels/100/messages/201/threads".to_owned(),
+            json!({ "name": "Is the site down?" }),
+        );
+        assert_eq!(discord.take(), [start.clone(), start]);
+
+        let reply = Operation {
+            op: "reply".to_owned(),
+            channel: "100".to_owned(),
+            message: "201".to_owned(),
+            thread: Some("201".to_owned()),
+            text: "No".to_owned(),
+            prepared: true,
+            ..Operation::default()
+        };
+        for c in [&first, &second] {
+            let sent = discord::TEST_API.scope(api.clone(), deliver(&db.pool, c, &reply));
+            assert_eq!(sent.await, Ok("400".to_owned()));
+        }
+        let calls = discord.take();
+        assert_eq!(calls.len(), 2);
+        for (path, body) in calls {
+            assert_eq!(path, "/channels/201/messages");
+            assert!(body["message_reference"].is_null());
+        }
+
+        // Changed since the message was accepted.
+        sqlx::query("UPDATE croffle.channel_connections SET revision = revision + 1")
+            .execute(&db.pool)
+            .await
+            .expect("change the connections");
+        assert_eq!(prepare(&first).await, Err(Fault::Conflict));
+        assert!(discord.take().is_empty());
+        db.drop().await;
+    }
+
+    #[test]
+    fn only_the_engine_marks_a_reply_in_its_own_thread_as_prepared() {
+        let own = Operation {
+            op: "reply".to_owned(),
+            channel: "100".to_owned(),
+            message: "201".to_owned(),
+            thread: Some("201".to_owned()),
+            text: "hi".to_owned(),
+            prepared: true,
+            ..Operation::default()
+        };
+        assert!(own.validate("discord").is_ok());
+        assert!(own.validate("slack").is_err());
+        for thread in [None, Some("300".to_owned())] {
+            let other = Operation {
+                thread,
+                ..own.clone()
+            };
+            assert!(other.validate("discord").is_err());
+        }
+        let direct = Operation {
+            dm: true,
+            ..own.clone()
+        };
+        assert!(direct.validate("discord").is_err());
+
+        let mut claimed = serde_json::to_value(&own).expect("JSON");
+        assert!(claimed.get("prepared").is_none());
+        claimed["prepared"] = json!(true);
+        assert!(serde_json::from_value::<Operation>(claimed).is_err());
+    }
 
     fn valid(provider: &str, op: Value) -> bool {
         serde_json::from_value::<Operation>(op).is_ok_and(|op| op.validate(provider).is_ok())
@@ -184,6 +462,41 @@ mod tests {
             "outgoing",
             json!({"op": "send", "channel": "https", "payload": {"a": 1}})
         ));
+    }
+
+    #[test]
+    fn only_an_answer_reaches_a_direct_message() {
+        let mut c = Connection {
+            id: "0".repeat(32),
+            revision: 1,
+            sponsor: 1,
+            identity: "90".to_owned(),
+            generation: String::new(),
+            config: serde_json::from_value(json!({
+                "provider": "discord", "all_rooms": true, "blocked_rooms": ["10"],
+                "rules": {"dm": true},
+            }))
+            .expect("a configuration"),
+        };
+        let op = |op: &str, channel: &str, dm: bool| Operation {
+            op: op.to_owned(),
+            channel: channel.to_owned(),
+            dm,
+            ..Operation::default()
+        };
+        for name in ["send", "reply", "react", "typing"] {
+            assert!(reaches(&c, &op(name, "20", false)), "{name}");
+            // Direct messages being on opens no blocked room.
+            assert!(!reaches(&c, &op(name, "10", false)), "{name}");
+            assert_eq!(reaches(&c, &op(name, "30", true)), name != "send", "{name}");
+        }
+        c.config.rules.dm = false;
+        assert!(!reaches(&c, &op("reply", "30", true)));
+
+        // An agent cannot claim that it answers one.
+        let claimed =
+            json!({"op": "reply", "channel": "30", "message": "1", "text": "hi", "dm": true});
+        assert!(serde_json::from_value::<Operation>(claimed).is_err());
     }
 
     #[test]

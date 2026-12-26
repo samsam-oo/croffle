@@ -21,6 +21,9 @@
   below, namely the names, fields, defaults, limits, storage, routes, the
   isolated reply run, and the signature format. The owner said to start
   building; that accepts none of these details.
+- The `read` grant for managed `recent` is superseded by
+  [0128](0128-answering-bot-reads-stored-channel-messages.md) (proposed);
+  other grants and platform `history` are unchanged.
 - Supersedes, in part, for the connections described here only:
   - [0019](0019-m5-channels-hosted-push-and-telemetry.md) item 2 (one
     room per platform), item 3 (a channel message never reaches the AI),
@@ -48,6 +51,10 @@
   [0084](0084-integration-and-channel-credentials-over-http.md)
   (proposed, owner-directed), only for where item 10 lets secrets be
   entered: plain HTTP is no longer refused. The text below is unchanged.
+- Amended in part by:
+  [0104](0104-the-ai-manages-croffle-itself.md)
+  (proposed), in item 10: secrets can also be typed in the approval card
+  of a request the AI made. The text below is unchanged.
 - Superseded in part by:
   [0087](0087-typing-shown-in-channels-and-channel-messages-kept-out-of-the-app.md)
   (proposed, owner-directed): the typing indicator of item 4 is on by
@@ -59,6 +66,25 @@
   (proposed, owner-directed): the owner bot of item 1 can be changed,
   except for outgoing webhooks, and the run of item 5 can be given MEMORY
   and USER where the user turns that on. The text below is unchanged.
+- Superseded in part by:
+  [0097](0097-open-defaults-and-live-context-in-channels.md) (proposed,
+  owner-directed), for new Discord and Slack connections: they start open
+  to all channels and people instead of closed (item 2) and with other
+  defaults (item 3). Where turned on, messages of other bots and what
+  arrives during a run count too (items 2, 5, and 6). For existing ones as
+  well, a reply to the bot is answered in a thread that goes on after a
+  mention (item 3). The text below is unchanged.
+- Superseded in part by:
+  [0106](0106-progress-in-slack-and-early-threads-in-discord.md)
+  (proposed): on Discord a new thread is opened when the message is
+  accepted, not by the answer (item 4), and an answer in Slack may read its
+  own conversation again, as its only tool (item 5). The text below is
+  unchanged.
+- Amended in part by:
+  [0115](0115-read-older-discord-and-slack-messages.md) (proposed): one
+  more grant, `history` (item 2), five more operations of `/discord` and
+  `/slack` (item 7), and, where turned on, the same reads for an answer in
+  its own conversation (item 5). The text below is unchanged.
 
 ## Context
 

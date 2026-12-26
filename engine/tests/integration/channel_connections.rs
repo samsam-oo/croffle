@@ -15,12 +15,12 @@ use std::time::Duration;
 
 use aws_lc_rs::hmac;
 use croffle_engine::auth::Kind;
-use croffle_engine::{ai, secrets};
+use croffle_engine::{ai, db, secrets};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::mcp::{bot, pair};
-use crate::support::{self, Harness, RawResponse};
+use crate::support::{self, Harness, RawResponse, TestDb};
 
 const CHANNELS: &str = "/api/channels";
 const JSON: &str = "Content-Type: application/json";
@@ -262,17 +262,26 @@ async fn another_bot_takes_over_a_chat_connection_without_its_token() {
     let next = bot(&pool, device, "next").await;
     let id = store_discord(&pool, device, owner).await;
     let private = |config: &Value| {
-        [&config["rules"], &config["overrides"][QUIET_ROOM]]
-            .map(|rules| (rules["memory"].clone(), rules["user_profile"].clone()))
+        [&config["rules"], &config["overrides"][QUIET_ROOM]].map(|rules| {
+            ["memory", "user_profile", "platform_history", "app_tools"]
+                .map(|field| rules[field].clone())
+        })
     };
     let save = |revision: i64, config: &Value| json!({ "op": "save", "id": id, "revision": revision, "config": config });
 
     let mut config = list(&harness, &key).await["connections"][0]["config"].clone();
-    let off = (json!(false), json!(false));
+    let off = [json!(false), json!(false), json!(false), json!(false)];
     assert_eq!(private(&config), [off.clone(), off.clone()], "by default");
     config["rules"]["memory"] = json!(true);
+    config["rules"]["platform_history"] = json!(true);
+    config["rules"]["app_tools"] = json!(true);
     config["overrides"][QUIET_ROOM]["user_profile"] = json!(true);
-    config["grants"] = json!([{ "bot": owner, "send": true, "react": false, "read": false }]);
+    config["overrides"][QUIET_ROOM]["app_tools"] = json!(true);
+    config["overrides"][QUIET_ROOM]["memory_scope"] = json!("selected");
+    config["overrides"][QUIET_ROOM]["memory_users"] = json!([USER]);
+    config["grants"] = json!([
+        { "bot": owner, "send": true, "react": false, "history": true },
+    ]);
     let saved = parsed(&post(&harness, &key, &save(1, &config)).await);
     assert_eq!(saved["connections"][0]["config"], config, "each on its own");
 
@@ -302,9 +311,9 @@ async fn another_bot_takes_over_a_chat_connection_without_its_token() {
 
     let answer = parsed(&post(&harness, &key, &save(2, &moved)).await);
     let stored = &answer["connections"][0];
-    moved["rules"]["memory"] = json!(false);
-    moved["overrides"][QUIET_ROOM]["user_profile"] = json!(false);
-    assert_eq!(private(&moved), [off.clone(), off]);
+    // Notes stay on or off as set, with whom they are for; only the
+    // platform's history goes off.
+    moved["rules"]["platform_history"] = json!(false);
     assert_eq!(stored["config"], moved);
     assert_eq!(
         (&stored["id"], &stored["revision"], &stored["identity"]),
@@ -535,6 +544,222 @@ async fn secrets_are_saved_and_replaced_over_plain_http() {
         assert_secret_free(text);
     }
     harness.finish().await;
+}
+
+/// Migration 0073 removes legacy read grants without changing any other
+/// grant permissions, array order, or valid outgoing webhook grants.
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_channel_grants_upgrade_without_losing_other_permissions() {
+    let database = TestDb::create().await;
+    let pool = database.pool().await;
+    db::migrator()
+        .run_to(72, &pool)
+        .await
+        .expect("migrate before channel grant change");
+    let sponsor: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.devices (kind, key_hash) VALUES ('device', $1) RETURNING id",
+    )
+    .bind(vec![9_u8; 32])
+    .fetch_one(&pool)
+    .await
+    .expect("insert a device");
+    let discord = json!({
+        "provider": "discord",
+        "grants": [
+            { "bot": 1, "read": true, "send": false, "react": false, "history": false },
+            { "bot": 2, "read": false, "send": true, "react": false, "history": true },
+            { "bot": 3, "read": true, "send": true, "react": false, "history": false },
+        ],
+    });
+    let webhook = json!({
+        "provider": "outgoing",
+        "grants": [{
+            "bot": 4, "send": true, "react": false, "read": false, "history": false,
+        }],
+    });
+    for (id, identity, generation, config) in [
+        ("a".repeat(32), "100", "c".repeat(64), discord),
+        ("b".repeat(32), "", "d".repeat(64), webhook.clone()),
+    ] {
+        sqlx::query(
+            "INSERT INTO croffle.channel_connections (id, sponsor, identity, generation, config) \
+             VALUES ($1, $2, $3, $4, $5::jsonb)",
+        )
+        .bind(id)
+        .bind(sponsor)
+        .bind(identity)
+        .bind(generation)
+        .bind(config.to_string())
+        .execute(&pool)
+        .await
+        .expect("insert a legacy channel connection");
+    }
+
+    db::migrator()
+        .run_to(73, &pool)
+        .await
+        .expect("remove legacy read grants");
+
+    let configs: Vec<(String, serde_json::Value)> =
+        sqlx::query_as("SELECT id, config FROM croffle.channel_connections ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("read upgraded connections");
+    assert_eq!(
+        configs,
+        [
+            (
+                "a".repeat(32),
+                json!({
+                    "provider": "discord",
+                    "grants": [
+                        { "bot": 2, "send": true, "react": false, "history": true },
+                        { "bot": 3, "send": true, "react": false, "history": false },
+                    ],
+                })
+            ),
+            (
+                "b".repeat(32),
+                json!({
+                    "provider": "outgoing",
+                    "grants": [{
+                        "bot": 4, "send": true, "react": false, "history": false,
+                    }],
+                })
+            ),
+        ],
+        "only read-only entries are dropped; other grants keep their order and flags"
+    );
+
+    pool.close().await;
+    database.drop_database().await;
+}
+
+/// Migration 0079 turns notes kept to the linked account into notes for that
+/// account by its ID, and for nobody where none was linked, in the rules of
+/// rooms too. No other setting changes, and the links are gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn notes_of_a_linked_account_stay_with_it_after_the_links_go() {
+    let database = TestDb::create().await;
+    let pool = database.pool().await;
+    db::migrator()
+        .run_to(78, &pool)
+        .await
+        .expect("migrate to before the links go");
+    let sponsor: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.devices (kind, key_hash) VALUES ('device', $1) RETURNING id",
+    )
+    .bind(vec![9_u8; 32])
+    .fetch_one(&pool)
+    .await
+    .expect("insert a device");
+    let owner = |users: Value| {
+        json!({
+            "memory": true, "user_profile": false, "memory_scope": "owner",
+            "memory_users": users, "memory_in_rooms": true, "context": 7,
+        })
+    };
+    let selected = |users: Value| {
+        let mut rules = owner(users);
+        rules["memory_scope"] = json!("selected");
+        rules
+    };
+    let all = json!({ "memory": false, "memory_scope": "all" });
+    let chosen = json!({ "memory_scope": "selected", "memory_users": ["8"] });
+    let config = |provider: &str, rules: &Value, overrides: Value| {
+        json!({
+            "provider": provider, "enabled": false, "rules": rules, "overrides": overrides,
+            "grants": [{ "bot": 1, "send": true, "react": false, "history": false }],
+        })
+    };
+    // The linked account, the stored configuration, and what becomes of it.
+    let mut bare = config("slack", &owner(json!([])), json!({}));
+    bare.as_object_mut().expect("object").remove("overrides");
+    let mut bare_after = bare.clone();
+    bare_after["rules"] = selected(json!(["U0TESTUSER"]));
+    let open = config("discord", &all, json!({ ROOM: chosen }));
+    let cases = [
+        // Users chosen before the scope was `owner` had no part in it.
+        (
+            Some(USER),
+            config(
+                "discord",
+                &owner(json!(["8"])),
+                json!({ ROOM: owner(json!([])), QUIET_ROOM: all }),
+            ),
+            config(
+                "discord",
+                &selected(json!([USER])),
+                json!({ ROOM: selected(json!([USER])), QUIET_ROOM: all }),
+            ),
+        ),
+        (
+            None,
+            config("discord", &all, json!({ ROOM: owner(json!(["8"])) })),
+            config("discord", &all, json!({ ROOM: selected(json!([])) })),
+        ),
+        (Some("U0TESTUSER"), bare, bare_after),
+        (Some(USER), open.clone(), open),
+        (
+            None,
+            config("incoming", &owner(json!([])), json!({})),
+            config("incoming", &selected(json!([])), json!({})),
+        ),
+    ];
+    for (n, (linked, before, _)) in ('a'..='e').zip(&cases) {
+        let id = n.to_string().repeat(32);
+        let hook = before["provider"] == "incoming";
+        sqlx::query(
+            "INSERT INTO croffle.channel_connections (id, sponsor, identity, generation, config) \
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(&id)
+        .bind(sponsor)
+        .bind(if hook { String::new() } else { n.to_string() })
+        .bind(n.to_string().repeat(64))
+        .bind(before)
+        .execute(&pool)
+        .await
+        .expect("insert a connection");
+        if let Some(user) = linked {
+            sqlx::query(
+                "INSERT INTO croffle.channel_links (connection_id, user_id) VALUES ($1, $2)",
+            )
+            .bind(&id)
+            .bind(*user)
+            .execute(&pool)
+            .await
+            .expect("link an account");
+        }
+    }
+
+    db::migrator()
+        .run_to(79, &pool)
+        .await
+        .expect("remove the links");
+
+    let stored: Vec<(i64, Value)> =
+        sqlx::query_as("SELECT revision, config FROM croffle.channel_connections ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("read the connections");
+    assert_eq!(stored.len(), cases.len());
+    for ((revision, config), (_, before, after)) in stored.into_iter().zip(cases) {
+        assert_eq!(config, after);
+        // A page that still has the old scope must not save it back.
+        assert_eq!(revision, if before == after { 1 } else { 2 });
+    }
+    let gone: bool = sqlx::query_scalar(
+        "SELECT to_regclass('croffle.channel_links') IS NULL \
+            AND to_regclass('croffle.channel_link_challenges') IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("look for the tables");
+    assert!(gone, "both tables are gone");
+
+    pool.close().await;
+    database.drop_database().await;
 }
 
 fn assert_secret_free(text: &str) {

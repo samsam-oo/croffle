@@ -23,6 +23,23 @@
     item 10: changing the bot removes the messages kept for quoting. The
     recorded events and chats stay.
 - The texts of these ADRs are not rewritten beyond a note.
+- Superseded in part by:
+  [0097](0097-open-defaults-and-live-context-in-channels.md) (proposed,
+  owner-directed): items 1 and 2 describe existing connections only. New
+  ones start with both settings on, but only for the person whose own
+  account was confirmed. The text below is unchanged.
+- Superseded in part by:
+  [0129](0129-open-memory-and-full-context-by-default.md),
+  [0133](0133-explicit-memory-from-channel-turns.md), and
+  [0144](0144-discord-learning-without-account-linking.md) (proposed): both
+  settings are on for everyone the bot answers unless narrowed, the bot may
+  also write its MEMORY from a channel, Discord conversations feed
+  automatic learning, and a change of the bot no longer turns memory and
+  profile off (item 6). The text below is unchanged.
+- Amended in part by:
+  [0115](0115-read-older-discord-and-slack-messages.md) (proposed): a
+  change of the bot also turns `platform_history` off in all rules (item
+  6). The text below is unchanged.
 
 ## Context
 
