@@ -1,10 +1,13 @@
-//! The device key in the operating system's credential store.
+//! The device key in this platform's credential store.
 //!
-//! One entry per engine origin: Secret Service on Linux and the BSDs, the
-//! login keychain on macOS, the data protection keychain on iOS, and the
-//! Credential Manager (local persistence) on Windows. Other platforms
-//! (Android) have no store and every operation fails; there is no fallback
-//! to web storage or files.
+//! One entry per engine origin: Secret Service on Linux and the BSDs,
+//! private files on macOS (see `files`), the data protection keychain on
+//! iOS, and the Credential Manager (local persistence) on Windows. Other
+//! platforms (Android) have no store and every operation fails; there is no
+//! fallback to another store.
+
+#[cfg(any(target_os = "macos", all(unix, test)))]
+mod files;
 
 use std::sync::{Arc, Mutex};
 
@@ -109,15 +112,24 @@ impl KeyStore {
     }
 
     fn entry(&self) -> Result<Entry, KeyError> {
-        entry(&store()?, &self.account).map_err(|_| KeyError::Unavailable)
+        entry(&store()?, SERVICE, &self.account).map_err(|_| KeyError::Unavailable)
     }
+}
+
+/// Tests never touch the credentials of whoever runs them.
+#[cfg(test)]
+pub(crate) fn store() -> Result<Arc<CredentialStore>, KeyError> {
+    static STORE: std::sync::LazyLock<Arc<keyring_core::mock::Store>> =
+        std::sync::LazyLock::new(|| keyring_core::mock::Store::new().expect("mock store"));
+    let store: Arc<CredentialStore> = STORE.clone();
+    Ok(store)
 }
 
 #[cfg(all(
     unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    not(any(target_os = "macos", target_os = "ios", target_os = "android", test))
 ))]
-fn store() -> Result<Arc<CredentialStore>, KeyError> {
+pub(crate) fn store() -> Result<Arc<CredentialStore>, KeyError> {
     use std::collections::HashMap;
     // Give up on a session bus that never answers instead of hanging.
     let config = HashMap::from([("connect-timeout", "5")]);
@@ -127,49 +139,60 @@ fn store() -> Result<Arc<CredentialStore>, KeyError> {
     Ok(store)
 }
 
-#[cfg(target_os = "macos")]
-fn store() -> Result<Arc<CredentialStore>, KeyError> {
-    let store: Arc<CredentialStore> =
-        apple_native_keyring_store::keychain::Store::new().map_err(|_| KeyError::Unavailable)?;
-    Ok(store)
+#[cfg(all(target_os = "macos", not(test)))]
+pub(crate) fn store() -> Result<Arc<CredentialStore>, KeyError> {
+    let home = std::env::home_dir()
+        .filter(|home| home.is_absolute())
+        .ok_or(KeyError::Unavailable)?;
+    Ok(Arc::new(files::Store::new(home)))
 }
 
-#[cfg(target_os = "ios")]
-fn store() -> Result<Arc<CredentialStore>, KeyError> {
+#[cfg(all(target_os = "ios", not(test)))]
+pub(crate) fn store() -> Result<Arc<CredentialStore>, KeyError> {
     let store: Arc<CredentialStore> =
         apple_native_keyring_store::protected::Store::new().map_err(|_| KeyError::Unavailable)?;
     Ok(store)
 }
 
-#[cfg(windows)]
-fn store() -> Result<Arc<CredentialStore>, KeyError> {
+#[cfg(all(windows, not(test)))]
+pub(crate) fn store() -> Result<Arc<CredentialStore>, KeyError> {
     let store: Arc<CredentialStore> =
         windows_native_keyring_store::Store::new().map_err(|_| KeyError::Unavailable)?;
     Ok(store)
 }
 
-#[cfg(not(any(unix, windows)))]
-fn store() -> Result<Arc<CredentialStore>, KeyError> {
+#[cfg(not(any(unix, windows, test)))]
+pub(crate) fn store() -> Result<Arc<CredentialStore>, KeyError> {
     Err(KeyError::Unsupported)
 }
 
-#[cfg(target_os = "android")]
-fn store() -> Result<Arc<CredentialStore>, KeyError> {
+#[cfg(all(target_os = "android", not(test)))]
+pub(crate) fn store() -> Result<Arc<CredentialStore>, KeyError> {
     Err(KeyError::Unsupported)
 }
 
-#[cfg(windows)]
-fn entry(store: &Arc<CredentialStore>, account: &str) -> keyring_core::Result<Entry> {
+/// The entry of `account` under the service name `service`.
+#[cfg(all(windows, not(test)))]
+pub(crate) fn entry(
+    store: &Arc<CredentialStore>,
+    service: &str,
+    account: &str,
+) -> keyring_core::Result<Entry> {
     use std::collections::HashMap;
     // Local persistence: kept on this computer, never roamed with a domain
     // profile.
     let modifiers = HashMap::from([("persistence", "local")]);
-    Entry::new_in_store_with_modifiers(store, SERVICE, account, &modifiers)
+    Entry::new_in_store_with_modifiers(store, service, account, &modifiers)
 }
 
-#[cfg(not(windows))]
-fn entry(store: &Arc<CredentialStore>, account: &str) -> keyring_core::Result<Entry> {
-    Entry::new_in_store(store, SERVICE, account)
+/// The entry of `account` under the service name `service`.
+#[cfg(any(not(windows), test))]
+pub(crate) fn entry(
+    store: &Arc<CredentialStore>,
+    service: &str,
+    account: &str,
+) -> keyring_core::Result<Entry> {
+    Entry::new_in_store(store, service, account)
 }
 
 #[cfg(test)]
