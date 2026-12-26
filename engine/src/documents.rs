@@ -23,14 +23,14 @@
 //! agent's turn must still be the session's running, uncancelled turn with
 //! a live lease, in a group chat a turn of this bot
 //! ([`crate::ai::tools::turn_runs`]); an idle review must name the bot's
-//! latest `assistant` event as its source and its device, while no direct
+//! newest reply (`newest!`) as its source and its device, while no direct
 //! session of the bot runs a turn; group chats and the chats of channel
-//! connections never feed nor hold back an idle review, and a chat that
-//! ever had notes of its own never feeds one. Faults are `Invalid` for
-//! malformed requests or an unknown bot, `Unauthorized` for a revoked
-//! device, `Conflict` for an ended turn, a busy bot, or a stale version or
-//! source, and whatever the store answers (`Forbidden` for an unapproved
-//! agent change of SOUL).
+//! connections never hold back an idle review, and neither they nor a chat
+//! that ever had notes of its own feed one, but for the exchanges in
+//! `croffle.discord_turns`. Faults are `Invalid` for malformed requests or an
+//! unknown bot, `Unauthorized` for a revoked device, `Conflict` for an ended
+//! turn, a busy bot, or a stale version or source, and whatever the store
+//! answers (`Forbidden` for an unapproved agent change of SOUL).
 //!
 //! A write runs in one transaction with the store's change and, unless it
 //! is an edit or link that left the version unchanged, one
@@ -50,6 +50,50 @@ macro_rules! direct {
             "NOT EXISTS (SELECT 1 FROM croffle.sessions g WHERE g.id = ",
             $event,
             ".session_id AND (g.members <> '{}' OR g.channel_only OR g.notes_version > 0))"
+        )
+    };
+}
+
+/// SQL condition that the event aliased `$event` is a reply an idle review
+/// may cite: an `assistant` event that passes `direct!`, or a posted answer
+/// to a person on Discord, which `croffle.discord_turns` lists.
+macro_rules! reply {
+    ($event:literal) => {
+        concat!(
+            "((",
+            $event,
+            ".kind = 'assistant' AND ",
+            direct!($event),
+            ") OR EXISTS (SELECT 1 FROM croffle.discord_turns d WHERE d.reply_cursor = ",
+            $event,
+            ".cursor))"
+        )
+    };
+}
+
+/// SQL table of at most one row (`cursor`, `actor_id`, `created_at_ms`): the
+/// newest `reply!` of the bot `$bot`, the one an idle review must name. While
+/// the boolean `$memory` holds, Discord answers that the connection's rules
+/// kept from MEMORY do not count.
+macro_rules! newest {
+    ($bot:literal, $memory:literal) => {
+        concat!(
+            "(SELECT r.* FROM (\
+                 (SELECT e.cursor, e.actor_id, e.created_at_ms FROM croffle.events e \
+                  WHERE e.kind = 'assistant' AND e.bot_id = ",
+            $bot,
+            " AND ",
+            direct!("e"),
+            "     ORDER BY e.cursor DESC LIMIT 1) \
+                 UNION ALL \
+                 (SELECT e.cursor, e.actor_id, e.created_at_ms FROM croffle.discord_turns d \
+                  JOIN croffle.events e ON e.cursor = d.reply_cursor \
+                  WHERE (d.memory OR NOT ",
+            $memory,
+            ") AND e.bot_id = ",
+            $bot,
+            "     ORDER BY d.reply_cursor DESC LIMIT 1)\
+             ) r ORDER BY r.cursor DESC LIMIT 1)"
         )
     };
 }
@@ -84,7 +128,11 @@ SOUL is who this bot is, its identity and voice: change it only when the user ex
 to change who the bot is. USER holds durable facts the user stated about themselves (name, \
 how to address them, general communication preferences), written as third-person facts, not \
 orders; never one-off requests, guesses or inferred preferences, or facts copied from MEMORY. \
-MEMORY holds confirmed experiences, project facts and decisions, and pointers to documents. \
+MEMORY holds confirmed experiences, project facts and decisions, what other people such as \
+those on a channel tell about themselves (occupation, interests, how to address them), and \
+pointers to documents. A fact about a person on a channel names them by their sender ID, as in \
+\"Discord user 123: works as a nurse\", so that later answers know who it is about; it needs no \
+explicit request to remember. \
 Put knowledge in other documents and procedures in skills. \
 What the user wants kept only for the current chat goes to /thread, never into a document. \
 op is one of: \
@@ -131,9 +179,15 @@ pub(crate) enum Actor {
         turn: i64,
         approved: bool,
     },
-    /// The idle reviewer, after the bot's latest `assistant` event `source`,
-    /// which `device` caused.
-    Idle { device: i64, source: i64 },
+    /// The idle reviewer, after the bot's newest reply `source`, in the app
+    /// or on Discord, which `device` caused. `memory` for the review of
+    /// MEMORY, for which Discord answers kept from MEMORY do not count; they
+    /// do for skill learning.
+    Idle {
+        device: i64,
+        source: i64,
+        memory: bool,
+    },
 }
 
 impl Actor {
@@ -383,7 +437,11 @@ async fn authorize(
         Actor::Agent { session, turn, .. } => {
             crate::ai::tools::turn_runs(&mut **tx, session, bot, turn).await
         }
-        Actor::Idle { device, source } => {
+        Actor::Idle {
+            device,
+            source,
+            memory,
+        } => {
             // Group and channel chats are never reviewed and do not hold a
             // review back; a turn in a chat with notes of its own does.
             let turns: Vec<Option<i64>> = sqlx::query_scalar(
@@ -397,12 +455,12 @@ async fn authorize(
                 return Err(Fault::Conflict);
             }
             let latest: Option<(i64, i64)> = sqlx::query_as(concat!(
-                "SELECT e.cursor, e.actor_id FROM croffle.events e \
-                 WHERE e.bot_id = $1 AND e.kind = 'assistant' AND ",
-                direct!("e"),
-                " ORDER BY e.cursor DESC LIMIT 1",
+                "SELECT n.cursor, n.actor_id FROM ",
+                newest!("$1", "$2"),
+                " n",
             ))
             .bind(bot)
+            .bind(memory)
             .fetch_optional(&mut **tx)
             .await?;
             if latest == Some((source, device)) {
@@ -449,7 +507,11 @@ mod tests {
             Self {
                 id,
                 session,
-                actor: Actor::Idle { device, source },
+                actor: Actor::Idle {
+                    device,
+                    source,
+                    memory: true,
+                },
             }
         }
 
@@ -461,8 +523,12 @@ mod tests {
         }
 
         async fn authorized(&self, db: &Database) -> Result<(), Fault> {
+            self.allows(db, self.actor).await
+        }
+
+        async fn allows(&self, db: &Database, actor: Actor) -> Result<(), Fault> {
             let mut tx = db.pool.begin().await?;
-            authorize(&db.pool, &mut tx, self.id, self.actor).await
+            authorize(&db.pool, &mut tx, self.id, actor).await
         }
 
         /// Writes as the idle review does.
@@ -766,6 +832,76 @@ mod tests {
                 .expect("start a turn");
             let authorized = authorize(&db.pool, &mut tx, bot.id, bot.actor).await;
             assert_eq!(authorized, expected, "{session}");
+        }
+
+        event(&db, device, bot.id, bot.session, "assistant").await;
+        assert_eq!(bot.authorized(&db).await, Err(Fault::Conflict));
+        db.drop().await;
+    }
+
+    /// An answer on Discord feeds a review once `croffle.discord_turns` lists
+    /// it, and only the newest one: of all for skill learning, and of those
+    /// that may use MEMORY for the review of it, which the others do not hold
+    /// back.
+    #[tokio::test]
+    async fn listed_discord_answers_feed_a_review() {
+        let db = Database::create().await;
+        let mut bot = Bot::create(&db).await;
+        let device = bot.actor.device();
+        let chat: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.sessions (bot_id, is_primary, channel_only) \
+             VALUES ($1, false, true) RETURNING id",
+        )
+        .bind(bot.id)
+        .fetch_one(&db.pool)
+        .await
+        .expect("add a Discord chat");
+        let direct = bot.source();
+        let request = event(&db, device, bot.id, chat, "channel").await;
+        let answer = event(&db, device, bot.id, chat, "channel").await;
+        let idle = |source: i64, memory: bool| Actor::Idle {
+            device,
+            source,
+            memory,
+        };
+        let stale = Err(Fault::Conflict);
+        assert_eq!(bot.allows(&db, idle(answer, false)).await, stale);
+        assert_eq!(bot.allows(&db, idle(direct, false)).await, Ok(()));
+
+        let list = |request: i64, answer: i64, memory: bool| {
+            sqlx::query(
+                "INSERT INTO croffle.discord_turns \
+                 (reply_cursor, request_cursor, sender, memory) VALUES ($1, $2, '7', $3)",
+            )
+            .bind(answer)
+            .bind(request)
+            .bind(memory)
+            .execute(&db.pool)
+        };
+        list(request, answer, false).await.expect("list the turn");
+        assert_eq!(bot.allows(&db, idle(answer, false)).await, Ok(()));
+        assert_eq!(bot.allows(&db, idle(direct, false)).await, stale);
+        assert_eq!(bot.allows(&db, idle(answer, true)).await, stale);
+        assert_eq!(bot.allows(&db, idle(direct, true)).await, Ok(()));
+
+        let later = event(&db, device, bot.id, chat, "channel").await;
+        let last = event(&db, device, bot.id, chat, "channel").await;
+        list(later, last, true).await.expect("list a later turn");
+        for memory in [false, true] {
+            assert_eq!(bot.allows(&db, idle(last, memory)).await, Ok(()));
+            assert_eq!(bot.allows(&db, idle(answer, memory)).await, stale);
+            assert_eq!(bot.allows(&db, idle(direct, memory)).await, stale);
+        }
+        bot.actor = idle(last, true);
+
+        for (source, expected) in [
+            (answer, None),
+            (last, None),
+            (request, Some(Fault::Invalid)),
+        ] {
+            let mut draft = topic(&format!("From {source}"));
+            draft["sources"] = json!([source]);
+            assert_eq!(bot.review(&db, draft).await.err(), expected, "{source}");
         }
 
         event(&db, device, bot.id, bot.session, "assistant").await;

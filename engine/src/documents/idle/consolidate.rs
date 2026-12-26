@@ -3,7 +3,8 @@
 //! hold. Nothing here runs a model.
 //!
 //! [`apply`] files the facts and moves of one review; [`sweep`] tidies each
-//! bot's notes every [`SWEEP`], also when nobody chats. Both work on whole
+//! bot's notes every [`SWEEP`], also when nobody chats, unless the `memory`
+//! switch of its [`settings::Learning`] is off. Both work on whole
 //! lines, in one transaction that first locks every document it may change
 //! and writes through `documents::review_write`:
 //!
@@ -36,6 +37,7 @@ use super::{Actor, newest};
 use crate::Fault;
 use crate::documents::{authorize, review_write, search};
 use crate::events::Events;
+use crate::settings;
 
 /// Size above which MEMORY's oldest notes are filed elsewhere.
 const MEMORY_BYTES: usize = 6000;
@@ -66,7 +68,7 @@ const ARCHIVE: &str = "Archived notes";
 
 /// A checked fact to keep.
 pub(super) struct Fact {
-    /// `assistant` cursor of the turn it comes from.
+    /// Cursor of the reply of the turn it comes from.
     pub(super) source: i64,
     /// One line, without bullet or citation.
     pub(super) text: String,
@@ -168,12 +170,22 @@ async fn postpone(db: impl PgExecutor<'_>, bot: i64, delay: Duration) -> Result<
     Ok(())
 }
 
-/// Tidies the notes of `bot`; `true` when a document changed.
+/// Tidies the notes of `bot` unless its memory is off; `true` when a
+/// document changed. The caller has locked the bot's `idle_reviews` row in
+/// `tx`, which a change of the switch writes too, so the switch cannot turn
+/// before `tx` ends.
 async fn tidy(pool: &PgPool, tx: &mut Transaction<'_, Postgres>, bot: i64) -> Result<bool, Fault> {
+    if !settings::learning(&mut **tx, bot).await?.memory {
+        return Ok(false);
+    }
     let Some((source, device)) = newest(&mut **tx, bot).await? else {
         return Ok(false);
     };
-    let actor = Actor::Idle { device, source };
+    let actor = Actor::Idle {
+        device,
+        source,
+        memory: true,
+    };
     authorize(pool, tx, bot, actor).await?;
     let mut shelf = Shelf::open(tx, bot, Vec::new(), true).await?;
     shelf.finish(tx, bot, actor).await
@@ -282,8 +294,8 @@ impl Shelf {
             .into_iter()
             .collect();
         let known: Vec<(i64, bool)> = sqlx::query_as(concat!(
-            "SELECT s.event_cursor, e.kind = 'assistant' AND ",
-            direct!("e"),
+            "SELECT s.event_cursor, ",
+            reply!("e"),
             " FROM croffle.document_sources s \
              JOIN croffle.events e ON e.cursor = s.event_cursor \
              WHERE s.document_id = $1 AND s.event_cursor = ANY($2)",

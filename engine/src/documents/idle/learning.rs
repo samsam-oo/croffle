@@ -1,26 +1,34 @@
-//! Skill learning: after enough tool work in a direct chat, a separate
-//! one-shot model run (`Ai::review`) may draft a reusable skill from it.
-//! Off by default; the engine binary starts [`worker`] only with
-//! `CROFFLE_SKILL_REVIEW=1`, whatever `CROFFLE_IDLE_REVIEW` says.
+//! Skill learning: after enough tool work in a direct chat or a Discord
+//! conversation, a separate one-shot model run (`Ai::review`) may write a
+//! reusable skill from it.
+//! Each bot's [`Learning`](settings::Learning) settings say whether it runs
+//! (`skills`), after how many steps, and whether new skills are enabled;
+//! they are read anew for each pass and each review.
 //!
 //! The event log is the durable queue and `croffle.skill_reviews` holds each
 //! chat's position in it. Every chat, also one made later, starts at the
-//! one position [`switch`] stored when an engine first started with skill
-//! learning on, so nothing said before is ever sent and no later turn is
-//! missed. An engine started with it off forgets all positions. A chat is due
-//! once the turns after its position hold the set number of successful tool
-//! steps, the bot's newest reply is older than the quiet period, no direct
+//! one position [`initialize`] stored when an engine first started with
+//! skill learning, so nothing said before is ever sent and no later turn is
+//! missed. Turning `skills` off or on moves all chats of the bot past the
+//! newest event (`settings::put`), drops any running review, and stores
+//! that cursor as `since`: a turn that started, or whose message was sent,
+//! before it is never counted or sent. A chat is due once the turns after
+//! its position hold the set number of successful tool steps, the bot's
+//! newest reply, on Discord too, is older than the quiet period, no direct
 //! chat of the bot runs a turn, any retry delay has passed, and no engine
 //! instance reviews another chat of the same bot.
 //!
-//! Only turns that a device's own `user` message started and that ended with
-//! a reply count, in the chats `direct!` lets through: never group chats,
-//! channel conversations, chats that ever had notes of their own, scheduled
-//! turns, or work handed over by another bot. A turn that read a channel or
-//! other chats, or worked with other bots, is left out whole, since its
-//! reply may repeat them. A step is a tool call followed by its `result`
-//! event, unless that says it failed; what the bot does with its own
-//! documents and skills is no step.
+//! In the chats `direct!` lets through, only turns that a device's own
+//! `user` message started and that ended with a reply count: never group
+//! chats, chats that ever had notes of their own, scheduled turns, or work
+//! handed over by another bot. Of channel conversations only the exchanges
+//! in `croffle.discord_turns` count, whether or not they feed MEMORY: a
+//! person's message on Discord, the reply posted to it, and the tool events
+//! logged between the two. A turn that listed channels, read messages
+//! outside this chat, or worked with other bots is left out whole: its reply
+//! may repeat them. A step is a tool call followed by its `result` event,
+//! unless that says it failed; what the bot does with its own documents and
+//! skills is no step.
 //!
 //! A review sends at most [`MAX_TURNS`] turns with steps, oldest first: the
 //! start of the user's message ([`MAX_REQUEST_BYTES`]) and of the reply
@@ -32,36 +40,39 @@
 //! The model answers [`NO_CHANGE`](super::NO_CHANGE) or one skill as strict
 //! JSON ([`Proposal`]). The engine decides where it goes ([`place`]): a new
 //! draft; the same draft again while nobody but the engine changed it and it
-//! was not enabled; or, for any other skill, a separate draft linked to it,
+//! is not enabled; or, for any other skill, a separate draft linked to it,
 //! titled with [`PROPOSED`]. An archived skill is never proposed again.
-//! Drafts are written through `documents::review_write` and nothing here
-//! enables a skill.
+//! Drafts are written through `documents::review_write`. Only a new skill
+//! that improves no other is enabled, as it is written, and only while the
+//! bot's `auto_enable` is on and its approval policy sets skills to
+//! [`ApprovalMode::Auto`]; every other draft waits for `/skill enable`.
 //!
-//! The draft and the chat's new position commit together. Failures follow
-//! the idle review: one that charged nothing retries after 15 minutes, any
-//! other counts, and the batch is dropped after 3. An attempt counts from
-//! its claim on, so a restart in the middle counts too. Logs carry IDs and
-//! fault codes only, never text.
+//! The draft, its activation, and the chat's new position commit together,
+//! under the bot's learning lock and only while the settings still make the
+//! chat due: a review overtaken by a change of them writes nothing and
+//! counts as no attempt. Failures follow the idle review: one that charged
+//! nothing, or a draft that a newer reply of the bot kept from being
+//! written, retries after 15 minutes, any other counts, and the batch is
+//! dropped after 3. An attempt counts from its claim on, so a restart in the
+//! middle counts too. Logs carry IDs and fault codes only, never text.
 
-use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tokio::time::{self, MissedTickBehavior};
 
 use super::super::{Actor, Unique, authorize, review_write};
 use super::{CLAIM, MAX_ATTEMPTS, NO_CHANGE, QUIET, RETRY, clip};
-use crate::ai::tools::{BROWSE_FAILED, COMMAND_FAILED, OBSERVATION_FAILED};
+use crate::ai::tools::{BROWSE_FAILED, COMMAND_FAILED, MCP_FAILED, OBSERVATION_FAILED, skill};
 use crate::ai::{self, Ai};
+use crate::channels::history;
+use crate::config::ApprovalMode;
 use crate::events::Events;
+use crate::settings::{self, Learning};
 use crate::{Fault, guard};
 
-/// Successful tool steps after which a chat is reviewed, unless set.
-pub const DEFAULT_STEPS: i64 = 10;
-/// The step counts that may be set.
-pub const STEPS: RangeInclusive<i64> = 3..=100;
 /// Ends the title of a draft that improves another skill.
 pub const PROPOSED: &str = " (proposed update)";
 /// Interval between passes of [`worker`].
@@ -124,40 +135,46 @@ Answer with exactly NO_CHANGE, or with one JSON object and nothing else:
 comes from>],\"improves\":<id, only when improving>}
 ";
 
-/// Turns skill learning on or off for this engine start, before any turn
-/// runs. The first start with it on stores the newest event of the log,
-/// which later ones keep; a start with it off forgets that and every chat's
-/// position, so that what is said until it is on again is never sent.
-pub async fn switch(pool: &PgPool, on: bool) -> Result<(), Fault> {
-    if on {
-        sqlx::query(
-            "INSERT INTO croffle.skill_learning (since) \
-             SELECT COALESCE(max(cursor), 0) FROM croffle.events \
-             ON CONFLICT (singleton) DO NOTHING",
+/// SQL condition that the session aliased `$session` may hold turns to learn
+/// from: a direct chat of the app, or the chat of a Discord conversation.
+macro_rules! learnable {
+    ($session:literal) => {
+        concat!(
+            "(",
+            $session,
+            ".members = '{}' AND (NOT ",
+            $session,
+            ".channel_only OR EXISTS (SELECT 1 FROM croffle.channel_conversations v \
+                 JOIN croffle.channel_connections c ON c.id = v.connection_id \
+                 WHERE v.session_id = ",
+            $session,
+            ".id AND c.provider = 'discord')))"
         )
-        .execute(pool)
-        .await?;
-        return Ok(());
-    }
-    let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM croffle.skill_learning")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM croffle.skill_reviews")
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
+    };
+}
+pub(crate) use learnable;
+
+/// Stores the newest event of the log as the start of skill learning,
+/// before any turn runs. The first engine start does; later ones keep it.
+pub async fn initialize(pool: &PgPool) -> Result<(), Fault> {
+    sqlx::query(
+        "INSERT INTO croffle.skill_learning (since) \
+         SELECT COALESCE(max(cursor), 0) FROM croffle.events \
+         ON CONFLICT (singleton) DO NOTHING",
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
-/// Reviews due chats every minute until the engine stops. `steps` is the
-/// number of successful tool steps that makes a chat due.
-pub async fn worker(pool: PgPool, events: Events, ai: Ai, steps: i64) {
+/// Reviews due chats every minute until the engine stops. `fallback` is the
+/// engine's `CROFFLE_APPROVAL_MODE`, for bots without approvals of their own.
+pub async fn worker(pool: PgPool, events: Events, ai: Ai, fallback: ApprovalMode) {
     let mut tick = time::interval(POLL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        if let Err(fault) = pass(&pool, &events, &ai, steps, QUIET).await {
+        if let Err(fault) = pass(&pool, &events, &ai, fallback, QUIET).await {
             tracing::warn!(skill.fault = fault.code(), "skill learning pass failed");
         }
     }
@@ -170,13 +187,15 @@ struct Chat {
     bot_id: i64,
     seen: i64,
     steps: i64,
+    /// Steps that make it due, as set for its bot.
+    due: i64,
     /// Its newest reply.
     newest: i64,
 }
 
-/// Adds new chats, counts new steps, and reviews every chat that has
-/// `steps` of them and whose bot was quiet for `quiet`, one at a time;
-/// nothing until [`switch`] turned skill learning on.
+/// Adds new chats, counts new steps, and reviews every chat of a bot with
+/// skill learning on that has the bot's number of them and whose bot was
+/// quiet for `quiet`, one at a time; nothing before [`initialize`].
 /// Returns how many reviews finished (a draft written, nothing to learn, or
 /// the batch dropped). One pass of [`worker`]; tests run it with
 /// [`Duration::ZERO`].
@@ -184,38 +203,56 @@ pub async fn pass(
     pool: &PgPool,
     events: &Events,
     ai: &Ai,
-    steps: i64,
+    fallback: ApprovalMode,
     quiet: Duration,
 ) -> Result<usize, Fault> {
-    sqlx::query(
-        "INSERT INTO croffle.skill_reviews (session_id, cursor, seen) \
-         SELECT s.id, l.since, l.since FROM croffle.sessions s \
+    let (bots, due): (Vec<i64>, Vec<i64>) = settings::every_learning(pool)
+        .await?
+        .into_iter()
+        .filter(|(_, learning)| learning.skills)
+        .map(|(bot, learning)| (bot, learning.skill_steps))
+        .unzip();
+    if bots.is_empty() {
+        return Ok(0);
+    }
+    sqlx::query(concat!(
+        "INSERT INTO croffle.skill_reviews (session_id, cursor, seen, since) \
+         SELECT s.id, l.since, l.since, l.since FROM croffle.sessions s \
          CROSS JOIN croffle.skill_learning l \
-         WHERE s.members = '{}' AND NOT s.channel_only \
-           AND NOT EXISTS (SELECT 1 FROM croffle.skill_reviews r WHERE r.session_id = s.id) \
-         ON CONFLICT (session_id) DO NOTHING",
-    )
+         WHERE NOT EXISTS (SELECT 1 FROM croffle.skill_reviews r WHERE r.session_id = s.id) \
+           AND ",
+        learnable!("s"),
+        " ORDER BY s.id ON CONFLICT (session_id) DO NOTHING",
+    ))
     .execute(pool)
     .await?;
+    // `direct!` lets no channel conversation through, so a chat has a newest
+    // reply of one kind only.
     let chats: Vec<Chat> = sqlx::query_as(concat!(
-        "SELECT r.session_id, s.bot_id, r.seen, r.steps, n.cursor AS newest \
-         FROM croffle.skill_reviews r \
-         JOIN croffle.sessions s ON s.id = r.session_id \
-         CROSS JOIN LATERAL (SELECT e.cursor FROM croffle.events e \
+        "SELECT r.session_id, s.bot_id, r.seen, r.steps, b.due, n.cursor AS newest \
+         FROM unnest($1::bigint[], $2::bigint[]) AS b (id, due) \
+         JOIN croffle.sessions s ON s.bot_id = b.id \
+         JOIN croffle.skill_reviews r ON r.session_id = s.id \
+         CROSS JOIN LATERAL ((SELECT e.cursor FROM croffle.events e \
              WHERE e.session_id = s.id AND e.bot_id = s.bot_id AND e.kind = 'assistant' AND ",
         direct!("e"),
-        "    ORDER BY e.cursor DESC LIMIT 1) n \
-         WHERE n.cursor > CASE WHEN r.steps >= $1 THEN r.cursor ELSE r.seen END \
+        "    ORDER BY e.cursor DESC LIMIT 1) \
+             UNION ALL (SELECT e.cursor FROM croffle.events e \
+                 JOIN croffle.discord_turns d ON d.reply_cursor = e.cursor \
+             WHERE s.channel_only AND e.session_id = s.id AND e.bot_id = s.bot_id \
+             ORDER BY e.cursor DESC LIMIT 1)) n \
+         WHERE n.cursor > CASE WHEN r.steps >= b.due THEN r.cursor ELSE r.seen END \
            AND (r.retry_at IS NULL OR r.retry_at <= now()) \
            AND (r.claim IS NULL OR r.claim_expires < now()) \
          ORDER BY r.session_id",
     ))
-    .bind(steps)
+    .bind(bots)
+    .bind(due)
     .fetch_all(pool)
     .await?;
     let mut finished = 0;
     for chat in chats {
-        match learn(pool, events, ai, &chat, steps, quiet).await {
+        match learn(pool, events, ai, &chat, fallback, quiet).await {
             Ok(done) => finished += usize::from(done),
             Err(fault) => tracing::warn!(
                 session.id = chat.session_id,
@@ -246,7 +283,10 @@ enum Outcome {
     Done(i64),
     /// The draft and the new position are committed.
     Saved,
-    /// Nothing was charged; try again later.
+    /// The learning settings changed meanwhile, or another review took the
+    /// claim over: nothing is written and no attempt counts.
+    Overtaken,
+    /// Nothing was charged, or a newer reply came first; try again later.
     Retry(Fault),
     /// A possibly charged failure of the batch ending at this cursor.
     Failed(i64, Fault),
@@ -259,10 +299,10 @@ async fn learn(
     events: &Events,
     ai: &Ai,
     chat: &Chat,
-    steps: i64,
+    fallback: ApprovalMode,
     quiet: Duration,
 ) -> Result<bool, Fault> {
-    if chat.steps < steps {
+    if chat.steps < chat.due {
         let (turns, end) = load(pool, chat.session_id, chat.seen, chat.newest).await?;
         let found: i64 = turns.iter().map(|turn| turn.done).sum();
         sqlx::query(
@@ -275,17 +315,17 @@ async fn learn(
         .bind(found)
         .execute(pool)
         .await?;
-        if chat.steps + found < steps {
+        if chat.steps + found < chat.due {
             return Ok(false);
         }
     }
     // The documents layer accepts a review only as the bot's newest reply.
     let latest: Option<(i64, i64, bool)> = sqlx::query_as(concat!(
-        "SELECT e.cursor, e.actor_id, \
-             e.created_at_ms <= (extract(epoch FROM now()) - $2) * 1000 \
-         FROM croffle.events e WHERE e.bot_id = $1 AND e.kind = 'assistant' AND ",
-        direct!("e"),
-        " ORDER BY e.cursor DESC LIMIT 1",
+        "SELECT l.cursor, l.actor_id, \
+             l.created_at_ms <= (extract(epoch FROM now()) - $2) * 1000 \
+         FROM ",
+        newest!("$1", "false"),
+        " l",
     ))
     .bind(chat.bot_id)
     .bind(quiet.as_secs_f64())
@@ -294,6 +334,12 @@ async fn learn(
     let Some((source, device, true)) = latest else {
         return Ok(false);
     };
+    // Earlier reviews of the pass may have taken minutes, so the settings
+    // are read again.
+    let learning = settings::learning(pool, chat.bot_id).await?;
+    if !learning.skills {
+        return Ok(false);
+    }
     let claimed: Option<(i64, i64, i32)> = sqlx::query_as(
         "UPDATE croffle.skill_reviews r \
          SET claim = nextval('croffle.idle_claims'), \
@@ -304,14 +350,14 @@ async fn learn(
            AND NOT EXISTS (SELECT 1 FROM croffle.sessions s \
                LEFT JOIN croffle.skill_reviews o ON o.session_id = s.id AND o.session_id <> $1 \
                WHERE s.bot_id = $2 AND s.members = '{}' \
-                 AND (s.ai_turn IS NOT NULL OR s.lease_expires > now() \
-                      OR o.claim_expires > now())) \
+                 AND (o.claim_expires > now() OR (NOT s.channel_only \
+                      AND (s.ai_turn IS NOT NULL OR s.lease_expires > now())))) \
          RETURNING r.claim, r.cursor, r.attempts",
     )
     .bind(chat.session_id)
     .bind(chat.bot_id)
     .bind(CLAIM.as_secs_f64())
-    .bind(steps)
+    .bind(learning.skill_steps)
     .fetch_optional(pool)
     .await?;
     let Some((token, cursor, attempts)) = claimed else {
@@ -324,16 +370,27 @@ async fn learn(
         cursor,
         attempts,
         newest: chat.newest,
-        actor: Actor::Idle { device, source },
+        actor: Actor::Idle {
+            device,
+            source,
+            memory: false,
+        },
     };
-    let outcome = run(pool, events, ai, &claim).await;
+    let outcome = run(pool, events, ai, &claim, fallback).await;
     settle(pool, &claim, outcome).await
 }
 
 /// Runs the review of `claim` and writes its draft.
-async fn run(pool: &PgPool, events: &Events, ai: &Ai, claim: &Claim) -> Outcome {
+async fn run(
+    pool: &PgPool,
+    events: &Events,
+    ai: &Ai,
+    claim: &Claim,
+    fallback: ApprovalMode,
+) -> Outcome {
     let (batch, skills) = match prepare(pool, claim).await {
-        Ok(prepared) => prepared,
+        Ok(Some(prepared)) => prepared,
+        Ok(None) => return Outcome::Overtaken,
         Err(fault) => return Outcome::Retry(fault),
     };
     if batch.sources.is_empty() {
@@ -359,8 +416,8 @@ async fn run(pool: &PgPool, events: &Events, ai: &Ai, claim: &Claim) -> Outcome 
     match placed {
         Ok(None) => Outcome::Done(batch.end),
         Ok(Some((proposal, place))) => {
-            match save(pool, events, claim, batch.end, proposal, place).await {
-                Ok(()) => Outcome::Saved,
+            match save(pool, events, claim, fallback, batch.end, proposal, place).await {
+                Ok(outcome) => outcome,
                 Err(fault) => Outcome::Failed(batch.end, fault),
             }
         }
@@ -368,31 +425,75 @@ async fn run(pool: &PgPool, events: &Events, ai: &Ai, claim: &Claim) -> Outcome 
     }
 }
 
-/// Checks, before anything is charged, that the bot is idle and the device
-/// may still act, and reads what the review sends.
-async fn prepare(pool: &PgPool, claim: &Claim) -> Result<(Batch, Vec<Skill>), Fault> {
-    let mut tx = pool.begin().await?;
-    authorize(pool, &mut tx, claim.bot, claim.actor).await?;
-    tx.rollback().await?;
+/// Reads what the review sends, then checks, before anything is charged,
+/// that the bot is idle and the device may still act; `None` when the
+/// review is not [`wanted`] any more.
+async fn prepare(pool: &PgPool, claim: &Claim) -> Result<Option<(Batch, Vec<Skill>)>, Fault> {
     let mut skills = skills(pool, claim.bot).await?;
     let (turns, end) = load(pool, claim.session, claim.cursor, claim.newest).await?;
-    Ok((Batch::new(&mut skills, turns, end), skills))
+    let mut tx = pool.begin().await?;
+    if wanted(&mut tx, claim).await?.is_none() {
+        return Ok(None);
+    }
+    authorize(pool, &mut tx, claim.bot, claim.actor).await?;
+    tx.rollback().await?;
+    Ok(Some((Batch::new(&mut skills, turns, end), skills)))
 }
 
-/// Commits the draft together with the chat's new position. Nothing is
-/// written when a new draft would repeat a title of the bot's skills.
+/// The learning settings of the claim's bot, which cannot change before
+/// `tx` ends; `None` when they no longer make the chat due or the claim is
+/// no longer this review's. Takes the first lock of `tx`.
+async fn wanted(
+    tx: &mut Transaction<'_, Postgres>,
+    claim: &Claim,
+) -> Result<Option<Learning>, Fault> {
+    settings::lock_learning(tx, claim.bot).await?;
+    let learning = settings::learning(&mut **tx, claim.bot).await?;
+    let due: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.skill_reviews \
+         WHERE session_id = $1 AND claim = $2 AND steps >= $3)",
+    )
+    .bind(claim.session)
+    .bind(claim.token)
+    .bind(learning.skill_steps)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok((learning.skills && due).then_some(learning))
+}
+
+/// Commits the draft together with the chat's new position, and enables a
+/// new skill that improves no other where the bot's settings allow it.
+/// Nothing is written when a new draft would repeat a title of the bot's
+/// skills. [`Outcome::Saved`], or with nothing changed [`Outcome::Overtaken`]
+/// when the review is not [`wanted`] any more and [`Outcome::Retry`] when the
+/// bot has replied since or is replying.
 async fn save(
     pool: &PgPool,
     events: &Events,
     claim: &Claim,
+    fallback: ApprovalMode,
     end: i64,
     proposal: Proposal,
     place: Place,
-) -> Result<(), Fault> {
+) -> Result<Outcome, Fault> {
     let mut tx = pool.begin().await?;
-    authorize(pool, &mut tx, claim.bot, claim.actor).await?;
+    let Some(learning) = wanted(&mut tx, claim).await? else {
+        return Ok(Outcome::Overtaken);
+    };
+    // The activation needs the device's row, which must be locked before
+    // the event log.
+    settings::lock_writer(&mut tx, claim.actor.device()).await?;
+    match authorize(pool, &mut tx, claim.bot, claim.actor).await {
+        Err(fault @ Fault::Conflict) => return Ok(Outcome::Retry(fault)),
+        authorized => authorized?,
+    }
     if !finish(&mut tx, claim, end).await? {
-        return Err(Fault::Conflict);
+        return Ok(Outcome::Overtaken);
+    }
+    let mut enable = learning.auto_enable && matches!(place, Place::Create { improves: None, .. });
+    if enable {
+        let approvals = settings::approvals_in(&mut tx, claim.bot, fallback).await?;
+        enable = approvals.skills == ApprovalMode::Auto;
     }
     let request = match place {
         Place::Update { id, version } => json!({
@@ -414,7 +515,7 @@ async fn save(
             .await?;
             if taken {
                 tx.commit().await?;
-                return Ok(());
+                return Ok(Outcome::Saved);
             }
             json!({
                 "op": "create",
@@ -428,14 +529,22 @@ async fn save(
         }
     };
     let document = review_write(&mut tx, claim.bot, claim.actor, request).await?;
+    let (Some(id), Some(version)) = (document["id"].as_i64(), document["version"].as_i64()) else {
+        return Err(Fault::Unavailable);
+    };
+    if enable {
+        let device = claim.actor.device();
+        skill::activate_learned(&mut tx, claim.bot, claim.session, device, id, version).await?;
+    }
     tx.commit().await?;
     events.notify();
     tracing::info!(
         bot.id = claim.bot,
-        document.id = document["id"].as_i64(),
+        document.id = id,
+        skill.enabled = enable,
         "skill drafted"
     );
-    Ok(())
+    Ok(Outcome::Saved)
 }
 
 /// Moves the chat past `end` and releases the claim; `false` when the claim
@@ -461,6 +570,10 @@ async fn settle(pool: &PgPool, claim: &Claim, outcome: Outcome) -> Result<bool, 
     let (attempts, delay) = match outcome {
         Outcome::Saved => return Ok(true),
         Outcome::Done(end) => return finish(&mut *pool.acquire().await?, claim, end).await,
+        Outcome::Overtaken => {
+            tracing::info!(session.id = claim.session, "skill review overtaken");
+            (claim.attempts - 1, Duration::ZERO)
+        }
         Outcome::Retry(fault) => {
             tracing::info!(
                 session.id = claim.session,
@@ -500,9 +613,10 @@ async fn settle(pool: &PgPool, claim: &Claim, outcome: Outcome) -> Result<bool, 
     Ok(false)
 }
 
-/// A turn the user asked for, with its tool steps.
+/// A turn the user, or a person on Discord, asked for, with its tool steps.
 struct Turn {
-    /// Cursor of its `assistant` event.
+    /// Cursor of its reply: the `assistant` event, or on Discord the
+    /// `channel` event of the posted message.
     source: i64,
     request: String,
     reply: String,
@@ -513,7 +627,10 @@ struct Turn {
 
 /// The next turns of `session` with successful steps after the reply
 /// `after`, up to `newest`, and the last reply they cover, skipped turns
-/// included.
+/// included. A turn that started, or whose message was sent, before skill
+/// learning was last turned on or off for the bot is skipped. A Discord
+/// exchange starts with its message, and a connection answers one message at
+/// a time, so the tool events up to the reply are its own.
 async fn load(
     pool: &PgPool,
     session: i64,
@@ -522,18 +639,28 @@ async fn load(
 ) -> Result<(Vec<Turn>, i64), Fault> {
     // A turn's message is the one its `ai_started` names by cursor, or else
     // the last one before it; one started by anything but a `user` event of
-    // the same device names none and has no request here.
+    // the same device names none and has no request here. A queued message
+    // may be older than the reply before its turn, so it is held against the
+    // chat's `since`, not against `after`. The text of a `channel` event
+    // follows its first line. Only one half has rows, as `direct!` lets no
+    // channel conversation through.
+    //
+    // The first message of a Discord conversation commits together with its
+    // chat, so a switch turned at that moment may have missed the chat. Each
+    // switch marks all other chats of the bot, the primary one among them:
+    // the newest `since` of the bot is the last switch.
     let rows: Vec<(i64, i64, Option<String>, String, bool)> = sqlx::query_as(concat!(
-        "SELECT a.cursor, t.cursor, left(u.text, $4), left(COALESCE(p.text, a.text), $5), \
+        "(SELECT a.cursor, t.cursor, left(u.text, $4), left(COALESCE(p.text, a.text), $5), \
                 p.text IS NOT NULL \
          FROM croffle.events a \
+         JOIN croffle.skill_reviews o ON o.session_id = a.session_id \
          JOIN LATERAL (SELECT e.cursor, e.actor_id, e.text FROM croffle.events e \
              WHERE e.bot_id = a.bot_id AND e.kind = 'ai_started' \
                AND e.session_id = a.session_id AND e.cursor < a.cursor \
              ORDER BY e.cursor DESC LIMIT 1) t ON true \
          LEFT JOIN LATERAL (SELECT e.text FROM croffle.events e \
              WHERE e.bot_id = a.bot_id AND e.kind = 'user' AND e.session_id = a.session_id \
-               AND e.actor_id = t.actor_id AND e.cursor < t.cursor \
+               AND e.actor_id = t.actor_id AND e.cursor < t.cursor AND e.cursor > o.since \
                AND (t.text = '' OR t.text = e.cursor::text) \
              ORDER BY e.cursor DESC LIMIT 1) u ON true \
          LEFT JOIN LATERAL (SELECT e.text FROM croffle.events e \
@@ -541,12 +668,29 @@ async fn load(
                AND e.session_id = a.session_id AND e.cursor > t.cursor AND e.cursor < a.cursor \
              ORDER BY e.cursor LIMIT 1) p ON true \
          WHERE a.session_id = $1 AND a.kind = 'assistant' AND a.cursor > $2 AND a.cursor <= $3 \
-           AND t.cursor > (SELECT l.since FROM croffle.skill_learning l) \
+           AND t.cursor > o.since \
            AND EXISTS (SELECT 1 FROM croffle.events e WHERE e.session_id = a.session_id \
                AND e.cursor > t.cursor AND e.cursor < a.cursor \
                AND e.kind IN ('ai_tool', 'approval_requested')) AND ",
         direct!("a"),
-        " ORDER BY a.cursor LIMIT $6",
+        " ORDER BY a.cursor LIMIT $6) \
+         UNION ALL \
+         (SELECT a.cursor, q.cursor, \
+                left(substr(q.text, strpos(q.text, E'\\n') + 1), $4), \
+                left(substr(a.text, strpos(a.text, E'\\n') + 1), $5), false \
+         FROM croffle.events a \
+         CROSS JOIN (SELECT max(r.since) AS since FROM croffle.sessions c \
+             JOIN croffle.sessions s ON s.bot_id = c.bot_id \
+             JOIN croffle.skill_reviews r ON r.session_id = s.id WHERE c.id = $1) o \
+         JOIN croffle.discord_turns d ON d.reply_cursor = a.cursor \
+         JOIN croffle.events q ON q.cursor = d.request_cursor AND q.session_id = a.session_id \
+         WHERE a.session_id = $1 AND a.kind = 'channel' AND a.cursor > $2 AND a.cursor <= $3 \
+           AND q.cursor > o.since \
+           AND EXISTS (SELECT 1 FROM croffle.events e WHERE e.session_id = a.session_id \
+               AND e.cursor > q.cursor AND e.cursor < a.cursor \
+               AND e.kind IN ('ai_tool', 'approval_requested')) \
+         ORDER BY a.cursor LIMIT $6) \
+         ORDER BY 1",
     ))
     .bind(session)
     .bind(after)
@@ -582,14 +726,22 @@ async fn load(
     .bind(first.1)
     .bind(last.0)
     .bind(MAX_CALL_CHARS)
-    .bind([COMMAND_FAILED, OBSERVATION_FAILED, BROWSE_FAILED].as_slice())
+    .bind(
+        [
+            COMMAND_FAILED,
+            OBSERVATION_FAILED,
+            BROWSE_FAILED,
+            MCP_FAILED,
+        ]
+        .as_slice(),
+    )
     .fetch_all(pool)
     .await?;
 
     let mut turns = Vec::with_capacity(rows.len());
     let mut calls = calls.as_slice();
     for (source, started, request, reply, split) in rows {
-        // Both lists are in log order and turns of a direct chat never overlap.
+        // Both lists are in log order and turns of one chat never overlap.
         calls = &calls[calls.partition_point(|call| call.cursor < started)..];
         let (own, rest) = calls.split_at(calls.partition_point(|call| call.cursor < source));
         calls = rest;
@@ -688,7 +840,9 @@ fn classify(action: &str) -> Kind {
     let operation = operation(rest.trim_start());
     match (verb, operation.as_deref()) {
         ("/recent" | "/history" | "/bots" | "/room", _)
-        | ("/discord" | "/slack", Some("recent")) => Kind::Foreign,
+        | ("/discord" | "/slack", Some("channels" | "recent"))
+        | ("/manage", Some("history")) => Kind::Foreign,
+        ("/discord" | "/slack", Some(operation)) if history::supports(operation) => Kind::Foreign,
         // What follows is a command or a path.
         ("/run" | "/read" | "/write", _) => Kind::Work(verb.to_owned()),
         (
@@ -733,8 +887,8 @@ struct Skill {
     /// prompt has no room for it.
     content: Option<String>,
     archived: bool,
-    /// Written by the engine alone and never enabled as it stands, so the
-    /// engine may change it.
+    /// Written by the engine alone and not enabled, so the engine may change
+    /// it.
     draft: bool,
     /// The skill a draft is linked to.
     improves: Option<i64>,
@@ -771,7 +925,7 @@ async fn skills(pool: &PgPool, bot: i64) -> Result<Vec<Skill>, Fault> {
 /// The turns to review and the prompt sending them.
 struct Batch {
     prompt: String,
-    /// `assistant` cursors of the turns in the prompt.
+    /// Reply cursors of the turns in the prompt.
     sources: Vec<i64>,
     /// Last cursor the batch covers, skipped turns included.
     end: i64,
@@ -989,15 +1143,26 @@ mod tests {
             (r#"/computer {"type":"cli"#, work("/computer")),
             (r#"/computer {"type":"Private text"}"#, work("/computer")),
             ("/mcp call to an MCP server.", work("/mcp call")),
+            (
+                r#"/mcp tools {"service":"Private","page":2}"#,
+                work("/mcp tools"),
+            ),
             ("/schedule create: every day", work("/schedule create")),
             ("/say slack private", work("/say slack")),
             ("/doc read", Kind::Own),
-            ("/memory edit", Kind::Own),
+            (r#"/memory edit {"scope":"user"}"#, Kind::Own),
             ("/thread write", Kind::Own),
             ("/skill enable: skill 3", Kind::Own),
             ("/future private", Kind::Own),
             ("/recent slack", Kind::Foreign),
+            ("/discord channels", Kind::Foreign),
+            ("/slack channels", Kind::Foreign),
             ("/slack recent", Kind::Foreign),
+            ("/slack history", Kind::Foreign),
+            ("/discord thread", Kind::Foreign),
+            ("/slack message", Kind::Foreign),
+            ("/discord around", Kind::Foreign),
+            ("/slack search", Kind::Foreign),
             ("/slack send", work("/slack send")),
             ("/history read", Kind::Foreign),
             ("/bots delegate", Kind::Foreign),

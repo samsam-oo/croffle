@@ -12,7 +12,8 @@
 //! not start, and one that starts meanwhile ends it.
 //!
 //! [`Ai::answer`] is the same isolated run without giving way, for the
-//! conversations of managed channels ([`crate::channels`]).
+//! conversations of managed channels ([`crate::channels`]), and
+//! [`Ai::answer_with_context`] adds to it the one tool of module `lookup`.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -21,6 +22,7 @@ use sqlx::PgPool;
 use tokio::sync::mpsc;
 
 use super::data::{self, Attempt, Provider};
+use super::lookup::{Lookup, Requests};
 use super::{Ai, MAX_PROMPT, Piece, Turn, claude, codex, login};
 use crate::Fault;
 
@@ -72,23 +74,39 @@ impl Ai {
         bot: i64,
         prompt: &str,
     ) -> Result<String, Fault> {
-        if prompt.len() > MAX_PROMPT {
-            return Err(Fault::Invalid);
-        }
-        let limit = self.settings.max.min(MAX);
-        self.by_steps(pool, bot, prompt, limit).await
+        self.by_steps(pool, bot, prompt, None).await
+    }
+
+    /// [`Ai::answer`] with one tool, which asks `requests` for the
+    /// conversation being answered as it is now, or for its older messages,
+    /// whichever they allow (module `lookup`). Each request is answered
+    /// with text already filtered for this reply, or with a failure, of
+    /// which the model sees only the code. An account that called the tool
+    /// is the last one tried.
+    pub(crate) async fn answer_with_context(
+        &self,
+        pool: &PgPool,
+        bot: i64,
+        prompt: &str,
+        requests: Requests,
+    ) -> Result<String, Fault> {
+        self.by_steps(pool, bot, prompt, Some(&requests)).await
     }
 
     /// The reply of the first of the ordered steps of `bot` that answers
-    /// `prompt` in a one-shot run ([`Ai::one_shot`]), each for at most
-    /// `limit`; [`Fault::Unauthorized`] without a usable account.
+    /// `prompt` in a one-shot run ([`Ai::one_shot`]);
+    /// [`Fault::Unauthorized`] without a usable account.
     async fn by_steps(
         &self,
         pool: &PgPool,
         bot: i64,
         prompt: &str,
-        limit: Duration,
+        requests: Option<&Requests>,
     ) -> Result<String, Fault> {
+        if prompt.len() > MAX_PROMPT {
+            return Err(Fault::Invalid);
+        }
+        let limit = self.settings.max.min(MAX);
         let attempts = data::choices(pool, bot).await?;
         let mut last = Fault::Unauthorized;
         let mut signed_out = HashSet::new();
@@ -97,7 +115,8 @@ impl Ai {
                 last = Fault::Unauthorized;
                 continue;
             }
-            match self.one_shot(pool, attempt, prompt, limit).await {
+            let run = self.one_shot(pool, attempt, prompt, limit, requests);
+            match run.await {
                 Ok(reply) => return Ok(reply),
                 Err(Stop::Final(fault)) => return Err(fault),
                 Err(Stop::SignedOut) => {
@@ -111,16 +130,17 @@ impl Ai {
     }
 
     /// Runs `prompt` once on the account and model of `attempt`, for at
-    /// most `limit`, isolated: no tool, no channel helper, no context, and
-    /// no stored provider session. Returns the reply text, at most
-    /// [`MAX_REPLY`] bytes ([`Fault::Invalid`] beyond), not yet checked by
-    /// the guard.
+    /// most `limit`, isolated: no tool but the [`Lookup`] that `requests`
+    /// gives it, no channel helper, no context, and no stored provider
+    /// session. Returns the reply text, at most [`MAX_REPLY`] bytes
+    /// ([`Fault::Invalid`] beyond), not yet checked by the guard.
     pub(super) async fn one_shot(
         &self,
         pool: &PgPool,
         attempt: &Attempt,
         prompt: &str,
         limit: Duration,
+        requests: Option<&Requests>,
     ) -> Result<String, Stop> {
         let _hold = self.hold(attempt.account_id).await;
         let profile = match data::profile(pool, attempt.account_id).await {
@@ -145,6 +165,7 @@ impl Ai {
         turn.effort = attempt.effort.as_deref();
         turn.fast = fast;
         turn.isolated = true;
+        turn.lookup = requests.map(Lookup::new);
         let run = tokio::time::timeout(limit, async {
             match profile.provider {
                 Provider::Codex => codex::run(command, &turn).await,
@@ -198,12 +219,13 @@ fn add(reply: &mut String, piece: Piece) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Whether a chat turn holds a direct session of `bot`; group chats never
-/// reach what a review changes.
+/// Whether a chat turn holds a direct session of `bot`. Group chats and the
+/// chats of channel connections do not hold a review back: others talk there
+/// at any time, and a review never overwrites a newer change.
 async fn foreground(pool: &PgPool, bot: i64) -> Result<bool, Fault> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.sessions WHERE bot_id = $1 AND members = '{}' \
-         AND (ai_turn IS NOT NULL OR lease_expires > now()))",
+         AND NOT channel_only AND (ai_turn IS NOT NULL OR lease_expires > now()))",
     )
     .bind(bot)
     .fetch_one(pool)

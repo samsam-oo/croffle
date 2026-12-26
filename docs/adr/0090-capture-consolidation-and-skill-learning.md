@@ -20,6 +20,17 @@
   drafts, and how notes for one chat work.
 - OpenMausBot is a methodology reference only, as in
   [0001](0001-product-scope-and-architecture.md); no code is taken from it.
+- Superseded in part by:
+  [0109](0109-automatic-learning-on-by-default-and-set-per-bot.md)
+  (proposed): the environment variables are gone, and the reviews are set
+  per bot in the app (items 2, 6, and 8); Skill Learning is on by default
+  (item 8); and a new learned skill may become active by itself (item 9).
+  The text below is unchanged.
+- Superseded in part by:
+  [0144](0144-discord-learning-without-account-linking.md) (proposed), only
+  that every channel conversation is left out (items 3 and 8): answered
+  exchanges with people in Discord count too, and Capture may keep what they
+  say about themselves, with their Discord ID. The text below is unchanged.
 - Supersedes, in part: [0031](0031-bot-documents-memory-and-search.md)
   item 11 (when the idle review runs, what it is sent, and that it
   rewrites MEMORY as a whole) and, only for documents the engine made

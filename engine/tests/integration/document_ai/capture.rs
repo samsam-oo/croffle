@@ -3,7 +3,8 @@
 //! replaced and expired notes to the archive, and everything else stays as
 //! it was. Unproved facts are left out, a refused answer is retried and then
 //! dropped, several waiting turns do not wait for the quiet period, and the
-//! cleanup in between needs no model.
+//! cleanup in between needs no model. A bot whose memory is off has neither,
+//! and nothing said meanwhile is caught up on.
 
 use std::time::Duration;
 
@@ -41,6 +42,32 @@ async fn exchange(env: &Env, session: i64, user: &str, reply: &str) -> i64 {
     log(env, session, "user", user).await;
     log(env, session, "ai_started", "").await;
     log(env, session, "assistant", reply).await
+}
+
+/// Lists the answer `reply` to the message `request` of `sender` on Discord;
+/// `memory` as the connection's rules allow it.
+async fn list(env: &Env, request: i64, reply: i64, sender: &str, memory: bool) {
+    sqlx::query(
+        "INSERT INTO croffle.discord_turns (reply_cursor, request_cursor, sender, memory) \
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(reply)
+    .bind(request)
+    .bind(sender)
+    .bind(memory)
+    .execute(&env.pool)
+    .await
+    .expect("list a Discord turn");
+}
+
+/// An answered message of `sender` on Discord in the channel chat `session`;
+/// answers the cursor of the answer.
+async fn discord(env: &Env, session: i64, sender: &str, text: &str, memory: bool) -> i64 {
+    let said = format!("discord 1 in {sender}\n{text}");
+    let request = log(env, session, "channel", &said).await;
+    let reply = log(env, session, "channel", "discord 2 out Alpha\nFine.").await;
+    list(env, request, reply, sender, memory).await;
+    reply
 }
 
 /// Another chat led by the default bot: a group with `members`, else
@@ -136,9 +163,8 @@ async fn write_memory(env: &Env, id: i64, content: &str) {
     .await;
 }
 
-/// Runs [`idle::worker`] until MEMORY `id` is no longer `before`; answers
-/// its new content.
-async fn cleaned(env: &Env, id: i64, before: &str) -> String {
+/// Runs [`idle::worker`] until it has seen to the notes of every bot.
+async fn clean(env: &Env) {
     sqlx::query("UPDATE croffle.idle_reviews SET sweep_at = now()")
         .execute(&env.pool)
         .await
@@ -149,17 +175,31 @@ async fn cleaned(env: &Env, id: i64, before: &str) -> String {
         env.ai.clone(),
     ));
     let deadline = tokio::time::Instant::now() + WAIT;
-    let content = loop {
-        let content = env.document(id).await.3;
-        if content != before {
-            break content;
-        }
+    while sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM croffle.idle_reviews WHERE sweep_at <= now())",
+    )
+    .fetch_one(&env.pool)
+    .await
+    .expect("read cleanup times")
+    {
         assert!(tokio::time::Instant::now() < deadline, "no cleanup in time");
         tokio::time::sleep(POLL).await;
-    };
+    }
     worker.abort();
     let _ = worker.await;
-    content
+}
+
+/// Saves the learning settings of the default bot with its memory on or
+/// off; `steps` belongs to skill learning only.
+async fn remember(env: &Env, memory: bool, steps: i64) {
+    env.post(
+        "/api/ai/learning",
+        &json!({"bot_id": env.bot, "learning": {
+            "memory": memory, "skills": true, "skill_steps": steps, "auto_enable": true,
+        }}),
+    )
+    .await
+    .assert_json(200, r#"{"ok":true}"#);
 }
 
 /// Details of a subject go to one generated topic document that search
@@ -588,9 +628,110 @@ async fn six_waiting_turns_do_not_wait_for_quiet() {
     env.finish().await;
 }
 
+/// What people on Discord say is captured like the user's own words, each
+/// note naming the speaker: their turns count towards the six that do not
+/// wait, and a quote may span lines. An answer whose rules keep it from
+/// MEMORY and a channel message without a listed answer are not sent, nor is
+/// one from before the bot's memory was switched.
+#[tokio::test(flavor = "multi_thread")]
+async fn discord_turns_are_captured_with_their_speaker() {
+    let env = Env::start("codex").await;
+    let (_, memory) = env.context(env.bot).await;
+    let channel = chat(&env, &[], true).await;
+    let busy = || idle::pass(&env.pool, &env.events, &env.ai, HOUR);
+
+    discord(&env, channel, "7", "HERON is private.", false).await;
+    log(&env, channel, "channel", "slack 1 in U7\nPLOVER is asked.").await;
+    log(&env, channel, "channel", "slack 2 out Alpha\nFine.").await;
+    assert_eq!(pass(&env).await, Ok(0));
+
+    let words = "I am a nurse\nand I like chess.";
+    let nurse = discord(&env, channel, "7", words, true).await;
+    let mut sources = vec![nurse];
+    for turn in 2..6 {
+        let hello = format!("Hello {turn}.");
+        sources.push(discord(&env, channel, "8", &hello, true).await);
+    }
+    assert_eq!(busy().await, Ok(0), "five turns wait for quiet");
+    let lead = discord(&env, channel, "71", "I lead Harbor.", true).await;
+    sources.push(lead);
+    env.fakes.review(&facts(&[
+        fact(
+            nurse,
+            "a nurse\nand I like chess",
+            "Is a nurse, likes chess.",
+        ),
+        fact(lead, "I lead Harbor", "Discord user 71 leads Harbor."),
+        fact(lead, "a nurse", "Quoted from somebody else."),
+    ]));
+    assert_eq!(busy().await, Ok(1));
+    let kept = format!(
+        "- Discord user 7: Is a nurse, likes chess. (#{nurse})\n\
+         - Discord user 71 leads Harbor. (#{lead})"
+    );
+    assert_eq!(env.document(memory).await.3, kept);
+    assert_eq!(env.sources(memory).await, sources);
+    let reviews = env.reviews("codex");
+    assert_eq!(reviews.len(), 1, "{reviews:?}");
+    for speaker in ["7", "8", "71"] {
+        let speaker = format!(r#""speaker":"Discord user {speaker}""#);
+        assert!(reviews[0].contains(&speaker), "{speaker}: {}", reviews[0]);
+    }
+    for text in ["HERON", "PLOVER", "discord 1 in", "discord 2 out"] {
+        assert!(!reviews[0].contains(text), "{text}: {}", reviews[0]);
+    }
+
+    let request = log(&env, channel, "channel", "discord 3 in 7\nEGRET is asked.").await;
+    remember(&env, false, 10).await;
+    remember(&env, true, 10).await;
+    let reply = log(&env, channel, "channel", "discord 4 out Alpha\nFine.").await;
+    list(&env, request, reply, "7", true).await;
+    assert_eq!(pass(&env).await, Ok(1), "covered");
+    assert_eq!(env.reviews("codex").len(), 1, "without a model run");
+    assert_eq!(pass(&env).await, Ok(0), "once");
+    env.finish().await;
+}
+
+/// An answer on Discord that may use MEMORY, posted while the model runs,
+/// puts the review off without a failed attempt, and the turns are reviewed
+/// again. One kept from MEMORY does not disturb it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_discord_answer_puts_the_review_off() {
+    let env = Env::start("codex").await;
+    let (_, memory) = env.context(env.bot).await;
+    let channel = chat(&env, &[], true).await;
+    let words = "I am a nurse.";
+    let source = discord(&env, channel, "7", words, true).await;
+    env.fakes
+        .review(&facts(&[fact(source, words, "Is a nurse.")]));
+    for (asked, newer, done) in [(1, true, 0), (2, false, 1)] {
+        env.fakes.hold_review();
+        let (finished, ()) = tokio::join!(pass(&env), async {
+            let deadline = tokio::time::Instant::now() + WAIT;
+            while env.reviews("codex").len() < asked {
+                assert!(tokio::time::Instant::now() < deadline, "the review runs");
+                tokio::time::sleep(POLL).await;
+            }
+            discord(&env, channel, "8", "Hello.", newer).await;
+            env.fakes.release_review();
+        });
+        assert_eq!(finished, Ok(done), "{asked}");
+        assert_eq!(backoff(&env).await, (0, newer), "{asked}");
+        if newer {
+            assert_eq!(env.document(memory).await.3, "");
+            retry_now(&env).await;
+        }
+    }
+    assert_eq!(
+        env.document(memory).await.3,
+        format!("- Discord user 7: Is a nurse. (#{source})")
+    );
+    env.finish().await;
+}
+
 /// A review reads all direct chats of the bot, but a quote counts only for
-/// the turn it is from. Group chats and chats of a channel connection are
-/// neither read nor counted.
+/// the turn it is from. Group chats and chats of a channel connection, but
+/// for listed answers on Discord, are neither read nor counted.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_direct_chats_are_captured() {
     let env = Env::start("codex").await;
@@ -663,6 +804,114 @@ async fn an_edit_during_a_review_is_kept() {
     env.finish().await;
 }
 
+/// While a bot's memory is off, only the other bots are reviewed. Once it is
+/// on again, nothing from before is caught up on: not a turn that still
+/// waited, not one from meanwhile, and not a message from meanwhile whose
+/// reply comes later. A message queued since then is sent although it is
+/// older than the last reviewed reply.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_from_before_memory_is_on_again_is_captured() {
+    let env = Env::start("codex").await;
+    let (_, memory) = env.context(env.bot).await;
+    let (_, bravo) = env.bot("Bravo", "codex").await;
+    let second = chat(&env, &[], false).await;
+
+    exchange(&env, env.session, "ALBATROSS waits.", "Fine.").await;
+    remember(&env, false, 10).await;
+    exchange(&env, env.session, "BITTERN is said.", "Fine.").await;
+    env.say(bravo, "DUNLIN is for Bravo.").await;
+    assert_eq!(pass(&env).await, Ok(1));
+    let reviews = env.reviews("codex");
+    assert_eq!(reviews.len(), 1, "{reviews:?}");
+    assert!(reviews[0].contains("DUNLIN"), "{}", reviews[0]);
+    for text in ["ALBATROSS", "BITTERN"] {
+        assert!(!reviews[0].contains(text), "{text}: {}", reviews[0]);
+    }
+
+    log(&env, env.session, "user", "CURLEW is asked.").await;
+    log(&env, env.session, "ai_started", "").await;
+    log(&env, second, "user", "EGRET is asked.").await;
+    let queued = log(&env, env.session, "user", "FULMAR is queued.").await;
+    remember(&env, true, 10).await;
+    log(&env, env.session, "assistant", "Fine.").await;
+    log(&env, second, "ai_started", "").await;
+    log(&env, second, "assistant", "Fine.").await;
+    log(&env, env.session, "ai_started", &queued.to_string()).await;
+    log(&env, env.session, "assistant", "Fine.").await;
+    assert_eq!(pass(&env).await, Ok(1), "covered");
+    assert_eq!(env.reviews("codex").len(), 1, "without a model run");
+
+    log(&env, env.session, "user", "GANNET is asked.").await;
+    log(&env, env.session, "ai_started", "").await;
+    let queued = log(&env, env.session, "user", "Harbor stays on v2.").await;
+    log(&env, env.session, "assistant", "Fine.").await;
+    assert_eq!(pass(&env).await, Ok(1));
+    log(&env, env.session, "ai_started", &queued.to_string()).await;
+    let source = log(&env, env.session, "assistant", "Fine.").await;
+    let words = "Harbor stays on v2.";
+    env.fakes.review(&facts(&[fact(source, words, words)]));
+    assert_eq!(pass(&env).await, Ok(1));
+    assert_eq!(
+        env.document(memory).await.3,
+        format!("- {words} (#{source})")
+    );
+    let reviews = env.reviews("codex");
+    assert_eq!(reviews.len(), 3, "{reviews:?}");
+    assert!(reviews[1].contains("GANNET"), "{}", reviews[1]);
+    for text in ["ALBATROSS", "BITTERN", "CURLEW", "EGRET", "FULMAR"] {
+        assert!(
+            reviews[1..].iter().all(|sent| !sent.contains(text)),
+            "{text}: {reviews:?}"
+        );
+    }
+    env.finish().await;
+}
+
+/// Turning a bot's memory off while the model runs keeps its answer from
+/// being written, also when it is on again by then, and the turns are not
+/// asked about again. A change of another learning setting disturbs
+/// nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_turned_off_during_a_review_writes_nothing() {
+    let env = Env::start("codex").await;
+    let (_, memory) = env.context(env.bot).await;
+    let words = "The Harbor API stays on v2.";
+    let changes: [(&[(bool, i64)], bool); 3] = [
+        (&[(false, 10)], false),
+        (&[(false, 10), (true, 10)], false),
+        (&[(true, 20)], true),
+    ];
+    for (asked, (changes, kept)) in (1..).zip(changes) {
+        remember(&env, true, 10).await;
+        let before = env.document(memory).await;
+        let source = exchange(&env, env.session, words, "Noted.").await;
+        env.fakes.review(&facts(&[fact(source, words, words)]));
+        env.fakes.hold_review();
+        let (done, ()) = tokio::join!(pass(&env), async {
+            let deadline = tokio::time::Instant::now() + WAIT;
+            while env.reviews("codex").len() < asked {
+                assert!(tokio::time::Instant::now() < deadline, "the review runs");
+                tokio::time::sleep(POLL).await;
+            }
+            for (on, steps) in changes {
+                remember(&env, *on, *steps).await;
+            }
+            env.fakes.release_review();
+        });
+        assert_eq!(done, Ok(usize::from(kept)), "{changes:?}");
+        assert_eq!(backoff(&env).await, (0, false), "{changes:?}");
+        let after = env.document(memory).await;
+        if kept {
+            assert_eq!(after.3, format!("- {words} (#{source})"));
+        } else {
+            assert_eq!(after, before, "{changes:?}");
+        }
+        assert_eq!(pass(&env).await, Ok(0), "{changes:?}");
+        assert_eq!(env.reviews("codex").len(), asked, "{changes:?}");
+    }
+    env.finish().await;
+}
+
 /// The cleanup archives a captured note after its last day and drops a
 /// repeated one without a model run or a new message; lines the user wrote
 /// stay, whatever they say.
@@ -688,8 +937,14 @@ async fn cleanup_needs_no_model_and_keeps_the_users_lines() {
     let mine = "- Water the plants (until 2020-01-01)";
     let before = format!("{mine}\n{expired}\n{stays}\n{stays}\n{mine}");
     write_memory(&env, memory, &before).await;
+    // Not while the bot's memory is off.
+    remember(&env, false, 10).await;
+    clean(&env).await;
+    assert_eq!(env.document(memory).await.3, before);
+    remember(&env, true, 10).await;
+    clean(&env).await;
     assert_eq!(
-        cleaned(&env, memory, &before).await,
+        env.document(memory).await.3,
         format!("{mine}\n{stays}\n{mine}")
     );
     let archive = learned(&env, "archive").await;
