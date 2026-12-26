@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-20
 - Deciders: project owner
+- Item 1 amended by [0180](0180-member-invitations-in-settings.md)
+  (proposed): only a member invitation accepts profile fields. Ordinary
+  device and node links keep the exact request shape below.
 
 ## Context
 

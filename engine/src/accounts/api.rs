@@ -105,10 +105,7 @@ enum Change {
         status: String,
         avatar: String,
     },
-    Invite {
-        username: String,
-        name: String,
-    },
+    Invite {},
     Pair {},
     Role {
         user: String,
@@ -156,7 +153,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             avatar,
         } => {
             let username = directory::username(&username)?;
-            let name = display_name(&name)?;
+            let name = directory::display_name(&name)?;
             let status = status.trim();
             if status.len() > 280 || status.chars().any(char::is_control) {
                 return Err(Fault::Invalid);
@@ -185,10 +182,8 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             tx.commit().await?;
             return Ok(Receipt::Done {});
         }
-        Change::Invite { username, name } => {
-            let username = directory::username(&username)?;
-            let name = display_name(&name)?;
-            let token = directory::invite(state, device, &me, &username, name).await?;
+        Change::Invite {} => {
+            let token = directory::invite(state, device, &me).await?;
             return Ok(Receipt::Token { token });
         }
         Change::Pair {} => {
@@ -201,15 +196,6 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
     };
     directory::manage(state, device, &me, user, action).await?;
     Ok(Receipt::Done {})
-}
-
-fn display_name(input: &str) -> Result<&str, Fault> {
-    let name = input.trim();
-    if name.is_empty() || name.len() > 80 || name.chars().any(char::is_control) {
-        return Err(Fault::Invalid);
-    }
-    guard::check(name)?;
-    Ok(name)
 }
 
 async fn check_avatar(avatar: &str) -> Result<(), Fault> {

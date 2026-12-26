@@ -14,6 +14,8 @@ import type {
   Device,
   EngineStatus,
   HistoryPage,
+  Invitation,
+  JoinProfile,
   LastMessage,
   LinkNeed,
   ModelOverride,
@@ -187,6 +189,7 @@ export interface Snapshot {
   status: EngineStatus;
   error: string | null;
   linkNeed: LinkNeed | null;
+  invitation: Invitation | null;
   deviceId: bigint;
   key: string;
   bots: readonly Bot[];
@@ -260,6 +263,8 @@ export class EngineClient {
   /** Why the key store cannot be used; pairing is refused while set. */
   #blocked: Blocked = null;
   #pairing = false;
+  #invitation: Invitation | null = null;
+  #expiry: number | undefined;
   /** Bumped on disconnect, so a pairing still in flight is discarded. */
   #epoch = 0;
 
@@ -411,7 +416,7 @@ export class EngineClient {
   };
 
   readonly pair = (input: string): void => {
-    if (this.#pairing || this.#replaced) {
+    if (this.#pairing || this.#invitation !== null || this.#replaced) {
       return;
     }
     const parsed = pairingToken(input, window.location.origin);
@@ -879,6 +884,7 @@ export class EngineClient {
       status,
       error: this.#error,
       linkNeed: status === "unpaired" ? this.#linkNeed : null,
+      invitation: this.#invitation,
       deviceId: this.#deviceId,
       key: this.#key,
       bots: this.#bots,
@@ -901,7 +907,7 @@ export class EngineClient {
 
   #status(): EngineStatus {
     if (this.#replaced) return "replaced";
-    if (this.#pairing) {
+    if (this.#pairing || this.#invitation !== null) {
       return "pairing";
     }
     if (this.#suspended !== "") return "suspended";
@@ -1035,6 +1041,7 @@ export class EngineClient {
 
   #replace(): void {
     this.#epoch += 1;
+    this.#dropInvitation();
     this.#replaced = true;
     cancelPushChoice();
     this.#close();
@@ -1045,13 +1052,52 @@ export class EngineClient {
     this.#emit();
   }
 
-  async #redeem(token: string): Promise<void> {
+  #dropInvitation(): void {
+    if (this.#expiry !== undefined) window.clearTimeout(this.#expiry);
+    this.#expiry = undefined;
+    this.#invitation = null;
+  }
+
+  // The server knows when the link was issued. Even if nobody submits the
+  // form, stop holding the token after at most one link lifetime.
+  #askProfile(token: string): void {
+    const leave = (expired: boolean): void => {
+      if (this.#invitation?.cancel !== cancel || this.#pairing) return;
+      this.#dropInvitation();
+      this.#error = expired ? MESSAGES.badToken : null;
+      this.#linkNeed = expired ? "refused" : "required";
+      this.#emit();
+    };
+    const cancel = () => {
+      leave(false);
+    };
+    this.#expiry = window.setTimeout(() => {
+      // Don't interrupt a submission. Its credentials may be on their way.
+      this.#expiry = undefined;
+      leave(true);
+    }, 5 * 60_000);
+    this.#invitation = {
+      busy: false,
+      problem: null,
+      cancel,
+      submit: (profile) => {
+        if (this.#invitation?.cancel !== cancel || this.#pairing) return;
+        this.#pairing = true;
+        this.#invitation = { ...this.#invitation, busy: true, problem: null };
+        this.#emit();
+        void this.#redeem(token, profile);
+      },
+    };
+  }
+
+  async #redeem(token: string, profile?: JoinProfile): Promise<void> {
     const epoch = this.#epoch;
     const previous = this.#suspended || this.#key;
     // A removal that is still under way could take the new key with it.
     await this.#clearing;
     if (!(await this.#storeReady())) {
       this.#pairing = false;
+      this.#dropInvitation();
       this.#error = this.#blockedMessage();
       this.#linkNeed = "held";
       this.#emit();
@@ -1064,19 +1110,47 @@ export class EngineClient {
       !(await this.#checkCurrent())
     ) {
       this.#pairing = false;
+      this.#dropInvitation();
       this.#emit();
       return;
     }
     let paired: api.Paired;
     try {
-      paired = await api.redeem(token);
+      paired = await api.redeem(token, profile);
     } catch (error) {
       this.#pairing = false;
-      this.#error = this.#pairingMessage(error);
-      this.#linkNeed = this.#error === MESSAGES.badToken ? "refused" : "held";
+      const status = error instanceof api.RequestError ? error.status : 0;
+      if (epoch !== this.#epoch) {
+        this.#emit();
+        return;
+      }
+      if (profile === undefined && status === 422) {
+        this.#askProfile(token);
+      } else if (
+        this.#invitation !== null &&
+        this.#expiry !== undefined &&
+        (status === 409 || status === 400 || status === 429)
+      ) {
+        this.#invitation = {
+          ...this.#invitation,
+          busy: false,
+          problem:
+            status === 409
+              ? "username"
+              : status === 400
+                ? "profile"
+                : "limited",
+        };
+      } else {
+        const expired = this.#invitation !== null && this.#expiry === undefined;
+        this.#dropInvitation();
+        this.#error = expired ? MESSAGES.badToken : this.#pairingMessage(error);
+        this.#linkNeed = this.#error === MESSAGES.badToken ? "refused" : "held";
+      }
       this.#emit();
       return;
     }
+    this.#dropInvitation();
     if (epoch !== this.#epoch) {
       // Disconnected meanwhile: the new device must not stay paired.
       await this.#undo(paired, null);
@@ -1176,6 +1250,7 @@ export class EngineClient {
   /** Drops the key here and in storage, with all engine data. */
   #forget(error: string | null): void {
     this.#epoch += 1;
+    this.#dropInvitation();
     const previous = this.#suspended || this.#key;
     this.#close();
     this.#clearData();

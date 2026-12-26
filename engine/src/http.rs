@@ -92,7 +92,7 @@
 //! [`MCP_OAUTH_TIMEOUT`], `POST /api/integrations`, which waits for an
 //! integration provider, bounded by [`INTEGRATIONS_TIMEOUT`],
 //! `POST /api/channels`, which waits for a chat platform, bounded by
-//! [`CHANNELS_TIMEOUT`], `POST /api/accounts`, which can provision a
+//! [`CHANNELS_TIMEOUT`], `POST /api/pair`, which can provision a
 //! workspace, bounded by [`ACCOUNTS_TIMEOUT`], `POST /api/people`, which can wait for AI and the
 //! room host, bounded by [`PEOPLE_TIMEOUT`], `POST /api/chat/tree`, whose Organize waits for
 //! the helper AI, bounded by [`TREE_TIMEOUT`], `POST /api/manage`, which may
@@ -191,7 +191,7 @@ pub const MAX_OAUTH_BYTES: usize = 8 * 1024;
 pub const MAX_AUTHORIZE_URI_LEN: usize = 8 * 1024;
 /// Upper bound for handling one request.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-/// Issuing an invitation can create and migrate a PostgreSQL database.
+/// Accepting a member invitation can create and migrate a PostgreSQL database.
 pub const ACCOUNTS_TIMEOUT: Duration = Duration::from_secs(60);
 /// Upper bound for `POST /api/mcp/oauth` and its redirect target, which
 /// contact an MCP server's authorization server.
@@ -977,7 +977,7 @@ fn time_limit(request: &Request) -> Duration {
         INTEGRATIONS_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/channels" {
         CHANNELS_TIMEOUT
-    } else if request.method() == Method::POST && path == "/api/accounts" {
+    } else if request.method() == Method::POST && path == "/api/pair" {
         ACCOUNTS_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/people" {
         PEOPLE_TIMEOUT

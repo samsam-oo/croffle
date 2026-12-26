@@ -265,7 +265,7 @@ export function directoryProblem(
 ): string {
   switch (error instanceof RequestError ? error.status : 0) {
     case 409:
-      if (action.op === "invite" || action.op === "update")
+      if (action.op === "update")
         return "That username is unavailable. Try another one.";
       if (action.op === "request")
         return "You already have a connection or a pending request.";

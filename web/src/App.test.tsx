@@ -1025,7 +1025,7 @@ describe("Friends", () => {
   });
 
   it.each(["owner", "admin"])(
-    "lets an %s create an account without sending a friend request or pairing the issuer",
+    "lets an %s invite from Administration only, without choosing a profile, requesting friendship or pairing",
     async (role) => {
       const user = userEvent.setup();
       const sent: unknown[] = [];
@@ -1043,51 +1043,65 @@ describe("Friends", () => {
       window.history.replaceState(null, "", "/chats/people");
       render(<App />);
       const pane = within(screen.getByRole("main"));
-      await user.click(await pane.findByRole("button", { name: "Add friend" }));
-      await user.click(pane.getByRole("button", { name: "Invite by link" }));
-      await user.type(
-        pane.getByRole("textbox", { name: "Username" }),
-        "@Bo_here",
+      const add = await pane.findByRole("button", { name: "Add friend" });
+      expect(pane.queryByText(/invite/iu)).toBeNull();
+      await user.click(add);
+      expect(pane.queryByText(/invite|new to this server/iu)).toBeNull();
+      expect(pane.getByRole("button", { name: "Send request" })).toBeVisible();
+
+      await user.click(screen.getByRole("button", { name: "Settings" }));
+      const admin = within(
+        await screen.findByRole("list", { name: "Administration" }),
       );
-      await user.type(
-        pane.getByRole("textbox", { name: "Display name" }),
-        "Bo",
+      await user.click(admin.getByRole("button", { name: "Members" }));
+      expect(window.location.pathname).toBe("/settings/members");
+      await user.click(screen.getByRole("button", { name: "Invite member" }));
+      const dialog = within(
+        await screen.findByRole("dialog", { name: "Invite member" }),
       );
-      await user.click(pane.getByRole("button", { name: "Create invite" }));
       const link = `${window.location.origin}/#pair=${token}`;
-      expect(await pane.findByDisplayValue(link)).toHaveAttribute("readonly");
+      const field = dialog.getByRole("textbox", { name: "Invitation link" });
+      expect(field).toHaveAttribute("readonly");
+      expect(field).toHaveValue(link);
+      expect(
+        dialog.getByText(/choose their own username and display name/u),
+      ).toBeVisible();
+      expect(dialog.queryByRole("button", { name: /request/iu })).toBeNull();
+      await user.click(dialog.getByRole("button", { name: "Copy link" }));
+      expect(await navigator.clipboard.readText()).toBe(link);
       expect(window.location.href).not.toContain(token);
       expect(
         JSON.stringify([window.history.state, localStorage, sessionStorage]),
       ).not.toContain(token);
-      await user.click(pane.getByRole("button", { name: "Done" }));
-      expect(pane.queryByDisplayValue(link)).toBeNull();
+      await user.click(dialog.getByRole("button", { name: "Done" }));
+      expect(field).not.toBeInTheDocument();
       expect(fake.get().pair).not.toHaveBeenCalled();
-      expect(sent).toEqual([
-        ["/api/accounts", { op: "invite", username: "bo_here", name: "Bo" }],
-      ]);
+      expect(sent).toEqual([["/api/accounts", { op: "invite" }]]);
     },
   );
 
-  it("closes a linked Members page and its unfinished invite when an admin loses access", async () => {
+  it("closes a linked Members page and discards its link when an admin loses access", async () => {
     stubViewport(false);
     const user = userEvent.setup();
     let role = "admin";
-    vi.stubGlobal("fetch", (path: string) => directory(path, role));
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+      if (path === "/api/accounts" && typeof init.body === "string")
+        return Promise.resolve(Response.json({ token: "e".repeat(64) }));
+      return directory(path, role);
+    });
     window.history.replaceState(null, "", "/settings/members");
     render(<App />);
-    const settings = within(
-      await screen.findByRole("dialog", { name: "Settings" }),
-    );
-    const invite = await settings.findByRole("button", {
+    const invite = await screen.findByRole("button", {
       name: "Invite member",
     });
+    const settings = within(screen.getByRole("dialog", { name: "Settings" }));
     await waitFor(() => {
       expect(invite).toBeEnabled();
     });
     await user.click(invite);
-    const field = await screen.findByRole("textbox", { name: "Username" });
-    await user.type(field, "new_member");
+    const field = await screen.findByRole("textbox", {
+      name: "Invitation link",
+    });
     role = "member";
     fireEvent(document, new Event("visibilitychange"));
     await settings.findByRole("button", { name: "Other engines" });

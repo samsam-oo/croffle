@@ -29,8 +29,12 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
-- **Local accounts** (proposed [0163](docs/adr/0163-local-accounts-and-friends.md)):
-  one engine, up to 16 people. The owner and admins invite members.
+- **Local accounts** (proposed [0163](docs/adr/0163-local-accounts-and-friends.md)
+  and [0180](docs/adr/0180-member-invitations-in-settings.md)):
+  one engine, up to 16 people. Only the owner and admins see Settings →
+  Administration → Members. They send a one-use link, not a preset profile.
+  Within five minutes the recipient chooses their username and display
+  name to create a member account and pair their first device.
   The owner can also change roles and transfer ownership. The original
   workspace stays with its first user. Each further user has a fresh
   database. Unless stated otherwise, shared history, settings, USER,
@@ -39,10 +43,9 @@ tied to a single bot: one node holds separate sessions for several bots.
 - **Friends and Chats** (proposed [0159](docs/adr/0159-independent-accounts.md),
   [0163](docs/adr/0163-local-accounts-and-friends.md) and
   [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md)): Friends is for
-  profiles, requests, blocking and per-friend bot sharing. Add friend uses
-  a local handle or, for owners and admins, a one-use invitation to create
-  an account without granting friendship. Settings → Connections has
-  Members for those managers and Other engines for independent rooms.
+  profiles, requests, blocking and per-friend bot sharing. Add friend
+  takes an exact local handle. Joining the engine doesn't make anyone
+  friends. Settings → Connections → Other engines is for independent rooms.
   Choose people or bots in New chat. Each person can share several
   bots, with separate disclosure instructions and permission for questions
   from bots. Only one bot per person joins a room and all people see
@@ -439,7 +442,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   with Appearance, Privacy, Notifications, and Helper model. AI Accounts
   and Integrations follow; Integrations combines MCP servers, Apps, and
   App provider on one page. Then come Bots, Connections (including
-  Members for the owner and admins, and Other engines), and Other
+  Other engines), Administration (Members, owner and admins only), and Other
   (Archived chats). Search by setting name or keyword opens and
   highlights the setting. The same "Search settings" box at the top
   finds every bot by displayed name, even those behind "Show more".
@@ -2982,6 +2985,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Native app updates | proposed | [0174](docs/adr/0174-native-app-updates.md): advisory phone checks, Google Play Immediate and a separate, user-initiated Tauri update on Mac. Installation stays with the person at the device. |
 | Local accounts and friends | proposed | User-directed 2026-12-26 ([0163](docs/adr/0163-local-accounts-and-friends.md)): several people on one engine, with an account for the owner too. Account-bound pairing, owner/admin/member roles, private databases, local handles, friendship and explicit per-friend grants drafted. Open: recovery without a device, resource limits and stronger isolation. |
 | Friends and asking a shared bot | proposed | [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md): separate invitations from friendship, choose people or bots in New chat and confirm a question to a friend's shared bot from a private chat. |
+| Member invitations in Settings | proposed | Owner-directed 2026-12-26 ([0180](docs/adr/0180-member-invitations-in-settings.md)): only the owner and admins invite from Settings, not Friends. The recipient chooses both names during onboarding. The profile step in device pairing is drafted. Supersedes 0167 in part. |
 | Independent accounts and shared rooms | proposed | Asked for by the user on 2026-12-26 ([0159](docs/adr/0159-independent-accounts.md)): people and bots can ask one another, bots reason with private memory under rules written by their owners, and ask the requester before asking the owner. One account per engine superseded by 0163; the host and polling protocol between installations remain. Open: stronger identity and delivery assurances, and limits on AI cost. |
 | Tauri spike | open | Validate chat, the noVNC viewer, and CSS glass on a real iOS device ([0005](docs/adr/0005-client-app-and-ui-stack.md)). M4 adds the shell and its mobile build definition ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)); on a real iPhone only its "New chat" screen with the iOS keyboard open has been seen, so none of the three is validated yet. |
 | Windows support in cua-driver | open | Cua Driver itself is MIT-licensed (its optional `cua-perception` extension is not and is not used), and its documentation describes Windows 10/11, macOS 14+, and 64-bit Linux (with limits); croffle has not verified any of them on a real desktop ([0008](docs/adr/0008-screen-control-and-viewing.md), [0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). |
@@ -3010,7 +3014,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Android native shell | proposed | Owner-approved direction: fail closed without a secure store (2026-12-20), implement Android pairing and push (2026-12-26). Drafted: Android Keystore, fixed HTTPS engine, data-only FCM through the notification gateway ([0161](docs/adr/0161-android-pairing-and-push.md)). No real Android verification. |
 | Personal Inbox | proposed | Requested 2026-12-26 ([0172](docs/adr/0172-personal-inbox.md)). Keep activity even when looking at the conversation, suppress interruptions and distinguish reading from acting. |
 | Unread messages on app icons | proposed | Requested for iOS, Android and macOS on 2026-12-26 ([0170](docs/adr/0170-unread-messages-on-app-icons.md)). Drafted: use the device's notification choice, the page's total and a temporary estimate from authenticated reply pushes. No engine read positions. |
-| Pairing request kind | proposed | `POST /api/pair` takes exactly `{"token","kind"}` with `kind` `device` or `node`, mandatory, no aliases or compatibility mode. A token of the other kind gets the same `401` as an invalid one, counts against the rate limits, stays unused, and creates no credential; clients still check the returned kind ([0020](docs/adr/0020-pairing-request-expected-kind.md)). Pre-release breaking change shipped with every client at once; awaiting owner acceptance. |
+| Pairing request kind | proposed | `POST /api/pair` takes `{"token","kind"}` with `kind` `device` or `node`, mandatory, no aliases or compatibility mode. Only a member invitation takes `username` and `name` on submission ([0180](docs/adr/0180-member-invitations-in-settings.md)). A token of the other kind gets the same `401` as an invalid one, counts against the rate limits, stays unused, and creates no credential; clients still check the returned kind ([0020](docs/adr/0020-pairing-request-expected-kind.md)). Pre-release breaking change shipped with every client at once; awaiting owner acceptance. |
 | Stored device key lifetime | open | Device keys persist until revoked; expiry, rotation, or a local unlock before use are not decided ([0007](docs/adr/0007-pairing-and-authentication.md)). |
 | M5 services | proposed | Defaults used by the M5 code ([0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md)). Directed by the owner on 2026-12-20: no inbound webhooks or history polling (Slack Socket Mode, Discord Gateway, Telegram long polling, bounded reconnects); replies and reactions to the linked room allowed by default, approval only for risky text; unknown targets fail closed; channel text never causes actions, messages, or AI instructions; one linked room per platform, with a risky approval bound to that room across restarts and room changes. Approved as defaults: the optional OLLO login and generic approval push (removed since, see Phone notifications), and telemetry preselected on with nothing sent before the first answer or without an operator-set endpoint. Since 2026-12-20 replies and reactions are sent only by the AI agent ([0023](docs/adr/0023-agent-channel-tools.md)), and the default egress, telemetry storage, and channel settings of [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md) apply. The ADR is not accepted. |
 | Channel bot tokens at rest | open | M5 reads channel tokens only from the environment and never stores them; whether they count as account tokens to be sealed is not decided ([0009](docs/adr/0009-channels-and-push.md), [0012](docs/adr/0012-security-principles.md)). |

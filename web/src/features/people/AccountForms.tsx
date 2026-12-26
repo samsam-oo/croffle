@@ -1,5 +1,5 @@
 import { Camera, Copy, Smartphone, UserRoundCog } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 
 import { Button, Checkbox, Input } from "../../ui";
 import { pairingToken } from "../connection/protocol";
@@ -44,26 +44,34 @@ async function cropPhoto(file: File): Promise<string> {
 }
 
 /** Keep the one-use credential only on this page. Never pair the issuer. */
-function PairingLink({
+export function PairingLink({
   token,
   username,
-  invite,
-  request,
+  expire,
   close,
 }: {
   readonly token: string | null;
-  readonly username: string;
-  readonly invite: boolean;
-  readonly request: PeopleApi | null;
+  readonly username: string | null;
+  readonly expire: () => void;
   readonly close: () => void;
 }) {
+  const invitation = username === null;
+  const onExpire = useEffectEvent(expire);
+  useEffect(() => {
+    if (token === null) return;
+    const timer = window.setTimeout(() => {
+      onExpire();
+    }, 5 * 60_000);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [token]);
   const field = useRef<HTMLInputElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     heading.current?.focus();
   }, []);
   const [notice, setNotice] = useState("");
-  const [sent, setSent] = useState(false);
   const url = token === null ? "" : `${window.location.origin}/#pair=${token}`;
   const manual = () => {
     field.current?.select();
@@ -79,20 +87,15 @@ function PairingLink({
           focus:outline-none
         "
       >
-        {invite ? "Invite" : "Your pairing link"} for @{username}
+        {invitation ? "Invitation link" : `Your pairing link for @${username}`}
       </h3>
       {token === null ? (
-        <p role="status">
-          This link has expired.{" "}
-          {invite
-            ? "If they haven’t signed in yet, use the same username and display name to invite them again."
-            : "Create a new one if needed."}
-        </p>
+        <p role="status">This link has expired. Create a new one if needed.</p>
       ) : (
         <>
           <p>
-            {invite
-              ? "Send this link privately. Whoever opens it first gets access to the new account. Have them open it on their device, not yours."
+            {invitation
+              ? "Share this link privately. Anyone with it can join as a member and choose their own username and display name."
               : "Open only on your other device. Anyone with this link can access your account."}
           </p>
           <p className="text-sm text-muted-foreground">
@@ -100,7 +103,7 @@ function PairingLink({
           </p>
           <Input
             ref={field}
-            aria-label="Pairing link"
+            aria-label={invitation ? "Invitation link" : "Pairing link"}
             readOnly
             value={url}
             autoComplete="off"
@@ -125,34 +128,6 @@ function PairingLink({
           </p>
         </>
       )}
-      {request !== null ? (
-        sent ? (
-          <p role="status">Friend request sent to @{username}.</p>
-        ) : (
-          <>
-            <p className="text-sm text-muted-foreground">
-              Once they join, send a friend request. You can also do this later
-              from Add friend.
-            </p>
-            <Button
-              className="max-w-full whitespace-normal"
-              disabled={request.busy}
-              onClick={() => {
-                request.social({ op: "request", username }).then(
-                  () => {
-                    setSent(true);
-                  },
-                  () => {
-                    // The workspace announces the error. Keep the link for copying.
-                  },
-                );
-              }}
-            >
-              Send request to @{username}
-            </Button>
-          </>
-        )
-      ) : null}
       <Button variant="secondary" onClick={close}>
         Done
       </Button>
@@ -217,29 +192,16 @@ function SwitchAccount({
   );
 }
 
-type FormProps = {
+interface FormProps {
   readonly api: PeopleApi;
   readonly done: () => void;
-  readonly offerRequest?: boolean;
-} & (
-  | {
-      readonly mode: "profile" | "invite" | "request";
-      readonly onPair: (input: string) => void;
-    }
-  | { readonly mode: "invite"; readonly onPair?: never }
-);
+  readonly mode: "profile" | "request";
+  readonly onPair: (input: string) => void;
+}
 
-/** A request finds an existing person; an invite creates a separate account. */
-export function AccountForm({
-  mode,
-  api,
-  onPair,
-  done,
-  offerRequest = false,
-}: FormProps) {
+export function AccountForm({ mode, api, onPair, done }: FormProps) {
   const me = api.accounts.me;
   const editing = mode === "profile";
-  const adding = mode === "request";
   const picker = useRef<HTMLInputElement>(null);
   const hint = useId();
   const [original, setOriginal] = useState(me);
@@ -252,20 +214,11 @@ export function AccountForm({
     token: string | null;
     username: string;
   } | null>(null);
-  useEffect(() => {
-    if (!link?.token) return;
-    const timer = window.setTimeout(() => {
-      setLink({ username: link.username, token: null });
-    }, 5 * 60_000);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [link]);
   const [switching, setSwitching] = useState(false);
   const username = handle.trim().replace(/^@/, "").toLowerCase();
   const valid = /^[a-z0-9_]{3,32}$/.test(username);
   const busy = api.busy || photo === "loading";
-  const missingName = !adding && !name.trim();
+  const missingName = editing && !name.trim();
   const longName = bytes(name.trim()) > 80;
   const longStatus = editing && bytes(status.trim()) > 280;
   const stale =
@@ -291,15 +244,12 @@ export function AccountForm({
 
   async function submit(pair = false) {
     try {
-      if (pair || mode === "invite") {
-        const { token } = await api.account(
-          pair ? { op: "pair" } : { op: "invite", name: name.trim(), username },
-        );
-        if (token !== undefined)
-          setLink({ token, username: pair ? me.username : username });
+      if (pair) {
+        const { token } = await api.account({ op: "pair" });
+        if (token !== undefined) setLink({ token, username: me.username });
         return;
       }
-      if (adding) await api.social({ op: "request", username });
+      if (!editing) await api.social({ op: "request", username });
       else
         await api.account({
           op: "update",
@@ -318,15 +268,15 @@ export function AccountForm({
     return (
       <PairingLink
         {...link}
-        invite={!editing}
-        request={mode === "invite" && offerRequest ? api : null}
+        expire={() => {
+          setLink({ username: link.username, token: null });
+        }}
         close={() => {
-          if (editing) setLink(null);
-          else done();
+          setLink(null);
         }}
       />
     );
-  if (switching && onPair)
+  if (switching)
     return (
       <>
         <SwitchAccount username={me.username} onPair={onPair} />
@@ -410,12 +360,11 @@ export function AccountForm({
           </>
         ) : (
           <p className="text-muted-foreground">
-            {adding
-              ? "Enter the exact @username of someone who already has an account on this server."
-              : "Choose a username and display name for their new account. They’ll sign in with a one-use link. This won’t add them as a friend."}
+            Enter the exact @username of someone who already has an account on
+            this server.
           </p>
         )}
-        {!adding ? (
+        {editing ? (
           <label className="flex w-full flex-col gap-2 font-medium">
             Display name
             <Input
@@ -502,19 +451,9 @@ export function AccountForm({
           </>
         ) : (
           <Button type="submit" disabled={disabled}>
-            {editing
-              ? "Save profile"
-              : adding
-                ? "Send request"
-                : "Create invite"}
+            {editing ? "Save profile" : "Send request"}
           </Button>
         )}
-        {mode === "invite" ? (
-          <p className="text-sm text-muted-foreground">
-            Link expired before first sign-in? The original inviter can enter
-            the same name and username to create another.
-          </p>
-        ) : null}
       </form>
       {editing ? (
         <div className="mt-4 flex flex-wrap gap-2">

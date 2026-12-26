@@ -459,6 +459,144 @@ describe("pairing and authentication", () => {
     }
   });
 
+  it("keeps a member invitation for corrections without storing a key or exposing the token", async () => {
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    route("POST", "/api/pair", 422, "");
+    engine.pair(`${ORIGIN}/#pair=${TOKEN}`);
+    await settle();
+    expect(state().status).toBe("pairing");
+    expect(state().invitation?.busy).toBe(false);
+    expect(JSON.stringify(state().invitation)).not.toContain(TOKEN);
+    const profile = { name: "River", username: "river" };
+    for (const [status, problem] of [
+      [400, "profile"],
+      [409, "username"],
+      [429, "limited"],
+    ] as const) {
+      route("POST", "/api/pair", status, "not JSON");
+      state().invitation?.submit(profile);
+      expect(state().invitation?.busy).toBe(true);
+      await settle();
+      expect(state().invitation).toMatchObject({ busy: false, problem });
+    }
+    expect(saveKey).not.toHaveBeenCalled();
+    expect(FakeSocket.sockets).toHaveLength(0);
+
+    defaults();
+    const invitation = state().invitation;
+    invitation?.submit({ ...profile, username: "new_river" });
+    invitation?.submit(profile);
+    invitation?.cancel();
+    await settle();
+    expect(calls).toHaveLength(5);
+    expect(calls.at(-1)).toEqual({
+      method: "POST",
+      url: "/api/pair",
+      authorization: null,
+      body: JSON.stringify({
+        token: TOKEN,
+        kind: "device",
+        username: "new_river",
+        name: "River",
+      }),
+    });
+    expect(state()).toMatchObject({ invitation: null, key: KEY });
+    expect(saveKey).toHaveBeenCalledExactlyOnceWith(KEY);
+  });
+
+  it("keeps the saved pairing after cancelling a member invitation", async () => {
+    const { engine, state } = await online();
+    route("POST", "/api/pair", 422, "");
+    engine.pair(TOKEN);
+    await settle();
+    const invitation = state().invitation;
+    invitation?.cancel();
+    invitation?.submit({ name: "River", username: "river" });
+    await settle();
+    expect(state()).toMatchObject({
+      status: "online",
+      key: KEY,
+      invitation: null,
+      error: null,
+    });
+    expect(calls.filter((call) => call.url === "/api/pair")).toHaveLength(1);
+    expect(saveKey).not.toHaveBeenCalled();
+    expect(clearKey).not.toHaveBeenCalled();
+  });
+
+  it.each(["idle", "refused"])("drops expired invites (%s)", async (how) => {
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    route("POST", "/api/pair", 422, "");
+    engine.pair(TOKEN);
+    await settle();
+    const invitation = state().invitation;
+    const profile = { name: "River", username: "river" };
+    if (how === "idle") {
+      vi.advanceTimersByTime(5 * 60_000);
+    } else {
+      route("POST", "/api/pair", 401, "");
+      invitation?.submit(profile);
+      await settle();
+    }
+    expect(state()).toMatchObject({
+      status: "unpaired",
+      linkNeed: "refused",
+      error: MESSAGES.badToken,
+      invitation: null,
+    });
+    defaults();
+    invitation?.submit(profile);
+    await settle();
+    expect(saveKey).not.toHaveBeenCalled();
+  });
+
+  it("revokes only the new member device when its key could not be saved", async () => {
+    const { engine, state } = await online();
+    route("POST", "/api/pair", 422, "");
+    engine.pair(TOKEN);
+    await settle();
+    vi.mocked(saveKey).mockRejectedValue(new Error("keychain"));
+    route(
+      "POST",
+      "/api/pair",
+      200,
+      `{"id":2,"key":"${OTHER_KEY}","kind":"device"}`,
+    );
+    route("POST", "/api/devices/2/revoke", 200, revoked(2));
+    state().invitation?.submit({ name: "River", username: "river" });
+    await settle();
+    expect(calls.at(-1)).toMatchObject({
+      url: "/api/devices/2/revoke",
+      authorization: `Bearer ${OTHER_KEY}`,
+    });
+    expect(state()).toMatchObject({
+      invitation: null,
+      status: "online",
+      key: KEY,
+      error: MESSAGES.saveFailed,
+    });
+    expect(clearKey).not.toHaveBeenCalled();
+  });
+
+  it("does not spend an invitation if another tab paired during profile entry", async () => {
+    const { engine, state } = client();
+    engine.start();
+    await settle();
+    route("POST", "/api/pair", 422, "");
+    engine.pair(TOKEN);
+    await settle();
+    vi.mocked(loadKey).mockResolvedValue(OTHER_KEY);
+    state().invitation?.submit({ name: "River", username: "river" });
+    await settle();
+    expect(calls).toHaveLength(1);
+    expect(state()).toMatchObject({ status: "replaced", invitation: null });
+    expect(saveKey).not.toHaveBeenCalled();
+  });
+
   it("redeems a token only once while pairing is in flight", async () => {
     const { engine } = client();
     engine.start();

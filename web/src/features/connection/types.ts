@@ -258,6 +258,19 @@ export type EngineStatus =
  */
 export type LinkNeed = "required" | "refused" | "held";
 
+export interface JoinProfile {
+  readonly username: string;
+  readonly name: string;
+}
+
+/** Available only after the server recognizes a member invitation. */
+export interface Invitation {
+  readonly busy: boolean;
+  readonly problem: "username" | "profile" | "limited" | null;
+  readonly submit: (profile: JoinProfile) => void;
+  readonly cancel: () => void;
+}
+
 /** Everything the app reads from and does with the engine. */
 export interface Engine {
   status: EngineStatus;
@@ -267,6 +280,7 @@ export interface Engine {
    * Absent (fixtures): as null.
    */
   linkNeed?: LinkNeed | null;
+  invitation?: Invitation | null;
   deviceId: bigint;
   key: string;
   bots: readonly Bot[];

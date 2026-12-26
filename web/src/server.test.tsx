@@ -408,6 +408,48 @@ describe("an app whose server setup takes the pairing link", () => {
     expect(commands()).toEqual([READY, FAILED]);
   });
 
+  it("collects a member profile without sending it or the link back to server setup", async () => {
+    const user = userEvent.setup();
+    const { show } = open(NEEDS_LINK, { pairingLink: LINK });
+    const invitation = {
+      submit: vi.fn(),
+      cancel: vi.fn(),
+      busy: false,
+      problem: null,
+    };
+    const pairing = { ...UNPAIRED, status: "pairing" } as const;
+    show({ ...pairing, invitation });
+    const name = screen.getByRole("textbox", { name: "Display name" });
+    const username = screen.getByRole("textbox", { name: "Username" });
+    const create = screen.getByRole("button", { name: "Create account" });
+    await user.type(name, "강".repeat(27));
+    await user.type(username, "@River");
+    expect(create).toBeDisabled();
+    await user.clear(name);
+    await user.type(name, " River ");
+    await user.click(create);
+    expect(invitation.submit).toHaveBeenCalledExactlyOnceWith({
+      name: "River",
+      username: "river",
+    });
+    show({ ...pairing, invitation: { ...invitation, problem: "username" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("username is taken");
+    expect(username).toHaveAttribute("aria-invalid", "true");
+    expect(create).toBeDisabled();
+    await user.type(username, "_2");
+    expect(name).toHaveValue(" River ");
+    expect(create).toBeEnabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(commands()).toEqual([READY]);
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(invitation.cancel).toHaveBeenCalledOnce();
+    show(NEEDS_LINK);
+    await settle();
+    expect(commands()).toEqual([READY, REQUIRED]);
+    expect(BASE.pair).toHaveBeenCalledExactlyOnceWith(LINK);
+  });
+
   it("asks before replacing a suspended account, without opening its workspace", async () => {
     const user = userEvent.setup();
     open({ status: "suspended", key: "" }, { pairingLink: LINK });

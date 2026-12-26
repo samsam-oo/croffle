@@ -5,9 +5,10 @@
 
 use axum::http::HeaderMap;
 
+use super::directory;
 use crate::Fault;
 use crate::api;
-use crate::auth::{Contact, Credentials, Kind};
+use crate::auth::{self, Contact, Credentials, Kind};
 use crate::http::AppState;
 
 pub(crate) const ROUTE_BYTES: usize = 8;
@@ -26,20 +27,37 @@ pub(crate) async fn select(
 
 /// The limiter is engine-wide, including malformed and wrong-kind tokens.
 /// Charge it before the first lookup, not again in the destination DB.
+/// Only an unspent member invitation can ask for a profile (`Ok(None)`).
 pub(crate) async fn pair(
     state: &AppState,
     token: &str,
     kind: Kind,
+    profile: Option<(&str, &str)>,
     from: Contact,
-) -> Result<Credentials, Fault> {
+) -> Result<Option<Credentials>, Fault> {
     state.auth.admit(from.ip).await?;
+    let hash = auth::decode(token).ok_or(Fault::Unauthorized)?;
+    if kind == Kind::Device && directory::pending(state.accounts.control(), &hash).await? {
+        let Some((username, name)) = profile else {
+            return Ok(None);
+        };
+        return directory::join(state, &hash, username, name, from)
+            .await
+            .map(Some);
+    }
+    // A submission from the onboarding form must never pair an existing
+    // account or a node, even when the supplied token is otherwise valid.
+    if profile.is_some() {
+        return Err(Fault::Unauthorized);
+    }
     let workspace = member(state, token).await?;
     workspace
         .as_ref()
         .unwrap_or(state)
         .auth
-        .redeem_admitted(token, kind, from)
+        .redeem_admitted(&hash, kind, from)
         .await
+        .map(Some)
 }
 
 /// Select and verify from the first auth frame before accessing the hub,

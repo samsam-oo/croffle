@@ -10,6 +10,9 @@
   item 4 and [0165](0165-people-and-node-controls.md) item 1. Extends
   [0159](0159-independent-accounts.md) item 4 and 0163 item 6. The new
   tool is a direct-chat exception to [0063](0063-group-chat-bots-with-direct-chat-tools.md).
+- Item 1 superseded in part by [0180](0180-member-invitations-in-settings.md)
+  (proposed): invitations and member management are in Settings →
+  Administration → Members. The original decision below is unchanged.
 
 ## Context
 

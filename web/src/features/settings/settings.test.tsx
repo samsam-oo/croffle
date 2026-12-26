@@ -794,6 +794,11 @@ describe("server membership", () => {
     expect(
       within(dialog).queryByRole("button", { name: "Members" }),
     ).toBeNull();
+    expect(within(dialog).queryByText("Administration")).toBeNull();
+    await searchFor(user, dialog, "invite member");
+    expect(
+      within(dialog).getByText("No settings match “invite member”."),
+    ).toBeVisible();
     await searchFor(user, dialog, "join room");
     await user.keyboard("{Enter}");
     expect(window.location.pathname).toBe("/chats/people/other");
@@ -809,6 +814,8 @@ describe("server membership", () => {
     const owner = directory("owner");
     const view = render(<Harness people={owner} />);
     const dialog = await openSettings(user);
+    await searchFor(user, dialog, "invite member");
+    expect(within(dialog).getByText("Administration › Members")).toBeVisible();
     await searchFor(user, dialog, "transfer ownership");
     await user.keyboard("{Enter}");
     expect(window.location.pathname).toBe("/settings/members/items/members");
@@ -845,7 +852,9 @@ describe("server membership", () => {
     }));
     window.history.replaceState(null, "", "/settings/members");
     const view = render(<Harness />);
-    expect(await screen.findByText("Loading members…")).toBeVisible();
+    expect(await screen.findByText("Checking access…")).toBeVisible();
+    expect(screen.queryByText("Administration")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Invite member" })).toBeNull();
     view.rerender(<Harness people={directory("member")} />);
     expect(
       await screen.findByRole("button", { name: "Other engines" }),

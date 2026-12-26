@@ -2794,9 +2794,9 @@ const SETTINGS_SECTIONS = [
   "Integrations",
   "Nodes",
   "Devices",
-  "Members",
   "Other engines",
   "Channels",
+  "Members",
   "Archived chats",
 ];
 /** Below this width Settings shows its section list and one page in turn. */

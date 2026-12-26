@@ -31,6 +31,8 @@ pub(crate) struct Registry {
     /// Unset for a bare HTTP router, which does not run background jobs.
     initial: OnceLock<&'static str>,
     workspaces: Mutex<HashMap<String, Arc<Workspace>>>,
+    /// Wait here rather than using up the control pool waiting on member_setup.
+    provisioning: AsyncMutex<()>,
 }
 
 #[derive(Default)]
@@ -183,20 +185,20 @@ impl Accounts {
         if !entry.provisioned {
             return Err(Fault::Unauthorized);
         }
-        self.load(id, entry).await
+        if entry.is_primary {
+            return self.registry()?.primary();
+        }
+        self.load(id, true).await
     }
 
-    async fn load(&self, id: &str, entry: &Entry) -> Result<AppState, Fault> {
+    async fn load(&self, id: &str, provisioned: bool) -> Result<AppState, Fault> {
         let registry = self.registry()?;
-        if entry.is_primary {
-            return registry.primary();
-        }
         let slot = registry.slot(id);
         let state = slot
             .state
             .get_or_try_init(|| async {
                 let root = registry.primary()?;
-                let pool = database::open(self.control(), id, entry.provisioned).await?;
+                let pool = database::open(self.control(), id, provisioned).await?;
                 secrets::check_member(&pool).await?;
                 ai::data::seed(&pool, registry.initial.get().copied().unwrap_or_default()).await?;
                 chat::recover(&pool).await?;
@@ -225,29 +227,8 @@ impl Accounts {
         Ok(state.clone())
     }
 
-    /// The invitation reservation has committed. Publish the database only
-    /// after it is migrated and usable. A retry resumes the same reservation.
-    pub(crate) async fn provision(&self, id: &str) -> Result<AppState, Fault> {
-        let entry = self.entry(id).await?;
-        if entry.is_primary || entry.suspended {
-            return Err(Fault::Forbidden);
-        }
-        let state = self.load(id, &entry).await?;
-        if !entry.provisioned {
-            sqlx::query(
-                "UPDATE croffle.users SET provisioned = true WHERE id = $1 AND NOT provisioned",
-            )
-            .bind(id)
-            .execute(self.control())
-            .await?;
-        }
-        self.refresh(id).await?;
-        Ok(state)
-    }
-
-    /// Check every existing database, including suspended users', before
-    /// starting any readers. Unfinished invitations have no credentials;
-    /// their inviter can retry without blocking a single-user installation.
+    /// Check every published database, including suspended users', before
+    /// starting any readers. Unpublished workspaces never run workers.
     pub(crate) async fn start(&self) -> Result<(), Fault> {
         self.id().await?;
         let ids: Vec<String> =

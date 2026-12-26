@@ -598,16 +598,11 @@ access to a whole account. Send them privately only to the intended
 device. Each works once, for five minutes. Use an engine address the
 recipient can reach; `localhost` is their computer, not yours.
 
-- **Another person needs an account:** as owner or admin, open **Friends →
-  Add friend → Invite by link**. Enter their **Username** and **Display
-  name**, then choose **Create invite**. Use **Copy link**, send the whole
-  link privately and choose **Done**. Don't post the link or its `#pair=`
-  token in chat, logs or screenshots. The recipient opens it on their
-  device to pair with a new, private workspace on this engine. They don't
-  need to install an engine. This doesn't make you friends or share any
-  bots. Once they've paired, send a friend request by `@username`.
-  If the link expires before pairing, the same inviter can repeat the
-  invitation with the same name and handle. This isn't account recovery.
+- **Another person needs an account:** as owner or admin, open **Settings →
+  Administration → Members** and choose **Invite member**. Copy the whole
+  link and send it privately. Don't put it or its `#pair=` token in chat,
+  logs or screenshots. You don't enter a name or reserve an account.
+  **Friends → Add friend** is only for existing accounts.
 - **Another device of yours:** choose **Pair another device** in your
   profile. A device paired this way has your access, including your
   authority to approve actions and manage devices. **Never use this
@@ -616,15 +611,28 @@ recipient can reach; `localhost` is their computer, not yours.
   instead. For a different installation use a room invite, not a pairing
   link. Neither friendship nor joining a room grants workspace access.
 
+**Joining by invitation?** Check the engine address with the person who
+invited you. Open the link in the browser you want to pair, or paste the
+whole link into the app's **Server address** field on iPhone, Mac or
+Windows. In an app with **Pairing link or token**, paste it there instead.
+You don't need to install an engine.
+
+Choose your own **Username** and **Display name** and submit them within
+five minutes of issue. If the username is taken or a field is invalid,
+correct it on the same screen. Opening the link doesn't use it or restart
+the clock. If it expires, ask the owner or an admin for a new invitation.
+Joining creates your private workspace, gives you the member role and pairs
+this device. It doesn't make you friends or share bots. Exchange handles
+and [send a friend request](#friends-on-this-engine) separately.
+
 Use separate browser profiles for different people, not tabs. The app
 keeps one device key per origin. **Change account** needs another pairing
 link; replacing a pairing is not revoking the old device. Keep another
 paired device to make a fresh link before switching back. Revoke unused
 devices in Settings → Devices on the corresponding account.
 
-**Settings → Connections → Members** is for the owner and admins. They can
-also create an account here with **Invite member**, and can
-suspend and resume members. Only the owner can manage admins, change
+Only the owner and admins see **Administration** in Settings. In **Members**
+they can also suspend and resume members. Only the owner can manage admins, change
 roles or transfer ownership. Promotion and transfer require an active
 account with a paired device. Transfer makes the former owner an admin;
 it does **not** exchange workspaces or give the new owner the old one's
@@ -679,9 +687,17 @@ workspaces. Restore all databases together, preserving names, owners,
 access grants and database comments (for example, use `pg_dump --create`
 for each), with the matching AI volume and engine key. A missing or
 mismatched workspace database prevents startup; restore the original
-instead of creating an empty replacement. If provisioning was interrupted,
-correct the database access issue and have the same inviter retry with
-the original name and handle. Reservations count toward the account limit.
+instead of creating an empty replacement.
+
+Unused invitations don't reserve a place. Suspended accounts and any
+reservations from the previous version still count toward the limit.
+Existing accounts keep their devices; old device links still work until
+used or expired. A new invitation cannot recover an existing account.
+If database setup fails before the new account is created, correct any
+database access issue and have the recipient try again before expiry or
+request another invitation. An interruption during first pairing can
+leave an unused database on disk. Check the
+[recovery notes](docs/security.md#member-invitations) before cleanup.
 
 ### Pairing and operator commands
 
@@ -1111,7 +1127,9 @@ to jump to a setting by name.
 - **Bots** shows up to six bots based on recent and frequent chats.
   "Show more" lists the rest in place; "Show less" hides them again.
 - **Connections** includes Nodes, Devices, Channels, Other engines,
-  Members for owners and admins, and Server where available.
+  and Server where available.
+- **Administration** has [Members](#local-accounts) for the owner and
+  admins only.
 - **Other** has Archived chats.
 
 Choose a bot under **Bots** to open its four tabs:
@@ -1198,7 +1216,7 @@ pages you opened. Each address starts with your engine's own, for example
 | `/chats/inbox` | Your [Inbox](#inbox). |
 | `/chats/people` | Friends and your local profile. |
 | `/chats/people/other` | Settings → Connections → Other engines. |
-| `/settings/members` | Settings → Connections → Members (owner and admins). |
+| `/settings/members` | Settings → Administration → Members (owner and admins only). |
 | `/chats/shared/<ROOM_ID>` | A shared conversation you belong to, not an invitation. |
 | `/chats/new?bots=7,3` | A new chat with bots 7 and 3 chosen, 1 to 64 of them, each once; the first is the lead. |
 | `/chats` | The chat list, on a phone. |
@@ -1645,8 +1663,10 @@ works for any engine. Proposed
 [ADR 0179](docs/adr/0179-windows-app.md))
 and not yet verified on real hardware.
 
-1. On the engine's host, create a pairing link for the address that this
-   device uses to reach the engine (`dc` as
+1. For a [member invitation](#local-accounts), use the link you received.
+   For an extra device, use **Pair another device** in your profile.
+   Only for the original account, you can also create a pairing link on
+   the engine's host for the address this device uses (`dc` as
    [above](#pairing-and-operator-commands)):
 
    ```sh
@@ -1654,12 +1674,12 @@ and not yet verified on real hardware.
    ```
 
    On a trusted LAN without HTTPS, use `http://<LAN_IP>:8080` instead.
-2. Copy the whole line it prints, such as
-   `https://engine.example.com/#pair=<PAIRING_TOKEN>`, and paste it into
-   "Server address". Do not open it in a browser: it would pair the browser
-   instead. It works once, within 5 minutes.
+2. Copy the whole link, such as `https://engine.example.com/#pair=<PAIRING_TOKEN>`,
+   and paste it into "Server address". Don't open it in a browser if you
+   mean to pair the app. It works once, within 5 minutes.
 3. Choose "Connect". The app checks that a croffle engine with its web app
-   answers there, opens it, and pairs.
+   answers there and opens it. For a member invitation, choose your username
+   and display name there to finish pairing. Don't paste the link again.
 
 Treat the pairing link like a password until it is used, and paste only one
 from your own engine. Once paired, the app remembers the address without the
@@ -1706,10 +1726,10 @@ go back.
 
 | What you see | What to do |
 |---|---|
-| "That pairing link isn’t complete. Copy all of it." | Paste the whole line that `pair device` printed, with `http://` or `https://`. The token alone is not enough. |
+| "That pairing link isn’t complete. Copy all of it." | Paste the whole link, including `http://` or `https://`. The token alone is not enough. |
 | "Enter an address like https://engine.example.com." | Enter only scheme, host, and port, or paste the pairing link with nothing added. |
 | "This device isn’t paired yet. Paste the full pairing link." | Create a pairing link for exactly this address and paste it. |
-| "Pairing didn’t finish. The link may be used or expired." | Create a new link with `pair device` and paste it. A link works once, within 5 minutes, and one for a node does not work here. |
+| "Pairing didn’t finish. The link may be used or expired." | Get a fresh [link for the right account](#local-accounts). A link works once, within 5 minutes, and one for a node does not work here. |
 | "Use https://. Plain http:// needs localhost or a private IP." | Use `https://` for a domain name or a public IP address. |
 | "No answer. …" | Check that the engine and its database run and that this device is on the same network. On iOS and macOS 15 or later, allow croffle to use the local network when asked, or later in the system's privacy settings, and try again. HTTPS needs a certificate the device trusts. An HTTP proxy is not used. |
 | "This address answered, but not as a croffle server." | Check the port. The engine must also serve the web app (`CROFFLE_WEB_ROOT`). |
@@ -2334,7 +2354,8 @@ credentials, screen, computer controls or private chats.
 1. In **Friends → Add friend**, enter their exact local `@username` and
    choose **Send request**. Anyone with an account can do this. They
    can **Accept** or **Decline** under **Friend requests**. If they
-   don't have an account yet, [invite them first](#local-accounts).
+   don't have an account yet, an owner or admin must
+   [invite them from Settings](#local-accounts) first.
 2. Find a friend by name or `@username` and choose **Message**. They see
    your contact profile, not your private chats or bots. If they've
    shared a bot, choose **Ask** beside it. **Ask as** lets you switch

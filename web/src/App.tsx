@@ -11,6 +11,7 @@ import {
   type ChatTree,
   type Engine,
 } from "./features/connection";
+import { JoinPage } from "./features/pairing/JoinPage";
 import { LinkEntry } from "./features/pairing/LinkEntry";
 import { PairingPage } from "./features/pairing/PairingPage";
 import { SessionEnded } from "./features/pairing/SessionEnded";
@@ -195,7 +196,9 @@ function Session({
         font-sans text-foreground
       "
     >
-      {status === "suspended" || status === "replaced" ? (
+      {engine.invitation ? (
+        <JoinPage invitation={engine.invitation} />
+      ) : status === "suspended" || status === "replaced" ? (
         <SessionEnded engine={engine} offer={offer} />
       ) : unpaired && connecting === null && setupTakesPairingLink() ? (
         <LinkEntry
