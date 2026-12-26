@@ -13,8 +13,10 @@ croffle is an open-source bot platform. It consists of:
   Computer Use.
 
 Watching each bot's browser or screen live inside the app is the core
-feature. The engine is designed for a single user; there are no usernames or
-passwords, and devices join through a pairing link.
+feature. Each engine has one owner. There are no usernames or passwords;
+the owner's devices join through a pairing link. People on separate engines
+can talk in [shared rooms](README.md#shared-rooms) without pairing their
+devices to each other's engines.
 
 croffle is built from scratch. OpenMausBot serves only as a methodology
 reference.
@@ -24,6 +26,19 @@ with the engine and a node preinstalled, is open source as well. A VM is not
 tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
+
+- **People** (proposed [0159](docs/adr/0159-independent-accounts.md)):
+  a display name and ID per participating engine, invitations to shared
+  rooms on a host engine, and text messages for the fixed audience. An
+  owner can include one bot per room and separately allow questions from
+  other bots. The bot reasons from its private context under the owner's
+  sharing instructions. A follow-up needs the requester's yes before the
+  bot's owner gets a private request. There the owner can preview a reply
+  from instructions, permit it once or with a standing rule for the room,
+  decline, or answer in person. Local direct and group chats are separate.
+  A host is trusted, and a model can disclose too much; see the
+  [security limits](docs/security.md#shared-rooms). Public deployment and
+  behavior with real AI providers are unverified.
 
 - **Pre-alpha.** As of 2026-12-20 the code consists of the milestone M1
   skeleton, the M2 engine core, the M3 self-hosted node, the M4 app, the
@@ -74,9 +89,12 @@ tied to a single bot: one node holds separate sessions for several bots.
     [0079](docs/adr/0079-browser-for-bots-on-a-node.md)), through
     `POST /api/nodes/{id}/scopes` from any active device
     or `croffle-engine grant`; the node limits itself further with
-    `CROFFLE_NODE_SCOPES` (default `shell,files`; `shell,files,screen`
-    on macOS since the proposed
-    [0051](docs/adr/0051-built-in-screen-on-macos-nodes.md));
+    `CROFFLE_NODE_SCOPES` (default `shell,files`, on macOS also `screen`
+    since the proposed
+    [0051](docs/adr/0051-built-in-screen-on-macos-nodes.md), and
+    everywhere also `mcp` since the proposed
+    [0102](docs/adr/0102-stdio-commands-entered-in-the-app.md); a value set
+    there always wins);
   - `/run`, `/read`, `/write`, and `/computer` actions (optionally
     `@<node-id>`) sent as MCP `tools/call` tasks; shell commands in the
     node's root directory (not a sandbox), file access confined to that
@@ -113,11 +131,43 @@ tied to a single bot: one node holds separate sessions for several bots.
     [0007](docs/adr/0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys)):
     encrypted under a non-extractable Web Crypto key in IndexedDB when
     available, otherwise in `localStorage`; in the native shell only in the
-    OS credential store; chat is not persisted;
-  - `native/`: a Tauri v2 shell for one configured engine origin, with
-    keychain commands as its only native capability; Android is a target
-    platform, but the key store fails closed there until an Android
-    Keystore implementation exists (owner-approved, 2026-12-20);
+    OS credential store, on macOS instead in a private file (proposed
+    [0150](docs/adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md));
+    the app stores no chat history, though the system
+    can keep [notification previews](docs/security.md#notifications);
+  - `native/`: a Tauri v2 shell for one engine origin at a time, chosen in
+    the app on iOS and macOS (Server choice, below, with its own commands)
+    and configured elsewhere, with
+    device key commands, one command that opens Composio's key pages and
+    sign-in links in the system's browser
+    ([0095](docs/adr/0095-composio-pages-from-the-app-window.md),
+    proposed), and two for signing in to MCP servers
+    ([0134](docs/adr/0134-mcp-sign-in-from-the-app-window.md), proposed),
+    plus dragging and
+    zooming the window on macOS, where the page fills the window under the
+    system's window buttons (directed by the owner on 2026-12-22).
+    For notifications the shell offers `macos_notifications` and
+    `macos_notify` on Mac, `ios_notifications` on iPhone, and
+    `notification_key` and `notification_open` on both (below).
+    iOS also has two commands, `ios_theme` and `ios_haptic`, that match the area
+    around the page and the keyboard to the page's theme and play one of
+    four haptics; on iOS the shell also removes the
+    bar above the keyboard, which a tap on an empty area or a swipe down
+    closes instead, and keeps the page as a whole from bouncing or
+    scrolling; haptics mark only a message the user sends, a row picked up
+    with a long press, a menu opened by touch (the chat list's menu button
+    and a row's "…" button also open on a long press), and the first
+    pairing (approved by the owner on 2026-12-22; the missing bar, closing
+    the keyboard, and its theme seen in the iOS 26.5 simulator; on a real
+    iPhone the owner felt no haptic when picking up a row, which since has
+    a firmer one of its own, not yet felt on an iPhone); there a swipe from
+    the left edge also goes back like the back button on screen, following
+    the finger: from a chat or a new chat to the chat list, from a page of
+    Settings to its list, and from that list out of Settings, never further
+    (asked for by the user, 2026-12-22; not checked on a real iPhone); the
+    macOS and iOS bundles allow plain HTTP on the local network; Android
+    is a target platform, but the key store fails closed there until an
+    Android Keystore implementation exists (owner-approved, 2026-12-20);
   - the app reads its key store before it redeems a pairing link, so a
     refused store (Android included) leaves the link unused; if saving
     the new key fails, it revokes the new device, and if that revoke
@@ -138,9 +188,9 @@ tied to a single bot: one node holds separate sessions for several bots.
     app reply to the linked room, with approval only for risky text and
     the room bound to the approval (since M6 only the AI agent sends
     these; see below);
-  - a proposed OLLO login and push interface, off unless
-    `CROFFLE_OLLO_URL` is set: a one-time code, a memory-only session,
-    and a contentless push for each new approval request;
+  - until the proposed
+    [0107](docs/adr/0107-phone-notifications-without-an-account.md) removed
+    it, an OLLO login with a push for each approval request;
   - telemetry and crash reporting: one engine-wide choice, preselected on
     and asked on first paired use, changeable in settings; nothing is sent
     before the answer, after an opt-out, or without `CROFFLE_REPORT_URL`
@@ -181,7 +231,12 @@ tied to a single bot: one node holds separate sessions for several bots.
     sender-only `Delta` frame is retired; a Stop button cancels a turn;
     a 2-minute idle limit, 1 hour per account attempt, and 4 MiB per
     turn replace the 180 s and 16 KiB caps, with replies running
-    concurrently across bots;
+    concurrently across bots; a reply that runs away with tool calls is
+    ended (user direction, 2026-12-24; limits drafted in the proposed
+    [0156](docs/adr/0156-stop-replies-that-run-away-with-tool-calls.md)
+    as amended by [0158](docs/adr/0158-tool-call-bursts-and-chat-rendering.md));
+    closed tool lists show the count and status without rendering the rows,
+    and the app groups consecutive live tool updates for display;
   - CLI tool calls through one `croffle` tool, classified by the M2 risk
     module and routed to nodes like chat actions, with approval only for
     risky ones (Codex reaches it through its code-mode dispatcher, which
@@ -194,13 +249,47 @@ tied to a single bot: one node holds separate sessions for several bots.
   - channel actions are agent commands, not user commands (owner
     direction, 2026-12-20; proposed
     [0023](docs/adr/0023-agent-channel-tools.md)): `/say` and `/react`
-    typed in the app are plain chat for the AI; during a turn the agent
-    can post, react, and read the last 10 received messages (`/recent`,
-    marked untrusted) through its `croffle` tool or the `croffle channel`
-    helper command, which reaches the engine over a private per-attempt
-    socket with a one-attempt credential; risky posts wait for approval
+    typed in the app are plain chat for the AI; during a turn the agent can
+    post, react, and read stored channel messages through managed `/discord`
+    or `/slack` `recent` (marked untrusted; 20 per page by default, up to 40,
+    with case-insensitive literal substring search and cursors) for the
+    connection's current answering bot only, without a grant
+    ([0128](docs/adr/0128-answering-bot-reads-stored-channel-messages.md)),
+    through its `croffle` tool or the `croffle channel` helper command,
+    which reaches the engine over a private per-attempt socket with
+    a one-attempt credential; this remains limited by storage retention and
+    trimming and does not fetch platform history; risky posts wait for approval
     bound to the room, and channel approvals left pending from M5 are
     expired by migration;
+  - additional managed Discord and Slack typed and raw API actions default to
+    allow for the answering bot within provider token scopes. Exact, longest
+    prefix `.*`, `*`, then fallback all apply to API nodes; explicit denies
+    remain effective. Other bots keep least-privilege fallbacks, including
+    raw API denied unless granted. Raw API still requires all rooms and no
+    blocked rooms, can reach non-channel resources and administrative actions
+    within the token's authority, and follows the configured Channels
+    approval mode (Auto: no prompt; Manual: normal paired-device approval);
+    `app_tools` and platform/bot history opt-outs remain meaningful
+    ([0132](docs/adr/0132-per-bot-channel-actions-and-file-transfer.md)).
+    Uploads accept inline text/base64, public HTTPS, approved-node files,
+    current-chat images, or the screenshot the AI got last in the same reply,
+    named by its number and not stored for that
+    ([0148](docs/adr/0148-upload-a-screenshot-the-ai-just-took.md),
+    proposed), 1–10 files up to 10 MiB combined; node-file reads use
+    checked raw `file_result` frames, 512 KiB maximum chunks (not base64),
+    requiring existing node installations to update. Automatic turns bind
+    typed actions to their implicit channel/thread and cannot choose a DM or
+    other destination. All sources and received files are untrusted;
+  - while answering a person in Discord or Slack, the bot may write to its own
+    MEMORY as it judges, and an allowed human may ask it to change its SOUL
+    identity with `/doc` (for example "이제 네
+    이름은 벨이야", not a platform account rename). Writes follow the existing
+    document/approval policy, with no added channel-only gate. USER-profile
+    opt-out does not disable bot MEMORY or SOUL writes; the connection MEMORY
+    opt-out blocks MEMORY reads and writes, and `app_tools` off blocks document
+    actions
+    ([0133](docs/adr/0133-explicit-memory-from-channel-turns.md) and
+    [0144](docs/adr/0144-discord-learning-without-account-linking.md));
   - node onboarding (owner direction, 2026-12-20; proposed
     [0022](docs/adr/0022-node-onboarding.md)): `croffle-node pair` and
     `run` use a per-user default state file when `CROFFLE_NODE_STATE` is
@@ -211,11 +300,12 @@ tied to a single bot: one node holds separate sessions for several bots.
 - M7, AI sign-in from chat, after the owner found no way to connect an
   AI in M6 (owner direction, 2026-12-20; defaults in the proposed
   [0025](docs/adr/0025-m7-ai-sign-in-from-chat.md)):
-  - a "Connect AI" card in a chat whose bot uses Echo or has no
-    signed-in account of its own provider, with
-    one-tap "Sign in with Claude" and "Sign in with ChatGPT (Codex)"
+  - one-tap "Sign in with Claude" and "Sign in with ChatGPT (Codex)"
     that create an automatically named account ("Claude 1", "ChatGPT
-    1"), renamed later with `POST /api/ai/rename`;
+    1"), renamed later with `POST /api/ai/rename`; they were on a
+    "Connect AI" card in chat, which the proposed
+    [0092](docs/adr/0092-default-model-in-settings-and-for-a-new-bot.md)
+    removed, and are now on Settings → AI Accounts;
   - one sign-in dialog shared by chat and Settings (link button and
     selectable link, large selectable Codex code, Claude code field,
     polled status, cancel, retry, success), usable over plain HTTP
@@ -234,17 +324,22 @@ tied to a single bot: one node holds separate sessions for several bots.
     per-bot quick switch and a way to add an account (removed from the
     header by the proposed
     [0040](docs/adr/0040-account-and-model-for-this-chat.md)), a first-run
-    "Getting started" hint, and a chat confirmation ("Claude is
-    connected."), the last two local to the device (the chat
-    confirmation was later removed at the owner's request; the sign-in
-    dialog's success step with "Done" confirms instead);
+    "Getting started" hint (removed by 0092), and a chat confirmation
+    ("Claude is connected.", later removed at the owner's request; the
+    sign-in dialog's success step with "Done" confirms instead);
   - login fixes for the pinned CLIs (Claude Code's
     `claude.ai/oauth/authorize` link; Codex's profile directory created
     before its login), and a manual script that starts and cancels the
     real logins in a locally built image.
 - Quick actions in the web client (2026-12-20): right-clicking, or the
   context-menu key or Shift+F10 on a focused row or message, opens one
-  small "Quick actions" menu. A bot row offers "Open chat" (the same as
+  small "Quick actions" menu; on a message, so does touching and holding
+  it (asked for by the user, 2026-12-22; not checked on a real phone), in
+  place of the browser's own text selection there. Opened that way, the
+  menu also offers "Select text", which selects the message's text for the
+  browser's own selection handles and menu; a touch on a link, or on a
+  message with text already selected, stays the browser's. A
+  bot row offers "Open chat" (the same as
   selecting it) and "Copy bot name" (without switching chats); a user or
   bot text message offers "Copy message" and "Quote reply", both of which
   keep the source Markdown with hidden characters spelled out, and "Copy
@@ -267,7 +362,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   `**Codex(코덱스)**야` and `~~취소(cancel)~~했다`; a single `~` stays
   literal. Only
   absolute `http` and `https` URLs become links; HTML
-  is never interpreted, images are never loaded, and hidden characters
+  is never interpreted, images written in Markdown are never loaded, and
+  hidden characters
   are still spelled out (for example U+200B). Commands, approvals, and
   tool calls and their output stay literal
   text. The composer's Bold, Italic, Strikethrough, Inline code, and
@@ -276,14 +372,44 @@ tied to a single bot: one node holds separate sessions for several bots.
   touch screen, tapping the small "Formatting" button. Each applies to
   the selected text and has a tooltip on hover and keyboard focus; using
   one closes the tools and keeps the cursor and selection in the draft,
-  and Escape or a click outside closes them too. Ctrl+B or ⌘B applies
-  bold and Ctrl+I or ⌘I italic even while they are closed. They only
+  and Escape or a click outside closes them too. Each also has a
+  shortcut (next item) that works while they are closed. They only
   edit the draft: it is sent exactly as typed, and nothing changes on
   the wire.
+- Keyboard shortcuts in the web client and the native shell, which shows
+  the same page (asked for by the user, 2026-12-22: more shortcuts that
+  are easy to find, such as ⌘, for Settings, and ⌘N for a new chat; the
+  other new keys are drafted, not owner-approved). With ⌘ on Apple
+  systems and Ctrl elsewhere: `,` opens Settings, `K` focuses "Search
+  chats" (on a phone it shows the list first), `N` starts a new chat, as
+  does Shift+`O`, kept because a browser may take ⌘N or Ctrl+N for its
+  own New Window. In the message field, `B`, `I`, Shift+`X`, Shift+`E`,
+  and Shift+`9` apply bold, italic, strikethrough, inline code, and
+  quote. Inside Settings, Ctrl+F and ⌘F both focus "Search settings" on
+  every system. "Settings", "New chat" (both of its shortcuts, `N`
+  first), and the formatting tools show their shortcut in a tooltip on
+  hover and keyboard focus; the two search fields show theirs inside
+  while empty, except on touch. The first three work from the message
+  field and "Search chats" but not from other fields, nor while a dialog
+  or menu is open, and "New chat" only while its button is enabled. None
+  acts during input method composition, and a computer or browser under
+  the user's control keeps its keys. The browser or system may reserve
+  other combinations too. There is no list of shortcuts in the app and
+  no way to change them. Escape stops a running reply (next item).
+- Stopping a reply in the web client (user direction, 2026-12-24; details
+  drafted in the proposed
+  [0141](docs/adr/0141-stop-in-place-of-send-and-with-escape.md)): while a
+  reply runs in the open chat and neither text nor an image is entered, the
+  composer's one main button is Stop; otherwise it is Send, and Enter never
+  stops. Escape stops the reply, or the whole batch in a group, with or
+  without a draft and keeps the draft, unless an input method is composing
+  or Escape belongs to something open or to another control.
 - Settings window in the web client (owner direction, 2026-12-20;
   defaults in the proposed
   [0026](docs/adr/0026-settings-window-and-autosave.md)): one large
   dialog with a side rail of pages in groups (General: Appearance,
+  Notifications per the proposed
+  [0107](docs/adr/0107-phone-notifications-without-an-account.md),
   Privacy; Intelligence:
   Bot settings (called Bot AI until the proposed
   [0053](docs/adr/0053-approval-settings-per-bot.md), with the bots as a
@@ -295,30 +421,83 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md),
   Devices, MCP servers per the proposed
   [0062](docs/adr/0062-mcp-servers-assigned-to-bots.md), Integrations per
-  [0070](docs/adr/0070-optional-integration-providers.md), and OLLO), a search
+  [0070](docs/adr/0070-optional-integration-providers.md), and Channels),
+  a search
   over setting names and keywords that opens and
   highlights the setting, and on a phone a page list with "Back to
-  settings". Every page uses the same shared page, section, group, and
-  row parts with dedicated settings metrics, and a design lint rule
-  keeps Settings pages on them. There is no Save, Discard, or Done:
+  settings". Changing the search starts at the top of the results. On
+  phones, page descriptions span the width below the title and action,
+  and long selected values wrap. Every page uses the same shared page,
+  section, group, and row parts with dedicated settings metrics, and a
+  design lint rule keeps Settings pages on them. There is no Save,
+  Discard, or Done:
   switches, choices, and account order are saved at once, text fields on
   Enter or when focus leaves them, failures are shown on the page with a
   retry, and removing an account or revoking a device still asks
   first. AI accounts sit in a per-account "Actions for <name>" menu.
   No engine or API change.
+- Select menus in the web client (asked for by the user, 2026-12-22;
+  details drafted in the proposed
+  [0105](docs/adr/0105-custom-select-menus.md)): every select, in Settings
+  and elsewhere, opens croffle's own list in the app's theme instead of the
+  browser's or system's menu, on phones too. Only choosing an option
+  changes a setting; Escape closes just the list. Options, stored values,
+  and saving are unchanged.
+- Motion in the web client (smoother motion asked for by the user,
+  2026-12-22): moving between views, opening menus, and interaction
+  feedback use short transitions. They follow the device's reduced-motion
+  setting, with which changes show at once. Chat history and reopened chats
+  do not replay the arrival of their messages.
 - Page addresses in the web client (asked for by the user, 2026-12-22):
   the URL names the open page, so a copied address, a reload, or a new
   window opens it directly, and the browser's Back and Forward move
-  between opened pages. Pages are paths, never query parameters: `/`
+  between opened pages. Pages are paths, and only the bots of a new chat
+  are a query parameter (below): `/`
   picks the page to show, `/chats/<chat number>` is a chat, `/chats/new` a
   new chat, `/chats/<chat number>/messages/<cursor>` a chat at one message
   (see Message links below), `/chats` the chat list on a phone,
   `/settings/<page>` a Settings page,
   `/settings/bot-settings/<bot number>` one bot's page, and
-  `/settings` the page list on a phone. A Settings address does not name
-  the chat behind it; the browser's history entry keeps that chat, and
-  closing Settings returns to it. The engine serves the app at these paths
-  only and refuses a query string there. A link gives no access: it works
+  `/settings` the page list on a phone. Since a further request of the
+  user that day, `/settings/<page>/<ID>` names the channel, node, device,
+  AI account, MCP server, or Integrations account open on its page, a last
+  part its tab or panel (`/settings/channels/<ID>/access`), and `new` in
+  place of the ID a form for adding one (Channels, AI Accounts, and MCP
+  servers). An entry that no longer exists gives way to its page. Pending
+  confirmations and typed values are never in an address, and opening one
+  starts no change or sign-in. A Settings address does not name the chat
+  behind it; the browser's history entry keeps that chat, and closing
+  Settings returns to it. Also asked for by the user that day:
+  - `/settings/bot-settings/<bot number>/<part>` names a part of a bot's
+    page (`model-order`, `asking`, `learning`, `approvals`, `permissions`,
+    `channels`, `connected-apps`, or `app-inbox`) and opens the tab that
+    holds it, and `/settings/<page>/items/<item>` a setting opened from
+    "Search settings", by its fixed ID and never the typed search;
+  - `/chats/new?bots=7,3` names the bots of a new chat by number, 1 to 64
+    different ones separated by commas, the lead first. The plain
+    `/chats/new` stays valid. This is the only query parameter of a page;
+    it holds bot numbers only, never draft text;
+  - `/chats/<chat number>/screen/<node number>` and
+    `/chats/<chat number>/browser/<node number or default>` open the
+    **floating screen** on that source, `default` being the default
+    browser. `/bots/<bot number>` after a browser names a group member
+    other than the lead. This is the manual, view-only preview, pinned,
+    never takeover or browser control, also after a reload or Back. The
+    address names a view only while the user keeps it pinned: unpinning or
+    stopping it leaves the chat's own address, and a view that opens on
+    its own does not change the address unless pinned. No address holds a
+    browser's tab or site, so none is restored.
+
+  Chat, bot, node, device, and AI account numbers are positive decimals
+  without leading zeros, up to 9007199254740991. The engine serves the app
+  at these paths only. A query string on one of them is dropped with a
+  `303` to the bare path, and the app keeps none either. The exception is
+  one valid `bots` list on `/chats/new`: it stays, in the order given and
+  with plain commas (`%2C` is accepted), while other parameters beside it
+  are dropped; an invalid or repeated `bots` is dropped as well, which
+  leaves `/chats/new`. There is no
+  fallback page for other paths, and the API and `/assets/` treat a query
+  as before. A link gives no access: it works
   only in a browser paired with the same engine at the same origin. It
   carries no title, message, or draft, so an unsent new chat stays in the
   page where it was typed. An archived chat is not opened by its link; it
@@ -326,7 +505,8 @@ tied to a single bot: one node holds separate sessions for several bots.
 - Message links in the web client (asked for by the user, 2026-12-22):
   "Copy message link" in a message's quick actions copies
   `<origin>/chats/<chat number>/messages/<cursor>`, for user and bot text
-  in direct and group chats, with a link for each part of a split reply.
+  in direct and group chats, with a link for each part of a split reply;
+  on a touch screen the menu opens by touching and holding the message.
   Tool calls, approvals, and notes have none. The cursor is the message's
   event cursor, a positive decimal signed 64-bit integer without leading
   zeros. Opening the link loads the needed part of the chat's history,
@@ -369,7 +549,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   croffle never sends `auto`); Settings → Bot AI offers "Default model"
   with Auto, named presets (Claude Code `sonnet`, `opus`, `haiku`; common
   Codex GPT IDs), and a custom ID. A "Model for this chat" picker under
-  the composer overrides it for one conversation, in page memory on that
+  a direct chat's composer overrides it for that conversation, in page memory on that
   device only, sent as the optional `SendChat.model_override`; it never
   writes a setting, applies only to accounts of the bot's saved provider,
   and is ignored when that provider changed. Presets are shortcuts, not
@@ -393,10 +573,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   drops its steps, and an emptied list leaves the bot not connected.
   Fallback rules are unchanged (signed-out accounts skipped, no retry
   after text, a tool call, or a timeout). A chat's model override
-  replaces only the first step's model and only for its provider. The
-  chat's quick switch moves an existing step to the top or adds a new
-  first step in front of the others (same-provider first model, else
-  Auto). Settings → Bot settings → a bot shows one numbered "Model
+  replaces only the first step's model and only for its provider.
+  Settings → Bot settings → a bot shows one numbered "Model
   order" list with
   "Add model", and no provider or default model.
 - Effort and Fast mode per step, compact choices (owner direction,
@@ -457,48 +635,92 @@ tied to a single bot: one node holds separate sessions for several bots.
   widening to other accounts; an emptied explicit order also leaves the
   bot not connected. Chat to such a bot ends with `ai_failed`
   `unauthorized` instead of an echo; node actions are unchanged, and the
-  app shows "Not connected" and the "Connect AI" card.
+  chat shows a button to set that up (see "Default model" below).
 - At-a-glance UI (owner direction, 2026-12-20; defaults in the proposed
   [0032](docs/adr/0032-at-a-glance-ui-and-first-view-review.md)): every
   new or changed UI gets a
   [first-view review](docs/quality.md#first-view-review) of its rendered
   screens before it is reported done, a review rather than user
-  testing. The "Connect AI" card leads with one task, in this order: a
-  signed-out account of the bot's own provider ("Sign in <label>
-  again", naming the fallback that answers meanwhile); else, when
-  nothing answers and accounts are signed in, "Choose an account to
-  answer as <Bot>." with up to two "Use <label> · <provider>" buttons;
-  else the sign-in ("Sign in with Claude" and "Sign in with ChatGPT
-  (Codex)", or only the bot's own provider). Other choices are quieter
-  below, the rest under "More accounts"; the account already answering
-  as a fallback gets no "Use", and nothing is chosen on its own.
+  testing. Its first example, the "Connect AI" card, is gone (next item).
+- Default model in Settings, and a model for a new bot (asked for by the
+  user, 2026-12-22; details drafted in the proposed
+  [0092](docs/adr/0092-default-model-in-settings-and-for-a-new-bot.md)):
+  no "Connect AI" card, "More accounts" dialog, or "Getting started" hint.
+  While no signed-in account can answer a bot, not even a fallback, one
+  small button stands under the message field: "Sign in to AI in Settings"
+  (AI Accounts) while no account is signed in, else "Select model" (asked
+  for by the user, 2026-12-24; details drafted in the proposed
+  [0137](docs/adr/0137-select-a-bots-default-model-in-chat.md)). That opens
+  a dialog in the chat, drafts and a group's one addressed bot included,
+  with one list of every signed-in account's "Auto" and models, where "Set
+  default" saves the choice as the first step of the bot's "Model order",
+  for all its chats, with the saved steps kept as fallbacks. The engine
+  refuses it when the order changed meanwhile or something already answers
+  the bot (improvements asked for by the user, 2026-12-24; details drafted
+  in the proposed
+  [0147](docs/adr/0147-one-model-list-and-a-guarded-default.md)). A group
+  still has no choice of its own.
+  "New bot"
+  optionally takes one signed-in account and "Auto" or a model its CLI
+  reports, stored as the bot's only step in the same request (`POST
+  /api/bots` with `ai` `{"account_id","model"}`); without it the bot
+  follows the engine's default as before. There is no new engine-wide
+  setting.
 - Nodes in Settings and a floating screen (owner-approved direction,
   2026-12-22; details drafted in the proposed
   [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md)): the
   workspace is the chat list and the conversation, without a screen panel.
-  Settings → Connections → Nodes adds nodes, approves them, and shows
-  their status and allowed scopes, with "Edit scopes" beside "Details";
-  opening "Details" shows the node's facts, "Withdraw", and "Revoke", the
-  last two each after a confirmation. The page shows no node ID; nodes of
+  Settings → Connections → Nodes adds nodes and lists them at every width as
+  short rows with their name, state, and a summary of what they allow. Each
+  row has two buttons, "Details" and "Edit access", or "Review" while the
+  node waits for approval. Each opens a dialog named for the node, on a
+  phone a sheet from the bottom, and only one is open at a time (a modal
+  instead of forms in the row asked for by the user, 2026-12-24; the rest
+  of it drafted). "Details" holds the name and the node's facts and,
+  each after a confirmation, "Withdraw" and "Revoke". "Edit access" and
+  "Review" hold the scopes and, since the next item, the bots. "Review"
+  itself grants nothing; "Approve node" in it does. Their addresses are
+  `/settings/nodes/<ID>` and `/settings/nodes/<ID>/scopes`; Back or closing
+  returns to the list. The page shows no node ID; nodes of
   the same name are numbered, "Studio (1)" and "Studio (2)".
   Devices still lists them too. While a node waits for approval, a badge
   beside Settings opens that page directly. "Screen" in the open chat's
-  header, at every width, offers "Preview" and, with several nodes, a
-  choice of node; the live screen then floats over the chat. It is
-  view-only, about 320 px wide, moves between corners by dragging or the
-  keyboard, and has "Pin screen", "Expand screen", and "Stop preview";
-  only the expanded view, full screen on a phone, offers "Take over". When a bot
+  header, at every width, opens the floating screen over the chat, which
+  offers "Preview" and, with several nodes, a choice of node, and shows the
+  live screen in the same place once pressed. It is
+  view-only, about 320 px wide (resizable, and nearly full width on a
+  phone, since the proposed
+  [0082](docs/adr/0082-one-screen-for-computer-and-browser.md)), rests
+  wherever it is dragged to, moves to an edge with the arrow keys, and has
+  "Pin screen", "Stop preview", and "Close screen"; a click or tap on the
+  picture, or Enter on it, expands it, full screen on a phone; only there is
+  "Take over" offered. When a bot
   in the open chat really uses a node's screen, the engine writes an
   `ai_screen` event (`<ai_started cursor>:<node id>`) and that screen
   opens on its own, only for an event that arrives live in a visible,
   focused window. It closes 30 seconds after the turn ends (5 before the
   proposed [0082](docs/adr/0082-one-screen-for-computer-and-browser.md))
   unless pinned or expanded, and at once when the page is hidden; "Stop
-  preview" keeps it closed for that turn. Shell and file work, waiting
+  preview" and "Close screen" keep it from opening again for that turn.
+  Shell and file work, waiting
   approvals, and replayed events never open it.
   Leaving the chat ends the viewer; a node another device is viewing
   shows a quiet note without a retry. The relay, the `screen` grant, and
   one viewer per node are unchanged.
+- Bots chosen for each node (suggested by the user, 2026-12-22; everything
+  else drafted in the proposed
+  [0117](docs/adr/0117-choose-which-bots-may-use-a-node.md); usage in
+  [README.md](README.md#which-bots-may-use-a-node)): "Bot access" beside a
+  node's scopes takes all bots, later ones included (the default, also for
+  existing nodes), or selected ones, which may be none, through the
+  checkboxes of the proposed
+  [0145](docs/adr/0145-one-all-checkbox-for-bot-access.md). It is stored with
+  the grant (`bot_ids`, migration `0067`) and holds for all of its scopes.
+  The engine checks the bot that acts, for typed commands, the agent's
+  tools, MCP servers the node calls, and a bot's browser there. Managing
+  nodes and the desktop view belong to people and are not limited, the
+  default browser stays open to every bot, and it is no sandbox: bots on one
+  node share it, and a bot can still hand work to one with access.
 - One Screen for computer and browser (asked for by the owner,
   2026-12-22: both in one screen in the Computer Use design, a switch
   below the picture, the screen the AI is working on by default, and a
@@ -506,21 +728,74 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0082](docs/adr/0082-one-screen-for-computer-and-browser.md)): the chat
   header has only "Screen", and "Computer" and "Browser" below the
   picture, small or large, choose between a node's desktop and a bot's
-  browser. Each `/browser` action that was sent to a node also writes an
-  `ai_screen` event (`<ai_started cursor>:<node id>:browser`), so a
+  browser. Each `/browser` action that was sent also writes an
+  `ai_screen` event (`<ai_started cursor>:browser` for the default browser,
+  `<ai_started cursor>:<node id>:browser` for one on a node), so a
   browser opens on its own too, view-only. A view that opened on its own
   follows the AI between the two and closes 30 seconds after the work
   ends, counted anew when the bot goes on; a pinned or expanded one stays
   as it is. "Screen" in the header is a toggle for that pin (also asked
   for by the owner that day), the same one as "Pin screen": with nothing
-  open it pins and shows the popup, on a view it only pins or unpins, and
-  unpinned means automatic again, also for a view the user opened.
-  Switching by hand pins. Stopping a view keeps the running turns that
+  open it pins and shows the view on standby, on a live view it only pins
+  or unpins, and unpinned means automatic again, also for a view the user
+  opened. Switching by hand pins. Stopping a view keeps the running turns that
   used it from opening either source again. Only one source is connected
-  at a time, and an unavailable one says why. Both are controlled only in
-  the expanded view, and differ as before: "Take over" of a computer does
-  not stop the bot, "Take control" of a browser does. Connections,
-  scopes, and approvals are unchanged.
+  at a time, and an unavailable one says why. When a node offers a browser
+  too, "Browser to view" chooses between it and "Default browser" on
+  standby, and "Node to view" between several computers, there and in a live
+  view of either size.   The title of a live browser opens a compact dropdown under the title,
+  over the picture, with bot and browser choices, in both viewer sizes
+  (proposed
+  [0126](docs/adr/0126-chat-list-and-live-viewer-controls.md)); the
+  Computer/Browser source switch is unchanged.
+  The earlier "Change browser: …" / "Choose browser" layout is superseded
+  by proposed 0125.
+  (asked for by the owner that day); another choice pins and starts
+  view-only. Taking over is part of the expanded view only; the small
+  one is for watching (the owner first asked for it there too and dropped it
+  the same day). It leaves the pin as it is and differs as before: taking
+  over a computer does not stop the bot, control of a browser does, once
+  granted ("Cancel takeover" while waiting). Shift+Esc, minimizing,
+  switching, stopping, and closing end it, and the next view starts
+  view-only. "Stop preview" ends only the connection and goes back to
+  standby in the same place and width; the `×` is "Close screen" in every
+  state (both asked for by the owner that
+  day). Connections, scopes, and approvals are unchanged. The small view can be resized and
+  is nearly as wide as a phone's screen (both asked for by the owner that
+  day): below 40rem it starts 12 px from each side, from 40rem up 20rem
+  wide. "Resize screen preview", the picture's side edge toward the
+  middle of the page, is dragged or moved 16 CSS pixels with Left and
+  Right, Home and End for the narrowest and widest width, and a double
+  click back to the default. It stays between 12rem and 40rem, within the
+  window, and narrow enough for a short one. A chosen width lasts while
+  the chat is open, in page memory only, for both sources and through
+  expanding, minimizing, stopping, and closing. The small view starts at the
+  top right, 8 CSS pixels below the safe area (moving further up, no button to expand
+  on the picture, and a smaller switch were also asked for by the owner);
+  below 40rem it starts clear of the chat header until the user moves it up.
+  Dragged, it rests exactly where it is let go, also in the middle or at the
+  very bottom over the message field, without snapping to a corner (asked
+  for by the owner that day). It stays wholly in the visible window, 8 CSS
+  pixels from the top and bottom, above an open keyboard, and 16 from the
+  sides (12 below 40rem). An arrow key moves it to that edge and
+  leaves the other direction as it is; the place lasts until the view is
+  closed or the chat is left.
+  "Screen" is hidden while the view covers it; "Pin screen" does the same.
+  On standby, before "Preview", it is the same view without a connection
+  (also asked for by the owner that day, instead of a popup that another
+  component replaced): it is moved ("Move screen preview" from the
+  keyboard) and resized in the same way, and keeps its exact place and
+  width when it connects. The large view has no border either, with its
+  controls outside the picture, and zooms from the small picture and back
+  (both asked for by the owner that day), at once with reduced motion.
+  On a phone (narrower than 40rem or lower than 32rem) the large view is
+  one opaque dark surface over the whole visible screen, with its controls
+  in full-width rows at the top and bottom and the picture uncropped
+  between them; a browser's tabs and navigation show there only in control.
+  An empty tab, at `about:blank` with an entirely white picture, shows a
+  "New tab" start screen in both sizes, drawn by the app without touching
+  the page (a better large view on a phone and something for an empty tab
+  were asked for by the owner that day).
 - Continuing work in the same window and tab (approved by the owner,
   2026-12-22, after a bot opened a new window and searched again because
   the owner had switched windows; details drafted in the proposed
@@ -541,12 +816,75 @@ tied to a single bot: one node holds separate sessions for several bots.
   After the user had control of the browser, `open` and `new_tab` too need
   a new look first. The guidance tells the AI to look for its window or
   tab before it opens a page or repeats a search. No picture is sent to
-  the model on a timer. "Step screenshots in chat", off by default under
-  the live picture, shows people at most 12 pictures of that view in the
-  chat, kept only in the page's memory. Approvals and scopes are
+  the model on a timer. Approvals and scopes are
   unchanged; the log holds only a fixed result for an input to a window.
-  Engine and node must be updated together. Not run against a
-  real Cua Driver, desktop, browser node, or model.
+  Engine, browser service, and nodes must be updated together. Not run
+  against a real Cua Driver, desktop, browser, or model.
+- The AI's screenshots in the chat (asked for by the owner, 2026-12-22: no
+  checkbox; since the user's direction of 2026-12-24 inside the tool call
+  instead of openly in the chat, the proposed
+  [0154](docs/adr/0154-ai-screenshots-inside-their-tool-call.md); how they
+  are delivered is drafted in the revised, proposed
+  [0086](docs/adr/0086-continue-work-in-the-same-window-and-tab.md) item
+  10): the exact image the AI got from `/computer` or `/browser` shows once
+  the user opens the list of tool calls and then its step, or, for an
+  approved call, a line in the approval card that is closed at first. This
+  works whether or not "Screen" is open; a click enlarges the image in the
+  borderless viewer that chat images use too. The engine passes it on once,
+  live, over `GET /api/sessions/{id}/screenshots` to paired devices that show that
+  chat at that moment, and logs none and stores none but one that the AI
+  then sends with `/images` (next item); the page keeps the
+  newest 12 in memory until the chat is left or reloaded. Images are not
+  filtered. The engine also keeps the last one in memory until the reply
+  ends, so that the AI can upload it to Discord or Slack when the user asks
+  (user direction, 2026-12-24; details drafted in the proposed
+  [0148](docs/adr/0148-upload-a-screenshot-the-ai-just-took.md)).
+  This replaces "Step screenshots in chat", which copied the live view.
+- Images in chat (owner direction, 2026-12-22: send images to the AI and
+  have the AI show images, several at once in both directions; everything
+  else drafted in the proposed
+  [0113](docs/adr/0113-images-in-chat-in-both-directions.md)): in direct and
+  group chats a message holds up to 6 PNG or JPEG images, each at most 4 MiB
+  and together at most 8 MiB, with or without text. "Attach images", pasting,
+  and dropping add them; they are uploaded only when the message is sent.
+  Tapping an image, unsent, sent, or shown by a bot, opens it uncropped and
+  without a frame, centered over the dimmed app at its own size or smaller to
+  fit, not full screen (asked for by the owner, 2026-12-24, with zooming,
+  moving, and closing by one tap); an unsent one is not uploaded for that.
+  Pinching, the wheel or trackpad, or "Zoom in" and "Zoom out" zoom it, and
+  dragging moves a zoomed one. With several images in an unsent or sent
+  message or a bot's gallery, the viewer's buttons and the arrow, Home, and
+  End keys show the others of that message, each fitted again; one tap on the
+  image or beside it, also when zoomed, the X, or Escape closes it, a drag or
+  pinch does not. The CLIs get them as image input,
+  also in a message that steers a running reply. A bot shows a gallery when
+  its CLI reports a picture as part of the answer, or with the agent's
+  `/images`, for which the engine fetches public
+  `https` addresses itself. When the user asks for it, one `/images` call
+  also shows the screenshot the AI took last in that reply, as
+  `{"screenshot":<number>}`; only then is it stored, with whatever is visible
+  on that screen, also in backups (user direction, 2026-12-24; details
+  drafted in the proposed
+  [0157](docs/adr/0157-show-a-screenshot-the-ai-just-took-in-the-chat.md)).
+  Codex's own image generation is on only in turns
+  that answer a message sent in the app. These **chat images** are stored in
+  PostgreSQL and read by paired devices; events hold only their number.
+  Images in Discord, Slack, webhooks, and connected apps are not covered. Not
+  run with a real AI CLI.
+- Asking (the user agreed to the design on 2026-12-22; names on the wire,
+  limits, storage, and wording drafted in the proposed
+  [0116](docs/adr/0116-the-ai-asks-the-user-with-ask.md)): with `/ask` a bot
+  puts one card with 1 to 12 questions into the chat, in 17 input types and six
+  presentations, and its turn goes on with the answer. It works only in turns
+  a user started in the app, direct or group; automatic turns and connected
+  apps are refused at once, and Discord and Slack have plain text only. An
+  answer is never an approval. A person can leave a question to the bot, or
+  skip it; Stop, 15 minutes without an answer, and a restart yield none. The
+  first valid answer of any device wins, and the message field stays free. In
+  direct chats the user can have single answers remembered for that bot. Each
+  bot has an **asking mode**, "Balanced" by default. Routes
+  `GET`/`POST /api/asking` and `/api/ai/asking`, migrations `0065` and `0066`.
+  Not run with a real AI CLI.
 - Screen with the open conversation (after the owner questioned the
   Screen entry in the bot list, 2026-12-20; defaults in the proposed
   [0035](docs/adr/0035-screen-with-the-open-conversation.md)): the bot
@@ -567,7 +905,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   below the message field, accounts first, then that account's models;
   defaults in the proposed
   [0040](docs/adr/0040-account-and-model-for-this-chat.md)): the chat
-  header shows no AI status or switch. Under the message field one
+  header shows no AI status or switch. Under the message field of a
+  direct chat (never a group chat, see group chats below) one
   "<account> · <model>" button opens "Accounts for this chat" with
   "Default" (back to the saved settings, effort and Fast mode included),
   the signed-in accounts as "<account> · <provider>", "Sign in <account>
@@ -584,8 +923,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   a pinned message unsent for an engine without it. The choice stays in
   page memory for that conversation and ends on a reload, "Default", a
   change of the default account or provider, or removal of the picked
-  account; nothing saves a setting. The Connect AI card and its "More
-  accounts" dialog still save an account for the bot.
+  account; nothing in a chat saves a setting.
 - Bot documents, engine only (owner direction, 2026-12-20; defaults in
   the proposed
   [0031](docs/adr/0031-bot-documents-memory-and-search.md); reference in
@@ -612,9 +950,20 @@ tied to a single bot: one node holds separate sessions for several bots.
   holds no user data, cannot be edited or deleted, and guides the model
   (without guaranteeing it) to recall and to save an explicit request to
   remember with `/doc` in that turn, never through a `MEMORY.md` file.
-  There is no app UI for documents.
-- Capture, Consolidation, Skill Learning, and notes for one chat, engine
-  only (on 2026-12-22 the owner agreed, as a direction, to six questions
+  Since the proposed
+  [0135](docs/adr/0135-built-in-guides-read-when-needed.md) that text is a
+  short core (talking with the user, where things belong, memory basics,
+  safety rules); the details of each feature are in 14 built-in guides that
+  the agent reads by name with `/skill` when it needs them
+  ([docs/documents.md](docs/documents.md#built-in-guides)). They grant
+  nothing and change no approval. Answers to people in Discord and Slack with
+  app tools do not get the core; since the proposed
+  [0151](docs/adr/0151-built-in-guides-for-discord-and-slack-answers.md) a
+  short tool description names the guides there, with `channel-setup` instead
+  of `manage` for connecting an MCP server. Answers without app tools read no
+  guides. Not run with a real AI CLI. There is no app UI for documents.
+- Capture, Consolidation, Skill Learning, and notes for one chat
+  (on 2026-12-22 the owner agreed, as a direction, to six questions
   that decide where something belongs and to these three kinds of work in
   the background; everything else drafted in the proposed
   [0090](docs/adr/0090-capture-consolidation-and-skill-learning.md);
@@ -629,16 +978,37 @@ tied to a single bot: one node holds separate sessions for several bots.
   follows from it, and files them in MEMORY or in documents by subject.
   **Consolidation** then, and hourly, archives replaced and expired notes,
   drops repeats, and moves the oldest ones out of a full MEMORY, without a
-  model. Both are on by default (`CROFFLE_IDLE_REVIEW=0` turns them off).
-  **Skill Learning** is off unless `CROFFLE_SKILL_REVIEW=1`: after
-  `CROFFLE_SKILL_REVIEW_STEPS` successful tool steps in a chat (10 by
-  default) a run of its own may write or improve one disabled draft. It
-  never enables a skill or changes one that the user made, edited, or
-  enabled. None of the three writes SOUL, USER, or tasks, or reads group
-  chats, channels, or tool output. With `/thread` the agent keeps up to
+  model. **Skill Learning**: after 10 successful tool steps in a chat a run
+  of its own may write one skill or improve its own draft. It never changes a skill
+  that the user made, edited, or enabled. How the three are set is in the
+  next item. None of the three writes SOUL, USER, or tasks, or reads group
+  chats or tool output, nor channels except answered Discord conversations
+  ([0144](docs/adr/0144-discord-learning-without-account-linking.md),
+  proposed; described below). With `/thread` the agent keeps up to
   4 KiB for one direct chat only, when the user asks for that; such a chat
   is left out of automatic learning for good. Migrations `0052` to `0054`.
   Not run against a real Codex or Claude Code CLI.
+- Automatic learning on by default and set per bot (owner direction,
+  2026-12-22: remove the environment variables, turn everything on, and make
+  it a setting per bot, also whether a learned skill starts active or
+  disabled; everything else drafted in the proposed
+  [0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md);
+  reference in [docs/documents.md](docs/documents.md#settings)):
+  `CROFFLE_IDLE_REVIEW`, `CROFFLE_SKILL_REVIEW`, and
+  `CROFFLE_SKILL_REVIEW_STEPS` are gone. Under Settings → Bot settings → the
+  bot → "Automatic learning" each bot has `memory` (Capture and
+  Consolidation), `skills` (Skill Learning), `skill_steps` (3 to 100, 10 by
+  default), and `auto_enable`, all on by default, stored as
+  `bot.<id>.learning` and applied without a restart. With `auto_enable` on
+  and the bot's "Skills" approval on Auto, a new learned skill is active at
+  once, unread; otherwise, and for every improvement, it stays disabled.
+  Nothing that already exists is enabled. While a review is off, nothing is
+  sent for it, and turns from before it is on again are never sent. `GET` and
+  `POST /api/ai/learning`; the AI uses `learning` and `set_learning` of
+  `/manage`, if the bot has that permission. After the upgrade everything is
+  on, also where a variable had
+  turned it off, and Capture never reads chat from before it (migration
+  `0063`). Not run against a real Codex or Claude Code CLI.
 - One USER profile shared by every bot, engine only (owner direction,
   2026-12-20; defaults in the proposed
   [0060](docs/adr/0060-one-user-profile-shared-by-every-bot.md);
@@ -657,8 +1027,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   never get it as context (their agent may still read or edit it on
   request, per the proposed
   [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md)),
-  answers in Discord and Slack get it only where turned on (proposed
-  [0089](docs/adr/0089-change-the-answering-bot-and-opt-in-memory-in-channels.md)),
+  answers in Discord and Slack get it only where turned on and for people
+  the user chose, at first the user alone (proposed
+  [0089](docs/adr/0089-change-the-answering-bot-and-opt-in-memory-in-channels.md) and
+  [0097](docs/adr/0097-open-defaults-and-live-context-in-channels.md)),
   and automatic learning never sees or touches it. No app UI in this
   change.
 - Natural replies and quiet memory steps (owner direction, 2026-12-20,
@@ -679,15 +1051,21 @@ tied to a single bot: one node holds separate sessions for several bots.
   `/doc`; a `read`, `edit`, or `link` whose `id` is its bot's own SOUL
   or MEMORY (by `bot_contexts`) or the shared USER is logged as
   `ai_tool` `/memory read`, `/memory edit`, or `/memory link`, a label
-  without role, ID, or content; `/doc context` and every other `/doc`
-  label, ordinary documents, search, and history included, are
+  that since the proposed
+  [0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md)
+  also says which kind of memory it was, without ID or content;
+  `/doc context` gains only the fixed scope `context`, and every other
+  `/doc` label, ordinary documents, search, and history included, are
   unchanged, as are approvals, `document_changed`, `ai_boundary`,
-  permissions, HTTP, and the wire schema. The app shows no step for
-  those three labels or `/doc context` while it runs or after it
-  succeeds, live or replayed, and keeps the text around them in one
-  message; failures, turns stopped or failed before a result, every
-  approval, ordinary `/doc` steps (older `/doc edit` steps included,
-  never guessed to be memory), and other tools still show.
+  permissions, HTTP, and the wire schema. Since the user's request of
+  2026-12-22 (defaults in the proposed
+  [0096](docs/adr/0096-tool-calls-always-counted-and-listed.md)) the app
+  no longer hides those three labels and `/doc context`: they show, live
+  or replayed, and split the reply like any other tool step, in fixed
+  words that may tell the kind of memory, never with what was read or
+  saved. Older `/doc edit` steps are not
+  guessed to be memory. How bots speak is unchanged: they still do not
+  announce routine memory work.
 - Agent tools for history, tasks, skills, and nodes, engine only (owner
   direction, 2026-12-20, to implement the reviewed first tranche;
   defaults in the proposed
@@ -720,8 +1098,15 @@ tied to a single bot: one node holds separate sessions for several bots.
   (text posted as a `reminder` event, no AI) or a prompt (a `scheduled`
   event, then a normal turn of the bot on its own model order with the
   usual tools and approvals and no `user` event), at a local time in an
-  IANA zone or after a delay, once, daily, on weekdays, weekly, or every
-  15 minutes or more. In manual mode every create waits for an approval
+  IANA zone or after a delay, once, daily, on weekdays, weekly, or at an
+  interval of 1 minute or more (15 minutes until the user asked on
+  2026-12-22 for less, in the proposed
+  [0110](docs/adr/0110-schedules-repeat-from-every-minute.md)), or by a
+  five-field cron expression (cron jobs asked for by the user on
+  2026-12-22; prompts and reminders in the same chat, no shell commands,
+  no UI, syntax, and mechanics drafted in the proposed
+  [0120](docs/adr/0120-cron-expressions-for-schedules.md)). In manual
+  mode every create waits for an approval
   showing the exact text and timing (by default it is stored at once),
   and a passed time is refused; cancel needs
   none; scheduled turns cannot create or cancel. A worker delivers each
@@ -781,10 +1166,13 @@ tied to a single bot: one node holds separate sessions for several bots.
   categories, storage, fallback, route, and layout drafted in the
   proposed [0053](docs/adr/0053-approval-settings-per-bot.md);
   reference in [docs/security.md](docs/security.md#approval-mode)):
-  each bot has one policy of seven fields, all required, each `auto` or
-  `manual`: `commands` (risky `/run`, `/read`, `/write`, and since the
-  proposed [0062](docs/adr/0062-mcp-servers-assigned-to-bots.md) every
-  `/mcp call`, connected accounts included), `computer`
+  each bot has one policy of nine fields, all required, each `auto` or
+  `manual`: `commands` (risky `/run`, `/read`, `/write`), `mcp` (every
+  `/mcp call`, connected accounts included, and `/mcp tools` of a server
+  entered as a command) and `mcp_setup` (the bot setting up MCP servers),
+  both split off in the proposed
+  [0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
+  `computer`
   (every `/computer`, and since the proposed
   [0079](docs/adr/0079-browser-for-bots-on-a-node.md) every `/browser`),
   `channels` (risky `/say`, `/react`), `soul`
@@ -793,9 +1181,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   `delegate`). It is stored as `bot.<id>.approvals` through the
   settings registry with a `settings_changed` event, separate from
   `bot.<id>.ai`. `CROFFLE_APPROVAL_MODE` (same values and startup
-  refusal) now only fills all seven for a bot without a stored policy;
+  refusal) now only fills them for a bot without a stored policy, except
+  `mcp_setup`, which is then `manual`;
   a stored policy always wins, so a `manual` install keeps asking until
-  a bot is saved. The risk classifier runs first in both modes for
+  a bot is saved. One stored with the earlier seven fields reads `mcp` as
+  its `commands` and `mcp_setup` as `manual`. The risk classifier runs
+  first in both modes for
   typed commands and the agent's node and channel requests; what it
   allows runs without reading a policy, and every action that could be
   gated reads the bot's policy afresh, so a change applies to the next
@@ -814,15 +1205,26 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0056](docs/adr/0056-bots-in-the-settings-sidebar.md)). Expanding it
   opens nothing; choosing a bot shows its page on the right directly,
   titled with its name, with no list of bots or "Back to bots" (on a
-  phone "Back to settings" returns to the expanded list), and holding
-  "Model order" and "Approvals": "Approval mode" Auto or
-  Manual sets all seven, a mix shows "Custom", and "Customize
-  approvals" offers one Auto/Manual select each ("Commands and files",
-  "Computer use", "Channel messages", "SOUL changes", "Skills",
+  phone "Back to settings" returns to the expanded list). Since
+  2026-12-24 (the user asked for a simpler structure instead of more
+  switches; the tabs are drafted in the proposed
+  [0136](docs/adr/0136-bot-settings-by-task.md)) that page has four
+  tabs: "General" with "Model order", "Asking", and "Automatic learning"
+  (proposed
+  [0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md));
+  "Access" with the approvals and "Manage croffle" (proposed
+  [0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md));
+  "Channels" with what the bot may do on one chosen Discord or Slack
+  connection; and "Apps" with connected accounts, connected apps, and the
+  app inbox. No permission or default changed with it. "Approval mode"
+  Manual sets all nine, Auto all but "MCP setup", another mix shows
+  "Custom", and one Auto/Manual
+  select each stands directly below it ("Commands and files", "MCP tools",
+  "MCP setup", "Computer use", "Channel messages", "SOUL changes", "Skills",
   "Schedules", "Bot handoffs"), each change saved at once.
   Searching "Model order" or "Approvals" opens the
-  open chat's bot (else the first; not offered without bots) and
-  expands the branch. Auth,
+  open chat's bot (else the first; not offered without bots) on the tab
+  that holds it and expands the branch. Auth,
   scopes, the secret guard, group-chat and automatic-turn limits, and
   the approving identities are unchanged.
 - Sending during a reply and paged history (owner direction,
@@ -843,13 +1245,15 @@ tied to a single bot: one node holds separate sessions for several bots.
   batch). Follow-ups are not
   resumed after an engine restart or answered once their device is
   revoked; their `user` events stay unanswered. A socket starting at
-  cursor 0 gets the latest 100 events (plus running turns' starts and
-  up to 40 pending approvals) instead of the whole log;
+  cursor 0 gets the latest 100 events, up to 40 pending approvals, and
+  running turns' starts plus their assignment and last image event when
+  needed for notifications ([0127](docs/adr/0127-notifications-on-mac-iphone-and-web.md)),
+  instead of the whole log;
   `POST /api/chat/history` returns up to 40 earlier or later events of
   one session. The app loads earlier messages as the reader nears the
   top, without moving the view, keeps a bounded window of the open
   conversation that loads newer pages again on the way back down, and
-  stores nothing on the device. Composer feedback sits above the field,
+  saves no history pages on the device. Composer feedback sits above the field,
   out of the layout flow.
 - Steering a running reply (user request, 2026-12-20: a message sent
   during a reply should steer it, not only wait in a queue; defaults in
@@ -858,7 +1262,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   its `user` event, is offered to the running turn when that turn
   answers the message directly before it in the queue, sent over the
   WebSocket from the same still active device with the same account and
-  model choice, and the message addresses exactly that bot (in a group,
+  model choice (a group has none), and the message addresses exactly that bot (in a group,
   one member alone, never `@all` or several; in a batch only that
   member's turn; without a mention, the lead), is no node action, and
   Stop was not pressed. One offer is open at a time; waiting and offered messages count toward
@@ -919,18 +1323,44 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md)):
   "Chats" lists all direct and group chats side by side, each with
   its bots' avatars, title, and live state, "Pinned" ones first. An
-  archive icon archives a chat; "Undo" in a notice that floats at the
-  bottom of the list, directly above "Settings", brings it back, and `×`
-  only dismisses the notice (owner correction, 2026-12-22). A bot's
+  archive icon archives a chat, on mobile (narrower than 64rem, or touch)
+  only "Archive" in "Actions for <title>" (owner direction, 2026-12-22;
+  proposed [0103](docs/adr/0103-compact-mode-for-the-chat-list.md));
+  "Undo" in a notice that floats at the bottom of the list, directly above
+  "Settings", brings it back, and `×` only dismisses the notice (owner
+  correction, 2026-12-22). A bot's
   unused "General" chat stays hidden until something happens in it,
   handoffs included but channel messages not. Folders are optional, one
   level deep, and hold chats of any bots; they change nobody's context.
   One manual order over chats and folders is kept in the engine. Moving
   is dragging (a long press on touch) or Ctrl+X/⌘X and Ctrl+V/⌘V, and
   Alt+Up and Alt+Down reorder; there is still no Move button, menu
-  item, or dialog. "New chat" shows a centered draft: "To" (single bots
-  only: the bot used last, or several for a group chat with the first as
-  lead), the message, and the account and model choice. A group exists
+  item, or dialog. A line divides "Pinned" from the other chats; with
+  nothing pinned, both appear only while a chat is dragged. Dropping a
+  chat, by mouse or touch, just above the line pins it and just below
+  unpins it, without changing its folder or order (asked for by the user,
+  2026-12-22). A move, pin, or unpin shows at once, without waiting for
+  the engine, and the rows glide to their new places, or jump there with
+  reduced motion (asked for by the user, 2026-12-22). Moves are sent in
+  the order made. When the engine refuses one, an error shows and the item
+  goes back; of a move with several steps, such as unpinning and then
+  changing folder, the steps already accepted stay, and only the refused
+  one and those after it are taken back. When no clear answer comes
+  (connection lost, 15 seconds passed, or an engine error), the item
+  stays where it was dropped until the list is read again and then shows
+  as the engine has it; if that read fails too, the steps without an
+  answer are taken back. The error shows in both cases. "New chat" shows a
+  centered draft: "To" (single bots
+  only, one or, for a group chat, several with the first as lead; on a
+  narrow layout it opens a bottom sheet that slides up, keeps search put while
+  results scroll, and dismisses on a swipe down), the
+  message, and, for a single bot only, the account and model choice. "To"
+  starts with the open chat's bot, or all bots of an open group chat, the
+  lead first and the others in the chat's order (asked for by the user,
+  2026-12-22; proposed
+  [0101](docs/adr/0101-new-chat-keeps-the-bots-of-the-open-group.md)),
+  and without an open chat with the one bot used last; a draft that has
+  text or is being sent stays as it is. A group exists
   only as a conversation, not in the app or the database besides (owner
   direction, 2026-12-22): choosing the same bots again always starts a
   new, independent chat. The chat is created only when the
@@ -940,30 +1370,76 @@ tied to a single bot: one node holds separate sessions for several bots.
   new bot under "To" and the cursor in the message field; text not sent
   yet stays, and "Chats" shows no row for the bot until the first message
   is sent (asked for by the user, 2026-12-22). A failed creation, or a bot
-  made on another device, does not change the open page.
+  made on another device, does not change the open page. The account and
+  model can be chosen for the bot in the same dialog (0092).
   The engine names each new chat, direct or group, in the background
   from its first message, once; a rename by hand always
   wins, and until it has a title the chat shows the start of its first
-  message. The agent's `/chat` action is removed. "Organize" files loose
-  chats into folders by their titles: at most 150, never pinned or
+  message. The agent's `/chat` action is removed. "Organize" asks for a
+  second press before it starts (asked for by the user, 2026-12-22):
+  the first expands the button to the left to show "Organize", its icon
+  staying in place, with no separate prompt or cancel button
+  (owner-directed, 2026-12-24); Escape, an outside press, or blur cancels.
+  A separate press runs Organize (proposed
+  [0126](docs/adr/0126-chat-list-and-live-viewer-controls.md)). It files loose
+  chats into folders by their titles, bots, and short excerpts of the
+  user's messages (owner-approved direction, 2026-12-24; limits and
+  exclusions drafted in the proposed
+  [0155](docs/adr/0155-organize-with-bounded-chat-context.md)): at most 150,
+  "New chat" and used "General" ones included, never pinned or
   archived ones or ones ever moved by hand, leaving unrelated chats
-  alone; the last one can be undone for an hour unless its result was
+  alone; one chat is enough for an existing folder, a new one needs two;
+  the last Organize can be undone for an hour unless its result was
   changed by hand. Chats the helper leaves out are then grouped in the
-  engine by telling words they share; only there does a chat still
-  titled "New chat" count, by the excerpt the list shows (drafted, not
-  owner-approved). Both jobs use one engine-wide **helper model**,
+  engine by telling words their shown titles share, also when the helper is
+  not connected, fails, or answers unusably; its error shows only when
+  nothing was filed (drafted, not owner-approved). The notice "No related
+  chats found" goes away after three seconds (asked
+  for by the user, 2026-12-22); the successful Organize "Undo" notice has a
+  bottom progress strip that shrinks and disappears after six seconds,
+  pausing while hovered or focused so Undo is usable. Archive notices are
+  unchanged (proposed
+  [0126](docs/adr/0126-chat-list-and-live-viewer-controls.md)). Both jobs use one engine-wide **helper model**,
   Settings → Other → Helper model (`GET`/`POST /api/ai/helper`, setting
   `ai.helper`): Automatic prefers a signed-in Codex account that offers
   Luna, then any signed-in account's default model; a chosen account is
-  never replaced by another. So each new chat's opening message, and the
-  saved titles Organize offers, but no excerpt, also go to the helper's
-  account. All archived chats are listed, to restore, in Settings →
-  Other → Archived chats.
+  never replaced by another. So each new chat's opening message and, for
+  Organize, the titles, up to 3 bot names, and up to 3 excerpts of at most
+  200 characters of each offered chat, and the titles of existing folders,
+  also go to the helper's account, which may be another provider than the
+  bot's. Bots' replies, tool output, channel text, commands, connected apps'
+  messages, and text the secret guard refuses do not. All archived chats
+  are listed, to restore, in Settings → Other → Archived chats.
   Migration `0039_flat_chats.sql` keeps every chat, member, and history
   and flattens the folders; `0040_chat_organized.sql` stores the last
   Organize for its undo; `0048_independent_chats.sql` drops the group
   record and name behind group chats, keeping every chat, member, and
   history (one still titled "General" takes its group's name).
+  `0081_organize_context.sql` lets that record hold a single chat and marks
+  the chats of connected apps.
+- Chat-list controls and live browser choices (owner-directed, 2026-12-23;
+  details in proposed
+  [0126](docs/adr/0126-chat-list-and-live-viewer-controls.md)): in both
+  live viewer sizes the title opens a compact bot-and-browser dropdown under
+  the title over the picture; the Computer/Browser source switch is
+  unchanged. The chat-list actions are Organize, New folder, and Chat list
+  options, with full-width search. Organize requires a distinct second press
+  after the first expands its button.
+- Compact Mode for the chat list (approved as a feature by the user,
+  2026-12-22; storage, tree field, and counting drafted in the proposed
+  [0103](docs/adr/0103-compact-mode-for-the-chat-list.md)): "Chat list
+   options", beside full-width search, holds one switch, "Compact Mode". On,
+  the default, keeps one line per chat; off shows larger avatars, the title
+  and the latest message's time, and one line of that message. The line
+  never shows a command's arguments, tool steps, approvals, or channel
+  messages. The choice is one `localStorage` entry,
+  `croffle.compact-chats` (`false` while off, else absent), kept
+  through Disconnect and never sent to the engine. A chat in
+  `GET /api/chat/tree` may have `last_message` (at most 120 characters),
+  used only for chats without a message among the events the app
+  holds. In both views a badge counts finished replies and other devices'
+  messages that came in while the chat was not being read, since the page
+  was opened; the counts are neither stored nor shared between devices.
 - Chat explorer and group chats (owner direction, 2026-12-20: several
   chats per bot, bots in the sidebar opening their chats like folders,
   folders inside folders, group chats, a VS Code Explorer-like left
@@ -1018,15 +1494,21 @@ tied to a single bot: one node holds separate sessions for several bots.
   chat's one current reply: later messages queue until all of it ends,
   each reply fails or expires on its own, and Stop stops the whole
   batch ("Stop all replies" while several run). A typed node command
-  or a model choice never goes to several members; with several, each
-  uses its own saved model order. In the app, typing `@` at the
+  never goes to several members. Every bot in a group, the lead and one
+  mentioned alone included, always answers with its own saved default
+  model: a group chat shows no account and model choice, effort control,
+  or Fast mode button and nothing in their place, while the composer
+  keeps its height (owner direction, 2026-12-22; defaults in the proposed
+  [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md)), and the
+  engine refuses a group message carrying such a choice with `invalid`.
+  In the app, typing `@` at the
   start of a group message, or after earlier leading mentions, lists
   the matching participants above the field, then "Everyone (@all)"
   (arrow keys and Enter pick one, Escape closes); each leading mention
   has a soft blue background in the field, in sent messages, and in
-  replies that start with one; under the field stands only the account
-  and model choice, and nothing with several addressees (asked for by
-  the user on 2026-12-22); with several, a
+  replies that start with one; under the field stands at most the button
+  to Settings, while no account answers the one bot addressed; with
+  several, a
   typed command cannot be sent ("A command goes to one participant.
   Mention only one.", above the field); and a leading
   `@` that names no member shows no error but cannot be sent ("No
@@ -1062,8 +1544,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   request it may read or edit its MEMORY, documents, skills, or USER,
   and its tool steps and its answer show in the room. A typed command
   after a leading mention (`@Name /run ls`) is that member's, under its
-  policy, and the account and model choice applies to the bot the
-  draft names. Schedules made in a group are delivered there and
+  policy. Schedules made in a group are delivered there and
   run as the bot that made them; `/bots` briefs go to the target bots'
   primary chats, and the report returns to the group. `/history` reads
   only the current chat, a group included.
@@ -1133,21 +1614,34 @@ tied to a single bot: one node holds separate sessions for several bots.
   meanwhile, starts no scheduled or automatic turn, and exits once
   nothing is pending, so a reload no longer cuts a reply; `SIGTERM`,
   Ctrl-C, and the Compose stacks still stop at once.
-- Grouped tool steps, display only (the user suggested on 2026-12-22
-  that three or more tool calls be grouped automatically and listed on a
-  click; everything else drafted in the proposed
-  [0073](docs/adr/0073-grouped-tool-steps.md)): one or two tool steps in
-  a row show as before; from the third on, they show as one closed group
-  that opens, by click or keyboard, to the same steps in order. Only
-  steps of one bot with nothing visible between them are grouped:
-  messages, date dividers, approvals, and any other entry end the row,
-  and memory steps that are not shown do not count. The closed line tells
-  how many calls there are and whether any is running or failed, and
+- Grouped tool steps, display only (the user asked on 2026-12-22 that
+  three or more tool calls, grouped and closed since an earlier
+  suggestion that day, no longer be hidden, that their number always
+  show, and that reading and changing memory be easy to see among them,
+  and later that day that every list start closed and be closed again on
+  return to the chat; everything else drafted in the proposed
+  [0073](docs/adr/0073-grouped-tool-steps.md),
+  [0096](docs/adr/0096-tool-calls-always-counted-and-listed.md), and
+  [0108](docs/adr/0108-tool-call-lists-closed-until-opened.md)): every
+  run of tool steps, also of one or two, has a line with its count
+  ("1 tool call", "3 tool calls") and a list of the steps in order below
+  it, closed until the user opens it by click or keyboard, also while a
+  call runs or after one failed. Only steps of one bot with
+  nothing visible between them form a run: messages, date dividers,
+  approvals, and any other entry end it. Memory steps count like any
+  other; a `/room call` that is not shown does not. The line also tells
+  whether any call is running or failed, and
   never presents a stopped, unknown, or not loaded outcome as a success.
   When the number of calls grows, it rises softly into place, and the
   line widens or narrows smoothly as a status such as "Running…" comes or
   goes; nothing moves when the group first shows or with reduced motion.
-  A group the user opened stays open as it grows.
+  A list stays open or closed, as the user left it, as it grows and while
+  the chat stays in view. All lists are closed again when the user comes
+  back from another or a new chat, from the chat list on a narrow screen,
+  or from Settings, or after the app or tab was in the background; losing
+  only the focus closes nothing. Approvals show also while a list is
+  closed; the AI's screenshots show only inside their opened step (since
+  the proposed [0154](docs/adr/0154-ai-screenshots-inside-their-tool-call.md)).
 - Tool steps in plain words, display only (the user asked on 2026-12-22
   for more descriptive steps, without who ran them and without croffle's
   internal commands shown as commands that were run; everything else
@@ -1156,12 +1650,36 @@ tied to a single bot: one node holds separate sessions for several bots.
   browser steps name the action ("Checking the screen…", then "Checked
   the screen" or "Couldn't check the screen"), with a general phrase for
   an unknown one. No step shows its internal command, the bot, or the
-  node. A step with nothing more to read is a plain line; a file, a
+  node. A step with nothing more to read is a plain line, except where it
+  has details or a time (next entry); a file, a
   message sent to a linked room, channel output (external text still
   marked untrusted), the reason of a failure, or a missing result can be
   opened.
   Approval cards, node actions typed in chat, events, and logs are
-  unchanged, except for the AI's shell commands (next entry).
+  unchanged, except as the next two entries say.
+- Tool steps with their target and time (owner-directed on 2026-12-22 as a
+  direction: compact rows that name the actual operation and target, a
+  click for details with the time taken, and only a summary without
+  original inputs and outputs in the shared log; the rest drafted in the
+  proposed
+  [0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md)):
+  `ai_tool` texts of `/mcp tools` and `call`, of `/memory`, and of the
+  browser's `open` and `new_tab` may end with a small JSON object of fixed
+  fields: the service with the tool or page, the kind of memory (`soul`,
+  `user`, `memory`, or `thread`), or the host name of a public site
+  without a subdomain but `www`, for example
+  `/mcp tools {"service":"Gmail","page":2}` (a search by `query` names no
+  page and never the query). A field that is unknown or
+  fails its check is left out; arguments, answers, IDs, account names, and
+  the rest of an address are never added. An MCP tool that reports a
+  failure of its own is logged as `MCP tool failed`, and memory steps and
+  `/doc context`, now logged as `/doc context {"scope":"context"}`, log
+  `ok`. The chat names these in the row, and opening it
+  lists them with the status and the time between the call's two events,
+  waiting included; it shows no time where that is unknown or the outcome
+  cannot be matched. Calls that waited for an approval, shell labels, and
+  file actions are as before, and older calls get no details. Every paired
+  device sees the added names, and they cannot be removed from the log.
 - Shell commands the AI runs on its own, kept out of the shared log (the
   owner said on 2026-12-22 that long commands are unreadable and asked
   whether secrets could be exposed; the answer is drafted, not approved,
@@ -1273,23 +1791,36 @@ tied to a single bot: one node holds separate sessions for several bots.
   approval requests are shown as they are. The API, the wire format, the
   agent's tools, and the operator commands still use the IDs.
 - A browser for each bot (owner-approved direction, 2026-12-22:
-  agent-browser on a node, `/browser` for the AI, a `browser` scope, a
-  persistent profile per node and bot, a live view with take and return
-  of control, provided through Docker Compose; the rest drafted in the
-  proposed [0079](docs/adr/0079-browser-for-bots-on-a-node.md)):
-  `deploy/compose.browser.yaml` adds a node that offers only `browser`,
-  with agent-browser 0.45.0 and Debian's Chromium, paired and granted like
-  any node. The scope is bit 8 (migration `0041`), never offered or
-  preselected by default, and `GET /api/nodes` adds `effective`. The agent
-  works on page elements (`snapshot`, `click` `@e1`, `fill`, and so on)
-  under the bot's "Computer use" approval; events record only the node,
-  the action's type, and whether it worked, and since the proposed
+  agent-browser, `/browser` for the AI, a persistent profile per bot, a
+  live view with take and return of control, provided through Docker
+  Compose; and, corrected by the owner the same day, a default browser that
+  is not a node, while a node may still have a browser of its own where
+  Chrome is installed; the rest drafted in the proposed
+  [0079](docs/adr/0079-browser-for-bots-on-a-node.md)): the service
+  `browser` of `deploy/compose.browser.yaml`, also started by `pnpm dev`,
+  runs `croffle-browser` with agent-browser 0.45.0 and Debian's Chromium.
+  The engine reaches it over a Unix socket; nothing is paired, granted, or
+  listed as a device, and `GET /api/nodes` says with the header
+  `X-Croffle-Browser: 1` that it is available. `/browser` always means this
+  browser. `/browser@<node>` means the browser of a real node with the
+  scope `browser` (bit 8, migration `0041`), which a `croffle-node` set up
+  by hand offers only when told to; since
+  [0143](docs/adr/0143-nodes-with-everything-on-by-default.md) approving a
+  node preselects it. Neither stands in for the other. The agent works on page
+  elements (`snapshot`, `click` `@e1`, `fill`, and so on) under the bot's
+  "Computer use" approval; events record only the action's type, the node
+  if one was named, in some cases the host name it was told to open
+  (proposed
+  [0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md)),
+  and whether it worked, and since the proposed
   [0082](docs/adr/0082-one-screen-for-computer-and-browser.md) that it
   was sent (`ai_screen`). "Browser" in the switch of "Screen" shows the
-  same browser through
-  `GET /api/nodes/{id}/browser/{bot}`, view-only until "Take control",
-  which makes the bot's browser actions wait until "Return control". The
-  desktop Screen, its takeover, and Cua Driver are unchanged.
+  same browser through `GET /api/browser/{bot}` or
+  `GET /api/nodes/{id}/browser/{bot}`, view-only until "Take control" in
+  the expanded view, which makes the bot's browser actions wait until
+  "Return control". The
+  desktop Screen, its takeover, and Cua Driver are unchanged. Not tried
+  with a real AI model or a sign-in to a real site.
 - Date dividers (the user asked on 2026-12-20 for a date divider when
   the day changes in a chat; defaults in the proposed
   [0052](docs/adr/0052-date-dividers-and-event-times.md)): migration
@@ -1316,16 +1847,26 @@ tied to a single bot: one node holds separate sessions for several bots.
   the composer and dialogs sit above the iOS keyboard; the page does
   not scroll as a whole, pinch-zoom still works, and popovers, popups,
   Settings, and the copy toast stay in view. Below `sm` messages are
-  16px with tighter spacing and margins; the chat header is 56px below
-  `sm` and on touch screens below `lg`. The log shrinks so the composer
-  is never cut off, and on very short heights the message field caps
-  its own height so some of the thread stays visible. Enter still sends
+  16px with tighter spacing and margins. The chat header starts at 56px
+  below `sm` and on touch screens below `lg`; a status that would crowd
+  out the title on a phone can take another line. A new chat keeps "To"
+  and the message field together, moving its heading beside Back when
+  space is short. The chat list puts its actions on one row on wide,
+  short phones so search results stay within reach. In a conversation,
+  the log shrinks before the composer and the message field scrolls
+  when it reaches its height limit. Enter still sends
   and Shift+Enter adds a line (the
   on-screen Return key reads "Send", so it has no new-line key); an
-  Enter that only ends a composition sends nothing; tapping Send or Stop
-  keeps focus and the keyboard where they were; group chats on a phone
-  put Formatting and Mention under the field. Not tried on a real
-  phone or in Safari.
+  Enter that only ends a composition sends nothing; on desktop Mac, one
+  Enter after committing Hangul sends the message (or completes an active
+  mention), without changing the phone behavior; tapping Send or Stop keeps
+  focus and the keyboard where they were. Group chats on a phone and
+  direct chats on the narrowest phones put the buttons under the field.
+  Image previews can sit beside the field on short screens, as can the
+  model picker in landscape. Long quick-action menus scroll above the
+  keyboard. On a real phone only the "New chat" screen of the native
+  iPhone app has been seen with the
+  keyboard open; not tried in Safari.
 - MCP servers assigned to bots (owner request, 2026-12-20: register MCP
   servers in Settings and assign each to some bots or to all bots;
   everything else drafted in the proposed
@@ -1334,12 +1875,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   [docs/security.md](docs/security.md#mcp-servers)): Settings →
   Connections → MCP servers lists the registered remote MCP servers;
   "Add server" opens the "Add MCP server" dialog over Settings, for a
-  name, an endpoint URL, and access. Access, also changed from a
-  server's row, is one of two buttons: "Selected bots" (the default;
-  new bots are not added), with a checkbox list of bots, or "All bots",
-  which includes bots created later; a server with no bots is kept but
-  disabled. Assignments save at once (back from all bots to selected
-  bots with none checked); switching to all bots and removing ask
+  name, an endpoint URL, and access. Access, also changed in a
+  server's dialog (see "MCP servers and app accounts as short rows"
+  below), is one list of checkboxes, "All" above the bots (next item);
+  a new server starts without "All", and one with no bots is kept but
+  disabled. Assignments save at once; removing asks
   first. The engine keeps them
   in the setting `mcp` (migration `0030`; at most 32, names unique,
   name and URL fixed, IDs random and never reused) behind
@@ -1348,27 +1888,49 @@ tied to a single bot: one node holds separate sessions for several bots.
   authentication or local (stdio) servers, and the CLIs' own MCP
   configuration stays unused: the agent's `/mcp` action lists the bot's
   assigned servers (`list`), reads one's tools (`tools`), and calls a
-  tool (`call`). Every call follows the bot's "Commands and files"
+  tool (`call`). Every call follows the bot's "MCP tools"
   approval (Auto by default; Manual shows server, URL, tool, and exact
   arguments), and the assignment, turn, and devices are checked again
   right before each request. Only public HTTPS servers connect, with
   their resolved addresses checked and pinned, unless the operator lists
   an exact private URL in `CROFFLE_MCP_ENDPOINTS`. Tool answers are
   bounded, filtered, untrusted data and never stored in events.
+  Finding a tool (user report, 2026-12-22, of a bot that opened the browser
+  for GitHub pull requests and then read page after page of tools; details
+  drafted in the proposed
+  [0111](docs/adr/0111-find-service-tools-by-query-before-the-browser.md)):
+  every normal turn names the acting bot's services in a
+  `<croffle-services>` block, the built-in guidance puts their tools before
+  the browser and screen, and `tools` takes a `query` that answers at most
+  5 matches of one server or connected account, marked `truncated` when
+  some may be missing. For an account, a few general words go to Composio's
+  tool catalog.
+- One "All" checkbox for bot access (user direction, 2026-12-24: no
+  confirmation for all bots, and checkboxes instead of the buttons "Selected
+  bots" and "All bots"; details drafted in the proposed
+  [0145](docs/adr/0145-one-all-checkbox-for-bot-access.md)): MCP servers,
+  connected accounts, and nodes show "All" above one checkbox per bot. "All"
+  includes bots created later; checking every bot one by one does not.
+  Clearing "All" leaves no bot, and clearing one bot under it keeps the other
+  current ones. Existing servers and accounts change at once, new ones when
+  added, nodes with "Approve node" or "Save access". Removing, disconnecting,
+  withdrawing, and revoking still ask first. No engine or API change.
 - OAuth sign-in for MCP servers (owner request, 2026-12-20: support
   authentication tokens for these MCP servers, based on OAuth; the
   owner's rule that no token reaches PostgreSQL stays; everything else
   drafted in the proposed
   [0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md); reference in
   [docs/security.md](docs/security.md#mcp-servers)): a registered
-  server may be signed in from its row in Settings → Connections → MCP
+  server may be signed in from its dialog in Settings → Connections → MCP
   servers ("Sign-in"), optionally with a public client ID and scopes,
   through the OAuth authorization code flow with PKCE `S256` in a new
-  browser tab; servers without a sign-in work as before. The engine
+  browser tab, or from the app window (next item); servers without a
+  sign-in work as before. The engine
   discovers the authorization server (RFC 9728, RFC 8414, OpenID
   Connect), checks issuer and resource, registers itself as a public
   client when no client ID is given, and receives the code at
-  `/api/mcp/oauth/callback` on its own `https` or loopback origin. One
+  `/api/mcp/oauth/callback` on its own `https` or loopback origin when a
+  browser signs in. One
   sign-in serves every bot the server is assigned to. Access and
   refresh tokens are AES-256-GCM files under `mcp-oauth/` on the
   `ai-profiles` volume, encrypted with a key derived from the **engine
@@ -1379,7 +1941,65 @@ tied to a single bot: one node holds separate sessions for several bots.
   `GET`/`POST /api/mcp/oauth` report `none`, `connected`, or
   `reconnect` and start, cancel, or disconnect; disconnect forgets the
   sign-in without revoking it at the provider, and a manual approval
-  of a signed-in call says so.
+  of a signed-in call says so. A user report of 2026-12-24 that connecting
+  Notion failed led to a failed code exchange: access tokens with characters
+  such as `:` were refused. They may now be 1 to 8192 visible ASCII
+  characters without spaces, like refresh tokens
+  ([0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
+  proposed). That Notion's token has such a form is inferred, and a new
+  sign-in there was not tried.
+- MCP sign-in from the app window (owner direction, 2026-12-24: a better
+  approval card than one with a bare ID, and a local server in the app that
+  passes the sign-in on; everything else drafted in the proposed
+  [0134](docs/adr/0134-mcp-sign-in-from-the-app-window.md); usage in
+  [README.md](README.md#sign-in-to-an-mcp-server), risks in
+  [docs/security.md](docs/security.md#mcp-servers)): the card with which a
+  bot asks for a sign-in shows the server's registered name and address, and
+  the exact request with its ID on demand. A rebuilt **native shell** opens
+  the provider's page in the system's browser (on iOS in the system's Safari
+  view over the app), takes the callback on a
+  one-time port of `127.0.0.1`, and passes it to the engine, which remains
+  the OAuth client. So it also works with an engine on plain HTTP in the
+  LAN, where that traffic stays unencrypted. Browsers sign in as before, and
+  an older shell points to a browser. Not verified with a real provider or
+  an installed app; on iPhone it is open whether the callback still arrives
+  after an interruption, such as switching apps.
+- MCP servers called by a node (owner request, 2026-12-22: choose at
+  registration whether the engine or a paired node calls, so that stdio
+  and local HTTP servers such as Figma's work; everything else drafted in
+  the proposed
+  [0099](docs/adr/0099-mcp-servers-called-from-a-node.md); setup in
+  [README.md](README.md#mcp-servers-on-your-own-computer-figma-and-stdio),
+  reference in [docs/documents.md](docs/documents.md#through-a-node) and
+  [docs/security.md](docs/security.md#mcp-servers-through-a-node)):
+  "Connect from" in "Add MCP server" picks "Engine", as before, or a node
+  with the new scope `mcp` (bit 16, migration `0060`), which by itself needs
+  no `shell` and since
+  [0143](docs/adr/0143-nodes-with-everything-on-by-default.md) is preselected
+  when a node is approved. A node calls
+  HTTP servers on its loopback, other addresses its operator lists in
+  `CROFFLE_NODE_MCP_ENDPOINTS`, and stdio programs, entered in the app (next
+  item) or named by its operator in `CROFFLE_NODE_MCP_STDIO`; of the latter
+  only the names reach the engine. Neither
+  caller stands in for the other, and node entries have no OAuth sign-in.
+  Assignment, approvals, and `/mcp` are unchanged. Not run against the
+  real Figma app or another real MCP server.
+- Stdio MCP servers entered in the app (owner request, 2026-12-22: why
+  environment variables, make it possible directly on the web; everything
+  else drafted in the proposed
+  [0102](docs/adr/0102-stdio-commands-entered-in-the-app.md)): for a node,
+  "Stdio" takes a "Command" and "Arguments", one per line, with no variable
+  to set and no restart. This needs `shell` as well as `mcp`, granted and
+  offered; without `shell` the form shows both fields disabled, says to
+  allow Shell for the node, and adds nothing. The form offers no other way
+  to choose a program (owner correction, 2026-12-22): names set up on a node
+  remain for saved entries and the API, and need only `mcp`. A node now offers
+  `mcp` unless `CROFFLE_NODE_SCOPES` is set without it, as the VM image
+  does; it must still be granted. The node starts
+  the program without a shell, only when a bot lists or calls its tools, and
+  in Manual both ask, showing the exact command. The command never changes,
+  must hold no secrets, and is visible on every paired device, not to bots.
+  Not run against a real MCP server.
 - Optional integrations through Composio (owner approval, 2026-12-22, of
   [0070](docs/adr/0070-optional-integration-providers.md), with the
   project API key typed directly in Settings; finer details drafted;
@@ -1387,14 +2007,19 @@ tied to a single bot: one node holds separate sessions for several bots.
   [docs/documents.md](docs/documents.md#connected-accounts) and
   [docs/security.md](docs/security.md#integrations)): Settings →
   Connections → Integrations takes a Composio project API key and a
-  name, then signs in to apps on Composio's page in a new tab. Several
-  projects and several accounts of one app fit side by side (at most 16
-  and 64), and each account has its own label and bots. A bot reaches its
+  name, then signs in to apps on Composio's page in the user's browser,
+  also from the native shell, which opens only Composio's key pages and
+  sign-in links there; an installed shell without that command offers the
+  address to open by hand
+  ([0095](docs/adr/0095-composio-pages-from-the-app-window.md), proposed,
+  owner-directed). Several projects and several accounts of one app fit
+  side by side (at most 16 and 64), and each account has its own label and
+  bots. A bot reaches its
   accounts through the same `/mcp` as MCP servers. With several accounts
   of one app, or one left after losing the others, it must ask: its first
   call waits for a card in the chat, the answer holds for that turn only,
   and scheduled and other automatic turns end that call instead. No call
-  is ever moved to another account, and "Commands and files" approvals
+  is ever moved to another account, and "MCP tools" approvals
   apply after the choice. The engine is the only client, pins each call
   to one account and one tool, and seals each API key with a key derived
   from the **engine secret key**
@@ -1402,16 +2027,42 @@ tied to a single bot: one node holds separate sessions for several bots.
   `integrations/` on the `ai-profiles` volume. The key can be entered over
   plain HTTP too, with a note in the app
   ([0084](docs/adr/0084-integration-and-channel-credentials-over-http.md),
-  proposed). Connections that already exist in the project can be added
+  proposed). Every connection the project already has is listed, with the
+  reason beside those that cannot be added; the others can be added
   without a new sign-in, one by one, each with its own label and bots;
   croffle checks their owner and only ever forgets them, never revokes,
   deletes, or reconnects them
   ([0091](docs/adr/0091-use-existing-composio-connections.md), proposed,
+  owner-directed). A user API key (`uak_…`) instead of a project key makes
+  a **Composio For You** profile, a separate kind that lists only the
+  person's own connections in the organization they choose, with no
+  exchange between the kinds
+  ([0094](docs/adr/0094-composio-for-you-connections.md), proposed,
   owner-directed). Migrations `0035`, `0037`, and `0055` hold metadata
   only. Without a profile nothing is contacted.
   Written from Composio's documentation and not run against a real
   project or account; stage 1 of the ADR (showing isolation with two real
   accounts) is outstanding.
+- MCP servers and app accounts as short rows (user reports, 2026-12-24: on
+  mobile these pages and the approval of an MCP request only grow
+  downwards, and in a wide window opening a server inside the list looks
+  bad too; the layout below is drafted, not owner-approved): each MCP
+  server at every width, and each app account in windows narrower than
+  48rem, where Settings shows one page at a time, is one compact row, a
+  single button with its name, its address or identity, its bot access, and
+  its status or any problem. It opens the details in a dialog, on a phone a
+  sheet from the bottom, with "Bot access" and "Sign-in" (servers the
+  engine calls) or "Edit" (accounts). "More actions" (⋯) in its header holds
+  "Remove" (servers and imported accounts), "Disconnect", or "Forget" (other
+  accounts), which still ask first.
+  The page addresses are the same, and one Back returns to the list, also
+  after changing between the two parts; closing does the same, and Back
+  does not open a closed dialog again, "Add MCP server" included. The exact
+  request of a card with which a bot asks to change croffle, an MCP sign-in
+  included, opens in such a sheet too, before and after the decision; the
+  sign-in card there has "Deny", "Approve", and an icon for the request.
+  Wider windows keep opening app accounts and these requests in place. No
+  API, permission, or approval change. Not checked on a real phone.
 - Channel connections (owner direction, 2026-12-22: one Discord or Slack
   bot is one croffle bot and receives for it, other bots may post through
   it when allowed, platform actions are internal agent commands taught by
@@ -1420,16 +2071,18 @@ tied to a single bot: one node holds separate sessions for several bots.
   proposed [0076](docs/adr/0076-channel-connections-owned-by-one-bot.md);
   setup and reference in [docs/channels.md](docs/channels.md), risks in
   [docs/security.md](docs/security.md#channel-connections)): Settings →
-  Connections → Channels holds any number of Discord and Slack bots and
-  incoming and outgoing webhooks, each with one owner bot, its allowed
-  rooms and people, and send, react, and read grants for bots. A new
-  connection only receives. Rules, per connection or per room, set what
-  triggers an answer (mention, reply, keywords, or every message), where
-  it goes (same place, thread, or channel), and how long a conversation
+  Connections → Channels holds any number of Discord and Slack bots   and incoming and outgoing webhooks, each with one owner bot, its allowed
+  rooms and people, and send and react grants for other bots. The current
+  owner alone can read retained messages with `recent`, without a grant.
+  What a new connection starts with is described below. Rules, per connection or per
+  room, set what triggers an answer (mention, reply, keywords, or every
+  message), where it goes (same place, thread, or channel), and how long a conversation
   continues without a new mention; a tester shows what a message would do
-  without sending. An outside message gets one isolated AI run without
-  tools or SOUL, and without MEMORY or USER unless turned on (see below),
-  on the connection's own instructions, and the engine posts the answer.
+  without sending. An outside message gets one isolated AI run
+  on the connection's own instructions, and the engine posts the answer. For
+  people it has the bot's app tools, SOUL, MEMORY, and USER unless turned off
+  ([0129](docs/adr/0129-open-memory-and-full-context-by-default.md),
+  proposed); webhooks and other bots get none of these.
   The agent uses `/discord`, `/slack`, and `/webhook`, with a built-in
   guide through `/skill read`, also from schedules. Incoming webhooks need an
   HMAC-SHA256 signature and are local-only unless `CROFFLE_PUBLIC_HOOKS`
@@ -1450,71 +2103,434 @@ tied to a single bot: one node holds separate sessions for several bots.
   "Show the bot typing" is on by default for Discord and Slack.
   Migration `0051` turned it on once for existing connections; it can be
   turned off again. Discord shows its own indicator, a Slack thread the
-  status "입력 중…", and Slack outside threads a message "입력 중…" that
-  the answer replaces. No `channel` event, old or new, of a connection, a
-  webhook, or a linked room is sent to the app, and chats made only for a
-  channel (`channel_only`, migration `0050`) are not listed. The engine
-  keeps all of it for answers in context and `recent`. So the results of
-  incoming webhooks, and answers that failed or were held back, are
-  visible nowhere. What the user starts in the app, tool steps
+  steps described below or the status "입력 중…", and Slack outside threads
+  a message "입력 중…" that the answer replaces. No `channel` event, old or
+  new, of a connection, a webhook, or a linked room is sent to the app, and
+  chats made only for a channel (`channel_only`, migration `0050`) are not
+  listed. The engine keeps all of it for answers in context and `recent`.
+  So the results of incoming webhooks, and answers that failed or were held
+  back, are visible nowhere. What the user starts in the app, tool steps
   included, stays visible.
 - Memory in channel answers, and changing the answering bot (owner
   direction, 2026-12-22: a bot connected to a channel has to be able to
   read the owner's memory, and the bot that receives a channel's events
   has to be changeable; the rest drafted in the proposed
   [0089](docs/adr/0089-change-the-answering-bot-and-opt-in-memory-in-channels.md)):
-  for Discord and Slack, two switches, off by default and separate for
+  for Discord and Slack, two switches, separate for
   each room with its own rules, give an answer the answering bot's MEMORY
-  and the USER profile, only to read and only when the sender is listed by
-  user ID. Whoever reads the conversation can learn what they say; the app
+  and the USER profile. They were off by default at first and are on since
+  the proposed
+  [0129](docs/adr/0129-open-memory-and-full-context-by-default.md), for
+  everyone the bot answers or only for people listed by ID.
+  Whoever reads the conversation can learn what they say; the app
   warns of that. Discord, Slack, and incoming webhook connections can be
   given to another bot without entering secrets again. That keeps grants,
-  rooms, people, and rules, turns both switches off everywhere, ends
+  rooms, people, and rules, both switches and whom they are for included
+  (since the proposed
+  [0144](docs/adr/0144-discord-learning-without-account-linking.md); before,
+  it turned them off), turns "Read platform history" off, ends
   running conversations, removes the messages kept for quoting, and drops
   waiting messages and events. No migration. Not run against real Discord
   or Slack.
+- Open defaults and live context in Discord and Slack (owner direction,
+  2026-12-22: the defaults were too closed, all channels and all users as
+  a switch, and a bot noticing what else happens in the channel while it
+  works; the rest drafted in the proposed
+  [0097](docs/adr/0097-open-defaults-and-live-context-in-channels.md)):
+  a new connection answers mentions, replies, and direct messages of
+  everyone in every channel its platform bot can use, except blocked
+  channels, people, and Discord roles, or only listed ones when a switch
+  is off. An empty list still means nobody. One person can cause 5 answers
+  a minute at first. Up to 30 earlier messages count as context, those
+  that start nothing for an hour, and so do messages of other bots and
+  platform webhooks and edits; none of these starts an answer, except a
+  bot's direct mention where that is turned on. If something arrives while
+  an answer is written, the engine writes it anew, at most once, and posts
+  only the last one.
+  Since the proposed
+  [0129](docs/adr/0129-open-memory-and-full-context-by-default.md) MEMORY,
+  USER, and the bot's app tools are on for everyone it answers; confirming
+  one's own account is gone (next item). Migrations `0057`, `0059`, and
+  `0074`. Not run against real Discord or Slack.
+- Learning from Discord, and no account linking (owner direction, 2026-12-24:
+  remove the verification of the user's channel account and the restrictions
+  around it, let the AI judge by default who is speaking and what to remember,
+  let Discord conversations take part in automatic learning, and add no new
+  restrictions; the rest drafted in the proposed
+  [0144](docs/adr/0144-discord-learning-without-account-linking.md); usage in
+  [docs/channels.md](docs/channels.md#what-the-bot-learns-from-discord), risks
+  in [docs/security.md](docs/security.md#channel-connections)): an answer gets
+  the sender's platform ID and, in Discord, the display name as context, which
+  prove and permit nothing. A person's message in Discord that was answered,
+  in a server or directly, counts for Capture and Skill Learning under the
+  bot's own "Automatic learning" switches, for Capture only where the
+  connection allowed MEMORY for that person. Notes about people carry their
+  Discord ID and are not kept apart by person or place, so something said in a
+  direct message can come up elsewhere. Slack, messages only read along,
+  failed answers, other bots, webhooks, and exchanges from before are left
+  out. Settings on "Only me" became a list with the once linked account or
+  nobody (migration `0079`); `0080` adds `croffle.discord_turns`. The messages
+  stay out of the app. Not run against real Discord or a real AI CLI.
+- Progress in Slack threads, and Discord threads opened first (owner
+  direction, 2026-12-22: Slack's agent features show what is happening
+  while the bot works and uses a tool, and a new Discord thread is opened
+  when the message arrives, with typing and answer in it; the rest drafted
+  in the proposed
+  [0106](docs/adr/0106-progress-in-slack-and-early-threads-in-discord.md)):
+  while the bot answers a person in a Slack thread, the engine sets the
+  agent session to working and, if it takes longer, streams a plan of fixed
+  Korean steps without any content; the finished answer is added once, after
+  its checks. If the Slack app is subscribed to `agent_session_stopped`, the
+  engine takes a stop only from the person who asked. If Slack closed the
+  stream without such a stop, the answer is posted once as an ordinary
+  message. Where Slack refuses the session, the status or
+  message "입력 중…" is used. With "Keep up while answering" on, the AI
+  answering a person in Slack may read the same, already allowed
+  conversation again, at most twice, through the
+  parameterless `/channel-context`. On Discord the thread is
+  opened before typing and the AI, also with typing off; if that fails, there
+  is no answer. "Show the bot typing" covers the progress; there is no new
+  setting, scope, or migration, and the user declares the Slack app as an
+  agent and adds the event by hand. Not run against real Discord or Slack.
+- Older messages in Discord and Slack (owner direction, 2026-12-22: the AI
+  reads earlier messages, those from before the connection included, with
+  the commands `history`, `thread`, `message`, `around`, and `search`; the
+  rest drafted in the proposed
+  [0115](docs/adr/0115-read-older-discord-and-slack-messages.md)): they are
+  internal operations of `/discord` and `/slack` that ask the platform when
+  the AI calls them, page by page, and store or log nothing of the result.
+  `search` filters one page at a time. Two permissions, independent of each
+  other: the rule "Read platform history" lets an answer to a person read its
+  own channel, thread, or direct messages, at most four times, what everyone
+  else wrote in that channel included; the grant "Read
+  history" lets a bot in the app read the allowed channels, never direct
+  messages. Both are on for a new connection, the grant for its answering bot
+  only (owner direction, 2026-12-23: on by default; the rest drafted in the
+  proposed
+  [0122](docs/adr/0122-older-messages-readable-in-new-connections.md)).
+  Existing connections keep their settings, and a field missing in the
+  engine means off. Messages of people who may not use the bot are left out, and
+  those of other bots and webhooks unless the bot reads them. No migration,
+  no extra scope for reading a known Slack channel unless the app can also
+  read group direct messages. Not run against real Discord or Slack.
+- Finding Discord and Slack channels from the app (proposed
+  [0125](docs/adr/0125-find-discord-and-slack-channels.md)): the agent can
+  look for a question and its answer without first asking for an ID.
+  `channels` keeps the configured choices, adds hints from retained activity
+  for the answering bot or platform-history bot posts, and with **Read
+  history** looks up names on one connection at a time. The list can be incomplete. A parent message from
+  the platform can point to a thread to read separately. No new access
+  for replies to outside messages. [Slack setup](docs/channels.md#slack)
+  includes separate scopes for listing channels. No migration or UI change;
+  not run against real Discord or Slack.
 - Connected apps (owner direction, 2026-12-22: AI apps outside croffle
   talk to a bot, sign in through OAuth instead of a pairing token, and
   use exactly one address, `/mcp`, with the bot chosen while approving;
+  the bot answers them from what it already knows, without notes written
+  a second time, and exactly as in an ordinary conversation with it;
   everything else drafted in the proposed
-  [0077](docs/adr/0077-external-ai-apps-connect-to-a-bot.md); usage in
+  [0077](docs/adr/0077-external-ai-apps-connect-to-a-bot.md),
+  [0093](docs/adr/0093-connected-apps-read-the-bots-live-knowledge.md),
+  and [0098](docs/adr/0098-connected-apps-chat-with-the-bot.md);
+  usage in
   [README.md](README.md#connected-apps-other-ai-apps-talking-to-a-bot),
   risks in [docs/security.md](docs/security.md#connected-apps)): the
   engine is an MCP server and its own OAuth authorization server. An app
   given `<engine origin>/mcp` opens croffle's consent screen, where a
   paired device picks one bot and the permissions. That bot is fixed for
   the connection; connecting again is the way to change it. The app can
-  then, as permitted, send messages, read those sent to it, ask the bot,
-  submit information, search shared notes, and request tasks and read
-  their results. A question gets one isolated AI run without tools, SOUL,
-  MEMORY, USER, or chats; it sees only the external profile and, if
-  permitted, the shared notes. Messages, information, and tasks wait for
-  the user under Settings → Bot settings → the bot → "App inbox" and
-  never run or change anything by themselves. That page also shows the
-  address, edits the profile and notes, narrows permissions, and
-  disconnects. Works over `https`, or over plain HTTP only straight to an
-  engine on the same computer, so the Compose stack needs its `https`
-  profile. An app's sign-in returns to a registered `https` address or to
-  `http` on `localhost` or a loopback IP address; only with a loopback IP
-  address may the port differ from the registered one, and custom URL
-  schemes are not supported. Migrations `0046` and `0047`. Not run
-  against a real AI app.
-- Not implemented: per-bot node sessions, tools for people who write from
-  Discord or Slack, editing or deleting channel messages for the agent or
-  the user, showing or posting the results of incoming webhooks, channel
-  attachments, Telegram as a channel connection, server streams or
+  then, as permitted, send messages, read those sent to it, chat with the
+  bot, submit information, search what the bot knows, and request tasks
+  and read their results. With `questions:ask`, its questions are messages
+  in an ordinary direct chat of the bot, one per connection, titled
+  "MCP ·" and the app's name and visible in Chats: with SOUL, USER, MEMORY,
+  the conversation so far, skills, tasks, documents, automatic learning,
+  every tool, and the bot's approval settings, so actions run without
+  asking where they do for the user; only `/manage` is left out (0118,
+  proposed). That permission starts unchecked and
+  is accepted only with an explicit `enable_chat`; migration `0058` turned
+  it off for connections made before. `knowledge:read` is for direct
+  searches only and does not limit the chat: `search_knowledge` finds the
+  bot's current MEMORY and its knowledge documents, and
+  no tasks, skills, archived documents, or other bots. Migration `0056`
+  turned it off for connections made before, when it covered notes only.
+  The user can turn both on again. Messages, information, and
+  tasks wait for the user under Settings → Bot settings → the bot → "Apps"
+  → "App inbox" and never run or change anything by themselves. That tab also
+  shows the address, narrows permissions, and disconnects. Directed by the
+  user the same day: no separate profile or published notes, first in
+  Settings (proposed
+  [0112](docs/adr/0112-no-profile-or-notes-for-connected-apps-in-settings.md))
+  and then in the engine (proposed
+  [0119](docs/adr/0119-no-separate-profile-or-notes-for-connected-apps.md)):
+  `get_profile`, open to every connection, returns only the bot's real name.
+  Migration `0068` turns each published note into an ordinary document of the
+  same bot and drops the stored profiles; older engines must be stopped first.
+  Works over `https`, or over
+  plain HTTP only straight to an engine on the same computer, so the Compose
+  stack needs its `https` profile. An app's sign-in returns to a registered
+  `https` address or to `http` on `localhost` or a loopback IP address;
+  only with a loopback IP address may the port differ from the registered
+  one, and custom URL schemes are not supported. Migrations `0046`,
+  `0047`, `0056`, `0058`, and `0068`. Not run against a real AI app.
+- The AI using croffle's own features (owner direction, 2026-12-22: the AI
+  has to be able to use every feature directly, such as registering MCP
+  servers and setting up Slack and Discord; everything else drafted in the
+  proposed [0104](docs/adr/0104-the-ai-manages-croffle-itself.md); operations
+  and examples in [docs/documents.md](docs/documents.md#agent-tool-manage),
+  risks in [docs/security.md](docs/security.md#the-ai-managing-croffle)):
+  through the agent's `/manage`, a bot manages bots, chats, nodes, devices,
+  AI accounts, model orders, approvals, automatic learning, MCP servers, app
+  accounts, channels, and connected apps, and changes the look or the open
+  page of the app, with the same engine code as the app and a fixed list of
+  operations. Only a bot with the permission "Manage croffle" may (Settings →
+  Bot settings → the bot → "Access"; a permission setting directed by
+  the owner the same day, the rest drafted in the proposed
+  [0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md)): off for
+  every bot until a paired device turns it on, never changed by the AI, and
+  only in answers to the user's own messages in the app, group chats
+  included, not in those to connected apps or in turns started by another bot
+  or a schedule. `GET`/`POST /api/ai/permissions` read and store it as
+  `bot.<id>.permissions`; turning it off ends the bot's waiting requests.
+  Every request, reads included, still waits for one approval
+  on an active paired device, also in Auto, but for the MCP setup of the next
+  item. Tokens, API keys, and codes are
+  typed in the approval card, never in the chat, and sign-in links and codes
+  appear only on the approving device. Signing in and consenting at a
+  provider, pairing a device, and approving stay with a person. The event log
+  holds only `/manage <op>` and `ok` or a fault code. No migration. Not run
+  with a real AI CLI or against real Discord, Slack, Composio, or MCP
+  servers.
+- MCP setup without a card, and from Discord and Slack (user direction,
+  2026-12-24: a confirmation has to be a choice in the approval settings, and
+  connecting has to work from Discord too, without a custom UI there; the
+  rest drafted in the proposed
+  [0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md);
+  usage in [docs/channels.md](docs/channels.md#connect-an-mcp-server-from-the-channel),
+  risks in [docs/security.md](docs/security.md#mcp-setup-without-a-card)):
+  "MCP setup" on Auto, Manual until the user changes it, lets a bot with
+  "Manage croffle" read the MCP servers and their sign-in status, add one by
+  URL, and choose the bots of one that the engine calls, without an approval.
+  Removing, anything on a node, and disconnecting still ask, and the user
+  always starts a sign-in with the button on its card. An allowed person in
+  Discord or Slack can ask in plain words to add a server for the answering
+  bot alone or to sign in to one it has; that needs app tools and "Manage
+  croffle", and waits under "Channel approvals". With "MCP setup" on Auto,
+  adding skips that for everyone the bot answers there
+  ([0144](docs/adr/0144-discord-learning-without-account-linking.md),
+  proposed). While a request waits, one fixed notice in the
+  conversation says that it needs an OK in the app. No link, code, or token
+  goes to the bot or the channel. No migration. Not run with a real AI CLI,
+  Discord, Slack, or MCP server.
+- The AI continuing after an MCP sign-in (user direction, 2026-12-24: the AI
+  is told of a successful sign-in and goes on by itself; the rest drafted in
+  the proposed
+  [0142](docs/adr/0142-the-ai-continues-after-an-mcp-sign-in.md)): the
+  `/manage` request with which a bot starts a sign-in, in the app or from
+  Discord or Slack, waits for exactly that sign-in. The user has 10 minutes
+  to come back from the provider, and saving can take a minute more. It then
+  answers `{"status":"connected"}`, or `unavailable` or `conflict` when the
+  sign-in failed or was cancelled, and the same reply goes on with the task.
+  The approving device gets the provider's page at once, as before. A stopped
+  reply is not resumed, and a sign-in started in Settings tells no bot. No
+  migration. Not run with a real AI CLI, provider, Discord, or Slack.
+- Notifications (owner direction, 2026-12-23; proposed
+  [0127](docs/adr/0127-notifications-on-mac-iphone-and-web.md),
+  [0130](docs/adr/0130-notification-previews-and-opening-the-chat.md) and
+  [0131](docs/adr/0131-automatic-notification-previews.md); quick actions,
+  user direction, 2026-12-24, proposed
+  [0139](docs/adr/0139-notification-quick-actions.md)):
+  Settings → Notifications → "Replies and questions" is off by default per
+  paired device. Only turning it on can request system permission; a denial
+  points to system or site settings and a retry. For finished direct and
+  group replies, including scheduled ones, a waiting question
+  ([0116](docs/adr/0116-the-ai-asks-the-user-with-ask.md)) or choice of a
+  connected account, and since the proposed
+  [0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
+  a waiting approval of any turn, not for reminders themselves, nor otherwise
+  for bot assignments or channel conversations.
+  - An approval alert says "Approval needed" and names the bot, never the
+    action, and only leads to the request: to its chat, or for one from
+    Discord or Slack to "Channel approvals" (session `0`; the hidden chat's
+    number stays in the engine). It cannot approve, deny, or reply. The
+    gateway still sees the kind `answer_needed`. Mac and iPhone apps have to
+    be rebuilt for the label and for channel approvals. Migration `0078`
+    lets account choices notify.
+  - Previews are automatic, including on existing devices that previously
+    hid them. There is no separate switch. The engine names the bot, adds
+    the group chat title where applicable and marks scheduled replies or
+    waiting questions. It takes the start of the reply or first question
+    as plain text without Markdown (up to 120 Unicode scalar values, no AI).
+    The lock screen and notification history can show it. Clicking opens
+    the chat only for the matching pairing. Paired
+    `GET /api/notifications/binding` returns just the non-secret
+    **notification binding** as `{"binding":"<BINDING>"}`.
+  - **Quick actions.** A Mac alert (local or authenticated Apple push) and
+    the notice in an HTTP tab take a reply inline, or the answer to a card
+    with one simple question that fits in the alert together with the card's
+    title: text or Yes / No, in the tab also one choice of up to 5. Other
+    questions open the chat. Web Push offers only "Open chat" and "Dismiss"
+    where the browser supports actions; iPhone alerts open the chat as
+    before. "Answer needed" or "Scheduled" stands above the name on Mac and
+    in the tab. The engine marks qualifying questions with an optional
+    `question` (request ID and mode) and scheduled replies with `scheduled`.
+    The page checks the pairing before sending, answers only that exact open
+    question, never turns an answer into a message or an approval, and does
+    not retry. No new route, permission or gateway change.
+  - A running, connected Mac app bundle shows local macOS alerts. Without
+    a signed push entitlement or a gateway in both the engine and the app,
+    the choice is local only; setting up push later does not enable it
+    until the user turns the switch off and back
+    on. An HTTP browser tab (including localhost) shows only in-page
+    notices, never system alerts. Both use new WebSocket events, not replay,
+    and ask for the alert by cursor at `POST /api/notifications/preview`.
+  - On iPhone and for a closed Mac app, Apple push through the separate
+    **notification gateway** of
+    [0107](docs/adr/0107-phone-notifications-without-an-account.md), without
+    an OLLO account. The engine and signed app build need the same
+    `CROFFLE_GATEWAY_URL`, unset by default. An acknowledgment from that
+    device suppresses its push. `GET`/`POST /api/notifications`, migrations
+    `0061` and `0071`. The gateway keeps no device address in its database:
+    the encrypted **send token** carries it
+    ([0121](docs/adr/0121-send-tokens-that-carry-the-phones-address.md)).
+    A registration ends after 90 days; the app renews it when opened after
+    30 and revokes the earlier one. No Android app registers.
+    For Apple push with an updated gateway, the engine encrypts the
+    destination and preview for the app. The signed Notification
+    Service Extension opens it with a key shared in the Keychain on iPhone
+    and in an App Group file on Mac
+    ([0150](docs/adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md),
+    proposed); the app checks
+    it again on a tap. Provisioning the **preview key** needs an HTTPS or
+    trusted loopback engine origin. Without a key, including on remote
+    HTTP, push stays generic with no chat destination. An unavailable
+    extension or a legacy payload without text also leaves a generic alert.
+  - HTTPS browsers use **Web Push** directly from the engine, independently
+    of that gateway and WebSocket acknowledgments. A service worker shows
+    the alert and passes a click to the same origin; the app checks the
+    binding before opening the chat. Paired
+    `GET`/`POST /api/notifications/web`, migration `0072`; the engine
+    encrypts subscriptions and derives its signing identity from the
+    **engine secret key**. Safari requires an operator contact in
+    `CROFFLE_WEB_PUSH_SUBJECT`. Revocation ends sends to that device.
+- Server choice in the iOS and macOS app (approved by the owner as a
+  direction, 2026-12-22; details in the proposed
+  [0114](docs/adr/0114-choose-the-server-in-the-iphone-and-mac-app.md)): a
+  **setup screen** inside the app asks for the engine's address on first
+  use, checks it, and opens it. The same field pairs the app (owner direction,
+  2026-12-24; details in the proposed
+  [0152](docs/adr/0152-pair-with-the-server-address.md)): the user pastes the
+  full pairing link once, and there is no separate step for a token. The
+  address alone works only for a server the app is already paired with; else
+  the screen asks for the full link. It also returns when the link is refused or
+  the key is gone. The token is never saved, and a stored key is replaced only with
+  consent. On later launches the app opens
+  the valid saved origin directly, without the setup screen or separate
+  checks of `/healthz` and `/` (proposed
+  [0124](docs/adr/0124-open-the-saved-server-directly.md)). Changing the
+  address, trying again, and a run-time override on Mac still use both
+  checks. The setup screen returns if the page does not call `server_ready`
+  within 12 seconds. Settings → Server and the message
+  for a lost connection (in the chat list after 10 seconds) also lead there.
+  Each exact origin keeps its own device key; changing the server copies,
+  deletes, and revokes none, but ends the Apple app's notifications from the
+  earlier one. The engine's page can only ask for the setup screen, not name
+  an address. Server choice and the pairing page are unchanged in browsers and
+  on Linux, Windows, and Android.
+  No API change. Not tried on a real iPhone or Mac.
+- Desktop menu and linked node (owner go-ahead for stages 1 and 2, 2026-12-24;
+  details in the proposed
+  [0138](docs/adr/0138-desktop-menu-and-linked-node.md)): the Mac and Windows
+  app stays in the menu bar or tray when its window is closed, and can run a
+  bundled node. The node is off until someone at that computer starts it,
+  and ends with the app. The engine records it as the
+  device's **linked node** (migration `0077`); revoking the device removes
+  both. `croffle-node` on its own is unchanged and separate.
+- Node defaults and panel (owner decisions, 2026-12-24;
+  [0143](docs/adr/0143-nodes-with-everything-on-by-default.md), accepted): a
+  first setup in that app has Shell, Files, Screen, Browser, and MCP on, for
+  all bots, later ones included; approving any other
+  node preselects the same scopes and bots. All of it can be turned off before
+  or after. Existing nodes, updates, and restarts gain nothing, and a scope
+  still needs what the system asks for. Setup, start, and stop are in one
+  place inside the app's window, opened by one button that shows the node's
+  state; the icon's menu has one entry for the same. File actions in the home
+  folder leave out known places of keys, settings, and programs, while Shell
+  reaches everything the user can. An earlier Mac build with files only
+  predates this version, which has not been verified on real macOS or Windows.
+- Home folder only, in croffle's own UI (owner direction, 2026-12-24: no
+  setting for a working folder, and a screen that matches the design system;
+  everything else drafted in the proposed
+  [0146](docs/adr/0146-desktop-node-uses-the-home-folder-and-the-web-ui.md)):
+  the desktop app's node always uses the home folder. Its screen, "Node on this
+  computer", is a dialog of the web app, no longer a separate page of the app,
+  opened by the status dot and the icon's menu alike. The operating system asks
+  for a confirmation before every start chosen there, change, and cancelled
+  setup, never for stopping; the page learns no path; a node set up with
+  another folder, or whose home folder changed, is reviewed once, and no
+  permission the engine had denied is silently turned on; without a usable home
+  folder it does not start.
+  `croffle-node` on its own keeps `CROFFLE_NODE_ROOT`. Being built; not
+  verified on real macOS or Windows.
+- Desktop node remembered as on or off (user direction, 2026-12-24; details
+  drafted in the proposed
+  [0149](docs/adr/0149-desktop-node-starts-again-with-the-app.md)): a node that
+  was turned on in the Mac or Windows app starts by itself, without a new
+  confirmation, when the app is opened again; after "Stop node" it stays off
+  until someone at that computer starts it. Quitting is not turning off. One
+  attempt per start of the app, with the stored permissions and the checks of
+  any start; a node set up before this stays off until started once. No setting
+  for it, no start of the app at login, and no explanations of the single
+  permissions in the dialog. `croffle-node` on its own is unchanged. Being
+  built; not verified on real macOS or Windows.
+- Screen set up together with the node on a Mac (user direction, 2026-12-24;
+  details drafted in the proposed
+  [0153](docs/adr/0153-set-up-the-screen-with-the-node-on-a-mac.md)): while
+  Screen is selected, the dialog "Node on this computer" shows what macOS still
+  has to allow, apart for croffle (Screen Recording for the live view,
+  Accessibility for taking over) and for Cua Driver (both, for bots). Checking
+  asks for nothing and takes no picture; every step starts with the user and a
+  confirmation, except opening Cua's installation page. croffle turns no
+  permission on, installs no driver, and starts the node whether or not this is
+  finished. An older Mac app shows written steps only. When a picture of the
+  screen fails, the bot is told the next step where the cause is known, and
+  nothing is sent or tried again. Being built; not verified on a real Mac.
+- Mac app without the Keychain, and view settings kept in the desktop apps
+  (owner direction, 2026-12-24; details drafted in the proposed
+  [0150](docs/adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md)):
+  the Mac app keeps the device key, the linked node's record, and the
+  notification registration in unencrypted files that only the user's account
+  can open (folder `0700`, files `0600`), and never opens the Keychain. Other
+  programs of that account can read them. Nothing is moved: the Mac is paired
+  and its node set up again, and the earlier device is revoked by hand. iPhone,
+  Windows, and Linux keep their credential stores. In the Mac and Windows apps
+  the theme, Compact Mode, and the chat list's width survive a restart, per
+  server, in the app's own `preferences.json`; the webview stays private and
+  nothing else of the page is stored. Being built; not verified on real macOS
+  or Windows.
+- In browsers and native apps the web page starts with a thin progress
+  strip at the top instead of a centered loading screen. A slow or failed
+  start still offers a reload (proposed
+  [0124](docs/adr/0124-open-the-saved-server-directly.md)).
+- Not implemented: per-bot node sessions, automatic learning from Slack,
+  showing or posting the results of incoming webhooks,
+  Telegram as a channel connection, server streams or
   notifications to connected apps, showing connected apps' items to a bot
-  in its chats or in a badge, a real OLLO service
-  or telemetry collector, egress filtering inside the stack, an app UI
+  in its chats or in a badge, notifications outside finished replies,
+  waiting questions, and approvals, notifications in other native shells, a
+  telemetry
+  collector, egress filtering inside the stack, an app UI
   for bot documents, tasks, skills, schedules, or handoffs between bots,
   enabling a skill from a device, push for reminders, nested
-  delegation, dates in `/history`, per-fact provenance, more than one
+  delegation, dates in `/history`, deleting an image from a chat,
+  per-fact provenance, more than one
   wave of questions between bots per message in a group chat, stopping
   one reply of a concurrent group batch alone, changing a group's
   members, deleting chats, MCP servers that need a static token, a
   client secret, or another sign-in than OAuth, revoking an MCP OAuth
-  sign-in at the provider, rotating the engine secret key, local
-  (stdio) MCP servers, MCP resources and prompts, and
+  sign-in at the provider, rotating the engine secret key, stdio MCP
+  servers in the engine, OAuth sign-in through a node, MCP resources and
+  prompts, and
   any release or signed app. Not verified: any
   real Codex or Claude Code CLI
   (completing a login, signed-in status, protocols, the model lists,
@@ -1534,9 +2550,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   group chat turns (the lead bringing others in, questions between
   members, concurrent replies, and
   their tools and approvals included), chat
-  titles and Organize by the helper model, and `/mcp` with any real
+  titles and Organize by the helper model, and `/mcp`, service names in
+  the turn and tool search included, with any real
   CLI, any real MCP server on the internet, MCP OAuth sign-in with any
-  real authorization server or provider page, integrations with any real
+  real authorization server or provider page, from a browser or an
+  installed app window, integrations with any real
   Composio project, sign-in, or app account, connecting any real AI app
   to croffle's `/mcp`, mixing engines from before and
   after migration `0026` on one database, the
@@ -1548,12 +2566,24 @@ tied to a single bot: one node holds separate sessions for several bots.
   input, permission prompts, Retina or several displays, or even a
   macOS build), Windows and macOS node runs (including the owner-only access
   list the node sets and checks on Windows), building or booting the VM image, any real
-  Slack, Discord, Telegram, OLLO, or collector call (M5 is tested only
-  against local mocks), bundling the native shell or running it on a real
-  device or on macOS, Windows, iOS, or Android (a release build ran only
-  on Linux under Xvfb, where it paired and stayed paired across a restart
-  with a throwaway Secret Service; the quality runner only compiles and
-  unit-tests it), real OS credential stores, and the web client in
+  Slack, Discord, Telegram, or collector call (M5 is tested only
+  against local mocks), notification signing, extension decryption,
+  taps and quick actions on a real Mac or iPhone, delivery through APNs, a deployed
+  notification gateway or a browser
+  push service, the native shell on Windows or Android, on iOS
+  beyond the "New chat" screen with the keyboard open on one real iPhone
+  (an earlier build, without the iOS keyboard, theme, scroll, and haptic
+  behavior listed under M4) and, in a later build with it, picking up a
+  row, without a haptic the owner could feel, or on macOS beyond loading the
+  engine's page
+  over the LAN and, in a separate diagnostic build, showing the pairing
+  screen on one real Mac
+  (pairing is unverified on both, as are the Keychain on iPhone, the Mac app's
+  credential files, and dragging the
+  macOS window by hand; a release build ran on Linux under Xvfb, where it paired and
+  stayed paired across a restart with a throwaway Secret Service; the
+  quality runner only compiles and unit-tests it), real OS credential
+  stores, and the web client in
   browsers other than the Chromium used by the end-to-end demo.
 - Every "decided" item below is an agreed **plan**, not existing behavior,
   unless the list above says it exists. The M1 implementation defaults are
@@ -1573,15 +2603,21 @@ tied to a single bot: one node holds separate sessions for several bots.
   M7 defaults are in the proposed
   [0025](docs/adr/0025-m7-ai-sign-in-from-chat.md); the Settings window
   is in the proposed
-  [0026](docs/adr/0026-settings-window-and-autosave.md); the model
+  [0026](docs/adr/0026-settings-window-and-autosave.md), and its select
+  menus in the proposed
+  [0105](docs/adr/0105-custom-select-menus.md); the model
   choice and the removal of Echo are in the proposed
   [0029](docs/adr/0029-per-conversation-model-choice.md) and
   [0030](docs/adr/0030-remove-echo-provider.md); bot documents are in
   the proposed
   [0031](docs/adr/0031-bot-documents-memory-and-search.md) and the
   built-in memory skill in the proposed
-  [0038](docs/adr/0038-built-in-memory-skill.md); the agent's history,
-  task, skill, and node tools are in the proposed
+  [0038](docs/adr/0038-built-in-memory-skill.md), with its details in guides
+  read when needed in the proposed
+  [0135](docs/adr/0135-built-in-guides-read-when-needed.md), also for Discord and
+  Slack answers in the proposed
+  [0151](docs/adr/0151-built-in-guides-for-discord-and-slack-answers.md); the
+  agent's history, task, skill, and node tools are in the proposed
   [0039](docs/adr/0039-agent-history-task-skill-and-node-tools.md); the
   at-a-glance rule and the first-view review are in the proposed
   [0032](docs/adr/0032-at-a-glance-ui-and-first-view-review.md); the
@@ -1601,7 +2637,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   details and removal on revoke are in the proposed
   [0042](docs/adr/0042-device-list-details.md); scheduled reminders and
   prompts are in the proposed
-  [0044](docs/adr/0044-scheduled-reminders-and-prompts.md); check-back
+  [0044](docs/adr/0044-scheduled-reminders-and-prompts.md), with intervals
+  from 1 minute in the proposed
+  [0110](docs/adr/0110-schedules-repeat-from-every-minute.md) and cron
+  expressions in the proposed
+  [0120](docs/adr/0120-cron-expressions-for-schedules.md); check-back
   reminders and work between bots are in the proposed
   [0045](docs/adr/0045-check-back-reminders-and-work-between-bots.md); automatic
   approval by default is in the proposed
@@ -1637,6 +2677,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   replaced in part by the flat list, optional folders, and helper model
   of the proposed
   [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md);
+  the chat list's Compact Mode is in the proposed
+  [0103](docs/adr/0103-compact-mode-for-the-chat-list.md);
   the built-in screen on macOS nodes is in the proposed
   [0051](docs/adr/0051-built-in-screen-on-macos-nodes.md); date
   dividers and engine event times are in the proposed
@@ -1646,10 +2688,29 @@ tied to a single bot: one node holds separate sessions for several bots.
   servers assigned to bots are in the proposed
   [0062](docs/adr/0062-mcp-servers-assigned-to-bots.md), and their
   OAuth sign-in in the proposed
-  [0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md); AI apps outside
+  [0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md), also from the app
+  window in the proposed
+  [0134](docs/adr/0134-mcp-sign-in-from-the-app-window.md), calling them
+  from a node in the proposed
+  [0099](docs/adr/0099-mcp-servers-called-from-a-node.md), and entering
+  stdio servers in the app in the proposed
+  [0102](docs/adr/0102-stdio-commands-entered-in-the-app.md), and naming a
+  bot's services in its turns and finding a tool by query in the proposed
+  [0111](docs/adr/0111-find-service-tools-by-query-before-the-browser.md);
+  the AI using
+  croffle's own features is in the proposed
+  [0104](docs/adr/0104-the-ai-manages-croffle-itself.md); AI apps outside
   croffle connecting to a bot are in the proposed
-  [0077](docs/adr/0077-external-ai-apps-connect-to-a-bot.md); integrations
-  are in the accepted
+  [0077](docs/adr/0077-external-ai-apps-connect-to-a-bot.md), what they
+  may read of the bot's knowledge in the proposed
+  [0093](docs/adr/0093-connected-apps-read-the-bots-live-knowledge.md),
+  chatting with it like the user in the proposed
+  [0098](docs/adr/0098-connected-apps-chat-with-the-bot.md), and Settings
+  without a profile or notes for them in the proposed
+  [0112](docs/adr/0112-no-profile-or-notes-for-connected-apps-in-settings.md),
+  and none in the engine in the proposed
+  [0119](docs/adr/0119-no-separate-profile-or-notes-for-connected-apps.md);
+  integrations are in the accepted
   [0070](docs/adr/0070-optional-integration-providers.md); replies split
   at tool calls, compact tool steps, and smooth streaming are in the
   proposed
@@ -1659,7 +2720,15 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0067](docs/adr/0067-natural-replies-and-quiet-memory-steps.md) and
   grouped tool steps in the proposed
   [0073](docs/adr/0073-grouped-tool-steps.md), and their plain wording in
-  the proposed [0081](docs/adr/0081-tool-steps-in-plain-words.md);
+  the proposed [0081](docs/adr/0081-tool-steps-in-plain-words.md); tool
+  calls always counted and listed, memory included, are in the proposed
+  [0096](docs/adr/0096-tool-calls-always-counted-and-listed.md), and
+  their lists closed until opened in the proposed
+  [0108](docs/adr/0108-tool-call-lists-closed-until-opened.md);
+  the AI's screenshots inside their tool call are in the proposed
+  [0154](docs/adr/0154-ai-screenshots-inside-their-tool-call.md);
+  the target and time of tool steps are in the proposed
+  [0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md);
   shell commands kept out of the shared log are in the proposed
   [0088](docs/adr/0088-shell-commands-kept-out-of-the-shared-log.md);
   Cua Driver bundled with Mac nodes is in the proposed
@@ -1678,16 +2747,62 @@ tied to a single bot: one node holds separate sessions for several bots.
   integration and channel credentials over plain HTTP is in the proposed
   [0084](docs/adr/0084-integration-and-channel-credentials-over-http.md);
   using connections that already exist in a Composio project is in the
-  proposed [0091](docs/adr/0091-use-existing-composio-connections.md);
+  proposed [0091](docs/adr/0091-use-existing-composio-connections.md),
+  using one's own Composio For You connections in the proposed
+  [0094](docs/adr/0094-composio-for-you-connections.md), and opening
+  Composio's pages from the native shell in the proposed
+  [0095](docs/adr/0095-composio-pages-from-the-app-window.md);
   typing in Discord and Slack, and channel messages kept out of the app,
   are in the proposed
   [0087](docs/adr/0087-typing-shown-in-channels-and-channel-messages-kept-out-of-the-app.md);
   changing the answering bot of a channel, and memory in its answers, are
   in the proposed
   [0089](docs/adr/0089-change-the-answering-bot-and-opt-in-memory-in-channels.md);
+  open defaults for new Discord and Slack connections, and answers that
+  follow what happens in the channel, are in the proposed
+  [0097](docs/adr/0097-open-defaults-and-live-context-in-channels.md);
+  learning from Discord conversations, and the end of account linking, are in
+  the proposed
+  [0144](docs/adr/0144-discord-learning-without-account-linking.md);
+  progress and Stop in Slack threads, one lookup for answers there, and
+  Discord threads opened first are in the proposed
+  [0106](docs/adr/0106-progress-in-slack-and-early-threads-in-discord.md);
+  older messages of Discord and Slack for the AI are in the proposed
+  [0115](docs/adr/0115-read-older-discord-and-slack-messages.md), and
+  having them on in new connections in the proposed
+  [0122](docs/adr/0122-older-messages-readable-in-new-connections.md);
+  finding channels without an ID is in the proposed
+  [0125](docs/adr/0125-find-discord-and-slack-channels.md);
+  questions of a bot to the user are in the proposed
+  [0116](docs/adr/0116-the-ai-asks-the-user-with-ask.md);
+  images in chat, in both directions, are in the proposed
+  [0113](docs/adr/0113-images-in-chat-in-both-directions.md);
+  choosing the server in the iOS and macOS app is in the proposed
+  [0114](docs/adr/0114-choose-the-server-in-the-iphone-and-mac-app.md),
+  opening the saved server directly in the proposed
+  [0124](docs/adr/0124-open-the-saved-server-directly.md), and pairing with
+  the server address in the proposed
+  [0152](docs/adr/0152-pair-with-the-server-address.md);
   Capture, Consolidation, Skill Learning, and notes for one chat are in the
   proposed
-  [0090](docs/adr/0090-capture-consolidation-and-skill-learning.md);
+  [0090](docs/adr/0090-capture-consolidation-and-skill-learning.md), and
+  their settings per bot in the proposed
+  [0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md);
+  which bots may use `/manage` is in the proposed
+  [0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md);
+  approvals for MCP tools and MCP setup, connecting a server from Discord or
+  Slack, and alerts for approvals are in the proposed
+  [0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md);
+  the default model in Settings and the model for a new bot are in the
+  proposed
+  [0092](docs/adr/0092-default-model-in-settings-and-for-a-new-bot.md), and
+  "Select model" in a chat is in the proposed
+  [0137](docs/adr/0137-select-a-bots-default-model-in-chat.md) and
+  [0147](docs/adr/0147-one-model-list-and-a-guarded-default.md);
+  Stop in place of Send, and with Escape, is in the proposed
+  [0141](docs/adr/0141-stop-in-place-of-send-and-with-escape.md);
+  the AI continuing after an MCP sign-in is in the proposed
+  [0142](docs/adr/0142-the-ai-continues-after-an-mcp-sign-in.md);
   security boundaries of the code are in
   [docs/security.md](docs/security.md#implementation-boundaries).
 
@@ -1706,13 +2821,14 @@ under [Undecided and proposed](#undecided-and-proposed) instead.
 | [0004](docs/adr/0004-database.md) | PostgreSQL as a Compose container, no Redis. Live fan-out is an in-process broadcast; the database serves replay by cursor. SQLite was rejected because it cannot support rolling updates. |
 | [0005](docs/adr/0005-client-app-and-ui-stack.md) | One codebase: a Tauri v2 shell plus the engine-served web UI, built with React and Vite. Liquid Glass starts as a CSS approximation. Goal: very light and web-optimized. A validation spike is still open. |
 | [0006](docs/adr/0006-reverse-proxy-and-tls.md) | Caddy as reverse proxy with automatic certificates. How certificates are obtained with a single exposed port is still open. On 2026-12-19 the owner replaced the TLS requirement for local and local-network use (see [0015](docs/adr/0015-local-network-transport-and-ingress.md), proposed). |
-| [0007](docs/adr/0007-pairing-and-authentication.md) | Pairing by URL plus a random single-use, short-lived token, followed by a per-device key. Nodes pair the same way and are approved in the app with per-node scopes. Optional OLLO account login for push and cloud only. Open permissions by default; only risky actions need approval (since the owner's 2026-12-20 direction, drafted in the proposed [0046](docs/adr/0046-automatic-approval-by-default.md), only with `CROFFLE_APPROVAL_MODE=manual`; by default nothing waits; since the proposed [0053](docs/adr/0053-approval-settings-per-bot.md) only for categories a bot's own approvals set to Manual, the variable being the fallback for bots without them). Clarified by the owner on 2026-12-19: device keys survive a browser or app restart, in an encrypted IndexedDB store or else `localStorage` on the web and only the OS keychain in the native app; no chat is persisted, and same-origin script and plain-HTTP attackers can still read the key. |
+| [0007](docs/adr/0007-pairing-and-authentication.md) | Pairing by URL plus a random single-use, short-lived token, followed by a per-device key. Nodes pair the same way and are approved in the app with per-node scopes. Optional OLLO account login for push and cloud only; for push superseded by the proposed [0107](docs/adr/0107-phone-notifications-without-an-account.md), which needs no account. Open permissions by default; only risky actions need approval (since the owner's 2026-12-20 direction, drafted in the proposed [0046](docs/adr/0046-automatic-approval-by-default.md), only with `CROFFLE_APPROVAL_MODE=manual`; by default nothing waits; since the proposed [0053](docs/adr/0053-approval-settings-per-bot.md) only for categories a bot's own approvals set to Manual, the variable being the fallback for bots without them). Clarified by the owner on 2026-12-19: device keys survive a browser or app restart, in an encrypted IndexedDB store or else `localStorage` on the web and only the OS keychain in the native app; no chat is persisted, and same-origin script and plain-HTTP attackers can still read the key. |
 | [0008](docs/adr/0008-screen-control-and-viewing.md) | Screen control through cua-driver; viewing in the OLLO Linux VM image through VNC with a noVNC client. macOS and Windows nodes without a screen capability start in command/file-only mode. Superseded in part for macOS by the proposed [0051](docs/adr/0051-built-in-screen-on-macos-nodes.md): the node's own capture and takeover input, without VNC. |
-| [0009](docs/adr/0009-channels-and-push.md) | Slack, Discord, and Telegram channels with minimal libraries, focused on receiving events; extra features exposed as command-style adapters. Push notifications come from a closed OLLO-hosted server. |
+| [0009](docs/adr/0009-channels-and-push.md) | Slack, Discord, and Telegram channels with minimal libraries, focused on receiving events; extra features exposed as command-style adapters. Push notifications come from a closed OLLO-hosted server; superseded in that part by the proposed [0107](docs/adr/0107-phone-notifications-without-an-account.md): a notification gateway without accounts, apart from OLLO. |
 | [0010](docs/adr/0010-licensing-and-contributions.md) | Engine under AGPL-3.0; node and VM image under Apache-2.0; trademark handled separately. No CLA; no external contributions at first; DCO sign-off once contributions open. Clarified by the owner on 2026-12-19: AGPL-3.0-or-later for the root, engine, `proto/`, and `web/`; the Apache-2.0 node links no root-licensed code. |
 | [0011](docs/adr/0011-telemetry-and-crash-reports.md) | Telemetry and crash reports enabled by default, with an explicit opt-out question at first start. No secrets or content in reports. |
 | [0012](docs/adr/0012-security-principles.md) | Public repository hygiene; authentication, input validation, and permission boundaries designed from the start; account tokens encrypted at rest with a key supplied from outside the disk. Since the owner's 2026-12-20 direction, AI credentials live only in the CLIs' own profile directories, not encrypted with an external key; how this principle applies to them is open. The proposed [0078](docs/adr/0078-one-engine-secret-key.md) makes one exception, for an engine key that the engine generates itself. |
 | [0070](docs/adr/0070-optional-integration-providers.md) | Optional integration providers beside MCP servers, Composio first and not the only one possible. Several profiles (Composio projects), several accounts per app, bots assigned per account, all through the agent's existing `/mcp`. The user chooses when several accounts fit, never an automatic switch, and that choice is separate from approval. The project API key is typed in Settings. Approved for implementation by the owner on 2026-12-22 from a summary; finer details are drafted. |
+| [0143](docs/adr/0143-nodes-with-everything-on-by-default.md) | A new node has everything on by default: Shell, Files, Screen, Browser, MCP, and all bots, later ones included, both in the desktop app's first setup and when a node is approved. Whoever does not want something turns it off, before or after. Setup and use are on one panel inside the app's window, opened by one button that shows the status. Decided by the owner on 2026-12-24. Existing nodes gain nothing; that and the other details marked there are drafted. The home folder is that app's default; the proposed [0146](docs/adr/0146-desktop-node-uses-the-home-folder-and-the-web-ui.md) makes it the only one, on the owner's direction, and replaces the panel as a page of the app's own. |
 
 ## Undecided and proposed
 
@@ -1721,7 +2837,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Item | State | Notes |
 |---|---|---|
 | First release scope | open | Ship macOS/Windows/Linux nodes first, or the OLLO Linux VM image first. |
-| Tauri spike | open | Validate chat, the noVNC viewer, and CSS glass on a real iOS device ([0005](docs/adr/0005-client-app-and-ui-stack.md)). Not started: M4 adds the shell and its mobile build definition ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)), but it has not been built or run on any device. |
+| Independent accounts and shared rooms | proposed | Asked for by the user on 2026-12-26 ([0159](docs/adr/0159-independent-accounts.md)): people and bots can ask one another, bots reason with private memory under rules written by their owners, and ask the requester before asking the owner. One account per engine, the host and polling protocol, membership and message limits, and the UI are drafted. Open: stronger identity and delivery assurances, and limits on AI cost. |
+| Tauri spike | open | Validate chat, the noVNC viewer, and CSS glass on a real iOS device ([0005](docs/adr/0005-client-app-and-ui-stack.md)). M4 adds the shell and its mobile build definition ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)); on a real iPhone only its "New chat" screen with the iOS keyboard open has been seen, so none of the three is validated yet. |
 | Windows support in cua-driver | open | Cua Driver itself is MIT-licensed (its optional `cua-perception` extension is not and is not used), and its documentation describes Windows 10/11, macOS 14+, and 64-bit Linux (with limits); croffle has not verified any of them on a real desktop ([0008](docs/adr/0008-screen-control-and-viewing.md), [0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). |
 | Codex CLI license | owner-directed (2026-12-20) | The Codex CLI is Apache-2.0 with bundled third-party components (for example LGPL libraries); Claude Code is proprietary. The owner directed on 2026-12-20 that both CLIs are present by default and that licensing stays clean by not redistributing them: the engine image built on the operator's machine installs both (`INSTALL_CODEX_CLI` and `INSTALL_CLAUDE_CLI` default to `1`) and is never pushed or published; the VM image build disables both ([0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md) item 1, superseding the 2026-12-19 opt-in of [0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md) item 8). Install at build time is a drafted default; first-run download is the open alternative. Whether a redistributed image could carry Codex was not evaluated. |
 | Subscription login terms | open (risk) | Using subscription logins carries a terms-of-service risk, accepted at the same level as OpenMausBot. |
@@ -1732,7 +2849,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | M1 workspace and tooling | proposed | Defaults used by the M1 code ([0014](docs/adr/0014-m1-workspace-and-tooling.md)): one Cargo workspace plus a pnpm `web/` package; SQLx migrations; offline codegen (Prost with vendored `protoc`, local Buf with Protobuf-ES); strict wire validation; ephemeral Unix-socket PostgreSQL for tests; loopback-only Caddy with an internal CA; web shell served by Vite, not the engine; no stylelint, an empty inline `style` allowlist (since the proposed [0043](docs/adr/0043-resizable-workspace-panes.md), only `--workspace-roster` and `--workspace-screen` in `PaneColumns.tsx`), and a zero disable budget. The owner approved these as M1 defaults on 2026-12-19 and confirmed the licensing items (AGPL-3.0-or-later for the root, engine, `proto/`, and `web/`; no shared code linked into the Apache-2.0 node); the ADR itself is not accepted. |
 | Routines list placement | open | Not placed in the M1 web shell ([0013](docs/adr/0013-design-system.md)). |
 | M2 engine core | proposed | Defaults used by the M2 code ([0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md)). Directed by the owner on 2026-12-19: one shared conversation (bots, sessions, events) per engine for all active devices, with the acting device recorded on every event; any active device may decide a pending approval, first decision wins; only risk-classified actions need approval, not every shell command or write. The owner's 2026-12-19 approval of AI credentials sealed in PostgreSQL and of AI CLIs only through opt-in build arguments was withdrawn on 2026-12-20 and replaced by [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md). Pairing details, the socket protocol, and the rest of the AI adapters are drafted defaults; the ADR is not accepted. |
-| M3 self-hosted nodes | proposed | Defaults used by the M3 code ([0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). Approved by the owner on 2026-12-19 as defaults: nodes pair pending and are approved in the app (all scopes preselected) or by the CLI; the node offers shell and files by default and screen only when configured (on macOS amended by the proposed [0051](docs/adr/0051-built-in-screen-on-macos-nodes.md), which offers screen by default there and needs no VNC port); scope checks and the rooted file API are independent of action approval, which never overrides them; shell access is the OS user's authority, not a sandbox; one outbound link with an independent Apache-2.0 codec carries MCP and RFB, with no inbound node ports; one authenticated viewer per node is relayed to a configured local VNC port; VNC credentials and screen-driver setup stay with the operator. Drafted, not approved: Cua Driver as the only Computer Use backend (no AGPL `cua-perception` or SoM package, no Cua Spaces or `cuabot`), the action set and limits, and the installer and VM image definition. The ADR is not accepted. |
+| M3 self-hosted nodes | proposed | Defaults used by the M3 code ([0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). Approved by the owner on 2026-12-19 as defaults: nodes pair pending and are approved in the app (all scopes preselected) or by the CLI; the node offers shell and files by default and screen only when configured (on macOS amended by the proposed [0051](docs/adr/0051-built-in-screen-on-macos-nodes.md), which offers screen by default there and needs no VNC port, and everywhere by the proposed [0102](docs/adr/0102-stdio-commands-entered-in-the-app.md), which also offers MCP; the accepted [0143](docs/adr/0143-nodes-with-everything-on-by-default.md) preselects Browser and MCP too); scope checks and the rooted file API are independent of action approval, which never overrides them; shell access is the OS user's authority, not a sandbox; one outbound link with an independent Apache-2.0 codec carries MCP and RFB, with no inbound node ports; one authenticated viewer per node is relayed to a configured local VNC port; VNC credentials and screen-driver setup stay with the operator. Drafted, not approved: Cua Driver as the only Computer Use backend (no AGPL `cua-perception` or SoM package, no Cua Spaces or `cuabot`), the action set and limits, and the installer and VM image definition. The ADR is not accepted. |
 | Viewing on Windows and Linux nodes without VNC | open | Windows and Linux nodes still need a VNC server on the node's loopback for the relay; whether they get native capture like macOS ([0051](docs/adr/0051-built-in-screen-on-macos-nodes.md)) is not decided ([0008](docs/adr/0008-screen-control-and-viewing.md)). |
 | Built-in screen on macOS nodes | proposed | Approved by the owner on 2026-12-20 as a direction ([0051](docs/adr/0051-built-in-screen-on-macos-nodes.md)): no VNC server on a Mac; ScreenCaptureKit capture, `CGEvent` input for "Take over", and an RFB stream built in the node for the unchanged relay and noVNC viewer; Cua Driver stays the AI agent's input path and the Linux VM keeps VNC. Drafted: `screen` offered by default on macOS (the app grant still required), `CROFFLE_VNC_PORT` as a fail-closed override, the primary display within 1280 × 800 points, RFB 3.8 with security None, Raw or Zlib and no clipboard, permission prompts on first use, the release-all `VoidSymbol` key-up on leaving takeover, and the macOS 14 build. Open: other displays, frame rate, an indicator on the Mac, Windows and Linux, and a signed node with its own permission identity. Not run on a real Mac. |
 | AI screen observation | proposed | Directed by the owner on 2026-12-20 ([0058](docs/adr/0058-ai-screen-observation-through-cua-driver.md)): Cua Driver vision end to end, so the AI sees real images of the desktop, a window with its accessibility tree, and zoom, acts with the existing inputs, and checks the result; no new VNC; the people's macOS viewer unchanged. Drafted, not owner-approved: the separate `computer_observe` node tool and its four actions, the 1280-pixel frame shared with inputs, one PNG or JPEG of at most 4 MiB per result, the fixed "Screen observed" events, the `computer` approval category, and the refusal in typed chat. Corrects 0051 item 3: "the AI gets no screenshots" was drafted, not owner-directed. Open: its own approval category or a stricter default, masking images before they leave the node, retention in CLI transcripts, other displays. |
@@ -1748,13 +2865,22 @@ These items are not decided. Do not treat any of them as a requirement.
 | Android native shell | owner-approved (2026-12-20) | Android is a target platform of the native shell. In M4 its key commands fail closed on Android (no plaintext or web storage fallback), so the app refuses to pair there and leaves the pairing link unused; an Android Keystore implementation is remaining roadmap work ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)). |
 | Pairing request kind | proposed | `POST /api/pair` takes exactly `{"token","kind"}` with `kind` `device` or `node`, mandatory, no aliases or compatibility mode. A token of the other kind gets the same `401` as an invalid one, counts against the rate limits, stays unused, and creates no credential; clients still check the returned kind ([0020](docs/adr/0020-pairing-request-expected-kind.md)). Pre-release breaking change shipped with every client at once; awaiting owner acceptance. |
 | Stored device key lifetime | open | Device keys persist until revoked; expiry, rotation, or a local unlock before use are not decided ([0007](docs/adr/0007-pairing-and-authentication.md)). |
-| M5 services | proposed | Defaults used by the M5 code ([0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md)). Directed by the owner on 2026-12-20: no inbound webhooks or history polling (Slack Socket Mode, Discord Gateway, Telegram long polling, bounded reconnects); replies and reactions to the linked room allowed by default, approval only for risky text; unknown targets fail closed; channel text never causes actions, messages, or AI instructions; one linked room per platform, with a risky approval bound to that room across restarts and room changes. Approved as defaults: the optional OLLO login and generic approval push, and telemetry preselected on with nothing sent before the first answer or without an operator-set endpoint. Since 2026-12-20 replies and reactions are sent only by the AI agent ([0023](docs/adr/0023-agent-channel-tools.md)), and the default egress, telemetry storage, and channel settings of [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md) apply. The ADR is not accepted. |
+| M5 services | proposed | Defaults used by the M5 code ([0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md)). Directed by the owner on 2026-12-20: no inbound webhooks or history polling (Slack Socket Mode, Discord Gateway, Telegram long polling, bounded reconnects); replies and reactions to the linked room allowed by default, approval only for risky text; unknown targets fail closed; channel text never causes actions, messages, or AI instructions; one linked room per platform, with a risky approval bound to that room across restarts and room changes. Approved as defaults: the optional OLLO login and generic approval push (removed since, see Phone notifications), and telemetry preselected on with nothing sent before the first answer or without an operator-set endpoint. Since 2026-12-20 replies and reactions are sent only by the AI agent ([0023](docs/adr/0023-agent-channel-tools.md)), and the default egress, telemetry storage, and channel settings of [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md) apply. The ADR is not accepted. |
 | Channel bot tokens at rest | open | M5 reads channel tokens only from the environment and never stores them; whether they count as account tokens to be sealed is not decided ([0009](docs/adr/0009-channels-and-push.md), [0012](docs/adr/0012-security-principles.md)). |
-| OLLO service interface | proposed | The login, push, and logout requests of [0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md) item 6 are a proposal tested against a mock; no OLLO service, host, or phone delivery exists. |
+| Phone notifications | proposed | Directed by the owner on 2026-12-22 ([0107](docs/adr/0107-phone-notifications-without-an-account.md)): an anonymous notification gateway without accounts and apart from OLLO, the OLLO push removed, and finished replies first. Drafted, not owner-approved: registering by a proof sent to the phone, a send token for the engine and a revoke token that stays on the phone, skipping a phone that already received the reply, the fixed text without content, one gateway per iOS build, limits and lifetimes, and the iOS-only switch. Open: approval requests and other occasions, proof of a genuine app, and Android. No delivery to a real phone has been seen. Supersedes 0019 item 6 and 0007 and 0009 in part. |
+| Notifications on Mac, iPhone, and the web | proposed | Owner direction, 2026-12-23 ([0127](docs/adr/0127-notifications-on-mac-iphone-and-web.md)): user-initiated permission request and guidance after denial, live local alerts on Mac, APNs when closed and on iPhone, direct Web Push over HTTPS, and in-page notices only on HTTP. Drafted: commands, routes, storage, worker, and receipt rules. Supersedes the iOS-only switch of 0107; extends 0116 to the same platforms. Open: additional browser push services and native shells. |
+| Notification previews and opening the chat | proposed | Owner direction, 2026-12-23 ([0130](docs/adr/0130-notification-previews-and-opening-the-chat.md)): actual reply or question text without Markdown, up to 120 characters, no AI; clicking opens the chat, end-to-end encryption through the Apple gateway. Drafted: title format, routes, pairing binding, shared Keychain (on Mac an App Group file since the proposed [0150](docs/adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md)), envelope, extension and tap handling. Supersedes fixed alerts in 0107, 0116, 0121 and 0127 in part. The per-device preview choice is superseded by 0131. |
+| Automatic notification previews | proposed | Owner clarification, 2026-12-23 ([0131](docs/adr/0131-automatic-notification-previews.md)): enabling notifications includes previews without another setting, also for existing pairings. Delivery still requires opt-in. Drafted: read-only binding lookup in place of the preference routes. Supersedes 0130 in part. |
+| Notification quick actions | proposed | User direction, 2026-12-24 ([0139](docs/adr/0139-notification-quick-actions.md)): "Answer needed" and similar labels on their own line above the name, and quick actions, including a reply typed in a Mac system alert. Drafted: which questions qualify, optional alert fields, the actions per platform, checks before sending, and no automatic retry. Amends 0130, 0116 item 11 and 0018 item 6. Open: the same actions on iPhone. |
+| MCP approvals, setup from channels, alerts for approvals | proposed | User direction, 2026-12-24 ([0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)): whether MCP asks is a choice in the approval settings, connecting an MCP server works from Discord too without a custom UI, and a request of the AI to the user makes an alert. Drafted, not owner-approved: `mcp` (from `commands` for saved policies) and `mcp_setup` (Manual until chosen, not set by "Approval mode" Auto), the requests Auto covers, two requests from a channel for the answering bot alone, Auto there only for the linked account (superseded by 0144: for everyone the bot answers), the sign-in always started by the user, "Approval needed" without the action and without a decision in the alert, session `0` for channels, and the wider token format. Amends 0053, 0062, 0068, 0070, 0102, 0104, 0118, 0127, 0129, 0130, and 0139 in part. Open: choices per server or tool, and a switch or limit for approval alerts. |
+| Stop in place of Send, and with Escape | proposed | User direction, 2026-12-24 ([0141](docs/adr/0141-stop-in-place-of-send-and-with-escape.md)): Escape stops a running reply, and with nothing entered the Send button becomes Stop. Drafted: what counts as entered, no Stop button beside a draft, and when Escape keeps its other uses. Open: stopping with a draft entered on a touch screen. Amends 0037 items 1 and 5. |
+| The AI continues after an MCP sign-in | proposed | User direction, 2026-12-24 ([0142](docs/adr/0142-the-ai-continues-after-an-mcp-sign-in.md)): the AI is told of a successful sign-in so that it can continue by itself. Drafted, not owner-approved: the bot's request waiting in the same turn for exactly the sign-in it started, about 11 minutes at most; `{"status":"connected"}`, `unavailable`, or `conflict` and nothing else; no new message or turn, no resuming of a stopped reply, no retry unasked; sign-ins from Settings telling no bot. Amends 0104 and 0140 in part. Open: the same for Composio. |
+| Send tokens that carry the phone's address | proposed | Directed by the owner on 2026-12-22 ([0121](docs/adr/0121-send-tokens-that-carry-the-phones-address.md)): the notification gateway is stateless about phones, with an encrypted send token and no phone's address or permanent registration in its database. Drafted, not owner-approved: the form of the tokens, a confirmation that repeats the request, a fixed end 90 days after the confirmation instead of after the last notification, the app revoking an earlier registration itself, hashes kept for a limited time, `401` and `410` making the engine forget a token, and proving every phone again instead of taking over old tokens. Open: whether the lifetimes fit, and replacing the gateway's key without ending every registration. Supersedes 0107 items 3, 9, and 10 in part. |
 | Telemetry collection | open | Collector, retention, and separate switches for usage and crash reports are not decided ([0011](docs/adr/0011-telemetry-and-crash-reports.md)); M5 sends only to an operator-set `CROFFLE_REPORT_URL`. |
 | Channel messages to bots | proposed | M5 stored channel messages as untrusted events only. Proposed in [0023](docs/adr/0023-agent-channel-tools.md): during a turn the agent may pull the last 10 messages of its own bot's session with `/recent`, marked as untrusted data, never forwarded on their own and never authorizing anything. Prompt-injection defenses beyond the risk classifier and approvals are open. |
-| Channel connections | proposed | Directed by the owner on 2026-12-22 ([0076](docs/adr/0076-channel-connections-owned-by-one-bot.md)): one Discord or Slack bot is one croffle bot and its event receiver; other bots may post through it when allowed; platform actions are internal agent commands explained by a skill; webhooks are one-off channels; mention or keyword triggers, channel or thread, and mention every time or automatic follow-ups are easy to set per provider; a bot can write first. Drafted, not owner-approved: receive-only and mention-only defaults, closed allowlists, the tool-less isolated run, the grants, sealed secrets, the signature format, `CROFFLE_PUBLIC_HOOKS`, limits, storage, and routes. Supersedes 0019 and 0023 in part, for these connections only. Open: tools for trusted outsiders, retiring the M5 variables. |
-| Memory in channel answers, changing the answering bot | proposed | Directed by the owner on 2026-12-22 ([0089](docs/adr/0089-change-the-answering-bot-and-opt-in-memory-in-channels.md)): a bot connected to a channel has to be able to read the owner's memory, and the bot that receives a channel's events has to be changeable. Drafted, not owner-approved: MEMORY and USER as two settings, off by default and per room, only for people listed by user ID and only to read; and a change of the bot that keeps grants, turns both settings off, and hands over no context or waiting events. Open: limiting the notes further (direct messages, one person), other documents, and remembering something from a channel. Supersedes 0076 in part, amends 0060 and 0087. |
+| Channel connections | proposed | Directed by the owner on 2026-12-22 ([0076](docs/adr/0076-channel-connections-owned-by-one-bot.md)): one Discord or Slack bot belongs to one croffle bot, with bot grants kept separate; webhook connections are distinct. Proposed [0097](docs/adr/0097-open-defaults-and-live-context-in-channels.md) opens new Discord/Slack conversations; [0129](docs/adr/0129-open-memory-and-full-context-by-default.md) adds open memory, full context, and full app tools for all allowed humans subject to bot/node grants and approvals. Existing managed settings migrate once across base and override rules (migration 0074); later opt-outs stick. No ACL, enabled-state, grant, or trigger changes; bots and webhooks get no app tools. Legacy M5 environment channels remain separate. |
+| Memory in channel answers, changing the answering bot | proposed | Directed by the owner on 2026-12-22 ([0089](docs/adr/0089-change-the-answering-bot-and-opt-in-memory-in-channels.md)): channel answers can use the answering bot's memory and the owner may change the answering bot. Later defaults for new channels and one-time migration of existing managed connections and overrides are in [0129](docs/adr/0129-open-memory-and-full-context-by-default.md). |
+| Open defaults and live context in channels | proposed | Directed by the owner on 2026-12-22 ([0097](docs/adr/0097-open-defaults-and-live-context-in-channels.md)): new Discord and Slack connections open access and answer settings; memory/profile initially limited to the confirmed owner; existing settings left unchanged. Further direction on 2026-12-23 ([0129](docs/adr/0129-open-memory-and-full-context-by-default.md)): new connections use all 12 open defaults, including MEMORY/USER for all allowed humans without linking and app tools for allowed humans subject to bot/node grants and approvals. Migration 0074 opens those fields for existing managed connections and overrides once; later user opt-outs persist. A scope of selected people without `memory_in_rooms` stays DM-only. Confirming one's own account and the scope `owner` are superseded by [0144](docs/adr/0144-discord-learning-without-account-linking.md). App turns use fresh provider context, don't replay after the first non-lookup tool, and keep app-only `/ask`/`/manage` unavailable; bots and webhooks get no app tools. No changes to enabled state, inbound ACLs, grants, or triggers. |
 | Typing in channels, channel messages out of the app | proposed | Directed by the owner on 2026-12-22 ([0087](docs/adr/0087-typing-shown-in-channels-and-channel-messages-kept-out-of-the-app.md)): Slack and Discord both show the bot typing, and messages handled through a channel are not visible in the web app. Drafted, not owner-approved: the setting on by default and turned on once for existing connections, a status in Slack threads and otherwise a message "입력 중…" that the answer replaces, webhooks and linked rooms hidden too, earlier messages included, and everything kept in the engine. Open: where webhook results and failed or held-back answers should show up, retention of the hidden data, and Slack's newer status method. Supersedes 0076 and 0019 in part. |
 | Agent channel tools | proposed | Directed by the owner on 2026-12-20: channel actions are commands the AI agent calls, not slash commands typed by the user; the user `/say` and `/react` path is removed ([0023](docs/adr/0023-agent-channel-tools.md)). Drafted defaults: the `croffle` tool actions and the `croffle channel` helper command over a per-attempt socket and credential, `/recent`, and the gating details. The ADR is not accepted. |
 | Node onboarding | proposed | Directed by the owner on 2026-12-20 ([0022](docs/adr/0022-node-onboarding.md)): a per-user default node state file when `CROFFLE_NODE_STATE` is unset, the pairing token never on the command line, and ready-to-copy install-and-pair lines per OS in the app, with an end-to-end run without the variable. The rest is drafted; the ADR is not accepted. |
@@ -1764,33 +2890,52 @@ These items are not decided. Do not treat any of them as a requirement.
 | Engine secret key | proposed | Direction approved by the owner on 2026-12-22 ([0078](docs/adr/0078-one-engine-secret-key.md)): one engine-only `CROFFLE_SECRET_KEY` with a derived key per purpose, generated and kept outside the `ai-profiles` volume when unset, existing encrypted data kept, `CROFFLE_MCP_OAUTH_KEY` removed without an alias, and the database passwords and proxy key kept separate. An exception to 0012 for the generated key only; supersedes the key parts of 0068 and 0070. Drafted, not owner-approved: paths and modes, the derivation, the new file format, and which problems stop startup. Open: rotation, and acceptance. |
 | AI credentials at rest | open | CLI login files live in clear in per-account `0700` directories on the `ai-profiles` volume, not encrypted with an external key as [0012](docs/adr/0012-security-principles.md) states for account tokens. Whether 0012 is amended for CLI-owned credentials or the volume must be encrypted is not decided. |
 | Engine egress filtering | open | The engine and the CLIs have unfiltered outbound access by default, including the host's LAN; a host firewall rule is documented, not applied ([docs/security.md](docs/security.md#m6-engine-egress)). |
-| M7 AI sign-in from chat | proposed | Directed by the owner on 2026-12-20 ([0025](docs/adr/0025-m7-ai-sign-in-from-chat.md)): a "Connect AI" card in chat with one-tap Claude and ChatGPT (Codex) sign-in, an inline mobile-friendly login dialog, a switch of `ai.default` from Echo after the first successful login without ever overriding an explicit choice, an always-visible AI status with quick switch, a first-run hint, and a check that the real logins start. Drafted defaults: the exact switch conditions (first sign-in ever, bot without its own choice, untouched seed, a one-time chance), erasing a new account's directory on an unsuccessful end, the dialog deleting an account it created, automatic labels with `POST /api/ai/rename`, and the Claude link allowlist. Open: whether the switch should set the bot's own choice instead, and completing a real sign-in, which nothing has verified. Since the proposed [0030](docs/adr/0030-remove-echo-provider.md) the switch starts from "not connected" instead of Echo. At the owner's later request the chat shows no success line after a sign-in; the dialog's "Done" step confirms it. |
+| M7 AI sign-in from chat | proposed | Directed by the owner on 2026-12-20 ([0025](docs/adr/0025-m7-ai-sign-in-from-chat.md)): a "Connect AI" card in chat with one-tap Claude and ChatGPT (Codex) sign-in, an inline mobile-friendly login dialog, a switch of `ai.default` from Echo after the first successful login without ever overriding an explicit choice, an always-visible AI status with quick switch, a first-run hint, and a check that the real logins start. Drafted defaults: the exact switch conditions (first sign-in ever, bot without its own choice, untouched seed, a one-time chance), erasing a new account's directory on an unsuccessful end, the dialog deleting an account it created, automatic labels with `POST /api/ai/rename`, and the Claude link allowlist. Open: whether the switch should set the bot's own choice instead, and completing a real sign-in, which nothing has verified. Since the proposed [0030](docs/adr/0030-remove-echo-provider.md) the switch starts from "not connected" instead of Echo. At the owner's later request the chat shows no success line after a sign-in; the dialog's "Done" step confirms it. The card and the hint are removed by the proposed [0092](docs/adr/0092-default-model-in-settings-and-for-a-new-bot.md). |
 | Settings window and autosave | proposed | Directed by the owner on 2026-12-20 ([0026](docs/adr/0026-settings-window-and-autosave.md)): a larger, more detailed Settings laid out like macOS System Settings (sections left, settings right), one standard structure for every page, no Discard and Save pair, and lint that holds the standard where it can. Drafted defaults: the page list and groups, the dedicated metrics, search with keywords, the phone list and detail, the autosave rules (immediate for choices, Enter or leaving a text field, inline retry, confirmation kept for removals), and the exact lint rules. Open: where a future Channels page goes (Nodes: Connections, per [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md), proposed). Remembering the theme per device is taken up by [0033](docs/adr/0033-remember-theme-on-this-device.md). |
+| Progress in Slack, early Discord threads | proposed | Directed by the owner on 2026-12-22 ([0106](docs/adr/0106-progress-in-slack-and-early-threads-in-discord.md)): Slack's agent features show what is happening while the bot works and uses a tool, and a new Discord thread is opened when the message arrives, with typing and answer in it. Drafted, not owner-approved: the fixed steps and their wording, Stop only for the person being answered, the fallbacks, one parameterless lookup of the answer's own conversation in Slack at most twice per answer, the title of a Discord thread, and no answer when it cannot be opened. Open: the language of the steps, and a lookup on Discord. Supersedes 0076, 0087, and 0097 in part. |
+| Older messages in Discord and Slack | proposed | Directed by the owner on 2026-12-22 ([0115](docs/adr/0115-read-older-discord-and-slack-messages.md)): the AI reads earlier messages, those from before the connection included, with the five commands `history`, `thread`, `message`, `around`, and `search`. Drafted, not owner-approved: two separate permissions that both start off, an answer bound to its own place and at most four reads, what everyone wrote in that place being covered, no direct messages or private Discord threads from the app, the limits, `search` as a filter over one page, and what is left out. Open: searching several pages at once or with Discord's own search, and the user's own direct messages from the app. Supersedes 0097 and 0106 in part and amends 0076 and 0089. That both start off is superseded for new connections by 0122 (proposed). |
+| Older messages on in new connections | proposed | Directed by the owner on 2026-12-23 ([0122](docs/adr/0122-older-messages-readable-in-new-connections.md)): "Read platform history" and "Read history" on by default. Drafted, not owner-approved: new Discord and Slack connections only, "Read history" for the answering bot alone, and a missing field still meaning off in the engine. Supersedes 0115 and 0097 in part. |
+| Answering bot reads stored channel messages | proposed | Directed by the owner on 2026-12-23 ([0128](docs/adr/0128-answering-bot-reads-stored-channel-messages.md)): managed Slack and Discord `recent` is available without a grant to the current answering bot only, for existing and new connections; other bots cannot read it, and ownership changes transfer the implicit right but not earlier stored contents. Migration `0073` removes `read` from stored and wire grants; the existing paging, search, retention, restrictions, legacy `/recent`, platform `history`, webhooks, and memory settings stay unchanged. |
+| Per-bot channel actions and file transfer | proposed | Proposed in [0132](docs/adr/0132-per-bot-channel-actions-and-file-transfer.md): all new typed and raw API actions default allowed to the answering bot within platform scopes, subject to explicit denies, the all-rooms/no-blocked-rooms raw API gate, and the configured Channels approval mode. Other bots retain least-privilege fallback; normal exact, longest-prefix `.*`, `*`, then fallback applies including API nodes. Files use bounded, untrusted sources; node files use raw `file_result` frames (512 KiB chunks, 10 MiB total), requiring updated node installations. |
+| Upload a screenshot the AI just took | proposed | Directed by the user on 2026-12-24 ([0148](docs/adr/0148-upload-a-screenshot-the-ai-just-took.md)): a screenshot goes to Discord without being saved as a file first. Drafted, not owner-approved: the `screenshot` upload source with the number of one capture, only the newest picture of the same reply, kept in the engine's memory and never stored, Slack too, the faults, and `files.source.image`, now "Use chat images and screenshots", as its permission. Approvals are unchanged. Open: a permission of its own, and whether the approval should show the picture. Amends 0086 items 4 and 5 and 0132 items 1 and 2. |
+| Explicit MEMORY and SOUL changes from channel turns | proposed | Owner direction, 2026-12-24 ([0133](docs/adr/0133-explicit-memory-from-channel-turns.md)): allowed humans may explicitly ask to remember into the answering bot's own MEMORY or use `/doc` to change its SOUL identity. USER-profile opt-out remains independent; MEMORY off blocks MEMORY reads/writes, app-tools off blocks document actions, and configured document/approval policy applies without an added channel-only gate. That only explicit requests are remembered, and that nothing is captured from Discord automatically, is superseded by 0144. |
+| Learning from Discord, no account linking | proposed | Owner direction, 2026-12-24 ([0144](docs/adr/0144-discord-learning-without-account-linking.md)): remove the verification of the user's channel account and the restrictions around it, let the AI judge by default who is speaking and what to remember, have Discord conversations take part in automatic learning, and add no new restrictions, nor memory limits the user did not choose, so that changing the answering bot keeps the memory and profile settings; Discord can be the user's own chat, and ID and display name are context, not proof. Drafted, not owner-approved: which exchanges count, notes naming the Discord ID, "Only me" becoming a list of the once linked account or nobody, "MCP setup" on Auto counting for everyone the bot answers, `croffle.discord_turns`, and migrations `0079` and `0080`. Open: Slack, keeping notes from direct messages out of shared channels, and telling people that the bot remembers. Supersedes 0089, 0090, 0097, 0109, 0129, 0133, and 0140 in part; amends 0104 in part. |
+
+| Finding Discord and Slack channels | proposed | The user reported that the bot asked for a channel ID instead of finding a conversation. Drafted, not owner-approved ([0125](docs/adr/0125-find-discord-and-slack-channels.md)): recent channel IDs from retained activity for the answering bot, or bot posts under platform `history`; names from the platform with **Read history**, and thread IDs on visible parent messages. Amends 0076 and 0115; activity hints do not grant access. |
+| Custom select menus | proposed | Asked for by the user on 2026-12-22 ([0105](docs/adr/0105-custom-select-menus.md)): a custom design for every select input instead of the system's menu. Drafted, not owner-approved: the look, keys, and closing of the menu, and using it on phones instead of the system's picker. Amends 0026 item 2, 0034 item 14, and 0036 item 7 where they name a native select. Open: how it works with screen readers and on real phones. |
 | Model choice | proposed | Directed by the owner on 2026-12-20 ([0029](docs/adr/0029-per-conversation-model-choice.md)): the model is automatic unless chosen, the Settings model is the bot's default, and a small picker under the chat input changes it only temporarily for that conversation, in the manner of OpenMausBot (methodology only). Drafted defaults: "Auto" as the CLI's default, the preset lists, custom IDs only in Settings, the `SendChat.model_override` field and its validation, and keeping the temporary choice in one device's page memory until a reload. Open: which presets to offer, and whether other devices should see a temporary choice. |
 | Echo provider removal | proposed | Directed by the owner on 2026-12-20 ([0030](docs/adr/0030-remove-echo-provider.md)): remove the Echo provider. Drafted defaults: "not connected" stored as `null`, optional `CROFFLE_AI` refusing `echo`, a migration that never widens a former Echo choice, an emptied order leaving the bot not connected, and chat to such a bot failing `unauthorized`. |
-| Bot documents | proposed | Directed by the owner on 2026-12-20 ([0031](docs/adr/0031-bot-documents-memory-and-search.md)): an agent memory in the manner of OpenMausBot (methodology only), kept as documents in the database instead of files, related by links rather than paths, journals and ADR-style knowledge in the same table, no separate memory table, a SOUL and a MEMORY document per bot (SOUL changes with identity, MEMORY is a condensed summary that points to other documents), front matter stored separately, very flexible search, engine and agent tools only without UI, a local Korean-capable embedding model with pgvector, and an automatic review in a separate model session. The owner agreed to the `bot_contexts` link and to SOUL changes by the agent only with approval and never by the review. Drafted defaults: fields and limits, the wire shape, search fields and ranking, `multilingual-e5-small` in a TEI container, the idle trigger and bounds, and events. Open: the model's quality on Korean, the review's frequency and cost (on by default, `CROFFLE_IDLE_REVIEW=0` turns it off), version retention, and who may rewrite SOUL. The review itself is replaced by Capture and Consolidation per the proposed [0090](docs/adr/0090-capture-consolidation-and-skill-learning.md). |
-| Capture, Consolidation, and Skill Learning | proposed | On 2026-12-22 the owner agreed to a proposal ([0090](docs/adr/0090-capture-consolidation-and-skill-learning.md)), as a direction: six questions decide where something belongs (SOUL, USER, MEMORY, documents, skills, tasks), and background work is split into these three. OpenMausBot is a methodology reference only. Drafted, not owner-approved: 2 minutes or 6 turns, the quote check, topic documents and the archive, last days, one tool-less model call for Capture and none for Consolidation, Skill Learning off by default with 10 steps and disabled drafts only, `/thread` notes for one chat and leaving such a chat out of automatic learning for good, migrations `0052` to `0054`. Open: the higher cost of Capture while on by default, a cap on calls, showing learned skills in the app, a way back for chats that had notes, and how long the archive is kept. Supersedes 0031 item 11 and, for documents the engine made, item 4 in part; amends 0038, 0039, 0045, 0060, and 0067 in part. |
+| Bot documents | proposed | Directed by the owner on 2026-12-20 ([0031](docs/adr/0031-bot-documents-memory-and-search.md)): an agent memory in the manner of OpenMausBot (methodology only), kept as documents in the database instead of files, related by links rather than paths, journals and ADR-style knowledge in the same table, no separate memory table, a SOUL and a MEMORY document per bot (SOUL changes with identity, MEMORY is a condensed summary that points to other documents), front matter stored separately, very flexible search, engine and agent tools only without UI, a local Korean-capable embedding model with pgvector, and an automatic review in a separate model session. The owner agreed to the `bot_contexts` link and to SOUL changes by the agent only with approval and never by the review. Drafted defaults: fields and limits, the wire shape, search fields and ranking, `multilingual-e5-small` in a TEI container, the idle trigger and bounds, and events. Open: the model's quality on Korean, the review's frequency and cost (on by default; since 0109 set per bot), version retention, and who may rewrite SOUL. The review itself is replaced by Capture and Consolidation per the proposed [0090](docs/adr/0090-capture-consolidation-and-skill-learning.md). |
+| Capture, Consolidation, and Skill Learning | proposed | On 2026-12-22 the owner agreed to a proposal ([0090](docs/adr/0090-capture-consolidation-and-skill-learning.md)), as a direction: six questions decide where something belongs (SOUL, USER, MEMORY, documents, skills, tasks), and background work is split into these three. OpenMausBot is a methodology reference only. Drafted, not owner-approved: 2 minutes or 6 turns, the quote check, topic documents and the archive, last days, one tool-less model call for Capture and none for Consolidation, Skill Learning off by default with 10 steps and disabled drafts only, `/thread` notes for one chat and leaving such a chat out of automatic learning for good, migrations `0052` to `0054`. Open: the higher cost of Capture while on by default, a cap on calls, showing learned skills in the app, a way back for chats that had notes, and how long the archive is kept. Supersedes 0031 item 11 and, for documents the engine made, item 4 in part; amends 0038, 0039, 0045, 0060, and 0067 in part. That Skill Learning is off by default, writes only disabled drafts, and is set by variables is superseded by 0109, and leaving out all channels by 0144 for Discord. |
+| Automatic learning set per bot | proposed | Directed by the owner on 2026-12-22 ([0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md)): no environment variables for automatic learning, everything on by default, settings per bot for whoever does not want that, and a setting for whether a learned skill starts disabled or active. Drafted, not owner-approved: separate switches for memory and skills, 10 steps and the range 3 to 100, automatic activation on by default, a Manual "Skills" approval and proposed updates keeping a skill disabled, never sending turns from while a review was off, starting Capture anew at the upgrade without taking old values over (migration `0063`), `bot.<id>.learning`, `GET`/`POST /api/ai/learning`, the `/manage` operations, and the labels. Open: whether "everything" was meant to include automatic activation, showing learned skills or a notice in the app, a default for new bots, and a cap on calls. Supersedes 0090 items 2, 6, 8, and 9 in part; amends 0039, 0053, and 0104 in part. |
 | Theme on this device | proposed | Asked for on 2026-12-20 as a bug fix: a chosen theme survives a reload on this browser or device ([0033](docs/adr/0033-remember-theme-on-this-device.md)). Drafted, not owner-approved: the `localStorage` entry `croffle.theme`, light without a valid entry, kept through Disconnect, and never sent to the engine. Amends the session-only theme of 0014 and 0026 and, for this one entry, the web storage rule of 0007. |
 | Resizable workspace panes | proposed | Asked for by the user on 2026-12-20: the left and right workspace panes can be made wider or narrower freely and are remembered like the theme ([0043](docs/adr/0043-resizable-workspace-panes.md)). Drafted, not owner-approved: desktop only, the dividers and their keys, the width limits that keep the conversation at least 23rem, the `localStorage` entry `croffle.pane-widths` with only changed sides, kept through Disconnect, and never sent to the engine. Amends the web storage rule of 0007 and 0018 item 4 for this entry, and 0027 item 2 where the conversation is always the widest column; the two widths are the only inline `style` allowlist entries, `--workspace-roster` and `--workspace-screen`, amending the empty allowlist of 0014 item 11. The screen divider and its width go away with [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md) (proposed). |
-| At-a-glance UI | proposed | Directed by the owner on 2026-12-20 ([0032](docs/adr/0032-at-a-glance-ui-and-first-view-review.md)): every UI is understandable at a glance, and each one is reviewed after it is built to check that. Drafted defaults: the [first-view review](docs/quality.md#first-view-review) steps and evidence, the review not counted as user testing or replaced by lint, and the Connect AI card leading with one task (amends [0025](docs/adr/0025-m7-ai-sign-in-from-chat.md) item 1). Open: usability tests with people, and whether a second reviewer is required. |
+| At-a-glance UI | proposed | Directed by the owner on 2026-12-20 ([0032](docs/adr/0032-at-a-glance-ui-and-first-view-review.md)): every UI is understandable at a glance, and each one is reviewed after it is built to check that. Drafted defaults: the [first-view review](docs/quality.md#first-view-review) steps and evidence, the review not counted as user testing or replaced by lint, and the Connect AI card leading with one task (amends [0025](docs/adr/0025-m7-ai-sign-in-from-chat.md) item 1; the card is removed by 0092). Open: usability tests with people, and whether a second reviewer is required. |
 | Ordered account and model steps | proposed | Directed by the owner on 2026-12-20 ([0034](docs/adr/0034-ordered-account-and-model-steps.md)): models are registered in order (first, second, third) instead of one provider and model above an unrelated account order. Drafted defaults: each step one account with one model, the automatic step only on its own, `[]` as a savable "not connected", refusing identical repeats, the `{bot_id, steps}` API without the old shape, migration `0018`, 512 steps and the 96 KiB limits, removal dropping steps, the chat override on the first step only, the quick switch, and the "Model order" list in Settings. Later owner directions the same day: an effort setting, Fast mode where a model supports it, and compact choices instead of wide selects; drafted are effort per step and for one chat with fixed provider levels, Fast mode on a fixed model list, the `ChatModel` fields `effort`, `use_saved_model`, and `fast`, and the model as the only select (account and effort as buttons with inline choices). Amends 0021 items 4, 6, and 7, 0025 item 5, 0029 items 2 to 4, 0030 items 2 and 5, and, for those choices, 0024 item 1. |
 | Screen with the open conversation | proposed | On 2026-12-20 the owner questioned why Screen sat in the bot list ([0035](docs/adr/0035-screen-with-the-open-conversation.md)); that decides no per-bot screen isolation or bot-to-node mapping. Drafted defaults: moving Screen into the open conversation, the narrow chat header's "Screen" button and "Back to chat", no panel without a bot, and preview, takeover, and node choice starting over per conversation with no hidden viewer. Nodes and grants stay engine-wide; per-bot node sessions are not implemented. Open: whether and how bots are bound to nodes so each bot has its own screen. Supersedes 0027 item 3 (the list entry) and item 2 (a panel without a bot) in part and amends item 7. The panel itself, its nodes, and "Back to chat" are superseded by [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md) (proposed). |
-| Continue work in the same window and tab | proposed | Approved by the owner as a direction on 2026-12-22 ([0086](docs/adr/0086-continue-work-in-the-same-window-and-tab.md)): going on in the window, tab, and progress a bot already has, background input to a window where supported, the accessibility tree first with images only as needed and none sent twice, and optional pictures of major steps in the chat, off by default. Drafted, not owner-approved: the `pid` and `window_id` fields without a foreground or desktop fallback, `"screenshot":false`, the look required before input, `resume` for the AI's `open`, a new look before `open` and `new_tab` after the user had control, and the moments, limits, and labels of the step pictures. Open: which apps take background input, and whether bringing a window to the front should become an action with its own approval. Amends 0017 item 2, 0058 items 1, 2, 4, and 8, 0079 items 4 and 8, and 0082 items 1 and 2. |
-| Nodes in Settings and a floating screen | proposed | Approved by the owner on 2026-12-22 as a direction ([0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md)): node management in Settings → Connections → Nodes, no fixed right panel, and a small live screen at the upper right of the chat when a bot really uses a node's screen. Drafted, not owner-approved: the `ai_screen` event, the 5 seconds before it closes (30 since the proposed [0082](docs/adr/0082-one-screen-for-computer-and-browser.md)), what counts as the same work, sizes, labels, and keys, and takeover only in the expanded view. Open: a setting that turns opening on its own off, remembering the pin and the corner, several viewers per node. |
+| Continue work in the same window and tab | proposed | Approved by the owner as a direction on 2026-12-22 ([0086](docs/adr/0086-continue-work-in-the-same-window-and-tab.md)): going on in the window, tab, and progress a bot already has, background input to a window where supported, the accessibility tree first with images only as needed and none sent twice, and optional pictures of major steps in the chat, off by default. Later the same day the owner asked instead for no checkbox and for the AI's own screenshots with the message in the chat. Drafted, not owner-approved: the `pid` and `window_id` fields without a foreground or desktop fallback, `"screenshot":false`, the look required before input, `resume` for the AI's `open`, a new look before `open` and `new_tab` after the user had control, and how the AI's screenshots reach the chat: the live-only WebSocket, their place at the exact call, and the limits. Open: which apps take background input, and whether bringing a window to the front should become an action with its own approval. Amends 0017 item 2, 0058 items 1, 2, 4, 6, and 8, 0079 items 4, 6, and 8, and 0082 items 1 and 2. Where the pictures show superseded in part by 0154 (proposed). |
+| Nodes in Settings and a floating screen | proposed | Approved by the owner on 2026-12-22 as a direction ([0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md)): node management in Settings → Connections → Nodes, no fixed right panel, and a small live screen at the upper right of the chat when a bot really uses a node's screen. Drafted, not owner-approved: the `ai_screen` event, the 5 seconds before it closes (30 since the proposed [0082](docs/adr/0082-one-screen-for-computer-and-browser.md)), what counts as the same work, sizes, labels, and keys, and takeover only in the expanded view. Open: a setting that turns opening on its own off, remembering the pin and the place, several viewers per node. |
 | Guided sign-in and models from the CLIs | proposed | Directed by the owner on 2026-12-20 ([0036](docs/adr/0036-guided-sign-in-and-models-from-the-clis.md)): sign-in should feel like a setup wizard with a visible loading stage, model names and efforts must not be hardcoded, a bot must always have at least one model, and the Bot AI step layout looked wrong. Drafted defaults: the stages and the 600 ms "Verify", the unbound Auto step and migration `0019`, `POST /api/ai/models` and where each CLI's list comes from, the cache, effort checked by shape only, the write-time and run-time Fast mode checks, the 128 KiB limits, and the card layout (account button with a list under it, model select, self-naming effort button). Open: the cache lifetime and a manual refresh, and warning about a saved model or effort no longer listed. Amends 0025 item 2, 0029 items 1 and 2, 0030 items 2 and 5, and 0034 in several items. |
 | Sending during a reply and paged history | proposed | Directed by the owner on 2026-12-20 ([0037](docs/adr/0037-send-during-a-reply-and-paged-history.md)): send messages in the middle of a reply, load chat history in pages by scrolling up, and keep the composer from moving because of messages below it. Drafted defaults: the in-memory first-in, first-out queue per session with its limit of 8, the `user` event stored at once, the `ai_started` text naming a stored follow-up, Stop on the running reply only, no resume after a restart, the latest 100 events on a fresh socket, `POST /api/chat/history` with pages of 40 and migration `0020`, the client's bounded window, and composer feedback above the field. Open: resuming, editing, or dropping queued follow-ups. Amends 0016 item 5 and 0021 items 8 and 9. |
-| Built-in memory skill | proposed | Directed by the owner on 2026-12-20 ([0038](docs/adr/0038-built-in-memory-skill.md)): how to use the memory tool is a well-explained default skill the user cannot delete, current automatically after an upgrade, also in existing and resumed sessions, whether or not SOUL and MEMORY are empty or changed. Drafted defaults: one fixed text bundled in the engine without user data or database copies, Claude Code's `--append-system-prompt` with `--system-prompt-snapshot off` and Codex's `turn/start` `additionalContext` for every chat turn but never the idle review, and what the skill says. Open: how reliably models follow it, and whether users may add their own guidance. Amends 0031 item 10. |
+| Built-in memory skill | proposed | Directed by the owner on 2026-12-20 ([0038](docs/adr/0038-built-in-memory-skill.md)): how to use the memory tool is a well-explained default skill the user cannot delete, current automatically after an upgrade, also in existing and resumed sessions, whether or not SOUL and MEMORY are empty or changed. Drafted defaults: one fixed text bundled in the engine without user data or database copies, Claude Code's `--append-system-prompt` with `--system-prompt-snapshot off` and Codex's `turn/start` `additionalContext` for every chat turn but never the idle review, and what the skill says. Open: how reliably models follow it, and whether users may add their own guidance. Amends 0031 item 10. Its text is a short core since the proposed [0135](docs/adr/0135-built-in-guides-read-when-needed.md). |
+| Built-in guides read when needed | proposed | Owner direction, 2026-12-24 ([0135](docs/adr/0135-built-in-guides-read-when-needed.md)): move the bulky instructions out of every turn into built-in skills. Drafted, not owner-approved: what the core of every app turn keeps; 14 guides, read by name with `/skill`, for every bot and named by no list; approvals and access unchanged; the full tool description kept for channel answers (superseded by the proposed [0151](docs/adr/0151-built-in-guides-for-discord-and-slack-answers.md)). Open: how reliably models read the right guide first. Amends 0038 items 1 to 3, 0039 item 8, and 0104 item 11. |
+| Built-in guides for Discord and Slack answers | proposed | Directed by the user on 2026-12-24 ([0151](docs/adr/0151-built-in-guides-for-discord-and-slack-answers.md)): these answers also stop carrying the full tool reference and read it by name when needed, as chats in the app do. Drafted, not approved individually: a description of at most 4 KiB that names the guides and holds the rules that always apply, the channel's own instructions before what a guide says for the app, and the guide `channel-setup` for the two MCP requests of 0140, apart from `manage`. Chats in the app, answers without app tools, permissions, and approvals unchanged. Open: how reliably models read the right guide first in a channel. Supersedes 0135 item 5 and a point of item 2. |
 | Agent history, task, skill, and node tools | proposed | Directed by the owner on 2026-12-20 after asking which OpenMausBot-style tools croffle lacks and what could be added now ([0039](docs/adr/0039-agent-history-task-skill-and-node-tools.md)): implement the reviewed first tranche, conversation history search and read, tasks, user skills, node lookup, and built-in guidance for nodes, channels, and the new tools. Drafted defaults: the agent-only `/history`, `/task`, `/skill`, and `/nodes` JSON ops and limits, history limited to the turn's conversation without dates or per-fact provenance, tasks and skills as documents by `metadata.kind`, skills active only for a user-approved version (migration `0021`) with an index of titles and summaries in every chat turn, `tools/list` reduced to known tool names, tasks and skills left out of the idle review's list, and the guidance text. Open: an app view, enabling skills from a device, history dates and other sessions, and prompt-injection behavior with real models. Later tranches (reminders, routines, delegation between bots) are not decided. Amends 0031 and 0038. |
-| Account and model for this chat | proposed | Directed by the owner on 2026-12-20 ([0040](docs/adr/0040-account-and-model-for-this-chat.md)): remove the AI account switch from the chat header entirely and choose the account below the message field in one compact control that lists the accounts and then the chosen account's models; Settings keeps defining the defaults and a choice in chat changes only that conversation. Drafted defaults: the "<account> · <model>" button and its names, "Default" ending the whole chat choice, effort and Fast mode carried only within the default account, when a choice ends, `ChatModel.account_id` (field 6) running a message on that account alone with no fallback and failing closed, `Ready.chat_account_override` (field 3) with pinned messages held for older engines, and the former quick switch kept behind the Connect AI card's "More accounts". Open: whether a pinned message should ever fall back. Amends 0025 item 5, 0029 items 3 and 4, 0034 items 9, 10, and 14, 0035 item 2, and 0036 item 8. |
+| Account and model for this chat | proposed | Directed by the owner on 2026-12-20 ([0040](docs/adr/0040-account-and-model-for-this-chat.md)): remove the AI account switch from the chat header entirely and choose the account below the message field in one compact control that lists the accounts and then the chosen account's models; Settings keeps defining the defaults and a choice in chat changes only that conversation. Drafted defaults: the "<account> · <model>" button and its names, "Default" ending the whole chat choice, effort and Fast mode carried only within the default account, when a choice ends, `ChatModel.account_id` (field 6) running a message on that account alone with no fallback and failing closed, `Ready.chat_account_override` (field 3) with pinned messages held for older engines, and the former quick switch kept behind the Connect AI card's "More accounts" (both removed by 0092). Open: whether a pinned message should ever fall back. Amends 0025 item 5, 0029 items 3 and 4, 0034 items 9, 10, and 14, 0035 item 2, and 0036 item 8. Only in direct chats per the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md) (owner-directed 2026-12-22). |
 | Chat Markdown and formatting tools | proposed | Directed by the owner on 2026-12-20 ([0041](docs/adr/0041-chat-markdown-and-formatting.md)): Markdown in chat messages, formatting tools such as Bold with a tooltip, slightly smaller default text, and a right-click in the message field that shows the tools. Drafted defaults: the 14px message body and field (16px on touch screens), Bold, Italic, Strikethrough, Inline code, and Quote with Ctrl or ⌘ shortcuts for bold and italic, tools hidden until a right-click, Shift+F10, the context-menu key, or the touch-only "Formatting" button, closing on use, Escape, or a press outside; CommonMark with GFM built as React elements, HTML and images shown as source, only absolute `http` and `https` links without credentials or hidden characters, source Markdown for Copy message and Quote reply, chat-only weight and slant synthesis, and tonal code, quotes, and tables; Shift+right-click and a touch long-press in the message field keep the browser's own menu. |
-| Scheduled reminders and prompts | proposed | Asked for by the user on 2026-12-20 as the second phase ([0044](docs/adr/0044-scheduled-reminders-and-prompts.md)): reminders, scheduled execution, and recurring automation routines. Drafted, not owner-approved: one shared agent tool with PostgreSQL storage, no new app view, no push or other delivery destination, the `/schedule` ops and limits (text up to 2048 bytes, 64 per chat, intervals of at least 15 minutes, lists of 10), local times in IANA zones and delays, the repeat rules and daylight saving handling, an approval for every create, no create or cancel in scheduled turns, delivery in the original chat with the approving device as actor and without a `user` event, at-most-once claims, missed repetitions skipped, deletion on revoke, migration `0024`, and `POST /api/schedules` for list and cancel. Open: an app view, push or channel delivery, and how long a busy chat may delay a prompt. |
+| Scheduled reminders and prompts | proposed | Asked for by the user on 2026-12-20 as the second phase ([0044](docs/adr/0044-scheduled-reminders-and-prompts.md)): reminders, scheduled execution, and recurring automation routines. Drafted, not owner-approved: one shared agent tool with PostgreSQL storage, no new app view, no push or other delivery destination, the `/schedule` ops and limits (text up to 2048 bytes, 64 per chat, intervals of at least 15 minutes, lists of 10), local times in IANA zones and delays, the repeat rules and daylight saving handling, an approval for every create, no create or cancel in scheduled turns, delivery in the original chat with the approving device as actor and without a `user` event, at-most-once claims, missed repetitions skipped, deletion on revoke, migration `0024`, and `POST /api/schedules` for list and cancel. Open: an app view, push or channel delivery, and how long a busy chat may delay a prompt. The interval minimum amended by the proposed [0110](docs/adr/0110-schedules-repeat-from-every-minute.md). |
+| Schedules repeat from every minute | proposed | Asked for by the user on 2026-12-22 ([0110](docs/adr/0110-schedules-repeat-from-every-minute.md)): the shortest interval of a recurring schedule lowered from 15 minutes to 1 minute (`every_seconds` from 60). Drafted, not owner-approved: the same minimum for reminders and prompts, and no further limit for short intervals. Open: whether short intervals need a limit on turns or an end. Amends 0044 item 3 in part. |
+| Cron expressions for schedules | proposed | Asked for by the user on 2026-12-22 ([0120](docs/adr/0120-cron-expressions-for-schedules.md)): cron jobs, after a comparison with OpenMausBot. Drafted, not owner-approved: prompts and reminders in the same chat only, no shell commands and no UI, `repeat` `cron` with `cron` in `/schedule`, exactly five fields in at most 128 ASCII bytes with `L`, `W`, and `#`, either day field matching, UTC unless a zone is given, daylight saving as in `croner`, missed runs delivered once, and migration `0069`. Open: shell commands or an app view for cron jobs, showing the next runs in words, and a limit or end for frequent runs. Amends 0044 items 3, 5, and 8 in part. |
 | Check-back reminders and work between bots | proposed | Asked for by the user on 2026-12-20 as the third phase ([0045](docs/adr/0045-check-back-reminders-and-work-between-bots.md)): messages between bots, delegation, parallel work and gathering the results, and reminders that come back to the work instead of only posting their text. Drafted, not owner-approved: `wake` and `original_turn` (migration `0025`), `check_back` turns with the original request quoted as reference, earlier reminders left without AI until an approved `/schedule upgrade`, the `/bots` ops and limits (1 to 4 distinct other bots, briefs up to 2048 bytes, 4 open handoffs per chat), one approval per handoff in manual mode with the approving device as actor, `bot_message`, `assignment`, and `report` turns in the targets' primary chats and the source chat, no handoffs or schedule changes from automatic turns, one shared launcher of at most 4 automatic turns per engine process, and the report's bounds. Open: acceptance, the limits, an app view, and nested or multi-stage delegation. Amends 0044 items 2, 5, 7, and 10. |
-| Chat explorer and group chats | proposed | Directed by the owner on 2026-12-20 ([0047](docs/adr/0047-chat-explorer-and-group-chats.md)): several conversations per bot with bots opening their chats like folders, folders inside folders, group chats, and a left pane like VS Code's Explorer without the Activity Bar; from the offered scopes the owner chose several chats per bot, nested folders, search, pins, archiving, and moving plus group chats where a lead bot answers by default and an `@` mention names another bot, with private memory never shared into a group automatically, no top tabs, and real engine changes. The owner agreed to archiving instead of deleting, and later that day asked for a simpler folder design with no Move button, menu, or dialog, chats and folders dragged directly on desktop and mobile. Drafted, not owner-approved: migration `0026` with one primary "General" chat per bot, `GET`/`POST /api/chat/tree` and the `chat_tree` event, titles of 1 to 80 characters and "New chat" shown as the first message, 8 folder levels, fixed scopes, 4096 chats and 1024 folders, 2 to 64 fixed members, case-sensitive longest-name and `@#<id>` mentions, one answer per message, a fresh session per group turn with SOUL and at most 40 room messages (24 KiB) but no MEMORY, documents, skills, or tools other than group `/history`, no chat model choice in groups, the explorer layout, menus, keys, and drag rules, and stopping older engines before use. Open: bots answering each other beyond the one question of [0054](docs/adr/0054-one-visible-question-between-group-members.md), changing members, opting a group in to a bot's memory, deleting chats, and the transcript bounds. Amends 0016 item 2, 0023, 0027 items 2 and 3, 0029, 0031 items 10 and 11, 0035 items 2 and 4, 0038, 0039 items 1 and 2, 0040, and 0044. Group turn tools, approvals, typed commands, and model choice amended by the proposed [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md); the lead bringing in others and the SOUL excerpts it gets for that by the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md); the tree of bots and nested folders superseded by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). |
+| Chat explorer and group chats | proposed | Directed by the owner on 2026-12-20 ([0047](docs/adr/0047-chat-explorer-and-group-chats.md)): several conversations per bot with bots opening their chats like folders, folders inside folders, group chats, and a left pane like VS Code's Explorer without the Activity Bar; from the offered scopes the owner chose several chats per bot, nested folders, search, pins, archiving, and moving plus group chats where a lead bot answers by default and an `@` mention names another bot, with private memory never shared into a group automatically, no top tabs, and real engine changes. The owner agreed to archiving instead of deleting, and later that day asked for a simpler folder design with no Move button, menu, or dialog, chats and folders dragged directly on desktop and mobile. Drafted, not owner-approved: migration `0026` with one primary "General" chat per bot, `GET`/`POST /api/chat/tree` and the `chat_tree` event, titles of 1 to 80 characters and "New chat" shown as the first message, 8 folder levels, fixed scopes, 4096 chats and 1024 folders, 2 to 64 fixed members, case-sensitive longest-name and `@#<id>` mentions, one answer per message, a fresh session per group turn with SOUL and at most 40 room messages (24 KiB) but no MEMORY, documents, skills, or tools other than group `/history`, no chat model choice in groups, the explorer layout, menus, keys, and drag rules, and stopping older engines before use. Open: bots answering each other beyond the one question of [0054](docs/adr/0054-one-visible-question-between-group-members.md), changing members, opting a group in to a bot's memory, deleting chats, and the transcript bounds. Amends 0016 item 2, 0023, 0027 items 2 and 3, 0029, 0031 items 10 and 11, 0035 items 2 and 4, 0038, 0039 items 1 and 2, 0040, and 0044. Group turn tools, approvals, and typed commands amended by the proposed [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md); the lead bringing in others and the SOUL excerpts it gets for that by the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md), which also keeps groups without a model choice, undoing 0063 there; the tree of bots and nested folders superseded by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). |
 | Questions between group members | proposed | Asked for by the user on 2026-12-20 ([0054](docs/adr/0054-one-visible-question-between-group-members.md)) after a group chat's bot said it could not ask another member: a bot in a group can ask another member there itself. Drafted, not owner-approved: the answering bot asks by starting its finished reply with the member's `@Name` or `@#<id>` and a question (anything else, including its own name or a bare mention, is ordinary text); exactly one asked member's turn per user message, which asks nobody further; the same room, device, prompt, and group limits, with the question as the newest transcript entry; `ai_started` naming the user's `user` event under the asked member's `bot_id`, no new event, wire field, or migration. Open: asking back, several members, longer exchanges, and turning it off per group. Amends 0047 items 9 and 12 and 0037 item 4. |
-| Group chat bots with direct chat tools | proposed | Directed by the owner on 2026-12-20 ([0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md)) after group chat bots had almost no features: a bot in a group has exactly the permissions it has in a direct chat, with no separate handling; the owner's earlier direction that private memory never enters a group automatically stands. Drafted, not owner-approved: one turn path with every `croffle` tool, the built-in guidance, memory skill, and active skill index; each acting bot's own approval policy, never blanket approval; typed commands after a leading mention for that member; the account and model choice of the addressed bot; schedules delivered in the group as the bot that made them and `/bots` handoffs reporting back as the delegating bot, separate from the visible question of 0054; a fresh session with SOUL, members, and the room transcript but no MEMORY, USER, other documents, or direct chats as context, with explicit tool use still possible and visible; no migration. Open: whether a group may restrict a member below its direct chat policy. Amends 0047 items 10, 12, and 13, 0054 item 5, 0060 items 5 and 7, 0023, 0029, 0031, 0038, 0039, 0040, 0044, 0045, 0053 item 4, 0055 item 5, and 0062 item 8. |
-| Several group members answering at once | proposed | Directed by the owner on 2026-12-20 ([0064](docs/adr/0064-several-group-members-answering-at-once.md)) after group chats felt too passive: `@all` and several leading mentions in one group message, with real concurrent replies chosen over sequential ones. The owner was unsure about messages without a mention. Drafted, not owner-approved: the lead stays the default and invites others with its own leading mentions when the request naturally calls for it, without announcing rules; `@all` exactly lowercase for every member, lead first, with a member named `all` reached by ID; mentions deduplicated in order; an unknown or ambiguous mention anywhere in the prefix refused with `invalid` before storing; one `user` event under the first addressed bot and one `ai_started` per member in one transaction; one live turn per bot as one batch under the single lease and queue, with migration `0031` `sessions.parallel_turns`; independent failures and time limits; Stop stopping the whole batch; one follow-up wave, from the reply to a single-member message only; a typed node command or a model choice for several members refused, each using its own saved model order; no new event or wire field. Open: opting a group out of `@all` or limiting how many answer at once. Amends 0037 items 2, 4, and 5, 0047 items 9 to 11, 0054 items 1 to 3, and 0063 items 3 and 4. Calling members without a mention added, and preferred in the guidance, by the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md). |
-| Flat Chats, optional folders, and a helper model | proposed | Directed by the owner on 2026-12-22 ([0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md)) because Chats was too complicated and folders inside chats hard to grasp: top-level folders instead of groups, none by default, a button that organizes with a light model such as Luna that also names chats and is changed in Settings under "Other", a list like the tabs of the Aside browser, and a new chat that starts with whom to write to. Owner-approved from the assistant's proposal: one flat list with avatars, pins, dragging, and `×` that archives (an archive icon instead, with the "Undo" notice floating above "Settings", per the owner's correction later that day); no automatic "General" rows; folders of one level across bots; Organize only on request, leaving unrelated and hand-sorted chats alone, with an undo; a draft created by its first message, several bots making a group chat without a form; background titles; and organizing preferably from titles only. Clarified by the owner the same day: groups do not exist outside a conversation, not even in the database; "To" lists single bots only, and choosing several always starts a new independent chat. Drafted, not owner-approved: migrations `0039`, `0040`, and `0048`, `chat_order`, `placed_by_hand`, the changed `folder`, `move`, `reorder`, and `order` shapes, `organize` and `undo_organize`, at most 150 chats and a one-hour undo, grouping in the engine what the helper left out (with the shown excerpt of a "New chat", never sent), `GET`/`POST /api/ai/helper` with `ai.helper` and what Automatic picks, titles for group chats, removal of the agent's `/chat`, one "Archived chats" page, and labels and keys. Supersedes in part 0047, 0055, 0057, 0061, and 0066 and amends 0026 and 0056. Open: turning background titles off, giving Organize more than titles, and what becomes of empty folders. |
-| The lead answers and may bring in others | proposed | Proposed by the owner on 2026-12-22 ([0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md)) in place of the superseded 0075, found too heavy: the lead is called at once and answers, and depending on the situation it can bring in other members without writing a mention, a "shadow mention". Drafted, not owner-approved: the agent's `/room call <bot id>…` or `/room call all` without a brief, only in the turn that alone answers the user's message (the lead's or a lone mentioned bot's), refused elsewhere; the called bots starting as one batch after the caller's reply is stored, joined with any its leading mentions name, each once, and calling nobody; nobody started when the caller's turn fails, is stopped, or ends empty; bounded SOUL excerpts of the other members for the caller; guidance to call only when others really fit; the call logged as a tool event but shown only when it failed; and no event kind, wire field, or migration. Open: a small hint that a bot was brought in, and turning calls off or limiting them per group. Amends 0047 item 12, 0054 items 1 to 3 and 5, 0063 items 1 and 6, 0064 items 7 and 8, 0065 item 6, and 0067 item 6. |
+| Group chat bots with direct chat tools | proposed | Directed by the owner on 2026-12-20 ([0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md)) after group chat bots had almost no features: a bot in a group has exactly the permissions it has in a direct chat, with no separate handling; the owner's earlier direction that private memory never enters a group automatically stands. Drafted, not owner-approved: one turn path with every `croffle` tool, the built-in guidance, memory skill, and active skill index; each acting bot's own approval policy, never blanket approval; typed commands after a leading mention for that member; an account and model choice for the addressed bot, removed again by the owner's direction in the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md); schedules delivered in the group as the bot that made them and `/bots` handoffs reporting back as the delegating bot, separate from the visible question of 0054; a fresh session with SOUL, members, and the room transcript but no MEMORY, USER, other documents, or direct chats as context, with explicit tool use still possible and visible; no migration. Open: whether a group may restrict a member below its direct chat policy. Amends 0047 items 10, 12, and 13, 0054 item 5, 0060 items 5 and 7, 0023, 0029, 0031, 0038, 0039, 0040, 0044, 0045, 0053 item 4, 0055 item 5, and 0062 item 8. |
+| Several group members answering at once | proposed | Directed by the owner on 2026-12-20 ([0064](docs/adr/0064-several-group-members-answering-at-once.md)) after group chats felt too passive: `@all` and several leading mentions in one group message, with real concurrent replies chosen over sequential ones. The owner was unsure about messages without a mention. Drafted, not owner-approved: the lead stays the default and invites others with its own leading mentions when the request naturally calls for it, without announcing rules; `@all` exactly lowercase for every member, lead first, with a member named `all` reached by ID; mentions deduplicated in order; an unknown or ambiguous mention anywhere in the prefix refused with `invalid` before storing; one `user` event under the first addressed bot and one `ai_started` per member in one transaction; one live turn per bot as one batch under the single lease and queue, with migration `0031` `sessions.parallel_turns`; independent failures and time limits; Stop stopping the whole batch; one follow-up wave, from the reply to a single-member message only; a typed node command for several members refused; each member using its own saved model order, with any model choice refused, since the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md) also for a single addressed member; no new event or wire field. Open: opting a group out of `@all` or limiting how many answer at once. Amends 0037 items 2, 4, and 5, 0047 items 9 to 11, 0054 items 1 to 3, and 0063 items 3 and 4. Calling members without a mention added, and preferred in the guidance, by the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md). |
+| Flat Chats, optional folders, and a helper model | proposed | Directed by the owner on 2026-12-22 ([0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md)) because Chats was too complicated and folders inside chats hard to grasp: top-level folders instead of groups, none by default, a button that organizes with a light model such as Luna that also names chats and is changed in Settings under "Other", a list like the tabs of the Aside browser, and a new chat that starts with whom to write to. Owner-approved from the assistant's proposal: one flat list with avatars, pins, dragging, and `×` that archives (an archive icon instead, with the "Undo" notice floating above "Settings", per the owner's correction later that day); no automatic "General" rows; folders of one level across bots; Organize only on request, leaving unrelated and hand-sorted chats alone, with an undo; a draft created by its first message, several bots making a group chat without a form; background titles; and organizing preferably from titles only. Clarified by the owner the same day: groups do not exist outside a conversation, not even in the database; "To" lists single bots only, and choosing several always starts a new independent chat. Drafted, not owner-approved: migrations `0039`, `0040`, and `0048`, `chat_order`, `placed_by_hand`, the changed `folder`, `move`, `reorder`, and `order` shapes, `organize` and `undo_organize`, at most 150 chats and a one-hour undo, how "Confirm organize" is cancelled, grouping in the engine what the helper left out, also when the helper fails (with the shown excerpt of a "New chat"), `GET`/`POST /api/ai/helper` with `ai.helper` and what Automatic picks, titles for group chats, removal of the agent's `/chat`, one "Archived chats" page, and labels and keys. Supersedes in part 0047, 0055, 0057, 0061, and 0066 and amends 0026 and 0056. What Organize sends and which chats it offers is superseded in part by the proposed 0155. Open: turning background titles off, and what becomes of empty folders. |
+| Organize with bounded chat context | proposed | Approved by the owner as a direction on 2026-12-24 ([0155](docs/adr/0155-organize-with-bounded-chat-context.md)): Organize may send the helper model the start of a chat's first message, bot names, and existing folder titles besides titles, and some of the chat's content, which the assistant read as the user's latest messages. Drafted, not owner-approved: that reading, up to 2 latest messages, 200 characters per excerpt, 64 KiB in all, and 8 KiB of folder titles; the messages left out (commands, connected apps' messages, text the secret guard refuses); "New chat" and used "General" chats offered too; one chat enough for an existing folder; a repeated chat keeping its first place; one log line of counts; and migration `0081`. Excerpts may hold personal content and go to another provider than the bot's. Compared only on made-up chats through a different client, not with a real AI CLI through the engine. Supersedes 0074 item 7 in part. Open: whether that reading is what the owner meant, and a setting that keeps Organize to titles. |
+| Compact Mode for the chat list | proposed | Approved as a feature by the user on 2026-12-22 ([0103](docs/adr/0103-compact-mode-for-the-chat-list.md)): a menu right of "Search chats" with one switch, on by default and leaving the list as it is; off, larger avatars, title and time, one line of the latest message, and an unread badge. Directed by the owner later that day: on mobile, in both views, a chat is archived only from its actions menu, also the open one. Drafted, not owner-approved: the `localStorage` entry `croffle.compact-chats`, commands shown only as labels, the optional `last_message` in `GET /api/chat/tree` for chats beyond the 100 replayed events, and a badge in both views that counts only what comes in while the page is open. Open: unread counts kept by the engine. Amends 0047 item 3, 0074 items 1 and 10, and the web storage rule of 0007 and 0018 item 4. |
+| New chat with the bots of the open group | proposed | Asked for by the user on 2026-12-22 ([0101](docs/adr/0101-new-chat-keeps-the-bots-of-the-open-group.md)) after "New chat" in a group chat with two bots chose only one: both are to be chosen. Drafted, not owner-approved: the lead first and the others in the chat's order, the chat behind a phone's list counting as open, one bot as before when no chat is open or `/chats/new` is opened directly, and a draft with text, being sent, or already shown left alone. Only the choice of bots is taken over, not history, title, folder, or model; no saved groups and no engine or API change. Supersedes 0074 item 4 in part. |
+| The lead answers and may bring in others | proposed | Proposed by the owner on 2026-12-22 ([0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md)) in place of the superseded 0075, found too heavy: the lead is called at once and answers, and depending on the situation it can bring in other members without writing a mention, a "shadow mention". Directed by the owner the same day: a group chat shows no account and model choice, effort control, or Fast mode button, every bot there always answers with its own saved default model, and the composer keeps its height. Drafted, not owner-approved: the engine refusing a group message with such a choice as `invalid`; the agent's `/room call <bot id>…` or `/room call all` without a brief, only in the turn that alone answers the user's message (the lead's or a lone mentioned bot's), refused elsewhere; the called bots starting as one batch after the caller's reply is stored, joined with any its leading mentions name, each once, and calling nobody; nobody started when the caller's turn fails, is stopped, or ends empty; bounded SOUL excerpts of the other members for the caller; guidance to call only when others really fit; the call logged as a tool event but shown only when it failed; and no event kind, wire field, or migration. Open: a small hint that a bot was brought in, and turning calls off or limiting them per group. Amends 0029, 0040, 0047 item 12, 0054 items 1 to 3 and 5, 0063 items 1, 4, and 6, 0064 items 7, 8, 10, and 11, 0065 item 6, 0067 item 6, 0074 item 4, and 0092 item 3. |
 | Steering a running reply | proposed | Asked for by the user on 2026-12-20 ([0065](docs/adr/0065-steering-a-running-reply.md)): a message sent during a reply should steer the running reply instead of only waiting in a queue. Drafted, not owner-approved: steering only for a plain WebSocket chat message directly behind the running socket turn of the one bot it addresses (never `@all` or several members), from the same active device with the same account and model choice, without a node action or a pressed Stop, one offer at a time; the `user` event stored once at once; `ai_steered` with `<user cursor>:<offset>` in the same turn; refusals answered later as follow-ups; an unclear offer never replayed and reported to the sender as `unavailable`; and the app splitting the reply at that offset. Whether other devices or model choices should steer is open. |
 | One "Chats" list with group roots | proposed | Directed by the owner on 2026-12-20 ([0066](docs/adr/0066-one-chats-list-with-group-chats-as-roots.md)): merge the separate bot and group chat parts into one "Chats" list where bots and group chats sit side by side, in an order set freely by drag and drop; suggested by the owner the same day: a group, like a bot, opening several chats with depth below it, like Slack's DM list. Drafted, not owner-approved: a group's own name (`group_title`) apart from its chats' titles, fixed members and lead for all its chats, "General" as the first chat and "New chat" for more, each chat its own session and room; a group's own folders, moves only within one bot or group; one root order kept in the engine, changed by a relative `reorder` under the tree's lock, roots it misses appended bots then groups; `group_id`, `group_title`, `order`, `group_chat`, group `folder`, and `rename` `group`; migration `0032` making every existing group chat its own group and splitting shared group folders; roots never archived; archived group items on "Group chats" in Settings; Alt+Up and Alt+Down to reorder. Open: changing a group's members, archiving whole roots, and sharing history between a group's chats. Superseded by the flat list of the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md), groups as records with a name included. |
 | New chats named by the AI | proposed | Asked for by the user on 2026-12-20 ([0055](docs/adr/0055-new-chats-open-at-once-and-the-ai-names-them.md)): "New chat" creates and opens a chat directly, without naming it or a form, and the AI chooses a fitting title from what the chat opens with. Drafted, not owner-approved: `auto_title` (migration `0028`, default `false`, no backfill) only for new direct chats created as "New chat"; only the chat's first AI turn may set a title, once, through the agent-only `/chat {"op":"title","title"}` (`{"ok":true}`; `invalid` for bad fields or titles, "New chat" in any case included; `conflict` when not eligible; `forbidden` in groups before logging; `ai_tool` `/chat title`, `chat_tree`, and `result` without the title); any rename by hand ends it, even to "New chat"; the first-message fallback stays; guidance only in that turn, without an extra model call. Open: later title suggestions and turning naming off. Amends 0047 items 3, 5, and 7. In groups `conflict` instead of `forbidden` per the proposed [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md). Naming by the bot's first turn and `/chat` superseded by the helper model of the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). |
@@ -1800,19 +2945,53 @@ These items are not decided. Do not treat any of them as a requirement.
 | Date dividers and event times | proposed | Asked for by the user on 2026-12-20 ([0052](docs/adr/0052-date-dividers-and-event-times.md)): a date divider when the day changes in a chat. Drafted, not owner-approved: the database append time as `created_at_ms` (migration `0027`; older events 0, unknown, never backfilled), `Event` field 8 and the same field in `POST /api/chat/history`, dating each entry by the event it is keyed by, the full date on the device's calendar, and no divider above the first loaded or an undated entry; amends [0024](docs/adr/0024-tonal-chat-app-design.md) item 5. Open: showing stored times of day, relative labels, and dates in `/history`. |
 | Phone chat in the visible screen | proposed | Asked for by the user on 2026-12-20 ([0059](docs/adr/0059-phone-chat-in-the-visible-screen.md)): the app is still awkward on an iPhone, especially in Safari, and does not feel like a chat app. Drafted, not owner-approved: the app and dialog scrims sized to the Visual Viewport through one constructed style sheet with a `100dvh` fallback, no page scrolling, pinch-zoom kept, 16px messages and tighter spacing below `sm`, the 56px header below `sm` and on touch screens below `lg`, a log that shrinks before the composer, the "Send" Return key with Enter sending, composition-ending Enters ignored, Send and Stop keeping focus, and the phone group-chat composer row; amends [0041](docs/adr/0041-chat-markdown-and-formatting.md) item 1 below `sm`. Open: a new-line key on phones, and phone density for channel messages, date dividers, and reminder notes. |
 | Shared USER profile | proposed | Directed by the owner on 2026-12-20 ([0060](docs/adr/0060-one-user-profile-shared-by-every-bot.md)): one USER profile per engine, shared by every bot in direct chats, for durable facts the user states about themselves (name, how to be addressed, general communication preferences), with SOUL as the bot's own identity and voice changed only on the user's explicit wish, MEMORY for confirmed experiences and project facts and decisions, knowledge in documents, procedures in skills, and group chats with SOUL as their only document (their `/history` stays). Drafted, not owner-approved: no UI as the current scope, migration `0029` with one content-only row without `bot_id` under a unique partial index, 8192 bytes, starting empty with no copy of older memories, `context` as `{"soul","user","memory"}`, read, history, and edit by ID through any bot, no links, sources, search, or embeddings, agent edits in direct chats without approval, never the idle review, the context block with all three keys, the six-number stamp, and the guidance. Open: whether agent changes to USER should need an approval, and how reliably models keep one-off and inferred preferences out. Item 7 (never in groups) superseded in part by [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md): USER is still never group context, but readable and editable there on request. |
-| MCP servers assigned to bots | proposed | Asked for by the owner on 2026-12-20 ([0062](docs/adr/0062-mcp-servers-assigned-to-bots.md)): register MCP servers in Settings and assign each to chosen bots or to all bots. Drafted, not owner-approved: remote Streamable HTTP by URL only, without authentication or local (stdio) servers; the engine as the MCP client through the agent's `/mcp` (`list`, `tools`, `call`) instead of the CLIs' own MCP configuration; `bot_ids` `null` for all bots including later ones, an array for chosen bots, `[]` disabled; the `mcp` setting with migration `0030`, `GET`/`POST /api/mcp`, random never-reused IDs, fixed names and URLs, and the limits; public HTTPS only with resolved addresses checked and pinned, and `CROFFLE_MCP_ENDPOINTS` for exact private URLs; calls under the bot's "Commands and files" approval with rechecks before each request; the Settings → Connections → MCP servers page. Open: a separate approval category or per-tool allowlists, and MCP resources and prompts; authentication is drafted as OAuth sign-in in [0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md). |
-| OAuth sign-in for MCP servers | proposed | Asked for by the owner on 2026-12-20 ([0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md)): authentication tokens for MCP servers, based on OAuth; the owner's rule of [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md) that no token reaches PostgreSQL stays. Drafted, not owner-approved: an optional sign-in per registration shared by its assigned bots; authorization code with PKCE `S256`, public clients only (typed client ID or dynamic registration), no pasted tokens or client secrets; RFC 9728, RFC 8414, and OpenID Connect discovery with issuer, resource, and RFC 9207 checks; the callback on the engine's `https` or loopback origin; AES-256-GCM files (their key now per [0078](docs/adr/0078-one-engine-secret-key.md)) on the `ai-profiles` volume, metadata in migration `0033`; refresh, `401` without retry, approvals bound to the sign-in; `GET`/`POST /api/mcp/oauth`; disconnect without revocation at the provider; the page. Open: key rotation, revocation at the provider, and acceptance. |
-| Natural replies and quiet memory steps | proposed | Directed by the owner on 2026-12-20 ([0067](docs/adr/0067-natural-replies-and-quiet-memory-steps.md)) after replies announced saves as using croffle's memory feature or profile and then confirmed them again: introductions and a new name or character for the bot answered naturally and remembered quietly, one short confirmation only after an explicit request to remember succeeded, remembered facts used without naming their source, quick actions unannounced and long work reported in the user's terms, failures said honestly, how it works explained when asked, and routine memory actions quiet in the chat. Drafted, not owner-approved: the guidance text and its examples, no filtering or rewriting of replies, `ai_tool` `/memory read`, `edit`, and `link` for the bot's own SOUL or MEMORY or the shared USER by ID (`/doc context` and every other `/doc` label unchanged), and the app hiding those steps and `/doc context` while running or after success while failures, stopped turns, approvals, and ordinary document steps still show. Not verified with real CLIs. |
+| MCP servers assigned to bots | proposed | Asked for by the owner on 2026-12-20 ([0062](docs/adr/0062-mcp-servers-assigned-to-bots.md)): register MCP servers in Settings and assign each to chosen bots or to all bots. Drafted, not owner-approved: remote Streamable HTTP by URL only, without authentication or local (stdio) servers; the engine as the MCP client through the agent's `/mcp` (`list`, `tools`, `call`) instead of the CLIs' own MCP configuration; `bot_ids` `null` for all bots including later ones, an array for chosen bots, `[]` disabled; the `mcp` setting with migration `0030`, `GET`/`POST /api/mcp`, random never-reused IDs, fixed names and URLs, and the limits; public HTTPS only with resolved addresses checked and pinned, and `CROFFLE_MCP_ENDPOINTS` for exact private URLs; calls under the bot's "Commands and files" approval (since 0140 "MCP tools") with rechecks before each request; the Settings → Connections → MCP servers page. Open: per-tool allowlists, and MCP resources and prompts; authentication is drafted as OAuth sign-in in [0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md). |
+| OAuth sign-in for MCP servers | proposed | Asked for by the owner on 2026-12-20 ([0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md)): authentication tokens for MCP servers, based on OAuth; the owner's rule of [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md) that no token reaches PostgreSQL stays. Drafted, not owner-approved: an optional sign-in per registration shared by its assigned bots; authorization code with PKCE `S256`, public clients only (typed client ID or dynamic registration), no pasted tokens or client secrets; RFC 9728, RFC 8414, and OpenID Connect discovery with issuer, resource, and RFC 9207 checks; the callback on the engine's `https` or loopback origin; AES-256-GCM files (their key now per [0078](docs/adr/0078-one-engine-secret-key.md)) on the `ai-profiles` volume, metadata in migration `0033`; refresh, `401` without retry, approvals bound to the sign-in; `GET`/`POST /api/mcp/oauth`; disconnect without revocation at the provider; the page. Open: key rotation, revocation at the provider, and acceptance. Sign-in from the app window added by 0134. |
+| MCP sign-in from the app window | proposed | Owner direction, 2026-12-24 ([0134](docs/adr/0134-mcp-sign-in-from-the-app-window.md)): a better approval card than one with a bare ID, and a local server in the app that passes the sign-in on. Drafted, not owner-approved: the server's registered name and address in the card with the exact request on demand; approving and opening the provider's page in one tap; `mcp_sign_in` and `cancel_mcp_sign_in`; a one-shot listener on `127.0.0.1` with a changing port, sent as `X-Croffle-Mcp-Port`; the `POST` callback bound to the device and the flow's cookie and closed to browsers; the engine staying the OAuth client; older shells pointing to a browser. Open: whether the callback arrives on a real iPhone, also after an interruption, and what to use if not, own client IDs at providers that need a fixed port, a run on each platform, and acceptance. Amends 0068 items 3, 5, and 12, 0018 item 6, 0095, and 0104. |
+| Natural replies and quiet memory steps | proposed | Directed by the owner on 2026-12-20 ([0067](docs/adr/0067-natural-replies-and-quiet-memory-steps.md)) after replies announced saves as using croffle's memory feature or profile and then confirmed them again: introductions and a new name or character for the bot answered naturally and remembered quietly, one short confirmation only after an explicit request to remember succeeded, remembered facts used without naming their source, quick actions unannounced and long work reported in the user's terms, failures said honestly, how it works explained when asked, and routine memory actions quiet in the chat. Drafted, not owner-approved: the guidance text and its examples, no filtering or rewriting of replies, `ai_tool` `/memory read`, `edit`, and `link` for the bot's own SOUL or MEMORY or the shared USER by ID (`/doc context` and every other `/doc` label unchanged), and the app hiding those steps and `/doc context` while running or after success while failures, stopped turns, approvals, and ordinary document steps still show. Not verified with real CLIs. Superseded in part by 0096 (proposed): memory steps show again. |
 | Node names | proposed | Asked for by the owner on 2026-12-22 ([0072](docs/adr/0072-node-names.md)): the host name by default, changeable. Drafted, not owner-approved: sent only in the authenticated `auth` frame to an engine that announces it, migration `0034`, `POST /api/nodes/{id}/name`, and renaming in Settings → Nodes and Settings → Devices. Open: whether the agent should see names, and whether a node may withhold its host name. |
 | Ready-to-run Mac bundle | proposed | Directed by the owner on 2026-12-22 ([0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md)): one folder with the compiled node and the intact, signed `CuaDriver.app`, nothing to install, macOS permissions held by Cua Driver, and Cua's AI cursor visible. Drafted, not owner-approved: one bundle per processor type, the checks and the app beside the node before `/Applications`, how the driver's service runs, the shared 20-second input session, the manual workflow, and the "Add node" steps. Open: a run on a real Mac, an Apple Developer ID and notarization for `croffle-node`, where bundles are published, and acting without moving the real pointer. |
-| A browser for each bot | proposed | Approved by the owner as a direction on 2026-12-22 ([0079](docs/adr/0079-browser-for-bots-on-a-node.md)): a browser capability of a node apart from the desktop, agent-browser, `/browser` in the `croffle` tool, its own `browser` scope, one persistent profile per node and bot, frames over the node link, take and return of control, and Docker Compose. Drafted, not owner-approved: a node of its own instead of the engine container, action and message shapes, limits, the "Computer use" approval category, what is logged, the container's settings, and the labels. Open: an approval category of its own, blocking private addresses, clearing a profile in the app, stronger separation between bots, and the OLLO VM image. |
-| One Screen for computer and browser | proposed | Asked for by the owner on 2026-12-22 ([0082](docs/adr/0082-one-screen-for-computer-and-browser.md)): Browser Use and Computer Use in one screen in the Computer Use design, with a switch below the picture, the screen the AI is working on by default, a later moment to hide a view that opened on its own, and the header's "Screen" button as a pin toggle. Drafted, not owner-approved: the labels, the `:browser` suffix of `ai_screen`, a browser opening on its own, following the last action sent, what the pin does in each state, what an unavailable source shows, control only in the expanded view, and 30 seconds instead of 5. Open: whether 30 seconds feels right, and a setting that turns opening on its own off, perhaps for the browser alone. Supersedes 0079 item 9 and parts of its item 6 and of 0071 items 4 and 8, and amends 0071 items 4 to 9. |
+| A browser for each bot | proposed | Approved by the owner as a direction on 2026-12-22 ([0079](docs/adr/0079-browser-for-bots-on-a-node.md)): a browser apart from the desktop, agent-browser, `/browser` in the `croffle` tool, persistent profiles per bot, take and return of control, and Docker Compose. Corrected by the owner that day: the default browser is not a node; a real node may still offer its own under the scope `browser`, with Chrome installed there. Drafted, not owner-approved: a service of its own reached over a Unix socket instead of the engine container, `/browser` for the default browser only and `/browser@<node>` for a node's, no fallback between them, action and message shapes, limits, the "Computer use" approval category, what is logged, the container's settings, and the labels. Open: an approval category of its own, blocking private addresses, clearing a profile in the app, stronger separation between bots, and the OLLO VM image. |
+| One Screen for computer and browser | proposed | Asked for by the owner on 2026-12-22 ([0082](docs/adr/0082-one-screen-for-computer-and-browser.md)): Browser Use and Computer Use in one screen in the Computer Use design, with a switch below the picture, the screen the AI is working on by default, a later moment to hide a view that opened on its own, the header's "Screen" button as a pin toggle, a small view that can be resized and is nearly full width on a phone, the same view before and after "Preview", movable before it too, a large view without a border that zooms from the small one and back, a small view that rests at any place where it is let go, taking over only in the large view (asked for in the small one too, then dropped), choosing another bot or browser from the title of a live browser, "Stop preview" back to the view before "Preview" and "Close screen" on every `×`, choosing a computer's node while connected, a better large view on a phone, and something to see in an empty browser tab. Drafted, not owner-approved: the labels, the `:browser` suffix of `ai_screen`, a browser opening on its own, following the last action sent, what the pin does in each state, what an unavailable source shows, the margins and arrow keys of a moved view, what ends control, 30 seconds instead of 5, the resize handle, its keys and limits, a chosen width lasting only while the chat is open, what the view shows before it connects, where the large view's controls sit, its layout on a phone, and the start screen of an empty tab. Open: whether 30 seconds feels right, whether a chosen width should be remembered longer, and a setting that turns opening on its own off, perhaps for the browser alone. Supersedes 0079 item 9 and parts of its item 6 and of 0071 items 4 and 8, and amends 0071 items 4 to 9. |
 | Names instead of internal IDs | proposed | Directed by the owner on 2026-12-22 ([0083](docs/adr/0083-names-instead-of-internal-ids.md)): the app need not show IDs, in every feature. Drafted, not owner-approved: which IDs still appear (those of other services that Settings asks for, custom model IDs, message text, commands, and approval requests), numbers for equal names, the words for something without a name, mentions by name, and stored titles of new channel chats without platform IDs (the app does not list these chats, per the proposed 0087); the API, wire format, agent tools, and operator commands unchanged. Open: node names in typed commands and in `croffle-engine devices`. Supersedes 0042 item 11, 0047 item 10, 0056 item 1, 0057 item 1, 0071 item 1, and 0072 items 1 and 3 in part. |
-| Grouped tool steps | proposed | Suggested by the user on 2026-12-22 ([0073](docs/adr/0073-grouped-tool-steps.md)): three or more tool calls grouped automatically, and a click that lists them. Drafted, not owner-approved: only steps of one bot with nothing visible between them, approvals never grouped, a closed line that tells the number of calls and any running or failed one without a false success, the same steps inside, and an opened group staying open as it grows; display only. Amends 0048 item 5. |
-| Tool steps in plain words | proposed | Asked for by the user on 2026-12-22 ([0081](docs/adr/0081-tool-steps-in-plain-words.md)): more descriptive tool steps, without who ran them and without internal commands shown as commands that were run. Drafted, not owner-approved: the phrases for computer and browser actions, a plain line when there is nothing more to read, and which steps still open; display only. Open: whether a step should name its node when a bot has several. Supersedes 0048 item 5 in part and amends 0073 item 4. Superseded in part by 0088 (proposed) for the AI's shell commands. |
-| Existing Composio connections | proposed | Directed by the owner on 2026-12-22 ([0091](docs/adr/0091-use-existing-composio-connections.md)): after a project key is entered, the project's existing connections show up by themselves, and the user picks one and gives it a label and bots without a new sign-in; a new connection is a separate action; several accounts are added one at a time; saved profiles get there as easily. Drafted, not owner-approved: the owner check with a "Composio User ID" asked for when needed, what is left out of the list, and no revoking, deleting, or reconnecting of such a connection by croffle. Amends 0070 items 6, 8, and 9. |
+| Grouped tool steps | proposed | Suggested by the user on 2026-12-22 ([0073](docs/adr/0073-grouped-tool-steps.md)): three or more tool calls grouped automatically, and a click that lists them. Drafted, not owner-approved: only steps of one bot with nothing visible between them, approvals never grouped, a closed line that tells the number of calls and any running or failed one without a false success, the same steps inside, and an opened group staying open as it grows; display only. Amends 0048 item 5. Superseded in part by 0096 (proposed): a count for every run, listed from the start; closed at first again by 0108 (proposed). |
+| Tool steps in plain words | proposed | Asked for by the user on 2026-12-22 ([0081](docs/adr/0081-tool-steps-in-plain-words.md)): more descriptive tool steps, without who ran them and without internal commands shown as commands that were run. Drafted, not owner-approved: the phrases for computer and browser actions, a plain line when there is nothing more to read, and which steps still open; display only. Open: whether a step should name its node when a bot has several. Supersedes 0048 item 5 in part and amends 0073 item 4. Superseded in part by 0088 (proposed) for the AI's shell commands. Amended by 0154 (proposed): a step with a picture can be opened. |
+| Tool calls always counted and listed | proposed | Asked for by the user on 2026-12-22 ([0096](docs/adr/0096-tool-calls-always-counted-and-listed.md)): three or more tool calls no longer hidden, their number always shown, and changing and reading memory easy to see among them. Drafted, not owner-approved: the count also above one or two calls, a list open from the start that the user may close and that stays as left while it grows, `/memory link` and `/doc context` shown too, and fixed words that never tell what was read or saved; display only, with how bots speak, approvals, and the quiet `/room call` unchanged. Open: whether very long runs need a limit. Supersedes 0073 items 1, 2, and 5 and 0067 item 6 in part and amends 0048 items 3 and 5. The list open from the start superseded by 0108 (proposed). |
+| Tool call lists closed until opened | proposed | Asked for by the user on 2026-12-22 ([0108](docs/adr/0108-tool-call-lists-closed-until-opened.md)): every list of tool calls closed by default, and one opened by hand closed again after leaving the chat and coming back. Drafted, not owner-approved: what counts as leaving, namely another or a new chat, the chat list on a narrow screen, Settings, and the app or tab in the background, but not losing only the focus; and the user's choice holding while the chat stays in view, continued from 0096. Display only. Supersedes 0096 item 2 and 0100 item 6 in part. That pictures of steps stay visible superseded by 0154 (proposed). |
+| AI screenshots inside their tool call | proposed | Directed by the user on 2026-12-24 ([0154](docs/adr/0154-ai-screenshots-inside-their-tool-call.md)): a screenshot the AI takes no longer shows openly in the chat, but inside the tooling once that is opened, even if it takes opening twice. Drafted, not owner-approved: a closed line in the approval card for an approved call, and pictures hidden again when a list or step is closed. Display only; who receives the pictures, how long a page keeps them, images in chat, and approvals unchanged. Supersedes 0086 item 10 and 0108 item 4 in part and amends 0081 items 3 and 4. |
+| Stop replies that run away with tool calls | proposed | Directed by the user on 2026-12-24 ([0156](docs/adr/0156-stop-replies-that-run-away-with-tool-calls.md)), after one reply made 138 `/run` calls in 24 seconds: stop runaway replies whatever the cause. Drafted: refuse excess calls without a tool event, end with `ai_failed` `runaway`, count refusals toward 200 attempts per reply, and exclude denials from faults. Limits and display timing superseded in part by 0158. Open: a way to continue a long reply that was ended. |
+| Tool call bursts and chat rendering | proposed | The user wants both excessive calls and chat stutter fixed ([0158](docs/adr/0158-tool-call-bursts-and-chat-rendering.md)). Drafted, not owner-approved: 8 calls at once across tools, one more every 2 seconds; end on the third refusal, fourth consecutive fault or 201st attempt. Render rows only in open lists and group consecutive live tool updates about every 200 ms without delaying urgent events. Open: the timing and limits, especially for legitimate quick batches. |
+| Show a screenshot the AI just took in the chat | proposed | Directed by the user on 2026-12-24 ([0157](docs/adr/0157-show-a-screenshot-the-ai-just-took-in-the-chat.md)), after a bot made 138 `/run` calls in 24 seconds, apparently to copy a screenshot off a node: a direct way to show one in the chat, and storing one they asked for is fine. Drafted, not owner-approved: `{"screenshot":n}` as an entry of `/images` with the number of 0148, only the newest picture of the same reply, no approval beyond taking it, the faults, and the guidance never to rebuild a picture or move large files in pieces. Every other screenshot stays live only. Whatever is visible on a shown one stays in the database and backups. Open: deleting chat images. Amends 0113 items 8 and 10, 0086 item 10, and a rejected alternative of 0148. |
+| Tool steps with their target and time | proposed | Directed by the owner on 2026-12-22 as a direction ([0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md)), after so much about tool calls was missing from the chat: compact rows that name the actual operation and target, a click for details with the time taken, and only a summary without original inputs and outputs in the shared log. Drafted, not owner-approved: the closed set of fields and their checks, the form of the label, `MCP tool failed` and `ok` as fixed results, the time as the difference of two event times, and nothing filled in for older calls. Open: whether site or service names can be kept out of the log, and a time for calls that waited for an approval. Supersedes 0062 item 8, 0067 item 5, 0079 item 6, 0081 items 1 to 3, and 0096 item 4 in part. |
+| Existing Composio connections | proposed | Directed by the owner on 2026-12-22 ([0091](docs/adr/0091-use-existing-composio-connections.md)): after a project key is entered, all of the project's existing connections show up by themselves, and the user picks one and gives it a label and bots without a new sign-in; a new connection is a separate action; several accounts are added one at a time; saved profiles get there as easily. Drafted, not owner-approved: the owner check with a "Composio User ID" asked for when needed, the reasons shown for connections that cannot be added, and no revoking, deleting, or reconnecting of such a connection by croffle. Amends 0070 items 6, 8, and 9. |
+| Composio For You connections | proposed | Directed by the owner on 2026-12-22 ([0094](docs/adr/0094-composio-for-you-connections.md)): the connections missing from croffle are the personal ones made on Composio's site, not a developer project's, and are to be offered beside the project flow. Drafted, not owner-approved: a user API key (`uak_…`) as the way in, a profile kind of its own with no exchange between the two, the choice of the organization, replacing a key only for the same person and organization, and the stored form. No migration. Open: what a first run with a real account shows, and a narrower key or one without Composio's CLI. Amends 0070 item 9 and 0091 items 2 and 4. |
+| Composio in the app window | proposed | Directed by the owner on 2026-12-22 ([0095](docs/adr/0095-composio-pages-from-the-app-window.md)): integrations work in the native shell, already installed ones included, instead of a message pointing to a web browser. Drafted, not owner-approved: the native command `open_composio` for Composio's two key pages and its sign-in links only, opening them in the system's browser on a click, and "Show link" to open an address by hand. Open: a run on each platform. MCP server sign-ins get commands of their own in 0134. Amends 0018 item 6 and 0070 items 6 and 9. |
+| Default model in Settings and for a new bot | proposed | Asked for by the user on 2026-12-22 ([0092](docs/adr/0092-default-model-in-settings-and-for-a-new-bot.md)): remove the "Connect AI" screen, offer setting the default in Settings when there is no model, and choose the model when creating a bot. Drafted, not owner-approved: the button under the message field, its wording, and showing it only when not even a fallback answers; the optional "AI account" and "Model" in "New bot", with nothing chosen at first; and the optional `ai` in `POST /api/bots`, stored together with the bot. No new engine-wide setting. Open: whether "New bot" should offer effort, Fast mode, or fallbacks. The button to a bot's page is superseded by 0137. |
+| Select a bot's default model in chat | proposed | Directed by the user on 2026-12-24 ([0137](docs/adr/0137-select-a-bots-default-model-in-chat.md)): a short "Select model" that opens the selection in the chat replaces the long "Set default model in Settings". Drafted, not owner-approved: the same at every width; the dialog with "AI account" and "Model", nothing chosen at first, and "Set default"; saving for all chats of the bot, also from a draft or for the one bot a group message addresses; and saved steps kept as fallbacks. No choice for a group and no API change. Supersedes 0092 items 1 and 2 in part and amends 0085 item 10. Its two fields and its way of saving are superseded by 0147. |
+| One model list, and a guarded default | proposed | The user agreed on 2026-12-24 to improvements proposed for "Select model" ([0147](docs/adr/0147-one-model-list-and-a-guarded-default.md)): a time limit and a retry when saving gets no answer, the saved result shown at once, a change on another device noticed, and every account's models in one list. Drafted, not owner-approved: the list's groups and order; a second body of `POST /api/ai/settings` with the order the user saw, merged by the engine and refused with `conflict` when that order changed or something already answers the bot; 12 seconds; and no automatic retry. "Model order" in Settings, "New bot", and `GET /api/ai` are unchanged, without a migration. Supersedes 0137 items 2 and 6 in part and amends 0034 item 5. |
 | Shell commands kept out of the shared log | proposed | Drafted after the owner said on 2026-12-22 that long commands are unreadable and asked whether secrets could be exposed ([0088](docs/adr/0088-shell-commands-kept-out-of-the-shared-log.md)); the owner has not approved the answer: a label and a fixed outcome instead of the command and output for the AI's `/run` without an approval, the command and output of older tool steps hidden as far as the app can match them, and old records neither rewritten nor deleted. Typed `/run`, approvals, file actions, and what the AI receives are unchanged. Open: whether the exact command should be readable on request, whether the AI's file actions follow, and whether old records can be deleted. Supersedes 0081 and 0046 in part. |
-| Connected apps | proposed | Directed by the owner on 2026-12-22 ([0077](docs/adr/0077-external-ai-apps-connect-to-a-bot.md)): AI apps outside croffle talk to a bot, sign in through OAuth instead of a pairing token, and use exactly one address, `/mcp`, with the bot chosen while approving; addresses per bot were declined. Drafted, not owner-approved: the permissions and tools, consent on a paired device, the external profile and shared notes as all an app can read, the isolated `ask`, items that wait for the user, limits, lifetimes, storage, and routes. Open: which permissions start on, whether a bot may see these messages in chat, badges, sharing existing documents, and several bots in one app. |
+| Connected apps | proposed | Directed by the owner on 2026-12-22 ([0077](docs/adr/0077-external-ai-apps-connect-to-a-bot.md)): AI apps outside croffle talk to a bot, sign in through OAuth instead of a pairing token, and use exactly one address, `/mcp`, with the bot chosen while approving; addresses per bot were declined. Drafted, not owner-approved: the permissions and tools, consent on a paired device, items that wait for the user, limits, lifetimes, storage, and routes; its isolated `ask` is superseded by 0098, and its external profile and shared notes by 0119. Open: which permissions start on, whether a bot may see these messages in chat, badges, and several bots in one app. |
+| Connected apps reading the bot's knowledge | proposed | Directed by the owner on 2026-12-22 ([0093](docs/adr/0093-connected-apps-read-the-bots-live-knowledge.md)): connected apps are for sharing information and knowledge, so the bot answers them from what it already knows instead of notes written again. Drafted, not owner-approved: `knowledge:read` carrying it and starting checked, MEMORY and current knowledge documents without SOUL, USER, tasks, skills, or anything archived, excerpts and limits, the check after an answer, turning it off for earlier connections (migration `0056`), and the labels. Open: keeping single documents out of reach. What `ask` gets is superseded by 0098, and published notes by 0119. |
+| Connected apps chatting with the bot | proposed | Directed by the owner on 2026-12-22 ([0098](docs/adr/0098-connected-apps-chat-with-the-bot.md)): an app talking to its bot gets exactly what an ordinary conversation gives, not a separate review or an answer from memory alone. Drafted, not owner-approved: one visible direct chat per connection, the consent of its own that starts unchecked (`enable_chat`), turning `questions:ask` off for earlier connections (migration `0058`), the form of the answer, stopping when access ends, and the labels. Open: marking an app's messages in the chat, whether automatic learning may take them for the user's, several chats per app, and a limit per connection. |
+| No profile or notes for connected apps in Settings | proposed | Asked for by the user on 2026-12-22 ([0112](docs/adr/0112-no-profile-or-notes-for-connected-apps-in-settings.md)): the part "Profile and published notes" goes from Settings. Drafted, not owner-approved: "Publish as note" and the address `/settings/bot-settings/<bot number>/profile` go with it. That the engine keeps both is superseded by 0119. Supersedes 0093 item 7 and 0077 item 5 in part. |
+| No separate profile or notes for connected apps | proposed | Directed by the user on 2026-12-22 ([0119](docs/adr/0119-no-separate-profile-or-notes-for-connected-apps.md)): the external profile and published notes go from the engine too, an app sees the bot's real name only, and published notes become the bot's documents. Drafted, not owner-approved: `get_profile` staying open to every connection with `name` as its only field, `documents` as the only result of `search_knowledge`, the operations gone without replacement, dropping stored profiles, and migration `0068`. Supersedes 0077, 0093, 0098, and 0112 in part. |
+| MCP servers called by a node | proposed | Asked for by the owner on 2026-12-22 ([0099](docs/adr/0099-mcp-servers-called-from-a-node.md)): choosing at registration whether the engine or a paired node calls an MCP server, so that stdio and local HTTP servers such as Figma's work. Drafted, not owner-approved: the separate scope `mcp` (offered by default since the next row; preselected at approval since the accepted [0143](docs/adr/0143-nodes-with-everything-on-by-default.md)); any loopback URL with that scope alone, other URLs and named stdio programs only from the operator's lists on the node; no fallback between engine and node; no OAuth through a node; `node_id`, the route for stdio names, the messages on the node link, limits, and labels. Open: whether loopback URLs should also need an entry on the node, and sign-ins or secrets kept by a node. Amends 0062 items 1, 2, 5, 6, and 7 and 0017 items 3 and 4. |
+| Bots chosen for each node | proposed | Suggested by the user on 2026-12-22 ([0117](docs/adr/0117-choose-which-bots-may-use-a-node.md)): choosing, for each node, the bots that may use it. Every bot as the default for a new node is decided since by the accepted [0143](docs/adr/0143-nodes-with-everything-on-by-default.md). Drafted, not approved: one choice for all scopes of a node, `bot_ids` beside the scopes (migration `0067`), where it is checked and the fault codes, devices and the desktop view not limited by it, and the labels. Open: scopes that differ per bot, showing a bot's nodes on its own page, and a note in handoffs to a bot with more access. Amends 0017 items 3 and 4, 0039, 0071 item 1, 0079, 0099 items 4 and 6, and 0104 item 2. |
+| Stdio servers entered in the app | proposed | Asked for by the owner on 2026-12-22 ([0102](docs/adr/0102-stdio-commands-entered-in-the-app.md)): entering a stdio MCP server directly in the app instead of an environment variable. Drafted, not owner-approved: `shell` as well as `mcp` for it, the forms and limits of a command, no secrets and no field for variables, a fixed `PATH`, approval in Manual for listing its tools too, the names set up on a node kept for nodes without `shell`, and `mcp` offered by default. Directed by the owner on 2026-12-22 after seeing the form: "Stdio" asks only for "Command" and "Arguments", with no choice of names set up on a node; those stay for saved entries and the API. Open: whether listing should ask each time, secrets kept by a node, and whether the VM image should offer `mcp`. Amends 0099 items 2, 3, 4, 6, and 7, 0062 items 1, 2, 5, and 9, 0053 item 1, 0017 item 4, 0022 item 4, and 0051 item 4. |
+| Images in chat | proposed | Directed by the owner on 2026-12-22 ([0113](docs/adr/0113-images-in-chat-in-both-directions.md)): sending images to the AI and the AI showing images, several at once in both directions. Drafted, not owner-approved: PNG and JPEG only, 1 to 6 per message with 4 MiB each and 8 MiB together, storage in PostgreSQL for as long as the chat, only a count in events, the upload before sending with IDs for one device and 10 minutes, the agent's `/images` with public `https` addresses fetched by the engine under "Commands and files", and app chats only. Open: the limits for phone photos, removing metadata such as a location, deleting images, an approval category of its own, and what the real CLIs do. |
+| Asking | proposed | Agreed by the user as a design on 2026-12-22 ([0116](docs/adr/0116-the-ai-asks-the-user-with-ask.md)): `/ask` with 17 input types and six presentations, a delegated answer apart from a skipped one, asking apart from approval and never for secrets, what happens to a waiting question, plain text in Discord and Slack, a badge and a notification, remembering only by choice, and three modes per bot with Balanced as the default. Drafted, not agreed one by one: routes, events, and field names, every limit including the 15 minutes, files only as text (text, CSV, and Excel `.xlsx` turned into CSV in the page), a typed place instead of the device's position, storage, and wording. Open: seeing remembered answers and deleting a single one, the mode in `/manage`, a separate notification switch, buttons in Discord and Slack, and what the real CLIs do. The hosted gateway has to accept `answer_needed`. Amends 0107, 0104, 0065, and 0037 in part. |
+| Server choice in the iOS and macOS app | proposed | Approved by the owner as a direction on 2026-12-22 ([0114](docs/adr/0114-choose-the-server-in-the-iphone-and-mac-app.md)): entering the server's address in the app on first use, checking it before pairing, changing it under Settings → Server, credentials kept apart per server, correcting the address when the server cannot be reached, and HTTPS for ordinary domain names. Drafted, not owner-approved: the setup screen inside the app, its native commands and who may call them, what is checked, when the address is saved, the 12 seconds, what happens to notifications, and leaving the other platforms as they are. Open: Linux, Windows, and Android, and a list of servers with a way to forget one. Amends 0018 item 6, 0026 item 1, and 0107. |
+| Pairing with the server address | proposed | Directed by the owner on 2026-12-24 ([0152](docs/adr/0152-pair-with-the-server-address.md)): no token step after the server's address in the iPhone and Mac app, but one screen with one address field. Drafted, not agreed one by one: the full pairing link pairs and the address alone works only where the app is already paired, what is refused, handing the link to that server's page once, saving a new server only once the app is paired with it, the two fixed codes with which the page returns to the screen, and leaving browsers and the other platforms as they are. Pairing, its links, and consent before a key is replaced are unchanged. Amends 0114 items 3, 5, 6, and 8 to 10. |
+| Opening the app without a loading screen | proposed | Requested on 2026-12-23 ([0124](docs/adr/0124-open-the-saved-server-directly.md)). Drafted: open the saved origin directly on iPhone and Mac unless overridden at run time, keep the 12-second limit, and show a thin progress strip while the web app starts. Amends 0114 items 2 and 4 for saved launches only. |
+| Desktop menu and linked node | proposed | Asked for by the user on 2026-12-24 ([0138](docs/adr/0138-desktop-menu-and-linked-node.md)). The same day the owner, shown a summary, gave the go-ahead for stages 1 and 2: the resident Mac and Windows app and a linked node, then with files only and no bot preselected. Those defaults, the separate window, and stage 3 are superseded by the accepted [0143](docs/adr/0143-nodes-with-everything-on-by-default.md), and the choice of a folder by the proposed [0146](docs/adr/0146-desktop-node-uses-the-home-folder-and-the-web-ui.md). Drafted, not ruled on one by one: states and wording, the node's key in the OS credential store (on a Mac in a private file since the proposed [0150](docs/adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md)), the routes and migration `0077`, when the home folder is refused, what file actions leave out in it, the operating system's confirmation, and what a failed setup does. Open: who signs and publishes the builds, whether Browser should come with what it needs, and runs on a real Mac and Windows computer. |
+| Home folder and web dialog for the desktop node | proposed | Directed by the owner on 2026-12-24 ([0146](docs/adr/0146-desktop-node-uses-the-home-folder-and-the-web-ui.md)): no setting for a working folder, and a screen that matches the existing design system. The owner asked whether the web app could show it. Drafted, not agreed one by one: that dialog in the web app, its commands to the app, the operating system's confirmation before every start, change, and cancelled setup, the one review for a node set up with another folder, what happens when the home folder cannot be used, and the "All" list for its bots. Supersedes 0143 items 2 and 3, 0138 items 2 and 5, and a point of 0145 in part; amends 0018 item 6. |
+| Desktop node starts again with the app | proposed | Directed by the user on 2026-12-24 ([0149](docs/adr/0149-desktop-node-starts-again-with-the-app.md)): once turned on, the node starts by itself when the app is opened; once turned off, it stays off until turned on again. Drafted, not agreed one by one: what counts as on and off, no question at an automatic start, one attempt per start of the app, nodes set up before this staying off, the choice kept with the node's key, and an error when "Stop node" cannot be remembered. No start at login. Supersedes 0138 items 1 and 7, 0143 item 1, and 0146 item 3 in part. |
+| Screen set up with the node on a Mac | proposed | Directed by the user on 2026-12-24 ([0153](docs/adr/0153-set-up-the-screen-with-the-node-on-a-mac.md)): a fix for bots that can list windows but not take a picture of the screen, and guidance through screen capture and Computer Use when the node is first set up. Drafted, not agreed one by one: one section in the existing dialog, separate states for croffle and Cua Driver, checks that ask for nothing, a confirmation before macOS is asked or the driver opened, Cua's own page for getting or updating the driver, the node starting regardless, what a failed picture tells the bot, and limits in pixels. Open: whether the desktop app should bring Cua Driver along. Amends 0051 item 9, 0146 items 2 and 3, and points of 0058 and 0149. |
+| Mac app without the Keychain, and saved view settings | proposed | Directed by the owner on 2026-12-24 ([0150](docs/adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md)): no Keychain access at all in the Mac app, not even to move or delete old entries; private files (`0700`, `0600`) instead, with the risk from other programs of the same account explained; pairing and node set up again by hand; and UI settings that are no longer reset when the app is closed. Drafted, not agreed one by one: paths and checks, the App Group file for the preview key, which three settings are kept, per server, in the Mac and Windows apps, and the two commands. Open: the same settings on iPhone and Linux. Supersedes 0007, 0018 item 4, 0114 item 8, 0121 item 2, 0130 item 5, and 0138 item 5 in part, on macOS only; amends 0033, 0043, and 0103. |
+| Finding service tools before the browser | proposed | Reported by the user on 2026-12-22 and approved as a fix ([0111](docs/adr/0111-find-service-tools-by-query-before-the-browser.md)): a bot asked for GitHub pull requests should use its service's tools first and not read page after page of them. Drafted, not approved one by one: service names in every normal turn, the exceptions for browser and screen, `query` with at most 5 matches, reading limits, a cache for one turn, an approval per page for a server entered as a command, and Composio's tool catalog with a few general words. Open: whether the limits fit real servers, whether the data notice should name the search words, and a cache for servers a node calls. Amends 0062 item 8, 0070 items 8 and 9, and 0100 item 1. |
+| The AI using every feature | proposed | Directed by the owner on 2026-12-22 ([0104](docs/adr/0104-the-ai-manages-croffle-itself.md)): the AI has to be able to use every feature of croffle directly, such as registering MCP servers and setting up Slack and Discord. Drafted, not owner-approved: reading that as a rule for later features too (a new user feature is complete only when the AI can use it, or its record says which step stays with a person), the single `/manage` with fixed operations, an approval on a paired device for every request, reads and Auto included, credentials typed only in the approval card, what stays with a person, the event log holding only the operation's name, and `local` for the app on the approving device. Open: harmless reads or easily undone changes without asking, approving several steps together, more than one tap for serious ones, and showing an answer before the AI gets it. Supersedes 0074 items 6 and 7, 0099 item 6, and 0102 item 8 in part. |
+| Permission to manage croffle | proposed | Directed by the owner on 2026-12-22 ([0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md)): using `/manage` becomes a permission setting, since it should not be open to anyone. Drafted, not owner-approved: one switch per bot, "Manage croffle", off by default for existing bots too; the approval of every request staying as it is; only for the user's own messages in the app, never for connected apps, other bots, or schedules; any active paired device may change it and the AI never; waiting requests ended for good when it is turned off; `bot.<id>.permissions` and `GET`/`POST /api/ai/permissions`. Open: off by default for existing bots, permissions for single areas, and which devices may change it. Amends 0104 items 1, 3, 4, and 10, 0098 item 1, and 0053 item 7. |
+| One "All" checkbox for bot access | proposed | Directed by the user on 2026-12-24 ([0145](docs/adr/0145-one-all-checkbox-for-bot-access.md)): no confirmation when all bots get access, and checkboxes with one "All" instead of the buttons "Selected bots" and "All bots". Drafted, not agreed one by one: the same list for connected accounts and nodes, what clearing "All" or one bot does, every bot checked not being "All", and the way around the limit of 128 bots. Supersedes 0062 item 10, 0070 item 3, and 0117 item 6 in part. |
 | Details of integration providers | open | [0070](docs/adr/0070-optional-integration-providers.md) is accepted; its drafted details and open questions are not settled: an approval category of their own for integration calls, Manual by default for writes; an account chosen for a schedule; and what the check with real accounts shows. Importing accounts that already exist in a Composio project is drafted in [0091](docs/adr/0091-use-existing-composio-connections.md) (proposed). |
 | AI delta retention | open | Every coalesced `ai_delta` event stays in the append-only log; retention or compaction is not decided ([0003](docs/adr/0003-transport-and-wire-format.md), [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md)). |
 
@@ -1820,7 +2999,8 @@ These items are not decided. Do not treat any of them as a requirement.
 
 - **Backups.** Backing up engine data and VMs is the OLLO platform's concern,
   not croffle's.
-- **Multi-user or multi-tenant engines.** One engine serves one user.
+- **Multi-user or multi-tenant engines.** One owner per engine. A room
+  invitation does not make someone another user of the host engine.
 - **Relay tunnels.** The engine is reached directly through its exposed port.
 
 ## Glossary
@@ -1834,12 +3014,25 @@ These items are not decided. Do not treat any of them as a requirement.
   by the operator, acting as the OS user that runs it. Its **node name**
   is the one the user gave it, else its host name; the app calls it
   "Unnamed node" when it has neither, and only its number selects it.
+- **bot access** (of a node): Which bots may use a node: every bot, later
+  ones included (the default), chosen bots, or none. It is stored with the
+  grant and holds for all of the node's scopes. It limits bots, not
+  devices, and is no sandbox
+  ([0117](docs/adr/0117-choose-which-bots-may-use-a-node.md), proposed).
+- **linked node**: The one node that a device's own Mac or Windows app runs on
+  the same computer, recorded by the engine as that device's. It has its own
+  key and grant and is removed when the device is revoked; the link gives no
+  rights. A node paired by hand is never one
+  ([0138](docs/adr/0138-desktop-menu-and-linked-node.md), proposed).
 - **scope**: A capability granted to one node: `shell`, `files`,
-  `screen`, or `browser`. A node can use only scopes that are both granted
+  `screen`, `browser`, or `mcp`. A node can use only scopes that are both granted
   in the engine and offered in its own configuration (its **effective**
   scopes). A **pending** node has no granted scopes yet.
-- **browser node**: A node that offers the `browser` scope, normally the
-  Compose service `browser`, which offers nothing else
+- **default browser**: The Compose service `browser`, where each bot has a
+  browser of its own without a node or device; the engine reaches it over a
+  private Unix socket. It is not a **node**: nothing is paired or granted.
+  A node with the `browser` scope, which needs agent-browser and Chrome or
+  Chromium installed, is a separate choice, never a stand-in
   ([0079](docs/adr/0079-browser-for-bots-on-a-node.md), proposed).
 - **browser control**: Who acts in a bot's browser: the bot, or the one
   viewer that took control. The engine enforces it, unlike **takeover** of
@@ -1849,6 +3042,16 @@ These items are not decided. Do not treat any of them as a requirement.
   commands and below which its file access is confined.
 - **bot**: An agent configured in the engine, with its own chats,
   memory, routines, and its own ordered AI steps (accounts and models).
+- **People profile**: The owner's account for shared rooms, one ID and
+  display name per participating engine. Not the private USER document, a
+  credential, or an AI account.
+- **shared room**: A conversation between two to eight owners, hosted on
+  its creator's engine. Each owner joins from their own engine and may
+  include one bot. The audience is fixed at start; targeting a bot never
+  makes a post private. Not a local **group chat** or a channel.
+- **private inbox**: Follow-ups for a shared room bot's owner, on that
+  owner's paired devices only. The requester confirms an offer in the
+  room before the request reaches the inbox.
 - **chat**: One conversation, stored as one engine session with its own
   history and reply queue (not the planned node **session** below). A
   **direct chat** belongs to one bot, which may have any number; its
@@ -1876,13 +3079,14 @@ These items are not decided. Do not treat any of them as a requirement.
   proposed).
 - **chat folder**: An optional folder in "Chats", one level deep, that
   holds chats of any bots and changes nothing about them.
-  **Archiving** a chat (its archive icon) or a folder only hides it, a
-  folder with its chats, until it is restored in Settings → Other →
+  **Archiving** a chat (its archive icon or actions) or a folder only hides
+  it, a folder with its chats, until it is restored in Settings → Other →
   Archived chats; nothing is deleted. **Organize** files related loose
-  chats into folders by their titles, or by the shown excerpt of a chat
-  still titled "New chat", only when asked
+  chats into folders by their titles, bots, and short excerpts of the user's
+  messages, only when asked
   ([0057](docs/adr/0057-archived-chats-in-settings.md),
   [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md),
+  [0155](docs/adr/0155-organize-with-bounded-chat-context.md),
   proposed).
 - **helper model**: The one account and model of the engine that names
   new chats and runs Organize. It belongs to no bot, has no tools, and
@@ -1903,6 +3107,10 @@ These items are not decided. Do not treat any of them as a requirement.
   the message field and runs that conversation's messages on that
   account alone, on one device only
   ([0040](docs/adr/0040-account-and-model-for-this-chat.md), proposed).
+  Only direct chats have one, also for effort and Fast mode; a bot in a
+  group chat always answers with its own saved steps
+  ([0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md),
+  proposed).
 - **model list**: What one signed-in account's CLI reports through
   `POST /api/ai/models`: model IDs and names, their effort levels and
   Fast mode, and the CLI's default; croffle ships no list of its own
@@ -1927,10 +3135,14 @@ These items are not decided. Do not treat any of them as a requirement.
   stores only its metadata; the login itself lives in the account's
   **profile directory**, a randomly named `0700` directory on the AI
   volume that the CLI uses as `CODEX_HOME` or `CLAUDE_CONFIG_DIR`.
-- **Connect AI**: The chat card, shown while a bot has no signed-in
-  account of its provider, that lets you choose a signed-in account for
-  the bot or create and sign in a new AI account with one tap (M7,
-  order in [0032](docs/adr/0032-at-a-glance-ui-and-first-view-review.md)).
+- **default model**: What answers a bot unless a chat picks something
+  else: the bot's own **model order**, set in Settings → Bot settings or,
+  its first step, when the bot is created or with "Select model" in a chat
+  while nothing answers the bot. Not a setting for the whole engine. It
+  replaced the "Connect AI" card of M7
+  ([0092](docs/adr/0092-default-model-in-settings-and-for-a-new-bot.md),
+  [0137](docs/adr/0137-select-a-bots-default-model-in-chat.md), both
+  proposed).
 - **first-view review**: Looking at the final rendered screens of a UI
   change without explanation and checking that its purpose and state,
   next action, result and scope, and alternatives are clear; required
@@ -1953,6 +3165,10 @@ These items are not decided. Do not treat any of them as a requirement.
   shows a turn that called tools or took in steering as several
   messages with its tool steps or the steering message between them;
   it is still one turn.
+- **runaway**: How a turn ends that made too many tool calls: too many at
+  once and going on after refusals, too many failures in a row, or too many
+  in all ([0156](docs/adr/0156-stop-replies-that-run-away-with-tool-calls.md)
+  and [0158](docs/adr/0158-tool-call-bursts-and-chat-rendering.md), proposed).
 - **AI boundary**: An `ai_boundary` event of a turn, written just
   before a tool call runs; its text is the decimal UTF-16 offset in the
   complete reply where the text after the call begins. It counts only
@@ -1960,19 +3176,28 @@ These items are not decided. Do not treat any of them as a requirement.
   ([0048](docs/adr/0048-replies-split-at-tool-calls-and-compact-tool-steps.md),
   proposed).
 - **tool step**: One AI tool call shown in chat as a single line naming
-  the action in progress or done; it opens only when there is more to
-  read
-  ([0048](docs/adr/0048-replies-split-at-tool-calls-and-compact-tool-steps.md)
-  and [0081](docs/adr/0081-tool-steps-in-plain-words.md), proposed).
-- **tool step group**: Three or more tool steps of one bot in a row,
-  shown in chat as one closed line that opens to those steps. A view
-  only; nothing in the log marks it
-  ([0073](docs/adr/0073-grouped-tool-steps.md), proposed).
+  the action in progress or done and, where the log has it, its target; it
+  opens only when there is more to read, such as the time it took
+  ([0048](docs/adr/0048-replies-split-at-tool-calls-and-compact-tool-steps.md),
+  [0081](docs/adr/0081-tool-steps-in-plain-words.md), and
+  [0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md),
+  proposed).
+- **tool step group**: One or more tool steps of one bot in a row, shown
+  in chat below a line with their number, in a list that is closed until
+  the user opens it and again on return to the chat. A view only; nothing
+  in the log marks it
+  ([0073](docs/adr/0073-grouped-tool-steps.md),
+  [0096](docs/adr/0096-tool-calls-always-counted-and-listed.md), and
+  [0108](docs/adr/0108-tool-call-lists-closed-until-opened.md),
+  proposed).
 - **memory step**: An agent `/doc` `read`, `edit`, or `link` of its
   bot's own SOUL or MEMORY or the shared USER, logged as `ai_tool`
-  `/memory <op>`; like `/doc context`, the chat shows it only when it
-  fails or its turn ends before a result. Not a separate tool
+  `/memory <op>` with the kind of memory; like `/doc context`, the chat
+  shows and counts it as a tool step, without what was read or saved. Not
+  a separate tool
   ([0067](docs/adr/0067-natural-replies-and-quiet-memory-steps.md),
+  [0096](docs/adr/0096-tool-calls-always-counted-and-listed.md), and
+  [0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md),
   proposed).
 - **automatic turn**: A turn no user message started: a scheduled
   prompt, a check-back, a bot message, an assignment, or a report. It
@@ -1996,7 +3221,8 @@ These items are not decided. Do not treat any of them as a requirement.
   against a fixed registry; each change is a `settings_changed` event.
 - **session**: A per-bot workspace on a node. One node can hold sessions for
   several bots, each with its own browser or screen state. Implemented
-  only for browsers, one persistent profile per node and bot
+  only for browsers, one persistent profile per bot on each node and in the
+  **default browser**
   ([0079](docs/adr/0079-browser-for-bots-on-a-node.md), proposed); every
   bot still shares the same nodes, grants, and desktop screens.
 - **pairing**: Joining a device or node to an engine with a pairing link
@@ -2022,11 +3248,40 @@ These items are not decided. Do not treat any of them as a requirement.
   since [0053](docs/adr/0053-approval-settings-per-bot.md) (proposed)
   made only for a category the bot's approval settings, or the
   fallback mode, set to manual.
+- **asking**: A bot putting questions to the user on a card in the chat with
+  `/ask` and waiting for the answer within its turn
+  ([0116](docs/adr/0116-the-ai-asks-the-user-with-ask.md), proposed). Not an
+  **approval**: an answer is information and allows nothing. Not the
+  permission `questions:ask` of connected apps, which lets an app write to a
+  bot.
+- **asking mode**: How often a bot asks: `autonomous`, `balanced` (the
+  default), or `collaborative`. It guides the model and is separate from the
+  **approval settings** (0116, proposed).
+- **remembered answer**: An answer to a question card that the user marked to be
+  kept for that bot's direct chats. Not **MEMORY** and not **automatic
+  learning** (0116, proposed).
 - **approval settings**: A bot's own `auto` or `manual` choice for each
-  of seven categories (commands and files, Computer use, channel
-  messages, SOUL changes, skills, schedules, bot handoffs), set in
-  Settings → Bot settings
-  ([0053](docs/adr/0053-approval-settings-per-bot.md), proposed).
+  of nine categories (commands and files, MCP tools, MCP setup, Computer
+  use, channel messages, SOUL changes, skills, schedules, bot handoffs),
+  set in Settings → Bot settings
+  ([0053](docs/adr/0053-approval-settings-per-bot.md) and
+  [0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
+  proposed).
+- **management request**: One `/manage` request with which the AI uses a
+  feature of the app itself, such as adding an MCP server. The bot needs the
+  **manage permission** for it. It always waits
+  for an approval on an active paired device, whatever the **approval
+  settings** say (except some about MCP servers with "MCP setup" on Auto,
+  [0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
+  proposed), runs once with that device's rights, and has secrets typed
+  only in its approval card
+  ([0104](docs/adr/0104-the-ai-manages-croffle-itself.md), proposed).
+- **manage permission**: A bot's own switch "Manage croffle", off by
+  default, that decides whether it may make a **management request** at all.
+  It is not an approval and not one of the **approval settings**. Only a
+  paired device changes it, in Settings → Bot settings → the bot →
+  "Access"
+  ([0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md), proposed).
 - **approval mode**: The engine-wide `CROFFLE_APPROVAL_MODE`, since
   [0053](docs/adr/0053-approval-settings-per-bot.md) only the fallback
   for bots without approval settings: `auto`
@@ -2046,38 +3301,53 @@ These items are not decided. Do not treat any of them as a requirement.
   Driver, and since the proposed
   [0058](docs/adr/0058-ai-screen-observation-through-cua-driver.md) the
   agent also sees the screen through it (**screen observation**).
-- **MCP server**: A remote Model Context Protocol endpoint registered
+- **MCP server**: A Model Context Protocol endpoint registered
   under Settings → Connections → MCP servers and **assigned** to chosen
   bots, to all bots (including later ones), or to none; the agent of an
-  assigned bot reaches it only through its `/mcp` action, over
-  Streamable HTTP from the engine
-  ([0062](docs/adr/0062-mcp-servers-assigned-to-bots.md), proposed).
+  assigned bot reaches it only through its `/mcp` action. The engine calls
+  it over Streamable HTTP
+  ([0062](docs/adr/0062-mcp-servers-assigned-to-bots.md), proposed), or one
+  chosen **node** does, over HTTP or stdio
+  ([0099](docs/adr/0099-mcp-servers-called-from-a-node.md), proposed); a
+  stdio server is a command entered in the app
+  ([0102](docs/adr/0102-stdio-commands-entered-in-the-app.md), proposed) or,
+  in saved entries and the API, a name set up on the node.
   Not the node's own MCP server of **Computer Use**.
 - **MCP sign-in**: An optional OAuth sign-in of one **MCP server**,
-  started from Settings and shared by every bot the server is assigned
-  to; its tokens live only encrypted on the `ai-profiles` volume under
+  started from Settings or by approving a bot's **management request**, in
+  a browser or the **native shell**, and shared by every bot the server is
+  assigned to; its tokens live only encrypted on the `ai-profiles` volume under
   the **engine secret key**, never in PostgreSQL. **Disconnect** forgets
   it on the engine and makes the server anonymous again
   ([0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md), proposed).
 - **connected app**: An AI app outside croffle that signed in through
   OAuth at the engine's own MCP address, `/mcp`, and may talk to the one
   bot the user picked while approving it. It is no **device** and no
-  **MCP server**: it sees only the bot's **external profile**, **shared
-  notes** if permitted, and what was exchanged over its own connection
+  **MCP server**: itself it reads only the bot's name, if
+  permitted the bot's current MEMORY and knowledge **documents**,
+  and what was exchanged over its own connection. If
+  allowed to chat, it talks to the bot in one direct chat of its own, as
+  the user does, and can have it use everything it has
   ([0077](docs/adr/0077-external-ai-apps-connect-to-a-bot.md),
+  [0093](docs/adr/0093-connected-apps-read-the-bots-live-knowledge.md),
+  [0098](docs/adr/0098-connected-apps-chat-with-the-bot.md),
+  [0119](docs/adr/0119-no-separate-profile-or-notes-for-connected-apps.md),
   proposed).
-- **external profile**: The name, description, and capabilities of a bot
-  written by the user for **connected apps**; not its SOUL.
-- **shared note**: A note the user wrote or published for the
-  **connected apps** of one bot; not a **document**, and not given to the
-  bot in its chats.
 - **integration provider**: An optional outside service, for now only
   Composio, that gives bots access to apps. It can have several
-  **provider profiles** (Composio projects, each with its API key), and
-  each profile several **connected accounts**, also of the same app; each
+  **provider profiles** (each with its API key: a Composio project, or one
+  person's **Composio For You**; the app lists them as "Providers"), and
+  each profile several **connected accounts** ("App accounts" in the
+  app), also of the same app; each
   account is its own `/mcp` target, assigned to bots separately
   ([0070](docs/adr/0070-optional-integration-providers.md)). Not an
   **MCP server** registered by URL.
+- **Composio For You**: Composio's place for the connections a person made
+  for their own use, kept in their organization's one consumer project and
+  opened with that person's **user API key** (`uak_…`). Not a **developer
+  project**, which holds the connections of an application's users and is
+  opened with a **project API key** (`ak_…`)
+  ([0094](docs/adr/0094-composio-for-you-connections.md), proposed).
 - **account choice**: The user's answer to which **connected account** a
   bot uses for one app in one turn, asked by a card in the chat when
   several fit. It is not an approval of what the bot does with it
@@ -2091,10 +3361,31 @@ These items are not decided. Do not treat any of them as a requirement.
   outgoing webhook, set up under Settings → Connections → Channels. It
   has one **owner bot** ("Answering bot" in the app), which alone receives
   and answers its events and can be changed, except for an outgoing
-  webhook; other bots use it only through a **grant** (send, react, read)
-  ([0076](docs/adr/0076-channel-connections-owned-by-one-bot.md) and
+  webhook; other bots use it only through a **grant** (send, react, read,
+  history)
+  ([0076](docs/adr/0076-channel-connections-owned-by-one-bot.md),
   [0089](docs/adr/0089-change-the-answering-bot-and-opt-in-memory-in-channels.md),
+  and [0115](docs/adr/0115-read-older-discord-and-slack-messages.md),
   proposed). Separate from the **linked rooms** of M5.
+- **sender ID** (channels): The Discord or Slack user ID of whoever wrote a
+  message, given to the AI as context and named in notes about that person.
+  It says which platform account wrote, not who that is; the AI judges that.
+  It replaces the former linked account
+  ([0144](docs/adr/0144-discord-learning-without-account-linking.md),
+  proposed).
+- **Discord turn**: A person's message in Discord together with the answer of
+  the bot that was posted, noted in `croffle.discord_turns` so that
+  **automatic learning** can read it (0144, proposed).
+- **ambient message** (channels): A message in an allowed channel that
+  starts no answer, such as an alert of another bot, kept for a set time
+  as untrusted context for later answers there (0097, proposed).
+- **platform history** (channels): The messages Discord or Slack itself still
+  has of a channel, thread, or direct conversation, also from before the
+  **channel connection**. The AI reads it on demand and only where allowed,
+  unlike the messages croffle received and kept (0115, proposed). This uses
+  the distinct `history` permission; managed `recent` searches and pages only
+  messages still stored by croffle, without a grant for the current
+  answering bot alone (0128, proposed).
 - **follow-up** (channels): A message that a channel connection answers
   without a new mention or keyword because its bot is already taking part
   in that thread or channel, for a set time.
@@ -2109,9 +3400,13 @@ These items are not decided. Do not treat any of them as a requirement.
 - **channel-only chat**: A chat the engine made for a conversation of a
   **channel connection**, in which the user never wrote. It is kept for
   context but not listed in the app (0087, proposed).
-- **channel tools**: `/say`, `/react`, and `/recent`, which only the AI
-  agent calls during a turn (through its `croffle` tool or the `croffle
-  channel` helper command), never a user (M6).
+- **channel tools**: managed `/discord` and `/slack` actions such as
+  `recent`, which only the AI agent calls during a turn through its
+  `croffle` tool or the `croffle channel` helper command, never a user.
+  Managed `recent` reads stored messages for the connection's current
+  answering bot only, without a grant; platform history uses `history`.
+  The legacy `/recent` helper is unchanged
+  (M6; proposed [0128](docs/adr/0128-answering-bot-reads-stored-channel-messages.md)).
 - **sponsoring device**: The active paired device named by
   `CROFFLE_CHANNEL_DEVICE` that channel events are attributed to; channels
   stop accepting and sending while it is not active.
@@ -2127,6 +3422,10 @@ These items are not decided. Do not treat any of them as a requirement.
   with the approving device and ends with that
   device's revocation
   ([0044](docs/adr/0044-scheduled-reminders-and-prompts.md), proposed).
+- **cron expression**: Five fields (minute, hour, day of month, month, day
+  of week) that say when a schedule with `repeat` `cron` runs, in the
+  schedule's time zone. It sets times only and never runs a command
+  ([0120](docs/adr/0120-cron-expressions-for-schedules.md), proposed).
 - **handoff**: A one-way message (`send`) or a delegation (`delegate`,
   1 to 4 jobs) from one bot's chat to other bots with `/bots`; each job
   is a turn in the target's primary chat on a brief, and a delegation
@@ -2150,46 +3449,59 @@ These items are not decided. Do not treat any of them as a requirement.
   facts the user stated about themselves (name, how to be addressed,
   general communication preferences) as third-person facts; content
   only, given to every bot in direct chats, and to a bot's answers in
-  Discord and Slack only where the user turned that on, never to group
-  chats as context (their agent may still read or edit it on request) or
-  to automatic learning
+  Discord and Slack unless turned off or narrowed to chosen people,
+  never to group chats as context (their agent may still read or edit it
+  on request) or to automatic learning
   ([0060](docs/adr/0060-one-user-profile-shared-by-every-bot.md),
   [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md),
   [0089](docs/adr/0089-change-the-answering-bot-and-opt-in-memory-in-channels.md),
+  [0097](docs/adr/0097-open-defaults-and-live-context-in-channels.md),
   proposed).
 - **MEMORY**: The document that holds a bot's confirmed work, facts, and
-  decisions in short lines and points to other documents for detail;
+  decisions, and what people in Discord told it about themselves, in short
+  lines and points to other documents for detail;
   loaded into every new AI session and kept short by the agent, Capture,
   and Consolidation.
 - **Capture**: A separate, one-shot run of a bot's own AI, without tools,
-  that proposes facts from recent direct chats; the engine checks them and
+  that proposes facts from recent direct chats and **Discord turns**; the
+  engine checks them and
   files them in MEMORY or topic documents. Called **idle review** before
   the proposed
-  [0090](docs/adr/0090-capture-consolidation-and-skill-learning.md), as
-  still in `CROFFLE_IDLE_REVIEW`.
+  [0090](docs/adr/0090-capture-consolidation-and-skill-learning.md).
 - **topic document**: A document that the engine made for one subject, with
   `metadata` `{"kind":"topic","learned":true}` (0090, proposed).
 - **Consolidation**: The engine's own tidying of MEMORY and topic
   documents, without a model: archiving replaced and expired notes,
   dropping repeats, and making room (0090, proposed).
-- **Skill Learning**: An optional, separate run of a bot's own AI that
-  drafts a disabled **skill** from finished work in a chat, or improves
-  such a draft (0090, proposed).
+- **Skill Learning**: A separate run of a bot's own AI that writes a
+  **skill** from finished work in a chat, or improves its own draft (0090,
+  proposed). A new one may become active by itself (0109, proposed).
+- **automatic learning**: Capture, Consolidation, and Skill Learning
+  together; on by default and set per bot
+  ([0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md),
+  proposed).
 - **chat notes**: One short text kept for a single direct chat with
   `/thread`, never loaded elsewhere; not a document, and not **MEMORY**
   (0090, proposed).
 - **memory skill**: The fixed, read-only instructions bundled in the
   engine that every chat turn gives the AI outside the user's message,
   explaining how to use `/doc` as its memory and, since 0039, the other
-  agent tools; not a document
+  agent tools, since 0135 only in short, with the details in **built-in
+  guides**; not a document
   ([0038](docs/adr/0038-built-in-memory-skill.md), proposed).
+- **built-in guide**: A fixed, read-only text of the engine on one feature,
+  such as `browser` or `manage`, which the agent reads by name with
+  `/skill` when it needs it. It grants nothing and is neither a document nor
+  a **skill** of a bot
+  ([0135](docs/adr/0135-built-in-guides-read-when-needed.md), proposed).
 - **task**: A document of a bot with `metadata.kind` `task`, a state
   (`pending`, `in_progress`, `done`), and a priority, kept by the agent
   with `/task`; a list entry, not a reminder
   ([0039](docs/adr/0039-agent-history-task-skill-and-node-tools.md),
   proposed).
 - **skill**: A document of a bot with `metadata.kind` `skill` holding a
-  procedure, drafted by the agent with `/skill`; only an enabled version
+  procedure, drafted by the agent with `/skill` or written by **Skill
+  Learning**; only an enabled version
   (approved by the user in manual mode) is **active**, and only active
   skills are listed to the model. Not to be confused with the built-in
   memory skill
@@ -2197,7 +3509,9 @@ These items are not decided. Do not treat any of them as a requirement.
   proposed).
 - **engine secret key**: The one key, known only to the engine, from
   which it derives the keys that encrypt MCP sign-ins, integration API
-  keys, and the secrets of channel connections. It is
+  keys, the secrets of channel connections, Apple send tokens and preview
+  keys, and Web Push subscriptions. Separate derivations give the Web
+  Push signing key and guest credentials for shared rooms. It is
   `CROFFLE_SECRET_KEY` or, without that, a key the engine generated and
   keeps in `engine.key` outside the AI home
   ([0078](docs/adr/0078-one-engine-secret-key.md), proposed). Not the
@@ -2206,27 +3520,72 @@ These items are not decided. Do not treat any of them as a requirement.
   engine. Caddy sends it with each request to prove that the forwarded
   client address came from Caddy.
 - **OLLO**: The commercial cloud brand that sells VMs running the OLLO VM
-  image (engine and node preinstalled).
+  image (engine and node preinstalled). Not involved in notifications.
+- **notification gateway**: A separate hosted service that forwards generic
+  alerts and, when a key is available, encrypted previews through Apple push
+  for iPhone and Mac apps. It has no accounts, sees no chat content and must match in the
+  engine and app build ([0107](docs/adr/0107-phone-notifications-without-an-account.md)
+  and [0130](docs/adr/0130-notification-previews-and-opening-the-chat.md),
+  proposed). It is not part of this repository.
+- **notification binding**: A random, non-secret value identifying a pairing
+  for notification clicks. It grants no access.
+- **preview key**: A random secret shared by the paired engine, Apple app
+  and its extension, not the gateway. Protects the preview and chat
+  destination. Not the device key or the **send token**.
+- **Web Push**: Browser alerts sent by the engine to the browser's push
+  service, encrypted for its subscription and signed by the engine with
+  VAPID, without the **notification gateway**
+  ([0127](docs/adr/0127-notifications-on-mac-iphone-and-web.md), proposed).
+- **send token**: What the engine needs to send Apple alerts to
+  one device. The **notification gateway** issues it after the app's proof;
+  it contains the device's push token, encrypted so only the gateway can
+  read it. Its counterpart, the **revoke token**, ends the
+  registration and never leaves the device except to the gateway
+  ([0121](docs/adr/0121-send-tokens-that-carry-the-phones-address.md),
+  proposed).
 - **native shell**: The Tauri v2 app in `native/` that opens the
-  engine-served web UI of one configured engine origin and keeps the
-  device key in the operating system's credential store.
-- **floating screen**: The live view over the open chat of its
-  **source**: a computer (one node's desktop) or a browser (one bot's, on
-  one node), chosen with the switch below the picture. The user opens it
-  from "Screen", which also pins it, or it opens on its own when a bot in
+  engine-served web UI of one engine origin at a time and keeps the
+  device key in the operating system's credential store, on macOS in a private
+  file ([0150](docs/adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md),
+  proposed). On iOS and macOS
+  the user chooses that origin, called the **server** in the app; elsewhere
+  it is configured.
+- **setup screen**: The page inside the iOS and macOS **native shell** where
+  the user enters the server's address or pastes a pairing link. It
+  is part of the app, not of the
+  engine's web UI, so it works while no engine can be reached
+  ([0114](docs/adr/0114-choose-the-server-in-the-iphone-and-mac-app.md) and
+  [0152](docs/adr/0152-pair-with-the-server-address.md), proposed).
+- **floating screen**: The view over the open chat of its
+  **source**: a computer (one node's desktop) or a browser (one bot's, the
+  **default browser** or one on a node), chosen with the switch below the
+  picture. The user opens it
+  from "Screen", which also pins it, **on standby**: not connected until
+  "Preview" is pressed. Or it opens on its own, live, when a bot in
   that chat uses the screen or its browser, which the engine marks with
   an `ai_screen` event
   ([0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md) and
   [0082](docs/adr/0082-one-screen-for-computer-and-browser.md),
-  proposed). It always starts as a view-only preview.
-- **step screenshot**: A small picture of the **floating screen** that the
-  app puts into the open chat after a bot's step, only while the user has
-  turned that on. It lives in that page's memory and is not one of the
-  AI's own screenshots
-  ([0086](docs/adr/0086-continue-work-in-the-same-window-and-tab.md),
-  proposed).
-- **takeover**: The interactive mode of the expanded **floating screen**
-  of a computer (a browser has **browser control** instead),
+  proposed). Its live picture always starts view-only.
+- **step screenshot**: The image that the AI itself got from a look at a
+  computer or a browser, shown in the open chat only inside the opened tool
+  step that asked for it, or under a closed line in its approval card. That
+  page keeps it in memory only, and it is independent of the
+  **floating screen**
+  ([0086](docs/adr/0086-continue-work-in-the-same-window-and-tab.md) item
+  10 and [0154](docs/adr/0154-ai-screenshots-inside-their-tool-call.md),
+  proposed). The engine does not store it, but holds the newest one until
+  the reply ends, for an upload to Discord or Slack
+  ([0148](docs/adr/0148-upload-a-screenshot-the-ai-just-took.md), proposed) or
+  to show it in the chat, which makes a stored **chat image** of it.
+- **chat image**: A PNG or JPEG that the user attached to a message or that a
+  bot showed on purpose, a screenshot it just took included
+  ([0157](docs/adr/0157-show-a-screenshot-the-ai-just-took-in-the-chat.md),
+  proposed). It is stored with that message, unlike a **step
+  screenshot**; the event log holds only how many there are
+  ([0113](docs/adr/0113-images-in-chat-in-both-directions.md), proposed).
+- **takeover**: The interactive mode of the live, expanded **floating
+  screen** of a computer (a browser has **browser control** instead),
   in which the user's mouse and keyboard reach the node's screen; the
   default preview is view-only. Preview and takeover are states of the app's viewer, not
   a separate permission: the node accepts input from the one authorized
