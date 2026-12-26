@@ -114,8 +114,8 @@ function Command({
   const labelId = useId();
   return (
     <div role="group" aria-labelledby={labelId} className="flex flex-col gap-1">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p id={labelId} className="text-xs font-medium text-foreground">
+      <div className="flex items-center justify-between gap-2">
+        <p id={labelId} className="min-w-0 text-xs font-medium text-foreground">
           {label}
         </p>
         {onCopy === null ? null : (
