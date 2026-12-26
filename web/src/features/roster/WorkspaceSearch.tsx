@@ -362,7 +362,7 @@ export function WorkspaceSearch({
   return (
     <div
       className="
-        relative h-10 min-w-0 flex-1 workspace-search-anchor
+        relative h-8 min-w-0 flex-1 workspace-search-anchor
         pointer-coarse:h-11
         in-titlebar:frame-control
       "
@@ -404,15 +404,13 @@ export function WorkspaceSearch({
             <Search
               aria-hidden="true"
               className={cn(
-                `
-                  pointer-events-none absolute left-3 size-5
-                  text-muted-foreground
-                `,
-                !shown && "in-titlebar:left-2 in-titlebar:size-4",
+                "pointer-events-none absolute text-muted-foreground",
+                shown ? "left-3 size-5" : "left-2 size-4",
               )}
             />
             <Input
               ref={searchRef}
+              compact={!shown}
               type="search"
               aria-label="Search chats"
               aria-keyshortcuts={shortcutAria("searchChats")}
@@ -451,10 +449,9 @@ export function WorkspaceSearch({
                     focus-visible:bg-transparent focus-visible:outline-none
                   `
                   : `
-                    bg-sidebar-raised pr-16 pl-10 shadow-sm
+                    bg-sidebar-raised pr-16 pl-8 shadow-sm
                     pointer-coarse:pr-3
-                    in-titlebar:frame-control in-titlebar:rounded-md
-                    in-titlebar:py-0 in-titlebar:pl-8 in-titlebar:text-sm
+                    in-titlebar:frame-control
                   `,
               )}
             />

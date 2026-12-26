@@ -1082,9 +1082,9 @@ export function Workspace({
       data-slot={titlebar ? "workspace-titlebar" : undefined}
       data-tauri-drag-region={dragRegion}
       className={cn(
-        "flex shrink-0 justify-center edge-right edge-left bg-sidebar px-4",
-        // Match the chat frame's gap below the 24px title bar controls.
-        titlebar ? "h-8 pt-2" : "pt-2 pb-1",
+        // The chat frame supplies the matching gap below the controls.
+        "flex shrink-0 justify-center edge-right edge-left bg-sidebar px-4 pt-2",
+        titlebar && "h-8",
         !titlebar && !showServer && problem === null && "edge-top",
       )}
     >

@@ -157,13 +157,7 @@ export function WorkspaceHistory({
           disabled={back === null}
           onClick={back ?? undefined}
         >
-          <ArrowLeft
-            aria-hidden="true"
-            className="
-              size-5
-              in-titlebar:size-4
-            "
-          />
+          <ArrowLeft aria-hidden="true" className="size-4" />
         </Button>
         <Button
           variant="ghost"
@@ -177,13 +171,7 @@ export function WorkspaceHistory({
           disabled={forward === null}
           onClick={forward ?? undefined}
         >
-          <ArrowRight
-            aria-hidden="true"
-            className="
-              size-5
-              in-titlebar:size-4
-            "
-          />
+          <ArrowRight aria-hidden="true" className="size-4" />
         </Button>
         <div ref={root} className="flex" onKeyDown={onKeyDown} onBlur={onBlur}>
           <Button
@@ -211,13 +199,7 @@ export function WorkspaceHistory({
               }
             }}
           >
-            <Clock
-              aria-hidden="true"
-              className="
-                size-5
-                in-titlebar:size-4
-              "
-            />
+            <Clock aria-hidden="true" className="size-4" />
           </Button>
           {shown ? (
             <div
