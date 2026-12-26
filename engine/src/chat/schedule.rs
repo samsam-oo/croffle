@@ -1,5 +1,5 @@
-//! Delivery of due schedules (`croffle.schedules`, migrations 0024 and
-//! 0025) and the one launcher of every automatic AI turn: the reminders
+//! Delivery of due schedules (`croffle.schedules`, migrations 0024, 0025,
+//! and 0069) and the one launcher of every automatic AI turn: the reminders
 //! and scheduled prompts created through the AI's `/schedule` tool,
 //! and the bot work of [`handoff`] (messages and delegated jobs between
 //! bots, and the report of a finished delegation).
@@ -13,8 +13,10 @@
 //! (`FOR UPDATE SKIP LOCKED`, readiness checked again), and only then
 //! appends events. In that same transaction a schedule moves to
 //! `croffle.schedule_next(…, now())`, the first occurrence after now on the
-//! grid of the original time, or is deleted when nothing repeats; bot work
-//! is linked to the turn it starts ([`handoff::mark_started`]). So every
+//! grid of the original time, or is deleted when nothing repeats; a cron
+//! schedule moves to the first match of its expression after now
+//! ([`schedule_cron::next`]). Bot work is linked to the turn it starts
+//! ([`handoff::mark_started`]). So every
 //! occurrence and job is delivered at most once across engine instances,
 //! an occurrence due while the engine was stopped is delivered once, and
 //! the repetitions missed meanwhile are skipped. A row another transaction
@@ -31,7 +33,8 @@
 //!   `check_back` with the reminder's text exactly, so the note stays in
 //!   the chat whatever the turn does, and starts a turn in the same chat
 //!   whose model input ([`CHECK_BACK_PREFIX`]) gives the due and current
-//!   time, the approved note, and the user's original request as a quoted
+//!   time, the repeat rule (a cron expression exactly as approved), the
+//!   approved note, and the user's original request as a quoted
 //!   reference when [`super::original_request`] finds it for the
 //!   schedule's `original_turn`. The bot checks back and carries on, or
 //!   simply reminds the user when that was all they asked for;
@@ -73,6 +76,7 @@
 //! Failures are logged with the schedule or work ID and fault code only,
 //! never text.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::{Postgres, Transaction};
@@ -84,6 +88,7 @@ use crate::Fault;
 use crate::channels::Channels;
 use crate::events;
 use crate::http::AppState;
+use crate::schedule_cron;
 
 /// Interval between passes of [`worker`].
 pub const POLL: Duration = Duration::from_secs(5);
@@ -332,6 +337,7 @@ async fn remind(chat: &Chat, id: i64, session: i64) -> Result<bool, Fault> {
 }
 
 /// Moves schedule `id` to its next occurrence, or deletes it when `once`.
+/// Not for a cron schedule, which [`advance_cron`] moves.
 async fn advance(tx: &mut Transaction<'_, Postgres>, id: i64, once: bool) -> Result<(), Fault> {
     let advance = if once {
         "DELETE FROM croffle.schedules WHERE id = $1"
@@ -342,6 +348,25 @@ async fn advance(tx: &mut Transaction<'_, Postgres>, id: i64, once: bool) -> Res
          WHERE id = $1"
     };
     sqlx::query(advance).bind(id).execute(&mut **tx).await?;
+    Ok(())
+}
+
+/// Moves the cron schedule `id` to the first match of `cron` in `zone`
+/// strictly after `now`, in whole Unix seconds of the database clock, so
+/// matches missed meanwhile are skipped.
+async fn advance_cron(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i64,
+    cron: &str,
+    zone: &str,
+    now: i64,
+) -> Result<(), Fault> {
+    let due = schedule_cron::next(cron, zone, now)?;
+    sqlx::query("UPDATE croffle.schedules SET due_at = to_timestamp($2::bigint) WHERE id = $1")
+        .bind(id)
+        .bind(due)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
@@ -411,15 +436,19 @@ async fn launch(
     let (chat, channels, label) = (chat.clone(), channels.clone(), job.label());
     turns.spawn(async move {
         let _pass = pass;
+        let images = Arc::default();
         let running = Running {
             device,
             session,
             bot,
             turn,
             prompt: &prompt,
+            images: Ok(&images),
+            app_chat: false,
             model: None,
             channels: &channels,
             calls: None,
+            connection: None,
         };
         if let Err(fault) = chat.reply(&running).await {
             label.warn(&fault, "automatic ai turn failed");
@@ -454,7 +483,8 @@ async fn lock_session(
 
 /// A claimed schedule: text, whether it happens once, whether it is a
 /// prompt, the turn that asked for it, its due and the current local wall
-/// time, its zone, its repeat rule, and the bot that answers it.
+/// time, its zone, its repeat rule, its cron expression, the current time
+/// in whole Unix seconds, and the bot that answers it.
 type Claimed = (
     String,
     bool,
@@ -464,6 +494,8 @@ type Claimed = (
     String,
     String,
     String,
+    Option<String>,
+    i64,
     i64,
 );
 
@@ -496,7 +528,8 @@ async fn claim_schedule(
     let locked: Option<Claimed> = sqlx::query_as(concat!(
         "SELECT sc.body, sc.recurrence = 'once', sc.kind = 'prompt', sc.original_turn, \
                 croffle.schedule_local(sc.due_at, sc.zone), \
-                croffle.schedule_local(now(), sc.zone), sc.zone, sc.recurrence, ",
+                croffle.schedule_local(now(), sc.zone), sc.zone, sc.recurrence, sc.cron, \
+                floor(extract(epoch FROM now()))::bigint, ",
         answering!(),
         " FROM croffle.schedules sc JOIN croffle.sessions s ON s.id = sc.session_id \
          JOIN croffle.approvals a ON a.id = sc.approval_id \
@@ -511,10 +544,15 @@ async fn claim_schedule(
     .bind(device)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((body, once, prompt, original_turn, due, now, zone, repeat, bot)) = locked else {
+    let Some((body, once, prompt, original_turn, due, now, zone, repeat, cron, epoch, bot)) =
+        locked
+    else {
         return Ok(None);
     };
-    advance(tx, id, once).await?;
+    match &cron {
+        Some(cron) => advance_cron(tx, id, cron, &zone, epoch).await?,
+        None => advance(tx, id, once).await?,
+    }
     if prompt {
         return Ok(Some(Start {
             device,
@@ -527,6 +565,10 @@ async fn claim_schedule(
     let original = match original_turn {
         Some(turn) => super::original_request(tx, session, turn).await?,
         None => None,
+    };
+    let repeat = match cron {
+        Some(cron) => format!("cron \"{cron}\", minute hour day-of-month month day-of-week"),
+        None => repeat,
     };
     let mut prompt = format!(
         "{CHECK_BACK_PREFIX}Due: {due} {zone} (repeat {repeat}); now {now} {zone}.\n\n\

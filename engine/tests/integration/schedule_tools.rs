@@ -12,7 +12,9 @@
 //! text until a device approves its upgrade, which keeps its timing and
 //! rule and changes nothing on a denial or a race. A bot's saved approval
 //! policy decides its next creation over the fallback and releases no
-//! waiting one. Nested in [`super`] for its [`Setup`].
+//! waiting one. A cron schedule is bound to its exact expression and zone
+//! and starts at the first match after the approval. Nested in [`super`]
+//! for its [`Setup`].
 
 use super::*;
 use crate::support::{RawResponse, request_with_body};
@@ -327,6 +329,26 @@ async fn skew(setup: &Setup, now: &Value) -> f64 {
     .expect("compare clocks")
 }
 
+/// 09:00 on the first Monday, Wednesday, or Friday in `zone` strictly
+/// after `approval` was decided.
+async fn next_mwf(setup: &Setup, approval: i64, zone: &str) -> String {
+    sqlx::query_scalar(
+        "SELECT to_char(min(d.wall), $3) \
+         FROM (SELECT decided_at AT TIME ZONE $2 AS decided \
+               FROM croffle.approvals WHERE id = $1) a \
+         CROSS JOIN LATERAL (SELECT date_trunc('day', a.decided) + n * interval '1 day' \
+                                    + interval '9 hours' AS wall \
+                             FROM generate_series(0, 7) n) d \
+         WHERE d.wall > a.decided AND extract(isodow FROM d.wall) IN (1, 3, 5)",
+    )
+    .bind(approval)
+    .bind(zone)
+    .bind(LOCAL)
+    .fetch_one(setup.pool())
+    .await
+    .expect("next Monday, Wednesday, or Friday")
+}
+
 /// Asserts that approval text `text` shows each of `parts`.
 fn shows(text: &str, parts: &[&str]) {
     for part in parts {
@@ -479,11 +501,11 @@ async fn schedules_hold_exactly_what_was_approved() {
     .expect("read due time");
     assert!(due, "{created}");
 
-    // Recurring prompts keep their rule.
+    // Recurring schedules keep their rule, down to the shortest interval.
     let start = day(&setup, "America/New_York", "1 day 07:30").await;
     let request = json!({"op": "create", "kind": "prompt", "text": "Summarize the build failures.",
                          "at": start, "zone": "America/New_York",
-                         "repeat": "interval", "every_seconds": 900});
+                         "repeat": "interval", "every_seconds": 60});
     let (task, every) = asking(&setup, main, &request).await;
     shows(
         &requested(&setup, every).await,
@@ -491,7 +513,7 @@ async fn schedules_hold_exactly_what_was_approved() {
             "\nkind: prompt\n",
             &format!("\nat: {start}\n"),
             "\nzone: America/New_York\n",
-            "\nrepeat: interval every 900 seconds\n",
+            "\nrepeat: interval every 60 seconds\n",
         ],
     );
     assert_eq!(setup.chat.decide(device, every, true).await, Ok(None));
@@ -501,14 +523,24 @@ async fn schedules_hold_exactly_what_was_approved() {
         created,
         json!({"id": interval, "kind": "prompt", "text": "Summarize the build failures.",
                "at": start, "zone": "America/New_York", "repeat": "interval",
-               "every_seconds": 900, "wake": true})
+               "every_seconds": 60, "wake": true})
     );
     assert_eq!(woken(&setup, interval).await, Some((true, None)));
     assert_eq!(
         stored(&setup, interval)
             .await
             .map(|row| (row.2, row.6, row.7)),
-        Some((every, "interval".to_owned(), Some(900)))
+        Some((every, "interval".to_owned(), Some(60)))
+    );
+    let request = json!({"op": "create", "kind": "reminder", "text": "Check the build.",
+                         "at": start, "zone": "America/New_York",
+                         "repeat": "interval", "every_seconds": 60});
+    let (minutely, _) = approved(&setup, main, &request, device).await;
+    assert_eq!(
+        stored(&setup, minutely)
+            .await
+            .map(|row| (row.3, row.6, row.7)),
+        Some(("reminder".to_owned(), "interval".to_owned(), Some(60)))
     );
 
     let monday = next_weekday(&setup, "Europe/Berlin", 1).await;
@@ -524,9 +556,194 @@ async fn schedules_hold_exactly_what_was_approved() {
     let listed = schedule(&setup, json!({"op": "list"})).await.expect("list");
     let mut expected = ids(&listed);
     expected.sort_unstable();
-    let mut created = vec![id, later, interval, weekdays];
+    let mut created = vec![id, later, interval, minutely, weekdays];
     created.sort_unstable();
     assert_eq!(expected, created);
+    setup.harness.finish().await;
+}
+
+/// A cron schedule is approved by its exact expression and zone, and is
+/// first due at the first match after the approval, not after the request.
+/// Devices list and cancel it like any other.
+#[tokio::test]
+async fn cron_schedules_start_at_the_first_match_after_approval() {
+    let setup = Setup::start().await;
+    let (device, other) = (setup.device.id, setup.other.id);
+    let main = Thread::main(&setup);
+    let request = json!({"op": "create", "kind": "reminder", "text": TEXT, "repeat": "cron",
+                         "cron": "0 9 * * MON,WED,FRI", "zone": "Asia/Seoul"});
+    let (task, approval) = asking(&setup, main, &request).await;
+    let text = requested(&setup, approval).await;
+    shows(
+        &text,
+        &[
+            "\nkind: reminder\n",
+            "\nzone: Asia/Seoul\n",
+            "\nrepeat: cron 0 9 * * MON,WED,FRI\n",
+        ],
+    );
+    assert!(
+        text.ends_with(&format!("\ntext ({} bytes):\n{TEXT}", TEXT.len())),
+        "the whole text comes last: {text}"
+    );
+    assert_eq!(schedules(&setup).await, 0);
+    // Decided four days on, past the first match after the request.
+    sqlx::query(
+        "UPDATE croffle.approvals SET state = 'approved', decided_by = $2, \
+         decided_at = now() + interval '4 days' WHERE id = $1",
+    )
+    .bind(approval)
+    .bind(other)
+    .execute(setup.pool())
+    .await
+    .expect("decide later");
+    setup.events.notify();
+    let created = parsed(finished(task).await).expect("created");
+    let id = created["id"].as_i64().expect("schedule ID");
+    let at = next_mwf(&setup, approval, "Asia/Seoul").await;
+    assert_eq!(
+        created,
+        json!({"id": id, "kind": "reminder", "text": TEXT, "at": at, "zone": "Asia/Seoul",
+               "repeat": "cron", "cron": "0 9 * * MON,WED,FRI", "every_seconds": null,
+               "wake": true})
+    );
+    assert_eq!(sponsor(&setup, id).await, Some((other, approval)));
+    assert_eq!(woken(&setup, id).await, Some((true, Some(setup.turn))));
+
+    // Every third day stays an exact interval, without a cron field.
+    let request = json!({"op": "create", "kind": "reminder", "text": "water",
+                         "after_seconds": 60, "repeat": "interval", "every_seconds": 259_200});
+    let (interval, _) = approved(&setup, main, &request, device).await;
+    let listed = schedule(&setup, json!({"op": "list"})).await.expect("list");
+    assert_eq!(ids(&listed), [interval, id]);
+    assert_eq!(listed["schedules"][0]["every_seconds"], 259_200);
+    assert_eq!(listed["schedules"][0].get("cron"), None);
+    assert_eq!(listed["schedules"][1], created);
+
+    let key = setup.other.key.as_str();
+    let request = json!({"session_id": setup.session, "op": "list"});
+    assert_eq!(body(&post(&setup, Some(key), &request).await), listed);
+    let request = json!({"session_id": setup.session, "op": "cancel", "id": id});
+    assert_eq!(
+        body(&post(&setup, Some(key), &request).await),
+        json!({"id": id, "cancelled": true})
+    );
+    assert_eq!(stored(&setup, id).await, None);
+    setup.harness.finish().await;
+}
+
+/// In auto mode a cron prompt is stored at once, in UTC unless a zone is
+/// given, with an approved row that names its expression.
+#[tokio::test]
+async fn auto_mode_stores_cron_prompts_at_once() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let device = setup.device.id;
+    let request = |cron: &str| {
+        json!({"op": "create", "kind": "prompt", "text": "Report the costs.",
+               "repeat": "cron", "cron": cron})
+    };
+    let created = schedule(&setup, request("0 9 * * 1,3,5"))
+        .await
+        .expect("created");
+    let id = created["id"].as_i64().expect("schedule ID");
+    let (sponsored, approval) = sponsor(&setup, id).await.expect("stored");
+    assert_eq!(sponsored, device);
+    let at = next_mwf(&setup, approval, "UTC").await;
+    assert_eq!(
+        created,
+        json!({"id": id, "kind": "prompt", "text": "Report the costs.", "at": at, "zone": "UTC",
+               "repeat": "cron", "cron": "0 9 * * 1,3,5", "every_seconds": null, "wake": true})
+    );
+    shows(
+        &requested(&setup, approval).await,
+        &["\nzone: UTC\n", "\nrepeat: cron 0 9 * * 1,3,5\n"],
+    );
+    assert_eq!(
+        setup.approval(approval).await,
+        ("approved".to_owned(), Some(device))
+    );
+
+    // An expression that never matches stores nothing, not even an approval.
+    assert_eq!(
+        schedule(&setup, request("0 0 30 2 *")).await,
+        Err(Fault::Invalid)
+    );
+    assert_eq!(
+        (approvals(&setup).await, schedules(&setup).await),
+        (1, 1),
+        "only the first"
+    );
+    assert!(
+        setup
+            .log()
+            .await
+            .iter()
+            .all(|(kind, ..)| !kind.starts_with("approval_")),
+        "nothing asked"
+    );
+    setup.harness.finish().await;
+}
+
+/// A cron request of another shape, or whose expression is malformed or
+/// never matches, is refused before anyone is asked.
+#[tokio::test]
+async fn invalid_cron_requests_ask_nothing() {
+    let setup = Setup::start().await;
+    let main = Thread::main(&setup);
+    let at = day(&setup, "UTC", "2 days 09:00").await;
+    let create = |extra: Value| {
+        let mut request = json!({"op": "create", "kind": "reminder", "text": "x"});
+        request
+            .as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("object").clone());
+        request
+    };
+    let mut requests = vec![
+        create(json!({"repeat": "cron"})),
+        create(json!({"repeat": "cron", "after_seconds": 60})),
+        create(json!({"repeat": "cron", "cron": 5})),
+        create(json!({"repeat": "cron", "cron": "0 9 * * *", "at": at})),
+        create(json!({"repeat": "cron", "cron": "0 9 * * *", "after_seconds": 60})),
+        create(json!({"repeat": "cron", "cron": "0 9 * * *", "every_seconds": 60})),
+        create(json!({"repeat": "cron", "cron": "0 9 * * *", "zone": "Mars/Olympus"})),
+        create(json!({"cron": "0 9 * * *"})),
+        create(json!({"cron": "0 9 * * *", "after_seconds": 60})),
+        create(json!({"repeat": "daily", "cron": "0 9 * * *", "at": at})),
+        create(
+            json!({"repeat": "interval", "cron": "0 9 * * *", "after_seconds": 60,
+                      "every_seconds": 60}),
+        ),
+    ];
+    // Every minute, spelled out in more than 128 bytes.
+    let minutes: Vec<String> = (0..60).map(|minute| minute.to_string()).collect();
+    let long = format!("{} * * * *", minutes.join(","));
+    for cron in [
+        "",
+        "@daily",
+        "0 9 * *",
+        "0 0 9 * * *",
+        "0 9 * * * 2030",
+        "0 9 * * *\n",
+        "0\t9 * * *",
+        "0 9 * * * rm -rf build",
+        "60 9 * * *",
+        "0 24 * * *",
+        "0 9 * * 월",
+        "0 0 30 2 *",
+        "0 0 31 4,6 *",
+        &long,
+    ] {
+        requests.push(create(json!({"repeat": "cron", "cron": cron})));
+    }
+    for request in requests {
+        assert_eq!(
+            unasked(&setup, main, &request).await,
+            Err(Fault::Invalid),
+            "{request}"
+        );
+    }
+    assert_eq!((approvals(&setup).await, schedules(&setup).await), (0, 0));
     setup.harness.finish().await;
 }
 
@@ -792,7 +1009,9 @@ async fn foreign_and_malformed_requests_change_nothing() {
         create(json!({"after_seconds": "60"})),
         create(json!({"after_seconds": 60, "repeat": "monthly"})),
         create(json!({"at": at, "zone": "Asia/Seoul", "repeat": "interval"})),
-        create(json!({"at": at, "zone": "Asia/Seoul", "repeat": "interval", "every_seconds": 899})),
+        create(json!({"at": at, "zone": "Asia/Seoul", "repeat": "interval", "every_seconds": 59})),
+        json!({"op": "create", "kind": "prompt", "text": "x", "after_seconds": 60,
+               "repeat": "interval", "every_seconds": 59}),
         create(
             json!({"at": at, "zone": "Asia/Seoul", "repeat": "interval", "every_seconds": 31_536_001}),
         ),

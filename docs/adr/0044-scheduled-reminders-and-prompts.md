@@ -32,6 +32,15 @@
   same permissions as in a direct chat): `/schedule` works in group
   chats as in direct chats; a schedule is delivered in its group and
   runs as the bot that created it.
+- Amended in part by:
+  [0110](0110-schedules-repeat-from-every-minute.md) (proposed; asked for
+  by the user on 2026-12-22), only the shortest `interval` in item 3 and
+  Consequences: 1 minute (`every_seconds` from 60) instead of 15. The rest
+  of this ADR stands.
+- Amended in part by:
+  [0120](0120-cron-expressions-for-schedules.md) (proposed; cron jobs asked
+  for by the user on 2026-12-22), only by one more repeat rule, `cron`, in
+  items 3, 5, and 8. The rest of this ADR stands.
 
 ## Context
 

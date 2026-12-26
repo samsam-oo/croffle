@@ -467,6 +467,18 @@ async fn missed_occurrences_are_skipped_to_the_next_future_one_on_the_original_g
         Some("2030-12-31T00:00:00Z".to_owned())
     );
 
+    // Every three days is exactly 72 hours, also across the end of a month,
+    // where a day-of-month step would start again on the first.
+    let third_day = interval(259_200);
+    assert_eq!(
+        chain(&pool, &third_day, "2026-01-28T09:00:00Z", 3).await,
+        [
+            "2026-01-31T09:00:00Z",
+            "2026-02-03T09:00:00Z",
+            "2026-02-06T09:00:00Z"
+        ]
+    );
+
     // A one-time schedule has no next occurrence.
     let once = Rule {
         zone: "UTC",
@@ -530,20 +542,36 @@ async fn schedules_hold_their_rule_shape_and_go_with_the_approving_device() {
             .await
             .expect("insert session");
 
-    // (approver, recurrence, every_seconds, local_time, accepted)
-    type Shape = (usize, &'static str, Option<i32>, Option<&'static str>, bool);
-    let rows: [Shape; 9] = [
-        (0, "once", None, None, true),
-        (0, "daily", None, Some("09:00"), true),
-        (1, "interval", Some(900), None, true),
-        (0, "once", None, Some("09:00"), false),
-        (0, "weekly", None, None, false),
-        (0, "interval", None, None, false),
-        (0, "interval", Some(899), None, false),
-        (0, "interval", Some(31_536_001), None, false),
-        (0, "daily", Some(900), Some("09:00"), false),
+    // (approver, recurrence, every_seconds, local_time, cron, wake, accepted)
+    type Shape = (
+        usize,
+        &'static str,
+        Option<i32>,
+        Option<&'static str>,
+        Option<&'static str>,
+        bool,
+        bool,
+    );
+    let nine = Some("09:00");
+    let mondays = Some("0 9 * * MON");
+    let rows: [Shape; 15] = [
+        (0, "once", None, None, None, false, true),
+        (0, "daily", None, nine, None, false, true),
+        (1, "interval", Some(60), None, None, false, true),
+        (0, "cron", None, None, mondays, true, true),
+        (0, "once", None, nine, None, false, false),
+        (0, "weekly", None, None, None, false, false),
+        (0, "interval", None, None, None, false, false),
+        (0, "interval", Some(59), None, None, false, false),
+        (0, "interval", Some(31_536_001), None, None, false, false),
+        (0, "daily", Some(900), nine, None, false, false),
+        (0, "cron", None, None, None, true, false),
+        (0, "cron", None, None, mondays, false, false),
+        (0, "cron", Some(60), None, mondays, true, false),
+        (0, "cron", None, nine, mondays, true, false),
+        (0, "once", None, None, mondays, true, false),
     ];
-    for (approver, recurrence, every_seconds, local_time, accepted) in rows {
+    for (approver, recurrence, every_seconds, local_time, cron, wake, accepted) in rows {
         let approval: i64 = sqlx::query_scalar(
             "INSERT INTO croffle.approvals (session_id, requested_by, action) \
              VALUES ($1, $2, 'schedule') RETURNING id",
@@ -556,9 +584,9 @@ async fn schedules_hold_their_rule_shape_and_go_with_the_approving_device() {
         let inserted = sqlx::query(
             "INSERT INTO croffle.schedules \
                  (session_id, device_id, approval_id, kind, body, due_at, zone, \
-                  recurrence, every_seconds, local_time) \
+                  recurrence, every_seconds, local_time, cron, wake) \
              VALUES ($1, $2, $3, 'reminder', 'stretch', '2026-01-01T09:00:00Z', 'UTC', \
-                     $4, $5, $6::time)",
+                     $4, $5, $6::time, $7, $8)",
         )
         .bind(session)
         .bind(devices[approver])
@@ -566,12 +594,14 @@ async fn schedules_hold_their_rule_shape_and_go_with_the_approving_device() {
         .bind(recurrence)
         .bind(every_seconds)
         .bind(local_time)
+        .bind(cron)
+        .bind(wake)
         .execute(&pool)
         .await;
         assert_eq!(
             inserted.is_ok(),
             accepted,
-            "{recurrence} every {every_seconds:?} at {local_time:?}"
+            "{recurrence} every {every_seconds:?} at {local_time:?} cron {cron:?} wake {wake}"
         );
     }
 
