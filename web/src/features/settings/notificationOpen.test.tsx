@@ -49,7 +49,7 @@ beforeEach(() => {
 });
 
 describe("opening a notification", () => {
-  it.each(["ios", "mac"] as const)(
+  it.each(["ios", "android", "mac"] as const)(
     "takes the %s launch click once, then follows native taps and activation",
     async (platform) => {
       navigate("settings", "notifications");
@@ -87,6 +87,8 @@ describe("opening a notification", () => {
 
   it.each([
     ["ios", TARGET.binding],
+    ["android", TARGET.binding],
+    ["android", STALE],
     ["mac", TARGET.binding],
     ["web", TARGET.binding],
     ["web", STALE],
@@ -112,14 +114,29 @@ describe("opening a notification", () => {
     },
   );
 
-  it("never trusts a native click left over from another pairing", async () => {
-    navigate("chat", "11");
-    vi.mocked(invoke).mockResolvedValueOnce({ ...TARGET, binding: STALE });
-    renderHook(() => useNotificationOpen(ONLINE, "mac", null));
-    await waitFor(() => {
-      expect(fetch).toHaveBeenCalledOnce();
+  it.each(["android", "mac"] as const)(
+    "never trusts a %s click left over from another pairing",
+    async (platform) => {
+      navigate("chat", "11");
+      vi.mocked(invoke).mockResolvedValueOnce({ ...TARGET, binding: STALE });
+      renderHook(() => useNotificationOpen(ONLINE, platform, null));
+      await waitFor(() => {
+        expect(fetch).toHaveBeenCalledOnce();
+      });
+      expect(location.pathname).toBe("/chats/11");
+    },
+  );
+
+  it("only opens a chat on Android, even with response fields", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({
+      ...TARGET,
+      response: { type: "reply", text: "Not a quick action" },
     });
-    expect(location.pathname).toBe("/chats/11");
+    renderHook(() => useNotificationOpen(ONLINE, "android", null));
+    await waitFor(() => {
+      expect(location.pathname).toBe("/chats/21");
+    });
+    expect(send).not.toHaveBeenCalled();
   });
 
   it.each([TARGET.binding, STALE])(

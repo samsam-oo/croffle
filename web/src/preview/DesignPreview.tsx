@@ -36,23 +36,25 @@ function useLocalTelemetry(): Telemetry {
   };
 }
 
-/**
- * The notifications setting as in the iOS app, kept in memory: this device
- * is not registered anywhere.
- */
+/** Mobile notifications on fixture data: this device never registers. */
 function useLocalNotifications(): Notifications {
-  const [on, setOn] = useState(false);
+  // Read once before the app cleans the address.
+  const [options] = useState(() => new URLSearchParams(location.search));
+  const [choice, choose] = useState<boolean | "denied">(
+    options.get("permission") === "denied" ? "denied" : false,
+  );
   return {
-    platform: "ios",
+    platform: options.get("platform") === "android" ? "android" : "ios",
     online: true,
-    gateway: "https://gateway.example.com",
-    on,
+    gateway:
+      options.get("gateway") === "off" ? null : "https://gateway.example.com",
+    on: choice === true,
     banner: null,
     dismiss: () => undefined,
     hold: () => undefined,
     switching: null,
-    problem: null,
-    choose: setOn,
+    problem: choice === "denied" ? "denied" : null,
+    choose,
     refresh: () => undefined,
   };
 }

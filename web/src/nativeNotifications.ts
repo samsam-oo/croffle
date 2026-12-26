@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 
+import { inAndroidApp } from "./android";
 import type { NotificationResponse } from "./features/settings/notificationReply";
+import { inIosApp } from "./ios";
 import {
   isRequestId,
   notificationTarget,
@@ -10,6 +12,20 @@ import {
 
 export function inMacApp(): boolean {
   return document.documentElement.dataset["croffleMac"] === "true";
+}
+
+const COMMAND = {
+  android: "android_notifications",
+  ios: "ios_notifications",
+  mac: "macos_notifications",
+};
+
+export type NativeNotificationPlatform = keyof typeof COMMAND;
+
+export function nativeNotificationPlatform(): NativeNotificationPlatform | null {
+  if (inAndroidApp()) return "android";
+  if (inIosApp()) return "ios";
+  return inMacApp() ? "mac" : null;
 }
 
 export type NotificationsFault =
@@ -34,15 +50,15 @@ function fault(error: unknown): NotificationsFault {
  * without a gateway can still opt in to local alerts. `disable` interrupts
  * registration and turns it off here even if revocation has to wait.
  */
-export async function appleNotifications(
+export async function nativeNotifications(
   action: "enable" | "disable" | "sync" | "renew",
   gateway: string,
 ): Promise<NotificationsAnswer> {
-  const mac = inMacApp();
-  const command = mac ? "macos_notifications" : "ios_notifications";
+  const platform = nativeNotificationPlatform();
+  if (platform === null) return { fault: "unsupported" };
   let answer: unknown;
   try {
-    answer = await invoke<unknown>(command, { action, gateway });
+    answer = await invoke<unknown>(COMMAND[platform], { action, gateway });
   } catch (error) {
     return { fault: fault(error) };
   }
@@ -55,7 +71,7 @@ export async function appleNotifications(
   }
   const token = answer.send_token;
   if (token === null) {
-    return mac && "local" in answer && answer.local === true
+    return platform === "mac" && "local" in answer && answer.local === true
       ? { token, local: true }
       : { token };
   }
@@ -126,7 +142,9 @@ function nativeResponse(value: unknown): NativeResponse | null {
  * Takes the oldest click or response that waits in the app, or null. Only
  * this command supplies them; DOM events just wake us.
  */
-export async function takeAppleNotification(): Promise<TakenNotification | null> {
+export async function takeNativeNotification(
+  platform: NativeNotificationPlatform,
+): Promise<TakenNotification | null> {
   let taken: unknown;
   try {
     taken = await invoke<unknown>("notification_open");
@@ -136,7 +154,7 @@ export async function takeAppleNotification(): Promise<TakenNotification | null>
   const target = notificationTarget(taken);
   if (target === null) return null;
   const { response } = taken as { readonly response?: unknown };
-  return response === undefined
+  return platform !== "mac" || response === undefined
     ? { target }
     : { target, response: nativeResponse(response) };
 }

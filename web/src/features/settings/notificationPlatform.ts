@@ -1,17 +1,20 @@
 import { isTauri } from "@tauri-apps/api/core";
 
-import { appleNotifications, inMacApp } from "../../appleNotifications";
 import { browserPushSupported, disableBrowserPush } from "../../browserPush";
-import { inIosApp } from "../../ios";
+import {
+  nativeNotificationPlatform,
+  nativeNotifications,
+  type NativeNotificationPlatform,
+} from "../../nativeNotifications";
 import { setNotifications } from "./api";
 
 export type NotificationPlatform =
-  "ios" | "mac" | "web" | "tab" | "unsupported";
+  NativeNotificationPlatform | "web" | "tab" | "unsupported";
 
 /** Native shells never use browser push. Even loopback HTTP is tab-only. */
 export function notificationPlatform(): NotificationPlatform {
-  if (inIosApp()) return "ios";
-  if (inMacApp()) return "mac";
+  const native = nativeNotificationPlatform();
+  if (native !== null) return native;
   if (isTauri()) return "unsupported";
   return window.location.protocol === "https:" ? "web" : "tab";
 }
@@ -42,9 +45,10 @@ export function saveTabNotifications(on: boolean): void {
  */
 export function disconnectNotifications(key: string, revoked = false): void {
   switch (notificationPlatform()) {
+    case "android":
     case "ios":
     case "mac":
-      void appleNotifications("disable", "");
+      void nativeNotifications("disable", "");
       if (key !== "" && !revoked) {
         setNotifications(key, null).catch(() => undefined);
       }

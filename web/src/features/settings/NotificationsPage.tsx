@@ -25,6 +25,9 @@ function problemText({ platform, problem }: Notifications): string | null {
     case "delivery":
       return "This Mac could not show an alert. Check notifications in System Settings, then try again.";
     case "on":
+      if (platform === "android") {
+        return "Could not turn on notifications. Check your connection and Google Play services, then try again.";
+      }
       return platform === "web"
         ? "Could not turn on Web Push. Check your connection and site permissions. For Safari, ask the engine operator to set CROFFLE_WEB_PUSH_SUBJECT."
         : "Could not turn on notifications.";
@@ -35,6 +38,9 @@ function problemText({ platform, problem }: Notifications): string | null {
     case "denied":
       if (platform === "web") {
         return "Allow notifications for this site in your browser settings, then try again.";
+      }
+      if (platform === "android") {
+        return "In Android Settings → Apps → croffle → Notifications, allow notifications, then try again.";
       }
       return platform === "mac"
         ? "Allow notifications for croffle in System Settings → Notifications, then try again."
@@ -61,6 +67,8 @@ function delivery({ platform, gateway, local }: Notifications): string {
       return gateway === null || local
         ? "This Mac can show alerts only while croffle is running. Alerts when closed need a gateway on both the app and engine."
         : "This Mac shows local alerts while croffle is running. With a gateway, Apple also delivers alerts when the app is closed.";
+    case "android":
+      return "The notification gateway and Google deliver alerts when croffle is in the background or closed.";
     case "ios":
       return "The notification gateway and Apple deliver alerts while croffle is not open.";
     case "unsupported":
@@ -100,7 +108,11 @@ function repliesAndQuestions(notifications: Notifications): {
       ),
     };
   }
-  if (platform === "ios" && gateway === null && !checked) {
+  if (
+    (platform === "ios" || platform === "android") &&
+    gateway === null &&
+    !checked
+  ) {
     return {
       description: "This engine has no notification gateway, so none are sent.",
       control: <Badge variant="secondary">Not set up</Badge>,

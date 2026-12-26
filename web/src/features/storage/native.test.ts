@@ -1,12 +1,12 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { IDBFactory } from "fake-indexeddb";
 import { webcrypto } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { clearKey, loadKey, saveKey } from ".";
 
 vi.mock("@tauri-apps/api/core", () => ({
-  isTauri: () => true,
+  isTauri: vi.fn(() => true),
   invoke: vi.fn(),
 }));
 
@@ -85,6 +85,17 @@ describe("native shell", () => {
       expect(String(error)).not.toContain(KEY);
     });
     await expect(clearKey()).rejects.toThrow("key store is unavailable");
+    untouchedWebStorage();
+  });
+
+  it("never falls back to web storage while the Android bridge is unavailable", async () => {
+    document.documentElement.dataset["croffleAndroid"] = "true";
+    onTestFinished(() => {
+      document.documentElement.removeAttribute("data-croffle-android");
+    });
+    vi.mocked(isTauri).mockReturnValueOnce(false);
+    invoked.mockRejectedValueOnce("unavailable");
+    await expect(saveKey(KEY)).rejects.toThrow("key store is unavailable");
     untouchedWebStorage();
   });
 
