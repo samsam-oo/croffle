@@ -184,8 +184,9 @@ paired device for every request but, where the user sets it to Auto, adding
 MCP servers and choosing their bots (not run with a real AI CLI), connecting
 an MCP server by asking the bot in Discord or Slack, with approval and
 sign-in in the app (not run against either), and an
-optional [notification](../README.md#notifications-optional) for a finished
-reply, waiting question, or waiting approval (live on Mac and in HTTP tabs, Apple push on
+[Inbox](../README.md#inbox) with account-wide read marks and pending
+requests, and optional [notifications](../README.md#notifications-optional)
+per device (live on Mac and in HTTP tabs, Apple push on
 iPhone and for a closed Mac app, FCM on Android, Web Push in HTTPS browsers;
 unread badges on iOS, Android and macOS app icons where supported; automatic
 previews and a click to open the chat; a reply or the answer to a simple
@@ -393,6 +394,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0169](adr/0169-unread-messages-on-folders.md) | Unread messages on folders | proposed; replaces the chat count in 0126 item 3 with the unread message total |
 | [0170](adr/0170-unread-messages-on-app-icons.md) | Unread messages on app icons | proposed; per-page Chats total on iOS, Android and macOS, with a best-effort estimate from authenticated reply pushes |
 | [0171](adr/0171-this-computer-in-nodes-settings.md) | This computer in Nodes settings | proposed; desktop node controls in Settings instead of a popup; supersedes 0143, 0146, 0153 and 0165 in part |
+| [0172](adr/0172-personal-inbox.md) | Personal Inbox | proposed; activity and read marks per account, pending work independent of reads, optional alerts per device; amends 0127 items 1 and 2 and 0140 item 6 |
 | [0173](adr/0173-focus-when-switching-chats.md) | Focus when switching chats | proposed; a mouse click focuses the message box even on narrow screens; amends 0027 item 3 |
 | [0174](adr/0174-native-app-updates.md) | Native app updates | proposed; per-engine minimum iOS and Android versions for optional store updates, manual signed updates on directly distributed Macs |
 | [0175](adr/0175-server-warning-above-both-panes.md) | Server warning above both panes | proposed; moves the lost connection notice from the chat list to the top of the workspace; amends 0114 item 10 |

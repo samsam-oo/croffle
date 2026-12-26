@@ -1,0 +1,247 @@
+//! The account-wide Inbox over authenticated HTTP. A read acknowledges an
+//! occurrence, not a chat, a device's position, or a pending decision.
+
+mod chats;
+mod social;
+
+use croffle_engine::auth::Kind;
+use croffle_engine::events::Events;
+use croffle_proto::v1;
+use serde_json::{Value, json};
+
+use crate::accounts::{ACCOUNTS, Device, finish, start};
+use crate::mcp::pair;
+use crate::support::{self, Harness, RawResponse};
+
+const INBOX: &str = "/api/inbox";
+
+async fn chat(device: &Device) -> (i64, i64) {
+    let bot = &device.get("/api/bots").await[0];
+    (
+        bot["session_id"].as_i64().expect("chat"),
+        bot["id"].as_i64().expect("bot"),
+    )
+}
+
+async fn event(
+    harness: &Harness,
+    device: &Device,
+    session: i64,
+    bot: i64,
+    kind: &str,
+    text: &str,
+) -> i64 {
+    Events::new(harness.pool.clone())
+        .append(
+            device.number,
+            v1::Event {
+                kind: kind.to_owned(),
+                text: text.to_owned(),
+                bot_id: bot,
+                session_id: session,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("store event")
+        .cursor
+}
+
+async fn turn(harness: &Harness, device: &Device, kind: &str, text: &str) -> i64 {
+    let (session, bot) = chat(device).await;
+    event(harness, device, session, bot, "user", "Question").await;
+    event(harness, device, session, bot, "ai_started", "").await;
+    event(harness, device, session, bot, kind, text).await
+}
+
+async fn poll(device: &Device, tag: &str) -> RawResponse {
+    let bearer = format!("Authorization: Bearer {}", device.key);
+    let condition = format!("If-None-Match: {tag}");
+    support::request(device.addr, "GET", INBOX, &[&bearer, &condition]).await
+}
+
+async fn write(harness: &Harness, key: &str, body: &Value) -> RawResponse {
+    let bearer = format!("Authorization: Bearer {key}");
+    support::request_with_body(
+        harness.addr(),
+        "POST",
+        INBOX,
+        &["Content-Type: application/json", &bearer],
+        &body.to_string(),
+    )
+    .await
+}
+
+fn only(response: &RawResponse) -> Value {
+    assert_eq!(response.status, 200);
+    response.assert_security_headers();
+    let mut feed: Value = serde_json::from_str(&response.body).expect("Inbox");
+    let items = feed["items"].as_array_mut().expect("items");
+    assert_eq!(items.len(), 1);
+    items.pop().expect("one item")
+}
+
+#[tokio::test]
+async fn a_conditional_read_and_an_update_both_require_an_active_device() {
+    let harness = Harness::start().await;
+    let owner = Device::owner(&harness).await;
+    let (_, node) = pair(&harness, Kind::Node).await;
+    let response = owner.read(INBOX).await;
+    let condition = format!("If-None-Match: {}", response.header("etag").expect("etag"));
+    for key in [None, Some(&node)] {
+        let mut headers = vec!["Content-Type: application/json", &condition];
+        let bearer = key.map(|key| format!("Authorization: Bearer {key}"));
+        if let Some(value) = &bearer {
+            headers.push(value);
+        }
+        let status = if key.is_some() { 403 } else { 401 };
+        let read = support::request(owner.addr, "GET", INBOX, &headers).await;
+        assert_eq!(read.status, status);
+        assert!(read.header("etag").is_none());
+        let post = support::request_with_body(
+            owner.addr,
+            "POST",
+            INBOX,
+            &headers,
+            r#"{"read":["reply:1"]}"#,
+        )
+        .await;
+        assert_eq!(post.status, status);
+    }
+    owner
+        .post(&format!("/api/devices/{}/revoke", owner.number), &json!({}))
+        .await;
+    assert_eq!(owner.read(INBOX).await.status, 401);
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn a_late_device_cannot_read_a_newer_reply_or_another_accounts_inbox() {
+    let (harness, _home) = start().await;
+    let owner = Device::owner(&harness).await;
+    let second = owner
+        .join(&owner.post(ACCOUNTS, &json!({"op":"pair"})).await)
+        .await;
+    let member = owner.invite("member").await;
+    let (session, _) = chat(&owner).await;
+    assert_eq!(chat(&member).await.0, session);
+    turn(&harness, &owner, "assistant", "First").await;
+    let before = owner.read(INBOX).await;
+    let first = only(&before);
+    let tag = before.header("etag").expect("etag");
+    let unchanged = poll(&second, tag).await;
+    assert_eq!(unchanged.status, 304);
+    assert_eq!(unchanged.header("etag"), Some(tag));
+    assert!(unchanged.body.is_empty());
+    assert_eq!(first["kind"], "reply");
+    assert_eq!(first["session"], session.to_string());
+    assert_eq!(first["read"], false);
+    assert_eq!(first["pending"], false);
+    let cursor = turn(&harness, &owner, "assistant", "Second").await;
+    let next = poll(&second, tag).await;
+    let latest = only(&next);
+    let next_tag = next.header("etag").expect("new etag");
+    assert_ne!(tag, next_tag);
+    assert_ne!(first["id"], latest["id"]);
+    assert_eq!(latest["count"], 2);
+    assert_eq!(latest["cursor"], cursor.to_string());
+    assert!(latest["body"].as_str().expect("preview").contains("Second"));
+    poll(&member, next_tag)
+        .await
+        .assert_json(200, r#"{"items":[]}"#);
+    let read = json!({"read":[latest["id"]]});
+    member.post(INBOX, &read).await;
+    owner.post(INBOX, &json!({"read":[first["id"]]})).await;
+    assert_eq!(only(&second.read(INBOX).await)["read"], false);
+    assert_eq!(second.post(INBOX, &read).await, json!({"ok":true}));
+    assert_eq!(only(&poll(&owner, next_tag).await)["read"], true);
+    turn(&harness, &owner, "assistant", "Third").await;
+    assert_eq!(only(&second.read(INBOX).await)["read"], false);
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn marking_a_failure_read_never_resolves_it_and_a_repeat_read_cannot_reopen_it() {
+    let harness = Harness::start().await;
+    let device = Device::owner(&harness).await;
+    turn(&harness, &device, "ai_failed", "unavailable").await;
+    let failure = only(&device.read(INBOX).await);
+    assert_eq!(failure["kind"], "failure");
+    let read = json!({"read":[failure["id"]]});
+    device.post(INBOX, &read).await;
+    let seen = device.read(INBOX).await;
+    let tag = seen.header("etag").expect("etag");
+    let pending = only(&seen);
+    assert_eq!(pending["read"], true);
+    assert_eq!(pending["pending"], true);
+    device.post(INBOX, &json!({"resolve":failure["id"]})).await;
+    device.post(INBOX, &read).await;
+    let handled = only(&poll(&device, tag).await);
+    assert_eq!(handled["id"], pending["id"]);
+    assert_eq!(handled["read"], true);
+    assert_eq!(handled["pending"], false);
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn cleanup_keeps_a_read_old_failure_until_handled_and_never_resurrects_it() {
+    let harness = Harness::start().await;
+    let device = Device::owner(&harness).await;
+    let (session, bot) = chat(&device).await;
+    sqlx::query(
+        "INSERT INTO croffle.events \
+             (actor_id, session_id, bot_id, kind, text, approval_id, created_at_ms) \
+         SELECT $1, $2, $3, kind, body, 0, \
+             floor(extract(epoch FROM now() - interval '10 days') * 1000)::bigint \
+         FROM (VALUES (1, 'user', 'Question'), (2, 'ai_started', ''), \
+                      (3, 'ai_failed', 'unavailable')) AS old(n, kind, body) ORDER BY n",
+    )
+    .bind(device.number)
+    .bind(session)
+    .bind(bot)
+    .execute(&harness.pool)
+    .await
+    .expect("store an old turn");
+    let failure = only(&device.read(INBOX).await);
+    assert_eq!(failure["pending"], true);
+    let read = json!({"read":[failure["id"]]});
+    device.post(INBOX, &read).await;
+    sqlx::query("UPDATE croffle.inbox_reads SET read_at = now() - interval '9 days'")
+        .execute(&harness.pool)
+        .await
+        .expect("age the read too");
+    device.post(INBOX, &read).await;
+    assert_eq!(only(&device.read(INBOX).await)["read"], true);
+    device.post(INBOX, &json!({"resolve":failure["id"]})).await;
+    device.post(INBOX, &read).await;
+    assert_eq!(device.get(INBOX).await, json!({"items":[]}));
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn only_ids_of_visible_occurrences_can_be_recorded_in_bounded_batches() {
+    let harness = Harness::start().await;
+    let device = Device::owner(&harness).await;
+    turn(&harness, &device, "assistant", "Ready").await;
+    let item = only(&device.read(INBOX).await);
+    for body in [
+        json!({"read":[item["id"]], "resolve":"failure:1"}),
+        json!({"resolve":item["id"]}),
+        json!({"read":[item["id"], ""]}),
+        json!({"read":["a".repeat(129)]}),
+        json!({"read":vec![&item["id"];101]}),
+    ] {
+        assert_eq!(write(&harness, &device.key, &body).await.status, 400);
+    }
+    assert_eq!(only(&device.read(INBOX).await)["read"], false);
+    let mut batch = vec![json!("a".repeat(128)); 99];
+    batch.push(item["id"].clone());
+    device.post(INBOX, &json!({"read":batch})).await;
+    assert_eq!(only(&device.read(INBOX).await)["read"], true);
+    let stored: Vec<String> = sqlx::query_scalar("SELECT id FROM croffle.inbox_reads")
+        .fetch_all(&harness.pool)
+        .await
+        .expect("only actual occurrences");
+    assert_eq!(json!(stored), json!([item["id"]]));
+    harness.finish().await;
+}

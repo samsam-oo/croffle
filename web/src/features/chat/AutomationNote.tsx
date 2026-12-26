@@ -7,6 +7,7 @@ import {
   Zap,
 } from "lucide-react";
 
+import { cn } from "../../ui";
 import { Arrival } from "./Arrival";
 import { Disclosure } from "./Disclosure";
 import { PlainText } from "./PlainText";
@@ -63,7 +64,9 @@ export function AutomationNote({
   time,
   failed,
   arriving,
+  linked,
 }: {
+  readonly linked: boolean;
   readonly kind: Kind;
   readonly text: string;
   /** When this device received it live; most events have none. */
@@ -129,9 +132,12 @@ export function AutomationNote({
           }
         >
           <p
-            className="
-              text-sm wrap-break-word whitespace-pre-wrap text-foreground
-            "
+            tabIndex={linked ? -1 : undefined}
+            aria-current={linked || undefined}
+            className={cn(
+              "text-sm wrap-break-word whitespace-pre-wrap text-foreground",
+              linked && "outline-2 outline-ring",
+            )}
           >
             <PlainText text={text} />
           </p>

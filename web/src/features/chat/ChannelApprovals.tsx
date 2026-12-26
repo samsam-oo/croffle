@@ -2,7 +2,14 @@ import { useMemo, useState, useSyncExternalStore } from "react";
 
 import type { Engine } from "../connection";
 import { CHANNEL_APPROVALS_ID } from "../shell/navigation";
-import { Button } from "../../ui";
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "../../ui";
 import { ApprovalCard } from "./ApprovalCard";
 import { approvedFlow, type ManageFlow } from "./manageFlow";
 import { buildTimeline, type Item } from "./timeline";
@@ -33,7 +40,15 @@ function CloseButton({
  * A change of croffle that this page approved stays until it is closed: only
  * here is its sign-in link, or why it failed.
  */
-export function ChannelApprovals({ engine }: { readonly engine: Engine }) {
+export function ChannelApprovals({
+  engine,
+  inbox = false,
+  target = null,
+}: {
+  readonly engine: Engine;
+  readonly inbox?: boolean;
+  readonly target?: string | null;
+}) {
   const [closed, setClosed] = useState<ReadonlySet<bigint>>(new Set());
   const approvals = useMemo(
     () =>
@@ -48,7 +63,48 @@ export function ChannelApprovals({ engine }: { readonly engine: Engine }) {
       ),
     [engine.events, engine.key, closed],
   );
-  if (approvals.length === 0) return null;
+  // Inbox contains only safe summaries. Open the selected request, not a
+  // stack of unrelated actions, and never start a decision by focusing it.
+  if (inbox && target !== null) {
+    const approval = approvals.find(
+      ({ approvalId }) => String(approvalId) === target,
+    );
+    return (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open) window.history.back();
+        }}
+      >
+        <DialogContent
+          onOpenAutoFocus={(event) => {
+            const panel = event.currentTarget;
+            const card =
+              panel instanceof HTMLElement
+                ? panel.querySelector("article")
+                : null;
+            if (card) {
+              event.preventDefault();
+              card.focus();
+            }
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>Channel approvals</DialogTitle>
+            <DialogDescription>
+              {approval === undefined
+                ? "This request is no longer waiting for approval."
+                : "Review the request from a linked channel."}
+            </DialogDescription>
+          </DialogHeader>
+          {approval && (
+            <ApprovalCard approval={approval} engine={engine} channelRequest />
+          )}
+        </DialogContent>
+      </Dialog>
+    );
+  }
+  if (approvals.length === 0 || inbox) return null;
 
   return (
     <aside

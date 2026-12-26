@@ -1,3 +1,5 @@
+import type { Item } from "./features/inbox/api";
+
 /**
  * In place of a chat: the approvals that linked channels wait for. The
  * engine never names the hidden chat behind one.
@@ -5,8 +7,8 @@
 export const CHANNEL_APPROVALS = "0";
 
 /**
- * A click names a chat, or `CHANNEL_APPROVALS`, on exactly one pairing, never
- * an arbitrary URL.
+ * A click names a chat, channel approvals or the Inbox on exactly one
+ * pairing, never an arbitrary URL.
  */
 export interface NotificationTarget {
   readonly binding: string;
@@ -50,8 +52,9 @@ export function notificationTarget(value: unknown): NotificationTarget | null {
     !isBinding(value.binding) ||
     !("session_id" in value) ||
     typeof value.session_id !== "string" ||
-    !/^(?:0|[1-9]\d{0,18})$/.test(value.session_id) ||
-    BigInt(value.session_id) > 2n ** 63n - 1n
+    (value.session_id !== "inbox" &&
+      (!/^(?:0|[1-9]\d{0,18})$/.test(value.session_id) ||
+        BigInt(value.session_id) > 2n ** 63n - 1n))
   ) {
     return null;
   }
@@ -79,4 +82,33 @@ export function notifyLive(...event: LiveEvent): void {
   for (const listener of listeners) {
     listener(...event);
   }
+}
+
+type InboxListener = (key: string, id: string, chat: string | null) => void;
+const inboxListeners = new Set<InboxListener>();
+
+export function subscribeInboxNotifications(
+  listener: InboxListener,
+): () => void {
+  inboxListeners.add(listener);
+  return () => {
+    inboxListeners.delete(listener);
+  };
+}
+
+/** Local-only delivery needs the live feed even when the window is hidden. */
+export function hasLiveInboxNotifications(): boolean {
+  return inboxListeners.size !== 0;
+}
+
+/** Only new activity without a live cursor. The feed owns the replay boundary. */
+export function notifyInboxItem(key: string, item: Item): void {
+  if (inboxListeners.size === 0) return;
+  const chat =
+    item.room !== null
+      ? `room:${item.room}`
+      : item.session !== null
+        ? `chat:${item.session}`
+        : null;
+  for (const listener of inboxListeners) listener(key, item.id, chat);
 }

@@ -37,7 +37,7 @@ pub(super) async fn body(pool: &PgPool, source: &Source) -> Result<String, Fault
 }
 
 #[derive(Default)]
-struct Reply {
+pub(crate) struct Reply {
     pending: Option<usize>,
     splits: VecDeque<usize>,
     /// UTF-16 offset in the entire reply, not the retained excerpt.
@@ -47,7 +47,7 @@ struct Reply {
 }
 
 impl Reply {
-    fn event(&mut self, kind: &str, text: &str) {
+    pub(crate) fn event(&mut self, kind: &str, text: &str) {
         match kind {
             // A boundary by itself (e.g. a refused call without an event)
             // does not split the text in chat. A steering message does.
@@ -105,7 +105,7 @@ impl Reply {
             .push_str(&text[..text.ceil_char_boundary(left)]);
     }
 
-    fn body(&self, caption: Option<&str>) -> String {
+    pub(crate) fn body(&self, caption: Option<&str>) -> String {
         if let Some(caption) = caption
             && self.excerpt.trim().is_empty()
         {

@@ -24,6 +24,7 @@ import { useChatAi, type AiView } from "../ai/ChatAi";
 import type { ChatModels } from "../ai/ChatAiModel";
 import type { Bot, ChatEvent, ChatRoom, Engine } from "../connection";
 import { BotAvatar } from "../bots/BotAvatar";
+import type { Item as InboxItem } from "../inbox/api";
 import { botLabels, displayLabels } from "../labels";
 import { useScreenshots, type Shot } from "../screen/shots";
 import {
@@ -657,6 +658,7 @@ function Entry({
           text={handoffText(item.kind, item.text, labels)}
           time={time}
           failed={item.replyFailed}
+          linked={linked}
           arriving={arriving}
         />
       );
@@ -703,6 +705,7 @@ export function Conversation({
   ai,
   models,
   asking,
+  destination,
   compose = false,
   prefills = 0,
   unsent = false,
@@ -729,6 +732,8 @@ export function Conversation({
   readonly models?: ChatModels;
   /** The bots' open questions, of all chats; without it none show here. */
   readonly asking?: AskingView;
+  /** An open decision has a card, not necessarily a message in the log. */
+  readonly destination?: Pick<InboxItem, "kind" | "target"> | null;
   /**
    * A chat just created by its first message, which is on its way unless
    * `unsent`: the message field opens focused.
@@ -769,7 +774,7 @@ export function Conversation({
   // Asked back to the latest messages, which may still have to load.
   const jumping = useRef(false);
   // The message the address names, and whether the log has yet to go to it.
-  const named = useRef<bigint | null>(null);
+  const named = useRef<bigint | string | null>(null);
   const landing = useRef(false);
   // That message once gone to, kept in the middle while the layout around it
   // settles, until the reader scrolls or its mark goes; with the heights it
@@ -917,7 +922,12 @@ export function Conversation({
   // A chat opened by the link shows nothing before its message, so the
   // latest ones never flash by.
   const veiled = seeking === "loading" && !visit.opened;
-  const linkedKey = linked?.key ?? null;
+  const question =
+    destination?.kind === "question" && destination.target !== null
+      ? `ask:${destination.target}`
+      : null;
+  const linkedKey = linked?.key ?? question;
+  const goal = linkCursor ?? question;
   // Where a new local day starts, dated by each entry's event.
   const breaks = useMemo(
     () => dayBreaks(items, history.events),
@@ -1211,10 +1221,10 @@ export function Conversation({
   // named without one, as when picked in the list or on Back, opens at its
   // latest message again. "Jump to latest" is already on its way there.
   useLayoutEffect(() => {
-    if (named.current !== linkCursor) {
-      named.current = linkCursor;
-      landing.current = linkCursor !== null;
-      if (linkCursor === null && !following.current && !jumping.current) {
+    if (named.current !== goal) {
+      named.current = goal;
+      landing.current = goal !== null;
+      if (goal === null && !following.current && !jumping.current) {
         jumpToLatest();
       }
     }
@@ -1266,7 +1276,9 @@ export function Conversation({
           element.contains(active)
         ) {
           entry
-            .querySelector<HTMLElement>("[aria-current]")
+            .querySelector<HTMLElement>(
+              '[aria-current], article[tabindex="-1"]',
+            )
             ?.focus({ preventScroll: true });
         }
         return;
@@ -2141,6 +2153,10 @@ export function Conversation({
                 <Arrival key={choice.id} arriving={visible} effect="fade">
                   <AccountChoiceCard
                     choice={choice}
+                    selected={
+                      destination?.kind === "choice" &&
+                      choice.id === destination.target
+                    }
                     bot={nameOf(choice.botId)}
                     engine={engine}
                     reload={choices.reload}

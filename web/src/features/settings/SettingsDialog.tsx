@@ -135,9 +135,9 @@ const PAGES: readonly {
       },
       {
         id: "reply-finished",
-        title: "Replies and questions",
+        title: "Notify this device",
         keywords:
-          "push notifications notify alert phone iphone ios mac macos browser tab permission reply finished done question ask answer needed approval approve request review gateway",
+          "push notifications notify alert phone iphone ios mac macos browser tab permission reply replies finished done question ask answer needed approval approve request review gateway inbox important activity scheduled mentions",
       },
       {
         id: HELPER_ID,
@@ -743,7 +743,10 @@ export function SettingsDialog({
           >
             <AppearancePage theme={theme} onToggleTheme={onToggleTheme} />
             <PrivacyPage telemetry={telemetry} />
-            <NotificationsPage notifications={notifications} />
+            <NotificationsPage
+              notifications={notifications}
+              engineKey={engineKey}
+            />
             {ai}
           </SettingsPage>
         );

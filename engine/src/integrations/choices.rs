@@ -33,8 +33,8 @@
 //! with a `settings_changed` event whose text is [`EVENT`]. A new one keeps
 //! that event's cursor, by which [`crate::notifications`] finds it.
 
-use std::collections::BTreeMap;
 use std::collections::hash_map::{Entry, HashMap};
+use std::collections::{BTreeMap, HashSet};
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -362,6 +362,18 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
         Ok(overview) => respond(StatusCode::OK, &overview),
         Err(fault) => http::fault(fault),
     }
+}
+
+/// The inbox must agree with the cards the chat can actually show, including
+/// a choice reopened by a device revocation or a changed account generation.
+pub(crate) async fn pending_ids(pool: &PgPool) -> Result<HashSet<String>, Fault> {
+    Ok(overview(pool)
+        .await?
+        .choices
+        .into_iter()
+        .filter(|choice| !choice.denied && choice.selected.is_empty())
+        .map(|choice| choice.id)
+        .collect())
 }
 
 /// The questions of every running turn, leaving out those that no longer

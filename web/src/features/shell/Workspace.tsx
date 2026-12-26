@@ -39,6 +39,9 @@ import { reveal } from "../chat/text";
 import { NEW_SESSION, useNewChat } from "../chat/useNewChat";
 import { CreateBotDialog } from "../bots/CreateBotDialog";
 import { useCreateBot } from "../bots/useCreateBot";
+import { Inbox, InboxButton } from "../inbox/Inbox";
+import { ChatNotifications } from "../inbox/preferences";
+import { useInbox } from "../inbox/useInbox";
 import type { PairingOffer } from "../pairing/usePairingOffer";
 import {
   openThread,
@@ -64,6 +67,7 @@ import {
   parseRouteId,
   ProfileContext,
   useBrowserMoved,
+  useInboxNavigation,
   useMessageCursor,
   useNewChatRecipients,
   useProfileNavigation,
@@ -144,6 +148,32 @@ function useWide(): boolean {
     () => ("matchMedia" in window ? window.matchMedia(WIDE).matches : true),
     () => true,
   );
+}
+
+/** A modal hides the app from assistive technology, or makes it inert
+ * (expanded screen). Observe the pane's ancestors, not the streaming log. */
+function useCovered(pane: React.RefObject<HTMLElement | null>): boolean {
+  const [covered, setCovered] = useState(false);
+  useLayoutEffect(() => {
+    const element = pane.current;
+    if (element === null) return;
+    const update = () => {
+      setCovered(element.closest('[aria-hidden="true"], [inert]') !== null);
+    };
+    const observer = new MutationObserver(update);
+    for (
+      let node: HTMLElement | null = element;
+      node;
+      node = node.parentElement
+    ) {
+      observer.observe(node, { attributeFilter: ["aria-hidden", "inert"] });
+    }
+    update();
+    return () => {
+      observer.disconnect();
+    };
+  }, [pane]);
+  return covered;
 }
 
 /**
@@ -531,7 +561,14 @@ export function Workspace({
   const { status, bots } = engine;
   const { tree, active } = chat;
   const route = useRouteParam("chat");
-  const people = usePeople(engine, route);
+  const inInbox = route === "inbox";
+  const { destination, open } = useInboxNavigation();
+  const profiles = useProfileNavigation(bots, status === "online");
+  const profileBot = profiles.active;
+  const settings = useRouteParam("settings");
+  const covered = useCovered(chatPane);
+  const exposed = !covered && settings === null && profileBot === null;
+  const people = usePeople(engine, route, destination, exposed);
   const peoplePane = people.active || people.room !== null;
   const hasFriends =
     people.api?.contacts.some(({ relation }) => relation === "friend") === true;
@@ -585,7 +622,10 @@ export function Workspace({
   const routeSession = BigInt(routeId ?? 0);
   const cursor = useMessageCursor(routeSession);
   const viewer = useViewerRoute(routeSession);
-  const linked = cursor === null && viewer === null ? null : routeId;
+  const decision =
+    destination?.kind === "question" || destination?.kind === "choice";
+  const linked =
+    cursor === null && viewer === null && !decision ? null : routeId;
   // That chat once it showed: when it goes while open, another takes its
   // place as for any chat, and only a link opened later is unavailable.
   const [visited, setVisited] = useState<number | null>(null);
@@ -595,7 +635,7 @@ export function Workspace({
   }
   const missing = tree !== null && linked !== reached;
   const page =
-    tree === null || missing || people.active
+    tree === null || missing || people.active || inInbox
       ? route
       : wide && people.room !== null
         ? `shared/${people.room}`
@@ -605,7 +645,11 @@ export function Workspace({
   }
   // Without a chat to show, the new chat also waits behind the list.
   const fresh =
-    canStart && !missing && !peoplePane && (page === "new" || active === null);
+    canStart &&
+    !missing &&
+    !peoplePane &&
+    !inInbox &&
+    (page === "new" || active === null);
   // A message on its way keeps who it is to, whatever page is opened then.
   const fixed = newChat.sending ? newChat.to : named;
   const left = present(fixed ?? newChat.to, bots);
@@ -622,7 +666,7 @@ export function Workspace({
     (to !== null && lead !== undefined) ||
     (page === "new" && hasFriends && last === undefined);
   const shown: View =
-    people.active || page === "new" || parseRouteId(page) !== null
+    inInbox || people.active || page === "new" || parseRouteId(page) !== null
       ? "chat"
       : "list";
   const browserMoved = useBrowserMoved();
@@ -646,7 +690,42 @@ export function Workspace({
   const chatVisible = wide || shown === "chat";
   // The chat in the pane, unless something else stands in its place.
   const selectedId =
-    composing || missing || nobody || peoplePane ? null : roomId;
+    composing || missing || nobody || peoplePane || inInbox ? null : roomId;
+  const reading = chatVisible && exposed;
+  const view = !reading
+    ? null
+    : inInbox
+      ? "inbox"
+      : people.local !== null && people.local.room.status !== "open"
+        ? `room:${people.local.room.id}`
+        : selectedId !== null
+          ? `chat:${String(selectedId)}`
+          : null;
+  const reviewingBot =
+    reading && selectedId !== null && active?.room.members.length === 0
+      ? active.bot.id
+      : null;
+  const reviewingRoom = reading && people.inbox ? people.room : null;
+  const requests = useMemo(() => {
+    const data = people.data;
+    if (
+      !data?.pending.length ||
+      (reviewingBot === null && reviewingRoom === null)
+    )
+      return [];
+    return data.pending
+      .filter(({ room }) =>
+        data.rooms.some(
+          (local) =>
+            local.room.id === room &&
+            local.room.status === "active" &&
+            (room === reviewingRoom ||
+              (reviewingBot !== null && local.bot_id === reviewingBot)),
+        ),
+      )
+      .map(({ room, request }) => `${room}:${request}`);
+  }, [people.data, reviewingBot, reviewingRoom]);
+  const inbox = useInbox(engine, view, requests);
   const photo = useChatPhoto(
     engine.key,
     status === "online",
@@ -654,8 +733,6 @@ export function Workspace({
       ? active.bot
       : null,
   );
-  const profiles = useProfileNavigation(bots, status === "online");
-  const profileBot = profiles.active;
   const [revisit, setRevisit] = useState(0);
   // A lost connection is already shown by the strip; other errors still show.
   const problem = engine.error === MESSAGES.unreachable ? null : engine.error;
@@ -1024,7 +1101,7 @@ export function Workspace({
               hasFriends,
               open: openChat,
             }}
-            readingId={chatVisible ? selectedId : null}
+            readingId={reading ? selectedId : null}
             appBadge={appBadge}
             asking={askingChats}
             selectedRef={selectedRow}
@@ -1080,9 +1157,21 @@ export function Workspace({
               safe-bottom
             "
           >
+            <InboxButton
+              state={inbox}
+              active={inInbox}
+              onOpen={() => {
+                newBot.forget();
+                navigate("chat", "inbox");
+              }}
+            />
             {people.entry}
             {controls(
-              peoplePane ? undefined : composing ? lead?.id : bot?.id,
+              peoplePane || inInbox
+                ? undefined
+                : composing
+                  ? lead?.id
+                  : bot?.id,
               people.api,
               people.membersNotice,
             )}
@@ -1098,14 +1187,31 @@ export function Workspace({
               max-lg:edge-left
               lg:visible lg:col-start-2
             `,
-            (people.room !== null || composing || selectedId !== null) &&
+            (inInbox ||
+              people.room !== null ||
+              composing ||
+              selectedId !== null) &&
               "lg:bg-sidebar",
             shown !== "chat"
               ? "invisible"
               : slides && "motion-safe:animate-pane-in",
           )}
         >
-          {peoplePane ? (
+          {inInbox ? (
+            <PaneContent key="inbox" fades={arrival.motion === "fade"}>
+              <Inbox
+                state={inbox}
+                engine={engine}
+                asking={asking}
+                back={back}
+                onOpen={(item) => {
+                  newBot.forget();
+                  if (!item.read) inbox.markRead([item.id]);
+                  open(item);
+                }}
+              />
+            </PaneContent>
+          ) : peoplePane ? (
             <PaneContent
               key={people.room ?? page}
               fades={arrival.motion === "fade"}
@@ -1152,9 +1258,11 @@ export function Workspace({
               {missing ? (
                 <Unavailable
                   title={
-                    cursor === null
-                      ? "Screen unavailable"
-                      : "Message unavailable"
+                    decision
+                      ? "Request unavailable"
+                      : cursor === null
+                        ? "Screen unavailable"
+                        : "Message unavailable"
                   }
                 >
                   <p className="text-center text-sm text-muted-foreground">
@@ -1195,6 +1303,7 @@ export function Workspace({
                 drafts={drafts.texts}
                 histories={drafts.histories}
                 asking={asking}
+                destination={destination}
                 ai={ai}
                 models={models}
                 compose={created === active.room.id}
@@ -1209,12 +1318,18 @@ export function Workspace({
                 // no hidden chat shows a screen; keyed with the chat.
                 actions={
                   chatVisible ? (
-                    <ScreenPanel
-                      engine={engine}
-                      sessionId={chatBot.sessionId}
-                      bot={active.bot}
-                      members={active.room.members}
-                    />
+                    <>
+                      <ChatNotifications
+                        engineKey={engine.key}
+                        chat={`chat:${String(chatBot.sessionId)}`}
+                      />
+                      <ScreenPanel
+                        engine={engine}
+                        sessionId={chatBot.sessionId}
+                        bot={active.bot}
+                        members={active.room.members}
+                      />
+                    </>
                   ) : null
                 }
               />
@@ -1222,7 +1337,15 @@ export function Workspace({
           )}
         </main>
       </PaneColumns>
-      <ChannelApprovals engine={engine} />
+      <ChannelApprovals
+        engine={engine}
+        inbox={inInbox}
+        target={
+          inInbox && destination?.kind === "approval"
+            ? destination.target
+            : null
+        }
+      />
     </div>
   );
 

@@ -15,6 +15,7 @@ import {
 
 /** Largest response body read, including a bounded notification preview. */
 const MAX_BODY_CHARS = 4096;
+const ALERTS = "/api/inbox/alerts";
 
 export interface TelemetryState {
   enabled: boolean;
@@ -80,9 +81,20 @@ async function request(
     credentials: "same-origin",
     redirect: "error",
     referrerPolicy: "no-referrer",
+    ...(path === ALERTS
+      ? {
+          keepalive: body?.["view"] === null,
+          signal: AbortSignal.timeout(10_000),
+        }
+      : {}),
   });
+  // Up to 4096 per-conversation overrides.
+  const limit = path === ALERTS ? 256 * 1024 : MAX_BODY_CHARS;
+  if (Number(response.headers.get("Content-Length")) > limit) {
+    throw new ServiceError("invalid");
+  }
   const raw = await response.text();
-  if (raw.length > MAX_BODY_CHARS) {
+  if (raw.length > limit) {
     throw new ServiceError("invalid");
   }
   if (!response.ok) {
@@ -162,15 +174,76 @@ export async function setNotifications(
   key: string,
   sendToken: string | null,
   previewKey: string | null = null,
+  pushOnly = false,
 ): Promise<NotificationsState> {
   return notifications(
     await request("POST", "/api/notifications", key, {
       send_token: sendToken,
+      ...(sendToken !== null && pushOnly ? { push_only: true } : {}),
       ...(sendToken !== null && previewKey !== null
         ? { preview_key: previewKey }
         : {}),
     }),
   );
+}
+
+type Mode = "always" | "muted";
+
+export interface AlertPreferences {
+  readonly important: boolean;
+  readonly replies: boolean;
+  readonly scheduled: boolean;
+  readonly chats: ReadonlyMap<string, Mode>;
+}
+
+export type AlertChange =
+  | Partial<Pick<AlertPreferences, "important" | "replies" | "scheduled">>
+  | { readonly chat: string; readonly mode: Mode | "default" }
+  | { readonly legacy: boolean };
+
+export async function alertPreferences(
+  key: string,
+  change?: AlertChange,
+): Promise<AlertPreferences> {
+  const value = await request(
+    change === undefined ? "GET" : "POST",
+    ALERTS,
+    key,
+    change,
+  );
+  const entries = value["chats"];
+  if (
+    entries === null ||
+    typeof entries !== "object" ||
+    Array.isArray(entries)
+  ) {
+    throw new ServiceError("invalid");
+  }
+  const chats = new Map<string, Mode>();
+  for (const [chat, mode] of Object.entries(
+    entries as Record<string, unknown>,
+  )) {
+    if (
+      !/^(?:chat:[1-9]\d{0,18}|room:[a-f0-9]{32})$/.test(chat) ||
+      (mode !== "always" && mode !== "muted")
+    )
+      throw new ServiceError("invalid");
+    chats.set(chat, mode);
+  }
+  return {
+    important: flag(value["important"]),
+    replies: flag(value["replies"]),
+    scheduled: flag(value["scheduled"]),
+    chats,
+  };
+}
+
+export async function setAlertView(
+  key: string,
+  tab: string,
+  view: string | null,
+): Promise<void> {
+  await request("POST", ALERTS, key, { tab, view });
 }
 
 export async function notificationBinding(key: string): Promise<string> {
@@ -198,15 +271,19 @@ function notificationQuestion(value: unknown): NotificationQuestion {
 /** The engine alone renders the content, including for an image-only reply. */
 export async function notificationPreview(
   key: string,
-  cursor: bigint,
+  source: bigint | string,
 ): Promise<NotificationAlert> {
-  const value = await request("POST", "/api/notifications/preview", key, {
-    cursor: String(cursor),
-  });
+  const value = await request(
+    "POST",
+    "/api/notifications/preview",
+    key,
+    typeof source === "bigint" ? { cursor: String(source) } : { item: source },
+  );
   const target = notificationTarget(value);
   const { kind, title, body, scheduled, question, approval } = value;
   if (
     target === null ||
+    (typeof source === "string") !== (target.session_id === "inbox") ||
     (kind !== "reply_finished" && kind !== "answer_needed")
   ) {
     throw new ServiceError("invalid");
@@ -229,7 +306,9 @@ export async function notificationPreview(
     (question !== undefined && !asking) ||
     (approval !== undefined &&
       (approval !== true || !asking || question !== undefined)) ||
-    (target.session_id === CHANNEL_APPROVALS && approval === undefined)
+    (target.session_id === CHANNEL_APPROVALS && approval === undefined) ||
+    (target.session_id === "inbox" &&
+      (!asking || question !== undefined || approval !== undefined))
   ) {
     throw new ServiceError("invalid");
   }

@@ -10,6 +10,8 @@ import {
 import { Button, cn, Tooltip } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import type { Bot, Engine } from "../connection";
+import type { Item } from "../inbox/api";
+import { ChatNotifications } from "../inbox/preferences";
 import { botLabels } from "../labels";
 import { currentRoute, navigate, useRouteParam } from "../shell/navigation";
 import {
@@ -28,7 +30,7 @@ import { RoomForm } from "./Forms";
 import { Inbox } from "./Inbox";
 import { Room } from "./Room";
 import { useThreads, type SharedThread } from "./threads";
-import type { Action, People, PeopleApi, Result, Submit } from "./types";
+import type { Action, Local, People, PeopleApi, Result, Submit } from "./types";
 import { usePoll } from "./usePoll";
 
 const HOME = "people";
@@ -67,6 +69,8 @@ export function openThread(id: string) {
 interface PeopleView {
   active: boolean;
   room: string | null;
+  local: Local | null;
+  destination: Pick<Item, "kind" | "target"> | null;
   route: string | null;
   threads: SharedThread[];
   busy: boolean;
@@ -80,12 +84,18 @@ interface PeopleView {
   membersNotice: ReactNode;
   back: { label: string; open: () => void } | null;
   review: (id: string) => void;
+  setReview: (open: boolean) => void;
   inbox: boolean;
 }
 
 /** The workspace, and thus all account data, is keyed by the pairing. No
  * shared message or private request enters a bot's event log or composer. */
-export function usePeople(engine: Engine, route: string | null): PeopleView {
+export function usePeople(
+  engine: Engine,
+  route: string | null,
+  destination: PeopleView["destination"],
+  exposed: boolean,
+): PeopleView {
   const { key } = engine;
   const preview =
     import.meta.env.DEV && window.location.hash === "#design-preview-app";
@@ -98,13 +108,26 @@ export function usePeople(engine: Engine, route: string | null): PeopleView {
   // Behind the list on a phone keep the draft, but stop marking messages read.
   const [selected, setSelected] = useState(opened);
   const room = route === "list" ? selected : opened;
-  if (selected !== room) setSelected(room);
-  const [inbox, setInbox] = useState<string | null>(null);
+  const [inbox, setInbox] = useState<string | null>(
+    destination?.kind === "request" ? room : null,
+  );
+  if (selected !== room) {
+    setSelected(room);
+    if (destination?.kind === "request") setInbox(room);
+    else if (room !== inbox) setInbox(null);
+  }
   const active = home || external || opened !== null;
   const rooms = usePoll(key, online, active, load);
   const users = usePoll(key, online, directory, accounts);
   const social = usePoll(key, online, directory, contacts);
-  const threads = useThreads(rooms.data, social.data, opened);
+  const threads = useThreads(rooms.data, social.data, exposed ? opened : null);
+  const local = useMemo(
+    () =>
+      room === null
+        ? null
+        : (rooms.data?.rooms.find((local) => local.room.id === room) ?? null),
+    [rooms.data, room],
+  );
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const target = members ? "settings/members" : route;
@@ -112,7 +135,6 @@ export function usePeople(engine: Engine, route: string | null): PeopleView {
   if (page !== target) {
     setPage(target);
     setError("");
-    if (room !== inbox) setInbox(null);
   }
   const mounted = useRef(false);
   useLayoutEffect(() => {
@@ -271,6 +293,8 @@ export function usePeople(engine: Engine, route: string | null): PeopleView {
   return {
     active,
     room,
+    local,
+    destination,
     route,
     threads,
     busy,
@@ -279,6 +303,9 @@ export function usePeople(engine: Engine, route: string | null): PeopleView {
     chat,
     api,
     inbox: inbox !== null && inbox === room,
+    setReview: (open) => {
+      setInbox(open ? room : null);
+    },
     review: (id) => {
       setInbox(id);
       openThread(id);
@@ -393,7 +420,7 @@ export function PeoplePane({
     );
 
   if (room !== null) {
-    const local = data?.rooms.find((local) => local.room.id === room);
+    const { local, destination } = people;
     const title =
       threads.find((thread) => thread.id === room)?.title ?? "Shared chat";
     return (
@@ -401,16 +428,19 @@ export function PeoplePane({
         <div className="flex min-h-16 shrink-0 items-center gap-2 px-4">
           {navigation}
           <Users aria-hidden="true" className="size-5 shrink-0" />
-          <h2 className="min-w-0 truncate text-lg font-semibold">
+          <h2 className="min-w-0 flex-1 truncate text-lg font-semibold">
             <bdi>
               <PlainText text={title} strict />
             </bdi>
           </h2>
+          {local?.room.status === "active" && people.active ? (
+            <ChatNotifications engineKey={engine.key} chat={`room:${room}`} />
+          ) : null}
         </div>
         {people.notice}
         {data === null ? (
           <div className="px-4">{loading}</div>
-        ) : local === undefined ? (
+        ) : local === null ? (
           <p className="p-4">This chat is not available.</p>
         ) : (
           <Room
@@ -421,6 +451,15 @@ export function PeoplePane({
             submit={submit}
             busy={busy}
             inbox={people.inbox}
+            onReview={people.setReview}
+            request={
+              destination?.kind === "request" ? destination.target : null
+            }
+            message={
+              destination?.kind === "request"
+                ? null
+                : (destination?.target ?? null)
+            }
           />
         )}
       </section>
@@ -471,6 +510,11 @@ export function PeoplePane({
         {home && api !== null ? (
           <Contacts
             key={api.accounts.me.id}
+            contact={
+              people.destination?.kind === "friend"
+                ? people.destination.target
+                : null
+            }
             navigation={navigation}
             notices={notices}
             api={api}

@@ -105,19 +105,22 @@ beforeEach(() => {
   );
 });
 
-it("sends nothing to the approvals of channels, which are no chat", async () => {
-  const target = { ...TARGET, session_id: "0" };
-  for (const response of [
-    { type: "reply", text: "approve" } as const,
-    answer({ value: true }),
-  ]) {
-    await expect(
-      sendNotificationResponse(engine(), target, response, () => true),
-    ).rejects.toThrow("Open croffle to review this request.");
-  }
-  expect(fetch).not.toHaveBeenCalled();
-  expectNothingSent();
-});
+it.each(["0", "inbox"])(
+  "sends nothing to a non-chat destination (%s)",
+  async (session_id) => {
+    const target = { ...TARGET, session_id };
+    for (const response of [
+      { type: "reply", text: "approve" } as const,
+      answer({ value: true }),
+    ]) {
+      await expect(
+        sendNotificationResponse(engine(), target, response, () => true),
+      ).rejects.toThrow("Open croffle to review this request.");
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expectNothingSent();
+  },
+);
 
 describe("replying to a notification", () => {
   it("sends the text as written to the exact chat", async () => {

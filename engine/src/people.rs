@@ -26,6 +26,7 @@ use crate::ingress::ClientAddr;
 use crate::{Fault, api, guard};
 
 pub(crate) use policy::label;
+pub(crate) use transport::refresh;
 pub(crate) use transport::{chat, exchange, post_question};
 
 pub(crate) const AI_TIMEOUT: Duration = Duration::from_secs(90);

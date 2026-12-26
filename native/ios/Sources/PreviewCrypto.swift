@@ -6,6 +6,7 @@ import UserNotifications
 struct PreviewAlert: Decodable {
   /// In place of a chat: the approvals that linked channels wait for.
   private static let channelApprovals = "0"
+  static let inbox = "inbox"
 
   /// Present only for a question the engine lets the user answer from the
   /// alert alone.
@@ -36,11 +37,14 @@ struct PreviewAlert: Decodable {
 
   var valid: Bool {
     guard kind == "reply_finished" || kind == "answer_needed",
-      PreviewCrypto.hex(binding, length: 32),
-      let number = Int64(sessionID), String(number) == sessionID,
-      number > 0 || (sessionID == Self.channelApprovals && approval == true)
-    else {
-      return false
+      PreviewCrypto.hex(binding, length: 32)
+    else { return false }
+    if sessionID == Self.inbox {
+      guard kind == "answer_needed", approval != true, question == nil else { return false }
+    } else {
+      guard let number = Int64(sessionID), String(number) == sessionID,
+        number > 0 || (sessionID == Self.channelApprovals && approval == true)
+      else { return false }
     }
     if kind == "answer_needed" {
       guard scheduled != true, approval != true || question == nil,
@@ -54,9 +58,15 @@ struct PreviewAlert: Decodable {
     return Self.visible(title, limit: 96) && Self.visible(body, limit: 120)
   }
 
-  /// Replaces generic text. Without a preview it changes nothing, so that
-  /// nobody is offered to answer what they cannot see.
+  /// Without a preview, never offer to answer what the user cannot see.
   func show(in content: UNMutableNotificationContent) {
+    if sessionID == Self.inbox {
+      content.title = title ?? "Croffle"
+      content.body = body ?? "Review your Inbox."
+      content.subtitle = ""
+      content.categoryIdentifier = ""
+      return
+    }
     guard let title, let body else { return }
     content.title = title
     content.body = body
@@ -202,6 +212,7 @@ struct NotificationRoute {
   func target(action: String, text: String?) -> NotificationTarget? {
     var target = NotificationTarget(binding: binding, sessionID: sessionID)
     if action == UNNotificationDefaultActionIdentifier { return target }
+    guard sessionID != PreviewAlert.inbox else { return nil }
     let typed = text.flatMap { text in
       text.contains(where: { !$0.isWhitespace }) ? text : nil
     }

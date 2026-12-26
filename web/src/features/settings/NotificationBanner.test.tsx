@@ -153,6 +153,27 @@ describe("what an alert says", () => {
     );
   });
 
+  it("opens the Inbox without treating a social alert as a question", async () => {
+    const dismiss = vi.fn();
+    render(
+      banner(
+        {
+          ...QUESTION,
+          session_id: "inbox",
+          title: "Croffle",
+          body: "Open your Inbox to see what’s new.",
+        },
+        dismiss,
+      ),
+    );
+    expect(screen.queryByRole("group", { name: "Quick actions" })).toBeNull();
+    expect(screen.queryByText("Answer needed")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /^Open Inbox/ }));
+    expect(location.pathname).toBe("/chats/inbox");
+    expect(dismiss).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("does not repeat the type where the question cannot be shown", () => {
     render(banner({ ...QUESTION, title: "Croffle", body: "Answer needed" }));
     expect(screen.getAllByText("Answer needed")).toHaveLength(1);

@@ -4360,7 +4360,7 @@ async function checkSettings(
   await visible(notifications.getByText(/while this tab is open/));
   const alerts = await visible(
     notifications.getByRole("switch", {
-      name: "Notify about finished replies and questions",
+      name: "Notify this device",
     }),
   );
   check(

@@ -219,6 +219,7 @@ const MAX_TEXT: usize = 16 * 1024;
 /// In place of a chat: the approvals that linked channels wait for. The
 /// engine never names the hidden chat behind one.
 const CHANNEL_APPROVALS: &str = "0";
+const INBOX: &str = "inbox";
 
 /// Never take a URL, an origin or executable text as a tap destination.
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
@@ -235,15 +236,15 @@ fn valid_id(id: &str) -> bool {
 impl Target {
     fn valid(&self) -> bool {
         valid_id(&self.binding)
-            && (self.channel_approvals()
+            && (!self.is_chat()
                 || self.session_id.len() <= 19
                     && !self.session_id.starts_with('0')
                     && self.session_id.bytes().all(|b| b.is_ascii_digit())
                     && self.session_id.parse::<i64>().is_ok())
     }
 
-    fn channel_approvals(&self) -> bool {
-        self.session_id == CHANNEL_APPROVALS
+    fn is_chat(&self) -> bool {
+        !matches!(self.session_id.as_str(), CHANNEL_APPROVALS | INBOX)
     }
 }
 
@@ -389,7 +390,13 @@ impl Alert {
                     && valid_id(&question.request_id)
             })
             && (!self.approval || self.kind == Kind::AnswerNeeded && self.question.is_none())
-            && (self.approval || !self.target.channel_approvals())
+            && match self.target.session_id.as_str() {
+                CHANNEL_APPROVALS => self.approval,
+                INBOX => {
+                    self.kind == Kind::AnswerNeeded && !self.approval && self.question.is_none()
+                }
+                _ => true,
+            }
     }
 }
 
@@ -633,8 +640,7 @@ impl<P: Phone> Notifications<P> {
                     && record.binding.as_ref() == Some(&open.target.binding)
                     && open.target.valid()
                 {
-                    // Nobody can write to the channel approvals.
-                    let chat = !open.target.channel_approvals();
+                    let chat = open.target.is_chat();
                     open.response = open.response.filter(|response| chat && response.valid());
                     return Ok(Some(open));
                 }
@@ -1928,25 +1934,27 @@ mod tests {
     }
 
     #[test]
-    fn a_tap_on_a_channel_approval_survives_without_any_response() {
+    fn taps_outside_chats_survive_without_any_response() {
         let phone = phone();
         let app = app(&phone);
         let mac = &app.notifications;
         block_on(mac.run_mac(&app.engine, Action::Enable, "", NOW)).expect("local");
         block_on(mac.notify(&app.engine, alert(Kind::AnswerNeeded))).expect("notify");
-        let channel = || Target {
-            session_id: "0".to_owned(),
-            ..target()
-        };
-        let mut typed = reply("approve");
-        typed.target = channel();
-        let mut stale = tap(channel());
-        stale.target.binding = "a".repeat(32);
-        phone.state().pending = [stale, tap(channel()), typed].into();
-        let open = || block_on(mac.take_open(&app.engine)).expect("open");
-        assert!(open() == Some(tap(channel())));
-        assert!(open() == Some(tap(channel())));
-        assert!(open().is_none());
+        for session in ["0", "inbox"] {
+            let destination = || Target {
+                session_id: session.to_owned(),
+                ..target()
+            };
+            let mut typed = reply("approve");
+            typed.target = destination();
+            let mut stale = tap(destination());
+            stale.target.binding = "a".repeat(32);
+            phone.state().pending = [stale, tap(destination()), typed].into();
+            let open = || block_on(mac.take_open(&app.engine)).expect("open");
+            assert!(open() == Some(tap(destination())));
+            assert!(open() == Some(tap(destination())));
+            assert!(open().is_none());
+        }
     }
 
     #[test]
@@ -2015,10 +2023,16 @@ mod tests {
         approval["session_id"] = "0".into();
         let channel = json!({ "approval": true, "sessionId": "0" });
         assert_eq!(shown(channel), Some(approval));
+        let mut inbox = plain;
+        inbox["session_id"] = "inbox".into();
+        assert_eq!(shown(json!({ "sessionId": "inbox" })), Some(inbox));
 
         let question = json!({ "request_id": BINDING, "mode": "text" });
         for refused in [
-            // Only an approval may lack a chat, and none can be answered.
+            json!({ "sessionId": "inbox", "approval": true }),
+            json!({ "sessionId": "inbox", "kind": "reply_finished" }),
+            json!({ "sessionId": "inbox", "question": question }),
+            json!({ "sessionId": "inbox", "scheduled": true }),
             json!({ "sessionId": "0" }),
             json!({ "sessionId": "0", "question": question }),
             json!({ "sessionId": "00", "approval": true }),

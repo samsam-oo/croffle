@@ -8,6 +8,7 @@ import {
   SettingsSection,
   Switch,
 } from "../../ui";
+import { NotificationCategories } from "../inbox/preferences";
 import { Problem } from "./Problem";
 import type { Notifications } from "./useNotifications";
 
@@ -75,7 +76,7 @@ function delivery({ platform, gateway, local }: Notifications): string {
   }
 }
 
-function repliesAndQuestions(notifications: Notifications): {
+function deviceChoice(notifications: Notifications): {
   readonly description: string;
   readonly control: ReactNode;
 } {
@@ -128,7 +129,7 @@ function repliesAndQuestions(notifications: Notifications): {
     description,
     control: (
       <Switch
-        label="Notify about finished replies and questions"
+        label="Notify this device"
         checked={checked}
         disabled={
           switching !== null ||
@@ -177,19 +178,21 @@ function retry({
 
 export function NotificationsPage({
   notifications,
+  engineKey,
 }: {
   readonly notifications: Notifications;
+  readonly engineKey: string;
 }) {
-  const { description, control } = repliesAndQuestions(notifications);
+  const { description, control } = deviceChoice(notifications);
   return (
     <SettingsSection
       title="Notifications"
-      description="Alert this device when a bot finishes a reply, asks a question or needs your approval."
+      description="Your Inbox keeps activity even with notifications off. Alerts stay quiet while you’re viewing your Inbox or the chat they’re about."
     >
       <SettingsGroup>
         <SettingsRow
           id="reply-finished"
-          label="Replies and questions"
+          label="Notify this device"
           description={description}
           control={control}
         />
@@ -197,6 +200,12 @@ export function NotificationsPage({
       <Problem onRetry={retry(notifications)}>
         {problemText(notifications)}
       </Problem>
+      {notifications.on &&
+        notifications.online &&
+        notifications.switching === null &&
+        notifications.problem === null && (
+          <NotificationCategories key={engineKey} engineKey={engineKey} />
+        )}
     </SettingsSection>
   );
 }

@@ -20,13 +20,28 @@ vi.mock(import("../../browserPush"), () => ({
 }));
 
 const KEY = "fake-device-key-for-tests-only";
-const ALERTS = { name: "Notify about finished replies and questions" };
+const ALERTS = { name: "Notify this device" };
 
 function Page({ online = true }: { readonly online?: boolean }) {
-  return <NotificationsPage notifications={useNotifications(KEY, online)} />;
+  return (
+    <NotificationsPage
+      notifications={useNotifications(KEY, online)}
+      engineKey={KEY}
+    />
+  );
 }
 
 beforeEach(() => {
+  vi.stubGlobal("fetch", () =>
+    Promise.resolve(
+      Response.json({
+        important: true,
+        replies: false,
+        scheduled: false,
+        chats: {},
+      }),
+    ),
+  );
   vi.mocked(browserPushSupported).mockReset().mockReturnValue(true);
   vi.mocked(checkBrowserPush).mockReset().mockResolvedValue(false);
   vi.mocked(enableBrowserPush).mockReset().mockResolvedValue(true);

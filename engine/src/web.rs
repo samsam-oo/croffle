@@ -1,6 +1,6 @@
 //! The engine-served web UI: the built `index.html` at `/` and at the
-//! address of each page of the app (`/chats`, `/chats/new`, `/chats/<id>`,
-//! `/chats/<id>/messages/<cursor>`, `/chats/<id>/screen/<node>`,
+//! address of each page of the app (`/chats`, `/chats/new`, `/chats/inbox`,
+//! `/chats/<id>`, `/chats/<id>/messages/<cursor>`, `/chats/<id>/screen/<node>`,
 //! `/chats/<id>/browser/<node>`, also with `/bots/<id>`, `/chats/people`
 //! and its `other`, `create`, and `join` pages, `/chats/shared/<room>`, `/settings`,
 //! `/settings/<section>`, `/settings/<section>/items/<item>`, and
@@ -66,10 +66,11 @@ pub const MAX_ASSETS: usize = 1024;
 /// Routes of the document. The app reads the page from the address, so a
 /// reload or a copied link needs the document there too. A parameter matches
 /// any segment; [`WebAssets::page`] checks its shape.
-pub(crate) const PAGE_ROUTES: [&str; 29] = [
+pub(crate) const PAGE_ROUTES: [&str; 30] = [
     "/",
     "/chats",
     NEW_CHAT,
+    INBOX,
     PEOPLE,
     OTHER_PEOPLE,
     CREATE_ROOM,
@@ -100,6 +101,7 @@ pub(crate) const PAGE_ROUTES: [&str; 29] = [
 
 /// Address of a new chat, the only page that takes a query.
 const NEW_CHAT: &str = "/chats/new";
+const INBOX: &str = "/chats/inbox";
 const PEOPLE: &str = "/chats/people";
 const OTHER_PEOPLE: &str = "/chats/people/other";
 const CREATE_ROOM: &str = "/chats/people/create";
@@ -428,7 +430,14 @@ fn sole_bot_list(query: &str) -> Option<String> {
 fn is_page(path: &str) -> bool {
     if matches!(
         path,
-        "/" | "/chats" | NEW_CHAT | PEOPLE | OTHER_PEOPLE | CREATE_ROOM | JOIN_ROOM | "/settings"
+        "/" | "/chats"
+            | NEW_CHAT
+            | INBOX
+            | PEOPLE
+            | OTHER_PEOPLE
+            | CREATE_ROOM
+            | JOIN_ROOM
+            | "/settings"
     ) {
         return true;
     }
@@ -710,6 +719,7 @@ mod tests {
             "/",
             "/chats",
             "/chats/new",
+            "/chats/inbox",
             "/chats/1",
             "/chats/16",
             "/chats/9007199254740991",
@@ -742,6 +752,9 @@ mod tests {
             "/chats/1.0",
             "/chats/%31",
             "/chats/New",
+            "/chats/Inbox",
+            "/chats/inbox/",
+            "/chats/inbox/messages/1",
             "/chats/list",
             "/chats/16/",
             "/chats/16/17",

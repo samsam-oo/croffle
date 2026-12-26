@@ -1,7 +1,7 @@
 /**
  * Which page is open, kept in the path of the address bar so that a copied
  * link or a new window opens the same one: `/chats` (the list), `/chats/new`,
- * `/chats/<chat ID>`, a message of it as
+ * `/chats/inbox`, `/chats/<chat ID>`, a message of it as
  * `/chats/<chat ID>/messages/<event cursor>`, `/settings` (the list), and
  * `/settings/<section>`, also with a bot's page as
  * `/settings/bot-settings/<bot ID>` or with what a page has open below it
@@ -26,6 +26,7 @@ import {
 
 import { MAX_MEMBERS } from "../connection/tree";
 import type { Bot } from "../connection/types";
+import type { Item } from "../inbox/api";
 
 type RouteParam = "chat" | "settings";
 
@@ -57,6 +58,8 @@ interface EntryState {
   readonly backgroundChat?: unknown;
   /** An overlay for this workspace mount only, never part of a copied link. */
   botProfile?: { readonly mount: string; readonly id: number };
+  /** Only opaque IDs. A decision's text never belongs in browser history. */
+  inbox?: InboxDestination;
 }
 
 /**
@@ -364,6 +367,41 @@ export function useNewChatRecipients(): readonly number[] | null {
   return useSyncExternalStore(subscribe, () => currentChatPage().recipients);
 }
 
+interface InboxDestination extends Pick<Item, "kind" | "target"> {
+  readonly mount: string;
+}
+
+/**
+ * Ordinary messages have links. Decisions and shared posts do not: keep the
+ * specific card to focus on Back and Forward only for this workspace mount.
+ */
+export function useInboxNavigation() {
+  const [mount] = useState(() =>
+    crypto.getRandomValues(new Uint32Array(4)).join("-"),
+  );
+  const destination = useSyncExternalStore(subscribe, () => {
+    const inbox = (window.history.state as EntryState | null)?.inbox;
+    return inbox?.mount === mount ? inbox : null;
+  });
+  function open({ kind, room, session, cursor, target }: Item) {
+    const place = { mount, kind, target };
+    if (kind === "friend") {
+      navigate("chat", "people", "push", place);
+    } else if (room !== null) {
+      navigate("chat", `shared/${room}`, "push", place);
+    } else if (session === "0") {
+      navigate("chat", "inbox", "push", place);
+    } else if (session !== null) {
+      const page =
+        cursor === null || kind === "question" || kind === "choice"
+          ? session
+          : messagePage(BigInt(session), BigInt(cursor));
+      navigate("chat", page, "push", place);
+    }
+  }
+  return { destination, open };
+}
+
 /** The page of a new chat to the bots `to`, its lead first; see `navigate`. */
 export function newChatPage(to: readonly number[]): string {
   return to.length === 0 ? NEW : `${NEW}?${BOTS}=${to.join(",")}`;
@@ -464,10 +502,15 @@ export function navigate(
   name: RouteParam,
   value: string | null,
   mode: "push" | "replace" = "push",
+  inbox?: InboxDestination,
 ): void {
   const before = currentRoute();
   const previous = window.history.state as EntryState | null;
-  if (before[name] === value && previous?.botProfile === undefined) {
+  if (
+    before[name] === value &&
+    previous?.botProfile === undefined &&
+    inbox === undefined
+  ) {
     cleanAddress();
     return;
   }
@@ -484,6 +527,10 @@ export function navigate(
     backgroundChat: settings === null ? null : chat,
   };
   delete state.botProfile;
+  if (name === "chat") {
+    if (inbox === undefined) delete state.inbox;
+    else state.inbox = inbox;
+  }
   if (mode === "push" && (name === "settings" || settings === null)) {
     window.history.pushState(state, "", url);
   } else {
@@ -496,10 +543,11 @@ export function navigate(
 export const CHANNEL_APPROVALS_ID = "channel-approvals";
 
 /**
- * Shows the approvals of linked channels. They have no page of their own:
- * their panel lies over any chat, so only the settings have to go.
+ * A system alert names no particular request. Show the panel over the
+ * chats, not over Inbox where only the selected request may appear.
  */
 export function openChannelApprovals(): void {
+  if (currentRoute().chat === "inbox") navigate("chat", LIST);
   navigate("settings", null);
   document.getElementById(CHANNEL_APPROVALS_ID)?.focus();
 }

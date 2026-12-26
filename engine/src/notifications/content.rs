@@ -9,8 +9,10 @@ use sqlx::PgPool;
 use crate::ai::tools::asking::schema::{self, Quick};
 use crate::{Fault, guard};
 
-mod reply;
-mod text;
+pub(super) mod reply;
+pub(super) mod text;
+
+use super::policy::{self, Category};
 
 /// An approval's action is only shown in the app, where it is decided.
 const APPROVAL: &str = "Open the chat to review this request.";
@@ -20,7 +22,7 @@ const ACCOUNT_CHOICE: &str = "Open the chat to choose an account.";
 #[derive(Serialize)]
 pub(super) struct Alert {
     pub(super) kind: &'static str,
-    /// `0` only for an approval of a channel's hidden session.
+    /// `0` only for a channel approval; `inbox` for an open-only Inbox alert.
     pub(super) session_id: String,
     pub(super) binding: String,
     pub(super) title: String,
@@ -73,7 +75,7 @@ const SOURCE: &str = concat!(
            coalesce(o.bot_id, e.bot_id) AS bot_id, t.cursor AS turn, b.name AS bot, \
            CASE WHEN $2 AND NOT s.channel_only AND cardinality(s.members) > 0 \
                THEN s.title END AS room, \
-           coalesce(c.kind IN ('scheduled', 'check_back'), false) AS scheduled, \
+           coalesce(c.kind IN ('scheduled', 'check_back', 'reminder'), false) AS scheduled, \
            e.kind, \
            CASE WHEN $2 AND q.request_id IS NOT NULL THEN \
                coalesce(q.prompt::json #>> '{questions,0,title}', q.title) END AS question, \
@@ -118,7 +120,7 @@ const SOURCE: &str = concat!(
     runs!("o.turn"),
     " \
         ELSE e.bot_id > 0 AND NOT s.channel_only \
-            AND (c.kind IS NULL OR c.kind NOT IN ('assignment', 'channel')) \
+            AND (c.kind IS NULL OR c.kind NOT IN ('assignment', 'channel', 'bot_message')) \
             AND (q.request_id IS NOT NULL OR e.kind = 'assistant' \
                 AND (e.text ~ '\\S' OR i.text IS NOT NULL)) \
         END"
@@ -156,12 +158,25 @@ pub(super) async fn source(
     pool: &PgPool,
     cursor: i64,
     with_text: bool,
+    device: i64,
 ) -> Result<Option<Source>, Fault> {
-    Ok(sqlx::query_as(SOURCE)
+    let Some(source) = sqlx::query_as::<_, Source>(SOURCE)
         .bind(cursor)
         .bind(with_text)
         .fetch_optional(pool)
-        .await?)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let category = match source.subject() {
+        Subject::Reply if source.scheduled => Category::Scheduled,
+        Subject::Reply => Category::Replies,
+        _ => Category::Important,
+    };
+    let chat = (source.session_id != 0).then(|| format!("chat:{}", source.session_id));
+    Ok(policy::allows(pool, device, chat.as_deref(), category)
+        .await?
+        .then_some(source))
 }
 
 impl Source {

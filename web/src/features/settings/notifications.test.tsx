@@ -10,9 +10,12 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { notifyLive } from "../../liveNotifications";
+import { notifyInboxItem, notifyLive } from "../../liveNotifications";
 import { openOverHttp, openSecurely } from "../../test/origin";
 import type { ChatRoom } from "../connection";
+import type { Item } from "../inbox/api";
+import { ChatNotifications } from "../inbox/preferences";
+import { setInboxView } from "../inbox/visibility";
 import { useUnreadBadge } from "../roster/useUnread";
 import { NotificationsPage } from "./NotificationsPage";
 import { useNotifications, type Notifications } from "./useNotifications";
@@ -37,6 +40,29 @@ const QUESTION = {
   body: "Which day works best?",
 };
 
+const INBOX = {
+  binding: BINDING,
+  session_id: "inbox",
+  kind: "answer_needed",
+  title: "Croffle",
+  body: "Open your Inbox to see what’s new.",
+};
+
+const MENTION: Item = {
+  id: "mention:7",
+  kind: "mention",
+  title: "Private title",
+  body: "Private message",
+  at: 1,
+  count: 1,
+  pending: false,
+  read: false,
+  room: "a".repeat(32),
+  session: null,
+  cursor: null,
+  target: null,
+};
+
 type Action = "enable" | "disable" | "sync" | "renew";
 
 /** The engine: what it holds for this device, and what it was sent. */
@@ -51,6 +77,11 @@ const engine = {
   binding: BINDING,
   previewRequests: [] as unknown[],
   preview: QUESTION as unknown,
+  choices: [] as unknown[],
+  replies: false,
+  scheduled: false,
+  important: true,
+  chats: new Map<string, string>(),
 };
 
 const badge = vi.fn<(args: unknown) => Promise<void>>();
@@ -97,6 +128,31 @@ function answerEngine(path: string, init: RequestInit): Response {
     engine.previewRequests.push(JSON.parse(init.body));
     return Response.json(engine.preview);
   }
+  if (path === "/api/inbox/alerts") {
+    if (typeof init.body === "string") {
+      const change = JSON.parse(init.body) as Record<string, unknown>;
+      if ("view" in change) return Response.json({ ok: true });
+      engine.choices.push(change);
+      const { chat, mode, important, replies, scheduled, legacy } = change;
+      if (typeof chat === "string" && typeof mode === "string") {
+        if (mode === "default") engine.chats.delete(chat);
+        else engine.chats.set(chat, mode);
+      }
+      if (typeof important === "boolean") engine.important = important;
+      if (typeof replies === "boolean") engine.replies = replies;
+      if (typeof scheduled === "boolean") engine.scheduled = scheduled;
+      if (legacy === true && engine.choices.length === 1) {
+        engine.replies = true;
+        engine.scheduled = true;
+      }
+    }
+    return Response.json({
+      replies: engine.replies,
+      scheduled: engine.scheduled,
+      important: engine.important,
+      chats: Object.fromEntries(engine.chats),
+    });
+  }
   if (path !== "/api/notifications") {
     return new Response(null, { status: 404 });
   }
@@ -123,14 +179,17 @@ function Page({
   readonly online?: boolean;
 }) {
   return (
-    <NotificationsPage notifications={useNotifications(deviceKey, online)} />
+    <NotificationsPage
+      notifications={useNotifications(deviceKey, online)}
+      engineKey={deviceKey}
+    />
   );
 }
 
 /** The switch, once this device was checked. */
 function toggle() {
   return screen.findByRole("switch", {
-    name: "Notify about finished replies and questions",
+    name: "Notify this device",
   });
 }
 
@@ -150,6 +209,11 @@ beforeEach(() => {
     binding: BINDING,
     previewRequests: [],
     preview: QUESTION,
+    choices: [],
+    replies: false,
+    scheduled: false,
+    important: true,
+    chats: new Map(),
   });
   Object.assign(phone, {
     token: null,
@@ -306,7 +370,7 @@ describe("turning notifications on and off", () => {
     expect(control).toBeChecked();
     expect(phone.asked).toEqual(["renew", "enable"]);
     expect(engine.registrations).toEqual([
-      { send_token: FIRST, preview_key: PREVIEW_KEY },
+      { send_token: FIRST, push_only: true, preview_key: PREVIEW_KEY },
     ]);
     expect(invoke).toHaveBeenCalledWith("notification_key", {
       binding: BINDING,
@@ -321,7 +385,9 @@ describe("turning notifications on and off", () => {
     turnedOn();
     render(<Page />);
     expect(await toggle()).toBeChecked();
-    expect(engine.registrations).toEqual([{ send_token: FIRST }]);
+    expect(engine.registrations).toEqual([
+      { send_token: FIRST, push_only: true },
+    ]);
     expect(fetch).not.toHaveBeenCalledWith(
       "/api/notifications/binding",
       expect.anything(),
@@ -339,7 +405,9 @@ describe("turning notifications on and off", () => {
       .mockRejectedValueOnce(new Error("Command not found"));
     render(<Page />);
     expect(await toggle()).toBeChecked();
-    expect(engine.registrations).toEqual([{ send_token: FIRST }]);
+    expect(engine.registrations).toEqual([
+      { send_token: FIRST, push_only: true },
+    ]);
   });
 
   it("keeps Apple delivery generic if the pairing binding is invalid", async () => {
@@ -348,7 +416,9 @@ describe("turning notifications on and off", () => {
     turnedOn();
     render(<Page />);
     expect(await toggle()).toBeChecked();
-    expect(engine.registrations).toEqual([{ send_token: FIRST }]);
+    expect(engine.registrations).toEqual([
+      { send_token: FIRST, push_only: true },
+    ]);
     expect(invoke).toHaveBeenCalledExactlyOnceWith("ios_notifications", {
       action: "sync",
       gateway: GATEWAY,
@@ -627,7 +697,7 @@ describe("without push delivery", () => {
     render(<Page />);
     expect(await toggle()).toBeChecked();
     expect(Object.entries(localStorage)).toEqual([
-      ["croffle.tab-notifications", "true"],
+      ["croffle.tab-notifications", "enabled"],
     ]);
     await user.click(await toggle());
     expect(localStorage).toHaveLength(0);
@@ -636,6 +706,86 @@ describe("without push delivery", () => {
     expect(phone.asked).toEqual([]);
     expect(requestPermission).not.toHaveBeenCalled();
   });
+});
+
+describe("Inbox preferences", () => {
+  it("keeps a new opt-in separate from categories and saves only the changed category", async () => {
+    document.documentElement.removeAttribute("data-croffle-ios");
+    const user = userEvent.setup();
+    render(<Page />);
+    await user.click(await toggle());
+    const replies = await screen.findByRole("switch", { name: "Replies" });
+    const scheduled = screen.getByRole("switch", { name: "Scheduled replies" });
+    const important = screen.getByRole("switch", {
+      name: "Important activity",
+    });
+    expect(important).toBeChecked();
+    expect(replies).not.toBeChecked();
+    expect(scheduled).not.toBeChecked();
+    await user.click(replies);
+    await waitFor(() => {
+      expect(replies).toBeChecked();
+    });
+    await user.click(important);
+    await waitFor(() => {
+      expect(important).not.toBeChecked();
+    });
+    engine.down = true;
+    await user.click(scheduled);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not save",
+    );
+    expect(scheduled).not.toBeChecked();
+    expect(replies).toBeChecked();
+    expect(engine.choices).toEqual([{ replies: true }, { important: false }]);
+    expect(await toggle()).toBeChecked();
+  });
+
+  it("preserves a pre-Inbox HTTP opt-in without resetting later choices", async () => {
+    document.documentElement.removeAttribute("data-croffle-ios");
+    localStorage.setItem("croffle.tab-notifications", "true");
+    const view = render(<Page />);
+    const replies = await screen.findByRole("switch", { name: "Replies" });
+    expect(replies).toBeChecked();
+    expect(
+      screen.getByRole("switch", { name: "Scheduled replies" }),
+    ).toBeChecked();
+    await userEvent.click(replies);
+    await waitFor(() => {
+      expect(replies).not.toBeChecked();
+    });
+    view.unmount();
+    render(<Page />);
+    expect(
+      await screen.findByRole("switch", { name: "Replies" }),
+    ).not.toBeChecked();
+    expect(engine.choices).toEqual([{ legacy: true }, { replies: false }]);
+  });
+
+  it.each(["chat:21", `room:${"c".repeat(32)}`])(
+    "changes and clears an override for %s without opting in",
+    async (chat) => {
+      const user = userEvent.setup();
+      engine.chats.set(chat, "muted");
+      render(<ChatNotifications engineKey={KEY} chat={chat} />);
+      await user.click(
+        screen.getByRole("button", { name: "Chat notifications" }),
+      );
+      expect(await screen.findByRole("radio", { name: "Muted" })).toBeChecked();
+      for (const name of ["Always", "Default"]) {
+        const radio = screen.getByRole("radio", { name });
+        await user.click(radio);
+        await waitFor(() => {
+          expect(radio).toBeChecked();
+        });
+      }
+      expect(engine.choices).toEqual([
+        { chat, mode: "always" },
+        { chat, mode: "default" },
+      ]);
+      expect(phone.asked).toEqual([]);
+    },
+  );
 });
 
 describe("the banner of an open tab", () => {
@@ -673,6 +823,68 @@ describe("the banner of an open tab", () => {
     if (banner === null) throw new Error("no banner");
     return banner;
   }
+
+  it("suppresses the focused chat and Inbox, not other chats or background windows", async () => {
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { deliver } = openTab();
+    const leave = setInboxView(KEY, "chat:21");
+    try {
+      expect(await deliver(1, QUESTION)).toBeNull();
+      expect(await deliver(2, { ...QUESTION, session_id: "22" })).toMatchObject(
+        {
+          session_id: "22",
+        },
+      );
+      focus.mockReturnValue(false);
+      expect(await deliver(3, QUESTION)).toEqual(QUESTION);
+      focus.mockReturnValue(true);
+      const close = setInboxView(KEY, "inbox");
+      try {
+        await deliver(4, numbered(4));
+        expect(engine.previewRequests).toEqual([
+          { cursor: "1" },
+          { cursor: "2" },
+          { cursor: "3" },
+        ]);
+      } finally {
+        close();
+      }
+    } finally {
+      leave();
+    }
+  });
+
+  it("looks up only another room’s occurrence, never forwarding feed text or accepting a quick action", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { view } = openTab();
+    const leave = setInboxView(KEY, `room:${"a".repeat(32)}`);
+    try {
+      engine.preview = INBOX;
+      notifyInboxItem(KEY, MENTION);
+      notifyInboxItem("other-pairing", { ...MENTION, room: "b".repeat(32) });
+      expect(engine.previewRequests).toEqual([]);
+      const elsewhere = { ...MENTION, room: "b".repeat(32) };
+      notifyInboxItem(KEY, elsewhere);
+      await waitFor(() => {
+        expect(view.result.current.banner).toEqual(INBOX);
+      });
+      expect(engine.previewRequests).toEqual([{ item: MENTION.id }]);
+      act(() => {
+        view.result.current.dismiss(shown(view));
+      });
+      engine.preview = {
+        ...INBOX,
+        question: { request_id: "1".repeat(32), mode: "text" },
+      };
+      await act(async () => {
+        notifyInboxItem(KEY, { ...elsewhere, id: "mention:8" });
+        await Promise.resolve();
+      });
+      expect(view.result.current.banner).toBeNull();
+    } finally {
+      leave();
+    }
+  });
 
   it("replaces an alert for an account choice, but not once none is open", async () => {
     const { view, deliver } = openTab();
@@ -822,7 +1034,7 @@ describe("the Android app", () => {
     expect(control).toBeChecked();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(engine.registrations).toEqual([
-      { send_token: FIRST, preview_key: PREVIEW_KEY },
+      { send_token: FIRST, push_only: true, preview_key: PREVIEW_KEY },
     ]);
     expect(invoke).toHaveBeenCalledWith("notification_key", {
       binding: BINDING,
@@ -858,6 +1070,7 @@ describe("the Android app", () => {
     expect(phone.asked).toEqual(["sync", "sync"]);
     expect(engine.registrations.at(-1)).toEqual({
       send_token: SECOND,
+      push_only: true,
       preview_key: PREVIEW_KEY,
     });
 

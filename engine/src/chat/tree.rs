@@ -120,7 +120,7 @@ macro_rules! displayed_title {
         ), s.title) ELSE s.title END"
     };
 }
-use displayed_title;
+pub(crate) use displayed_title;
 
 /// Title of a new chat until it is named automatically or by a person;
 /// shown as the start of its first message meanwhile.

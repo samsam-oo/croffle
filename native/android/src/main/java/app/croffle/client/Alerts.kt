@@ -168,7 +168,8 @@ internal object Alerts {
             }
             val click = PendingIntent.getActivity(context, 0, intent,
                 PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
-            val body = alert?.body ?: notice.genericBody
+            val inbox = alert?.session == "inbox"
+            val body = alert?.body ?: if (inbox) "Review your Inbox." else notice.genericBody
             val notification = NotificationCompat.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.croffle_mark)
                 .setContentTitle(alert?.title ?: "Croffle")
@@ -177,6 +178,7 @@ internal object Alerts {
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setContentIntent(click)
+                .setAllowSystemGeneratedContextualActions(!inbox)
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
                 .build()

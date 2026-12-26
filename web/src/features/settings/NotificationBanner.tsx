@@ -2,6 +2,7 @@ import {
   ArrowUp,
   CircleQuestionMark,
   Clock,
+  Inbox,
   LoaderCircle,
   MessageCircle,
   ShieldAlert,
@@ -63,7 +64,14 @@ type Panel =
  * What an alert is, and who it is from. The engine also ends the title with
  * the former, for notifications that have no line for it.
  */
-function headingOf({ kind, approval, scheduled, title }: NotificationAlert) {
+function headingOf({
+  kind,
+  approval,
+  scheduled,
+  title,
+  session_id,
+}: NotificationAlert) {
+  if (session_id === "inbox") return { label: "Inbox", name: title };
   const label =
     kind === "answer_needed"
       ? approval === true
@@ -154,8 +162,10 @@ function AlertCard({
   // Without a text to show, the engine repeats the label.
   const body = alert.body === label ? null : alert.body;
   const { question } = alert;
-  const Icon =
-    alert.kind === "answer_needed"
+  const inbox = alert.session_id === "inbox";
+  const Icon = inbox
+    ? Inbox
+    : alert.kind === "answer_needed"
       ? alert.approval === true
         ? ShieldAlert
         : CircleQuestionMark
@@ -357,9 +367,11 @@ function AlertCard({
         onClick={openChat}
       >
         <span className="sr-only">
-          {alert.session_id === CHANNEL_APPROVALS
-            ? "Open channel approvals"
-            : "Open chat"}
+          {inbox
+            ? "Open Inbox"
+            : alert.session_id === CHANNEL_APPROVALS
+              ? "Open channel approvals"
+              : "Open chat"}
         </span>{" "}
         <span
           id={summaryId}
@@ -369,7 +381,7 @@ function AlertCard({
           <span
             className={cn(
               "flex items-center gap-1 pr-10 text-xs font-medium",
-              alert.kind === "answer_needed"
+              !inbox && alert.kind === "answer_needed"
                 ? "text-warning"
                 : "text-muted-foreground",
             )}
@@ -435,7 +447,7 @@ function AlertCard({
         <X aria-hidden="true" className="size-4" />
       </Button>
 
-      {panel === null ? (
+      {inbox ? null : panel === null ? (
         // Level with the name, beside the avatar's column.
         <div
           role="group"

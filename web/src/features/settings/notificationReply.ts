@@ -207,7 +207,10 @@ export async function sendNotificationResponse(
   current: () => boolean,
 ): Promise<void> {
   const { key } = engine;
-  if (target.session_id === CHANNEL_APPROVALS) {
+  if (
+    target.session_id === CHANNEL_APPROVALS ||
+    target.session_id === "inbox"
+  ) {
     throw new Error("Open croffle to review this request.");
   }
   if (key === "" || engine.status !== "online") throw new Error(NOT_SENT);

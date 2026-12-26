@@ -275,6 +275,9 @@ private enum PreviewCryptoTests {
         ["title": "Ada · Approval needed", "session_id": session, "approval": true],
         title: "Approval needed", subtitle: "Ada", category: "croffle.review")
     }
+    try check(
+      "answer_needed", ["session_id": "inbox", "title": "Inbox"],
+      title: "Inbox", subtitle: "", category: "")
     // The engine's text when the real one looks like a credential.
     try check(
       "answer_needed", ["title": "Croffle", "body": "Answer needed"],
@@ -291,7 +294,15 @@ private enum PreviewCryptoTests {
     precondition(onReply)
     let scheduled = try rejected("answer_needed", ["scheduled": true])
     precondition(scheduled)
-    // Only an approval may lack a chat, and none can be answered.
+    let inboxReply = try rejected("reply_finished", ["session_id": "inbox"])
+    precondition(inboxReply)
+    let forbidden: [String: Any] = [
+      "approval": true, "scheduled": true, "question": question("text"),
+    ]
+    for (key, value) in forbidden {
+      let invalid = try rejected("answer_needed", ["session_id": "inbox", key: value])
+      precondition(invalid)
+    }
     let noChat = try rejected("answer_needed", ["session_id": "0"])
     precondition(noChat)
     let answerable = try rejected(
@@ -336,6 +347,14 @@ private enum PreviewCryptoTests {
   private static func offeredActionsAreTheOnlyOnesAccepted() {
     let all = NotificationAction.allCases.map(\.rawValue)
     for category in NotificationCategory.allCases {
+      let inbox = NotificationRoute(
+        binding: binding, sessionID: "inbox", category: category, requestID: requestID)
+      precondition(
+        inbox.target(action: click, text: nil)
+          == NotificationTarget(binding: binding, sessionID: "inbox"))
+      for action in all {
+        precondition(inbox.target(action: action, text: "Text") == nil)
+      }
       let offered = category.actions.map(\.identifier)
       precondition(!offered.isEmpty)
       for action in all {

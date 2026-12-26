@@ -21,7 +21,8 @@
 //! `GET`/`POST /api/telemetry` and `POST /api/telemetry/report` (see
 //! [`crate::telemetry`]), `GET`/`POST /api/notifications`, `/api/notifications/web`,
 //! `GET /api/notifications/binding` and `POST /api/notifications/preview`
-//! (see [`crate::notifications`]), `GET /api/ai`,
+//! (see [`crate::notifications`]), `GET`/`POST /api/inbox` and
+//! `/api/inbox/alerts`, `GET /api/ai`,
 //! `POST /api/ai/accounts`, `POST /api/ai/rename`, `POST /api/ai/settings`,
 //! `GET`/`POST /api/ai/helper`, `GET`/`POST /api/ai/approvals`,
 //! `GET`/`POST /api/ai/learning`, `GET`/`POST /api/ai/dreams`,
@@ -64,7 +65,8 @@
 //! `/api/nodes/{id}/scopes`, bounded by [`MAX_NODE_GRANT_BYTES`],
 //! `/api/chat/tree`, bounded by [`MAX_TREE_BYTES`], `/api/notifications`
 //! and `/api/notifications/web`,
-//! bounded by [`MAX_NOTIFICATIONS_BYTES`], `/api/mcp`, bounded by
+//! bounded by [`MAX_NOTIFICATIONS_BYTES`], `/api/inbox`, bounded by
+//! `inbox::MAX_BYTES`, `/api/mcp`, bounded by
 //! [`MAX_MCP_BYTES`], `/api/mcp/oauth` and its callback, bounded by
 //! [`MAX_MCP_OAUTH_BYTES`], `/api/integrations`, bounded by
 //! [`MAX_INTEGRATIONS_BYTES`], `/api/integrations/choices`, bounded by
@@ -126,7 +128,7 @@ use crate::notifications::Notifications;
 use crate::telemetry::Telemetry;
 use crate::web::{self, WebAssets};
 use crate::{
-    Fault, api, browser, chat, connect, db, documents, images, integrations, mcp, nodes,
+    Fault, api, browser, chat, connect, db, documents, images, inbox, integrations, mcp, nodes,
     notifications, people, screenshots, socket, telemetry, viewer,
 };
 
@@ -244,6 +246,7 @@ const JSON_ROUTES: &[&str] = &[
     "/api/telemetry",
     "/api/telemetry/report",
     "/api/notifications/preview",
+    "/api/inbox/alerts",
     "/api/ai/accounts",
     "/api/ai/rename",
     "/api/ai/settings",
@@ -551,6 +554,18 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/telemetry/report",
             post(account(telemetry::report)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/inbox",
+            get(account(inbox::get))
+                .post(account(inbox::post))
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/inbox/alerts",
+            get(account(notifications::policy::get))
+                .post(account(notifications::policy::set))
+                .fallback(method_not_allowed),
         )
         .route(
             "/api/notifications",
@@ -1039,6 +1054,8 @@ fn body_limit(path: &str) -> Option<usize> {
         Some(MAX_IDEA_BYTES)
     } else if path == "/api/chat/tree" {
         Some(MAX_TREE_BYTES)
+    } else if path == "/api/inbox" {
+        Some(inbox::MAX_BYTES)
     } else if matches!(path, "/api/notifications" | "/api/notifications/web") {
         Some(MAX_NOTIFICATIONS_BYTES)
     } else if path == "/api/chat/images" {
@@ -1352,6 +1369,7 @@ mod tests {
             ("/api/nodes/12/scopes", MAX_NODE_GRANT_BYTES),
             ("/api/mcp/oauth/callback", MAX_MCP_OAUTH_BYTES),
             ("/api/manage", MAX_MANAGE_BYTES),
+            ("/api/inbox", inbox::MAX_BYTES),
             ("/api/notifications", MAX_NOTIFICATIONS_BYTES),
             ("/api/notifications/web", MAX_NOTIFICATIONS_BYTES),
             ("/api/integrations", MAX_INTEGRATIONS_BYTES),
@@ -1399,6 +1417,7 @@ mod tests {
             "/api/telemetry",
             "/api/telemetry/report",
             "/api/notifications/preview",
+            "/api/inbox/alerts",
             "/api/ai/accounts",
             "/api/ai/rename",
             "/api/ai/helper",
@@ -1425,6 +1444,8 @@ mod tests {
             "/api/telemetry/",
             "/api/people/",
             "/api/people/exchange/",
+            "/api/inbox/",
+            "/api/inbox/alerts/",
             "/api/notifications/",
             "/api/notifications/web/",
             "/api/notifications/binding/",

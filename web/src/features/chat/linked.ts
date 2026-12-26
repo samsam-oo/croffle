@@ -1,8 +1,11 @@
 import type { ChatEvent } from "../connection";
 import type { Item, Reply } from "./timeline";
 
-/** An entry with a link of its own: what someone wrote, a bot included. */
-type Message = Extract<Item, { readonly type: "user" | "reply" | "images" }>;
+/** Messages and the specific logged reminders and approvals Inbox opens. */
+type Message = Extract<
+  Item,
+  { readonly type: "user" | "reply" | "images" | "automation" | "approval" }
+>;
 
 /** Event kinds after a turn's start that a reply cut at the front can go by. */
 const REPLY: Readonly<Record<string, true>> = {
@@ -34,7 +37,9 @@ export function messageAt(
     (item): item is Message =>
       (item.type === "user" ||
         item.type === "reply" ||
-        item.type === "images") &&
+        item.type === "images" ||
+        item.type === "approval" ||
+        (item.type === "automation" && item.kind === "reminder")) &&
       (item.key === key || item.key === `0${key}`),
   );
   if (named !== undefined) {

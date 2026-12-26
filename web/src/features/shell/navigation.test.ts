@@ -6,6 +6,7 @@ import {
   navigate,
   newChatPage,
   useCleanAddress,
+  useInboxNavigation,
   useMessageCursor,
   useNewChatRecipients,
   useProfileNavigation,
@@ -192,28 +193,31 @@ describe("the screen open in a chat", () => {
 });
 
 describe("a chat page behind Settings", () => {
-  it.each(["new", "new?bots=9,7", "21/browser/3/bots/7", "21/messages/5"])(
-    "stays %s, with the same objects",
-    (page) => {
-      const open = openAt(`/chats/${page}`);
-      const before = open.current;
+  it.each([
+    "inbox",
+    "new",
+    "new?bots=9,7",
+    "21/browser/3/bots/7",
+    "21/messages/5",
+  ])("stays %s, with the same objects", (page) => {
+    const open = openAt(`/chats/${page}`);
+    const before = open.current;
 
-      act(() => {
-        navigate("settings", "appearance");
-      });
-      expect(address()).toBe("/settings/appearance");
-      expect(currentRoute()).toEqual({ chat: page, settings: "appearance" });
-      expect(open.current.chat).toBe(before.chat);
-      expect(open.current.cursor).toBe(before.cursor);
-      expect(open.current.viewer).toBe(before.viewer);
-      expect(open.current.recipients).toBe(before.recipients);
+    act(() => {
+      navigate("settings", "appearance");
+    });
+    expect(address()).toBe("/settings/appearance");
+    expect(currentRoute()).toEqual({ chat: page, settings: "appearance" });
+    expect(open.current.chat).toBe(before.chat);
+    expect(open.current.cursor).toBe(before.cursor);
+    expect(open.current.viewer).toBe(before.viewer);
+    expect(open.current.recipients).toBe(before.recipients);
 
-      act(() => {
-        navigate("settings", null);
-      });
-      expect(address()).toBe(`/chats/${page}`);
-    },
-  );
+    act(() => {
+      navigate("settings", null);
+    });
+    expect(address()).toBe(`/chats/${page}`);
+  });
 
   it("may change to a new chat, which the settings then close to", () => {
     const open = openAt("/settings/appearance");
@@ -249,6 +253,41 @@ describe("a chat page behind Settings", () => {
     window.dispatchEvent(new PopStateEvent("popstate"));
     expect(window.history.state).toEqual(clean);
     expect(address()).toBe("/settings/devices");
+  });
+});
+
+describe("an item opened from Inbox", () => {
+  it("keeps the particular private request only for this pairing and out of links", () => {
+    const room = "a".repeat(32);
+    const target = "b".repeat(32);
+    const page = openAt("/chats/inbox");
+    const first = renderHook(useInboxNavigation);
+    act(() => {
+      first.result.current.open({
+        id: `request:${room}:${target}`,
+        kind: "request",
+        title: "A private question",
+        body: "Review this request",
+        at: 123,
+        count: 1,
+        read: false,
+        pending: true,
+        session: null,
+        cursor: null,
+        room,
+        target,
+      });
+    });
+    expect(page.current.chat).toBe(`shared/${room}`);
+    expect(address()).toBe(`/chats/shared/${room}`);
+    expect(first.result.current.destination?.target).toBe(target);
+    expect(JSON.stringify(window.history.state)).not.toContain(
+      "private question",
+    );
+    first.unmount();
+    expect(
+      renderHook(useInboxNavigation).result.current.destination,
+    ).toBeNull();
   });
 });
 
@@ -297,18 +336,19 @@ describe("the query of the address", () => {
     expect(address()).toBe("/chats");
   });
 
-  it.each(["/", "/chats", "/chats/21/screen/3", "/settings/devices"])(
-    "goes from %s as the app opens there",
-    (path) => {
-      window.history.replaceState(null, "", `${path}?from=mail&bots=7#kept`);
-      renderHook(() => {
-        useCleanAddress();
-      });
-      expect(window.location.href).toBe(
-        `${window.location.origin}${path}#kept`,
-      );
-    },
-  );
+  it.each([
+    "/",
+    "/chats",
+    "/chats/inbox",
+    "/chats/21/screen/3",
+    "/settings/devices",
+  ])("goes from %s as the app opens there", (path) => {
+    window.history.replaceState(null, "", `${path}?from=mail&bots=7#kept`);
+    renderHook(() => {
+      useCleanAddress();
+    });
+    expect(window.location.href).toBe(`${window.location.origin}${path}#kept`);
+  });
 
   it.each(["/authorize", "/oauth/callback", "/chatsworth"])(
     "stays at %s, which is no page of the app",

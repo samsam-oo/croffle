@@ -21,6 +21,7 @@ interface Props {
   readonly bots: readonly Bot[];
   readonly navigation: ReactNode;
   readonly notices: ReactNode;
+  readonly contact: string | null;
   readonly onPair: (input: string) => void;
 }
 
@@ -338,8 +339,17 @@ function Detail({
   );
 }
 
-export function Contacts({ api, bots, navigation, notices, onPair }: Props) {
-  const [destination, show] = useState<Destination>("home");
+export function Contacts({
+  api,
+  bots,
+  navigation,
+  notices,
+  onPair,
+  contact,
+}: Props) {
+  const [destination, show] = useState<Destination>(() =>
+    contact === null ? "home" : { contact, sharing: false },
+  );
   const page = destination === "directInvite" ? "invite" : destination;
   const [query, setQuery] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);

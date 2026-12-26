@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { Button, Checkbox, Textarea } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
@@ -68,11 +68,20 @@ function Question({
   bot,
   run,
   busy,
+  selected,
 }: Omit<RoomProps, "pending"> & {
+  readonly selected: boolean;
   readonly item: Pending;
   readonly bot: string;
 }) {
   const card = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (selected) {
+      card.current?.focus({ preventScroll: true });
+      if (typeof card.current?.scrollIntoView === "function")
+        card.current.scrollIntoView({ block: "start" });
+    }
+  }, [selected]);
   const [mode, setMode] = useState<Mode>("bot");
   const [reply, setReply] = useState(item.draft);
   const [instructions, setInstructions] = useState("");
@@ -295,7 +304,13 @@ function Question({
   );
 }
 
-export function Inbox({ local, pending, run, busy }: RoomProps) {
+export function Inbox({
+  local,
+  pending,
+  run,
+  busy,
+  request,
+}: RoomProps & { readonly request?: string | null }) {
   const { room, me } = local;
   const bot = room.members.find((member) => member.id === me)?.bot;
   const questions = pending.filter((item) => item.room === room.id);
@@ -314,6 +329,7 @@ export function Inbox({ local, pending, run, busy }: RoomProps) {
           local={local}
           bot={bot}
           item={item}
+          selected={item.request === request}
           run={run}
           busy={busy}
         />

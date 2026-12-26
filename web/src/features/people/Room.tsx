@@ -264,14 +264,22 @@ function CloseRoom({ local, busy, submit }: Controls) {
 }
 
 export function Room({
-  inbox,
+  inbox: review,
+  onReview,
+  request,
+  message,
   submit,
   ...props
-}: RoomProps & { readonly inbox: boolean; readonly submit: Submit }) {
+}: RoomProps & {
+  readonly inbox: boolean;
+  readonly onReview: (open: boolean) => void;
+  readonly request?: string | null;
+  readonly message?: string | null;
+  readonly submit: Submit;
+}) {
   const { local, pending, busy } = props;
   const { room } = local;
   const [details, setDetails] = useState(false);
-  const [review, setReview] = useState(inbox);
   const controls = { local, busy, submit };
   if (room.status === "open") {
     return (
@@ -289,7 +297,7 @@ export function Room({
   const bot = room.members.find(({ id }) => id === local.me)?.bot;
   const requests = pending.filter((item) => item.room === room.id).length;
   return (
-    <Conversation {...props}>
+    <Conversation {...props} message={message ?? null}>
       {room.status === "active" ? (
         <>
           <div className="flex flex-wrap items-center gap-1">
@@ -310,7 +318,7 @@ export function Room({
                 size="sm"
                 aria-expanded={review}
                 onClick={() => {
-                  setReview(!review);
+                  onReview(!review);
                 }}
               >
                 <LockKeyhole aria-hidden="true" className="size-4" />
@@ -320,7 +328,7 @@ export function Room({
           </div>
           {review && requests > 0 && bot ? (
             <div className="py-2">
-              <Inbox {...props} />
+              <Inbox {...props} request={request ?? null} />
             </div>
           ) : null}
           <div hidden={!details} className="flex flex-col gap-4 py-3">
