@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import {
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
   type SubmitEvent,
   useEffect,
   useEffectEvent,
@@ -17,12 +18,14 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 
 import { Button, cn, Input, Textarea } from "../../ui";
+import { useLocalAction } from "../chat/manageLocal";
 import type { Bot } from "../connection";
-import type { Step } from "../screen/lifecycle";
-import { Moire, MonitorFrame } from "../screen/Monitor";
-import { ViewerFrame, type ViewerProps } from "../screen/ViewerFrame";
+import { MonitorFrame } from "../screen/Monitor";
+import { ViewerContent, type ViewerProps } from "../screen/ViewerFrame";
+import { BlankStart } from "./BlankStart";
 import {
   type BrowserAction,
   MAX_ADDRESS,
@@ -33,6 +36,7 @@ import {
   webAddress,
 } from "./input";
 import {
+  type BrowserPage,
   type BrowserSession,
   type BrowserState,
   CONNECTING,
@@ -43,6 +47,13 @@ import {
 const CLICK_SLOP = 8;
 /** Page pixels of one wheel line, for wheels that count in lines. */
 const WHEEL_LINE = 16;
+
+/** The address of an empty tab, and of a popup its opener writes into. */
+const BLANK_URL = "about:blank";
+/** Rows of a picture read back at a time to look for anything on it. */
+const STRIP = 128;
+/** One pixel of opaque white, as `getImageData` gives it. */
+const WHITE = 0xffffffff;
 
 /** Edits of the hidden field that stand for a key, by `inputType`. */
 const EDIT_KEYS: Readonly<Record<string, string>> = {
@@ -58,16 +69,11 @@ interface Press {
   readonly startX: number;
   readonly startY: number;
   readonly touch: boolean;
+  /** It began on the start screen, so it is not meant for any page. */
+  readonly blank: boolean;
   /** Where a touch last scrolled to. */
   y: number;
   moved: boolean;
-}
-
-/** A step of the bot's work the chat wants a picture of. */
-interface Awaited {
-  readonly step: Step;
-  /** The next picture drawn was asked for after the step ended. */
-  readonly fresh: boolean;
 }
 
 /** Draws `picture` at its own size, one canvas pixel per page pixel. */
@@ -86,6 +92,67 @@ async function drawPicture(canvas: HTMLCanvasElement | null, picture: Blob) {
   } finally {
     bitmap.close();
   }
+}
+
+/** Whether nothing at all is on `canvas`, which holds the picture drawn. */
+function isWhite(canvas: HTMLCanvasElement): boolean {
+  const context = canvas.getContext("2d");
+  if (context === null) {
+    return false;
+  }
+  const { width, height } = canvas;
+  for (let top = 0; top < height; top += STRIP) {
+    const rows = Math.min(STRIP, height - top);
+    const { data } = context.getImageData(0, top, width, rows);
+    if (!new Uint32Array(data.buffer).every((pixel) => pixel === WHITE)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Draws the pictures of one connection on the canvas of `target` and tells
+ * `onBlank` for each whether it is an empty tab: `about:blank` with nothing on
+ * it. The pixels are read back only for that address, and only when the
+ * picture is not byte for byte the last one looked at.
+ */
+function painter(
+  target: RefObject<HTMLCanvasElement | null>,
+  onBlank: (blank: boolean) => void,
+) {
+  let seen: { readonly bytes: Uint8Array; readonly blank: boolean } | null =
+    null;
+  let covered = false;
+  return async (picture: Blob, { url }: BrowserPage) => {
+    // Before it is drawn, so that an empty page never shows in between.
+    const bytes =
+      url === BLANK_URL ? new Uint8Array(await picture.arrayBuffer()) : null;
+    const canvas = target.current;
+    await drawPicture(canvas, picture);
+    if (bytes === null || canvas === null) {
+      covered = false;
+      onBlank(false);
+      return;
+    }
+    if (
+      seen?.bytes.length !== bytes.length ||
+      !seen.bytes.every((byte, index) => byte === bytes[index])
+    ) {
+      seen = { bytes, blank: isWhite(canvas) };
+    }
+    const { blank } = seen;
+    if (blank && !covered) {
+      // Within the task that drew it, or the white picture may be painted
+      // before the start screen covers it.
+      flushSync(() => {
+        onBlank(true);
+      });
+    } else {
+      onBlank(blank);
+    }
+    covered = blank;
+  };
 }
 
 function frameStatus({ phase, page }: BrowserState) {
@@ -115,19 +182,29 @@ function controlLabel({ control, settling }: BrowserState): string {
 }
 
 /**
- * One connection to the browser of `bot` on the node, in the same frame as
- * the screen of a node. It is view only until the user takes control in the
- * large view; the bot cannot use the browser meanwhile. Leaving the large
- * view gives control back, or takes back the request for it, and unmounting
- * ends the connection. A lost connection is not resumed by itself. The
- * parent remounts it (through `key`) for a new session, bot, or node.
+ * One connection to the browser of `bot`, the default one or, with a
+ * `nodeId`, the one on that node, shown in the shell of the Screen panel.
+ * It is view only until the user takes control in the large view; the bot
+ * cannot use the browser meanwhile. Leaving the large view gives control
+ * back, or takes back the request for it. Unmounting ends the connection. A
+ * lost one is not resumed by itself. The parent remounts it (through `key`)
+ * for a new session, bot, or browser.
+ *
+ * An empty tab shows a start screen instead. Its page gets no input: there,
+ * the address is what the user can enter something in.
  */
 export function BrowserViewer({
   bot,
-  ...viewer
-}: ViewerProps & { readonly bot: Bot }) {
-  const { deviceKey, expanded, step } = viewer;
-  const nodeId = viewer.node.id;
+  nodeId,
+  title,
+  deviceKey,
+  expanded,
+  onRetry,
+}: ViewerProps & {
+  readonly bot: Bot;
+  /** Null for the default browser. */
+  readonly nodeId: number | null;
+}) {
   const botId = bot.id;
   const hintId = useId();
   const errorId = useId();
@@ -145,21 +222,30 @@ export function BrowserViewer({
   const scrollRest = useRef(0);
   /** Shift+Esc gave control back and may still be held down. */
   const escaped = useRef(false);
-  const awaited = useRef<Awaited | null>(null);
   const [state, setState] = useState(CONNECTING);
+  /** The picture drawn last is of an empty tab. */
+  const [blank, setBlank] = useState(false);
   /** Text of an input method still being composed. */
   const [preedit, setPreedit] = useState("");
   /** The address being entered; null shows the page's own. */
   const [draft, setDraft] = useState<string | null>(null);
   const [forNewTab, setForNewTab] = useState(false);
   const [refused, setRefused] = useState(false);
+  /**
+   * The last input outside the hidden field was a key, not a press: then the
+   * picture shows that the field has the focus. The field cannot tell by
+   * itself, as `:focus-visible` always matches a text field.
+   */
+  const [keyed, setKeyed] = useState(false);
 
   const { phase, control, page, settling, notice } = state;
-  // The small view never has control, not even until it is given back.
+  // Control never follows into the small view, not even until the session,
+  // which an effect below tells, has given it back.
   const held = expanded && control === "held";
   const wanted = held || (expanded && control === "taking");
   const failed = phase === "failed";
   const activeTab = page?.tabs.find((tab) => tab.active);
+  const severalTabs = page !== null && page.tabs.length > 1;
 
   // What was being entered ends with the control, however that ended.
   if (!held && (draft !== null || forNewTab || refused || preedit !== "")) {
@@ -169,35 +255,12 @@ export function BrowserViewer({
     setPreedit("");
   }
 
-  const settle = useEffectEvent(
-    (ended: Step, picture: HTMLCanvasElement | null) => {
-      viewer.onStep(ended, picture);
-    },
-  );
-  const onDrawn = useEffectEvent(() => {
-    const due = awaited.current;
-    if (due === null) {
-      return;
-    }
-    if (due.fresh) {
-      awaited.current = null;
-      viewer.onStep(due.step, canvas.current);
-    } else {
-      // This one may have been on its way before the step ended. The next is
-      // asked for only now.
-      awaited.current = { step: due.step, fresh: true };
-    }
-  });
-
   useEffect(() => {
     const opened = openBrowser({
       nodeId,
       botId: BigInt(botId),
       deviceKey,
-      draw: async (picture) => {
-        await drawPicture(canvas.current, picture);
-        onDrawn();
-      },
+      draw: painter(canvas, setBlank),
       onState: setState,
     });
     session.current = opened;
@@ -207,32 +270,23 @@ export function BrowserViewer({
     };
   }, [nodeId, botId, deviceKey]);
 
-  // From asking for control until it is back, no picture is the bot's.
-  const blocked = failed || control !== "none";
-  useEffect(() => {
-    if (step === null) {
-      return;
-    }
-    if (blocked) {
-      settle(step, null);
-      return;
-    }
-    awaited.current = { step, fresh: false };
-    return () => {
-      awaited.current = null;
-    };
-  }, [step, blocked]);
-
   useEffect(() => {
     if (!expanded) {
       session.current?.setControl(false);
     }
   }, [expanded]);
 
+  const focusEntry = () => {
+    (blank ? address : field).current?.focus({ preventScroll: true });
+  };
+  const onHeld = useEffectEvent(focusEntry);
+
   useEffect(() => {
     const input = field.current;
+    const focused = document.activeElement;
+    const unfocused = focused === null || focused === document.body;
     if (held) {
-      input?.focus({ preventScroll: true });
+      onHeld();
     } else if (wasHeld.current) {
       composing.current = false;
       press.current = null;
@@ -240,9 +294,9 @@ export function BrowserViewer({
       if (input !== null) {
         input.value = "";
       }
-      // The field may have left with the focus; the button takes it.
-      const focused = document.activeElement;
-      if (focused === null || focused === document.body || focused === input) {
+      // The field may have left with the focus, as a phone's address does on
+      // an empty tab; the button takes it.
+      if (unfocused || focused === input || focused === address.current) {
         toggle.current?.focus({ preventScroll: true });
       }
     }
@@ -251,6 +305,10 @@ export function BrowserViewer({
 
   const act = (action: BrowserAction, repeat = false) =>
     held && (session.current?.act(action, repeat) ?? false);
+
+  /** Input for the page itself, which an empty tab does not get. */
+  const actOnPage = (action: BrowserAction, repeat = false) =>
+    !blank && act(action, repeat);
 
   /** Sends the text in the hidden field and empties it. */
   const flush = () => {
@@ -261,7 +319,7 @@ export function BrowserViewer({
     const { value } = input;
     input.value = "";
     for (const text of typedParts(value)) {
-      if (!act({ type: "type", text })) {
+      if (!actOnPage({ type: "type", text })) {
         return;
       }
     }
@@ -287,7 +345,7 @@ export function BrowserViewer({
     const delta = Math.trunc(total);
     scrollRest.current = total - delta;
     if (delta !== 0) {
-      act({ type: "scroll", delta });
+      actOnPage({ type: "scroll", delta });
     }
   };
 
@@ -295,6 +353,36 @@ export function BrowserViewer({
     session.current?.setControl(false);
     toggle.current?.focus({ preventScroll: true });
   };
+
+  const toggleControl = () => {
+    // Safari does not focus a pressed button; the hidden field takes the
+    // focus from it once control is granted.
+    toggle.current?.focus({ preventScroll: true });
+    if (wanted) {
+      giveBack();
+    } else {
+      session.current?.setControl(true);
+    }
+  };
+
+  // Only a press of the user's own takes control.
+  useLocalAction("offer_takeover", () => {
+    if (phase !== "live" || wanted) {
+      throw new Error("There is no browser to take control of now.");
+    }
+    if (!expanded) {
+      throw new Error(
+        "Control is only in the large view. Make the screen large first.",
+      );
+    }
+    toggle.current?.focus({ preventScroll: true });
+  });
+  useLocalAction("return_control", () => {
+    if (!wanted) {
+      throw new Error("You do not have control of a browser.");
+    }
+    giveBack();
+  });
 
   const stopEntering = () => {
     setDraft(null);
@@ -316,6 +404,7 @@ export function BrowserViewer({
       }
       return;
     }
+    const onPage = event.target === field.current;
     event.stopPropagation();
     if (event.shiftKey) {
       event.preventDefault();
@@ -323,26 +412,31 @@ export function BrowserViewer({
       giveBack();
     } else if (event.isComposing) {
       return;
-    } else if (event.target === field.current) {
+    } else if (onPage) {
       event.preventDefault();
-      act({ type: "press", key: "Escape" }, event.repeat);
+      actOnPage({ type: "press", key: "Escape" }, event.repeat);
     } else {
       event.preventDefault();
       stopEntering();
     }
   });
   useEffect(() => {
-    if (!expanded) {
-      return;
-    }
-    const listener = (event: KeyboardEvent) => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.target !== field.current) {
+        setKeyed(true);
+      }
       onEscape(event);
     };
-    window.addEventListener("keydown", listener, true);
-    return () => {
-      window.removeEventListener("keydown", listener, true);
+    const onPress = () => {
+      setKeyed(false);
     };
-  }, [expanded]);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("pointerdown", onPress, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("pointerdown", onPress, true);
+    };
+  }, []);
 
   // A phone keyboard edits without naming the key. The field is empty then,
   // so nothing would change in it; React has no event for this.
@@ -350,7 +444,7 @@ export function BrowserViewer({
     const key = EDIT_KEYS[event.inputType];
     if (key !== undefined && !event.isComposing && !composing.current) {
       event.preventDefault();
-      act({ type: "press", key });
+      actOnPage({ type: "press", key });
     }
   });
   // React listens for the wheel passively, which cannot keep the page around
@@ -397,6 +491,10 @@ export function BrowserViewer({
     if (!held || started.moved) {
       return;
     }
+    if (started.blank) {
+      address.current?.focus({ preventScroll: true });
+      return;
+    }
     const element = event.currentTarget;
     const point = pagePoint(
       element.getBoundingClientRect(),
@@ -406,7 +504,7 @@ export function BrowserViewer({
     );
     if (point !== null) {
       commit();
-      act({ type: "pointer", ...point });
+      actOnPage({ type: "pointer", ...point });
     }
     // On touch this would raise the keyboard on every tap.
     if (!started.touch) {
@@ -432,24 +530,37 @@ export function BrowserViewer({
     }
   };
 
-  // One row where there is room for both groups, two on an upright phone.
+  // Two floating groups, each only as large as it needs: the tabs, and the
+  // address in the room they leave, up to a readable width. On a phone they
+  // lie plain in the window's own bar, in two rows on an upright one. Without
+  // control only the address and the number of tabs are left of them there,
+  // and of an empty tab, which the start screen names, not the address either.
   const toolbar = (
     <div
       className="
-        flex min-w-0 flex-col gap-1
-        sm:flex-row sm:flex-wrap sm:items-center
+        flex min-w-0 flex-col
+        sm:flex-row sm:flex-wrap sm:items-stretch sm:justify-center sm:gap-2
       "
     >
       <div
-        className="
-          flex min-w-0 items-center gap-1
-          sm:flex-1
-        "
+        className={cn(
+          `
+            flex min-w-0 items-center gap-1 bg-surface-raised shadow-md
+            sm:max-w-1/3 sm:p-1
+            pointer-coarse:gap-0
+            phone-stage:bg-transparent phone-stage:p-0 phone-stage:shadow-none
+            desktop-stage:rounded-xl
+          `,
+          !held && "phone-stage:hidden",
+        )}
       >
         <div
           role="group"
           aria-label="Browser tabs"
-          className="flex min-w-0 flex-1 gap-1 overflow-x-auto p-1"
+          className="
+            flex min-w-0 gap-1 overflow-x-auto p-1
+            max-sm:flex-1
+          "
         >
           {page?.tabs.map((tab) => (
             <Button
@@ -459,14 +570,22 @@ export function BrowserViewer({
               aria-pressed={tab.active}
               disabled={!held}
               title={tab.title}
+              className="
+                max-sm:grow
+                phone-stage:aria-pressed:bg-secondary
+                phone-stage:aria-pressed:text-secondary-foreground
+                phone-stage:aria-pressed:hover:bg-accent
+                phone-stage:aria-pressed:hover:text-accent-foreground
+                phone-stage:aria-pressed:active:bg-accent
+                phone-stage:aria-pressed:active:text-accent-foreground
+              "
               onClick={() => {
                 if (!tab.active) {
                   act({ type: "tab", index: tab.index });
                 }
               }}
-              className="max-w-1/3 min-w-0 shrink-0"
             >
-              <span className="truncate">
+              <span className="max-w-24 truncate">
                 {tab.title === "" ? `Tab ${String(tab.index + 1)}` : tab.title}
               </span>
             </Button>
@@ -477,7 +596,8 @@ export function BrowserViewer({
           size="icon"
           aria-label="Close tab"
           title="Close tab"
-          disabled={!held || page === null || page.tabs.length < 2}
+          disabled={!held || !severalTabs}
+          className={cn(!severalTabs && "phone-stage:hidden")}
           onClick={() => {
             act({ type: "close_tab" });
           }}
@@ -508,17 +628,32 @@ export function BrowserViewer({
 
       <div
         className="
-          flex min-w-0 items-center gap-1
-          sm:flex-1
+          flex w-full min-w-0 items-center gap-1 bg-surface-raised shadow-md
+          sm:flex-1 sm:p-1
+          lg:w-1/2 lg:flex-none
+          xl:w-1/3
+          phone-stage:bg-transparent phone-stage:p-0 phone-stage:shadow-none
+          desktop-stage:rounded-xl
         "
       >
-        <div role="group" aria-label="Page navigation" className="flex gap-1">
+        <div
+          role="group"
+          aria-label="Page navigation"
+          className={cn(
+            `
+              flex shrink-0 gap-1
+              pointer-coarse:gap-0
+            `,
+            !held && "phone-stage:hidden",
+          )}
+        >
           <Button
             variant="ghost"
             size="icon"
             aria-label="Back"
             title="Back"
             disabled={!held}
+            className="pointer-coarse:max-sm:w-10"
             onClick={() => {
               act({ type: "back" });
             }}
@@ -531,6 +666,7 @@ export function BrowserViewer({
             aria-label="Forward"
             title="Forward"
             disabled={!held}
+            className="pointer-coarse:max-sm:w-10"
             onClick={() => {
               act({ type: "forward" });
             }}
@@ -543,6 +679,7 @@ export function BrowserViewer({
             aria-label="Reload"
             title="Reload"
             disabled={!held}
+            className="pointer-coarse:max-sm:w-10"
             onClick={() => {
               act({ type: "reload" });
             }}
@@ -552,7 +689,10 @@ export function BrowserViewer({
         </div>
         <form
           noValidate
-          className="flex min-w-0 flex-1 items-center gap-2"
+          className={cn(
+            "flex min-w-0 flex-1 items-center gap-1",
+            blank && !held && "phone-stage:hidden",
+          )}
           onSubmit={onSubmit}
         >
           <Input
@@ -567,9 +707,21 @@ export function BrowserViewer({
             aria-label={forNewTab ? "Address for a new tab" : "Address"}
             aria-invalid={refused}
             aria-describedby={refused ? errorId : undefined}
-            placeholder={forNewTab ? "Address for a new tab" : undefined}
+            placeholder={
+              forNewTab
+                ? "Address for a new tab"
+                : !blank
+                  ? undefined
+                  : held
+                    ? "Enter an address"
+                    : "New tab"
+            }
             readOnly={!held}
-            value={draft ?? page?.url ?? ""}
+            className={cn(
+              "text-ellipsis",
+              !held && "phone-stage:bg-transparent phone-stage:px-2",
+            )}
+            value={draft ?? (blank ? "" : (page?.url ?? ""))}
             onFocus={(event) => {
               event.currentTarget.select();
             }}
@@ -578,31 +730,87 @@ export function BrowserViewer({
               setRefused(false);
             }}
           />
-          <Button type="submit" variant="secondary" size="sm" disabled={!held}>
+          {/* Without an address entered it only reloads, which has a button
+              of its own beside it. */}
+          <Button
+            type="submit"
+            variant="secondary"
+            size="sm"
+            disabled={!held}
+            className={cn(draft === null && "phone-stage:hidden")}
+          >
             Go
           </Button>
         </form>
+        {!held && severalTabs ? (
+          <p
+            className="
+              hidden shrink-0 px-2 text-xs text-muted-foreground
+              phone-stage:block
+            "
+          >
+            {page.tabs.length} tabs
+          </p>
+        ) : null}
       </div>
       {refused ? (
-        <p
-          id={errorId}
-          role="alert"
-          className="w-full text-xs text-destructive"
+        <div
+          className="
+            flex max-w-full
+            sm:basis-full sm:justify-center
+          "
         >
-          Enter an http or https address without a login in it.
-        </p>
+          <p
+            id={errorId}
+            role="alert"
+            className="
+              bg-surface-raised px-3 py-2 text-xs text-destructive shadow-md
+              phone-stage:bg-transparent phone-stage:px-2 phone-stage:py-1
+              phone-stage:shadow-none
+              desktop-stage:rounded-lg
+            "
+          >
+            Enter an http or https address without a login in it.
+          </p>
+        </div>
       ) : null}
     </div>
   );
 
+  const noticeText =
+    notice === null ? null : (
+      <p role="alert" className="text-xs text-warning">
+        {notice}
+      </p>
+    );
+  const ControlIcon = wanted ? LogOut : Hand;
+  // On an upright phone "Take control" says as much as "View only" does.
+  const quiet = control === "none" && notice === null;
+
+  // There, what is said lies above the row of the source and the control,
+  // with the keyboard's button beside it.
   const footer = (
     <>
       {failed ? (
-        <p role="alert" className="min-w-0 text-xs text-destructive">
+        <p
+          role="alert"
+          className={cn(
+            "min-w-0 text-xs text-destructive",
+            expanded && "max-sm:order-first max-sm:basis-full",
+          )}
+        >
           {state.reason}
         </p>
       ) : (
-        <div className="flex min-w-0 flex-1 flex-col text-xs">
+        <div
+          className={cn(
+            `
+              flex min-w-0 flex-auto flex-col text-xs
+              sm:phone-stage:flex-1
+            `,
+            quiet ? "max-sm:sr-only" : "max-sm:order-first max-sm:basis-3/4",
+          )}
+        >
           {phase === "live" ? (
             <p
               aria-live="polite"
@@ -614,14 +822,13 @@ export function BrowserViewer({
             </p>
           ) : null}
           <p id={hintId} hidden={!held} className="text-muted-foreground">
-            The bot cannot use this browser until you return control. Press
-            Shift+Esc to return it.
+            The bot cannot use this browser until you return control.
+            <span className="phone-stage:hidden">
+              {" "}
+              Press Shift+Esc to return it.
+            </span>
           </p>
-          {notice === null ? null : (
-            <p role="alert" className="text-warning">
-              {notice}
-            </p>
-          )}
+          {noticeText}
         </div>
       )}
       {held ? (
@@ -630,9 +837,8 @@ export function BrowserViewer({
           size="icon"
           aria-label="Open keyboard"
           title="Open keyboard"
-          onClick={() => {
-            field.current?.focus({ preventScroll: true });
-          }}
+          className="max-sm:order-first"
+          onClick={focusEntry}
         >
           <Keyboard aria-hidden="true" className="size-4" />
         </Button>
@@ -643,7 +849,7 @@ export function BrowserViewer({
           variant="secondary"
           size="sm"
           className="ml-auto"
-          onClick={viewer.onRetry}
+          onClick={onRetry}
         >
           <RotateCw aria-hidden="true" className="size-4" />
           Reconnect
@@ -655,19 +861,9 @@ export function BrowserViewer({
           size="sm"
           className="ml-auto"
           disabled={phase !== "live"}
-          onClick={() => {
-            if (wanted) {
-              giveBack();
-            } else {
-              session.current?.setControl(true);
-            }
-          }}
+          onClick={toggleControl}
         >
-          {wanted ? (
-            <LogOut aria-hidden="true" className="size-4" />
-          ) : (
-            <Hand aria-hidden="true" className="size-4" />
-          )}
+          <ControlIcon aria-hidden="true" className="size-4" />
           {held
             ? "Return control"
             : wanted
@@ -679,28 +875,28 @@ export function BrowserViewer({
   );
 
   return (
-    <ViewerFrame
-      viewer={viewer}
+    <ViewerContent
+      title={title}
       status={frameStatus(state)}
       interactive={held}
       onExit={giveBack}
       toolbar={expanded ? toolbar : undefined}
-      footer={expanded || failed ? footer : undefined}
+      footer={expanded || failed ? footer : (noticeText ?? undefined)}
     >
       <MonitorFrame
         role="region"
         aria-label="Browser page"
         aria-busy={!failed && (page === null || settling)}
         className={cn(
-          "aspect-auto min-h-0 flex-1 rounded-lg",
+          "min-h-0 flex-1",
           held &&
+            keyed &&
             `
-              outline-2 outline-offset-2 outline-warning/50
-              focus-within:outline-warning
+              focus-within:outline-2 focus-within:outline-offset-2
+              focus-within:outline-foreground
             `,
         )}
       >
-        {page === null ? <Moire /> : null}
         <canvas
           ref={canvas}
           role="img"
@@ -732,6 +928,7 @@ export function BrowserViewer({
               startX: event.clientX,
               startY: event.clientY,
               touch: event.pointerType === "touch",
+              blank,
               y: event.clientY,
               moved: false,
             };
@@ -746,7 +943,7 @@ export function BrowserViewer({
                 event.clientX - started.startX,
                 event.clientY - started.startY,
               ) > CLICK_SLOP;
-            if (started.moved && started.touch) {
+            if (started.moved && started.touch && !started.blank) {
               scroll(started.y - event.clientY);
               started.y = event.clientY;
             }
@@ -756,6 +953,7 @@ export function BrowserViewer({
             press.current = null;
           }}
         />
+        {blank ? <BlankStart expanded={expanded} held={held} /> : null}
         {/* Takes the keys and the input method's text for the page. */}
         <div inert={!held} className="sr-only bottom-0 left-0">
           <Textarea
@@ -779,7 +977,7 @@ export function BrowserViewer({
               const key = pageKey(nativeEvent);
               if (key !== null) {
                 event.preventDefault();
-                act({ type: "press", key }, event.repeat);
+                actOnPage({ type: "press", key }, event.repeat);
               }
             }}
             onInput={() => {
@@ -820,6 +1018,6 @@ export function BrowserViewer({
           </p>
         )}
       </MonitorFrame>
-    </ViewerFrame>
+    </ViewerContent>
   );
 }

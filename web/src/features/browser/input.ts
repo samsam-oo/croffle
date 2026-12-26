@@ -1,6 +1,6 @@
 /**
  * What the user does over the picture of a bot's browser, as the viewer
- * actions of `GET /api/nodes/{id}/browser/{bot}` (ADR 0079).
+ * actions of the browser socket in `session.ts` (ADR 0079).
  */
 
 /** One change the user makes in the browser while in control. */

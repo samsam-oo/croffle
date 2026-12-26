@@ -1,10 +1,11 @@
 /**
- * Live view of a bot's browser on a node, through the engine socket
- * `GET /api/nodes/{id}/browser/{bot}` (ADR 0079). The device key travels
- * only in the first frame. After the engine's binary `ready` the socket
- * answers one JSON request at a time, so every picture and every input
- * waits for the reply before it: nothing piles up at the engine, and what
- * the user did is never sent twice.
+ * Live view of a bot's browser, through the engine socket
+ * `GET /api/browser/{bot}` for the default one, or
+ * `GET /api/nodes/{id}/browser/{bot}` for the one on a node (ADR 0079). Both
+ * speak the same. The device key travels only in the first frame. After the
+ * engine's binary `ready` the socket answers one JSON request at a time, so
+ * every picture and every input waits for the reply before it: nothing piles
+ * up at the engine, and what the user did is never sent twice.
  */
 import { fromBinary } from "@bufbuild/protobuf";
 
@@ -34,7 +35,7 @@ export const MAX_WAITING = 64;
 const MAX_REFUSAL = 1024;
 /** Largest JSON reply read. */
 const MAX_REPLY_CHARS = 1024 * 1024;
-/** Largest picture a node sends. */
+/** Largest picture a browser sends. */
 const MAX_PICTURE = 4 * 1024 * 1024;
 const MAX_TABS = 1000;
 
@@ -118,24 +119,33 @@ const MOVES: Partial<Record<BrowserAction["type"], true>> = {
   close_tab: true,
 };
 
-/** Same-origin `ws:` or `wss:` URL of the browser of `botId` on `nodeId`. */
-export function browserUrl(nodeId: number, botId: bigint, base: string) {
-  const url = new URL(
-    `/api/nodes/${String(nodeId)}/browser/${String(botId)}`,
-    base,
-  );
+/**
+ * Same-origin `ws:` or `wss:` URL of the browser of `botId` on `nodeId`, or
+ * of its default browser for null.
+ */
+export function browserUrl(
+  nodeId: number | null,
+  botId: bigint,
+  base: string,
+): string {
+  const place = nodeId === null ? "" : `/nodes/${String(nodeId)}`;
+  const url = new URL(`/api${place}/browser/${String(botId)}`, base);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.href;
 }
 
-function refusalReason(code: string): string {
+function refusalReason(code: string, nodeId: number | null): string {
   switch (code) {
     case "unauthorized":
       return "This device is no longer paired.";
     case "forbidden":
-      return "This node does not allow the browser for this bot.";
+      return nodeId === null
+        ? "The engine does not allow this browser."
+        : "This node does not allow the browser for this bot.";
     case "unavailable":
-      return "The node is offline or does not offer a browser.";
+      return nodeId === null
+        ? "The browser service is not running."
+        : "The node is offline or does not offer a browser.";
     case "conflict":
       return "Another device is using this browser.";
     case "limited":
@@ -159,13 +169,12 @@ function refusalCode(data: ArrayBuffer): string | null {
 }
 
 /** The picture in `data` when it is a PNG or JPEG of bounded size. */
-function picture(data: ArrayBuffer): Blob | null {
-  if (data.byteLength > MAX_PICTURE) {
+export function picture(data: Uint8Array<ArrayBuffer>): Blob | null {
+  if (data.length > MAX_PICTURE) {
     return null;
   }
-  const head = new Uint8Array(data, 0, Math.min(8, data.byteLength));
   const starts = (magic: readonly number[]) =>
-    magic.every((byte, index) => head[index] === byte);
+    magic.every((byte, index) => data[index] === byte);
   if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
     return new Blob([data], { type: "image/png" });
   }
@@ -237,10 +246,11 @@ function parseReply(text: string): Reply | null {
 }
 
 /**
- * Opens the browser of `botId` on `nodeId`, view only until `setControl`.
- * Each picture goes to `draw`, and the next is asked for only once that
- * settled. Every change goes to `onState` until the view fails or `close`
- * is called; a view that ended is never resumed.
+ * Opens the browser of `botId` on `nodeId`, or its default browser for null,
+ * view only until `setControl`. Each picture goes to `draw` with its page, and
+ * the next is asked for only once that settled. Every change goes to `onState`
+ * until the view fails or `close` is called; a view that ended is never
+ * resumed.
  */
 export function openBrowser({
   nodeId,
@@ -250,10 +260,10 @@ export function openBrowser({
   onState,
   base = window.location.href,
 }: {
-  readonly nodeId: number;
+  readonly nodeId: number | null;
   readonly botId: bigint;
   readonly deviceKey: string;
-  readonly draw: (picture: Blob) => Promise<void>;
+  readonly draw: (picture: Blob, page: BrowserPage) => Promise<void>;
   readonly onState: (state: BrowserState) => void;
   readonly base?: string;
 }): BrowserSession {
@@ -416,7 +426,7 @@ export function openBrowser({
 
   const refused = (request: Pending | null, code: string) => {
     if (request === null || code === "unauthorized" || code === "forbidden") {
-      fail(refusalReason(code));
+      fail(refusalReason(code, nodeId));
       return;
     }
     switch (request.kind) {
@@ -516,16 +526,16 @@ export function openBrowser({
     const request = pending;
     if (request?.kind !== "frame" || request.page === null) {
       const code = refusalCode(data);
-      fail(code === null ? UNEXPECTED : refusalReason(code));
+      fail(code === null ? UNEXPECTED : refusalReason(code, nodeId));
       return;
     }
     const { page } = request;
-    const image = picture(data);
+    const image = picture(new Uint8Array(data));
     if (image === null) {
       fail(UNEXPECTED);
       return;
     }
-    draw(image).then(
+    draw(image, page).then(
       () => {
         if (closed || pending !== request) {
           return;
@@ -558,7 +568,7 @@ export function openBrowser({
       return;
     }
     const code = refusalCode(data);
-    fail(code === null ? UNEXPECTED : refusalReason(code));
+    fail(code === null ? UNEXPECTED : refusalReason(code, nodeId));
   };
 
   expectReply(CONNECT_TIMEOUT_MS, "The engine did not answer.");

@@ -5,17 +5,17 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   EnvelopeSchema,
   ErrorSchema,
 } from "../../generated/croffle/v1/envelope_pb";
-import type { Step } from "../screen/lifecycle";
-import type { ViewerProps } from "../screen/ViewerFrame";
 import { Input } from "../../ui";
+import { ViewerFrame } from "../screen/ViewerFrame";
 import { BrowserViewer } from "./BrowserViewer";
 import {
   MAX_ADDRESS,
@@ -27,6 +27,7 @@ import {
   webAddress,
 } from "./input";
 import {
+  browserUrl,
   CONNECT_TIMEOUT_MS,
   FRAME_MS,
   FRAME_RETRY_MS,
@@ -41,6 +42,14 @@ const PAGE = {
   url: "https://example.com/",
   tabs: [
     { index: 0, title: "Example", active: true },
+    { index: 1, title: "Other", active: false },
+  ],
+};
+/** An empty tab beside another one. */
+const EMPTY = {
+  url: "about:blank",
+  tabs: [
+    { index: 0, title: "", active: true },
     { index: 1, title: "Other", active: false },
   ],
 };
@@ -92,42 +101,52 @@ class FakeSocket {
   }
 }
 
-const NODE = { id: 4, scopes: 8, online: true, name: "Studio" };
-
-/** The parent of the view: keeps its size and remounts it to reconnect. */
+/** The window around the view, which stays when the view is remounted. */
 function Host({
+  nodeId = 4,
   botId = 7,
   large = true,
-  step = null,
-  onStep = () => undefined,
 }: {
+  /** Null for the default browser. */
+  readonly nodeId?: number | null;
   readonly botId?: number;
   readonly large?: boolean;
-  readonly step?: Step | null;
-  readonly onStep?: ViewerProps["onStep"];
 }) {
   const [expanded, setExpanded] = useState(large);
+  const [previewWidth, setPreviewWidth] = useState<number | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const box = useRef<HTMLDivElement>(null);
+  const picture = useRef<HTMLButtonElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   return (
-    <BrowserViewer
-      key={`${String(botId)}:${String(attempt)}`}
-      bot={{ id: botId, name: "Ada", sessionId: 1n }}
-      node={NODE}
-      title="Ada · Studio"
-      deviceKey={KEY}
-      pinned={false}
-      onPin={() => undefined}
-      expanded={expanded}
-      onExpand={setExpanded}
-      onStop={() => undefined}
-      onRetry={() => {
-        setAttempt((current) => current + 1);
+    <ViewerFrame
+      box={box}
+      picture={picture}
+      trigger={trigger}
+      live={{
+        pinned: false,
+        onPin: () => undefined,
+        expanded,
+        onExpand: setExpanded,
       }}
-      switcher={null}
-      stepsChoice={null}
-      step={step}
-      onStep={onStep}
-    />
+      onStop={() => undefined}
+      onClose={() => undefined}
+      previewWidth={previewWidth}
+      onPreviewWidth={setPreviewWidth}
+      controls={null}
+    >
+      <BrowserViewer
+        key={`${String(botId)}:${String(attempt)}`}
+        bot={{ id: botId, name: "Ada", sessionId: 1n }}
+        nodeId={nodeId}
+        title={nodeId === null ? "Ada · Default browser" : "Ada · Studio"}
+        deviceKey={KEY}
+        expanded={expanded}
+        onRetry={() => {
+          setAttempt((current) => current + 1);
+        }}
+      />
+    </ViewerFrame>
   );
 }
 
@@ -152,35 +171,43 @@ async function reply(socket: FakeSocket, value: unknown) {
 }
 
 /** Answers an outstanding picture request. */
-async function frame(socket: FakeSocket, page: typeof PAGE = PAGE) {
+async function frame(
+  socket: FakeSocket,
+  page: typeof PAGE = PAGE,
+  image: readonly number[] = PNG,
+) {
   expect(socket.requests().at(-1)).toEqual({ type: "frame" });
   await act(async () => {
     socket.json({ type: "frame", ...page });
-    socket.binary(PNG);
+    socket.binary(image);
     await vi.advanceTimersByTimeAsync(0);
   });
 }
 
 /** Opens the view, large unless told otherwise, and shows its first picture. */
-async function open(large = true) {
+async function open(large = true, page: typeof PAGE = PAGE) {
   const view = render(<Host large={large} />);
   const socket = lastSocket();
   act(() => {
     socket.onopen?.(new Event("open"));
     socket.binary(new TextEncoder().encode("ready"));
   });
-  await frame(socket);
+  await frame(socket, page);
   return { socket, view };
 }
 
-/** Opens the view, takes control, and shows the picture after it. */
-async function control() {
-  const { socket, view } = await open();
-  fireEvent.click(button("Take control"));
+/** Opens the large view, takes control, and shows the picture after it. */
+async function control(page: typeof PAGE = PAGE) {
+  const { socket, view } = await open(true, page);
+  const take = button("Take control");
+  act(() => {
+    take.focus();
+  });
+  fireEvent.click(take);
   expect(socket.requests().at(-1)).toEqual({ type: "take" });
   await reply(socket, { type: "ok" });
   await wait(FRAME_MS);
-  await frame(socket);
+  await frame(socket, page);
   const from = socket.requests().length;
   return {
     socket,
@@ -199,6 +226,18 @@ function click(clientX: number, clientY: number) {
   fireEvent.pointerDown(surface(), at);
   fireEvent.pointerUp(surface(), at);
 }
+
+/** A click, a key, text, and the wheel on the picture. */
+function poke() {
+  click(100, 200);
+  fireEvent.keyDown(field(), { key: "Tab" });
+  fireEvent.input(field(), { target: { value: "a" } });
+  fireEvent.wheel(surface(), { deltaY: 10 });
+}
+
+/** What takes, cancels, or returns control, or types on the page. */
+const controls = () =>
+  screen.queryAllByRole("button", { name: /take|control|keyboard/i });
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -239,6 +278,38 @@ describe("connection", () => {
     expect(screen.getByText("View only")).toBeInTheDocument();
     expect(screen.getByText("Ada · Studio")).toBeInTheDocument();
   });
+
+  it("reaches the default browser through no node", () => {
+    render(<Host nodeId={null} />);
+    const socket = lastSocket();
+    expect(socket.url).toBe("ws://localhost:3000/api/browser/7");
+    expect(socket.protocols).toBe("croffle.v1");
+    expect(
+      browserUrl(null, 7n, "https://engine.example.com:8443/app?x=1#pair=abc"),
+    ).toBe("wss://engine.example.com:8443/api/browser/7");
+  });
+
+  it.each(["forbidden", "unavailable"])(
+    "blames no node when the default browser is refused as %s, and opens no other",
+    async (code) => {
+      render(<Host nodeId={null} />);
+      act(() => {
+        lastSocket().binary(
+          toBinary(
+            EnvelopeSchema,
+            create(EnvelopeSchema, {
+              payload: { case: "error", value: create(ErrorSchema, { code }) },
+            }),
+          ),
+        );
+      });
+      expect(screen.getByRole("alert")).not.toHaveTextContent(/node/i);
+      await wait(60_000);
+      expect(FakeSocket.instances).toHaveLength(1);
+      fireEvent.click(button("Reconnect"));
+      expect(lastSocket().url).toBe("ws://localhost:3000/api/browser/7");
+    },
+  );
 
   it("asks for one picture at a time, and none while the page is hidden", async () => {
     const { socket } = await open();
@@ -319,61 +390,14 @@ describe("connection", () => {
   });
 });
 
-describe("the picture of a step", () => {
-  const step = (cursor: bigint): Step => ({
-    cursor,
-    turn: 1n,
-    botId: 7n,
-    target: { nodeId: 4, botId: 7 },
-    last: false,
-  });
-
-  it("is the first one asked for after the step", async () => {
-    const { socket, view } = await open();
-    const onStep = vi.fn();
-    // Asked for before the step ended, so it may show the page before it.
-    await wait(FRAME_MS);
-    const ended = step(5n);
-    view.rerender(<Host step={ended} onStep={onStep} />);
-    await frame(socket);
-    expect(onStep).not.toHaveBeenCalled();
-
-    await wait(FRAME_MS);
-    await frame(socket);
-    await wait(FRAME_MS);
-    await frame(socket);
-    expect(onStep.mock.calls).toEqual([[ended, surface()]]);
-  });
-
-  it("is none from asking for control until it is back", async () => {
-    const { socket, view } = await open();
-    const onStep = vi.fn();
-    const before = step(5n);
-    const during = step(6n);
-    view.rerender(<Host step={before} onStep={onStep} />);
-    fireEvent.click(button("Take control"));
-    await reply(socket, { type: "ok" });
-    view.rerender(<Host step={during} onStep={onStep} />);
-    await wait(FRAME_MS);
-    await frame(socket);
-    await wait(FRAME_MS);
-    await frame(socket);
-    expect(onStep.mock.calls).toEqual([
-      [before, null],
-      [during, null],
-    ]);
-  });
-});
-
 describe("size", () => {
   it("shows only the picture while small and keeps it when expanded", async () => {
     const { socket } = await open(false);
     const picture = surface();
     expect(screen.queryByLabelText("Address")).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Take control" }),
-    ).not.toBeInTheDocument();
-    click(100, 200);
+    expect(controls()).toEqual([]);
+    expect(field().closest("[inert]")).not.toBeNull();
+    poke();
 
     fireEvent.click(button("Expand screen"));
     expect(surface()).toBe(picture);
@@ -386,14 +410,54 @@ describe("size", () => {
     expect(socket.requests()).toEqual([{ type: "frame" }]);
   });
 
+  it("sends the page nothing and keeps the picture while it is resized", async () => {
+    const bounds = document.createElement("style");
+    bounds.textContent =
+      "[data-corner] { min-width: 192px; max-width: 640px; }";
+    document.head.append(bounds);
+    try {
+      const { socket } = await open(false);
+      const picture = surface();
+      const sent = socket.sent.length;
+      const small = screen.getByRole("group", { name: "Screen preview" });
+      const handle = screen.getByRole("separator", {
+        name: "Resize screen preview",
+      });
+      const at = { pointerId: 1, isPrimary: true, button: 0 };
+      fireEvent.pointerDown(handle, { ...at, clientX: 100 });
+      fireEvent.pointerMove(handle, { ...at, clientX: 60 });
+      fireEvent.pointerUp(handle, { ...at, clientX: 60 });
+      fireEvent.click(handle, { detail: 1 });
+      // The box is 500px wide as it starts, at the right.
+      expect(small.style.getPropertyValue("--screen-preview-width")).toBe(
+        "540px",
+      );
+      fireEvent.keyDown(handle, { key: "Home" });
+      expect(small.style.getPropertyValue("--screen-preview-width")).toBe(
+        "192px",
+      );
+
+      expect(small).toBeInTheDocument();
+      expect(surface()).toBe(picture);
+      expect(FakeSocket.instances).toHaveLength(1);
+      expect(socket.closed).toBe(false);
+      expect(socket.sent).toHaveLength(sent);
+    } finally {
+      bounds.remove();
+    }
+  });
+
   it("gives control back when minimized, without the text being composed", async () => {
     const { socket, actions } = await control();
     fireEvent.compositionStart(field());
     fireEvent.input(field(), { target: { value: "한" } });
     fireEvent.click(button("Minimize screen"));
     expect(actions()).toEqual([{ type: "release" }]);
-    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(controls()).toEqual([]);
+    expect(field().closest("[inert]")).not.toBeNull();
+    poke();
     await reply(socket, { type: "ok" });
+    poke();
 
     fireEvent.click(button("Expand screen"));
     expect(button("Take control")).toBeEnabled();
@@ -406,11 +470,31 @@ describe("size", () => {
     const { socket } = await open();
     fireEvent.click(button("Take control"));
     fireEvent.click(button("Minimize screen"));
+    expect(controls()).toEqual([]);
     await reply(socket, { type: "ok" });
+    poke();
+    fireEvent.click(button("Expand screen"));
+    expect(button("Take control")).toBeEnabled();
+    poke();
     expect(socket.requests().slice(1)).toEqual([
       { type: "take" },
       { type: "release" },
     ]);
+  });
+
+  it("sends nothing for a drag that moves the view", async () => {
+    const { socket } = await open(false);
+    const picture = button("Expand screen");
+    const at = { pointerId: 1, isPrimary: true, button: 0 };
+    fireEvent.pointerDown(picture, { ...at, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(picture, { ...at, clientX: 60, clientY: 200 });
+    fireEvent.pointerUp(picture, { ...at, clientX: 60, clientY: 200 });
+    fireEvent.click(picture, { detail: 1 });
+    fireEvent.keyDown(picture, { key: "ArrowDown" });
+    expect(socket.requests()).toEqual([{ type: "frame" }]);
+    // The click that ended the drag did not expand it.
+    expect(button("Expand screen")).toBe(picture);
+    expect(FakeSocket.instances).toHaveLength(1);
   });
 
   it("leaves the focus and Escape to the chat while small, also when it fails", async () => {
@@ -534,6 +618,38 @@ describe("control", () => {
     expect(socket.closed).toBe(true);
     expect(button("Reconnect")).toBeEnabled();
   });
+
+  it.each([
+    ["conflict", "Another device has control"],
+    ["unavailable", "Could not take control"],
+  ])("says why it was refused as %s and stays view only", async (code, why) => {
+    const { socket } = await open();
+    fireEvent.click(button("Take control"));
+    await reply(socket, { type: "error", code });
+    expect(screen.getByRole("alert")).toHaveTextContent(why);
+    expect(button("Take control")).toBeEnabled();
+    poke();
+    expect(socket.requests().slice(1)).toEqual([{ type: "take" }]);
+    expect(socket.closed).toBe(false);
+  });
+
+  it("offers only to reconnect once control is forbidden", async () => {
+    const { socket } = await open();
+    fireEvent.click(button("Take control"));
+    await reply(socket, { type: "error", code: "forbidden" });
+    expect(screen.getByRole("alert")).toHaveTextContent("does not allow");
+    expect(socket.closed).toBe(true);
+    expect(
+      screen.queryByRole("button", { name: /take/i }),
+    ).not.toBeInTheDocument();
+    poke();
+    expect(socket.requests().slice(1)).toEqual([{ type: "take" }]);
+
+    // The next connection starts without it.
+    fireEvent.click(button("Reconnect"));
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(button("Take control")).toBeDisabled();
+  });
 });
 
 describe("input", () => {
@@ -602,6 +718,189 @@ describe("input", () => {
       { type: "new_tab", url: "https://example.com/a" },
     ]);
   });
+});
+
+describe("empty tab", () => {
+  /** A picture with other bytes than the empty one. */
+  const WRITTEN = [...PNG, 1];
+  /** Whether the picture drawn has a single dark pixel, its very last. */
+  let marked = false;
+
+  const start = () =>
+    within(screen.getByRole("region", { name: "Browser page" })).queryByText(
+      "New tab",
+    );
+
+  beforeEach(() => {
+    marked = false;
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage: () => undefined,
+      getImageData: (_x: number, top: number, width: number, rows: number) => {
+        const data = new Uint8ClampedArray(width * rows * 4).fill(255);
+        // The pictures here are 500 pixels high.
+        if (marked && top + rows === 500) data[data.length - 4] = 0;
+        return { data };
+      },
+    } as unknown as null);
+  });
+
+  it("is not taken for one before the first picture", () => {
+    render(<Host />);
+    const socket = lastSocket();
+    expect(start()).not.toBeInTheDocument();
+    act(() => {
+      socket.onopen?.(new Event("open"));
+      socket.binary(new TextEncoder().encode("ready"));
+    });
+    act(() => {
+      socket.json({ type: "frame", ...EMPTY });
+    });
+    expect(start()).not.toBeInTheDocument();
+  });
+
+  it("does not cover a page that is still white", async () => {
+    await open();
+    expect(start()).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Address")).toHaveValue(PAGE.url);
+  });
+
+  it("does not cover what was written to about:blank", async () => {
+    const { socket } = await open(true, EMPTY);
+    expect(start()).toBeInTheDocument();
+
+    marked = true;
+    await wait(FRAME_MS);
+    await frame(socket, EMPTY, WRITTEN);
+    expect(start()).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Address")).toHaveValue(EMPTY.url);
+
+    marked = false;
+    await wait(FRAME_MS);
+    await frame(socket, EMPTY);
+    expect(start()).toBeInTheDocument();
+  });
+
+  it.each([
+    ["small", false],
+    ["large", true],
+  ])("follows the bot from tab to tab while %s", async (_name, large) => {
+    const { socket } = await open(large, EMPTY);
+    const picture = surface();
+    expect(start()).toBeInTheDocument();
+    poke();
+
+    // The bot goes to the other tab, and back.
+    await wait(FRAME_MS);
+    await frame(socket, {
+      url: PAGE.url,
+      tabs: EMPTY.tabs.map((tab) => ({ ...tab, active: !tab.active })),
+    });
+    expect(start()).not.toBeInTheDocument();
+    await wait(FRAME_MS);
+    await frame(socket, EMPTY);
+    expect(start()).toBeInTheDocument();
+
+    // The stream is one throughout, and nothing but pictures was asked for.
+    expect(surface()).toBe(picture);
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(socket.requests()).toEqual([
+      { type: "frame" },
+      { type: "frame" },
+      { type: "frame" },
+    ]);
+  });
+
+  it("stays through a change of size without asking the browser for anything", async () => {
+    const { socket } = await open(false, EMPTY);
+    fireEvent.click(button("Expand screen"));
+    expect(start()).toBeInTheDocument();
+    // The bare "about:blank" says nothing to the user.
+    expect(screen.getByLabelText("Address")).toHaveValue("");
+    fireEvent.click(button("Minimize screen"));
+    expect(start()).toBeInTheDocument();
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(socket.requests()).toEqual([{ type: "frame" }]);
+  });
+
+  it("gives the page no input, only the address entered", async () => {
+    const { socket, actions } = await control(EMPTY);
+    const address = screen.getByLabelText("Address");
+    expect(address).toHaveFocus();
+    act(() => {
+      field().focus();
+    });
+    click(100, 200);
+    expect(address).toHaveFocus();
+    poke();
+    expect(field()).toHaveValue("");
+    expect(actions()).toEqual([]);
+
+    // What is being entered outlasts the next picture.
+    fireEvent.change(address, { target: { value: "example.com/a" } });
+    await wait(FRAME_MS);
+    await frame(socket, EMPTY);
+    expect(address).toHaveValue("example.com/a");
+    fireEvent.click(button("Go"));
+    const opened = { type: "open", url: "https://example.com/a" };
+    expect(actions()).toEqual([opened]);
+
+    // Until the page is shown, there is still none to press on.
+    expect(start()).toBeInTheDocument();
+    poke();
+    await reply(socket, { type: "ok" });
+    poke();
+    await wait(FRAME_MS);
+    await frame(socket);
+    expect(start()).not.toBeInTheDocument();
+    click(100, 200);
+    expect(actions()).toEqual([opened, { type: "pointer", x: 200, y: 150 }]);
+  });
+
+  it("moves the focus from the address when control is lost", async () => {
+    const { socket } = await control(EMPTY);
+    const address = screen.getByLabelText("Address");
+    expect(address).toHaveFocus();
+    fireEvent.change(address, { target: { value: "example.com" } });
+    fireEvent.click(button("Reload"));
+    await reply(socket, { type: "error", code: "conflict" });
+    expect(button("Take control")).toHaveFocus();
+    expect(address).toHaveValue("");
+    expect(start()).toBeInTheDocument();
+  });
+
+  it("leaves for another tab once that is shown", async () => {
+    const { socket, actions } = await control(EMPTY);
+    fireEvent.click(button("Other"));
+    await reply(socket, { type: "ok" });
+    expect(start()).toBeInTheDocument();
+    poke();
+    await wait(FRAME_MS);
+    await frame(socket);
+    expect(start()).not.toBeInTheDocument();
+    expect(actions()).toEqual([{ type: "tab", index: 1 }]);
+  });
+
+  it.each([
+    ["an empty tab", EMPTY, "a page", PAGE],
+    ["a page", PAGE, "an empty tab", EMPTY],
+  ])(
+    "drops a press that began on %s and ended on %s",
+    async (_from, before, _to, after) => {
+      const { socket, actions } = await control(before);
+      const at = {
+        pointerId: 1,
+        isPrimary: true,
+        button: 0,
+        clientX: 100,
+        clientY: 200,
+      };
+      fireEvent.pointerDown(surface(), at);
+      await wait(FRAME_MS);
+      await frame(socket, after);
+      fireEvent.pointerUp(surface(), at);
+      expect(actions()).toEqual([]);
+    },
+  );
 });
 
 describe("input values", () => {
