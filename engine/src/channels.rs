@@ -2,10 +2,10 @@
 //! exactly one room and enabled only by its own token variables.
 //!
 //! Every enabled channel has a sponsor, the positive ID of an active paired
-//! device: messages from the linked room are stored as `channel` events in
-//! the default bot's primary chat with that device as actor, and the device is
-//! checked again for every message and before every send. A revoked sponsor
-//! stops intake and sending.
+//! device. Intake waits for a bot, then stores `channel` events in the
+//! primary chat of the legacy default bot or, without one, the oldest bot.
+//! The sponsor is the actor and is checked again for every message and
+//! before every send. A revoked sponsor stops intake and sending.
 //!
 //! The sponsor and the linked room IDs (never tokens) are kept in the
 //! `channels` setting ([`crate::settings`]). At startup
@@ -412,13 +412,24 @@ async fn run(state: AppState, sponsor: i64, adapter: Arc<dyn Adapter>) {
 }
 
 async fn session(state: &AppState, sponsor: i64, adapter: &dyn Adapter) -> Result<(), Fault> {
-    state.chat.bootstrap(sponsor).await?;
-    let (bot_id, session_id): (i64, i64) = sqlx::query_as(
-        "SELECT b.id, s.id FROM croffle.bots b \
-         JOIN croffle.sessions s ON s.bot_id = b.id AND s.is_primary WHERE b.is_default",
-    )
-    .fetch_one(&state.pool)
-    .await?;
+    let (bot_id, session_id) = loop {
+        // Subscribe before looking so a concurrent creation cannot be missed.
+        let mut wake = state.events.subscribe();
+        state.auth.check(sponsor, Kind::Device).await?;
+        if let Some(target) = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT b.id, s.id FROM croffle.bots b \
+             JOIN croffle.sessions s ON s.bot_id = b.id AND s.is_primary \
+             ORDER BY b.is_default DESC NULLS LAST, b.id LIMIT 1",
+        )
+        .fetch_optional(&state.pool)
+        .await?
+        {
+            break target;
+        }
+        // Other engine instances don't wake us. Don't open a provider
+        // session or advance its cursor until there is a destination.
+        let _ = tokio::time::timeout(Duration::from_secs(30), wake.recv()).await;
+    };
     let store = Store {
         pool: state.pool.clone(),
         events: state.events.clone(),

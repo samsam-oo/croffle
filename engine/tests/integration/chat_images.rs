@@ -107,7 +107,7 @@ fn padded(size: usize) -> Vec<u8> {
 }
 
 /// A migrated database, the fake CLIs, the API served in-process, and one
-/// paired device with the default bot.
+/// paired device with the first bot.
 struct Env {
     db: TestDb,
     pool: PgPool,
@@ -139,14 +139,11 @@ impl Env {
         let auth = Auth::new(pool.clone());
         let device = redeem(&auth, Kind::Device).await;
         let chat = Chat::new(pool.clone(), Events::new(pool.clone()), ai, Hub::default());
-        chat.bootstrap(device.id).await.expect("bootstrap");
+        let session = chat.create(device.id, "croffle").await.expect("add bot");
         let bot = chat
-            .list(device.id)
+            .session_bot(device.id, session)
             .await
-            .expect("list bots")
-            .into_iter()
-            .next()
-            .expect("default bot");
+            .expect("bot of the new session");
         Self {
             db,
             pool,
@@ -155,12 +152,12 @@ impl Env {
             server,
             http: reqwest::Client::new(),
             key: device.key,
-            bot: bot.id,
-            session: bot.session_id,
+            bot,
+            session,
         }
     }
 
-    /// An env whose default bot answers with `provider`'s account `alpha`.
+    /// An env whose first bot answers with `provider`'s account `alpha`.
     async fn on(provider: &str) -> Self {
         let env = Self::start().await;
         let alpha = env.account(provider, TOKEN_A).await;
@@ -292,7 +289,7 @@ impl Env {
         Page::open(self, key, latest).await.0
     }
 
-    /// How many events the default bot's chat has.
+    /// How many events the first bot's chat has.
     async fn stored(&self) -> i64 {
         sqlx::query_scalar("SELECT count(*) FROM croffle.events WHERE session_id = $1")
             .bind(self.session)

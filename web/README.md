@@ -24,6 +24,12 @@ A pairing change replaces the
 stored key for that origin; device preferences such as the theme can
 survive it. Never identify a workspace by a bot, device or session number.
 
+A fresh owner or member workspace has no bots. An empty bot list and
+chat tree are normal, including after a socket reconnect. Choose
+**Create a bot** to open a private draft with a new bot, or message a
+friend without creating one ([ADR 0186](../docs/adr/0186-explicit-bot-creation.md),
+proposed).
+
 The friends icon beside Settings at the foot of Chats opens **Friends**
 (`/chats/people`) in the main pane. **Add friend** only sends friend
 requests. Only the owner and admins can find or open `/settings/members`.

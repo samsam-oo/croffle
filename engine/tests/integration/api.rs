@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use croffle_engine::auth::{Auth, Kind};
-use serde_json::Value;
+use croffle_engine::events::Events;
+use croffle_proto::v1;
+use serde_json::{Value, json};
 
 use crate::support::{self, Harness, RawResponse};
 
@@ -67,6 +69,10 @@ fn bearer(key: &str) -> String {
 
 async fn bots(addr: SocketAddr, key: &str) -> RawResponse {
     support::request(addr, "GET", "/api/bots", &[&bearer(key)]).await
+}
+
+async fn tree(addr: SocketAddr, key: &str) -> RawResponse {
+    support::request(addr, "GET", "/api/chat/tree", &[&bearer(key)]).await
 }
 
 #[tokio::test]
@@ -374,9 +380,11 @@ async fn bots_need_an_active_device_key() {
     let addr = harness.addr();
     let unauthorized = r#"{"error":"unauthorized"}"#;
 
-    support::get(addr, "/api/bots")
-        .await
-        .assert_json(401, unauthorized);
+    for path in ["/api/bots", "/api/chat/tree"] {
+        support::get(addr, path)
+            .await
+            .assert_json(401, unauthorized);
+    }
     bots(addr, &"0".repeat(64))
         .await
         .assert_json(401, unauthorized);
@@ -402,6 +410,9 @@ async fn bots_need_an_active_device_key() {
     bots(addr, &node_key)
         .await
         .assert_json(403, r#"{"error":"forbidden"}"#);
+    tree(addr, &node_key)
+        .await
+        .assert_json(403, r#"{"error":"forbidden"}"#);
     post(
         addr,
         "/api/bots",
@@ -421,18 +432,49 @@ async fn every_device_sees_the_same_roster() {
     let (first_id, first) = pair(&harness, Kind::Device).await;
     let (_, second) = pair(&harness, Kind::Device).await;
 
-    let initial = bots(addr, &first).await;
+    for (a, b) in [(&first, &second), (&second, &first)] {
+        let (roster, chats) = tokio::join!(bots(addr, a), tree(addr, b));
+        roster.assert_json(200, "[]");
+        assert_eq!(chats.status, 200);
+        assert_eq!(
+            parse(&chats),
+            json!({"folders": [], "chats": [], "order": []})
+        );
+    }
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM croffle.bots), \
+                (SELECT count(*) FROM croffle.sessions), \
+                (SELECT count(*) FROM croffle.events)",
+    )
+    .fetch_one(&harness.pool)
+    .await
+    .expect("fresh workspace counts");
+    assert_eq!(counts, (0, 0, 0));
+
+    let primary = support::create_bot(addr, &first, "Atlas").await;
+    let initial = bots(addr, &second).await;
     assert_eq!(initial.status, 200, "{initial:?}");
     let roster = parse(&initial);
     let listed = roster.as_array().expect("a list of bots");
-    assert_eq!(listed.len(), 1, "one default bot: {roster}");
+    assert_eq!(listed.len(), 1, "{roster}");
     for field in ["id", "session_id"] {
         assert!(
             listed[0][field].as_i64().is_some_and(|id| id > 0),
             "{roster}"
         );
     }
-    assert!(listed[0]["name"].is_string(), "{roster}");
+    assert_eq!(listed[0]["name"], "Atlas");
+    assert_eq!(listed[0]["session_id"], primary);
+    let chats = parse(&tree(addr, &first).await);
+    assert_eq!(chats["chats"].as_array().expect("chats").len(), 1);
+    assert_eq!(chats["chats"][0]["id"], primary);
+    assert_eq!(chats["chats"][0]["bot_id"], listed[0]["id"]);
+    assert_eq!(chats["chats"][0]["activity"], 0);
+    let flag: Option<bool> = sqlx::query_scalar("SELECT is_default FROM croffle.bots")
+        .fetch_one(&harness.pool)
+        .await
+        .expect("first bot");
+    assert_eq!(flag, None);
 
     let created = post(
         addr,
@@ -451,6 +493,7 @@ async fn every_device_sees_the_same_roster() {
     assert_eq!(seen_by_first, seen_by_second);
     let listed = seen_by_first.as_array().expect("a list of bots");
     assert_eq!(listed.len(), 2, "{seen_by_first}");
+    assert_eq!(listed[0], roster[0]);
     assert_eq!(listed[1]["name"], "Research");
     assert_eq!(listed[1]["session_id"], session_id);
 
@@ -475,6 +518,9 @@ async fn every_device_sees_the_same_roster() {
     bots(addr, &first)
         .await
         .assert_json(401, r#"{"error":"unauthorized"}"#);
+    tree(addr, &first)
+        .await
+        .assert_json(401, r#"{"error":"unauthorized"}"#);
     post(
         addr,
         "/api/bots",
@@ -485,6 +531,49 @@ async fn every_device_sees_the_same_roster() {
     .assert_json(401, r#"{"error":"unauthorized"}"#);
     assert_eq!(parse(&bots(addr, &second).await), seen_by_second);
 
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn a_legacy_default_keeps_its_primary_chat_and_history() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let (device, key) = pair(&harness, Kind::Device).await;
+    let session_id = support::create_bot(addr, &key, "Renamed").await;
+    let bot_id: i64 = sqlx::query_scalar("UPDATE croffle.bots SET is_default = true RETURNING id")
+        .fetch_one(&harness.pool)
+        .await
+        .expect("legacy bot");
+    let events = Events::new(harness.pool.clone());
+    let message = events
+        .append(
+            device,
+            v1::Event {
+                kind: "user".into(),
+                bot_id,
+                session_id,
+                text: "Earlier conversation".into(),
+                ..v1::Event::default()
+            },
+        )
+        .await
+        .expect("legacy message");
+    let history = events.page(0).await.expect("history");
+    let expected = json!([{"id": bot_id, "name": "Renamed", "session_id": session_id}]);
+    for _ in 0..2 {
+        assert_eq!(parse(&bots(addr, &key).await), expected);
+        let chats = parse(&tree(addr, &key).await);
+        assert_eq!(chats["chats"][0]["id"], session_id);
+        assert_eq!(chats["chats"][0]["last_message"]["cursor"], message.cursor);
+        assert_eq!(chats["chats"][0]["last_message"]["text"], message.text);
+    }
+    assert_eq!(events.page(0).await.expect("history after reads"), history);
+    support::create_bot(addr, &key, "New").await;
+    let defaults: Vec<i64> = sqlx::query_scalar("SELECT id FROM croffle.bots WHERE is_default")
+        .fetch_all(&harness.pool)
+        .await
+        .expect("legacy flag");
+    assert_eq!(defaults, [bot_id]);
     harness.finish().await;
 }
 

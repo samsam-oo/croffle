@@ -74,7 +74,7 @@ async fn next(env: &Env, session: i64, text: &str) -> Option<Value> {
     noted(&env.prompt("codex"), text)
 }
 
-/// Has the bot of `source` send the default bot a brief and runs its turn
+/// Has the bot of `source` send the first bot a brief and runs its turn
 /// with `actions`; answers what the tool replied in that turn.
 async fn brief(env: &Env, source: i64, actions: &[String]) -> Vec<(bool, String)> {
     let send = json!({"op": "send", "target": env.bot, "text": "Tell me your notes."});

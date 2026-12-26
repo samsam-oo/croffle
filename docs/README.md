@@ -410,6 +410,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0183](adr/0183-first-owner-setup.md) | First owner setup | proposed; the operator's first device link lets the owner choose both names and pair in the original workspace; supersedes 0180 in part, extends 0163 and amends 0020 |
 | [0184](adr/0184-inbox-ideas-and-chat-blockers.md) | Inbox ideas and chat blockers | proposed; quiet Ideas in All and at most one pending bot decision above Pinned; extends 0172 and supersedes 0181 for placement |
 | [0185](adr/0185-chat-search-panel.md) | Chat search panel | proposed; on wide screens, search opens over the workspace without filtering the sidebar; extends 0182 |
+| [0186](adr/0186-explicit-bot-creation.md) | Explicit bot creation | proposed; no automatic default bot (owner-directed); keeps existing bots and routes environment-linked rooms to an existing primary chat; supersedes 0016 in part and amends 0019, 0023 and 0047 |
 
 
 ## Adding an ADR

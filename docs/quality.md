@@ -422,8 +422,9 @@ prints a summary of the gates that passed. Gates, in order:
   variables. The demo pastes a node link from `croffle-engine pair node`
   into the device pairing form and checks that it is refused, pairs the
   first device by entering the owner's username and display name through
-  that form, opens "Add node", checks its install and
-  pair lines for every OS (no link, token, or origin in them), copies the
+  that form, creates a bot for the chat checks, opens "Add node", checks
+  its install and pair lines for every OS (no link, token, or origin in
+  them), copies the
   one-time node link with the dialog's button, checks that an unpaired
   browser refuses it as a device link without spending it, pairs the
   node with it through `croffle-node pair` on stdin without
@@ -435,7 +436,7 @@ prints a summary of the gates that passed. Gates, in order:
   Settings, and the output and exit status of a `/run printf` command
   still arrive, a chat longer than the window scrolled to its end moving
   only the message log (the page and the rail header stay
-  in place), a risky `/run` on the unconfigured default bot running
+  in place), a risky `/run` on the unconfigured test bot running
   without an approval, then Settings → Bots → that bot →
   Access showing "Approval mode" Auto, one category changed below it
   showing Custom, and Manual setting all nine
@@ -1051,6 +1052,11 @@ output. Report which scenarios were actually exercised:
   the account appears in the directory. Check that retries cannot inherit
   a previous device and that a lost response after success does not allow
   a second redemption.
+- Start with a fresh owner and a new member. List bots, load the chat
+  tree, reconnect the socket and message each other as friends. Neither
+  workspace should gain a bot or private chat. Create a bot in just one
+  workspace and check that only its devices see it. On upgrade, keep
+  existing bots (including a former default), sessions and history.
 - Use matching bot, device and session numbers in two workspaces. Check
   private reads, event replay, files, approvals and actions on both sides,
   then change the pairing and check that nothing from the old account

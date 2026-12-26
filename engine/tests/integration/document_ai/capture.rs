@@ -21,7 +21,7 @@ const HOUR: Duration = Duration::from_secs(3600);
 /// Longest content of MEMORY, in bytes.
 const MAX_MEMORY: usize = 8 * 1024;
 
-/// Appends an event of the default bot to `session`; answers its cursor.
+/// Appends an event of the first bot to `session`; answers its cursor.
 async fn log(env: &Env, session: i64, kind: &str, text: &str) -> i64 {
     let event = v1::Event {
         kind: kind.to_owned(),
@@ -70,7 +70,7 @@ async fn discord(env: &Env, session: i64, sender: &str, text: &str, memory: bool
     reply
 }
 
-/// Another chat led by the default bot: a group with `members`, else
+/// Another chat led by the first bot: a group with `members`, else
 /// direct, or one that belongs to a channel connection.
 async fn chat(env: &Env, members: &[i64], channel_only: bool) -> i64 {
     sqlx::query_scalar(
@@ -189,7 +189,7 @@ async fn clean(env: &Env) {
     let _ = worker.await;
 }
 
-/// Saves the learning settings of the default bot with its memory on or
+/// Saves the learning settings of the first bot with its memory on or
 /// off; `steps` belongs to skill learning only.
 async fn remember(env: &Env, memory: bool, steps: i64) {
     env.post(

@@ -50,7 +50,7 @@ async fn configure(env: &Env, bot: i64, skills: bool, steps: i64, auto_enable: b
     .assert_json(200, r#"{"ok":true}"#);
 }
 
-/// Stores how the default bot's skill activations are approved.
+/// Stores how the first bot's skill activations are approved.
 async fn approve_skills(env: &Env, mode: &str) {
     let approvals = json!({
         "commands": "auto", "computer": "auto", "channels": "auto", "soul": "auto",
@@ -93,7 +93,7 @@ async fn learn_during(env: &Env, reviews: usize, change: impl Future<Output = ()
     done
 }
 
-/// Logs a finished turn of the default session that `cause` started, with
+/// Logs a finished turn of the primary chat that `cause` started, with
 /// the tool `events` (kind and text); answers its `assistant` cursor.
 async fn turn(env: &Env, cause: &str, request: &str, events: &[(&str, &str)]) -> i64 {
     let asked = env.log(env.device, cause, request).await;
@@ -115,7 +115,7 @@ async fn work(env: &Env, request: &str) -> i64 {
     turn(env, "user", request, &STEP.repeat(3)).await
 }
 
-/// The hidden chat of a new conversation of the default bot through a
+/// The hidden chat of a new conversation of the first bot through a
 /// connection to `provider`, of which there is one at most.
 async fn conversation(env: &Env, provider: &str) -> i64 {
     sqlx::query_scalar(
@@ -137,7 +137,7 @@ async fn conversation(env: &Env, provider: &str) -> i64 {
     .expect("add a conversation")
 }
 
-/// Logs `events` (kind and text) of the default bot in `session`; answers
+/// Logs `events` (kind and text) of the first bot in `session`; answers
 /// the last cursor.
 async fn log_in(env: &Env, session: i64, events: &[(&str, &str)]) -> i64 {
     let mut last = 0;

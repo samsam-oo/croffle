@@ -30,10 +30,14 @@ impl Engine {
         let state = AppState::with_ai(pool.clone(), ai);
         let server = TestServer::serve(http::router(state.clone()), IngressPolicy::default()).await;
         let owner = Owner::new(Harness { db, pool, server }, name).await;
+        let addr = owner.harness.addr();
+        parsed(
+            post(addr, "/api/bots", &owner.auth, &json!({"name":"Planner"})).await,
+            201,
+        );
         let bot = owner.get("/api/bots").await[0]["id"]
             .as_i64()
-            .expect("default bot");
-        let addr = owner.harness.addr();
+            .expect("room bot");
         let account = parsed(
             post(
                 addr,

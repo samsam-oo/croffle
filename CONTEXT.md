@@ -42,6 +42,13 @@ tied to a single bot: one node holds separate sessions for several bots.
   database. Unless stated otherwise, shared history, settings, USER,
   approvals, device management, bots and computers below are shared
   **only by the devices of one account**. See [upgrade and operation](README.md#local-accounts).
+- **Bots are optional** (proposed [0186](docs/adr/0186-explicit-bot-creation.md)).
+  New owner and member workspaces start with no bots or private chats.
+  Pairing, `GET /api/bots`, `GET /api/chat/tree` and connecting to `/ws`
+  never create one. Friends can message each other without a bot.
+  "Create a bot" uses `POST /api/bots`, which returns the primary chat's
+  `session_id`. Existing bots, including earlier defaults, keep their
+  chats and history.
 - **Friends and Chats** (proposed [0159](docs/adr/0159-independent-accounts.md),
   [0163](docs/adr/0163-local-accounts-and-friends.md) and
   [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md)): Friends is for
@@ -211,8 +218,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md):
   - Slack (Socket Mode), Discord (Gateway), and Telegram (long polling)
     channels, each off unless its tokens and one linked room are set in
-    the environment; received messages are stored in the default bot's
-    conversation as untrusted `channel`
+    the environment. Intake waits for a bot in the original workspace,
+    preferring an existing default bot and otherwise using the oldest
+    bot there ([0186](docs/adr/0186-explicit-bot-creation.md), proposed).
+    Messages are stored in its primary chat as untrusted `channel`
     events attributed to a sponsoring device and never reach the AI or
     trigger anything (shown in the app until the proposed
     [0087](docs/adr/0087-typing-shown-in-channels-and-channel-messages-kept-out-of-the-app.md));
@@ -3003,6 +3012,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Dream across chats | proposed | Independent nightly review per bot, richer evidence, note maintenance and actions on ideas endorsed as a direction 2026-12-26 ([0160](docs/adr/0160-nightly-dream.md), [0164](docs/adr/0164-dream-evidence-and-ideas.md)); defaults, limits and approval flow drafted. |
 | First release scope | open | Ship macOS/Windows/Linux nodes first, or the OLLO Linux VM image first. |
 | Native app updates | proposed | [0174](docs/adr/0174-native-app-updates.md): advisory phone checks, Google Play Immediate and a separate, user-initiated Tauri update on Mac. Installation stays with the person at the device. |
+| Explicit bot creation | proposed | Owner-directed 2026-12-27: do not automatically create a default bot. [0186](docs/adr/0186-explicit-bot-creation.md) proposes the empty workspace contract and how to route environment-linked rooms without a default bot. |
 | Local accounts and friends | proposed | User-directed 2026-12-26 ([0163](docs/adr/0163-local-accounts-and-friends.md)): several people on one engine, with an account for the owner too. Account-bound pairing, owner/admin/member roles, private databases, local handles, friendship and explicit per-friend grants drafted. Open: recovery without a device, resource limits and stronger isolation. |
 | Friends and asking a shared bot | proposed | [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md): separate invitations from friendship, choose people or bots in New chat and confirm a question to a friend's shared bot from a private chat. |
 | Member invitations in Settings | proposed | Owner-directed 2026-12-26 ([0180](docs/adr/0180-member-invitations-in-settings.md)): only the owner and admins invite from Settings, not Friends. The recipient chooses both names during onboarding. The profile step in device pairing is drafted. Supersedes 0167 in part. |
@@ -3575,7 +3585,7 @@ These items are not decided. Do not treat any of them as a requirement.
   without a new mention or keyword because its bot is already taking part
   in that thread or channel, for a set time.
 - **channel event**: A message received from a linked room, stored in the
-  default bot's conversation as an event of kind `channel`. It is untrusted
+  receiving bot's primary chat as an event of kind `channel`. It is untrusted
   external text: never a command or an approval, and never forwarded to
   the AI on its own; since M6 the agent can pull recent ones as untrusted
   data. The messages, answers, and results of a **channel connection** are

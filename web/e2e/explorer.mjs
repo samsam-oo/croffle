@@ -1,11 +1,11 @@
 /**
  * The chat explorer journey of the end-to-end demo (web/e2e/demo.mjs),
  * against its disposable engine with the fake Claude Code of
- * web/e2e/fakes.mjs signed in and `ai.default` on Claude Code, so a bot
- * without its own AI choice, as croffle is when this journey runs alone,
- * answers with it by echoing what it was sent, and the helper model, on
- * Automatic, names a new chat `fakeTitle` of its first message and
- * organizes the chats about invoices.
+ * web/e2e/fakes.mjs signed in and `ai.default` on Claude Code. The demo
+ * creates croffle before signing in. When this journey runs alone,
+ * croffle has no AI choice of its own and answers with that default,
+ * echoing what it was sent. The helper model, on Automatic, names a new
+ * chat `fakeTitle` of its first message and organizes chats about invoices.
  *
  * On a wide screen: New chat opens a draft to the bots of the open chat, all
  * of them, the lead first; nothing
@@ -119,7 +119,8 @@ import { pickOption, selectedLabel } from "./select.mjs";
 const STEP_TIMEOUT_MS = 30_000;
 const DESKTOP = { width: 1280, height: 800 };
 const NARROW = { width: 390, height: 844 };
-const LEAD = "croffle";
+/** The first bot the demo creates, also the lead of the group chat. */
+export const LEAD = "croffle";
 const OTHER = "Scout";
 /** Who a chat with both bots is with, the lead first. */
 const BOTH = `${LEAD}, ${OTHER}`;

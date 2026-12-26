@@ -84,6 +84,11 @@ nor the answers ([details](#what-the-app-shows)).
 
 ## Before you start
 
+Choose **Create a bot** in croffle if you don't have one yet. When you
+set up a Discord or Slack bot in Settings, you choose its owner bot.
+The routing rule for [rooms linked through environment variables](../README.md#channels-and-telemetry-optional-mock-tested-only)
+doesn't apply.
+
 1. **Back up the engine's secret key.** Tokens are stored encrypted with a
    key that the engine makes by itself on its first start, or that you set
    as `CROFFLE_SECRET_KEY`. There is nothing to prepare, but keep a copy

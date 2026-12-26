@@ -51,25 +51,8 @@ impl Docs {
         &self.harness.pool
     }
 
-    /// The default bot, bootstrapped by `GET /api/bots`.
-    async fn default_bot(&self) -> i64 {
-        let response =
-            support::request(self.addr(), "GET", "/api/bots", &[&bearer(&self.key)]).await;
-        assert_eq!(response.status, 200, "{response:?}");
-        body(&response)[0]["id"].as_i64().expect("bot id")
-    }
-
     async fn add_bot(&self, name: &str) -> i64 {
-        let response = support::request_with_body(
-            self.addr(),
-            "POST",
-            "/api/bots",
-            &[JSON, &bearer(&self.key)],
-            &json!({ "name": name }).to_string(),
-        )
-        .await;
-        assert_eq!(response.status, 201, "{response:?}");
-        let session = body(&response)["session_id"].as_i64().expect("session id");
+        let session = support::create_bot(self.addr(), &self.key, name).await;
         sqlx::query_scalar("SELECT bot_id FROM croffle.sessions WHERE id = $1")
             .bind(session)
             .fetch_one(self.pool())
@@ -235,7 +218,7 @@ fn hits(found: &Value) -> Vec<i64> {
 #[tokio::test]
 async fn every_bot_has_its_own_soul_and_memory_and_shares_one_user() {
     let docs = Docs::start().await;
-    let first = docs.default_bot().await;
+    let first = docs.add_bot("First").await;
     let second = docs.add_bot("Second").await;
 
     let mut seen = Vec::new();
@@ -315,7 +298,7 @@ async fn every_bot_has_its_own_soul_and_memory_and_shares_one_user() {
 #[tokio::test]
 async fn documents_are_created_read_and_edited_in_part() {
     let docs = Docs::start().await;
-    let bot = docs.default_bot().await;
+    let bot = docs.add_bot("First").await;
 
     let created = docs
         .create(
@@ -439,7 +422,7 @@ async fn documents_are_created_read_and_edited_in_part() {
 #[tokio::test]
 async fn links_are_canonical_and_backlinks_derived() {
     let docs = Docs::start().await;
-    let bot = docs.default_bot().await;
+    let bot = docs.add_bot("First").await;
     let other = docs.add_bot("Other").await;
 
     let a = id(&docs
@@ -523,7 +506,7 @@ async fn links_are_canonical_and_backlinks_derived() {
 #[tokio::test]
 async fn bots_never_see_each_others_documents() {
     let docs = Docs::start().await;
-    let bot = docs.default_bot().await;
+    let bot = docs.add_bot("First").await;
     let other = docs.add_bot("Other").await;
 
     let mine = docs
@@ -592,7 +575,7 @@ async fn bots_never_see_each_others_documents() {
 #[tokio::test]
 async fn history_keeps_every_version() {
     let docs = Docs::start().await;
-    let bot = docs.default_bot().await;
+    let bot = docs.add_bot("First").await;
     let target = id(&docs
         .create(bot, json!({ "title": "T", "content": "t" }))
         .await);
@@ -697,7 +680,7 @@ async fn history_keeps_every_version() {
 #[tokio::test]
 async fn stale_versions_conflict_without_side_effects() {
     let docs = Docs::start().await;
-    let bot = docs.default_bot().await;
+    let bot = docs.add_bot("First").await;
     let other = id(&docs
         .create(bot, json!({ "title": "O", "content": "o" }))
         .await);
@@ -762,7 +745,7 @@ async fn stale_versions_conflict_without_side_effects() {
 #[tokio::test]
 async fn soul_and_memory_keep_their_roles() {
     let docs = Docs::start().await;
-    let bot = docs.default_bot().await;
+    let bot = docs.add_bot("First").await;
     let context = docs.ok(bot, json!({ "op": "context" })).await;
 
     for role in ["soul", "memory"] {
@@ -802,7 +785,7 @@ async fn soul_and_memory_keep_their_roles() {
 #[tokio::test]
 async fn the_user_profile_is_shared_while_memory_stays_private() {
     let docs = Docs::start().await;
-    let first = docs.default_bot().await;
+    let first = docs.add_bot("First").await;
     let second = docs.add_bot("Second").await;
     let mine = docs.ok(first, json!({ "op": "context" })).await;
     let user = id(&mine["user"]);
@@ -951,7 +934,7 @@ async fn the_user_profile_is_shared_while_memory_stays_private() {
 #[tokio::test]
 async fn the_user_profile_is_content_only_unlinked_and_unsearchable() {
     let docs = Docs::start().await;
-    let bot = docs.default_bot().await;
+    let bot = docs.add_bot("First").await;
     let other = docs.add_bot("Other").await;
     let user = id(&docs.ok(bot, json!({ "op": "context" })).await["user"]);
     let note = id(&docs
@@ -1159,7 +1142,7 @@ async fn the_upgrade_adds_one_empty_user_and_leaves_memory_alone() {
 #[tokio::test]
 async fn credentials_are_refused_in_every_field() {
     let docs = Docs::start().await;
-    let bot = docs.default_bot().await;
+    let bot = docs.add_bot("First").await;
     let document = docs
         .create(bot, json!({ "title": "Clean", "content": "nothing here" }))
         .await;
@@ -1217,7 +1200,7 @@ async fn credentials_are_refused_in_every_field() {
 #[tokio::test]
 async fn requests_are_strict_and_bounded() {
     let docs = Docs::start().await;
-    let bot = docs.default_bot().await;
+    let bot = docs.add_bot("First").await;
     let document = id(&docs
         .create(bot, json!({ "title": "Doc", "content": "" }))
         .await);
@@ -1285,7 +1268,7 @@ async fn requests_are_strict_and_bounded() {
 #[tokio::test]
 async fn sources_record_same_bot_events() {
     let docs = Docs::start().await;
-    let bot = docs.default_bot().await;
+    let bot = docs.add_bot("First").await;
     let other = docs.add_bot("Other").await;
     let first = id(&docs
         .create(bot, json!({ "title": "S1", "content": "" }))
@@ -1333,7 +1316,7 @@ async fn sources_record_same_bot_events() {
 #[tokio::test]
 async fn keyword_search_matches_words_korean_and_typos() {
     let docs = Docs::start().await;
-    let bot = docs.default_bot().await;
+    let bot = docs.add_bot("First").await;
     let k8s = id(&docs
         .create(
             bot,
@@ -1423,7 +1406,7 @@ async fn keyword_search_matches_words_korean_and_typos() {
 #[tokio::test]
 async fn search_filters_apply_before_paging() {
     let docs = Docs::start().await;
-    let bot = docs.default_bot().await;
+    let bot = docs.add_bot("First").await;
     let alpha = docs
         .note(
             bot,
@@ -1555,7 +1538,7 @@ async fn semantic_search_reports_itself_unavailable() {
         .execute(docs.pool())
         .await
         .expect("drop pgvector from the test database");
-    let bot = docs.default_bot().await;
+    let bot = docs.add_bot("First").await;
     let document = id(&docs
         .create(
             bot,

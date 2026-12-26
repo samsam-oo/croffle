@@ -62,7 +62,7 @@ fn reply_of(events: &[v1::Event]) -> String {
         .collect()
 }
 
-/// An env whose default bot answers with `provider`'s account `alpha`
+/// An env whose first bot answers with `provider`'s account `alpha`
 /// running `plan`.
 async fn env_on(provider: &str, plan: &str) -> Env {
     let env = Env::start().await;

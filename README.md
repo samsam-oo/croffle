@@ -607,9 +607,17 @@ account and pairs this device in the original workspace. No password
 or role selection. Keep the link private: **whoever finishes first
 gets owner access**.
 
+**New owner and member workspaces start without bots.** To talk to a
+friend, choose **Friends → Add friend**. Once they accept, choose
+**Message** beside their name, or pick them in **New chat → To**.
+[You don't need a bot](#friends-on-this-engine) to do this. To start a
+private bot chat, choose **Create a bot**, give it a name and send your
+first message in the draft that opens.
+
 **Already paired before upgrading?** No signup is needed. The first
 account keeps its identity, original database, devices, nodes, AI logins,
-chats and existing rooms. An upgrade from before local accounts keeps
+bots (including any earlier default `croffle` bot), chats, history and
+existing rooms. An upgrade from before local accounts keeps
 the earlier People name if present (otherwise **Owner**) and starts
 with `@owner`. Even revoking every device won't restart owner setup.
 If an older installation has a [revocation of unknown kind](docs/security.md#first-owner-setup),
@@ -2808,9 +2816,11 @@ variables, and the only one for Telegram. These connections belong to
 the original workspace, even after ownership transfer. For Discord and
 Slack bots that answer people, see [above](#discord-slack-and-webhooks). Each platform
 receives messages from exactly one linked
-room over an outbound connection (no webhook, no public port) and stores
-them with the default bot's conversation. The app does not show them.
-They never run anything and never authorize
+room over an outbound connection (no webhook, no public port). Intake
+waits until the original workspace has a bot. It uses the primary chat
+of the earlier default bot if one exists, otherwise that of the oldest
+bot you created there. Linking a room never creates a bot.
+The app does not show these messages. They never run anything and never authorize
 an action; the AI sees them only when it asks for them (below). Pair a
 device for the channels to act as, and give its ID
 (from `croffle-engine devices`) in
@@ -2859,9 +2869,9 @@ You do not post or react yourself: you ask the bot in chat (for example
 bot; only the node commands `/run`, `/read`, `/write`, and `/computer`
 remain commands you type. During a reply the agent can call croffle's
 tool with `/say <platform> <text>`, `/react <platform> <message-id>
-<emoji>`, or `/recent <platform>` (up to the last 10 messages the
-linked room sent to the default bot's conversation, marked as untrusted
-data),
+<emoji>`, or `/recent <platform>` (up to the last 10 messages from the
+linked room, marked as untrusted data, only in the primary chat that
+received them),
 or run the same through the `croffle channel` helper on its `PATH` (see
 [docs/ai-engines.md](docs/ai-engines.md#channel-tools)). The helper works
 only inside that one reply, with a credential that exists only for it.

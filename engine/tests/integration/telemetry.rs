@@ -299,7 +299,7 @@ async fn stored(pool: &PgPool) -> Option<(String, Option<i64>)> {
         .expect("read the telemetry setting")
 }
 
-/// A live `/ws` session of device `key` after its replay.
+/// A live `/ws` session before the first telemetry answer.
 async fn watch(addr: SocketAddr, key: &str) -> Ws {
     let mut request = format!("ws://{addr}/ws")
         .into_client_request()
@@ -321,13 +321,11 @@ async fn watch(addr: SocketAddr, key: &str) -> Ws {
     ))
     .await
     .expect("send the key");
-    loop {
-        match next(&mut ws).await {
-            Payload::Event(_) => {}
-            Payload::Ready(_) => return ws,
-            other => panic!("unexpected frame during replay: {other:?}"),
-        }
+    match next(&mut ws).await {
+        Payload::Ready(ready) => assert_eq!(ready.cursor, 0),
+        other => panic!("expected Ready without replay: {other:?}"),
     }
+    ws
 }
 
 async fn next(ws: &mut Ws) -> Payload {
@@ -516,8 +514,7 @@ async fn concurrent_first_answers_store_exactly_one() {
 async fn every_device_sees_an_answer_live_without_its_value() {
     let engine = Engine::start(None).await;
     let (answering_id, answering) = engine.pair(Kind::Device).await;
-    let (watching_id, watching) = engine.pair(Kind::Device).await;
-    // Connecting also creates the default bot and its session.
+    let (_, watching) = engine.pair(Kind::Device).await;
     let mut ws = watch(engine.addr(), &watching).await;
 
     answer(engine.addr(), &answering, false)
@@ -529,28 +526,11 @@ async fn every_device_sees_an_answer_live_without_its_value() {
         .assert_json(200, r#"{"enabled":true,"asked":true,"configured":false}"#);
     assert_eq!(next_event(&mut ws).await, changed(answering_id));
 
-    // Besides the connection's bootstrap, the log holds exactly one event per
-    // answer, naming the key only; the setting holds only the boolean, and
-    // no device key reaches either table.
-    let bootstrap = |kind: &str, session_id: i64, text: &str| v1::Event {
-        cursor: 0,
-        kind: kind.to_owned(),
-        bot_id: 1,
-        session_id,
-        text: text.to_owned(),
-        approval_id: 0,
-        actor_id: watching_id,
-        created_at_ms: 0,
-        image_count: 0,
-    };
+    // Exactly one event per answer names the key only; the setting holds
+    // only the boolean, and no device key reaches either table.
     assert_eq!(
         logged(&engine.pool).await,
-        [
-            bootstrap("bot", 0, "croffle"),
-            bootstrap("session", 1, ""),
-            changed(answering_id),
-            changed(answering_id),
-        ]
+        [changed(answering_id), changed(answering_id)]
     );
     assert_eq!(
         stored(&engine.pool).await,

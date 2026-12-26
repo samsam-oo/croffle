@@ -40,8 +40,8 @@ const WAIT: Duration = Duration::from_secs(30);
 const CHILD: &str = "CROFFLE_TEST_ORGANIZE_CHILD";
 const CHILD_WAIT: Duration = Duration::from_secs(120);
 
-/// A migrated database, the API over the fake CLIs, one paired device, the
-/// default bot with its unused primary chat, and the fake Claude signed in
+/// A migrated database, the API over the fake CLIs, one paired device, a
+/// bot with its unused primary chat, and the fake Claude signed in
 /// as `alpha`, which the automatic helper choice uses.
 struct Env {
     db: TestDb,
@@ -155,9 +155,7 @@ impl Env {
             bot: 0,
             primary: 0,
         };
-        let primary = env.chats().await.into_values().next().expect("default bot");
-        env.bot = primary["bot_id"].as_i64().expect("bot ID");
-        env.primary = primary["id"].as_i64().expect("chat ID");
+        (env.bot, env.primary) = env.add_bot("croffle").await;
         let added = env
             .post(
                 "/api/ai/accounts",
@@ -344,19 +342,16 @@ impl Env {
         .expect("store old message");
     }
 
-    /// A new bot named `name`; answers its ID.
-    async fn add_bot(&self, name: &str) -> i64 {
-        let added = self.post("/api/bots", &json!({"name": name})).await;
-        assert_eq!(added.status, 201, "{added:?}");
-        let session = serde_json::from_str::<Value>(&added.body).expect("JSON")["session_id"]
+    /// A new bot named `name`; answers its ID and primary chat.
+    async fn add_bot(&self, name: &str) -> (i64, i64) {
+        let session = support::create_bot(self.server.addr(), &self.key, name).await;
+        let bot = self.chats().await[&session]["bot_id"]
             .as_i64()
-            .expect("session ID");
-        self.chats().await[&session]["bot_id"]
-            .as_i64()
-            .expect("bot ID")
+            .expect("bot ID");
+        (bot, session)
     }
 
-    /// An untitled group chat of the default bot, its lead, and `bot`.
+    /// An untitled group chat led by the first bot, joined by `bot`.
     async fn group(&self, bot: i64) -> i64 {
         self.change(json!({"op": "chat", "bot_id": self.bot, "members": [bot, self.bot], "title": "New chat", "folder_id": null}))
             .await
@@ -698,7 +693,8 @@ async fn organize_ignores_commands_and_credentials() {
     env.chat("Grafana 대시보드", None).await;
     env.untitled("/run nginx -t").await;
     env.untitled("/read /etc/nginx/nginx.conf").await;
-    let group = env.group(env.add_bot("Bea").await).await;
+    let (bea, _) = env.add_bot("Bea").await;
+    let group = env.group(bea).await;
     env.message(group, "@Bea /run nginx -s reload").await;
     // Rows older than the guard: neither route stores these today.
     let leaked = env.chat("New chat", None).await;
@@ -873,7 +869,7 @@ async fn organize_finds_middle_topics_and_refreshes_only_the_changed_chat() {
 #[tokio::test]
 async fn organize_sends_only_the_users_own_words() {
     let env = Env::start().await;
-    let bea = env.add_bot("Bea").await;
+    let (bea, _) = env.add_bot("Bea").await;
     let titled = env.chat("Garden", None).await;
     for text in [
         "/run hidden",

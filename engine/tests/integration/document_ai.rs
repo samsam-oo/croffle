@@ -58,7 +58,7 @@ const TOOL_KINDS: [&str; 6] = [
 ];
 
 /// A migrated database, fake CLIs, the AI runtime over them, a chat, the
-/// API served in-process, two paired devices, and the default bot whose
+/// API served in-process, two paired devices, and a bot whose
 /// AI is the fake `provider` signed in as `alpha`.
 struct Env {
     db: TestDb,
@@ -111,14 +111,14 @@ impl Env {
         }
         let other = devices.pop().expect("second device").id;
         let device = devices.pop().expect("first device");
-        chat.bootstrap(device.id).await.expect("bootstrap");
+        let session = chat.create(device.id, "croffle").await.expect("add bot");
         let bot = chat
             .list(device.id)
             .await
             .expect("list bots")
             .into_iter()
-            .next()
-            .expect("default bot");
+            .find(|bot| bot.session_id == session)
+            .expect("new bot listed");
         let env = Self {
             db,
             pool,
@@ -131,7 +131,7 @@ impl Env {
             key: device.key,
             other,
             bot: bot.id,
-            session: bot.session_id,
+            session,
         };
         let account = env.account(provider, "Main").await;
         env.choose(env.bot, provider, account).await;
@@ -294,7 +294,7 @@ impl Env {
         self.events.latest().await.expect("latest cursor")
     }
 
-    /// Appends a `kind` event with `text` by `actor` to the default
+    /// Appends a `kind` event with `text` by `actor` to the first bot's
     /// session; answers its cursor.
     async fn log(&self, actor: i64, kind: &str, text: &str) -> i64 {
         let event = v1::Event {
@@ -1166,7 +1166,7 @@ async fn edited_memory_reaches_later_sessions_of_its_bot_only() {
         assert_eq!(env.document(id).await.1, 1);
     }
 
-    // The default bot's agent writes the user's profile at once.
+    // The first bot's agent writes the user's profile at once.
     let profile = "The user's name is Minji. Minji prefers to be addressed as Minji.";
     env.fakes.plan("codex", TOKEN_A, "tools");
     env.fakes.actions(&[doc(
@@ -1689,7 +1689,7 @@ fn listed(prompt: &str, text: &str) -> Option<Value> {
 }
 
 /// Runs `/skill enable` of `id` at `version` in an auto-mode turn of the
-/// default session, which binds it for the turn's device without asking,
+/// primary chat, which binds it for the turn's device without asking,
 /// and plans plain replies.
 async fn enable(env: &Env, provider: &str, id: i64, version: i64) {
     env.fakes.plan(provider, TOKEN_A, "tools");

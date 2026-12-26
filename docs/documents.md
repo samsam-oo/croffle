@@ -176,10 +176,9 @@ with status `superseded` and a link to its successor.
 
 ### SOUL and MEMORY
 
-Every bot, existing ones and the default bot included, has exactly one
-SOUL and one MEMORY document, created with the bot (and by the migration
-for bots that already existed), titled `SOUL` and `MEMORY`, and empty, so
-a bot behaves as before until something writes them. Their role comes
+Every bot has exactly one SOUL and one MEMORY document. Both start
+empty, titled `SOUL` and `MEMORY`, and are created with the bot (by the
+migration for bots that already existed). Their role comes
 from the bot, not from the title. Each holds at most 8 KiB and cannot be
 archived or renamed.
 

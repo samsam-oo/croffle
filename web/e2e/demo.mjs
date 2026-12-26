@@ -13,9 +13,9 @@
  * instead, unchanged otherwise.
  *
  * The run starts the engine on a random loopback port without CROFFLE_AI,
- * so its bot has no AI provider, and without CROFFLE_APPROVAL_MODE, so a
- * bot without a stored approval policy follows the Auto fallback, serving
- * web/dist; checks that a node link
+ * so the first bot we create has no AI provider, and without
+ * CROFFLE_APPROVAL_MODE, so a bot without a stored approval policy
+ * follows the Auto fallback, serving web/dist; checks that a node link
  * from `croffle-engine pair node` pasted into the device pairing form is
  * refused without creating anything; signs up the owner and pairs the first
  * device through the form; opens Add node in Settings → Nodes, checks its
@@ -28,9 +28,10 @@
  * file; and grants the node from its review in Settings → Nodes, opened
  * straight from the pending badge beside Settings, after which Screen in the
  * chat header offers its Preview and nothing to manage nodes with.
- * Before that it checks the first run (an empty chat list and the draft of
- * a new chat to the default bot, whose unused General chat shows nowhere),
- * offering its AI sign-in in Settings under the message field,
+ * Before that it checks the first run (no bots, chats, or draft on the
+ * new account), creates croffle without a model, and checks the new draft
+ * addressed to it (its unused General chat shows nowhere),
+ * offering AI sign-in in Settings under the message field,
  * the first-use usage report question (opted out)
  * and Settings (General shown first with the theme switched from it, the
  * reports switch off, tab notifications off, the paired devices, Members,
@@ -111,8 +112,8 @@
  * account each removed after its inline confirmation with its profile
  * directory, taking only its own models out of the bot's page until the
  * bot is back on Auto without an account, while Bots lists the
- * default bot on Manual and the explorer's Scout on Auto, switched between
- * directly; between the two the default bot answers with its Codex model,
+ * first bot on Manual and the explorer's Scout on Auto, switched between
+ * directly; between the two the first bot answers with its Codex model,
  * and a draft to Scout, left without a model, offers "Select model", whose
  * dialog opens over the draft on a 320px and a 390px screen with the models
  * of the signed-in Codex account in one list and nothing chosen, writes
@@ -169,11 +170,12 @@
  * leaves the engine origin, carries a key in its URL, or sends a usage
  * report.
  *
- * With CROFFLE_E2E_ONLY=explorer, the run pairs through the form, signs in
- * to the fake Claude Code in Settings, opened from the first draft, runs
- * only the chat explorer journey, and ends. With CROFFLE_E2E_ONLY=learning,
- * it pairs through the form, runs only the Automatic learning check in Bot
- * settings, and ends; that one needs no croffle-node binary.
+ * Both short runs pair through the form and create the first bot.
+ * With CROFFLE_E2E_ONLY=explorer, the run signs in to the fake Claude Code
+ * in Settings, opened from the first draft, runs only the chat explorer
+ * journey, and ends. With CROFFLE_E2E_ONLY=learning, it runs only the
+ * Automatic learning check in Bot settings and ends; that one needs no
+ * croffle-node binary.
  *
  * Everything runs in a private temporary directory that is deleted at the
  * end, also after a failure; every child process gets an empty HOME inside
@@ -208,8 +210,9 @@
  * before Preview as screen-standby, the viewer as screen-small,
  * screen-bottom, and takeover, and Screen on a phone as
  * screen-narrow, screen-narrow-small, and screen-narrow-large. The first
- * run is saved as first-run and the helper's page as settings-helper. The
- * chat offering its sign-in in Settings is saved as not-connected and
+ * run is saved as first-run and first-run-narrow, and the helper's page
+ * as settings-helper. The chat offering its sign-in in Settings is saved
+ * as not-connected and
  * ai-sign-in-narrow, the draft offering "Select model" as ai-set-default,
  * and its dialog as ai-select-model-narrow.
  * The chat explorer adds its own, listed in web/e2e/explorer.mjs.
@@ -228,7 +231,7 @@ import { isDeepStrictEqual } from "node:util";
 import { AxeBuilder } from "@axe-core/playwright";
 import { chromium } from "playwright";
 
-import { checkChatExplorer, signInClaude } from "./explorer.mjs";
+import { LEAD, checkChatExplorer, signInClaude } from "./explorer.mjs";
 import {
   CLAUDE_CODE,
   CLAUDE_MODELS,
@@ -906,16 +909,16 @@ function connecting(page) {
   return page.getByRole("progressbar", { name: /^(re)?connecting/i });
 }
 
-/**
- * Waits until the paired app is usable on a wide screen: New bot is
- * enabled, no loading strip is left, and the chat last used, with a bot,
- * and its message field are shown; with `draft`, the draft of a new chat
- * instead, as before any chat was used.
- */
-async function ready(page, { draft = false } = {}) {
+/** A paired account can create a bot even when it has none. */
+async function connectedList(page) {
   await visible(newBot(page));
   await until("New bot to be enabled", () => newBot(page).isEnabled());
   await countIs("the connecting strip", connecting(page), 0);
+}
+
+/** On a wide screen, the last chat or the new bot's draft is ready. */
+async function ready(page, { draft = false } = {}) {
+  await connectedList(page);
   await visible(draft ? newChatDraft(page) : conversation(page));
   await visible(messageField(page));
 }
@@ -925,24 +928,60 @@ function newChatDraft(page) {
   return page.getByRole("region", { name: "New chat", exact: true });
 }
 
-/**
- * The first run: no chat was used, so the list is empty, without the
- * untouched General chat the engine made for the default bot, and the
- * draft of a new chat to that bot is open, without a log or Screen, but
- * with the way to sign in to an AI.
- */
+/** Start empty, then create the first bot without choosing an AI. */
 async function checkFirstRun(page, shots) {
-  const draft = newChatDraft(page);
-  await visible(
-    draft.getByRole("button", { name: `To ${DEFAULT_BOT}`, exact: true }),
+  const empty = chatList(page).getByText("No bots yet", { exact: true });
+  const create = page.getByRole("button", {
+    name: "Create a bot",
+    exact: true,
+  });
+  await visible(empty);
+  await visible(create);
+  await countIs("chats on a fresh account", chatRows(page), 0);
+  await countIs("a draft without a recipient", newChatDraft(page), 0);
+  await countIs("a message field without a bot", messageField(page), 0);
+  await countIs("a conversation without a bot", conversation(page), 0);
+  await countIs("Screen without a bot", screenButton(page), 0);
+  await axe(page, "the first run without bots");
+  await screenshot(page, shots, "first-run");
+
+  await page.setViewportSize(NARROW);
+  await connectedList(page);
+  await visible(empty);
+  await axe(page, "the first run without bots (narrow)");
+  await assertNoHorizontalOverflow(page, "the first run (narrow)");
+  await inView(page, "the first run (narrow)", { "New bot": newBot(page) });
+  await screenshot(page, shots, "first-run-narrow");
+  await page.setViewportSize(DESKTOP);
+
+  await create.click();
+  const dialog = await visible(
+    page.getByRole("dialog", { name: "New bot", exact: true }),
   );
+  await visible(dialog.getByText(/No AI account is signed in yet/));
+  await dialog.getByRole("textbox", { name: "Bot name" }).fill(LEAD);
+  const [created] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === "/api/bots",
+      { timeout: STEP_TIMEOUT_MS },
+    ),
+    dialog.getByRole("button", { name: "Create bot", exact: true }).click(),
+  ]);
+  check(created.status() === 201, "creating the first bot did not return 201");
+  const session = (await created.json()).session_id;
+  check(Number.isSafeInteger(session) && session > 0, "no primary session id");
+  await gone(dialog);
+  await ready(page, { draft: true });
+  const draft = newChatDraft(page);
+  await visible(draft.getByRole("button", { name: `To ${LEAD}`, exact: true }));
   await visible(chatList(page).getByText("No chats yet", { exact: true }));
   await countIs("chats in the list before the first one", chatRows(page), 0);
   await countIs("a chat before the first one", conversation(page), 0);
   await countIs("Screen without a chat", screenButton(page), 0);
-  await offersAiSetup(page, SIGN_IN_AI, "the first run");
-  await screenshot(page, shots, "first-run");
-  log("the first run shows an empty list and the draft of a new chat");
+  await offersAiSetup(page, SIGN_IN_AI, "the first bot's draft");
+  log("the account started empty; creating the first bot opened its draft");
 }
 
 /** Fails unless every control lies wholly inside the viewport. */
@@ -2999,9 +3038,6 @@ function focused(locator) {
   );
 }
 
-/** The bot the engine creates, whose chat the demo mostly uses. */
-const DEFAULT_BOT = "croffle";
-
 /**
  * Opens Settings from the app controls. A wide screen shows General
  * next to the section list; a narrow one shows the list alone, with no
@@ -3189,7 +3225,7 @@ async function openSettings(page) {
       }
     },
     /** Clearing search reveals the chat's bot, marked as shown on desktop. */
-    async assertFound(stage, name = DEFAULT_BOT) {
+    async assertFound(stage, name = LEAD) {
       await visible(nav);
       const child = await visible(botEntry(name));
       if (!narrow) {
@@ -3260,7 +3296,7 @@ async function showBotTab(bot, name, stage) {
  * once its choices are loaded: "Model order" and "Automatic learning" are
  * shown, with no archived chats and no switch to another bot.
  */
-async function botPage(settings, name = DEFAULT_BOT) {
+async function botPage(settings, name = LEAD) {
   const bot = await settings.bot(name);
   await countIs(
     `the tabs of ${name}'s page`,
@@ -4394,10 +4430,10 @@ async function checkSettings(
   );
   await fits(`${label}: General`);
 
-  await settings.assertBots([DEFAULT_BOT], label);
+  await settings.assertBots([LEAD], label);
   const bot = await botPage(settings);
   await assertSteps(bot, steps, label);
-  await fits(`${label}: ${DEFAULT_BOT}'s settings`);
+  await fits(`${label}: ${LEAD}'s settings`);
   await assertCompactSteps(bot, steps.length, `${label}: the model order`);
   if (shot !== null) {
     await screenshot(page, shots, shot);
@@ -4418,7 +4454,7 @@ async function checkSettings(
   }
   // The arrow keys walk the bot's tabs, each showing its own part.
   for (const [index, { name }] of BOT_TABS.entries()) {
-    const stage = `${label}: ${DEFAULT_BOT}'s tab ${name}`;
+    const stage = `${label}: ${LEAD}'s tab ${name}`;
     const tab = botTab(bot, name);
     if (index > 0) {
       await botTab(bot, BOT_TABS[index - 1].name).focus();
@@ -4620,7 +4656,7 @@ async function checkSettings(
     await field.press("Enter");
     // Search opens the page of the chat's bot.
     const found = await visible(
-      dialog.getByRole("region", { name: DEFAULT_BOT, exact: true }),
+      dialog.getByRole("region", { name: LEAD, exact: true }),
     );
     /** Focus is in or on `scope`, the bot's page unless given. */
     const within = (scope = found) =>
@@ -6282,7 +6318,7 @@ async function checkSetDefault(page, name, shots) {
 }
 
 /**
- * The default bot, which has no stored approval policy and so follows the
+ * The first bot, which has no stored approval policy and so follows the
  * engine's Auto fallback, set to Manual in Bot settings: its Approvals
  * show Auto for every kind but MCP setup, which writes nothing, one kind on
  * Manual makes the mode Custom, and Approval mode Manual then sets every
@@ -6322,7 +6358,7 @@ async function setManualApprovals(page) {
   bot = await botPage(settings);
   await assertApprovals(bot, "Manual", "approvals reopened");
   await settings.close();
-  log(`${DEFAULT_BOT}'s approvals were set to Manual in Bot settings`);
+  log(`${LEAD}'s approvals were set to Manual in Bot settings`);
 }
 
 /** Only Ideas reads and actions are staged. The policy uses the engine. */
@@ -6468,7 +6504,7 @@ async function checkDreamIdeas(page, shots, settings, learning) {
 }
 
 /**
- * The default bot, whose learning nobody changed: everything is on with 10
+ * The first bot, whose learning nobody changed: everything is on with 10
  * tool steps, and the hint about drafts shows only with `manual` approvals.
  * Each change is saved on its own and still there when Settings opens again;
  * turning skills off hides their two choices and keeps them. A step count out
@@ -6638,7 +6674,7 @@ async function checkLearning(page, shots, manual) {
   await saved("Turn on new skills on", () => learning.enable.click());
   await shows(`${stage} as before`, defaults);
   await settings.close();
-  log(`${DEFAULT_BOT}'s automatic learning was changed and kept`);
+  log(`${LEAD}'s automatic learning was changed and kept`);
 }
 
 async function send(page, text) {
@@ -7061,7 +7097,7 @@ async function demo(work) {
     CROFFLE_WEB_ROOT: WEB_ROOT,
     // No CROFFLE_AI: the bot starts without a provider. No
     // CROFFLE_APPROVAL_MODE: bots without a stored policy follow its Auto
-    // fallback until the demo sets the default bot to Manual in Bot
+    // fallback until the demo sets the first bot to Manual in Bot
     // settings.
     CROFFLE_AI_HOME: aiHome,
     PATH: tools,
@@ -7119,7 +7155,7 @@ async function demo(work) {
   await page.getByRole("textbox", { name: "Display name" }).fill("River");
   await page.getByRole("textbox", { name: "Username" }).fill("river_demo");
   await page.getByRole("button", { name: "Create account" }).click();
-  await ready(page, { draft: true });
+  await connectedList(page);
   await gone(pairingField(page));
   await assertNoKeyInDom(page, "after pairing");
   await assertKeyStored(page, "after pairing");
@@ -7830,9 +7866,9 @@ async function demo(work) {
   await checkChatExplorer(page, explorerKit(shots, tag));
   assertNoProblems("after the chat explorer");
   // Removing an account takes only its own models out of the order.
-  // Only the default bot was set to Manual; Scout, added by the chat
+  // Only the first bot was set to Manual; Scout, added by the chat
   // explorer, stays on the Auto fallback.
-  const approvals = { [DEFAULT_BOT]: "Manual", Scout: "Auto" };
+  const approvals = { [LEAD]: "Manual", Scout: "Auto" };
   await removeAccount(page, aiHome, "E2E Claude", {
     profiles: 1,
     steps: MODEL_ORDER.filter((entry) => entry.account !== CLAUDE_ACCOUNT),

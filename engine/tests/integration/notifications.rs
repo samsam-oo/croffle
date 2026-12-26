@@ -185,7 +185,7 @@ struct Device {
     key: String,
 }
 
-struct Fixture {
+struct Engine {
     db: TestDb,
     pool: PgPool,
     state: AppState,
@@ -194,15 +194,11 @@ struct Fixture {
     origin: String,
     answers: Arc<Mutex<VecDeque<StatusCode>>>,
     calls: mpsc::UnboundedReceiver<Call>,
-    /// The chat the replies are in, and its bot.
-    session: i64,
-    bot: i64,
-    sender: i64,
 }
 
-impl Fixture {
+impl Engine {
     /// An engine with a mock gateway that does not send anything before
-    /// [`Fixture::watch`].
+    /// [`Engine::watch`].
     async fn start() -> Self {
         let db = TestDb::create().await;
         let pool = db.pool().await;
@@ -224,15 +220,6 @@ impl Fixture {
         let origin = format!("http://{}", gateway.addr());
         let state = with_gateway(&pool, &origin);
         let engine = TestServer::serve(http::router(state.clone()), IngressPolicy::default()).await;
-        let sender = pair(&pool, Kind::Device).await.id;
-        let chat = Chat::new(
-            pool.clone(),
-            state.events().clone(),
-            Ai::new(std::env::temp_dir().join("croffle-ai-unused")),
-            Hub::default(),
-        );
-        chat.bootstrap(sender).await.expect("bootstrap");
-        let bot = chat.list(sender).await.expect("list bots").remove(0);
         Self {
             db,
             pool,
@@ -242,9 +229,6 @@ impl Fixture {
             origin,
             answers,
             calls,
-            session: bot.session_id,
-            bot: bot.id,
-            sender,
         }
     }
 
@@ -315,6 +299,53 @@ impl Fixture {
         self.post(device, &json!({ "send_token": token }))
             .await
             .assert_json(200, &self.status(true));
+    }
+
+    async fn finish(self) {
+        self.engine.stop().await;
+        self.gateway.stop().await;
+        self.pool.close().await;
+        self.db.drop_database().await;
+    }
+}
+
+/// Only tests of chat notifications need a sender, bot and chat.
+struct Fixture {
+    service: Engine,
+    session: i64,
+    bot: i64,
+    sender: i64,
+}
+
+impl std::ops::Deref for Fixture {
+    type Target = Engine;
+
+    fn deref(&self) -> &Engine {
+        &self.service
+    }
+}
+
+impl Fixture {
+    async fn start() -> Self {
+        Self::with_chat(Engine::start().await).await
+    }
+
+    async fn with_chat(service: Engine) -> Self {
+        let sender = pair(&service.pool, Kind::Device).await.id;
+        let chat = Chat::new(
+            service.pool.clone(),
+            service.state.events().clone(),
+            Ai::new(std::env::temp_dir().join("croffle-ai-unused")),
+            Hub::default(),
+        );
+        let session = chat.create(sender, "Atlas").await.expect("create bot");
+        let bot = chat.list(sender).await.expect("list bots").remove(0);
+        Self {
+            service,
+            session,
+            bot: bot.id,
+            sender,
+        }
     }
 
     /// Stores an event of `bot` in `session`; returns its cursor.
@@ -509,7 +540,7 @@ impl Fixture {
     }
 
     async fn call(&mut self) -> Call {
-        tokio::time::timeout(CALL_WAIT, self.calls.recv())
+        tokio::time::timeout(CALL_WAIT, self.service.calls.recv())
             .await
             .expect("a notification in time")
             .expect("the gateway is alive")
@@ -526,7 +557,7 @@ impl Fixture {
     }
 
     async fn no_call(&mut self, wait: Duration) {
-        if let Ok(call) = tokio::time::timeout(wait, self.calls.recv()).await {
+        if let Ok(call) = tokio::time::timeout(wait, self.service.calls.recv()).await {
             panic!("unexpected notification: {call:?}");
         }
     }
@@ -562,10 +593,7 @@ impl Fixture {
     }
 
     async fn finish(self) {
-        self.engine.stop().await;
-        self.gateway.stop().await;
-        self.pool.close().await;
-        self.db.drop_database().await;
+        self.service.finish().await;
     }
 }
 
@@ -811,7 +839,7 @@ async fn live_previews_follow_the_pairing_without_a_push_registration() {
         // pairing's migrated preference survives loss of its token.
         sqlx::query("DELETE FROM croffle.notifications WHERE device_id = $1")
             .bind(phone.id).execute(&pool).await.expect("forget old registration");
-        let fx = Fixture::start_with(db, pool).await;
+        let fx = Fixture::with_chat(Engine::start_with(db, pool).await).await;
         let mac = pair(&fx.pool, Kind::Device).await;
         let all = json!({"important":true,"replies":true,"scheduled":true,"chats":{}});
         assert_eq!(fx.alerts(&phone, json!({"legacy":false})).await, all);
@@ -1123,7 +1151,7 @@ async fn room_mentions_are_important_but_direct_messages_follow_reply_settings()
     isolated(
         "room_mentions_are_important_but_direct_messages_follow_reply_settings",
         async {
-            let fx = Fixture::start().await;
+            let fx = Engine::start().await;
             let tab = pair(&fx.pool, Kind::Device).await;
             let me: String = sqlx::query_scalar("SELECT id FROM croffle.users WHERE is_primary")
                 .fetch_one(&fx.pool)
@@ -1433,7 +1461,7 @@ async fn tokens_are_sealed_and_bound_to_their_device_and_gateway() {
     isolated(
         "tokens_are_sealed_and_bound_to_their_device_and_gateway",
         async {
-            let fx = Fixture::start().await;
+            let fx = Engine::start().await;
             let phone = fx.register(&token('a')).await;
             let other = pair(&fx.pool, Kind::Device).await;
             fx.get(&phone).await.assert_json(200, &fx.status(true));

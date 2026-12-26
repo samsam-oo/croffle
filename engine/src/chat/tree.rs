@@ -302,8 +302,7 @@ struct Changed {
 /// `GET /api/chat/tree`.
 pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let read = async {
-        let device = api::device(&state, &headers).await?;
-        state.chat.bootstrap(device).await?;
+        api::device(&state, &headers).await?;
         load(&state).await
     };
     match read.await {

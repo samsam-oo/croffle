@@ -71,7 +71,7 @@ const BEFORE_CHAT_ROOTS: i64 = 31;
 const BEFORE_FLAT_CHATS: i64 = 38;
 
 /// A migrated database, fake CLIs, the AI runtime over them, a chat, the
-/// API served in-process, one paired device, and the default bot whose AI
+/// API served in-process, one paired device, and a bot whose AI
 /// is the fake Claude signed in as `alpha`.
 struct Env {
     db: TestDb,
@@ -84,7 +84,7 @@ struct Env {
     server: TestServer,
     device: i64,
     key: String,
-    /// The default bot and its primary chat.
+    /// The first bot and its primary chat.
     bot: i64,
     session: i64,
 }
@@ -93,12 +93,11 @@ impl Env {
     async fn start() -> Self {
         let db = TestDb::create().await;
         let pool = db.pool().await;
-        Self::on(db, pool).await
+        Self::on(db, pool, Some("croffle")).await
     }
 
-    /// [`Env::start`] on `db`, which may hold rows of an older release:
-    /// migrates it and uses its first bot.
-    async fn on(db: TestDb, pool: PgPool) -> Self {
+    /// Upgrade tests use the first existing bot instead of adding one.
+    async fn on(db: TestDb, pool: PgPool, new_bot: Option<&str>) -> Self {
         db::migrate(&pool).await.expect("migrate test database");
         let fakes = Fakes::new();
         fakes.install();
@@ -119,14 +118,16 @@ impl Env {
             )
             .await
             .expect("redeem pairing token");
-        chat.bootstrap(device.id).await.expect("bootstrap");
+        if let Some(name) = new_bot {
+            chat.create(device.id, name).await.expect("add bot");
+        }
         let bot = chat
             .list(device.id)
             .await
             .expect("list bots")
             .into_iter()
             .next()
-            .expect("default bot");
+            .expect("first bot");
         let env = Self {
             db,
             pool,
@@ -1475,7 +1476,7 @@ async fn the_upgrade_flattens_the_folders_of_bots_and_groups() {
     .await
     .expect("place two roots");
 
-    let env = Env::on(db, pool).await;
+    let env = Env::on(db, pool, None).await;
     assert_eq!((env.bot, env.session), (a, a_session));
     let after: Vec<(i64, String, i64)> = sqlx::query_as(history)
         .fetch_all(&env.pool)
@@ -1633,7 +1634,7 @@ async fn the_upgrade_shows_group_folders_from_before_any_group() {
     .await
     .expect("insert a nested legacy group folder");
 
-    let env = Env::on(db, pool).await;
+    let env = Env::on(db, pool, None).await;
     assert_eq!(env.bot, bot);
     assert_eq!(
         env.folders().await,
@@ -1650,8 +1651,9 @@ async fn the_upgrade_shows_group_folders_from_before_any_group() {
 /// The tree routes need an active device key and a small JSON body.
 #[tokio::test(flavor = "multi_thread")]
 async fn tree_routes_need_an_active_device() {
-    let env = Env::start().await;
-    let addr = env.addr();
+    let harness = support::Harness::start().await;
+    let addr = harness.addr();
+    let (device, key) = crate::mcp::pair(&harness, Kind::Device).await;
     let unauthorized = r#"{"error":"unauthorized"}"#;
     let forbidden = r#"{"error":"forbidden"}"#;
     let body = json!({"op": "folder", "title": "Teams"}).to_string();
@@ -1667,17 +1669,8 @@ async fn tree_routes_need_an_active_device() {
         .await
         .assert_json(401, unauthorized);
 
-    let token = env
-        .auth
-        .issue(Kind::Node)
-        .await
-        .expect("issue pairing token");
-    let node = env
-        .auth
-        .redeem(&token, Kind::Node, IpAddr::V4(Ipv4Addr::new(192, 0, 2, 9)))
-        .await
-        .expect("redeem pairing token");
-    let node = format!("Authorization: Bearer {}", node.key);
+    let (_, node) = crate::mcp::pair(&harness, Kind::Node).await;
+    let node = format!("Authorization: Bearer {node}");
     support::request(addr, "GET", TREE, &[&node])
         .await
         .assert_json(403, forbidden);
@@ -1685,7 +1678,7 @@ async fn tree_routes_need_an_active_device() {
         .await
         .assert_json(403, forbidden);
 
-    let bearer = env.bearer();
+    let bearer = format!("Authorization: Bearer {key}");
     support::request_with_body(addr, "POST", TREE, &[&bearer], &body)
         .await
         .assert_json(415, r#"{"error":"unsupported_media_type"}"#);
@@ -1710,11 +1703,15 @@ async fn tree_routes_need_an_active_device() {
     support::request_with_body(addr, "POST", TREE, &[JSON, &bearer], &oversized.to_string())
         .await
         .assert_json(413, r#"{"error":"payload_too_large"}"#);
-    assert_eq!(env.tree_events().await, 0);
-    assert_eq!(env.tree().await["folders"], json!([]));
+    let response = support::request(addr, "GET", TREE, &[&bearer]).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    response.assert_security_headers();
+    let tree: Value = serde_json::from_str(&response.body).expect("JSON tree");
+    assert_eq!(tree, json!({"chats": [], "folders": [], "order": []}));
+    assert_eq!(Events::new(harness.pool.clone()).latest().await, Ok(0));
 
-    env.auth
-        .revoke(env.device)
+    Auth::new(harness.pool.clone())
+        .revoke(device)
         .await
         .expect("revoke the device");
     support::request(addr, "GET", TREE, &[&bearer])
@@ -1723,7 +1720,7 @@ async fn tree_routes_need_an_active_device() {
     support::request_with_body(addr, "POST", TREE, &[JSON, &bearer], &body)
         .await
         .assert_json(401, unauthorized);
-    env.finish().await;
+    harness.finish().await;
 }
 
 /// A chat titled `New chat` reads its first message as title, with

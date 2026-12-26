@@ -151,7 +151,7 @@ async fn the_first_sign_in_switches_an_untouched_default_without_a_provider() {
         }
         let key = harness.pair(Kind::Device).await;
         let device = harness.device_id(&key).await;
-        let bot = harness.bot(&key).await;
+        let bot = harness.add_bot(&key, "Main").await;
         let other = harness.add_bot(&key, "Other").await;
         assert_eq!(effective(&harness, &key, bot).await, automatic(None));
 
@@ -207,7 +207,7 @@ async fn explicit_choices_are_never_overridden() {
         let harness = Harness::start().await;
         let key = harness.pair(Kind::Device).await;
         let device = harness.device_id(&key).await;
-        let bot = harness.bot(&key).await;
+        let bot = harness.add_bot(&key, "Main").await;
         match choice {
             Choice::ExplicitNone => set_default(&harness, device, Value::Null).await,
             Choice::ExplicitClaude => set_default(&harness, device, json!("claude")).await,
@@ -254,7 +254,7 @@ async fn later_sign_ins_keep_the_switched_default() {
     let harness = Harness::start().await;
     let key = harness.pair(Kind::Device).await;
     let device = harness.device_id(&key).await;
-    let bot = harness.bot(&key).await;
+    let bot = harness.add_bot(&key, "Main").await;
     let first = sign_in(&harness, &key, "codex", Some(bot)).await;
     let switched = Some((json!("codex"), Some(device)));
     assert_eq!(harness.default_ai().await, switched);
@@ -277,7 +277,7 @@ async fn simultaneous_first_sign_ins_switch_once() {
     let harness = Harness::start().await;
     let key = harness.pair(Kind::Device).await;
     let device = harness.device_id(&key).await;
-    let bot = harness.bot(&key).await;
+    let bot = harness.add_bot(&key, "Main").await;
     let codex = harness.account(&key, "codex", "ChatGPT 1").await;
     let claude = harness.account(&key, "claude", "Claude 1").await;
     harness.start_for(&key, codex, bot).await;
@@ -304,7 +304,7 @@ async fn choices_made_while_signing_in_win() {
         let harness = Harness::start().await;
         let owner = harness.pair(Kind::Device).await;
         let other = harness.pair(Kind::Device).await;
-        let bot = harness.bot(&owner).await;
+        let bot = harness.add_bot(&owner, "Main").await;
         let account = harness.account(&owner, "codex", "ChatGPT 1").await;
         harness.start_for(&owner, account, bot).await;
 
@@ -335,7 +335,7 @@ async fn failed_and_cancelled_logins_keep_the_chance() {
     let harness = Harness::start().await;
     let key = harness.pair(Kind::Device).await;
     let device = harness.device_id(&key).await;
-    let bot = harness.bot(&key).await;
+    let bot = harness.add_bot(&key, "Main").await;
     let codex = harness.account(&key, "codex", "ChatGPT 1").await;
     let claude = harness.account(&key, "claude", "Claude 1").await;
 
@@ -371,7 +371,7 @@ async fn failed_and_cancelled_logins_keep_the_chance() {
 async fn a_status_check_never_switches_and_uses_up_the_chance() {
     let harness = Harness::start().await;
     let key = harness.pair(Kind::Device).await;
-    let bot = harness.bot(&key).await;
+    let bot = harness.add_bot(&key, "Main").await;
     let account = harness.account(&key, "codex", "ChatGPT 1").await;
     signed_in_on_disk(&harness, account, TOKEN_A).await;
 
@@ -411,7 +411,7 @@ async fn an_upgraded_engine_switches_only_without_an_earlier_sign_in() {
         let harness = Harness::serve(db, pool).await;
         let key = harness.pair(Kind::Device).await;
         let device = harness.device_id(&key).await;
-        let bot = harness.bot(&key).await;
+        let bot = harness.add_bot(&key, "Main").await;
         signed_in_on_disk(&harness, old, TOKEN_A).await;
         let dir = harness.profile_dir(old).await;
 
@@ -717,10 +717,11 @@ async fn connecting_over_the_engine_process_never_leaks() {
             tokio::time::sleep(POLL).await;
         }
     };
+    let session = support::create_bot(addr, &device.key, "Main").await;
     let bots = support::request(addr, "GET", "/api/bots", &[&bearer]).await;
-    let bot = serde_json::from_str::<Value>(&bots.body).expect("bot list")[0]["id"]
-        .as_i64()
-        .expect("bot ID");
+    let bots: Value = serde_json::from_str(&bots.body).expect("bot list");
+    assert_eq!(bots[0]["session_id"], session);
+    let bot = bots[0]["id"].as_i64().expect("bot ID");
     let account = move |provider: &'static str, label: &'static str| async move {
         let (status, body) = post(
             "/api/ai/accounts",

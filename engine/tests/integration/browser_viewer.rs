@@ -17,7 +17,7 @@ use tokio::task::JoinHandle;
 
 use super::*;
 use crate::support::{
-    BrowserCall, BrowserHome, BrowserService, RawResponse, TestDb, TestServer, request,
+    BrowserCall, BrowserHome, BrowserService, RawResponse, TestDb, TestServer, create_bot, request,
 };
 
 /// Start of image, a marker, end of image.
@@ -49,7 +49,7 @@ impl Setup {
         let server = TestServer::serve(router(state), IngressPolicy::default()).await;
         let harness = Harness { db, pool, server };
         let device = pair(&Auth::new(harness.pool.clone()), Kind::Device, 1).await;
-        // Listing the bots creates the default one.
+        create_bot(harness.addr(), &device.key, "Browser").await;
         let bots = request(
             harness.addr(),
             "GET",
@@ -58,7 +58,7 @@ impl Setup {
         )
         .await;
         let bots: Value = serde_json::from_str(&bots.body).expect("bots are JSON");
-        let bot = bots[0]["id"].as_i64().expect("default bot");
+        let bot = bots[0]["id"].as_i64().expect("browser bot");
         Self {
             harness,
             hub,

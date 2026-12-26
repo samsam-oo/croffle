@@ -35,7 +35,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::chat::{Linked, linked};
 use crate::fakes::{self, Fakes, TOKEN_A, TOKEN_B};
-use crate::support::{self, Harness, TestDb, TestServer, request, request_with_body};
+use crate::support::{self, Harness, TestDb, TestServer, create_bot, request, request_with_body};
 
 mod accounts;
 mod friends_tools;
@@ -719,36 +719,49 @@ async fn chat_streams_and_replays_across_devices() {
     let first = pair(&auth, Kind::Device, 1).await;
     let second = pair(&auth, Kind::Device, 2).await;
 
-    let (mut a, bootstrap, ready) = Client::connect(addr, &first.key, 0).await;
+    let (empty, history, ready) = Client::connect(addr, &first.key, 0).await;
+    assert!(history.is_empty(), "{history:?}");
+    assert_eq!(ready.cursor, 0);
+    empty.close().await;
+
+    let (mut a, history, ready) = Client::connect(addr, &first.key, ready.cursor).await;
+    assert!(history.is_empty(), "{history:?}");
+    assert_eq!(ready.cursor, 0);
     assert_eq!(ready.device_id, first.id);
     // The engine takes a conversation's account choice; clients may offer it.
     assert!(ready.chat_account_override, "{ready:?}");
     // So may images.
     assert!(ready.chat_images, "{ready:?}");
-    let kinds: Vec<&str> = bootstrap.iter().map(|event| event.kind.as_str()).collect();
-    assert_eq!(kinds, ["bot", "session"]);
-    assert_eq!(ready.cursor, bootstrap[1].cursor);
-    let session_id = bootstrap[1].session_id;
+    // Only the explicit creation reaches the live socket and the next replay.
+    let session_id = create_bot(addr, &first.key, "Atlas").await;
     assert!(session_id > 0);
-
-    // The second device sees the same, single bootstrap.
+    let live = a.until(is_kind("session")).await;
+    let [Payload::Event(bot), Payload::Event(session)] = &live[..] else {
+        panic!("expected only bot and session: {live:?}");
+    };
+    assert_eq!(bot.kind, "bot");
+    assert_eq!(bot.text, "Atlas");
+    assert_eq!(bot.actor_id, first.id);
+    assert_eq!(session.bot_id, bot.bot_id);
+    assert_eq!(session.session_id, session_id);
     let (mut b, replay, ready_b) = Client::connect(addr, &second.key, 0).await;
-    assert_eq!(replay, bootstrap);
+    assert_eq!(replay.len(), 2);
+    assert_eq!(&replay[0], bot);
+    assert_eq!(&replay[1], session);
     assert_eq!(ready_b.device_id, second.id);
+    assert_eq!(ready_b.cursor, session.cursor);
 
     // Choosing the bot's AI is one stored change, live on every device.
-    harness
-        .claude(&first.key, bootstrap[0].bot_id, TOKEN_A)
-        .await;
+    harness.claude(&first.key, bot.bot_id, TOKEN_A).await;
     let changed = a.until(is_kind("settings_changed")).await;
     let [Payload::Event(chosen)] = &changed[..] else {
         panic!("only the settings change: {changed:?}");
     };
     let chosen = chosen.clone();
-    assert!(chosen.cursor > ready.cursor);
+    assert!(chosen.cursor > ready_b.cursor);
     assert_eq!(
         (chosen.bot_id, chosen.session_id, chosen.actor_id),
-        (bootstrap[0].bot_id, 0, first.id)
+        (bot.bot_id, 0, first.id)
     );
     assert_eq!(
         b.until(is_kind("settings_changed")).await,
@@ -808,11 +821,11 @@ async fn chat_streams_and_replays_across_devices() {
     let (c, all, ready_c) = Client::connect(addr, &second.key, 0).await;
     let mut since = vec![chosen];
     since.extend(chat.iter().cloned());
-    let mut expected = bootstrap.clone();
+    let mut expected = replay;
     expected.extend(since.iter().cloned());
     assert_eq!(all, expected);
     assert_eq!(ready_c.cursor, chat[chat.len() - 1].cursor);
-    let (d, resumed, _) = Client::connect(addr, &first.key, ready.cursor).await;
+    let (d, resumed, _) = Client::connect(addr, &first.key, ready_b.cursor).await;
     assert_eq!(resumed, since);
 
     for client in [a, b, c, d] {
@@ -828,9 +841,9 @@ async fn approvals_are_shared_and_first_decision_wins() {
     let auth = Auth::new(harness.pool.clone());
     let first = pair(&auth, Kind::Device, 1).await;
     let second = pair(&auth, Kind::Device, 2).await;
-    let (mut a, bootstrap, _) = Client::connect(addr, &first.key, 0).await;
+    let session_id = create_bot(addr, &first.key, "Atlas").await;
+    let (mut a, _, _) = Client::connect(addr, &first.key, 0).await;
     let (mut b, _, _) = Client::connect(addr, &second.key, 0).await;
-    let session_id = bootstrap[1].session_id;
 
     // An ordinary action is released at once; without a connected node it
     // ends with an `unavailable` error event.
@@ -913,9 +926,9 @@ async fn automatic_mode_releases_risky_actions_at_once() {
     let auth = Auth::new(harness.pool.clone());
     let first = pair(&auth, Kind::Device, 1).await;
     let second = pair(&auth, Kind::Device, 2).await;
-    let (mut a, bootstrap, _) = Client::connect(addr, &first.key, 0).await;
+    let session_id = create_bot(addr, &first.key, "Atlas").await;
+    let (mut a, _, _) = Client::connect(addr, &first.key, 0).await;
     let (mut b, _, _) = Client::connect(addr, &second.key, 0).await;
-    let session_id = bootstrap[1].session_id;
 
     // Released like an ordinary action; without a connected node it ends
     // with an `unavailable` error event, and no device is asked.
@@ -959,8 +972,8 @@ async fn replies_of_several_bots_share_one_connection() {
     let addr = harness.addr();
     let auth = Auth::new(harness.pool.clone());
     let device = pair(&auth, Kind::Device, 1).await;
-    let (mut a, bootstrap, _) = Client::connect(addr, &device.key, 0).await;
-    let first = bootstrap[1].session_id;
+    let first = create_bot(addr, &device.key, "first").await;
+    let (mut a, replay, _) = Client::connect(addr, &device.key, 0).await;
     let roster = Chat::new(
         harness.pool.clone(),
         Events::new(harness.pool.clone()),
@@ -972,9 +985,7 @@ async fn replies_of_several_bots_share_one_connection() {
     let created = a.until(is_kind("session")).await;
     let created = last_event(&created);
     assert_eq!(created.session_id, second);
-    harness
-        .claude(&device.key, bootstrap[0].bot_id, TOKEN_A)
-        .await;
+    harness.claude(&device.key, replay[0].bot_id, TOKEN_A).await;
     harness.claude(&device.key, created.bot_id, TOKEN_B).await;
 
     // Both messages leave before either reply is read; each session gets
@@ -1017,8 +1028,8 @@ async fn bots_without_an_ai_fail_unanswered() {
     let harness = Harness::start().await;
     let auth = Auth::new(harness.pool.clone());
     let device = pair(&auth, Kind::Device, 1).await;
-    let (mut a, bootstrap, _) = Client::connect(harness.addr(), &device.key, 0).await;
-    let session_id = bootstrap[1].session_id;
+    let session_id = create_bot(harness.addr(), &device.key, "Atlas").await;
+    let (mut a, _, _) = Client::connect(harness.addr(), &device.key, 0).await;
 
     let chosen = |provider: &str, model: &str| v1::ChatModel {
         provider: provider.to_owned(),
@@ -1119,8 +1130,8 @@ async fn typed_channel_commands_are_chat_for_the_ai() {
     let device = pair(&auth, Kind::Device, 1).await;
     let room = Linked::new("slack", "C-FIRST");
     let server = serve_linked(&pool, linked(device.id, &[&room])).await;
-    let (mut a, bootstrap, _) = Client::connect(server.addr(), &device.key, 0).await;
-    let session_id = bootstrap[1].session_id;
+    let session_id = create_bot(server.addr(), &device.key, "Atlas").await;
+    let (mut a, _, _) = Client::connect(server.addr(), &device.key, 0).await;
 
     // Well-formed, sensitive, malformed, or unlinked: each is a message to
     // the bot, never sent, approved, or refused.
@@ -1159,9 +1170,10 @@ async fn fresh_connections_load_only_the_recent_tail() {
     let addr = harness.addr();
     let auth = Auth::new(harness.pool.clone());
     let device = pair(&auth, Kind::Device, 1).await;
-    let (first, bootstrap, ready) = Client::connect(addr, &device.key, 0).await;
+    let session_id = create_bot(addr, &device.key, "Atlas").await;
+    let (first, replay, ready) = Client::connect(addr, &device.key, 0).await;
     first.close().await;
-    let (bot_id, session_id) = (bootstrap[1].bot_id, bootstrap[1].session_id);
+    let bot_id = replay[0].bot_id;
     let log = Events::new(harness.pool.clone());
     let append = |kind: &'static str, text: String| {
         let log = log.clone();
@@ -1246,8 +1258,6 @@ async fn fresh_connections_keep_every_running_turn_of_a_batch() {
     let pool = harness.pool.clone();
     let auth = Auth::new(pool.clone());
     let device = pair(&auth, Kind::Device, 1).await;
-    let (first, _, _) = Client::connect(harness.addr(), &device.key, 0).await;
-    first.close().await;
     let actor = device.id;
     let mut bots = Vec::new();
     for name in ["lead", "second", "third"] {
@@ -1436,9 +1446,10 @@ async fn channel_messages_never_reach_a_device() {
     let (addr, pool) = (harness.addr(), &harness.pool);
     let auth = Auth::new(pool.clone());
     let device = pair(&auth, Kind::Device, 1).await;
-    let (first, bootstrap, ready) = Client::connect(addr, &device.key, 0).await;
+    let mixed = create_bot(addr, &device.key, "Atlas").await;
+    let (first, created, ready) = Client::connect(addr, &device.key, 0).await;
     first.close().await;
-    let (bot_id, mixed) = (bootstrap[1].bot_id, bootstrap[1].session_id);
+    let bot_id = created[0].bot_id;
     let private: i64 = sqlx::query_scalar(
         "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
          VALUES ($1, false, 'Channel 1', true) RETURNING id",
@@ -1515,7 +1526,7 @@ async fn channel_messages_never_reach_a_device() {
 
     // The mixed chat is its `session` event and the messages: exactly three
     // pages each way, with only hidden events beyond the last.
-    let mut chat = vec![bootstrap[1].cursor];
+    let mut chat = vec![created[1].cursor];
     chat.extend(shown.iter().map(|event| event.cursor));
     let (mut before, mut after) = (i64::MAX, 0);
     for page in 0..3 {
@@ -1587,8 +1598,9 @@ async fn channel_approvals_are_visible_but_channel_chat_is_not() {
     let harness = Harness::start().await;
     let auth = Auth::new(harness.pool.clone());
     let device = pair(&auth, Kind::Device, 1).await;
-    let (mut client, bootstrap, _) = Client::connect(harness.addr(), &device.key, 0).await;
-    let bot_id = bootstrap[1].bot_id;
+    create_bot(harness.addr(), &device.key, "Atlas").await;
+    let (mut client, created, _) = Client::connect(harness.addr(), &device.key, 0).await;
+    let bot_id = created[0].bot_id;
     let session: i64 = sqlx::query_scalar(
         "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
          VALUES ($1, false, 'Approval test', true) RETURNING id",
@@ -1694,8 +1706,9 @@ async fn typed_actions_need_a_node_that_allows_the_bot_of_the_chat() {
     let auth = Auth::new(harness.pool.clone());
     let device = pair(&auth, Kind::Device, 1).await;
     let node = pair(&auth, Kind::Node, 2).await.id;
-    let (mut a, bootstrap, _) = Client::connect(addr, &device.key, 0).await;
-    let (first_bot, first) = (bootstrap[0].bot_id, bootstrap[1].session_id);
+    let first = create_bot(addr, &device.key, "first").await;
+    let (mut a, created, _) = Client::connect(addr, &device.key, 0).await;
+    let first_bot = created[0].bot_id;
     let roster = Chat::new(
         harness.pool.clone(),
         Events::new(harness.pool.clone()),
