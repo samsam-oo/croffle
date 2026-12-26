@@ -212,7 +212,7 @@ export function Roster({
     readonly threads: readonly SharedThread[];
     readonly selected: string | null;
     readonly hasFriends: boolean;
-    readonly open: (id: string) => void;
+    readonly open: (id: string, focusComposer?: boolean) => void;
   };
   /** The chat whose messages are on screen, by default the open one. */
   readonly readingId?: number | null | undefined;
@@ -223,7 +223,7 @@ export function Roster({
   readonly selectedRef: Ref<HTMLButtonElement>;
   /** Receives the search field, for the shortcut that focuses it. */
   readonly searchRef: Ref<HTMLInputElement>;
-  readonly onSelect: (id: number) => void;
+  readonly onSelect: (id: number, focusComposer?: boolean) => void;
   /** Opens the draft of a new chat. */
   readonly onNewChat: () => void;
   /** Creates a bot of that name, answered by `model` if one was picked. */
@@ -583,8 +583,9 @@ export function Roster({
         ].join(". ")}
         {...(section === null ? {} : dragOf(item))}
         actions={chatActions(chat, key)}
-        onActivate={() => {
-          onSelect(chat.id);
+        onActivate={(mouseClick) => {
+          if (mouseClick) onSelect(chat.id, true);
+          else onSelect(chat.id);
         }}
         onQuick={openQuick}
         onRename={
@@ -744,7 +745,10 @@ export function Roster({
               size={compact ? "sm" : "lg"}
             />
           }
-          onActivate={open}
+          onActivate={(mouseClick) => {
+            if (mouseClick) shared.open(id, true);
+            else open();
+          }}
           onQuick={openQuick}
           actions={() => [
             { label: "Open chat", icon: MessageSquare, onSelect: open },

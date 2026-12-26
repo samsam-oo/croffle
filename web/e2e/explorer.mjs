@@ -75,7 +75,7 @@
  * notes") leaves the other's name alone.
  *
  * On a 390px screen: the list fits without sideways scrolling, a group
- * chat opens with focus on Back to chats, its participant suggestions stay
+ * chat opens by mouse with focus in Message, its participant suggestions stay
  * on screen, a second leading mention is
  * suggested and completed after the first, "@Scout @croffle @all …" goes
  * "To Scout, croffle" and each answers once, Back to chats returns focus to
@@ -1672,7 +1672,7 @@ export async function checkChatExplorer(page, kit) {
       exact: true,
     }),
   );
-  await until("focus on Back to chats", () => focused(back));
+  await until("focus in Message after a click", () => focused(message(page)));
   await visible(
     page.getByRole("button", { name: "Mention a participant", exact: true }),
   );

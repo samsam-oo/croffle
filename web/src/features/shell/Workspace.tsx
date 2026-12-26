@@ -524,6 +524,7 @@ export function Workspace({
   const searching = useRef(false);
   const chatPane = useRef<HTMLElement>(null);
   const chatBack = useRef<HTMLButtonElement>(null);
+  const composerTarget = useRef<string | null>(null);
   // The view shown last, once the address settled on one.
   const viewed = useRef<View | null>(null);
   const { status, bots } = engine;
@@ -676,8 +677,23 @@ export function Workspace({
     }
   }, [settled, here]);
 
-  // Focus follows a change of the view, never the first one. Wide screens
-  // show both, so there it stays put.
+  // Consume a mouse selection on the next navigation, even if the chat
+  // disappeared or has no writable field. Never wait for a later update.
+  useLayoutEffect(() => {
+    const target = composerTarget.current;
+    composerTarget.current = null;
+    if (target === null || target !== route || target !== page) return;
+    const field = chatPane.current?.querySelector<HTMLTextAreaElement>(
+      "textarea[data-chat-composer]:enabled:not([readonly])",
+    );
+    if (field) {
+      const end = field.value.length;
+      field.setSelectionRange(end, end);
+      field.focus({ preventScroll: true });
+    }
+  }, [page, route]);
+
+  // Otherwise focus follows a change of the narrow view, never the first one.
   useEffect(() => {
     if (page !== route) {
       return;
@@ -695,7 +711,7 @@ export function Workspace({
       }
       searching.current = false;
     } else if (chatPane.current?.contains(document.activeElement) !== true) {
-      // A new chat already has the focus in its message field.
+      // A new chat or a mouse selection may already have focused the field.
       chatBack.current?.focus();
     }
   }, [page, route, shown, wide]);
@@ -767,9 +783,12 @@ export function Workspace({
       window.removeEventListener("popstate", onTravel);
     };
   }, []);
-  const openChat = (id: number) => {
+  const openChat = (id: number | string, focusComposer = false) => {
     newBot.forget();
-    navigate("chat", String(id));
+    const target = typeof id === "number" ? String(id) : `shared/${id}`;
+    composerTarget.current = focusComposer && target !== page ? target : null;
+    if (typeof id === "number") navigate("chat", target);
+    else openThread(id);
   };
 
   // What a bot may do here once this device's user approved it.
@@ -1001,10 +1020,7 @@ export function Workspace({
               threads: people.threads,
               selected: people.room,
               hasFriends,
-              open: (id) => {
-                newBot.forget();
-                openThread(id);
-              },
+              open: openChat,
             }}
             readingId={chatVisible ? selectedId : null}
             appBadge={appBadge}

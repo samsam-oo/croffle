@@ -7,11 +7,13 @@ import { bytes } from "./types";
 /** A private brief is never a public message. Remount on a change of sender or destination. */
 export function MessageField({
   busy,
+  chatComposer,
   label,
   confirmation,
   send,
 }: {
   readonly busy: boolean;
+  readonly chatComposer?: boolean;
   readonly label: string;
   readonly confirmation?: ReactNode;
   readonly send: (text: string) => Promise<unknown>;
@@ -80,6 +82,7 @@ export function MessageField({
     <>
       <div className="flex items-end gap-2">
         <Textarea
+          data-chat-composer={chatComposer ? "" : undefined}
           autoComplete="off"
           // A truncated paste must still exceed the byte limit, not send a prefix.
           maxLength={4097}

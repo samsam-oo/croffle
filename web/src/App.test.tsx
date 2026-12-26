@@ -747,6 +747,9 @@ describe("People", () => {
     expect(
       screen.getByRole("log", { name: "Room messages" }),
     ).toHaveTextContent("Meet at noon?");
+    expect(
+      screen.getByRole("textbox", { name: "Message everyone" }),
+    ).toHaveFocus();
     await user.click(screen.getByRole("button", { name: "Back to chats" }));
     expect(window.location.pathname).toBe("/chats");
     expect(updated).toHaveFocus();
@@ -1099,6 +1102,28 @@ describe("chat explorer", () => {
     expect(openRows()).toEqual([chatRow("Inbox", "General")]);
   });
 
+  it("keeps focus on the row for Enter, Space and simulated clicks", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const plans = chatRow("Research", "Plans");
+    plans.focus();
+    await user.keyboard("{Enter}");
+    expect(openRows()).toEqual([plans]);
+    expect(plans).toHaveFocus();
+
+    const general = chatRow("Research", "General");
+    general.focus();
+    await user.keyboard(" ");
+    expect(openRows()).toEqual([general]);
+    expect(general).toHaveFocus();
+
+    plans.focus();
+    fireEvent.click(plans);
+    expect(openRows()).toEqual([plans]);
+    expect(plans).toHaveFocus();
+  });
+
   it("switches between one bot's chats, each on its own session and draft", async () => {
     const user = userEvent.setup();
     const engine = makeEngine({ tree: TREE });
@@ -1115,7 +1140,8 @@ describe("chat explorer", () => {
     expect(
       screen.getByRole("log", { name: "Conversation with Research" }),
     ).toBeInTheDocument();
-    await user.type(field(), "for plans");
+    await user.keyboard("for plans{Home}");
+    expect(field()).toHaveValue("for plans");
 
     await user.click(chatRow("Research", "General"));
     expect(field()).toHaveValue("");
@@ -1123,9 +1149,12 @@ describe("chat explorer", () => {
     expect(engine.send).toHaveBeenCalledExactlyOnceWith(11n, "hello");
 
     await user.click(chatRow("Research", "Plans"));
-    expect(field()).toHaveValue("for plans");
+    await user.keyboard(" tomorrow");
+    expect(field()).toHaveValue("for plans tomorrow");
 
     // A refreshed tree keeps the open chat and its draft.
+    const search = within(explorer()).getByRole("searchbox");
+    await user.click(search);
     update({
       tree: {
         ...TREE,
@@ -1137,7 +1166,8 @@ describe("chat explorer", () => {
       "true",
     );
     expect(chatRow("Research", "Notes")).toBeInTheDocument();
-    expect(field()).toHaveValue("for plans");
+    expect(search).toHaveFocus();
+    expect(field()).toHaveValue("for plans tomorrow");
     await user.clear(field());
     await user.type(field(), "next steps{Enter}");
     expect(engine.send).toHaveBeenLastCalledWith(21n, "next steps");
@@ -1221,6 +1251,7 @@ describe("chat explorer", () => {
     expect(
       screen.getByRole("log", { name: "Conversation with Inbox" }),
     ).toBeInTheDocument();
+    expect(messageField()).not.toHaveFocus();
   });
 
   it("creates a bot through the engine, then opens a new chat to it once listed", async () => {
@@ -2469,7 +2500,7 @@ describe("screen of a conversation", () => {
     const research = chatRow("Research", "General");
     expect(screenButton()).not.toBeInTheDocument();
 
-    await user.click(research);
+    await user.pointer({ keys: "[TouchA]", target: research });
     expect(screen.getByRole("button", { name: "Back to chats" })).toHaveFocus();
     const field = screen.getByRole("textbox", { name: "Message" });
     await user.type(field, "half a thought");
@@ -2527,11 +2558,8 @@ describe("screen of a conversation", () => {
     const plans = chatRow("Research", "Plans");
 
     await user.click(plans);
-    expect(screen.getByRole("button", { name: "Back to chats" })).toHaveFocus();
-    await user.type(
-      screen.getByRole("textbox", { name: "Message" }),
-      "plan{Enter}",
-    );
+    expect(messageField()).toHaveFocus();
+    await user.keyboard("plan{Enter}");
     expect(engine.send).toHaveBeenCalledExactlyOnceWith(21n, "plan");
 
     await user.click(screen.getByRole("button", { name: "Back to chats" }));
@@ -2539,7 +2567,8 @@ describe("screen of a conversation", () => {
     expect(plans).toHaveAttribute("aria-current", "true");
 
     const general = chatRow("Research", "General");
-    await user.click(general);
+    general.focus();
+    await user.keyboard("{Enter}");
     expect(screen.getByRole("button", { name: "Back to chats" })).toHaveFocus();
     await user.type(
       screen.getByRole("textbox", { name: "Message" }),
@@ -2782,6 +2811,7 @@ describe("the page in the address", () => {
     update({ tree: { ...TREE, chats: [...TREE.chats, room(16, 2, "Trip")] } });
     expect(openRows()).toEqual([chatRow("Inbox", "Trip")]);
     expect(address()).toBe("/chats/16");
+    expect(messageField()).not.toHaveFocus();
 
     page.unmount();
     render(<App />);
@@ -2842,6 +2872,7 @@ describe("the page in the address", () => {
 
     await travel(1);
     expect(openRows()).toEqual([chatRow("Research", "Plans")]);
+    expect(messageField()).not.toHaveFocus();
     await travel(1);
     expect(newChat()).toBeInTheDocument();
     expect(openRows()).toEqual([]);

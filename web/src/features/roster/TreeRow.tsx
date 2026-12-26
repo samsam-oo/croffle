@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import {
   useId,
+  useRef,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
@@ -219,7 +220,7 @@ export function TreeRow({
   readonly drag?: TreeDragProps | undefined;
   readonly actions: () => readonly QuickAction[];
   readonly groupLabel?: string | undefined;
-  readonly onActivate: () => void;
+  readonly onActivate: (mouseClick: boolean) => void;
   readonly onQuick: (
     event: QuickEvent,
     actions: () => readonly QuickAction[],
@@ -230,6 +231,9 @@ export function TreeRow({
   readonly children?: ReactNode;
 }) {
   const descriptionId = useId();
+  // Safari can send a plain mouse click after a tap. Keep the pointer
+  // that started the press; keyboard and assistive clicks have detail 0.
+  const mousePress = useRef(false);
   const today = useToday();
   const time =
     details === undefined ? null : chatTime(details.createdAtMs, today);
@@ -306,8 +310,20 @@ export function TreeRow({
           aria-describedby={described === "" ? undefined : descriptionId}
           aria-haspopup="menu"
           {...drag}
-          onClick={onActivate}
+          onPointerDown={(event) => {
+            mousePress.current =
+              event.pointerType === "mouse" && event.button === 0;
+          }}
+          onPointerCancel={() => {
+            mousePress.current = false;
+          }}
+          onClick={(event) => {
+            const mouseClick = mousePress.current && event.detail > 0;
+            mousePress.current = false;
+            onActivate(mouseClick);
+          }}
           onContextMenu={(event) => {
+            mousePress.current = false;
             onQuick(event, actions);
           }}
           onKeyDown={(event) => {

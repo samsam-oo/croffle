@@ -902,6 +902,7 @@ export function Composer({
               aria-activedescendant={
                 activeOption === undefined ? undefined : optionId(activeOption)
               }
+              data-chat-composer=""
               autoFocus={autoFocus}
               readOnly={busy}
               aria-invalid={invalid}

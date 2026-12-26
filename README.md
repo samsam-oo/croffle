@@ -835,6 +835,11 @@ narrower; the width is remembered the same way, and a double click on the
 edge restores its default. On a phone the list and a chat show one at a
 time.
 
+Click another chat in the list with a mouse and you can type right away,
+at the end of any draft. Opening a chat with the keyboard or a tap leaves
+the message box alone. On a narrow screen, those actions put focus on
+"Back to chats".
+
 What a bot works on shows in a small floating view over the open chat.
 The "Screen" button in the chat's header pins it: on, the view stays;
 off, it opens and closes by itself with the bot's work. With nothing

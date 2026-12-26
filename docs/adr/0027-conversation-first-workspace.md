@@ -54,6 +54,9 @@
   (proposed), item 7 only in the standby artwork: the former moiré pattern
   is removed in favor of the plain `bg-monitor` surface. Its text, icons,
   and state remain; the rest of item 7 and this ADR stand.
+- Amended in part by [0173](0173-focus-when-switching-chats.md)
+  (proposed): in item 3, switching chats with a mouse focuses the message
+  box instead of the back arrow when the user can write.
 
 ## Context
 
