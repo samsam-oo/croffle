@@ -31,6 +31,9 @@
   carry the engine's append time, and chats show a date divider where
   the day changes. Live arrival times, no time of day in replayed
   history, and no invented times stand. The rest of this ADR stands.
+- Proposed exception to items 1 and 3:
+  [0162](0162-one-frame-around-the-chat-pane.md) frames only the chat
+  pane when it sits beside the chat list.
 
 ## Context
 

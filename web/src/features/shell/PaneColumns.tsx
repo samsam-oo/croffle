@@ -144,20 +144,17 @@ export function PaneColumns({
     if (drag?.pointerId !== event.pointerId) {
       return;
     }
+    // Use the release position even if the last move hasn't rendered.
     const width = within(drag.box, drag.box.width + event.clientX - drag.x);
-    if (width !== (drag.width ?? drag.box.width)) {
+    if (event.type === "pointerup") {
+      // A press, or a drag back to where it started, saves nothing.
+      if (width !== drag.box.width) {
+        save(width);
+      }
+      setDrag(null);
+    } else if (width !== (drag.width ?? drag.box.width)) {
       setDrag({ ...drag, width });
     }
-  };
-  // A press, or a drag back to where it started, saves nothing.
-  const drop = (event: PointerEvent<HTMLDivElement>) => {
-    if (drag?.pointerId !== event.pointerId) {
-      return;
-    }
-    if (drag.width !== null && drag.width !== drag.box.width) {
-      save(drag.width);
-    }
-    setDrag(null);
   };
   const press = (event: KeyboardEvent<HTMLDivElement>) => {
     if (drag !== null) {
@@ -222,7 +219,7 @@ export function PaneColumns({
           data-dragging={drag === null ? undefined : ""}
           onPointerDown={start}
           onPointerMove={follow}
-          onPointerUp={drop}
+          onPointerUp={follow}
           onPointerCancel={() => {
             setDrag(null);
           }}
@@ -235,19 +232,23 @@ export function PaneColumns({
               save(undefined);
             }
           }}
+          // Widen toward the chat, not over the roster scrollbar. During
+          // capture keep the resize cursor even past the width limits.
           className="
-            group relative z-sticky col-start-2 row-start-1 -ml-1 w-2
+            group relative z-sticky col-start-2 row-start-1 my-2 -ml-1 w-3
             cursor-col-resize touch-none justify-self-start select-none
+            data-dragging:before:fixed data-dragging:before:inset-0
           "
         >
           <span
             aria-hidden="true"
             className="
-              pointer-events-none absolute inset-y-0 left-1 w-0.5 bg-transparent
-              transition-colors
-              group-hover:bg-border
-              group-focus-visible:bg-ring
-              group-data-dragging:bg-ring
+              pointer-events-none absolute inset-y-0 left-0.5 my-auto h-10 w-1
+              rounded-full bg-transparent transition-colors
+              group-hover:bg-muted-foreground/50
+              group-focus-visible:bg-ring group-focus-visible:ring-2
+              group-focus-visible:ring-ring/30
+              group-data-dragging:bg-muted-foreground/75
             "
           />
         </div>
