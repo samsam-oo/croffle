@@ -98,7 +98,7 @@ async fn the_event_names_the_node_that_ran_the_action() {
     // Once the first node loses its screen, the other is the only choice.
     setup
         .hub
-        .set_scopes(setup.pool(), setup.device.id, first, SHELL | FILES)
+        .set_scopes(setup.pool(), setup.device.id, first, SHELL | FILES, 0, None)
         .await
         .expect("withdraw the screen");
     let closed = tokio::time::timeout(WAIT, setup.link.0.next())
@@ -109,7 +109,8 @@ async fn the_event_names_the_node_that_ran_the_action() {
     let (id, ..) = link.task().await;
     assert_eq!(setup.screen_shown(2).await.4, setup.screen(second));
     link.answer_with(id, "{}", false, png()).await;
-    assert_eq!(finished(task).await, Ok("{}".to_owned()));
+    let answer = finished(task).await.expect("screenshot");
+    offers(&answer, "{}", setup.newest("ai_tool").await);
     let task = setup.spawn(setup.turn, CLICK);
     let (id, ..) = link.task().await;
     assert_eq!(setup.screen_shown(3).await.4, setup.screen(second));
@@ -137,8 +138,8 @@ async fn calls_without_a_dispatched_computer_action_name_no_screen() {
     setup.store_approvals(setup.bot, &[]).await;
     setup.probe().await;
     let typed = tokio::spawn({
-        let (hub, pool) = (setup.hub.clone(), setup.pool().clone());
-        async move { hub.execute(&pool, device, CLICK).await }
+        let (hub, pool, bot) = (setup.hub.clone(), setup.pool().clone(), setup.bot);
+        async move { hub.execute(&pool, device, bot, CLICK).await }
     });
     let (id, name, _) = setup.link.task().await;
     assert_eq!(name, "computer");
@@ -176,6 +177,11 @@ async fn calls_without_a_dispatched_computer_action_name_no_screen() {
 async fn a_turn_that_ended_meanwhile_names_no_screen() {
     let mut setup = Setup::start_in(ApprovalMode::Auto).await;
     let device = setup.device.id;
+    // Names its node, since choosing one would read the grants earlier.
+    let click = format!(
+        r#"/computer@{} {{"type":"click","x":1,"y":2}}"#,
+        setup.node.id
+    );
     // Holds the call between its turn check and its dispatch, at the read
     // of the node's grant.
     let mut held = setup.pool().begin().await.expect("begin");
@@ -183,7 +189,7 @@ async fn a_turn_that_ended_meanwhile_names_no_screen() {
         .execute(&mut *held)
         .await
         .expect("lock grants");
-    let task = setup.spawn(setup.turn, CLICK);
+    let task = setup.spawn(setup.turn, &click);
     tokio::time::timeout(WAIT, async {
         while setup.log().await.is_empty() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -200,7 +206,7 @@ async fn a_turn_that_ended_meanwhile_names_no_screen() {
     assert_eq!(
         setup.log().await,
         [
-            entry("ai_tool", 0, device, CLICK),
+            entry("ai_tool", 0, device, &click),
             entry("result", 0, device, "clicked"),
         ]
     );

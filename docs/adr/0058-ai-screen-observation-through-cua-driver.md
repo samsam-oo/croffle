@@ -55,7 +55,13 @@
   items 1, 2, 4, and 8, where `get_window_state` may leave out its
   picture, inputs to one window use the pixels of that window's
   screenshot, and a picture that did not change is not sent to the model
-  again. The rest of this ADR stands.
+  again. Its item 10 also shows the image the AI got to people in the open
+  chat, live and without storing it, which the alternatives below had not
+  chosen. The rest of this ADR stands.
+- Amended in part by:
+  [0153](0153-set-up-the-screen-with-the-node-on-a-mac.md) (proposed), item 5
+  there: a failed picture answers with what to do next, and pictures are also
+  limited in pixels. The rest of this ADR stands.
 
 ## Context
 
