@@ -86,25 +86,28 @@ interface Arrival {
 }
 
 /**
- * A chat or new chat in the chat pane, keyed by which it is. Whether it fades
+ * A page in the chat pane, keyed by which it is. Whether it fades
  * in is settled as it opens: a class added later would play over it in use.
  */
 function PaneContent({
   fades,
+  framed = true,
   children,
 }: {
   readonly fades: boolean;
+  readonly framed?: boolean;
   readonly children: ReactNode;
 }) {
   const [fading] = useState(fades);
   return (
     <div
       className={cn(
-        `
-          flex min-h-0 flex-1 flex-col
-          lg:chat-frame-inset lg:overflow-clip lg:rounded-xl lg:border
-          lg:border-border/60 lg:bg-background
-        `,
+        "flex min-h-0 flex-1 flex-col",
+        framed &&
+          `
+            lg:chat-frame-inset lg:overflow-clip lg:rounded-xl lg:border
+            lg:border-border/60 lg:bg-background
+          `,
         fading && "motion-safe:animate-fade-in",
       )}
     >
@@ -1034,7 +1037,8 @@ export function Workspace({
               max-lg:edge-left
               lg:visible lg:col-start-2
             `,
-            (peoplePane || composing || selectedId !== null) && "lg:bg-sidebar",
+            (people.room !== null || composing || selectedId !== null) &&
+              "lg:bg-sidebar",
             shown !== "chat"
               ? "invisible"
               : slides && "motion-safe:animate-pane-in",
@@ -1044,6 +1048,7 @@ export function Workspace({
             <PaneContent
               key={people.room ?? page}
               fades={arrival.motion === "fade"}
+              framed={people.room !== null}
             >
               <PeoplePane
                 people={people}

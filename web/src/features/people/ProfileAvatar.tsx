@@ -1,4 +1,4 @@
-import { ChevronRight } from "lucide-react";
+import { Pencil } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Button, cn } from "../../ui";
@@ -13,7 +13,7 @@ export function ProfileAvatar({
   avatar,
   size = "md",
 }: Pick<Person, "name" | "avatar"> & {
-  readonly size?: "sm" | "md" | "lg" | "xl";
+  readonly size?: "sm" | "md" | "lg" | "profile" | "xl";
 }) {
   return (
     <span
@@ -26,6 +26,7 @@ export function ProfileAvatar({
         size === "sm" && "h-5 w-5 text-xs",
         size === "md" && "h-8 w-8 text-base",
         size === "lg" && "h-10 w-10 text-lg",
+        size === "profile" && "h-12 w-12 text-xl",
         size === "xl" && "h-20 w-20 text-3xl",
       )}
     >
@@ -40,24 +41,46 @@ export function ProfileAvatar({
 
 export function PersonRow({
   person,
+  profile = false,
   onClick,
   children,
 }: {
   readonly person: Person;
+  readonly profile?: boolean;
   readonly onClick: () => void;
   readonly children?: ReactNode;
 }) {
   return (
     <Button
       variant="ghost"
-      className="w-full gap-3 rounded-xl px-2 py-2 text-left text-foreground"
+      className="-mx-2 gap-3 rounded-xl p-2 text-left text-foreground"
       onClick={onClick}
     >
-      <ProfileAvatar name={person.name} avatar={person.avatar} size="lg" />
+      <ProfileAvatar
+        name={person.name}
+        avatar={person.avatar}
+        size={profile ? "profile" : "lg"}
+      />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <bdi className="truncate text-base">
-          <PlainText text={person.name} strict />
-        </bdi>
+        <span className="flex items-center gap-2">
+          <bdi
+            className={cn(
+              "truncate",
+              profile ? "text-lg font-semibold" : "text-base",
+            )}
+          >
+            <PlainText text={person.name} strict />
+          </bdi>
+          {profile ? (
+            <>
+              <Pencil
+                aria-hidden="true"
+                className="size-4 shrink-0 text-muted-foreground"
+              />
+              <span className="sr-only">Edit profile</span>
+            </>
+          ) : null}
+        </span>
         <span className="truncate font-normal text-muted-foreground">
           @{person.username}
           {person.status !== "" ? (
@@ -71,10 +94,6 @@ export function PersonRow({
         </span>
       </span>
       {children}
-      <ChevronRight
-        aria-hidden="true"
-        className="size-4 text-muted-foreground"
-      />
     </Button>
   );
 }

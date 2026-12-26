@@ -1,16 +1,30 @@
 import {
   ChevronLeft,
+  Ellipsis,
   Globe,
   MailPlus,
-  MessageCircle,
+  Search,
   UserPlus,
   Users,
 } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
-import { Badge, Button } from "../../ui";
+import {
+  Button,
+  Input,
+  Tooltip,
+  useQuickActions,
+  type QuickAction,
+} from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import type { Bot } from "../connection";
+import { searchKey } from "../roster/TreeDialogModel";
 import { AccountForm } from "./AccountForms";
 import { ContactDetail } from "./ContactDetail";
 import { MemberAccess, roles } from "./MemberAccess";
@@ -21,6 +35,8 @@ import type { Contact, PeopleApi } from "./types";
 interface Props {
   readonly api: PeopleApi;
   readonly bots: readonly Bot[];
+  readonly navigation: ReactNode;
+  readonly notices: ReactNode;
   readonly onBot: (id: number) => void;
   readonly onExternal: () => void;
   readonly onPair: (input: string) => void;
@@ -44,68 +60,141 @@ type Page =
   | { member: string }
   | { contact: string; sharing: boolean };
 
+type Show = (page: Page) => void;
+
+function DirectoryActions({
+  api,
+  show,
+  onExternal,
+}: Pick<Props, "api" | "onExternal"> & { readonly show: Show }) {
+  const { open, menu } = useQuickActions();
+  function actions() {
+    const items: QuickAction[] = [];
+    if (api.accounts.can_invite) {
+      items.push({
+        label: titles.invite,
+        icon: MailPlus,
+        onSelect: () => {
+          show("invite");
+        },
+      });
+    }
+    if (api.accounts.me.role !== "member") {
+      items.push({
+        label: titles.members,
+        icon: Users,
+        onSelect: () => {
+          show("members");
+        },
+      });
+    }
+    items.push({ label: "Other engines", icon: Globe, onSelect: onExternal });
+    return items;
+  }
+  return (
+    <div className="flex items-center gap-1">
+      <Button
+        variant="secondary"
+        size="sm"
+        className="
+          rounded-full px-2 text-sm
+          sm:px-3
+        "
+        onClick={() => {
+          show("request");
+        }}
+      >
+        <UserPlus aria-hidden="true" className="size-4" />
+        {titles.request}
+      </Button>
+      <Tooltip label="More" align="end" placement="below">
+        {(trigger) => (
+          <Button
+            {...trigger}
+            variant="ghost"
+            size="icon"
+            aria-haspopup="menu"
+            onClick={(event) => {
+              open(event, actions);
+            }}
+          >
+            <Ellipsis aria-hidden="true" className="size-5" />
+          </Button>
+        )}
+      </Tooltip>
+      {menu}
+    </div>
+  );
+}
+
 function Directory({
   api,
   bots,
   show,
   onBot,
-  onExternal,
-}: Omit<Props, "onPair"> & { readonly show: (page: Page) => void }) {
-  const { me, can_invite } = api.accounts;
+  query,
+  setQuery,
+}: Pick<Props, "api" | "bots" | "onBot"> & {
+  readonly show: Show;
+  readonly query: string;
+  readonly setQuery: (query: string) => void;
+}) {
+  const key = searchKey(query);
   const groups = new Map<Contact["relation"], Contact[]>();
   for (const contact of api.contacts) {
+    if (key && !searchKey(`${contact.name} @${contact.username}`).includes(key))
+      continue;
     const group = groups.get(contact.relation);
     if (group) group.push(contact);
     else groups.set(contact.relation, [contact]);
   }
-  const labels = botNames(bots);
+  // Number equal names before filtering so a search never renames a bot.
+  const labels = useMemo(() => botNames(bots), [bots]);
+  const matches =
+    key === ""
+      ? bots
+      : bots.filter(({ id, name }) =>
+          searchKey(labels.get(id) ?? name).includes(key),
+        );
   return (
     <>
-      <div className="flex flex-col gap-3">
+      {api.contacts.length > 0 || bots.length > 0 || query !== "" ? (
+        <div className="relative flex items-center">
+          <Search
+            aria-hidden="true"
+            className="
+              pointer-events-none absolute left-3 size-4 text-muted-foreground
+            "
+          />
+          <Input
+            type="search"
+            aria-label="Search friends and bots"
+            placeholder="Search friends and bots"
+            autoComplete="off"
+            spellCheck={false}
+            className="rounded-xl pl-10"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+            }}
+          />
+        </div>
+      ) : null}
+      {key === "" ? (
         <PersonRow
-          person={me}
+          profile
+          person={api.accounts.me}
           onClick={() => {
             show("profile");
           }}
+        />
+      ) : null}
+      {key !== "" && groups.size === 0 && matches.length === 0 ? (
+        <p
+          role="status"
+          className="py-4 text-center text-sm text-muted-foreground"
         >
-          <span className="flex flex-col items-end gap-1">
-            <Badge variant="secondary">{roles[me.role]}</Badge>
-            <span className="text-xs text-muted-foreground">Edit profile</span>
-          </span>
-        </PersonRow>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            onClick={() => {
-              show("request");
-            }}
-          >
-            <UserPlus aria-hidden="true" className="size-4" /> Add friend
-          </Button>
-          {can_invite ? (
-            <Button
-              variant="secondary"
-              onClick={() => {
-                show("invite");
-              }}
-            >
-              <MailPlus aria-hidden="true" className="size-4" /> Invite member
-            </Button>
-          ) : null}
-          {me.role !== "member" ? (
-            <Button
-              variant="ghost"
-              onClick={() => {
-                show("members");
-              }}
-            >
-              <Users aria-hidden="true" className="size-4" /> Members
-            </Button>
-          ) : null}
-        </div>
-      </div>
-      {groups.size === 0 ? (
-        <p className="px-2 text-sm text-muted-foreground">
-          Add a friend by @username to chat or share a bot.
+          No matching friends or bots
         </p>
       ) : null}
       {(["incoming", "friend", "outgoing", "blocked"] as const).map(
@@ -114,7 +203,9 @@ function Directory({
           if (!contacts) return null;
           return (
             <section key={section} className="flex flex-col gap-1">
-              <h3 className="px-2 font-semibold">{sections[section]}</h3>
+              <h3 className="text-sm font-medium text-muted-foreground">
+                {sections[section]}
+              </h3>
               {contacts.map((person) => (
                 <PersonRow
                   key={person.id}
@@ -124,12 +215,12 @@ function Directory({
                   }}
                 >
                   {section === "incoming" ? (
-                    <Badge>Review</Badge>
+                    <span>Review</span>
                   ) : person.bots.length > 0 ? (
-                    <Badge variant="secondary">
+                    <span className="font-normal text-muted-foreground">
                       {person.bots.length}{" "}
                       {person.bots.length === 1 ? "bot" : "bots"}
-                    </Badge>
+                    </span>
                   ) : null}
                 </PersonRow>
               ))}
@@ -137,36 +228,56 @@ function Directory({
           );
         },
       )}
-      <section className="flex flex-col gap-1">
-        <h3 className="px-2 font-semibold">Your bots</h3>
-        {bots.length === 0 ? (
-          <p className="px-2 text-sm text-muted-foreground">No bots yet.</p>
-        ) : null}
-        {bots.map(({ id, name }) => (
-          <Button
-            key={id}
-            variant="ghost"
+      {matches.length > 0 ? (
+        <section className="flex flex-col gap-1">
+          <h3 className="text-sm font-medium text-muted-foreground">
+            Your bots
+          </h3>
+          <ul
             className="
-              w-full gap-3 rounded-xl px-2 py-2 text-left text-foreground
+              flex flex-wrap gap-x-2 gap-y-1
+              sm:gap-x-4
             "
-            onClick={() => {
-              onBot(id);
-            }}
           >
-            <BotAvatar name={name} size="lg" />
-            <bdi className="min-w-0 flex-1 truncate text-base">
-              {labels.get(id)}
-            </bdi>
-            <MessageCircle
-              aria-hidden="true"
-              className="size-4 text-muted-foreground"
-            />
-          </Button>
-        ))}
-      </section>
-      <Button variant="ghost" className="self-start" onClick={onExternal}>
-        <Globe aria-hidden="true" className="size-4" /> Other engines
-      </Button>
+            {matches.map(({ id, name }) => {
+              const label = labels.get(id) ?? name;
+              // Keep the distinguishing number visible even on a long label.
+              const suffix = / \(\d+\)$/u.exec(label);
+              return (
+                <li
+                  key={id}
+                  className="
+                    w-20
+                    sm:w-24
+                  "
+                >
+                  <Button
+                    variant="ghost"
+                    className="
+                      w-full flex-col rounded-xl px-1 py-2 text-foreground
+                    "
+                    title={label}
+                    aria-label={label}
+                    onClick={() => {
+                      onBot(id);
+                    }}
+                  >
+                    <BotAvatar name={name} size="lg" />
+                    <bdi className="flex max-w-full overflow-hidden">
+                      <span className="truncate">
+                        {label.slice(0, suffix?.index)}
+                      </span>
+                      {suffix ? (
+                        <span className="whitespace-pre">{suffix[0]}</span>
+                      ) : null}
+                    </bdi>
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
     </>
   );
 }
@@ -179,7 +290,7 @@ function Detail({
   onPair,
 }: Pick<Props, "api" | "bots" | "onPair"> & {
   readonly page: Exclude<Page, "home">;
-  readonly show: (page: Page) => void;
+  readonly show: Show;
 }) {
   const { me, members } = api.accounts;
   const home = () => {
@@ -200,9 +311,13 @@ function Detail({
                 show({ member: member.id });
               }}
             >
-              <Badge variant={member.suspended ? "warning" : "secondary"}>
-                {member.suspended ? "Suspended" : roles[member.role]}
-              </Badge>
+              {member.suspended ? (
+                <span className="text-warning">Suspended</span>
+              ) : (
+                <span className="font-normal text-muted-foreground">
+                  {roles[member.role]}
+                </span>
+              )}
             </PersonRow>
           ))}
         </div>
@@ -250,12 +365,21 @@ function Detail({
   );
 }
 
-export function Contacts({ api, bots, onBot, onExternal, onPair }: Props) {
+export function Contacts({
+  api,
+  bots,
+  navigation,
+  notices,
+  onBot,
+  onExternal,
+  onPair,
+}: Props) {
   const [page, show] = useState<Page>("home");
+  const [query, setQuery] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
   const member = typeof page === "object" && "member" in page;
   const friend = typeof page === "object" && "contact" in page ? page : null;
-  const back = member ? "members" : friend?.sharing ? "contact" : "contacts";
+  const back = member ? "members" : friend?.sharing ? "contact" : "People";
   const title =
     typeof page === "string"
       ? page === "home"
@@ -270,43 +394,50 @@ export function Contacts({ api, bots, onBot, onExternal, onPair }: Props) {
     heading.current?.focus();
   }, [page]);
   return (
-    <div key={title} className="flex min-w-0 flex-col gap-5">
+    <div key={title} className="flex min-w-0 flex-col gap-4">
+      <header className="flex min-h-12 items-center gap-2">
+        {navigation}
+        {page !== "home" ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={`Back to ${back}`}
+            onClick={() => {
+              if (member) show("members");
+              else if (friend?.sharing)
+                show({ contact: friend.contact, sharing: false });
+              else show("home");
+            }}
+          >
+            <ChevronLeft aria-hidden="true" className="size-5" />
+          </Button>
+        ) : null}
+        <h2
+          tabIndex={-1}
+          ref={heading}
+          className="
+            min-w-0 flex-1 text-xl font-semibold
+            focus:outline-none
+          "
+        >
+          {title}
+        </h2>
+        {page === "home" ? (
+          <DirectoryActions api={api} show={show} onExternal={onExternal} />
+        ) : null}
+      </header>
+      {notices}
       {page === "home" ? (
         <Directory
           api={api}
           bots={bots}
           onBot={onBot}
-          onExternal={onExternal}
           show={show}
+          query={query}
+          setQuery={setQuery}
         />
       ) : (
-        <>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={`Back to ${back}`}
-              onClick={() => {
-                if (member) show("members");
-                else if (friend?.sharing)
-                  show({ contact: friend.contact, sharing: false });
-                else show("home");
-              }}
-            >
-              <ChevronLeft aria-hidden="true" className="size-5" />
-            </Button>
-            <h2 tabIndex={-1} ref={heading} className="text-lg font-semibold">
-              {title}
-            </h2>
-          </div>
-          <Detail
-            page={page}
-            show={show}
-            api={api}
-            bots={bots}
-            onPair={onPair}
-          />
-        </>
+        <Detail page={page} show={show} api={api} bots={bots} onPair={onPair} />
       )}
     </div>
   );

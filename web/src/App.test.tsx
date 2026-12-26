@@ -810,6 +810,32 @@ describe("People", () => {
     expect(screen.getByRole("button", { name: "People" })).toBeVisible();
   });
 
+  it("keeps the directory search on return and distinguishes matching bots", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("fetch", (path: string) =>
+      path === "/api/people" ? Promise.resolve(direct([])) : directory(path),
+    );
+    render(<App />);
+    listBots({ id: 3, name: "Research", sessionId: 13n });
+    await user.click(screen.getByRole("button", { name: "People" }));
+    const pane = within(screen.getByRole("main"));
+    const search = () =>
+      pane.getByRole("searchbox", { name: "Search friends and bots" });
+    await user.type(
+      await pane.findByRole("searchbox", { name: "Search friends and bots" }),
+      "@BO",
+    );
+    expect(pane.queryByRole("button", { name: "Inbox" })).toBeNull();
+    await user.click(pane.getByRole("button", { name: /@bo_here/u }));
+    await user.click(pane.getByRole("button", { name: "Back to People" }));
+    expect(search()).toHaveValue("@BO");
+    await user.clear(search());
+    await user.type(search(), "research (2)");
+    expect(pane.getByRole("button", { name: "Research (2)" })).toBeVisible();
+    expect(pane.queryByRole("button", { name: "Research (1)" })).toBeNull();
+    expect(pane.queryByRole("button", { name: /@bo_here/u })).toBeNull();
+  });
+
   it("requires fresh consent and bot choices when an invite changes before joining", async () => {
     const user = userEvent.setup();
     const sent: unknown[] = [];
@@ -833,10 +859,9 @@ describe("People", () => {
     expect(people).toHaveAttribute("aria-current", "page");
     expect(screen.queryByRole("dialog")).toBeNull();
     const pane = within(screen.getByRole("main"));
-    expect(pane.getByRole("heading", { name: "People" })).toBeVisible();
-    await user.click(
-      await pane.findByRole("button", { name: "Other engines" }),
-    );
+    expect(await pane.findByRole("heading", { name: "People" })).toBeVisible();
+    await user.click(await pane.findByRole("button", { name: "More" }));
+    await user.click(screen.getByRole("menuitem", { name: "Other engines" }));
     await user.click(await pane.findByRole("button", { name: "Join room" }));
     const input = screen.getByRole("textbox", { name: "One-use invite" });
     const submit = screen.getByRole("button", { name: "Join room" });

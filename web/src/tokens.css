@@ -391,16 +391,18 @@
 }
 
 /*
- * The wide chat frame reaches into the title bar reserved by `edge-top`.
- * Keep the same gap above, right and below, with the rest of the drag
- * strip inside the frame, above any content. Leave notch insets alone.
+ * The drag strip reserved by `edge-top` replaces the gap above a wide
+ * chat, never the space inside its frame. Keep notch insets separate.
  */
 @utility chat-frame-inset {
   --frame-gap: calc(var(--spacing) * 2);
-  margin-top: calc(var(--frame-gap) - var(--titlebar-height));
+  margin-top: max(0px, var(--frame-gap) - var(--titlebar-height));
   margin-right: var(--frame-gap);
   margin-bottom: var(--frame-gap);
-  padding-top: max(0px, var(--titlebar-height) - var(--frame-gap));
+
+  & > * {
+    --titlebar-height: 0px;
+  }
 }
 
 /* The height of the window's drag strip (WindowDragStrip). */

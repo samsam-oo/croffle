@@ -106,7 +106,6 @@ function Friend({
                 </span>
               </span>
               <span>Ask</span>
-              <MessageCircle aria-hidden="true" className="size-4" />
             </Button>
           ))}
         </SettingsSection>
@@ -201,7 +200,7 @@ export function ContactDetail({ api, contact, bots, share, done }: Props) {
         </Button>
       )}
       {confirm !== null ? (
-        <div className="flex flex-col gap-3 rounded-xl bg-surface p-4">
+        <div className="flex flex-col gap-3">
           <p className="wrap-anywhere">
             {confirm === "block" ? "Block" : "Remove"} @{contact.username}?
             {relation === "friend"
