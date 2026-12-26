@@ -72,7 +72,8 @@ export function screenUrl(nodeId: number, base: string): string {
   return url.href;
 }
 
-function isReady(data: unknown): boolean {
+/** Whether `data` is the engine's binary `ready`. */
+export function isReady(data: unknown): boolean {
   if (!(data instanceof ArrayBuffer) || data.byteLength !== READY.length) {
     return false;
   }
@@ -125,6 +126,28 @@ function detach(socket: WebSocket) {
 }
 
 /**
+ * Fits the picture of `rfb` to `target`, again in the same frame `target`
+ * changes size: noVNC alone does so a frame later. It measures its element as
+ * it shows, so nothing around the canvas may be scaled, not even on the way
+ * between two sizes (see useScreenZoom). Returns what ends it.
+ */
+function fitPicture(rfb: RFB, target: HTMLElement): () => void {
+  const fit = () => {
+    // Setting it measures anew, also when it is on already.
+    rfb.scaleViewport = true;
+  };
+  fit();
+  if (typeof ResizeObserver === "undefined") {
+    return () => undefined;
+  }
+  const observer = new ResizeObserver(fit);
+  observer.observe(target);
+  return () => {
+    observer.disconnect();
+  };
+}
+
+/**
  * Opens the screen of `nodeId` into `target`, view-only until
  * `setInteractive(true)`. noVNC is loaded before the socket opens. Every
  * state change goes to `onPhase` until the session ends or `close` is
@@ -151,6 +174,8 @@ export function openScreen({
   let interactive = false;
   let builtIn = false;
   let failure: string | null = null;
+  /** Keysyms of the keys held down on the node, by physical key. */
+  const held = new Map<string, number>();
 
   const report = (phase: ScreenPhase) => {
     if (!closed) {
@@ -158,9 +183,24 @@ export function openScreen({
     }
   };
 
+  /**
+   * Releases the keys still held. noVNC drops the releases of its own once
+   * view-only or disconnecting, so a key held then (Shift of Shift+Esc)
+   * would stay down on the node; this goes first.
+   */
+  const releaseKeys = (rfb: RFB) => {
+    for (const [code, keysym] of held) {
+      rfb.sendKey(keysym, code, false);
+    }
+  };
+
   const stop = () => {
     closed = true;
     if (client !== null) {
+      // The built-in screen lets go of everything when its stream ends.
+      if (!builtIn) {
+        releaseKeys(client);
+      }
       client.disconnect();
     } else if (socket !== null) {
       detach(socket);
@@ -197,8 +237,19 @@ export function openScreen({
       return;
     }
     client = rfb;
+    // noVNC sends every key of its keyboard through `sendKey` and has no
+    // call that releases them, so what is held is noted on the way.
+    const sendKey = rfb.sendKey.bind(rfb);
+    rfb.sendKey = (keysym, code, down) => {
+      if (code !== null && down === true) {
+        held.set(code, keysym);
+      } else if (code !== null && down === false) {
+        held.delete(code);
+      }
+      sendKey(keysym, code, down);
+    };
     rfb.viewOnly = !interactive;
-    rfb.scaleViewport = true;
+    const endFit = fitPicture(rfb, target);
     // The monitor behind shows around a picture of another shape.
     rfb.background = "transparent";
     rfb.addEventListener("desktopname", (event) => {
@@ -223,6 +274,7 @@ export function openScreen({
       failure = "The VNC server refused the login.";
     });
     rfb.addEventListener("disconnect", (event) => {
+      endFit();
       const reason =
         failure ?? (event.detail.clean ? null : "The screen stream broke off.");
       finish(reason === null ? { kind: "ended" } : { kind: "failed", reason });
@@ -262,12 +314,12 @@ export function openScreen({
   return {
     setInteractive(value) {
       if (client !== null) {
-        if (interactive && !value && builtIn) {
-          // Once view-only, noVNC drops the key releases of its own
-          // ungrab, so a key held while handing back (Shift of Shift+Esc)
-          // would stay down. Release everything first, while input still
-          // goes through.
-          client.sendKey(RELEASE_ALL, "Unidentified", false);
+        if (interactive && !value) {
+          if (builtIn) {
+            client.sendKey(RELEASE_ALL, "Unidentified", false);
+          } else {
+            releaseKeys(client);
+          }
         }
         client.viewOnly = !value;
       }

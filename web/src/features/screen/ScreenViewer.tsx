@@ -1,6 +1,7 @@
 import { Hand, LogOut, RotateCw } from "lucide-react";
 import {
   lazy,
+  type RefObject,
   type SubmitEvent,
   Suspense,
   useEffect,
@@ -11,8 +12,8 @@ import {
 } from "react";
 
 import { Button, cn, Input } from "../../ui";
-import type { Step } from "./lifecycle";
-import { MonitorFrame, Moire } from "./Monitor";
+import { useLocalAction } from "../chat/manageLocal";
+import { MonitorFrame } from "./Monitor";
 import {
   type Credential,
   openScreen,
@@ -20,13 +21,10 @@ import {
   type ScreenSession,
 } from "./screen";
 import {
-  ViewerFrame,
+  ViewerContent,
   type ViewerProps,
   type ViewerStatus,
 } from "./ViewerFrame";
-
-/** How long the screen gets to show what a step led to, in ms. */
-const SETTLE_MS = 500;
 
 const STATUS: Record<ScreenPhase["kind"], ViewerStatus> = {
   loading: { label: "Loading viewer", tone: "pending" },
@@ -52,6 +50,17 @@ const SampleScreen =
         })),
       )
     : null;
+
+const CONTROL_HINT = "The bot can still act. Press Shift+Esc to exit.";
+
+/**
+ * Text in the footer of the large view: beside the buttons, but on an upright
+ * phone on a line above them, so that they stay in one row whatever it says.
+ */
+const LARGE_NOTE = `
+  max-sm:order-first max-sm:basis-full
+  sm:phone-stage:flex-1
+`;
 
 const CREDENTIAL_LABELS: Record<Credential, string> = {
   username: "VNC username",
@@ -109,12 +118,21 @@ function CredentialsForm({
 /**
  * One screen session of a node in the shared window of `ViewerFrame`. It is
  * view-only until the user takes over in the large view, and again once that
- * is left; while view-only the picture is inert, so no key or pointer input
- * reaches it. The parent remounts it (through `key`) for a new session.
+ * is minimized; while view-only the picture is inert, so no key or pointer
+ * input reaches it. The parent remounts it (through `key`) for a new session.
  */
-export function ScreenViewer(viewer: ViewerProps) {
-  const { node, title, deviceKey, expanded, onRetry, step } = viewer;
-  const box = useRef<HTMLDivElement>(null);
+export function ScreenViewer({
+  nodeId,
+  title,
+  deviceKey,
+  expanded,
+  onRetry,
+  box,
+}: ViewerProps & {
+  readonly nodeId: number;
+  /** The window, which takes the focus of what goes away in it. */
+  readonly box: RefObject<HTMLDivElement | null>;
+}) {
   const target = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const session = useRef<ScreenSession | null>(null);
@@ -122,15 +140,15 @@ export function ScreenViewer(viewer: ViewerProps) {
     SampleScreen === null ? { kind: "loading" } : { kind: "live" },
   );
   const [takeover, setTakeover] = useState(false);
+  const wasInteractive = useRef(false);
 
-  const nodeId = node.id;
   const live = phase.kind === "live";
-  const interactive = takeover && live && expanded;
+  const interactive = live && expanded && takeover;
   const over =
     phase.kind === "ended" || phase.kind === "busy" || phase.kind === "failed";
 
-  // Control ends with the large view or the stream, however either ended,
-  // and never comes back by itself.
+  // Control ends with the large view or the stream, however either ended, and
+  // never comes back by itself.
   if (takeover && !interactive) {
     setTakeover(false);
   }
@@ -152,48 +170,79 @@ export function ScreenViewer(viewer: ViewerProps) {
     session.current?.setInteractive(interactive);
     if (interactive) {
       session.current?.focus();
+    } else if (
+      wasInteractive.current &&
+      (document.activeElement ?? document.body) === document.body
+    ) {
+      // A stream that ends takes the picture away with the focus.
+      (toggle.current ?? box.current)?.focus({ preventScroll: true });
     }
-  }, [interactive]);
-
-  const settle = useEffectEvent(
-    (ended: Step, picture: HTMLCanvasElement | null) => {
-      viewer.onStep(ended, picture);
-    },
-  );
-  // Under the user's hands, or without a stream, no picture is the bot's.
-  const blocked = interactive || over || phase.kind === "credentials";
-  useEffect(() => {
-    if (step === null) {
-      return;
-    }
-    if (blocked) {
-      settle(step, null);
-      return;
-    }
-    if (!live) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      // noVNC draws the whole screen on the one canvas it adds.
-      settle(step, target.current?.querySelector("canvas") ?? null);
-    }, SETTLE_MS);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [step, live, blocked]);
+    wasInteractive.current = interactive;
+  }, [box, interactive]);
 
   const exit = () => {
     setTakeover(false);
-    toggle.current?.focus();
+    toggle.current?.focus({ preventScroll: true });
   };
 
+  const toggleTakeover = () => {
+    if (interactive) {
+      exit();
+    } else {
+      setTakeover(true);
+    }
+  };
+
+  // Only a press of the user's own takes control.
+  useLocalAction("offer_takeover", () => {
+    if (!live || interactive) {
+      throw new Error("There is no screen to take control of now.");
+    }
+    if (!expanded) {
+      throw new Error(
+        "Control is only in the large view. Make the screen large first.",
+      );
+    }
+    toggle.current?.focus({ preventScroll: true });
+  });
+  useLocalAction("return_control", () => {
+    if (!interactive) {
+      throw new Error("You do not have control of a screen.");
+    }
+    exit();
+  });
+
+  // The window hears only its own keys, but a press on the backdrop takes the
+  // focus out of it, and Shift+Esc exits from there too.
+  const onKey = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key === "Escape" && event.shiftKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      exit();
+    }
+  });
+  useEffect(() => {
+    if (!interactive) {
+      return;
+    }
+    const listener = (event: KeyboardEvent) => {
+      onKey(event);
+    };
+    window.addEventListener("keydown", listener, true);
+    return () => {
+      window.removeEventListener("keydown", listener, true);
+    };
+  }, [interactive]);
+
+  const ControlIcon = interactive ? LogOut : Hand;
+  const controlText = interactive ? "Exit takeover" : "Take over";
+
   return (
-    <ViewerFrame
-      viewer={viewer}
+    <ViewerContent
+      title={title}
       status={STATUS[phase.kind]}
       interactive={interactive}
       onExit={exit}
-      box={box}
       footer={
         expanded || over || phase.kind === "credentials" ? (
           <>
@@ -208,15 +257,34 @@ export function ScreenViewer(viewer: ViewerProps) {
               />
             ) : null}
             {phase.kind === "failed" ? (
-              <p role="alert" className="text-xs text-destructive">
+              <p
+                role="alert"
+                className={cn(
+                  "min-w-0 text-xs text-destructive",
+                  expanded && LARGE_NOTE,
+                )}
+              >
                 {phase.reason}
               </p>
             ) : null}
             {phase.kind === "busy" ? (
-              <p className="text-xs text-muted-foreground">{phase.reason}</p>
+              <p
+                className={cn(
+                  "min-w-0 text-xs text-muted-foreground",
+                  expanded && LARGE_NOTE,
+                )}
+              >
+                {phase.reason}
+              </p>
             ) : null}
             {expanded && live ? (
-              <div className="flex min-w-0 flex-1 flex-col text-xs">
+              <div
+                className={cn(
+                  "flex min-w-0 flex-auto flex-col text-xs",
+                  // The button beside it already says so on a phone.
+                  interactive ? LARGE_NOTE : "max-sm:sr-only",
+                )}
+              >
                 <p
                   className={cn(
                     interactive
@@ -227,9 +295,7 @@ export function ScreenViewer(viewer: ViewerProps) {
                   {interactive ? "You have control" : "View only"}
                 </p>
                 {interactive ? (
-                  <p className="text-muted-foreground">
-                    The bot can still act. Press Shift+Esc to exit.
-                  </p>
+                  <p className="text-muted-foreground">{CONTROL_HINT}</p>
                 ) : null}
               </div>
             ) : null}
@@ -250,20 +316,10 @@ export function ScreenViewer(viewer: ViewerProps) {
                 size="sm"
                 className="ml-auto"
                 disabled={!live}
-                onClick={() => {
-                  if (interactive) {
-                    exit();
-                  } else {
-                    setTakeover(true);
-                  }
-                }}
+                onClick={toggleTakeover}
               >
-                {interactive ? (
-                  <LogOut aria-hidden="true" className="size-4" />
-                ) : (
-                  <Hand aria-hidden="true" className="size-4" />
-                )}
-                {interactive ? "Exit takeover" : "Take over"}
+                <ControlIcon aria-hidden="true" className="size-4" />
+                {controlText}
               </Button>
             ) : null}
           </>
@@ -274,12 +330,14 @@ export function ScreenViewer(viewer: ViewerProps) {
         role="region"
         aria-label={`Screen of ${title}`}
         aria-busy={!live && !over}
-        className={cn(
-          "aspect-auto min-h-0 flex-1 rounded-lg",
-          interactive && "outline-2 outline-offset-2 outline-warning",
-        )}
+        // noVNC hides the outline of its canvas, which only a takeover by
+        // keyboard needs.
+        className="
+          min-h-0 flex-1
+          has-focus-visible:outline-2 has-focus-visible:outline-offset-2
+          has-focus-visible:outline-foreground
+        "
       >
-        {live ? null : <Moire />}
         {SampleScreen === null ? (
           <div
             ref={target}
@@ -292,6 +350,6 @@ export function ScreenViewer(viewer: ViewerProps) {
           </Suspense>
         )}
       </MonitorFrame>
-    </ViewerFrame>
+    </ViewerContent>
   );
 }

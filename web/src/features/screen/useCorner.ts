@@ -15,6 +15,25 @@ type Side = "left" | "right";
 /** A viewport corner, as `screen-float` in tokens.css reads `data-corner`. */
 export type Corner = `${Row}-${Side}`;
 
+/**
+ * Where the box rests: any place, held by its distance from the corner that
+ * was nearest when it was let go, so it keeps that distance while the box or
+ * the viewport changes. `screen-float` keeps it inside the visible viewport.
+ */
+export interface Place {
+  readonly corner: Corner;
+  /** How far from the side edge, in whole CSS px. */
+  readonly x: number;
+  /**
+   * How far from the upper or lower edge; null for where the box first rests
+   * in that corner, which on a phone is below the chat header.
+   */
+  readonly y: number | null;
+}
+
+/** Where the box first rests. */
+const FIRST: Place = { corner: "top-right", x: 0, y: null };
+
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 
 /** How far a press moves before it drags instead of clicking, in CSS px. */
@@ -26,12 +45,12 @@ interface Drag {
   /** Pointer position where the press started. */
   readonly x: number;
   readonly y: number;
-  /** The box's distance from its corner as the drag began; null before. */
+  /** How far the box showed from its place as it began; null before. */
   offset: { readonly left: number; readonly top: number } | null;
 }
 
 function shift(left: number, top: number): string {
-  return `${String(left)}px ${String(top)}px`;
+  return `translate(${String(left)}px, ${String(top)}px)`;
 }
 
 /**
@@ -54,74 +73,123 @@ function nearest(element: HTMLElement): Corner {
   return `${row}-${side}`;
 }
 
-function beside(corner: Corner, key: string): Corner | null {
-  const right = corner.endsWith("right");
-  const bottom = corner.startsWith("bottom");
+/** Where a box at `place` goes for an arrow key: to the edge on that side. */
+function beside({ corner, x, y }: Place, key: string): Place | null {
+  const row = corner.startsWith("top") ? "top" : "bottom";
+  const side = corner.endsWith("left") ? "left" : "right";
   switch (key) {
     case "ArrowLeft":
-      return bottom ? "bottom-left" : "top-left";
+      return { corner: `${row}-left`, x: 0, y };
     case "ArrowRight":
-      return bottom ? "bottom-right" : "top-right";
+      return { corner: `${row}-right`, x: 0, y };
     case "ArrowUp":
-      return right ? "top-right" : "top-left";
+      return { corner: `top-${side}`, x, y: 0 };
     case "ArrowDown":
-      return right ? "bottom-right" : "bottom-left";
+      return { corner: `bottom-${side}`, x, y: 0 };
     default:
       return null;
   }
 }
 
 /**
- * Keeps `box` in a corner of the viewport: dragged by any element that
- * takes `handle`, it glides to the nearest corner when let go; an arrow key
- * moves it to the corner on that side. The corner itself is a CSS class
- * (`screen-float`); the way there is a Web Animation, so no inline style is
- * written. Nothing moves while `fixed`, which also ends a drag.
+ * Lets the user put `box` anywhere in the viewport: dragged by the element
+ * that takes `handle`, it stays where it is let go, or as near to that as it
+ * is wholly visible; an arrow key moves it to the edge on that side. What
+ * stays put on the way is `picture`, whatever the box shows around it.
+ *
+ * The place reaches the page as `data-corner` and two lengths, which
+ * `screen-float` in tokens.css reads. A drag, and the way to a place other
+ * than where the box shows, is a Web Animation of `transform`, on top of the
+ * place. Nothing moves while `fixed`, which also ends a drag.
  */
 export function useCorner(
   box: RefObject<HTMLElement | null>,
-  first: Corner,
+  picture: RefObject<HTMLElement | null>,
   fixed: boolean,
 ) {
-  const [corner, setCorner] = useState(first);
+  const [place, setPlace] = useState(FIRST);
   const drag = useRef<Drag | null>(null);
   const motion = useRef<Animation | null>(null);
   /** Whether the last press dragged, so the click ending it is not one. */
   const dragged = useRef(false);
 
   useLayoutEffect(() => {
-    if (fixed) {
-      drag.current = null;
-      motion.current?.cancel();
-    }
+    drag.current = null;
+    motion.current?.cancel();
   }, [fixed]);
 
-  /** Lets go of the box where it shows and glides it to `next`. */
-  const settle = (next: Corner) => {
+  /**
+   * Moves the box to `next`, gliding there from where it shows. With `stay`,
+   * it stays where it shows instead, held from the corner `next` is.
+   */
+  const settle = (next: Place, stay = false) => {
     const element = box.current;
-    if (element === null) {
+    const anchor = picture.current;
+    if (element === null || anchor === null) {
       return;
     }
-    const from = element.getBoundingClientRect();
+    const from = anchor.getBoundingClientRect();
+    const show = (shown: Place) => {
+      flushSync(() => {
+        setPlace(shown);
+      });
+      const to = anchor.getBoundingClientRect();
+      return { left: from.left - to.left, top: from.top - to.top };
+    };
     motion.current?.cancel();
-    flushSync(() => {
-      setCorner(next);
-    });
-    const to = element.getBoundingClientRect();
+    let off = show(next);
+    if (stay) {
+      const { corner } = next;
+      const x = corner.endsWith("left") ? off.left : -off.left;
+      const y = corner.startsWith("top") ? off.top : -off.top;
+      off = show({
+        corner,
+        x: Math.max(0, Math.round(x)),
+        y: Math.max(0, Math.round(y)),
+      });
+    }
     if (
+      Math.hypot(off.left, off.top) >= 1 &&
       typeof element.animate === "function" &&
       "matchMedia" in window &&
       !window.matchMedia(REDUCED_MOTION).matches
     ) {
       // The curve of --ease-standard in tokens.css.
       motion.current = element.animate(
-        {
-          translate: [
-            shift(from.left - to.left, from.top - to.top),
-            shift(0, 0),
-          ],
-        },
+        { transform: [shift(off.left, off.top), shift(0, 0)] },
         { duration: 200, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+      );
+    }
+  };
+
+  /** Shows the box where the pointer has dragged it, once past the slop. */
+  const follow = (current: Drag, event: PointerEvent<HTMLElement>) => {
+    const element = box.current;
+    const x = event.clientX - current.x;
+    const y = event.clientY - current.y;
+    if (
+      element === null ||
+      (current.offset === null && Math.hypot(x, y) < SLOP)
+    ) {
+      return;
+    }
+    if (current.offset === null) {
+      // Picked up while still gliding, it goes on from where it shows.
+      const shown = element.getBoundingClientRect();
+      motion.current?.cancel();
+      const rest = element.getBoundingClientRect();
+      current.offset = {
+        left: shown.left - rest.left,
+        top: shown.top - rest.top,
+      };
+      dragged.current = true;
+    }
+    if (typeof element.animate === "function") {
+      const at = shift(current.offset.left + x, current.offset.top + y);
+      motion.current?.cancel();
+      motion.current = element.animate(
+        { transform: [at, at] },
+        { duration: 1, fill: "forwards" },
       );
     }
   };
@@ -133,23 +201,26 @@ export function useCorner(
     }
     drag.current = null;
     if (current.offset !== null) {
-      settle(corner);
+      settle(place);
     }
   };
 
   return {
-    corner,
+    place,
+    /** Moves the box into `corner`, on a phone below the chat header. */
+    move: (corner: Corner) => {
+      drag.current = null;
+      settle({ corner, x: 0, y: null });
+    },
     /** Whether `event` ends a drag; a click from the keyboard never does. */
     endsDrag: (event: MouseEvent) => event.detail !== 0 && dragged.current,
     onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
-      const next = beside(corner, event.key);
+      const next = beside(place, event.key);
       if (next === null || drag.current !== null) {
         return;
       }
       event.preventDefault();
-      if (next !== corner) {
-        settle(next);
-      }
+      settle(next);
     },
     handle: {
       onPointerDown: (event: PointerEvent<HTMLElement>) => {
@@ -167,33 +238,8 @@ export function useCorner(
       },
       onPointerMove: (event: PointerEvent<HTMLElement>) => {
         const current = drag.current;
-        const element = box.current;
-        if (current?.pointerId !== event.pointerId || element === null) {
-          return;
-        }
-        const x = event.clientX - current.x;
-        const y = event.clientY - current.y;
-        if (current.offset === null) {
-          if (Math.hypot(x, y) < SLOP) {
-            return;
-          }
-          // Picked up while still gliding, it goes on from where it shows.
-          const shown = element.getBoundingClientRect();
-          motion.current?.cancel();
-          const rest = element.getBoundingClientRect();
-          current.offset = {
-            left: shown.left - rest.left,
-            top: shown.top - rest.top,
-          };
-          dragged.current = true;
-        }
-        if (typeof element.animate === "function") {
-          const at = shift(current.offset.left + x, current.offset.top + y);
-          motion.current?.cancel();
-          motion.current = element.animate(
-            { translate: [at, at] },
-            { duration: 1, fill: "forwards" },
-          );
+        if (current?.pointerId === event.pointerId) {
+          follow(current, event);
         }
       },
       onPointerUp: (event: PointerEvent<HTMLElement>) => {
@@ -202,8 +248,10 @@ export function useCorner(
           return;
         }
         drag.current = null;
+        // A press that never dragged stays one.
         if (current.offset !== null && box.current !== null) {
-          settle(nearest(box.current));
+          follow(current, event);
+          settle({ corner: nearest(box.current), x: 0, y: 0 }, true);
         }
       },
       onPointerCancel: cancel,

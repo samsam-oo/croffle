@@ -39,10 +39,40 @@
   opened, and it does so 30 seconds after the work ends instead of 5.
   0082 also amends items 4 to 9: the same view shows a bot's browser,
   with a switch below the picture, and `ai_screen` is also written for
-  browser actions, with the suffix `:browser`.
+  browser actions, with the suffix `:browser`. Its item 9 replaces the
+  width in item 5: the small view is nearly full width on a phone and can
+  be resized. It rests wherever it is let go instead of settling in the
+  nearest corner, also close to the upper edge, and is expanded by the
+  picture itself, without a button on it. The idle popup of item 4 is
+  replaced by that same view, not yet connected, and the large view has no
+  border and zooms from the small one. Taking over still needs the
+  large view, as in item 5. "Stop preview" goes back to the view before
+  "Preview" while "Close screen" closes it.
+- Amended in part by:
+  [0086](0086-continue-work-in-the-same-window-and-tab.md) (proposed),
+  only in the consequence that the AI's screenshots are never shown: the
+  open chat shows them at the step that asked for them, not in this view.
 - Superseded in part by: [0083](0083-names-instead-of-internal-ids.md)
   (proposed; the owner directed on 2026-12-22 that the app show no
   internal IDs), only in item 1: nodes show their names without their ID.
+- Amended in part by: [0099](0099-mcp-servers-called-from-a-node.md)
+  (proposed), only in item 1: MCP, like Browser, is not preselected when a
+  node is approved.
+- Amended in part by: [0117](0117-choose-which-bots-may-use-a-node.md)
+  (proposed), only in item 1: a node may be limited to chosen bots, which
+  are chosen together with its scopes. By default every bot shares it.
+- Superseded in part by:
+  [0143](0143-nodes-with-everything-on-by-default.md) (accepted), only in
+  item 1: Browser and MCP are preselected too when a node is approved.
+- Note (2026-12-24, after the user asked for a modal instead of forms and
+  details that open inside the list; the layout is drafted, not approved by
+  the owner): the page of item 1 is a list of short rows at every width.
+  "Details" (name, facts, "Withdraw", and "Revoke") and "Edit access", or
+  "Review" for a node that waits for approval, each open in a dialog named
+  for the node, on a phone in a sheet from the bottom, one at a time.
+  "Review" is one more step before approving and grants nothing itself.
+  What a grant holds, the routes, and what asks first are unchanged. The
+  text below is unchanged.
 - Builds on: [0017](0017-m3-self-hosted-nodes-and-computer-use-licensing.md)
   (scopes, the screen relay, one viewer per node) and
   [0032](0032-at-a-glance-ui-and-first-view-review.md) (every screen is
