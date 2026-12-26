@@ -1,26 +1,32 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { useAiState } from "./features/ai/ChatAi";
 
+import { forgetManageFlows } from "./features/chat/manageFlow";
 import { ConsentPage } from "./features/connect/ConsentPage";
-import { useEngine, type Bot, type ChatTree } from "./features/connection";
+import {
+  useEngine,
+  type Bot,
+  type ChatTree,
+  type Engine,
+} from "./features/connection";
 import { LinkEntry } from "./features/pairing/LinkEntry";
 import { PairingPage } from "./features/pairing/PairingPage";
-import { usePairingOffer } from "./features/pairing/usePairingOffer";
+import { SessionEnded } from "./features/pairing/SessionEnded";
+import {
+  usePairingOffer,
+  type OpenedLink,
+} from "./features/pairing/usePairingOffer";
 import { recipients } from "./features/roster/explorer";
 import { NotificationBanner } from "./features/settings/NotificationBanner";
 import { NotificationFailureCard } from "./features/settings/NotificationFailureCard";
 import { useNotificationOpen } from "./features/settings/notificationOpen";
 import { settingsRevisions } from "./features/settings/revisions";
 import { TelemetryNotice } from "./features/settings/TelemetryNotice";
-import { useNotifications } from "./features/settings/useNotifications";
+import {
+  useNotifications,
+  type Notifications,
+} from "./features/settings/useNotifications";
 import { useTelemetry } from "./features/settings/useTelemetry";
 import { ConnectionStatus } from "./features/shell/ConnectionStatus";
 import { Controls } from "./features/shell/Controls";
@@ -33,7 +39,7 @@ import { OfflineServer } from "./features/shell/OfflineServer";
 import { ThemeToggle } from "./features/shell/ThemeToggle";
 import { ThisComputer } from "./features/shell/ThisComputer";
 import { Workspace, useOpenChat } from "./features/shell/Workspace";
-import { useTheme } from "./features/theme/useTheme";
+import { useTheme, type Theme } from "./features/theme/useTheme";
 import {
   canChangeServer,
   setupTakesPairingLink,
@@ -75,8 +81,57 @@ export default function App({
   useCleanAddress();
   useServerReady();
   const engine = useEngine();
-  const { theme, toggleTheme } = useTheme();
+  const theme = useTheme();
   const offer = usePairingOffer(engine, pairingLink);
+  const notifications = useNotifications(
+    engine.key,
+    engine.status === "online",
+  );
+  // A link opened before pairing waits for the first key only. After that,
+  // remount the whole workspace, even if every numeric ID happens to match.
+  // Use a local generation rather than the secret as a React key.
+  const [session, setSession] = useState({ key: engine.key, generation: 0 });
+  if (session.key !== engine.key) {
+    setSession({
+      key: engine.key,
+      generation: session.generation + (session.key === "" ? 0 : 1),
+    });
+  }
+  useLayoutEffect(() => {
+    if (session.generation === 0) return;
+    forgetManageFlows(session.key);
+    navigate("chat", null, "replace");
+    navigate("settings", null, "replace");
+  }, [session.generation, session.key]);
+
+  return (
+    <Session
+      key={session.generation}
+      engine={engine}
+      theme={theme}
+      offer={offer}
+      notifications={notifications}
+      connectRequest={session.generation === 0 ? connectRequest : null}
+      notificationLink={session.generation === 0 ? notificationLink : null}
+    />
+  );
+}
+
+function Session({
+  engine,
+  theme: { theme, toggleTheme },
+  offer,
+  notifications,
+  connectRequest,
+  notificationLink,
+}: {
+  readonly engine: Engine;
+  readonly theme: { readonly theme: Theme; readonly toggleTheme: () => void };
+  readonly offer: OpenedLink;
+  readonly notifications: Notifications;
+  readonly connectRequest: string | null;
+  readonly notificationLink: string | null;
+}) {
   const [connecting, setConnecting] = useState(connectRequest);
   const { status } = engine;
   const unpaired = status === "unpaired" || status === "pairing";
@@ -89,7 +144,6 @@ export default function App({
     status === "online",
     revisions.telemetry,
   );
-  const notifications = useNotifications(engine.key, status === "online");
   const notificationOpen = useNotificationOpen(
     engine,
     notifications.platform,
@@ -99,6 +153,9 @@ export default function App({
   const latestKey = useRef(engine.key);
   useLayoutEffect(() => {
     latestKey.current = engine.key;
+    return () => {
+      latestKey.current = "";
+    };
   }, [engine.key]);
   const isCurrent = useCallback((key: string) => latestKey.current === key, []);
   const chat = useOpenChat(engine);
@@ -111,17 +168,6 @@ export default function App({
         : alertNames(alertChat, chat.tree, engine.bots),
     [alertChat, chat.tree, engine.bots],
   );
-  // The pages one device key had open are not the next one's. A link opened
-  // before any key was loaded or paired waits for it.
-  const pagesKey = useRef(engine.key);
-  useEffect(() => {
-    const before = pagesKey.current;
-    pagesKey.current = engine.key;
-    if (before !== "" && before !== engine.key) {
-      navigate("chat", null, "replace");
-      navigate("settings", null, "replace");
-    }
-  }, [engine.key]);
   const ai = useAiState(
     engine.key,
     status === "online",
@@ -137,7 +183,9 @@ export default function App({
         font-sans text-foreground
       "
     >
-      {unpaired && connecting === null && setupTakesPairingLink() ? (
+      {status === "suspended" || status === "replaced" ? (
+        <SessionEnded engine={engine} offer={offer} />
+      ) : unpaired && connecting === null && setupTakesPairingLink() ? (
         <LinkEntry
           pairing={status === "pairing" || offer.pending}
           need={engine.linkNeed ?? null}
@@ -153,7 +201,6 @@ export default function App({
         />
       ) : connecting !== null ? (
         <ConsentPage
-          key={engine.key}
           deviceKey={engine.key}
           request={connecting}
           onLeave={(url) => {
@@ -220,7 +267,9 @@ export default function App({
         />
       ) : null}
       <NotificationFailureCard {...notificationOpen} />
-      <ThisComputer />
+      {status === "suspended" || status === "replaced" ? null : (
+        <ThisComputer />
+      )}
       <WindowDragStrip />
     </div>
   );

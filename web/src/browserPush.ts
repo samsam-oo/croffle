@@ -89,6 +89,11 @@ async function unsubscribe(): Promise<void> {
   const registration = await navigator.serviceWorker.getRegistration(SCOPE);
   // getRegistration also matches workers with a broader scope.
   if (registration?.scope !== new URL(SCOPE, location.origin).href) return;
+  // A preview in the notification tray can outlive its subscription.
+  if ("getNotifications" in registration) {
+    const alerts = await registration.getNotifications().catch(() => []);
+    for (const alert of alerts) alert.close();
+  }
   const subscription = await registration.pushManager.getSubscription();
   await subscription?.unsubscribe();
 }
@@ -221,12 +226,20 @@ export async function enableBrowserPush(key: string): Promise<boolean> {
     }
     if (permission !== "granted") throw new Error("denied");
   }
-  // Disconnect may have won while the permission dialog was open.
+  // A disconnect or replacement may win during the permission prompt or
+  // while waiting for the origin's subscription lock.
   if (current !== choice) return false;
-  return run(() => sync(key, true));
+  return run(() =>
+    current === choice ? sync(key, true) : Promise.resolve(false),
+  );
+}
+
+/** Another tab now owns the subscription. Cancel only our pending gesture. */
+export function cancelPushChoice(): void {
+  ++choice;
 }
 
 export function disableBrowserPush(key: string): Promise<void> {
-  ++choice;
+  cancelPushChoice();
   return run(() => stop(key));
 }

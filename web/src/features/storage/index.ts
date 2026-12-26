@@ -3,7 +3,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { inAndroidApp } from "../../android";
 import { isDeviceKey } from "./deviceKey";
 import { clearNative, loadNative, saveNative } from "./native";
-import { clearPlain, loadPlain, savePlain } from "./plain";
+import { clearPlain, loadPlain, PLAIN_ENTRY, savePlain } from "./plain";
 import { clearSealed, loadSealed, saveSealed } from "./vault";
 
 /**
@@ -54,6 +54,22 @@ export async function loadKey(): Promise<string | null> {
   }
 }
 
+/**
+ * Web Locks are unavailable on an HTTP LAN. Check after the async vault
+ * cleanup too, immediately before touching the shared localStorage entry.
+ */
+async function changePlain(key: string | null): Promise<void> {
+  if ("indexedDB" in globalThis) {
+    const before = localStorage.getItem(PLAIN_ENTRY);
+    await clearSealed();
+    if (localStorage.getItem(PLAIN_ENTRY) !== before) {
+      throw new Error("The saved pairing changed.");
+    }
+  }
+  if (key === null) clearPlain();
+  else savePlain(key);
+}
+
 export async function saveKey(key: string): Promise<void> {
   if (!isDeviceKey(key)) throw new Error("This is not a device key.");
   switch (store()) {
@@ -65,17 +81,19 @@ export async function saveKey(key: string): Promise<void> {
       clearPlain();
       return;
     case "plain":
-      if ("indexedDB" in globalThis) await clearSealed();
-      savePlain(key);
-      return;
+      return changePlain(key);
   }
 }
 
 export async function clearKey(): Promise<void> {
-  if (store() === "native") {
-    await clearNative();
-    return;
+  switch (store()) {
+    case "native":
+      return clearNative();
+    case "sealed":
+      await clearSealed();
+      clearPlain();
+      return;
+    case "plain":
+      return changePlain(null);
   }
-  if ("indexedDB" in globalThis) await clearSealed();
-  clearPlain();
 }

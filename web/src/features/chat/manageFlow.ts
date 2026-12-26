@@ -383,6 +383,20 @@ export class ManageFlow {
 
   readonly snapshot = (): View => this.#view;
 
+  /** The device was replaced while a review or a private sign-in was open. */
+  discard(): void {
+    this.#turn += 1;
+    window.clearTimeout(this.#poll);
+    window.clearTimeout(this.#expiry);
+    this.#view = {
+      step: "ended",
+      review: null,
+      problem: null,
+      note: null,
+      follow: null,
+    };
+  }
+
   /** Whether this page sent an approval, whatever came of it. */
   get approved(): boolean {
     return this.#approved;
@@ -409,7 +423,7 @@ export class ManageFlow {
       return false;
     }
     this.#approved = true;
-    this.#turn += 1;
+    const turn = ++this.#turn;
     this.#show({ step: "sending", problem: null });
     let answer: Answer | null = null;
     try {
@@ -423,6 +437,7 @@ export class ManageFlow {
         answer = await approveManage(this.#key, this.#approvalId, values);
       }
     } catch (error) {
+      if (turn !== this.#turn) return false;
       if (error instanceof RequestError && error.code === "open_failed") {
         this.#unopened(nodes);
         return true;
@@ -436,9 +451,10 @@ export class ManageFlow {
             : error.code === "invalid" && read.fields.length > 0
               ? "The engine or the provider refused this. Check what you entered."
               : manageFault(error.code);
-      await this.#read(problem);
+      if (turn === this.#turn) await this.#read(problem);
       return false;
     }
+    if (turn !== this.#turn) return false;
     if (this.#op === "local") {
       await this.#apply(answer?.local ?? null);
       return true;
@@ -717,6 +733,14 @@ export class ManageFlow {
 let flowsKey = "";
 const flows = new Map<bigint, ManageFlow>();
 
+/** Drop private links and pending actions from the previous pairing. */
+export function forgetManageFlows(current: string): void {
+  if (flowsKey === current) return;
+  for (const flow of flows.values()) flow.discard();
+  flows.clear();
+  flowsKey = "";
+}
+
 /**
  * The flow of an approval that this page sent itself, or null: only here is
  * its link, or why it failed.
@@ -738,10 +762,8 @@ export function manageFlow(
   approvalId: bigint,
   op: ManageOp,
 ): ManageFlow {
-  if (key !== flowsKey) {
-    flows.clear();
-    flowsKey = key;
-  }
+  forgetManageFlows(key);
+  flowsKey = key;
   let flow = flows.get(approvalId);
   if (flow === undefined) {
     flow = new ManageFlow(key, approvalId, op);

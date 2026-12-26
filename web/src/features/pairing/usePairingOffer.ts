@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Engine } from "../connection";
+import { takePairingFragment, type Engine } from "../connection";
 
 interface Offer {
   readonly link: string;
@@ -19,7 +19,7 @@ export interface PairingOffer {
   readonly dismiss: () => void;
 }
 
-interface OpenedLink extends PairingOffer {
+export interface OpenedLink extends PairingOffer {
   /** True until the link was used or dropped, also while it needs consent. */
   readonly pending: boolean;
 }
@@ -38,9 +38,28 @@ export function usePairingOffer(
   );
   const redeemed = useRef<Offer | null>(null);
 
-  if (offer?.stage === "waiting") {
+  // Opening an invitation on the same path can change only the fragment;
+  // the bootstrap code does not run again in that case.
+  useEffect(() => {
+    const opened = () => {
+      const next = takePairingFragment();
+      if (next !== null) setOffer({ link: next, stage: "waiting" });
+    };
+    window.addEventListener("hashchange", opened);
+    return () => {
+      window.removeEventListener("hashchange", opened);
+    };
+  }, []);
+
+  if (offer !== null && status === "replaced") {
+    setOffer(null);
+  } else if (offer?.stage === "waiting") {
     if (status === "unpaired") setOffer({ link: offer.link, stage: "auto" });
-    else if (status === "online" || status === "offline")
+    else if (
+      status === "online" ||
+      status === "offline" ||
+      status === "suspended"
+    )
       setOffer({ link: offer.link, stage: "confirm" });
   } else if (offer?.stage === "auto") {
     // A malformed link is refused without ever pairing.

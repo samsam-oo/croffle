@@ -348,6 +348,48 @@ describe("an app whose server setup takes the pairing link", () => {
     expect(commands()).toEqual([READY, FAILED]);
   });
 
+  it("asks before replacing a suspended account, without opening its workspace", async () => {
+    const user = userEvent.setup();
+    open({ status: "suspended", key: "" }, { pairingLink: LINK });
+    expect(
+      screen.getByRole("heading", { name: "Account suspended" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("navigation", { name: "Chats" })).toBeNull();
+    expect(BASE.pair).not.toHaveBeenCalled();
+    expect(commands()).toEqual([READY]);
+    await user.click(screen.getByRole("button", { name: "Pair again" }));
+    expect(BASE.pair).toHaveBeenCalledExactlyOnceWith(LINK);
+  });
+
+  it("drops the chat search on a new key even when the device ID is reused", async () => {
+    const user = userEvent.setup();
+    const { show } = open({ status: "online" });
+    const search = () =>
+      screen.getByRole("searchbox", { name: "Search chats" });
+    await user.type(search(), "private query");
+    expect(search()).toHaveValue("private query");
+    show({ status: "online", key: "another-fake-pairing" });
+    expect(search()).toHaveValue("");
+    show({ status: "replaced", key: "" });
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
+    expect(commands()).toEqual([READY]);
+  });
+
+  it("strips an invitation opened in the same page and waits for consent", async () => {
+    const user = userEvent.setup();
+    open({ status: "online" });
+    const token = "ab".repeat(32);
+    act(() => {
+      window.history.replaceState(null, "", `/#pair=${token}`);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(location.hash).toBe("");
+    expect(BASE.pair).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Pair again" }));
+    expect(BASE.pair).toHaveBeenCalledExactlyOnceWith(token);
+  });
+
   it("asks before its link replaces a key, and never leaves meanwhile", () => {
     const { show } = open({ status: "online" }, { pairingLink: LINK });
     expect(screen.getByRole("region", { name: "Pairing link" })).toBeVisible();

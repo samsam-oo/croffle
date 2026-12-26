@@ -2,7 +2,50 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import type { Engine } from "./types";
 
-import { EngineClient } from "./client";
+import { EngineClient, type Snapshot } from "./client";
+import { RequestError } from "./http";
+
+type Actions = Omit<Required<Engine>, keyof Snapshot>;
+
+/**
+ * An async handler (upload, approval, notification reply, etc.) can outlive
+ * its component. Never run its next step on a replacement key's socket or
+ * interpret an ID from the previous workspace in the new one.
+ */
+function forPairing(client: EngineClient, key: string): Actions {
+  const current = () => client.getSnapshot().key === key;
+  const stale = () => Promise.reject(new RequestError(0, "stale"));
+  return {
+    pair: (input) => {
+      if (current()) client.pair(input);
+    },
+    disconnect: () => {
+      if (current()) client.disconnect();
+    },
+    send: (...args) => current() && client.send(...args),
+    decide: (...args) => {
+      if (current()) client.decide(...args);
+    },
+    cancel: (...args) =>
+      current() ? client.cancel(...args) : Promise.resolve(false),
+    grant: (...args) =>
+      current() ? client.grant(...args) : Promise.resolve(false),
+    renameNode: (...args) =>
+      current() ? client.renameNode(...args) : Promise.resolve(false),
+    revoke: (id) => {
+      if (current()) client.revoke(id);
+    },
+    createBot: (...args) => {
+      if (current()) client.createBot(...args);
+    },
+    refresh: () => {
+      if (current()) client.refresh();
+    },
+    changeTree: (...args) => (current() ? client.changeTree(...args) : stale()),
+    history: (...args) => (current() ? client.history(...args) : stale()),
+    uploadImage: (image) => (current() ? client.uploadImage(image) : stale()),
+  };
+}
 
 /**
  * The engine connection of this app: one client per mounted component,
@@ -18,24 +61,19 @@ export function useEngine(): Engine {
     return client.stop;
   }, [client]);
 
+  const { key } = snapshot;
+  const actions = useMemo(() => {
+    const { uploadImage, ...base } = forPairing(client, key);
+    return { base, uploadImage };
+  }, [client, key]);
+
   return useMemo(() => {
     const { tree, chatImages, ...rest } = snapshot;
     return {
       ...rest,
+      ...actions.base,
       ...(tree === null ? {} : { tree }),
-      ...(chatImages ? { uploadImage: client.uploadImage } : {}),
-      pair: client.pair,
-      disconnect: client.disconnect,
-      send: client.send,
-      decide: client.decide,
-      cancel: client.cancel,
-      grant: client.grant,
-      renameNode: client.renameNode,
-      revoke: client.revoke,
-      createBot: client.createBot,
-      refresh: client.refresh,
-      changeTree: client.changeTree,
-      history: client.history,
+      ...(chatImages ? { uploadImage: actions.uploadImage } : {}),
     };
-  }, [snapshot, client]);
+  }, [snapshot, actions]);
 }
