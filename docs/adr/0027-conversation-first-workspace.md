@@ -50,6 +50,10 @@
   floats over the chat, and nodes are managed in Settings. The standby
   artwork, and showing a live view only on request or while a bot
   really uses the screen, stand. The rest of this ADR stands.
+- Amended in part by [0126](0126-chat-list-and-live-viewer-controls.md)
+  (proposed), item 7 only in the standby artwork: the former moiré pattern
+  is removed in favor of the plain `bg-monitor` surface. Its text, icons,
+  and state remain; the rest of item 7 and this ADR stand.
 
 ## Context
 

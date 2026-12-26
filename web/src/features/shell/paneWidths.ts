@@ -1,9 +1,16 @@
 /**
  * Width of the desktop workspace's bot list that the user chose by dragging
- * or with the keyboard, in CSS px. Kept in this origin's localStorage like
- * the theme: a preference of this browser or device, never sent to the
- * engine.
+ * or with the keyboard, in CSS px. Kept like the theme, by the app or in this
+ * origin's localStorage: a preference of this browser or device, never sent
+ * to the engine.
  */
+
+import {
+  changePreferences,
+  currentPreferences,
+  isWidth,
+  keepsPreferences,
+} from "../../preferences";
 
 /** The bot list's width and the range it can be resized within, in CSS px. */
 export interface PaneBox {
@@ -33,19 +40,14 @@ const ROSTER_DEFAULT = { min: 16, vw: 0.21, max: 19 };
  * saved, it is not a positive integer, or the browser denies storage access.
  */
 export function loadRosterWidth(): number | undefined {
+  if (keepsPreferences()) return currentPreferences().roster ?? undefined;
   try {
     const saved: unknown = JSON.parse(
       localStorage.getItem(PANE_WIDTHS_ENTRY) ?? "{}",
     );
     if (typeof saved === "object" && saved !== null) {
       const { roster } = saved as Record<string, unknown>;
-      if (
-        typeof roster === "number" &&
-        Number.isSafeInteger(roster) &&
-        roster > 0
-      ) {
-        return roster;
-      }
+      if (isWidth(roster)) return roster;
     }
   } catch {
     // Not JSON, or storage denied: the default.
@@ -59,6 +61,10 @@ export function loadRosterWidth(): number | undefined {
  * applies, for this page load only.
  */
 export function saveRosterWidth(roster: number | undefined): void {
+  if (keepsPreferences()) {
+    changePreferences({ roster: roster ?? null });
+    return;
+  }
   try {
     if (roster === undefined) {
       localStorage.removeItem(PANE_WIDTHS_ENTRY);

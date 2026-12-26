@@ -1,20 +1,61 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { useAiState } from "./features/ai/ChatAi";
 
 import { ConsentPage } from "./features/connect/ConsentPage";
-import { useEngine } from "./features/connection";
+import { useEngine, type Bot, type ChatTree } from "./features/connection";
+import { LinkEntry } from "./features/pairing/LinkEntry";
 import { PairingPage } from "./features/pairing/PairingPage";
 import { usePairingOffer } from "./features/pairing/usePairingOffer";
+import { recipients } from "./features/roster/explorer";
+import { NotificationBanner } from "./features/settings/NotificationBanner";
+import { NotificationFailureCard } from "./features/settings/NotificationFailureCard";
+import { useNotificationOpen } from "./features/settings/notificationOpen";
 import { settingsRevisions } from "./features/settings/revisions";
 import { TelemetryNotice } from "./features/settings/TelemetryNotice";
+import { useNotifications } from "./features/settings/useNotifications";
 import { useTelemetry } from "./features/settings/useTelemetry";
 import { ConnectionStatus } from "./features/shell/ConnectionStatus";
 import { Controls } from "./features/shell/Controls";
-import { navigate } from "./features/shell/navigation";
+import {
+  navigate,
+  parseRouteId,
+  useCleanAddress,
+} from "./features/shell/navigation";
+import { OfflineServer } from "./features/shell/OfflineServer";
 import { ThemeToggle } from "./features/shell/ThemeToggle";
+import { ThisComputer } from "./features/shell/ThisComputer";
 import { Workspace, useOpenChat } from "./features/shell/Workspace";
 import { useTheme } from "./features/theme/useTheme";
+import {
+  canChangeServer,
+  setupTakesPairingLink,
+  useServerReady,
+} from "./server";
+import { WindowDragStrip } from "./ui";
+
+/**
+ * The bots of the chat a live alert is about, named as in the chat list, the
+ * lead first; none while the tree loads or without that chat.
+ */
+function alertNames(
+  sessionId: string,
+  tree: ChatTree | null,
+  bots: readonly Bot[],
+): readonly string[] {
+  const id = parseRouteId(sessionId);
+  const chat = tree?.chats.find((entry) => entry.id === id);
+  return chat === undefined
+    ? []
+    : recipients(chat, new Map(bots.map((bot) => [bot.id, bot.name])));
+}
 
 /**
  * `pairingLink` is the `#pair=` value the page was opened with, already
@@ -25,10 +66,14 @@ import { useTheme } from "./features/theme/useTheme";
 export default function App({
   pairingLink = null,
   connectRequest = null,
+  notificationLink = null,
 }: {
   readonly pairingLink?: string | null;
   readonly connectRequest?: string | null;
+  readonly notificationLink?: string | null;
 }) {
+  useCleanAddress();
+  useServerReady();
   const engine = useEngine();
   const { theme, toggleTheme } = useTheme();
   const offer = usePairingOffer(engine, pairingLink);
@@ -44,7 +89,28 @@ export default function App({
     status === "online",
     revisions.telemetry,
   );
+  const notifications = useNotifications(engine.key, status === "online");
+  const notificationOpen = useNotificationOpen(
+    engine,
+    notifications.platform,
+    notificationLink,
+  );
+  // An answer still on its way must not go to a pairing that came after it.
+  const latestKey = useRef(engine.key);
+  useLayoutEffect(() => {
+    latestKey.current = engine.key;
+  }, [engine.key]);
+  const isCurrent = useCallback((key: string) => latestKey.current === key, []);
   const chat = useOpenChat(engine);
+  const { banner } = notifications;
+  const alertChat = banner?.session_id;
+  const bannerNames = useMemo(
+    () =>
+      alertChat === undefined
+        ? []
+        : alertNames(alertChat, chat.tree, engine.bots),
+    [alertChat, chat.tree, engine.bots],
+  );
   // The pages one device key had open are not the next one's. A link opened
   // before any key was loaded or paired waits for it.
   const pagesKey = useRef(engine.key);
@@ -71,19 +137,20 @@ export default function App({
         font-sans text-foreground
       "
     >
-      {unpaired ? (
-        <>
-          <PairingPage
-            pairing={status === "pairing"}
-            error={engine.error}
-            connecting={connecting !== null}
-            onPair={engine.pair}
-          />
-          {/* After the form in focus order; shown in the corner. */}
-          <div className="absolute top-3 right-3">
-            <ThemeToggle theme={theme} onToggle={toggleTheme} />
-          </div>
-        </>
+      {unpaired && connecting === null && setupTakesPairingLink() ? (
+        <LinkEntry
+          pairing={status === "pairing" || offer.pending}
+          need={engine.linkNeed ?? null}
+          error={engine.error}
+        />
+      ) : unpaired ? (
+        <PairingPage
+          pairing={status === "pairing"}
+          error={engine.error}
+          connecting={connecting !== null}
+          onPair={engine.pair}
+          corner={<ThemeToggle theme={theme} onToggle={toggleTheme} />}
+        />
       ) : connecting !== null ? (
         <ConsentPage
           key={engine.key}
@@ -107,26 +174,54 @@ export default function App({
           offer={offer}
           ai={ai}
           chat={chat}
-          prompt={<TelemetryNotice telemetry={telemetry} />}
-          controls={
+          prompt={
+            <>
+              {status === "offline" && canChangeServer() ? (
+                <OfflineServer />
+              ) : null}
+              <TelemetryNotice telemetry={telemetry} />
+            </>
+          }
+          controls={(botId) => (
             <Controls
               engine={engine}
               telemetry={telemetry}
+              notifications={notifications}
               aiRevision={revisions.ai}
               approvalsRevision={revisions.approvals}
+              permissionsRevision={revisions.permissions}
+              askingRevision={revisions.asking}
+              learningRevision={revisions.learning}
               mcpRevision={revisions.mcp}
               integrationsRevision={revisions.integrations}
               channelsRevision={revisions.channels}
-              botId={chat.active?.bot.id}
+              botId={botId}
               onAccountsChanged={() => {
                 void ai.reload();
               }}
               theme={theme}
               onToggleTheme={toggleTheme}
             />
-          }
+          )}
         />
       )}
+      {banner !== null ? (
+        <NotificationBanner
+          alert={banner}
+          dismiss={() => {
+            notifications.dismiss(banner);
+          }}
+          hold={(held) => {
+            notifications.hold(banner, held);
+          }}
+          names={bannerNames}
+          engine={engine}
+          isCurrent={isCurrent}
+        />
+      ) : null}
+      <NotificationFailureCard {...notificationOpen} />
+      <ThisComputer />
+      <WindowDragStrip />
     </div>
   );
 }
