@@ -15,6 +15,13 @@
 //! device tokens; at most [`MAX_NODE_INVITES`] of those can be unexpired
 //! at once. Nothing here logs.
 //!
+//! A device may have one linked node, the node of its own computer. Only an
+//! invite the device itself asked for ([`Auth::invite_linked_node`]) makes
+//! that link; an ordinary node never gets one. It gives no rights. A device
+//! holds at most one such invite, and none while it has a linked node, so
+//! no older invite can bring a removed node back. Revoking the device
+//! revokes its linked node too, not the other way round.
+//!
 //! For the device list, each row keeps only the latest client address and
 //! coarse [`Client`] description, set by pairing and replaced by every
 //! authenticated connection, plus the time of that connection and, for a
@@ -141,6 +148,9 @@ pub struct DeviceInfo {
     /// Host name a node reported on its last connection; always `None` for
     /// devices.
     pub hostname: Option<String>,
+    /// The device a linked node belongs to; `None` for every other node and
+    /// for devices.
+    pub linked_device_id: Option<i64>,
 }
 
 type ListedRow = (
@@ -152,11 +162,22 @@ type ListedRow = (
     Option<i64>,
     Option<String>,
     Option<String>,
+    Option<i64>,
 );
 
 impl From<ListedRow> for DeviceInfo {
     fn from(
-        (id, node, paired_at, last_ip, client, last_connected_at, name, hostname): ListedRow,
+        (
+            id,
+            node,
+            paired_at,
+            last_ip,
+            client,
+            last_connected_at,
+            name,
+            hostname,
+            linked_device_id,
+        ): ListedRow,
     ) -> Self {
         Self {
             id,
@@ -168,6 +189,7 @@ impl From<ListedRow> for DeviceInfo {
             last_connected_at,
             name,
             hostname,
+            linked_device_id,
         }
     }
 }
@@ -230,12 +252,70 @@ impl Auth {
         Ok(hex::encode(token))
     }
 
+    /// The linked node of the active device `device`, if it has one;
+    /// `Unauthorized` when the device is not active.
+    pub async fn linked_node(&self, device: i64) -> Result<Option<i64>, Fault> {
+        sqlx::query_scalar(
+            "SELECT n.id FROM croffle.devices d \
+             LEFT JOIN croffle.devices n ON n.linked_device_id = d.id \
+             WHERE d.id = $1 AND d.kind = 'device'",
+        )
+        .bind(device)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(Fault::Unauthorized)
+    }
+
+    /// Creates a single-use token, valid for five minutes, that pairs the
+    /// linked node of `device`. It replaces the device's earlier one, which
+    /// no longer pairs. `Conflict` while the device has a linked node,
+    /// `Unauthorized` when it is not active, `Forbidden` for a node. These
+    /// tokens do not count towards [`MAX_NODE_INVITES`].
+    pub async fn invite_linked_node(&self, device: i64) -> Result<String, Fault> {
+        let token = secret()?;
+        let mut tx = self.pool.begin().await?;
+        // The lock on the device puts its invites, redemptions, and
+        // revocation in one order.
+        let node: bool = sqlx::query_scalar(
+            "SELECT kind = 'node' FROM croffle.devices WHERE id = $1 FOR NO KEY UPDATE",
+        )
+        .bind(device)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Fault::Unauthorized)?;
+        if node {
+            return Err(Fault::Forbidden);
+        }
+        let linked: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM croffle.devices WHERE linked_device_id = $1)",
+        )
+        .bind(device)
+        .fetch_one(&mut *tx)
+        .await?;
+        if linked {
+            return Err(Fault::Conflict);
+        }
+        sqlx::query(
+            "INSERT INTO croffle.linked_node_invites (device_id, hash, expires_at) \
+             VALUES ($1, $2, now() + interval '5 minutes') \
+             ON CONFLICT (device_id) DO UPDATE \
+             SET hash = EXCLUDED.hash, expires_at = EXCLUDED.expires_at",
+        )
+        .bind(device)
+        .bind(digest(&token).as_slice())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(hex::encode(token))
+    }
+
     /// Consumes a pairing token for `kind` from `from` and creates a
     /// device of that kind, recording its address and, for a device, its
-    /// client. A token of another kind is `Unauthorized`, like an unknown
-    /// one, and stays unused. Every attempt counts against the limiter
-    /// before the token is looked at; a limited attempt leaves the token
-    /// unused.
+    /// client. A node token from [`Auth::invite_linked_node`] also links the
+    /// node to the device that asked for it. A token of another kind is
+    /// `Unauthorized`, like an unknown one, and stays unused. Every attempt
+    /// counts against the limiter before the token is looked at; a limited
+    /// attempt leaves the token unused.
     pub async fn redeem(
         &self,
         token: &str,
@@ -249,7 +329,7 @@ impl Auth {
         // Deleting the token and inserting the device in one statement
         // makes the redemption atomic: of concurrent attempts, only the
         // one whose DELETE removes the row inserts a device.
-        let id: i64 = sqlx::query_scalar(
+        let id: Option<i64> = sqlx::query_scalar(
             "WITH token AS ( \
                  DELETE FROM croffle.pairing_tokens \
                  WHERE hash = $1 AND kind = $2 AND expires_at > now() RETURNING kind) \
@@ -265,13 +345,60 @@ impl Auth {
         .bind(ip.to_canonical().to_string())
         .bind(client.map(|client| client.to_string()))
         .fetch_optional(&self.pool)
-        .await?
-        .ok_or(Fault::Unauthorized)?;
+        .await?;
+        let id = match (id, kind) {
+            (Some(id), _) => id,
+            (None, Kind::Node) => self.redeem_linked(&hash, &digest(&key), ip).await?,
+            (None, Kind::Device) => return Err(Fault::Unauthorized),
+        };
         Ok(Credentials {
             id,
             key: hex::encode(key),
             kind,
         })
+    }
+
+    /// Consumes the linked node invite with digest `hash` and creates that
+    /// node with the key digest `key`; `Unauthorized` without such an
+    /// invite.
+    async fn redeem_linked(
+        &self,
+        hash: &[u8; 32],
+        key: &[u8; 32],
+        ip: IpAddr,
+    ) -> Result<i64, Fault> {
+        let mut tx = self.pool.begin().await?;
+        // Locked before the invite, in the order a revocation of the device
+        // deletes the two.
+        let device: i64 = sqlx::query_scalar(
+            "SELECT d.id FROM croffle.devices d \
+             JOIN croffle.linked_node_invites i ON i.device_id = d.id \
+             WHERE i.hash = $1 AND d.kind = 'device' FOR NO KEY UPDATE OF d",
+        )
+        .bind(hash.as_slice())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Fault::Unauthorized)?;
+        // While waiting for the lock, the invite can have been used or
+        // replaced.
+        let node: i64 = sqlx::query_scalar(
+            "WITH invite AS ( \
+                 DELETE FROM croffle.linked_node_invites \
+                 WHERE device_id = $1 AND hash = $2 AND expires_at > now() \
+                 RETURNING device_id) \
+             INSERT INTO croffle.devices (kind, key_hash, last_ip, linked_device_id) \
+             SELECT 'node', $3, CAST($4::text AS inet), device_id FROM invite \
+             RETURNING id",
+        )
+        .bind(device)
+        .bind(hash.as_slice())
+        .bind(key.as_slice())
+        .bind(ip.to_canonical().to_string())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Fault::Unauthorized)?;
+        tx.commit().await?;
+        Ok(node)
     }
 
     /// Authenticates a device key. Unknown, malformed, and revoked keys
@@ -341,9 +468,10 @@ impl Auth {
 
     /// Revokes a device or node for good, by the operator or from the app
     /// by an authenticated device: deletes its row, key digest and details
-    /// included, and with a node its grant. Its ID stays only as an actor
-    /// in history. Repeating it, also concurrently, succeeds again; an ID
-    /// that was never paired is `Invalid`.
+    /// included, and with a node its grant, with a device its linked node.
+    /// Its ID stays only as an actor in history. Repeating it, also
+    /// concurrently, succeeds again; an ID that was never paired is
+    /// `Invalid`.
     pub async fn revoke(&self, device_id: i64) -> Result<(), Fault> {
         let known: bool = sqlx::query_scalar(
             "WITH gone AS (DELETE FROM croffle.devices WHERE id = $1 RETURNING id) \
@@ -364,7 +492,7 @@ impl Auth {
                     floor(extract(epoch FROM created_at) * 1000)::bigint, \
                     host(last_ip), client, \
                     floor(extract(epoch FROM last_connected_at) * 1000)::bigint, \
-                    name, hostname \
+                    name, hostname, linked_device_id \
              FROM croffle.devices ORDER BY id",
         )
         .fetch_all(&self.pool)

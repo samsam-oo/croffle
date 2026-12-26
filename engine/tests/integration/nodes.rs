@@ -1,7 +1,7 @@
 //! Node approval, the `/node` link, task relay, and screen streams over
 //! real TCP with mock nodes: pending nodes, in-app and CLI grants,
-//! re-authentication on scope changes, revocation, node selection, and
-//! isolation between nodes and streams.
+//! re-authentication on scope changes, revocation, node selection, the
+//! bots of a node, and isolation between nodes and streams.
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -10,10 +10,12 @@ use croffle_engine::Fault;
 use croffle_engine::auth::{Auth, Credentials, DeviceInfo, Kind};
 use croffle_engine::http::{AppState, router};
 use croffle_engine::ingress::IngressPolicy;
-use croffle_engine::node_wire::{FILES, Frame, HOSTNAME_HEADER, SCREEN, SHELL, decode, encode};
+use croffle_engine::node_wire::{
+    ALL, FILES, Frame, HOSTNAME_HEADER, MCP, MCP_HEADER, SCREEN, SHELL, decode, encode,
+};
 use croffle_engine::nodes::{self, Hub, NodeInfo};
 use futures_util::{SinkExt, StreamExt};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -29,6 +31,9 @@ const WAIT: Duration = Duration::from_secs(15);
 const INVALID: u16 = 1007;
 const POLICY: u16 = 1008;
 const AGAIN: u16 = 1013;
+/// The bot whose chat the actions come from; it need not exist while the
+/// nodes are open to every bot.
+const BOT: i64 = 1;
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -216,6 +221,23 @@ async fn change(addr: SocketAddr, key: &str, target: &str, body: &str) -> (u16, 
     (response.status, response.body)
 }
 
+/// [`list`], or [`change`] with a `body`, as an app that knows the `mcp`
+/// scope.
+async fn aware(addr: SocketAddr, key: &str, target: &str, body: Option<&str>) -> Value {
+    let auth = format!("Authorization: Bearer {key}");
+    let headers = [
+        auth.as_str(),
+        "Content-Type: application/json",
+        "X-Croffle-Scopes: 31",
+    ];
+    let response = match body {
+        Some(body) => request_with_body(addr, "POST", target, &headers, body).await,
+        None => request(addr, "GET", target, &headers).await,
+    };
+    assert_eq!(response.status, 200, "{target}: {}", response.body);
+    serde_json::from_str(&response.body).expect("answer is JSON")
+}
+
 #[tokio::test]
 async fn pending_nodes_link_without_scopes_until_approved_in_the_app() {
     let (harness, hub) = start().await;
@@ -224,7 +246,7 @@ async fn pending_nodes_link_without_scopes_until_approved_in_the_app() {
     let node = pair(&pool, Kind::Node, 2).await;
 
     let pending = format!(
-        r#"[{{"id":{},"scopes":0,"effective":0,"online":false,"name":null,"hostname":null}}]"#,
+        r#"[{{"id":{},"scopes":0,"effective":0,"online":false,"name":null,"hostname":null,"bot_ids":null}}]"#,
         node.id
     );
     assert_eq!(list(addr, &device.key).await, (200, pending));
@@ -241,15 +263,16 @@ async fn pending_nodes_link_without_scopes_until_approved_in_the_app() {
             effective: 0,
             online: true,
             name: None,
-            hostname: None
+            hostname: None,
+            bot_ids: None
         }]
     );
     assert_eq!(
-        hub.execute(&pool, device.id, "/run echo hi").await,
+        hub.execute(&pool, device.id, BOT, "/run echo hi").await,
         Err(Fault::Unavailable)
     );
     assert_eq!(
-        hub.execute(&pool, device.id, &format!("/run@{} echo hi", node.id))
+        hub.execute(&pool, device.id, BOT, &format!("/run@{} echo hi", node.id))
             .await,
         Err(Fault::Forbidden)
     );
@@ -257,7 +280,7 @@ async fn pending_nodes_link_without_scopes_until_approved_in_the_app() {
     // Approval in the app closes the link so the node re-authenticates.
     let target = format!("/api/nodes/{}/scopes", node.id);
     let approved = format!(
-        r#"{{"id":{},"scopes":3,"effective":0,"online":true,"name":null,"hostname":null}}"#,
+        r#"{{"id":{},"scopes":3,"effective":0,"online":true,"name":null,"hostname":null,"bot_ids":null}}"#,
         node.id
     );
     assert_eq!(
@@ -272,7 +295,7 @@ async fn pending_nodes_link_without_scopes_until_approved_in_the_app() {
 
     let task = tokio::spawn({
         let (hub, pool) = (hub.clone(), pool.clone());
-        async move { hub.execute(&pool, device.id, "/run echo ok").await }
+        async move { hub.execute(&pool, device.id, BOT, "/run echo ok").await }
     });
     let (id, name, arguments) = link.task().await;
     assert_eq!(name, "shell");
@@ -282,12 +305,12 @@ async fn pending_nodes_link_without_scopes_until_approved_in_the_app() {
 
     // Granted, but not offered by the node.
     assert_eq!(
-        hub.execute(&pool, device.id, &format!("/read@{} a.txt", node.id))
+        hub.execute(&pool, device.id, BOT, &format!("/read@{} a.txt", node.id))
             .await,
         Err(Fault::Forbidden)
     );
     assert_eq!(
-        hub.execute(&pool, device.id, "/read a.txt").await,
+        hub.execute(&pool, device.id, BOT, "/read a.txt").await,
         Err(Fault::Unavailable)
     );
 
@@ -341,7 +364,7 @@ async fn tasks_relay_tool_results_and_failures() {
     for (text, tool, expected) in cases {
         let task = tokio::spawn({
             let (hub, pool, text) = (hub.clone(), pool.clone(), text.to_owned());
-            async move { hub.execute(&pool, device.id, &text).await }
+            async move { hub.execute(&pool, device.id, BOT, &text).await }
         });
         let (id, name, arguments) = link.task().await;
         assert_eq!((name.as_str(), &arguments), (tool, &expected));
@@ -357,13 +380,13 @@ async fn tasks_relay_tool_results_and_failures() {
         r#"/computer {"type":"move","pid":42,"window_id":7,"x":1,"y":2}"#,
     ] {
         assert_eq!(
-            hub.execute(&pool, device.id, bad).await,
+            hub.execute(&pool, device.id, BOT, bad).await,
             Err(Fault::Invalid),
             "{bad}"
         );
     }
     assert_eq!(
-        hub.execute(&pool, node.id, "/run ls").await,
+        hub.execute(&pool, node.id, BOT, "/run ls").await,
         Err(Fault::Forbidden),
         "a node cannot invoke actions"
     );
@@ -371,7 +394,7 @@ async fn tasks_relay_tool_results_and_failures() {
     // A malformed reply and a reply to another ID fail the task.
     let task = tokio::spawn({
         let (hub, pool) = (hub.clone(), pool.clone());
-        async move { hub.execute(&pool, device.id, "/run ls").await }
+        async move { hub.execute(&pool, device.id, BOT, "/run ls").await }
     });
     let (id, ..) = link.task().await;
     link.send(Frame {
@@ -386,7 +409,7 @@ async fn tasks_relay_tool_results_and_failures() {
     // A node that disconnects fails its tasks at once.
     let task = tokio::spawn({
         let (hub, pool) = (hub.clone(), pool.clone());
-        async move { hub.execute(&pool, device.id, "/run sleep 5").await }
+        async move { hub.execute(&pool, device.id, BOT, "/run sleep 5").await }
     });
     link.task().await;
     drop(link);
@@ -405,7 +428,7 @@ async fn tasks_relay_tool_results_and_failures() {
         .await
         .expect("revoke");
     assert_eq!(
-        hub.execute(&pool, device.id, "/run ls").await,
+        hub.execute(&pool, device.id, BOT, "/run ls").await,
         Err(Fault::Unauthorized)
     );
     harness.finish().await;
@@ -425,13 +448,13 @@ async fn several_nodes_need_a_selector_and_stay_isolated() {
     let (mut two, _) = Node::connect(addr, &second.key, SHELL).await;
 
     assert_eq!(
-        hub.execute(&pool, device.id, "/run ls").await,
+        hub.execute(&pool, device.id, BOT, "/run ls").await,
         Err(Fault::Conflict)
     );
 
     let task = tokio::spawn({
         let (hub, pool, text) = (hub.clone(), pool.clone(), format!("/run@{} ls", second.id));
-        async move { hub.execute(&pool, device.id, &text).await }
+        async move { hub.execute(&pool, device.id, BOT, &text).await }
     });
     let (id, ..) = two.task().await;
     // The other node cannot answer a task it was not sent.
@@ -457,7 +480,8 @@ async fn several_nodes_need_a_selector_and_stay_isolated() {
             effective: SHELL,
             online: true,
             name: None,
-            hostname: None
+            hostname: None,
+            bot_ids: None
         }]
     );
     harness.finish().await;
@@ -631,6 +655,62 @@ async fn node_links_record_the_latest_address_and_leave_with_revocation() {
     harness.finish().await;
 }
 
+/// A linked node needs a grant like any other, and its live link ends with
+/// the revocation of its device.
+#[tokio::test]
+async fn linked_nodes_start_pending_and_leave_with_their_device() {
+    let (harness, hub) = start().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let auth = Auth::new(pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let other = pair(&pool, Kind::Device, 2).await;
+    let token = auth
+        .invite_linked_node(device.id)
+        .await
+        .expect("invite the linked node");
+    let node = auth
+        .redeem(&token, Kind::Node, IpAddr::from([127, 0, 0, 3]))
+        .await
+        .expect("pair the linked node");
+
+    let (link, scopes) = Node::connect(addr, &node.key, FILES).await;
+    assert_eq!(scopes, 0);
+    assert_eq!(
+        hub.allowed(&pool, node.id, FILES).await,
+        Err(Fault::Forbidden)
+    );
+
+    // The device's grant reaches only the bots it names.
+    let bearer = format!("Authorization: Bearer {}", device.key);
+    let bots = request(addr, "GET", "/api/bots", &[&bearer]).await;
+    let bots: Value = serde_json::from_str(&bots.body).expect("JSON list");
+    let bot = bots[0]["id"].as_i64().expect("bot ID");
+    let target = format!("/api/nodes/{}/scopes", node.id);
+    let grant = json!({ "scopes": FILES, "bot_ids": [bot] }).to_string();
+    let (status, granted) = change(addr, &device.key, &target, &grant).await;
+    assert_eq!(status, 200, "{granted}");
+    let granted: Value = serde_json::from_str(&granted).expect("JSON node");
+    assert_eq!(granted["scopes"], FILES, "{granted}");
+    assert_eq!(granted["bot_ids"], json!([bot]), "{granted}");
+    link.closed(AGAIN).await;
+    let (link, scopes) = Node::connect(addr, &node.key, FILES).await;
+    assert_eq!(scopes, FILES);
+
+    auth.revoke(device.id).await.expect("revoke the device");
+    link.closed(POLICY).await;
+    assert_eq!(
+        hub.allowed(&pool, node.id, FILES).await,
+        Err(Fault::Invalid)
+    );
+    assert_eq!(list(addr, &other.key).await, (200, "[]".to_owned()));
+    let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.node_grants")
+        .fetch_one(&pool)
+        .await
+        .expect("count grants");
+    assert_eq!(grants, 0);
+    harness.finish().await;
+}
+
 /// The name and host name of the only listed node.
 async fn names(hub: &Hub, pool: &PgPool) -> (Option<String>, Option<String>) {
     let mut nodes = hub.nodes(pool).await.expect("list nodes");
@@ -653,6 +733,7 @@ async fn nodes_report_their_host_name_and_keep_the_users_name() {
         .await
         .expect("upgrade accepted");
     assert!(response.headers().contains_key(HOSTNAME_HEADER));
+    assert!(response.headers().contains_key(MCP_HEADER));
     assert_eq!(names(&hub, &pool).await, (None, None));
     let (first, _) = Node(ws)
         .authenticate_as(&node.key, SHELL, "studio-mac.local")
@@ -661,7 +742,7 @@ async fn nodes_report_their_host_name_and_keep_the_users_name() {
 
     // A name is trimmed, needs no reconnect, and leaves the rest alone.
     let named = format!(
-        r#"{{"id":{},"scopes":0,"effective":0,"online":true,"name":"거실 맥","hostname":"studio-mac.local"}}"#,
+        r#"{{"id":{},"scopes":0,"effective":0,"online":true,"name":"거실 맥","hostname":"studio-mac.local","bot_ids":null}}"#,
         node.id
     );
     assert_eq!(
@@ -730,6 +811,76 @@ async fn nodes_report_their_host_name_and_keep_the_users_name() {
     harness.finish().await;
 }
 
+/// The `mcp` scope comes with no other grant, reaches only nodes that offer
+/// it, and stays out of sight of apps that do not know it.
+#[tokio::test]
+async fn mcp_is_granted_apart_and_hidden_from_older_apps() {
+    let (harness, _hub) = start().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let node = pair(&pool, Kind::Node, 2).await;
+    let scopes = format!("/api/nodes/{}/scopes", node.id);
+    let name = format!("/api/nodes/{}/name", node.id);
+
+    // Every other scope does not include it.
+    nodes::grant(&pool, node.id, ALL & !MCP)
+        .await
+        .expect("grant");
+    let (link, ready) = Node::connect(addr, &node.key, ALL).await;
+    assert_eq!(ready, ALL & !MCP);
+    let granted = aware(addr, &device.key, &scopes, Some(r#"{"scopes":17}"#)).await;
+    assert_eq!(granted["scopes"], SHELL | MCP);
+    assert_eq!(granted["supported"], ALL);
+    link.closed(AGAIN).await;
+
+    // A node that does not offer it never hears of it.
+    let (link, ready) = Node::connect(addr, &node.key, SHELL | FILES).await;
+    assert_eq!(ready, SHELL);
+    let listed = aware(addr, &device.key, "/api/nodes", None).await;
+    assert_eq!(listed[0]["scopes"], SHELL | MCP);
+    assert_eq!(listed[0]["effective"], SHELL);
+    assert_eq!(listed[0]["supported"], ALL);
+
+    // An older app sees neither the scope nor `supported`.
+    let older = |scopes: u32, effective: u32, online: bool| {
+        format!(
+            r#"{{"id":{},"scopes":{scopes},"effective":{effective},"online":{online},"name":null,"hostname":null,"bot_ids":null}}"#,
+            node.id
+        )
+    };
+    assert_eq!(
+        list(addr, &device.key).await,
+        (200, format!("[{}]", older(SHELL, SHELL, true)))
+    );
+    assert_eq!(
+        change(addr, &device.key, &name, r#"{"name":null}"#).await,
+        (200, older(SHELL, SHELL, true))
+    );
+    let renamed = aware(addr, &device.key, &name, Some(r#"{"name":null}"#)).await;
+    assert_eq!(renamed["scopes"], SHELL | MCP);
+    assert_eq!(renamed["supported"], ALL);
+
+    // It cannot withdraw by accident what it does not show; an app that
+    // shows it can, and so does withdrawing everything.
+    assert_eq!(
+        change(addr, &device.key, &scopes, r#"{"scopes":3}"#).await,
+        (200, older(SHELL | FILES, SHELL, true))
+    );
+    link.closed(AGAIN).await;
+    let stored = async || aware(addr, &device.key, "/api/nodes", None).await[0]["scopes"].clone();
+    assert_eq!(stored().await, SHELL | FILES | MCP);
+    aware(addr, &device.key, &scopes, Some(r#"{"scopes":3}"#)).await;
+    assert_eq!(stored().await, SHELL | FILES);
+    aware(addr, &device.key, &scopes, Some(r#"{"scopes":16}"#)).await;
+    assert_eq!(stored().await, MCP);
+    assert_eq!(
+        change(addr, &device.key, &scopes, r#"{"scopes":0}"#).await,
+        (200, older(0, 0, false))
+    );
+    assert_eq!(stored().await, 0);
+    harness.finish().await;
+}
+
 #[tokio::test]
 async fn grants_and_links_refuse_bad_input() {
     let (harness, _hub) = start().await;
@@ -737,7 +888,12 @@ async fn grants_and_links_refuse_bad_input() {
     let device = pair(&pool, Kind::Device, 1).await;
     let node = pair(&pool, Kind::Node, 2).await;
 
-    for (node_id, scopes) in [(node.id, 16), (device.id, 1), (node.id + 100, 1), (0, 1)] {
+    for (node_id, scopes) in [
+        (node.id, ALL + 1),
+        (device.id, 1),
+        (node.id + 100, 1),
+        (0, 1),
+    ] {
         assert_eq!(
             nodes::grant(&pool, node_id, scopes).await,
             Err(Fault::Invalid)
@@ -745,7 +901,7 @@ async fn grants_and_links_refuse_bad_input() {
     }
     let target = format!("/api/nodes/{}/scopes", node.id);
     for (key, target, body, status) in [
-        (&device.key, target.as_str(), r#"{"scopes":16}"#, 400),
+        (&device.key, target.as_str(), r#"{"scopes":32}"#, 400),
         (&device.key, target.as_str(), r#"{"scopes":-1}"#, 400),
         (&device.key, target.as_str(), r#"{"scopes":1,"x":1}"#, 400),
         (
@@ -769,7 +925,7 @@ async fn grants_and_links_refuse_bad_input() {
         );
     }
     let pending = format!(
-        r#"[{{"id":{},"scopes":0,"effective":0,"online":false,"name":null,"hostname":null}}]"#,
+        r#"[{{"id":{},"scopes":0,"effective":0,"online":false,"name":null,"hostname":null,"bot_ids":null}}]"#,
         node.id
     );
     assert_eq!(list(addr, &device.key).await, (200, pending));
@@ -807,6 +963,189 @@ async fn grants_and_links_refuse_bad_input() {
     match connect_async(browser).await {
         Err(WsError::Http(response)) => assert_eq!(response.status().as_u16(), 403),
         other => panic!("expected a refused handshake, got {:?}", other.map(drop)),
+    }
+    harness.finish().await;
+}
+
+/// Adds `count` bots; answers their IDs in ascending order.
+async fn add_bots(pool: &PgPool, device: i64, count: i32) -> Vec<i64> {
+    let mut bots: Vec<i64> = sqlx::query_scalar(
+        "INSERT INTO croffle.bots (name, created_by) \
+         SELECT 'bot ' || n, $1 FROM generate_series(1, $2) n RETURNING id",
+    )
+    .bind(device)
+    .bind(count)
+    .fetch_all(pool)
+    .await
+    .expect("add bots");
+    bots.sort_unstable();
+    bots
+}
+
+/// A node serves every bot (`null`) until a device lists some. The list is
+/// saved with the scopes or not at all, belongs to its node alone, and
+/// outlives every change that does not name it.
+#[tokio::test]
+async fn a_nodes_bots_are_saved_with_its_scopes_and_kept_when_left_out() {
+    let (harness, _hub) = start().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let node = pair(&pool, Kind::Node, 2).await;
+    let pending = pair(&pool, Kind::Node, 3).await;
+    // One more than a node may list.
+    let bots = add_bots(&pool, device.id, 129).await;
+    let target = format!("/api/nodes/{}/scopes", node.id);
+    let save = async |body: Value| {
+        let answer = aware(addr, &device.key, &target, Some(&body.to_string())).await;
+        (answer["scopes"].clone(), answer["bot_ids"].clone())
+    };
+    // Scopes and bots of both nodes; a missing `bot_ids` is no `null`.
+    let stored = async || {
+        let nodes = aware(addr, &device.key, "/api/nodes", None).await;
+        [0usize, 1].map(|index| {
+            let node = nodes[index].as_object().expect("a node");
+            (node["scopes"].clone(), node["bot_ids"].clone())
+        })
+    };
+    let untouched = (json!(0), Value::Null);
+
+    // A grant that names no bots, such as every one from before, is for all.
+    nodes::grant(&pool, node.id, SHELL).await.expect("grant");
+    assert_eq!(
+        stored().await,
+        [(json!(SHELL), Value::Null), untouched.clone()]
+    );
+
+    let chosen = json!([bots[0], bots[2]]);
+    assert_eq!(
+        save(json!({ "scopes": SHELL | MCP, "bot_ids": [bots[2], bots[0]] })).await,
+        (json!(SHELL | MCP), chosen.clone())
+    );
+
+    // Neither other scopes, withdrawing them, an older app, the operator's
+    // command, nor a new name touches the list.
+    for scopes in [FILES, 0, SHELL] {
+        assert_eq!(
+            save(json!({ "scopes": scopes })).await,
+            (json!(scopes), chosen.clone())
+        );
+    }
+    // An app that names no scopes it knows still reads the list.
+    let (status, answer) = change(addr, &device.key, &target, r#"{"scopes":3}"#).await;
+    assert_eq!(status, 200);
+    let answer: Value = serde_json::from_str(&answer).expect("answer is JSON");
+    assert_eq!(answer["bot_ids"], chosen);
+    let (status, listed) = list(addr, &device.key).await;
+    assert_eq!(status, 200);
+    let listed: Value = serde_json::from_str(&listed).expect("answer is JSON");
+    assert_eq!(listed[0]["bot_ids"], chosen);
+    assert_eq!(listed[1].get("bot_ids"), Some(&Value::Null));
+    nodes::grant(&pool, node.id, SCREEN).await.expect("grant");
+    let name = format!("/api/nodes/{}/name", node.id);
+    let named = aware(addr, &device.key, &name, Some(r#"{"name":"Studio"}"#)).await;
+    assert_eq!(named["bot_ids"], chosen);
+    let kept = [(json!(SCREEN), chosen), untouched.clone()];
+    assert_eq!(stored().await, kept);
+
+    // A refused list leaves the scopes beside it unwritten too.
+    let of_pending = format!("/api/nodes/{}/scopes", pending.id);
+    for bad in [
+        json!([bots[0], bots[0]]),
+        json!([bots[0], 0]),
+        json!([-1]),
+        json!([bots[0], bots[128] + 1000]),
+        json!(bots),
+        json!([bots[0].to_string()]),
+        json!([null]),
+        json!(bots[0]),
+    ] {
+        let body = json!({ "scopes": SHELL, "bot_ids": bad }).to_string();
+        for target in [&target, &of_pending] {
+            assert_eq!(
+                change(addr, &device.key, target, &body).await.0,
+                400,
+                "{target} {body}"
+            );
+        }
+    }
+    let good = json!({ "scopes": 32, "bot_ids": [bots[1]] }).to_string();
+    assert_eq!(change(addr, &device.key, &target, &good).await.0, 400);
+    assert_eq!(stored().await, kept);
+
+    // The longest list fits; none and every bot are different answers.
+    for list in [json!(bots[..128]), json!([]), Value::Null] {
+        assert_eq!(
+            save(json!({ "scopes": SHELL, "bot_ids": list })).await,
+            (json!(SHELL), list.clone())
+        );
+        assert_eq!(
+            stored().await,
+            [(json!(SHELL), list), untouched.clone()],
+            "the other node keeps its own"
+        );
+    }
+    harness.finish().await;
+}
+
+/// A typed action runs as the bot of its chat: the nodes of other bots
+/// neither take it nor make its choice ambiguous. A new list applies to the
+/// next action over the same link, and never to the device's own access.
+#[tokio::test]
+async fn typed_actions_reach_only_the_nodes_of_their_bot() {
+    let (harness, hub) = start().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let first = pair(&pool, Kind::Node, 2).await;
+    let second = pair(&pool, Kind::Node, 3).await;
+    let bots = add_bots(&pool, device.id, 2).await;
+    for node in [&first, &second] {
+        nodes::grant(&pool, node.id, SHELL).await.expect("grant");
+    }
+    let (mut one, _) = Node::connect(addr, &first.key, SHELL).await;
+    let (mut two, _) = Node::connect(addr, &second.key, SHELL).await;
+    let assign = async |node: i64, bots: Value| {
+        let target = format!("/api/nodes/{node}/scopes");
+        let body = json!({ "scopes": SHELL, "bot_ids": bots }).to_string();
+        aware(addr, &device.key, &target, Some(&body)).await;
+    };
+    let run = async |bot: i64, text: &str| hub.execute(&pool, device.id, bot, text).await;
+
+    assign(first.id, json!([bots[0]])).await;
+    assign(second.id, json!([bots[1]])).await;
+    for (bot, link, foreign) in [
+        (bots[0], &mut one, second.id),
+        (bots[1], &mut two, first.id),
+    ] {
+        assert_eq!(
+            run(bot, &format!("/run@{foreign} echo foreign")).await,
+            Err(Fault::Forbidden)
+        );
+        let (answer, ()) = tokio::join!(run(bot, "/run echo own"), async {
+            // The first task of this link: nothing foreign came before.
+            let (id, _, arguments) = link.task().await;
+            assert_eq!(arguments, json!({ "command": "echo own" }));
+            link.answer(id, "own", false).await;
+        });
+        assert_eq!(answer, Ok("own".to_owned()));
+    }
+
+    // Only nodes the bot may use count towards a conflict.
+    assign(second.id, Value::Null).await;
+    assert_eq!(run(bots[0], "/run ls").await, Err(Fault::Conflict));
+    let (answer, ()) = tokio::join!(run(bots[1], "/run echo only"), async {
+        let (id, _, arguments) = two.task().await;
+        assert_eq!(arguments, json!({ "command": "echo only" }));
+        two.answer(id, "only", false).await;
+    });
+    assert_eq!(answer, Ok("only".to_owned()));
+
+    // Without any node left the action is refused, not sent elsewhere.
+    for node in [&first, &second] {
+        assign(node.id, json!([])).await;
+        assert_eq!(hub.allowed(&pool, node.id, SHELL).await, Ok(()));
+    }
+    for bot in bots {
+        assert_eq!(run(bot, "/run ls").await, Err(Fault::Unavailable));
     }
     harness.finish().await;
 }

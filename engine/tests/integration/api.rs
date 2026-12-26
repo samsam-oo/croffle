@@ -324,7 +324,12 @@ async fn node_routes_are_guarded() {
         .await
         .assert_json(405, not_allowed);
 
-    for target in ["/api/nodes", "/api/nodes/1/screen"] {
+    for target in [
+        "/api/nodes",
+        "/api/nodes/1/screen",
+        "/api/browser/1",
+        "/api/sessions/1/screenshots",
+    ] {
         support::request(addr, "GET", &format!("{target}?x=1"), &[])
             .await
             .assert_json(400, invalid);
@@ -1072,5 +1077,244 @@ async fn node_invites_need_an_active_device_and_are_bounded() {
     .assert_json(401, unauthorized);
     let response = post(addr, "/api/pair", &[JSON], &pair_body(&fresh, Kind::Node)).await;
     assert_eq!(response.status, 200, "{response:?}");
+    harness.finish().await;
+}
+
+const LINKED: &str = "/api/nodes/linked";
+
+/// `GET /api/nodes/linked` as `key`, expecting `device` with `node`.
+async fn assert_linked(addr: SocketAddr, key: &str, device: i64, node: Option<i64>) {
+    let node = node.map_or_else(|| "null".to_owned(), |node| node.to_string());
+    support::request(addr, "GET", LINKED, &[&bearer(key)])
+        .await
+        .assert_json(
+            200,
+            &format!(r#"{{"device_id":{device},"node_id":{node}}}"#),
+        );
+}
+
+async fn invite_linked(addr: SocketAddr, key: &str) -> RawResponse {
+    post(addr, LINKED, &[JSON, &bearer(key)], "{}").await
+}
+
+/// Mints a linked node token as `key`, expected to succeed.
+async fn linked_token(addr: SocketAddr, key: &str) -> String {
+    let response = invite_linked(addr, key).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    let body = parse(&response);
+    let token = body["token"].as_str().expect("string token").to_owned();
+    response.assert_json(200, &format!(r#"{{"token":"{token}"}}"#));
+    token
+}
+
+async fn redeem_node(addr: SocketAddr, token: &str) -> RawResponse {
+    post(addr, "/api/pair", &[JSON], &pair_body(token, Kind::Node)).await
+}
+
+/// Pairs a node with `token`, expected to succeed.
+async fn paired_node(addr: SocketAddr, token: &str) -> (i64, String) {
+    let response = redeem_node(addr, token).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    let body = parse(&response);
+    assert_eq!(body["kind"], "node", "{body}");
+    (
+        body["id"].as_i64().expect("numeric id"),
+        body["key"].as_str().expect("string key").to_owned(),
+    )
+}
+
+/// The ID and `linked_device_id` of every listed device and node, `None`
+/// where the field is left out.
+async fn links(addr: SocketAddr, key: &str) -> Vec<(i64, Option<Value>)> {
+    listing(addr, key)
+        .await
+        .as_array()
+        .expect("device array")
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_i64().expect("numeric id"),
+                row.get("linked_device_id").cloned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_device_pairs_only_one_linked_node() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let unauthorized = r#"{"error":"unauthorized"}"#;
+    let (first_id, first) = pair(&harness, Kind::Device).await;
+    let (second_id, second) = pair(&harness, Kind::Device).await;
+    let (plain_id, _) = pair(&harness, Kind::Node).await;
+    assert_linked(addr, &first, first_id, None).await;
+
+    // The token pairs a node only, and once; a refused kind leaves it.
+    let token = linked_token(addr, &first).await;
+    post(addr, "/api/pair", &[JSON], &pair_body(&token, Kind::Device))
+        .await
+        .assert_json(401, unauthorized);
+    assert_linked(addr, &first, first_id, None).await;
+    let (node_id, _) = paired_node(addr, &token).await;
+    redeem_node(addr, &token)
+        .await
+        .assert_json(401, unauthorized);
+
+    // It belongs to the device that asked, which cannot get a second one.
+    assert_linked(addr, &first, first_id, Some(node_id)).await;
+    assert_linked(addr, &second, second_id, None).await;
+    invite_linked(addr, &first)
+        .await
+        .assert_json(409, r#"{"error":"conflict"}"#);
+    linked_token(addr, &second).await;
+    assert_eq!(
+        links(addr, &second).await,
+        [
+            (first_id, None),
+            (second_id, None),
+            (plain_id, None),
+            (node_id, Some(Value::from(first_id)))
+        ]
+    );
+    harness.finish().await;
+}
+
+/// An older or expired invite pairs nothing, also after the linked node was
+/// removed, and removing the node leaves its device paired.
+#[tokio::test]
+async fn old_linked_node_invites_never_pair_again() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let unauthorized = r#"{"error":"unauthorized"}"#;
+    let (device_id, device) = pair(&harness, Kind::Device).await;
+    let (_, other) = pair(&harness, Kind::Device).await;
+
+    let replaced = linked_token(addr, &device).await;
+    let used = linked_token(addr, &device).await;
+    redeem_node(addr, &replaced)
+        .await
+        .assert_json(401, unauthorized);
+    let (node_id, _) = paired_node(addr, &used).await;
+    revoked(addr, &other, node_id).await;
+    assert_linked(addr, &device, device_id, None).await;
+    for token in [&replaced, &used] {
+        redeem_node(addr, token)
+            .await
+            .assert_json(401, unauthorized);
+    }
+
+    let expired = linked_token(addr, &device).await;
+    sqlx::query("UPDATE croffle.linked_node_invites SET expires_at = now() - interval '1 second'")
+        .execute(&harness.pool)
+        .await
+        .expect("expire the invite");
+    redeem_node(addr, &expired)
+        .await
+        .assert_json(401, unauthorized);
+    assert_linked(addr, &device, device_id, None).await;
+
+    let (again, _) = paired_node(addr, &linked_token(addr, &device).await).await;
+    assert_ne!(again, node_id);
+    assert_linked(addr, &device, device_id, Some(again)).await;
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn revoking_a_device_revokes_its_linked_node_and_invite() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let unauthorized = r#"{"error":"unauthorized"}"#;
+    let (linked_id, linked) = pair(&harness, Kind::Device).await;
+    let (inviting_id, inviting) = pair(&harness, Kind::Device).await;
+    let (other_id, other) = pair(&harness, Kind::Device).await;
+    let (plain_id, _) = pair(&harness, Kind::Node).await;
+    let (node_id, node) = paired_node(addr, &linked_token(addr, &linked).await).await;
+    let pending = linked_token(addr, &inviting).await;
+    devices(addr, &node)
+        .await
+        .assert_json(403, r#"{"error":"forbidden"}"#);
+
+    revoked(addr, &other, linked_id).await;
+    devices(addr, &node).await.assert_json(401, unauthorized);
+    // The node is known as removed, like one revoked by itself.
+    revoked(addr, &other, node_id).await;
+
+    revoked(addr, &other, inviting_id).await;
+    redeem_node(addr, &pending)
+        .await
+        .assert_json(401, unauthorized);
+    assert_eq!(
+        identities(&listing(addr, &other).await),
+        [(other_id, "device"), (plain_id, "node")]
+    );
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn linked_node_routes_are_strict_and_need_an_active_device() {
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let invalid = r#"{"error":"invalid"}"#;
+    let forbidden = r#"{"error":"forbidden"}"#;
+    let unauthorized = r#"{"error":"unauthorized"}"#;
+    let (device_id, device) = pair(&harness, Kind::Device).await;
+    let (other_id, other) = pair(&harness, Kind::Device).await;
+    let (_, plain) = pair(&harness, Kind::Node).await;
+    let (_, linked) = paired_node(addr, &linked_token(addr, &other).await).await;
+
+    // Nodes, linked ones included, and unknown or revoked keys get nothing.
+    for (key, status, expected) in [
+        (&plain, 403, forbidden),
+        (&linked, 403, forbidden),
+        (&"0".repeat(64), 401, unauthorized),
+    ] {
+        support::request(addr, "GET", LINKED, &[&bearer(key)])
+            .await
+            .assert_json(status, expected);
+        invite_linked(addr, key).await.assert_json(status, expected);
+    }
+    revoked(addr, &device, other_id).await;
+    support::request(addr, "GET", LINKED, &[&bearer(&other)])
+        .await
+        .assert_json(401, unauthorized);
+    invite_linked(addr, &other)
+        .await
+        .assert_json(401, unauthorized);
+
+    // Browsers from other origins and URL parameters are refused, and no
+    // body names a device.
+    let auth = bearer(&device);
+    let cross = "Origin: https://attacker.example.com";
+    support::request(addr, "GET", LINKED, &[&auth, cross])
+        .await
+        .assert_json(403, forbidden);
+    post(addr, LINKED, &[JSON, &auth, cross], "{}")
+        .await
+        .assert_json(403, forbidden);
+    support::request(addr, "GET", &format!("{LINKED}?device_id=1"), &[&auth])
+        .await
+        .assert_json(400, invalid);
+    post(addr, LINKED, &[&auth], "{}")
+        .await
+        .assert_json(415, r#"{"error":"unsupported_media_type"}"#);
+    let named = format!(r#"{{"device_id":{device_id}}}"#);
+    for body in ["", "[]", "null", "{} {}", named.as_str()] {
+        post(addr, LINKED, &[JSON, &auth], body)
+            .await
+            .assert_json(400, invalid);
+    }
+    let invites: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.linked_node_invites")
+        .fetch_one(&harness.pool)
+        .await
+        .expect("count linked node invites");
+    assert_eq!(invites, 0);
+
+    // Ordinary invites and linked ones do not use up each other's limit.
+    linked_token(addr, &device).await;
+    for _ in 0..croffle_engine::auth::MAX_NODE_INVITES {
+        node_token(addr, &device).await;
+    }
+    linked_token(addr, &device).await;
     harness.finish().await;
 }

@@ -10,14 +10,28 @@
 //!   never mints device tokens; while
 //!   [`MAX_NODE_INVITES`](crate::auth::MAX_NODE_INVITES) node tokens are
 //!   unexpired it is `limited`.
+//! - `GET /api/nodes/linked` answers the calling device and its linked node,
+//!   the node of its own computer, as `{"device_id":n,"node_id":n|null}`.
+//! - `POST /api/nodes/linked` `{}` mints a single-use token, valid for five
+//!   minutes, that pairs the calling device's linked node through
+//!   `POST /api/pair` as kind `node`, and answers
+//!   `{"token":"<pairing token>"}`. The device's earlier such token stops
+//!   working. It is `conflict` while the device has a linked node. The new
+//!   node starts pending like any other.
 //! - `GET /api/bots` lists the shared roster (bootstrapping the default bot
 //!   once) as `[{"id":n,"name":"…","session_id":n}]`.
-//! - `POST /api/bots` `{"name":"…"}` adds a bot with a session and answers
-//!   `201 {"session_id":n}`.
+//! - `POST /api/bots` `{"name":"…","ai":{"account_id":n,"model":"…"}}` adds
+//!   a bot with a session and answers `201 {"session_id":n}`. `ai` is
+//!   optional, never `null`: without it the bot follows the engine's
+//!   default AI; with it the bot is stored together with that account and
+//!   model as its only AI step (an empty model is the CLI's default), of
+//!   the account's provider. An unknown account or a malformed model is
+//!   `invalid` and an account not signed in is `conflict`; neither adds a
+//!   bot.
 //! - `GET /api/devices` lists every active device and node, oldest first,
 //!   as `[{"id":n,"kind":"device"|"node","paired_at":ms,
 //!   "last_ip":"…"|null,"client":"…"|null,"last_connected_at":ms|null,
-//!   "name":"…"|null,"hostname":"…"|null}]`,
+//!   "name":"…"|null,"hostname":"…"|null,"linked_device_id"?:n}]`,
 //!   never with key material. Times are Unix milliseconds. `last_ip` is
 //!   the admitted client address of the last authenticated `/ws` (device)
 //!   or `/node` (node) connection, or of the pairing before the first
@@ -25,29 +39,32 @@
 //!   (see [`crate::user_agent`]), for devices only; both are `null` for
 //!   rows paired before they were kept. `name` and `hostname` are a node's
 //!   names as in [`crate::nodes`], always `null` for devices.
+//!   `linked_device_id` is the device a linked node belongs to, left out
+//!   for every other row.
 //! - `POST /api/devices/{id}/revoke` `{}` revokes a device or node (the
 //!   caller itself included), deleting it from the list and the database,
-//!   and answers `{"id":n}`. Repeating it answers the same; an ID that was
-//!   never paired is `invalid`. Live connections of the revoked key close
-//!   at their next check.
+//!   a device together with its linked node, and answers `{"id":n}`.
+//!   Repeating it answers the same; an ID that was never paired is
+//!   `invalid`. Live connections of a revoked key close at their next
+//!   check.
 //! - `POST /api/chat/history` `{"session_id":n,"before":n}` or
 //!   `{"session_id":n,"after":n}` pages through one session's events,
 //!   which a fresh `/ws` replay leaves out beyond its newest ones. It
 //!   answers `{"events":[{"cursor":n,"actor_id":n,"kind":"…","bot_id":n,
-//!   "session_id":n,"approval_id":n,"text":"…","created_at_ms":ms}],
-//!   "more":bool}` with up to 40 of the session's events with a cursor
-//!   below `before` (positive) or above `after` (not negative), the ones
-//!   closest to it, oldest first;
+//!   "session_id":n,"approval_id":n,"text":"…","created_at_ms":ms,
+//!   "image_count":n}],"more":bool}` with up to 40 of the session's events
+//!   with a cursor below `before` (positive) or above `after` (not
+//!   negative), the ones closest to it, oldest first;
 //!   `more` tells whether the session has further events in that
 //!   direction. `created_at_ms` is when the engine stored the event, in
 //!   Unix milliseconds, or 0 when unknown (events stored before the time
-//!   was kept). Exactly one of `before` and `after` is given; an unknown
-//!   session is `invalid`.
+//!   was kept). `image_count` is how many images the event has. Exactly one
+//!   of `before` and `after` is given; an unknown session is `invalid`.
 //!
 //! The node routes in [`crate::nodes`] reuse `device`, `read_json`, and
 //! `respond` from here.
 //!
-//! The bot, device, chat history, and node invite routes need
+//! The bot, device, chat history, node invite, and linked node routes need
 //! `Authorization: Bearer <key>` of an active device; node keys are
 //! refused. Request bodies must be
 //! `application/json`, at most
@@ -62,10 +79,12 @@ use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use croffle_proto::v1;
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{DeserializeOwned, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::Fault;
+use crate::ai::data::BotModel;
 use crate::auth::{Contact, DeviceInfo, Kind};
 use crate::events::Bound;
 use crate::http::{self, AppState, MAX_JSON_BYTES};
@@ -90,6 +109,28 @@ struct Paired<'a> {
 #[serde(deny_unknown_fields)]
 struct CreateBot {
     name: String,
+    #[serde(default, deserialize_with = "bot_model")]
+    ai: Option<BotModel>,
+}
+
+/// A given [`BotModel`], only from a JSON object: `null` is no way to leave
+/// it out, and a derived struct alone would also deserialize from an array.
+pub(crate) fn bot_model<'de, D: Deserializer<'de>>(de: D) -> Result<Option<BotModel>, D::Error> {
+    struct Object;
+
+    impl<'de> Visitor<'de> for Object {
+        type Value = BotModel;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<BotModel, A::Error> {
+            BotModel::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+
+    de.deserialize_map(Object).map(Some)
 }
 
 #[derive(Serialize)]
@@ -135,6 +176,7 @@ struct HistoryEvent {
     approval_id: i64,
     text: String,
     created_at_ms: i64,
+    image_count: u32,
 }
 
 impl From<v1::Event> for HistoryEvent {
@@ -148,12 +190,13 @@ impl From<v1::Event> for HistoryEvent {
             approval_id: event.approval_id,
             text: event.text,
             created_at_ms: event.created_at_ms,
+            image_count: event.image_count,
         }
     }
 }
 
-/// The only accepted body of `POST /api/devices/{id}/revoke` and
-/// `POST /api/nodes/pair`.
+/// The only accepted body of `POST /api/devices/{id}/revoke`,
+/// `POST /api/nodes/pair`, and `POST /api/nodes/linked`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
@@ -161,6 +204,13 @@ struct Empty {}
 #[derive(Serialize)]
 struct Invite {
     token: String,
+}
+
+/// Answer of `GET /api/nodes/linked`.
+#[derive(Serialize)]
+struct Linked {
+    device_id: i64,
+    node_id: Option<i64>,
 }
 
 /// Answer of `POST /api/devices/{id}/revoke`.
@@ -180,6 +230,8 @@ struct Listed {
     last_connected_at: Option<i64>,
     name: Option<String>,
     hostname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    linked_device_id: Option<i64>,
 }
 
 impl From<DeviceInfo> for Listed {
@@ -193,6 +245,7 @@ impl From<DeviceInfo> for Listed {
             last_connected_at: device.last_connected_at,
             name: device.name,
             hostname: device.hostname,
+            linked_device_id: device.linked_device_id,
         }
     }
 }
@@ -239,6 +292,37 @@ pub(crate) async fn pair_node(State(state): State<AppState>, request: Request) -
     }
 }
 
+/// `GET /api/nodes/linked`.
+pub(crate) async fn linked_node(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let device_id = match device(&state, &headers).await {
+        Ok(device) => device,
+        Err(fault) => return http::fault(fault),
+    };
+    match state.auth.linked_node(device_id).await {
+        Ok(node_id) => respond(StatusCode::OK, &Linked { device_id, node_id }),
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// `POST /api/nodes/linked`.
+pub(crate) async fn invite_linked_node(
+    State(state): State<AppState>,
+    request: Request,
+) -> Response {
+    let device = match device(&state, request.headers()).await {
+        Ok(device) => device,
+        Err(fault) => return http::fault(fault),
+    };
+    let Empty {} = match read_json(request).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    match state.auth.invite_linked_node(device).await {
+        Ok(token) => respond(StatusCode::OK, &Invite { token }),
+        Err(fault) => http::fault(fault),
+    }
+}
+
 /// `GET /api/bots`.
 pub(crate) async fn bots(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let listed = async {
@@ -262,7 +346,7 @@ pub(crate) async fn create_bot(State(state): State<AppState>, request: Request) 
         Ok(body) => body,
         Err(response) => return response,
     };
-    match state.chat.create(device, &body.name).await {
+    match state.chat.create_with(device, &body.name, body.ai).await {
         Ok(session_id) => respond(StatusCode::CREATED, &Created { session_id }),
         Err(fault) => http::fault(fault),
     }

@@ -32,6 +32,8 @@
   `shell,files,screen`; and in item 2, where the macOS install line
   starts with `MACOSX_DEPLOYMENT_TARGET=14.0`. The rest of this ADR
   stands.
+- Amended in part by: [0102](0102-stdio-commands-entered-in-the-app.md)
+  (proposed), only item 4: the default scopes also include `mcp`.
 - Amended in part by: [0069](0069-cua-driver-bundled-with-the-macos-node.md)
   (proposed), only item 2 on macOS: with "Let AI see and control this
   Mac" chosen the install step is `bash node/install-macos.sh`, which

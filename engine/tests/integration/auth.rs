@@ -267,6 +267,7 @@ async fn pairing_and_connections_record_contact_details() {
             last_connected_at: None,
             name: None,
             hostname: None,
+            linked_device_id: None,
         }
     );
     assert!((start..=paired).contains(&second.paired_at), "{second:?}");
@@ -281,6 +282,7 @@ async fn pairing_and_connections_record_contact_details() {
             last_connected_at: None,
             name: None,
             hostname: None,
+            linked_device_id: None,
         }
     );
 
@@ -624,7 +626,7 @@ async fn revocation_deletes_the_row_and_keeps_history() {
         .append(device.id, message("hello"))
         .await
         .expect("append an event");
-    hub.set_scopes(&s.pool, device.id, node.id, SHELL)
+    hub.set_scopes(&s.pool, device.id, node.id, SHELL, 0, None)
         .await
         .expect("grant from the app");
 
@@ -662,6 +664,78 @@ async fn revocation_deletes_the_row_and_keeps_history() {
     );
     assert_eq!(s.listed().await, [(other.id, Kind::Device)]);
     assert_eq!(actors(&s.pool).await, [device.id, other.id, node.id]);
+    s.finish().await;
+}
+
+/// Setups of one device that run at once end with one linked node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_setups_leave_one_linked_node() {
+    let s = Setup::start().await;
+    let device = s.pair(Kind::Device).await;
+
+    let tasks: Vec<_> = (0..8)
+        .map(|host| {
+            let auth = s.auth.clone();
+            tokio::spawn(async move {
+                match auth.invite_linked_node(device.id).await {
+                    Ok(token) => auth.redeem(&token, Kind::Node, v4(host)).await,
+                    Err(fault) => Err(fault),
+                }
+            })
+        })
+        .collect();
+    let mut nodes = Vec::new();
+    for task in tasks {
+        match task.await.expect("task finished") {
+            Ok(node) => nodes.push(node.id),
+            // Linked already, or its invite was replaced by a later one.
+            Err(fault) => assert!(
+                matches!(fault, Fault::Conflict | Fault::Unauthorized),
+                "{fault:?}"
+            ),
+        }
+    }
+    assert_eq!(nodes.len(), 1, "{nodes:?}");
+    assert_eq!(s.auth.linked_node(device.id).await, Ok(Some(nodes[0])));
+    assert_eq!(
+        s.listed().await,
+        [(device.id, Kind::Device), (nodes[0], Kind::Node)]
+    );
+    assert_eq!(
+        s.auth.invite_linked_node(device.id).await,
+        Err(Fault::Conflict)
+    );
+    s.finish().await;
+}
+
+/// A device revoked while its linked node pairs never leaves that node
+/// behind, whichever comes first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revoked_device_leaves_no_linked_node_behind() {
+    let s = Setup::start().await;
+    for host in 0..8 {
+        let token = s.auth.issue(Kind::Device).await.expect("issue token");
+        let device = s
+            .auth
+            .redeem(&token, Kind::Device, v4(host))
+            .await
+            .expect("redeem token");
+        let invite = s
+            .auth
+            .invite_linked_node(device.id)
+            .await
+            .expect("invite the linked node");
+        let pairing = tokio::spawn({
+            let auth = s.auth.clone();
+            async move { auth.redeem(&invite, Kind::Node, v4(host)).await }
+        });
+        assert_eq!(s.auth.revoke(device.id).await, Ok(()));
+        match pairing.await.expect("task finished") {
+            Ok(node) => assert_eq!(s.auth.verify(&node.key).await, Err(Fault::Unauthorized)),
+            Err(fault) => assert_eq!(fault, Fault::Unauthorized),
+        }
+        assert!(s.listed().await.is_empty());
+    }
     s.finish().await;
 }
 

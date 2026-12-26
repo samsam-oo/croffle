@@ -2,14 +2,19 @@
 //! nodes only with their granted and effective scopes, `capabilities`
 //! asks the live node with an MCP `tools/list` and keeps only known tools
 //! within the effective scopes, and invalid answers and lost links are
-//! `unavailable`. Neither op runs an action or changes a grant.
+//! `unavailable`. Neither op runs an action or changes a grant. Nodes that
+//! do not allow the bot of the turn are hidden from both and refuse its
+//! actions, also those approved or observed meanwhile.
 
-use croffle_engine::node_wire::BROWSER;
+use croffle_engine::node_wire::{BROWSER, MCP};
 
 use super::*;
+use crate::support::request_with_body;
 
 /// Scopes of the setup's node.
 const SETUP_SCOPES: [&str; 3] = ["shell", "files", "screen"];
+/// [`SETUP_SCOPES`] as the bits of its grant.
+const EVERY: u32 = SHELL | FILES | SCREEN;
 
 /// Links the node with `key`, offering `offered`; answers the link and
 /// the scopes of its `ready`.
@@ -186,6 +191,22 @@ async fn list_answers_approved_nodes_with_their_effective_scopes() {
         Ok(json!({ "nodes": [], "next": null }))
     );
 
+    // The default browser is named beside the nodes, never as one of them.
+    let service = setup.browser.serve();
+    assert_eq!(
+        ask(&setup, &json!({ "op": "list" })).await,
+        Ok(json!({
+            "nodes": [full, restricted, offline],
+            "next": null,
+            "default_browser": true,
+        }))
+    );
+    drop(service);
+    assert_eq!(
+        ask(&setup, &json!({ "op": "list" })).await,
+        Ok(json!({ "nodes": [full, restricted, offline], "next": null }))
+    );
+
     for request in [
         json!({ "op": "list", "limit": 0 }),
         json!({ "op": "list", "limit": 101 }),
@@ -297,14 +318,14 @@ async fn capabilities_answer_known_tools_the_live_node_offers() {
         )
     );
 
-    // A node for the browser alone.
+    // A node for the browser and MCP servers; `mcp` is named, but is no tool.
     let browser = pair(setup.pool(), Kind::Node, 9).await;
-    nodes::grant(setup.pool(), browser.id, BROWSER)
+    nodes::grant(setup.pool(), browser.id, BROWSER | MCP)
         .await
         .expect("grant");
-    let before = [before, vec![(browser.id, 8)]].concat();
-    let (mut browser_link, scopes) = link(&setup, &browser.key, BROWSER).await;
-    assert_eq!(scopes, BROWSER);
+    let before = [before, vec![(browser.id, 24)]].concat();
+    let (mut browser_link, scopes) = link(&setup, &browser.key, BROWSER | MCP).await;
+    assert_eq!(scopes, BROWSER | MCP);
     let task = setup.spawn(setup.turn, &capabilities(browser.id));
     let id = listing(&mut browser_link).await;
     reply(&mut browser_link, id, tools(id, &["shell", "browser"])).await;
@@ -312,7 +333,7 @@ async fn capabilities_answer_known_tools_the_live_node_offers() {
     assert_eq!(
         serde_json::from_str::<Value>(&answer).expect("answer is JSON"),
         with_tools(
-            node(browser.id, true, &["browser"], &["browser"]),
+            node(browser.id, true, &["browser", "mcp"], &["browser", "mcp"]),
             &["browser"]
         )
     );
@@ -435,5 +456,250 @@ async fn capabilities_refuse_invalid_answers_and_lost_links() {
         );
     }
     assert_eq!(approvals(&setup).await, 0);
+    setup.harness.finish().await;
+}
+
+/// Lets only `bots` use `node`, or every bot with `null`, as the app saves
+/// it beside the unchanged `scopes`.
+async fn assign(setup: &Setup, node: i64, scopes: u32, bots: Value) {
+    let response = request_with_body(
+        setup.harness.addr(),
+        "POST",
+        &format!("/api/nodes/{node}/scopes"),
+        &[
+            &format!("Authorization: Bearer {}", setup.device.key),
+            "Content-Type: application/json",
+            "X-Croffle-Scopes: 31",
+        ],
+        &json!({ "scopes": scopes, "bot_ids": bots }).to_string(),
+    )
+    .await;
+    assert_eq!(response.status, 200, "{}", response.body);
+}
+
+#[tokio::test]
+async fn a_bot_sees_only_the_nodes_it_may_use() {
+    let mut setup = Setup::start().await;
+    let others = Others::add(&setup).await;
+    let (bot, session, turn) = setup.chat_of("second").await;
+    assign(&setup, setup.node.id, EVERY, json!([bot])).await;
+    assign(&setup, others.offline.id, SCREEN, json!([setup.bot])).await;
+    // Created after both lists were saved.
+    let (later, later_session, later_turn) = setup.chat_of("later").await;
+    let full = node(setup.node.id, true, &SETUP_SCOPES, &SETUP_SCOPES);
+    let restricted = node(others.restricted.id, true, &["shell", "files"], &["files"]);
+    let offline = node(others.offline.id, false, &["screen"], &[]);
+
+    // Hidden nodes take no place in a page and leave no trace in `next`.
+    for (request, answer) in [
+        (
+            json!({ "op": "list", "limit": 1 }),
+            json!({ "nodes": [restricted], "next": 1 }),
+        ),
+        (
+            json!({ "op": "list", "limit": 1, "offset": 1 }),
+            json!({ "nodes": [offline], "next": null }),
+        ),
+        (
+            json!({ "op": "list", "offset": 2 }),
+            json!({ "nodes": [], "next": null }),
+        ),
+    ] {
+        assert_eq!(ask(&setup, &request).await, Ok(answer), "{request}");
+    }
+    for (bot, session, turn, nodes) in [
+        (bot, session, turn, json!([full, restricted])),
+        (later, later_session, later_turn, json!([restricted])),
+    ] {
+        let task = setup.spawn_in(bot, session, turn, r#"/nodes {"op":"list","limit":2}"#);
+        let answer = finished(task).await.expect("list");
+        assert_eq!(
+            serde_json::from_str::<Value>(&answer).expect("answer is JSON"),
+            json!({ "nodes": nodes, "next": null })
+        );
+    }
+
+    // A hidden node answers like an unknown one and is not asked.
+    let hidden = capabilities(setup.node.id);
+    assert_eq!(setup.execute(&hidden).await, Err(Fault::Invalid));
+    let task = setup.spawn_in(bot, session, turn, &hidden);
+    let id = listing(&mut setup.link).await;
+    reply(&mut setup.link, id, tools(id, &["shell"])).await;
+    let answer = finished(task).await.expect("capabilities");
+    assert_eq!(
+        serde_json::from_str::<Value>(&answer).expect("answer is JSON"),
+        with_tools(full, &["shell"])
+    );
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn actions_run_only_on_nodes_of_the_turns_bot() {
+    const SCREENSHOT: &str = r#"/computer {"type":"screenshot"}"#;
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (bot, session, turn) = setup.chat_of("second").await;
+    let own = setup.node.id;
+    let second = pair(setup.pool(), Kind::Node, 4).await;
+    nodes::grant(setup.pool(), second.id, EVERY)
+        .await
+        .expect("grant");
+    let mut link = Node::connect(setup.harness.addr(), &second.key).await;
+    assign(&setup, own, EVERY, json!([setup.bot])).await;
+    assign(&setup, second.id, EVERY, json!([bot])).await;
+
+    // Naming another bot's node is refused for every kind of action.
+    for action in [
+        format!("/run@{} ls", second.id),
+        format!("/read@{} a.txt", second.id),
+        format!("/write@{} a.txt\nhi", second.id),
+        format!(r#"/computer@{} {{"type":"click","x":1,"y":2}}"#, second.id),
+        format!(r#"/computer@{} {{"type":"screenshot"}}"#, second.id),
+    ] {
+        assert_eq!(
+            setup.execute(&action).await,
+            Err(Fault::Forbidden),
+            "{action}"
+        );
+    }
+
+    // Without a name each bot gets its own node. These are the first tasks
+    // of both links, so nothing refused above was sent.
+    for (action, tool) in [("/run ls", "shell"), (SCREENSHOT, "computer_observe")] {
+        let task = setup.spawn(setup.turn, action);
+        let (id, name, _) = setup.link.task().await;
+        assert_eq!(name, tool);
+        setup.link.answer(id, "own", true).await;
+        assert_eq!(finished(task).await, Ok("error: own".to_owned()));
+
+        let task = setup.spawn_in(bot, session, turn, action);
+        let (id, name, _) = link.task().await;
+        assert_eq!(name, tool);
+        link.answer(id, "second", true).await;
+        assert_eq!(finished(task).await, Ok("error: second".to_owned()));
+    }
+
+    // Two nodes it may use are ambiguous, and none is unavailable, however
+    // many others are linked.
+    for (own_bots, second_bots, fault) in [
+        (json!([setup.bot]), Value::Null, Fault::Conflict),
+        (json!([]), json!([bot]), Fault::Unavailable),
+    ] {
+        assign(&setup, own, EVERY, own_bots).await;
+        assign(&setup, second.id, EVERY, second_bots).await;
+        for action in ["/run ls", SCREENSHOT] {
+            assert_eq!(setup.execute(action).await, Err(fault), "{action}");
+        }
+    }
+    setup.harness.finish().await;
+}
+
+/// In a group the answering member counts, not the lead of the chat.
+#[tokio::test]
+async fn a_group_member_uses_its_own_nodes_and_not_the_leads() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (member, _, _) = setup.chat_of("member").await;
+    let group: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, members, is_primary, title) \
+         VALUES ($1, ARRAY[$1, $2], false, 'Room') RETURNING id",
+    )
+    .bind(setup.bot)
+    .bind(member)
+    .fetch_one(setup.pool())
+    .await
+    .expect("add group");
+    let started = v1::Event {
+        kind: "ai_started".to_owned(),
+        bot_id: member,
+        session_id: group,
+        ..v1::Event::default()
+    };
+    let turn = setup
+        .events
+        .append(setup.device.id, started)
+        .await
+        .expect("start turn")
+        .cursor;
+    sqlx::query(
+        "UPDATE croffle.sessions SET ai_turn = $2, \
+         lease = nextval('croffle.session_leases'), \
+         lease_expires = now() + interval '1 hour' WHERE id = $1",
+    )
+    .bind(group)
+    .bind(turn)
+    .execute(setup.pool())
+    .await
+    .expect("lease group");
+    let node = setup.node.id;
+
+    assign(&setup, node, EVERY, json!([setup.bot])).await;
+    for (action, fault) in [
+        (format!("/run@{node} ls"), Fault::Forbidden),
+        ("/run ls".to_owned(), Fault::Unavailable),
+        (capabilities(node), Fault::Invalid),
+    ] {
+        assert_eq!(
+            finished(setup.spawn_in(member, group, turn, &action)).await,
+            Err(fault),
+            "{action}"
+        );
+    }
+
+    assign(&setup, node, EVERY, json!([member])).await;
+    let task = setup.spawn_in(member, group, turn, "/run echo member");
+    let (id, _, arguments) = setup.link.task().await;
+    assert_eq!(arguments, json!({ "command": "echo member" }));
+    setup.link.answer(id, "member", false).await;
+    assert_eq!(finished(task).await, Ok("member".to_owned()));
+    setup.harness.finish().await;
+}
+
+/// An approval decides about the action alone: a bot that lost the node
+/// while it waited does not get it back.
+#[tokio::test]
+async fn an_approved_action_still_needs_the_node_for_its_bot() {
+    let mut setup = Setup::start().await;
+    let node = setup.node.id;
+    let mut approval = 0;
+    for (action, fault) in [
+        (format!("/run@{node} rm -rf build"), Fault::Forbidden),
+        (RISKY.to_owned(), Fault::Unavailable),
+        // Bound to its node before the approval is asked for.
+        (
+            r#"/computer {"type":"click","x":1,"y":2}"#.to_owned(),
+            Fault::Forbidden,
+        ),
+    ] {
+        let task = setup.spawn(setup.turn, &action);
+        approval = setup.pending(setup.turn, approval).await;
+        assign(&setup, node, EVERY, json!([])).await;
+        assert_eq!(
+            setup.chat.decide(setup.other.id, approval, true).await,
+            Ok(None)
+        );
+        assert_eq!(finished(task).await, Err(fault), "{action}");
+        assert_eq!(
+            setup.approval(approval).await,
+            ("approved".to_owned(), Some(setup.other.id))
+        );
+        assign(&setup, node, EVERY, Value::Null).await;
+    }
+    // Nothing reached the node, whose link the changes left open.
+    setup.probe().await;
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn an_observation_is_withheld_from_a_bot_that_lost_the_node() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let task = setup.spawn_output(r#"/computer {"type":"screenshot"}"#);
+    let (id, name, _) = setup.link.task().await;
+    assert_eq!(name, "computer_observe");
+    assign(&setup, setup.node.id, EVERY, json!([])).await;
+    setup.link.answer_with(id, "{}", false, png()).await;
+    assert_eq!(finished(task).await, Err(Fault::Forbidden));
+    assert_eq!(
+        setup.log().await.last(),
+        Some(&entry("error", 0, setup.device.id, "forbidden"))
+    );
     setup.harness.finish().await;
 }
