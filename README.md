@@ -2254,6 +2254,17 @@ the default, leaves bots not connected) only sets the default provider
 once, for a fresh database; `echo` is no longer accepted and stops the
 engine at startup.
 
+**Chat commands.** Start a message without attachments with `/`, then
+keep typing to narrow the list. Node commands (`/run`, `/read`, `/write`,
+`/computer`) appear even in a new chat. In a group, start with `/` for
+the lead or type it after one mention, as in `@Helper /`. Only existing
+private chats with one bot also offer `/context` and `/compact`.
+
+While the list is open, use ↑ or ↓ and press Enter or Tab, or click or tap
+a command. This fills in the name without running it. Add any arguments,
+then press Enter to send a node command or activate a chat control.
+Escape closes the list without stopping a reply.
+
 **Long chats.** In an existing private chat with one bot, open **Context**
 beside the model picker or type `/context` on its own. Check the AI account
 and its last reported usage, then choose **Compact now** to shorten the

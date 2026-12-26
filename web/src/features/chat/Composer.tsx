@@ -40,6 +40,13 @@ import {
 import { attachmentsOf, IMAGE_TYPES } from "./attachments";
 import { AttachmentStrip } from "./AttachmentStrip";
 import { ChatContext, type ContextHandle } from "./ChatContext";
+import {
+  commandSuggestions,
+  completeCommand,
+  descriptions,
+  isLocalCommand,
+  type Command,
+} from "./commands";
 import { blockquote, format, type Format } from "./format";
 import { FormatTools, shortcutFormat } from "./FormatTools";
 import {
@@ -54,7 +61,7 @@ import {
   type Participant,
 } from "./mention";
 import { MentionBackdrop } from "./MentionBackdrop";
-import { MentionSuggestions } from "./MentionSuggestions";
+import { MentionSuggestions, Suggestions } from "./MentionSuggestions";
 import { byteLength, MAX_MESSAGE_BYTES, parseAction } from "./text";
 import { useFileDrop } from "./useFileDrop";
 
@@ -182,6 +189,9 @@ export interface ComposerHandle {
  * keeps the message from being sent; each valid mention is highlighted in
  * the field. A mention there never shows an ID; one the engine knows only
  * by ID becomes that in the message sent and in `drafts`.
+ * A leading slash offers commands in the same list. Enter, Tab or a press
+ * fills in the command without sending. A complete local command instead
+ * opens its controls on Enter.
  * Stop ends every reply of the open batch, and says so while several are
  * open. Unsent drafts
  * outlive the chat in `drafts`, one per session, for as long as the page.
@@ -349,8 +359,8 @@ export function Composer({
     setTools({ sessionId: bot.sessionId, anchor, keyboard });
   };
   const toolsOpen = tools?.sessionId === bot.sessionId;
-  // In a group, where the caret is in the focused field and which mention
-  // suggestion is active; null while the field is not focused.
+  // Where the caret is in the focused field and which suggestion is active.
+  const [composing, setComposing] = useState(false);
   const [cursor, setCursor] = useState<{
     readonly sessionId: bigint;
     readonly at: number;
@@ -358,13 +368,16 @@ export function Composer({
   } | null>(null);
   // Escape closed the suggestions; the next edit opens them again.
   const [dismissed, setDismissed] = useState(false);
-  // Only a group follows the caret, so a direct chat never renders for it;
-  // the same caret keeps the active suggestion.
+  // Only follow the caret in direct chats for a possible command.
   const follow = (input: HTMLTextAreaElement) => {
-    if (participants === undefined) {
+    const at = input.selectionStart;
+    if (
+      participants === undefined &&
+      (at !== input.value.length || !/^[ \t]*\//u.test(input.value))
+    ) {
+      setCursor(null);
       return;
     }
-    const at = input.selectionStart;
     setCursor((current) =>
       current?.sessionId === bot.sessionId && current.at === at
         ? current
@@ -420,10 +433,7 @@ export function Composer({
   const unknownMention = recipients === null;
   const trimmed = message.trim();
   const local =
-    contextAccounts !== undefined &&
-    (trimmed === "/context" || trimmed === "/compact")
-      ? trimmed
-      : null;
+    contextAccounts !== undefined && isLocalCommand(trimmed) ? trimmed : null;
   // A node command runs once, by one bot: the lead when it names none.
   const command =
     (several || hasImages) &&
@@ -469,22 +479,31 @@ export function Composer({
                       : "Enter to send, Shift+Enter for a new line. The lead answers and can bring in others. To choose who answers, start with participants' @names or @all."))));
   // About images, where focus need not be in the field it describes.
   const alerting = hint === attached.problem;
-  // The participants the leading `@` at the caret can mention, while the
-  // field has focus and the formatting tools are closed; null otherwise.
-  const suggestions =
-    participants === undefined ||
-    cursor?.sessionId !== bot.sessionId ||
-    dismissed ||
-    toolsOpen
-      ? null
-      : mentionSuggestions(text, cursor.at, participants);
+  const suggesting =
+    cursor?.sessionId === bot.sessionId && !dismissed && !toolsOpen && !busy;
+  const commands =
+    suggesting &&
+    cursor.at === text.length &&
+    !composing &&
+    !hasImages &&
+    attached.reading === 0 &&
+    !several &&
+    !unknownMention &&
+    local === null
+      ? commandSuggestions(text, participants, contextAccounts !== undefined)
+      : null;
+  const targets =
+    suggesting && commands === null && participants !== undefined
+      ? mentionSuggestions(text, cursor.at, participants)
+      : null;
+  const suggestions = commands ?? targets;
   const active =
     suggestions === null || cursor === null
       ? -1
       : Math.min(cursor.active, suggestions.length - 1);
   const activeOption = suggestions?.[active];
-  const optionId = (target: MentionTarget) =>
-    `${listId}-${target === "all" ? "all" : target.id.toString()}`;
+  const optionId = (target: MentionTarget | Command) =>
+    `${listId}-${typeof target === "string" ? target : target.id.toString()}`;
   // Focus left the field and the suggestions.
   const closeSuggestions = () => {
     setCursor(null);
@@ -524,18 +543,8 @@ export function Composer({
     [attachments, bot.sessionId, clearProblem, drafts, participants],
   );
 
-  // The mention completes the one being typed or joins those at the start,
-  // keeping the rest of the draft; the caret lands after it and its space.
-  const mention = (target: MentionTarget) => {
-    if (participants === undefined || busy) {
-      return;
-    }
-    const { text: next, caret } = completeMention(
-      text,
-      field.current?.selectionStart ?? 0,
-      target,
-      participants,
-    );
+  // A completion edits the draft and places the caret without submitting.
+  const complete = (next: string, caret: number) => {
     flushSync(() => {
       write(next);
       clearProblem();
@@ -546,13 +555,46 @@ export function Composer({
     field.current?.focus();
     field.current?.setSelectionRange(caret, caret);
   };
+  const pick = (target: MentionTarget | Command) => {
+    if (busy) {
+      return;
+    }
+    if (typeof target === "string" && target !== "all") {
+      const next = completeCommand(text, target);
+      complete(next, next.length);
+    } else if (participants !== undefined) {
+      const next = completeMention(
+        text,
+        field.current?.selectionStart ?? 0,
+        target,
+        participants,
+      );
+      complete(next.text, next.caret);
+    }
+  };
+  const listProps = {
+    id: listId,
+    controls: fieldId,
+    active,
+    optionId,
+    onActive: (index: number) => {
+      setCursor((current) =>
+        current === null ? null : { ...current, active: index },
+      );
+    },
+    onPick: pick,
+    onDismiss: () => {
+      setDismissed(true);
+    },
+    onClose: closeSuggestions,
+  };
   // Everyone comes last, so a quick pick never reaches the whole group.
   const mentionActions = (list: readonly Participant[]) =>
     [...list, ...(list.length > 1 ? (["all"] as const) : [])].map((target) => ({
       label: participantLabel(target, bot.id),
       icon: target === "all" ? Users : AtSign,
       onSelect: () => {
-        mention(target);
+        pick(target);
       },
     }));
 
@@ -703,27 +745,30 @@ export function Composer({
     input.setSelectionRange(next.start, next.end);
   };
   const activateEnter = () => {
-    if (suggestions !== null && suggestions.length > 0) {
-      if (activeOption !== undefined) {
-        mention(activeOption);
-      }
+    if (activeOption !== undefined) {
+      pick(activeOption);
     } else {
       send();
     }
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    const composing = event.nativeEvent.isComposing;
     const ime = composition.current;
+    const composingKey = event.nativeEvent.isComposing;
     ime.pendingSession =
-      ime.active && composing && event.key === "Enter" && !event.shiftKey
+      ime.active &&
+      composingKey &&
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.repeat
         ? bot.sessionId
         : null;
-    if (composing) {
+    if (composingKey) {
       ime.keyed = true;
     }
     const confirming = event.timeStamp - ime.endedAt < CONFIRM_WINDOW_MS;
     ime.endedAt = Number.NEGATIVE_INFINITY;
-    if (event.key === "Escape" && (confirming || composes(event.nativeEvent))) {
+    const imeKey = composes(event.nativeEvent);
+    if (event.key === "Escape" && (confirming || imeKey)) {
       ime.escapedAt = event.timeStamp;
     }
     if (
@@ -749,9 +794,11 @@ export function Composer({
       }
       return;
     }
-    // The open suggestions take Escape, the arrow keys, and Enter, but not
-    // from an input method's composition, nor its confirming Enter.
-    if (suggestions !== null && !composing) {
+    // Never take a key from an input method's composition.
+    if (imeKey || ime.active) {
+      return;
+    }
+    if (suggestions !== null) {
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -761,6 +808,13 @@ export function Composer({
       const count = suggestions.length;
       const plain =
         !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+      if (commands !== null && plain && event.key === "Tab") {
+        event.preventDefault();
+        if (!event.repeat && activeOption !== undefined) {
+          pick(activeOption);
+        }
+        return;
+      }
       if (
         count > 0 &&
         plain &&
@@ -768,18 +822,15 @@ export function Composer({
       ) {
         event.preventDefault();
         const step = event.key === "ArrowDown" ? 1 : count - 1;
-        const next = (active + step) % count;
-        setCursor((current) =>
-          current === null ? null : { ...current, active: next },
-        );
+        listProps.onActive((active + step) % count);
         return;
       }
     }
     // Enter that confirms the input method's text only confirms it, without
     // a new line; the next Enter sends.
-    if (event.key === "Enter" && !event.shiftKey && !composing) {
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      if (!confirming) {
+      if (!confirming && !event.repeat) {
         activateEnter();
       }
     }
@@ -912,9 +963,7 @@ export function Composer({
               data-workspace-shortcuts=""
               aria-label="Message"
               aria-describedby={hintId}
-              aria-autocomplete={
-                participants === undefined ? undefined : "list"
-              }
+              aria-autocomplete="list"
               aria-controls={
                 suggestions === null || suggestions.length === 0
                   ? undefined
@@ -933,6 +982,7 @@ export function Composer({
               enterKeyHint="send"
               value={text}
               onCompositionStart={() => {
+                setComposing(true);
                 const ime = composition.current;
                 ime.active = true;
                 ime.keyed = false;
@@ -940,6 +990,7 @@ export function Composer({
                 ime.pendingSession = null;
               }}
               onCompositionEnd={(event) => {
+                setComposing(false);
                 const ime = composition.current;
                 ime.active = false;
                 const macHangul =
@@ -972,10 +1023,8 @@ export function Composer({
                 write(event.currentTarget.value);
                 clearProblem();
                 setTools(null);
-                if (participants !== undefined) {
-                  setDismissed(false);
-                  follow(event.currentTarget);
-                }
+                setDismissed(false);
+                follow(event.currentTarget);
               }}
               onSelect={(event) => {
                 follow(event.currentTarget);
@@ -1023,6 +1072,7 @@ export function Composer({
                 openTools({ left: x, right: x, top, bottom }, false);
               }}
               onBlur={(event) => {
+                setComposing(false);
                 composition.current.active = false;
                 composition.current.keyed = false;
                 composition.current.endedAt = Number.NEGATIVE_INFINITY;
@@ -1030,9 +1080,8 @@ export function Composer({
                 const next = event.relatedTarget;
                 // Focus may move into the suggestions, to scroll them.
                 if (
-                  participants !== undefined &&
-                  (next === null ||
-                    document.getElementById(listId)?.contains(next) !== true)
+                  next === null ||
+                  document.getElementById(listId)?.contains(next) !== true
                 ) {
                   closeSuggestions();
                 }
@@ -1269,26 +1318,21 @@ export function Composer({
         "
       >
         {large ? null : problem}
-        {suggestions === null ? null : (
-          <MentionSuggestions
-            id={listId}
-            controls={fieldId}
-            options={suggestions}
-            active={active}
-            optionId={optionId}
-            labelOf={(target) => participantLabel(target, bot.id)}
-            onActive={(index) => {
-              setCursor((current) =>
-                current === null ? null : { ...current, active: index },
-              );
-            }}
-            onPick={mention}
-            onDismiss={() => {
-              setDismissed(true);
-            }}
-            onClose={closeSuggestions}
+        {commands !== null ? (
+          <Suggestions<Command>
+            {...listProps}
+            name="Commands"
+            options={commands}
+            labelOf={(verb) => verb}
+            descriptionOf={(verb) => descriptions[verb]}
           />
-        )}
+        ) : targets !== null ? (
+          <MentionSuggestions
+            {...listProps}
+            options={targets}
+            labelOf={(target) => participantLabel(target, bot.id)}
+          />
+        ) : null}
       </div>
       {participants === undefined ? null : mentions.menu}
     </form>

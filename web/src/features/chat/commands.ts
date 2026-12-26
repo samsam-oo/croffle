@@ -1,0 +1,58 @@
+import { draftAddresses, type Participant } from "./mention";
+import { VERBS } from "./text";
+
+const NODE_COMMANDS = VERBS.map((verb) => `/${verb}` as const);
+const LOCAL_COMMANDS = ["/context", "/compact"] as const;
+const COMMANDS = [...LOCAL_COMMANDS, ...NODE_COMMANDS] as const;
+export type Command = (typeof COMMANDS)[number];
+
+export const descriptions: Readonly<Record<Command, string>> = {
+  "/context": "Show context usage",
+  "/compact": "Compact chat context",
+  "/run": "Run a shell command",
+  "/read": "Read a file",
+  "/write": "Write a file",
+  "/computer": "Control the computer",
+};
+
+export function isLocalCommand(
+  text: string,
+): text is (typeof LOCAL_COMMANDS)[number] {
+  return LOCAL_COMMANDS.some((name) => name === text);
+}
+
+/** Only the first word, optionally addressed to one group participant. */
+export function commandSuggestions(
+  text: string,
+  participants: readonly Participant[] | undefined,
+  local: boolean,
+): readonly Command[] | null {
+  const slash = text.lastIndexOf("/");
+  if (slash < 0) {
+    return null;
+  }
+  if (participants !== undefined && /^[ \t]*@/u.test(text)) {
+    const { tokens, end, valid } = draftAddresses(text, participants);
+    if (
+      !valid ||
+      tokens.length !== 1 ||
+      tokens[0]?.target === "all" ||
+      end >= slash ||
+      !/^[ \t]+$/u.test(text.slice(end, slash))
+    ) {
+      return null;
+    }
+  } else if (!/^[ \t]*$/u.test(text.slice(0, slash))) {
+    return null;
+  }
+  const prefix = text.slice(slash);
+  const options: readonly Command[] = local ? COMMANDS : NODE_COMMANDS;
+  const matches = options.filter((name) => name.startsWith(prefix));
+  return matches.length === 0 ? null : matches;
+}
+
+/** Node commands need arguments; local commands are ready for Enter. */
+export function completeCommand(text: string, name: Command): string {
+  const space = isLocalCommand(name) ? "" : " ";
+  return text.slice(0, text.lastIndexOf("/")) + name + space;
+}
