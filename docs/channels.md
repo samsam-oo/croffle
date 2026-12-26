@@ -2,19 +2,38 @@
 
 Let people talk to a croffle bot from Discord or Slack, let a bot post
 there on its own, and connect other services through webhooks. You set
-this up in the app under Settings → Connections → Channels.
+this up in the app under Settings → Connections → Channels, or
+[ask the AI](#let-the-ai-set-it-up) to do it.
 
+- **New Discord and Slack connections are broad by default.** Review who
+  can reach each bot, its memory/context settings, platform-history access,
+  and the answering bot's per-connection tool permissions before connecting
+  a busy channel. New typed actions and raw API use are allowed to the
+  answering bot within platform token scopes; raw API also requires an
+  all-rooms connection with no blocked rooms and follows the configured
+  Channels approval mode. Its scope can exceed the linked channel.
 - Status: the design is proposed
   ([ADR 0076](adr/0076-channel-connections-owned-by-one-bot.md),
-  [ADR 0087](adr/0087-typing-shown-in-channels-and-channel-messages-kept-out-of-the-app.md), and
-  [ADR 0089](adr/0089-change-the-answering-bot-and-opt-in-memory-in-channels.md)).
+  [ADR 0087](adr/0087-typing-shown-in-channels-and-channel-messages-kept-out-of-the-app.md),
+  [ADR 0089](adr/0089-change-the-answering-bot-and-opt-in-memory-in-channels.md),
+  [ADR 0097](adr/0097-open-defaults-and-live-context-in-channels.md),
+  [ADR 0106](adr/0106-progress-in-slack-and-early-threads-in-discord.md),
+  [ADR 0115](adr/0115-read-older-discord-and-slack-messages.md),
+  [ADR 0122](adr/0122-older-messages-readable-in-new-connections.md),
+  [ADR 0123](adr/0123-paged-search-for-stored-channel-messages.md),
+  [ADR 0125](adr/0125-find-discord-and-slack-channels.md),
+  [ADR 0129](adr/0129-open-memory-and-full-context-by-default.md),
+  [ADR 0132](adr/0132-per-bot-channel-actions-and-file-transfer.md),
+  [ADR 0144](adr/0144-discord-learning-without-account-linking.md),
+  [ADR 0148](adr/0148-upload-a-screenshot-the-ai-just-took.md), and
+  [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md)).
   It has not been run against real Discord or Slack or a real webhook
   sender; the steps for their sites follow their public documentation.
 - Risks: [security.md](security.md#channel-connections). Read it before
   you let people in.
 - The older way, one room per platform through environment variables, is
   separate and still works. It is the only one for Telegram:
-  [README](../README.md#channels-ollo-login-and-telemetry-optional-mock-tested-only).
+  [README](../README.md#channels-and-telemetry-optional-mock-tested-only).
 
 ## How it works
 
@@ -23,16 +42,40 @@ to it go to that croffle bot only. For a second croffle bot on Discord,
 create a second Discord bot. Other croffle bots can post through a
 connection if you allow them, under the platform bot's name.
 
-People on Discord and Slack can talk with the bot but cannot make it do
-anything: their messages are answered without tools or nodes. Work on a
-computer is still asked for in the app.
+Allowed people on Discord and Slack can ask the answering bot to use its
+normal app tools, including tools that reach nodes, subject to the bot's
+and node's existing grants and the bot's approval settings. A gated action
+shows a normal approval card in the paired app; deciding it does not expose
+the channel transcript there. Each channel turn uses a fresh provider
+session, and a tool call is not replayed after the first non-lookup tool
+call. A successful `/skill` `read` counts as a lookup: if a message is edited
+after it, the bot can still start the answer over once with the change, where
+[**Keep up while answering**](#what-the-bot-reads-along) is on. Once it has
+tried any other app action, it does not start over. The app-only `/ask` action
+remains unavailable to channel turns, and `/manage` too, except to
+[connect an MCP server](#connect-an-mcp-server-from-the-channel).
+Channel app tools cannot bypass a memory/profile opt-out. Platform
+bots and webhooks do not get app tools. Review the bot's tools, grants, and
+approvals before opening a connection.
 
-The bot does not bring its character (SOUL) along either. It knows its
-name, the conversation, and the **instructions** you write for the
-connection. Say there how it should talk and what it should know. People
-may get it to repeat them, so put nothing secret there. Its memory and
-your profile stay out too, unless you
-[turn them on](#memory-and-profile).
+The bot gets its SOUL together with its MEMORY, where [the settings allow
+that](#memory-and-profile), and follows it there as in the app. An
+allowed human can ask it to change the bot's own identity with its
+normal `/doc` app tool: for example, “이제 네 이름은 벨이야” or “기억을
+바꾸라고” is a request to update the bot's SOUL, not to rename a Discord or
+Slack account. The change takes effect in later turns. It follows the bot's
+configured `soul` approval policy, without an extra channel-specific gate.
+The **instructions** you write for the connection are also provided; people
+may get the bot to repeat them, so put nothing secret there. By default,
+MEMORY and USER are used for everyone the bot answers
+([details](#memory-and-profile)). The bot judges for itself [who is
+speaking](#who-is-speaking), and it [learns from Discord
+conversations](#what-the-bot-learns-from-discord) as it does from its chats
+in the app.
+
+If the bot needs to know something, it asks in ordinary text and you reply as
+usual. The question cards of the app
+([README](../README.md#questions-from-a-bot)) do not appear there.
 
 What happens in a channel stays there: the app shows neither the messages
 nor the answers ([details](#what-the-app-shows)).
@@ -60,16 +103,34 @@ from another one.
 
 ## Discord
 
-In the [Discord Developer Portal](https://discord.com/developers/applications):
+In the [Discord Developer Portal](https://discord.com/developers/applications)
+(see Discord's official
+[OAuth2 and permissions guide](https://discord.com/developers/docs/topics/oauth2)
+and [Gateway intents documentation](https://discord.com/developers/docs/events/gateway#gateway-intents)):
 
 1. Create an application and open its **Bot** page.
 2. Turn on **Message Content Intent**. Without it the bot cannot read
    messages.
-3. Reset and copy the token. Discord shows it once.
-4. Under **OAuth2**, build an invite link with the scope `bot` and these
+3. **Turn off Public Bot**, so that only you can add the bot to servers.
+   Otherwise anyone who knows its client ID can add it to theirs, and
+   everybody there can use your AI account. If Discord refuses, set
+   **Install Link** on the **Installation** page to **None** first.
+4. Reset and copy the token. Discord shows it once.
+5. Under **OAuth2**, build an invite link with the scope `bot` and these
    permissions, then open it and choose your server: View Channels, Send
    Messages, Create Public Threads, Send Messages in Threads, Read Message
-   History, and Add Reactions.
+   History, and Add Reactions. [Reading older
+   messages](#read-older-messages) needs no more than that.
+
+The bot can use the channels its role can see. To keep it out of one for
+good, take away **View Channel** there in Discord.
+For file uploads and rich or mutating message actions, also grant the
+corresponding channel permissions (for example **Attach Files**, **Embed
+Links**, and **Manage Messages**). The permissions needed by a raw API call
+depend on its endpoint: some endpoints require privileged server-management
+permissions such as **Manage Roles**. The bot's Discord permissions and
+application-command/OAuth installation permissions are separate constraints;
+croffle cannot bypass either one.
 
 To copy IDs, turn on **Developer Mode** in Discord's settings under
 Advanced. Then right-click a channel, user, or role and choose the option
@@ -77,7 +138,9 @@ to copy its ID.
 
 ## Slack
 
-At [api.slack.com/apps](https://api.slack.com/apps):
+At [api.slack.com/apps](https://api.slack.com/apps), following Slack's official
+[Socket Mode guide](https://docs.slack.dev/apis/events-api/using-socket-mode/)
+and [OAuth scopes reference](https://docs.slack.dev/reference/scopes/):
 
 1. Create an app for your workspace and turn on **Socket Mode**. Create
    the app-level token with the scope `connections:write`. It starts with
@@ -85,16 +148,187 @@ At [api.slack.com/apps](https://api.slack.com/apps):
 2. Under **OAuth & Permissions**, add the bot token scopes `chat:write`,
    `reactions:write`, and `app_mentions:read`, and for the places it
    should read `channels:history` (public channels), `groups:history`
-   (private channels), and `im:history` (direct messages).
+   (private channels), and `im:history` (direct messages). The same three
+   let it [read older messages](#read-older-messages) there.
+   To let the bot [find channels by name](#find-a-channel-in-the-app),
+   add `channels:read` for public channels and `groups:read` for private
+   ones. These are bot token scopes too, separate from `…:history`.
 3. Under **Event Subscriptions**, subscribe to the bot event `app_mention`
    and to the ones matching those places: `message.channels`,
-   `message.groups`, and `message.im`. No request URL is needed.
-4. Install the app to the workspace and copy the bot token. It starts
-   with `xoxb-`. After changing scopes later, install it again.
-5. Invite the bot to each channel with `/invite`.
+   `message.groups`, and `message.im`. No request URL is needed. Without
+   the `message.…` events the bot sees mentions only: no replies, no other
+   messages as context, and no edits.
+4. For direct messages, open **App Home**, turn on the **Messages Tab**,
+   and allow users to send messages from it.
+5. Install the app to the workspace and copy the bot token. It starts
+   with `xoxb-`. **Reinstall after changing scopes.** If the bot token
+   changes, enter it under **Setup** → **Credentials** → **Replace**.
+6. Invite the bot to each channel it should be in with `/invite`. It sees
+   no others.
+The bot token needs the relevant scopes for any new operation. For example,
+file transfer uses `files:read` and `files:write`, pin operations use
+`pins:write`, and channel metadata lookups use the appropriate channel
+`*:read` scope. Raw API calls require the exact Web API method scopes, which
+may include administrative write scopes; consult Slack's linked
+[OAuth scopes reference](https://docs.slack.dev/reference/scopes/) before
+installing or reinstalling the app.
+
+Optional, to [show what the bot is doing and let people stop
+it](#progress-and-stop-in-slack):
+
+1. Declare the app as an agent on the **Agents** (or **Agent**) page of the
+   app settings. Slack creates
+   [agent sessions](https://docs.slack.dev/ai/agent-sessions) only for such
+   apps, and adds the scope `assistant:write` to them. This also changes how
+   the app looks in Slack, and
+   [some of these features need a paid plan](https://docs.slack.dev/ai/developing-agents).
+   croffle does not do this for you.
+2. Under **Event Subscriptions**, also subscribe to the bot event
+   [`agent_session_stopped`](https://docs.slack.dev/reference/events/agent_session_stopped).
+   Without it Slack shows no stop button.
+3. Install the app to the workspace again. If Slack shows a different bot
+   token then, enter it under **Setup** → **Credentials** → **Replace**.
+
+**This cannot always be undone.** If your app already uses Slack's older
+Assistant view, turning on the agent features switches it from
+`assistant_view` to `agent_view`, and
+[Slack does not let you go back](https://docs.slack.dev/ai/migrating-to-agent-messaging).
+People then have to reload Slack fully to see the change, and a distributed
+app has to go through Slack's Marketplace review. Decide this yourself:
+croffle neither does it nor needs it.
+
+croffle itself needs no scope beyond `chat:write` for this. Without these
+steps the bot answers as before, with a simpler sign that it is working.
 
 A channel ID (`C…` or `G…`) is at the bottom of the channel's details. A
 member ID (`U…` or `W…`) is in the ⋮ menu of the person's profile.
+
+## Let the AI set it up
+
+You still create the platform bot yourself and copy its token, as described
+above. For the rest, choose a bot that may set croffle up: turn on
+Settings → Bot settings → the bot → Access → "Manage croffle", which is
+off by default
+([ADR 0118](adr/0118-permission-to-manage-croffle-per-bot.md), proposed).
+Then ask it in its chat in the app:
+
+- "Connect my Discord bot to Mina. She should answer only me in #team."
+- "In Slack, answer only when someone mentions you."
+- "Let Research post in the team channel too."
+- "Turn the Discord connection off."
+
+1. The bot prepares the settings and asks, as a card in the chat. It asks
+   every time, also just to read the current settings, whatever its
+   approvals say.
+2. Check the card: which bot answers, **who may write to it, and where**.
+3. For a new channel, type the token into the card, for Slack both tokens.
+   **Never paste a token into the chat**: the chat is stored, visible on all
+   your devices, and sent to the AI's vendor. If it happened, reset the
+   token at Discord or Slack.
+4. Approve. The engine checks the token with the platform. Only then does
+   the bot learn that it worked; it never sees the token.
+
+Later changes keep the stored token. The card asks for it only when it is to
+be replaced. The device where you approved a new channel becomes its sponsor.
+
+People who write from Discord or Slack, and events of webhooks, cannot start
+any of this. They can only ask to
+[connect an MCP server](#connect-an-mcp-server-from-the-channel).
+
+The request itself is `/manage` with the operation `change_channels`. Its
+`body` is what the app sends to `POST /api/channels`, without the secrets.
+For example, a new bot that everyone may mention, reply to, or write to:
+
+```json
+{
+  "op": "change_channels",
+  "body": {
+    "op": "save",
+    "config": {
+      "name": "Team Discord",
+      "provider": "discord",
+      "owner": 3,
+      "enabled": true,
+      "all_rooms": true,
+      "all_users": true,
+      "user_rate": 5,
+      "rules": { "receive_only": false, "mention": true, "replied": true, "dm": true }
+    }
+  }
+}
+```
+
+  `save` takes the whole configuration. The create path and AI setup must send
+  the 12 explicit base defaults in [ADR 0129](adr/0129-open-memory-and-full-context-by-default.md);
+  omitted engine fields still default closed. The app-tools switch permits
+  normal bot tools for allowed humans, subject to grants and approvals; it
+  grants nothing to bots or webhooks. If you do not want particular defaults,
+  say so when you ask, or turn them off after creating the connection.
+
+`patch` changes a saved channel and keeps everything it does not name, the
+stored token included. It needs the `id` and `revision` that `channels`
+answers:
+
+```json
+{
+  "op": "change_channels",
+  "body": {
+    "op": "patch",
+    "id": "<CONNECTION_ID>",
+    "revision": 4,
+    "config": { "all_users": false, "users": ["<USER_ID>"] }
+  }
+}
+```
+
+A list is replaced as a whole, not added to. `"overrides":{"<CHANNEL_ID>":null}`
+removes the channel's own rules, and new ones begin with the closed defaults,
+not with the general rules. Rule overrides receive the same 12 open defaults
+on creation or in the one-time migration described below. If the channel was
+changed in between, the answer
+is `conflict` and nothing is saved. All operations are in
+[documents.md](documents.md#agent-tool-manage).
+
+## Connect an MCP server from the channel
+
+Ask the bot in Discord or Slack in your own words, for example "connect the
+MCP server https://mcp.example.com/mcp". There are no buttons or forms
+there; what needs you happens in a paired croffle app or browser (proposed
+[ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
+not run against real Discord or Slack).
+
+1. **Once, in the app:** under Settings → Bot settings → the answering bot →
+   Access, turn on "Manage croffle", which is off by default. App tools have
+   to be on for the channel, as they are by default.
+2. **Ask in the channel.** Name the server's address. The bot gets the server
+   for itself alone.
+3. **Approve in the app.** The request waits in "Channel approvals", at the
+   bottom right of croffle. The bot posts once in the conversation that it
+   needs your OK there, without saying what for. With
+   [notifications](../README.md#notifications-optional)
+   on, you also get an alert that opens it.
+4. **Sign in, if the server wants it.** A sign-in card appears in the same
+   place. Its button opens the provider's page, where you agree yourself
+   ([more](../README.md#sign-in-to-an-mcp-server)). You have 10 minutes for
+   that; finishing it can take up to a minute more. The bot waits and then goes
+   on in the same answer, without another message from you (proposed [ADR 0142](adr/0142-the-ai-continues-after-an-mcp-sign-in.md)).
+   If the sign-in fails or is cancelled, ask the bot again.
+
+To skip step 3, set "MCP setup" on the same page to Auto. It is Manual until
+you do. **On Auto, everyone who may use the bot there can add a server for it
+without asking you**, not only you, also a server of their own. If "MCP tools"
+is on Auto too, the bot may then send that server what it knows, unseen. If you
+set Auto in an earlier version, when it counted only for your confirmed
+account, check whether it still fits. Signing in is never skipped.
+
+- **Never post a token, key, code or sign-in link** in the channel. The bot
+  does not need one and does not get the link.
+- Only servers with a web address can be connected this way. Everything else,
+  such as servers on your computer, other bots' access, and removing a
+  server, is done in the app.
+- Whoever may use the bot there can cause such requests. Approve only what you
+  expect, keep "MCP setup" on Manual where others can write to the bot, or
+  turn "Manage croffle" off.
 
 ## Set up the connection
 
@@ -104,36 +338,80 @@ In Settings → Connections → Channels, choose **Add channel**:
 2. Choose the **Answering bot**, which is the owner bot. You can
    [change it later](#change-the-answering-bot), but not the platform bot.
 3. Paste the **Bot token**, and for Slack also the **App-level token**.
-4. Under **On its own**, choose what the answering bot may do when you or
-   a schedule ask it to (see [below](#bots-that-write-first)). Answering
-   people needs nothing here.
-5. Choose **Add channel**. The engine asks the platform whose token it is
+4. Leave the four boxes checked, or uncheck some. **Open to** says where
+   and for whom the bot is there: **All channels** and **Everyone**.
+   **Answers** says what starts an answer: **Mentions and replies** and
+   **Direct messages**.
+5. **On its own** says what each croffle bot may do through the platform bot.
+   New typed actions and raw API calls are allowed to the answering bot within
+   the provider token's actual scopes, subject to the room gate and your
+   configured Channels approval mode. Other bots keep the existing
+   least-privilege fallback. Stored messages remain available only to the
+   current answering bot without a grant. See
+   [Per-bot tool permissions](#per-bot-tool-permissions).
+6. Choose **Add channel**. The engine asks the platform whose token it is
    before saving.
 
-The channel's page then opens. It has four tabs: **Answers**, **Access**,
-**Bots**, and **Setup**. While something is still missing, a notice above
-the tabs says what, and the page opens on the tab for it. Changes are
-saved as you make them.
+The bot now answers what you left checked. The channel's page opens with
+four tabs, **Answers**, **Access**, **Bots**, and **Setup**, and saves
+changes as you make them. While something is still missing, a notice above
+the tabs says what. Worth doing next:
 
-1. On **Access**, add the people under **User IDs** (Slack: **Member
-   IDs**) and the channels under **Channel IDs**. **Both start empty, and
-   empty means nobody.** On Discord you can also use **Role IDs**, with or
-   without people; everyone with the role is then allowed.
-2. On **Answers**, choose a **Preset**, and write the **Instructions**
-   further down.
+1. On **Answers**, write the **Instructions**.
+2. If other people can write to the bot, decide [whose answers may use its
+   memory and your profile](#memory-and-profile). At first everyone's do.
 3. Open **Try a message** and enter an example. It says what the bot would
    do and why, and sends nothing.
-4. Turn on **Answer automatically**. Until then the bot answers nobody.
-   Messages that would start an answer are still stored on the engine,
-   for good, without using its AI.
 
-The switch at the top of the page turns the whole channel off and on.
+The switch at the top of the page turns the whole channel off and on. To
+keep it on but silent, turn off **Answer automatically** on the
+**Answers** tab: the bot then answers nobody. Messages that would start an
+answer are still stored on the engine, for good, without using its AI.
+
+The one-time upgrade opens the 12 memory, context, and app-tools defaults for
+existing managed Discord and Slack connections and channel overrides, without
+changing enabled state, access lists, grants, or triggers. There is no Apply
+button. After the upgrade, changes you make to close these settings persist.
 
 If the channel was changed on another device first, your change is not
 saved: it stays on the page until the newer settings are loaded, which then
 replace it with a notice. If they cannot be loaded, your change stays marked
 as not saved; **Try again** loads the newer settings and does not send your
 change again.
+
+### Who may use it
+
+The **Access** tab decides who can talk to the bot and where. Nothing on
+the other tabs lets in anyone else.
+
+| Setting | On (new connections) | Off |
+|---|---|---|
+| All channels | Every channel the bot can see on Discord or is invited to on Slack, new ones included, except **Blocked channels** | Only those under **Channel IDs** |
+| Everyone | Anyone who can write to the bot, except **Blocked people**; on Discord also blocked roles | Only those under **User IDs** (Slack: **Member IDs**) and, on Discord, **Role IDs** |
+| Direct messages | The same people can write to it directly, and every such message gets an answer | No direct messages |
+
+- **An empty list means nobody,** never everyone. The lists for "on" and
+  "off" are separate, and each is kept while the other counts.
+- Threads belong to their channel.
+- Discord does not tell a bot which roles someone has in a direct message.
+  Someone allowed only by a role cannot write to it there, and someone
+  blocked only by a role still can: block the person instead.
+- **Everyone** includes guests in Slack, people of other companies in
+  shared Slack channels, and whoever joins your Discord server.
+- Bots that may [write first](#bots-that-write-first) can post in all these
+  channels too.
+- To use other bots' messages while **Everyone** is off, list the ID of
+  the other bot as well.
+
+**Limits**, on the same tab, is how many messages a minute get an answer:
+
+| Setting | New connections | What it does |
+|---|---|---|
+| Per person | 5 | So that one person cannot use up everyone's share. It can be turned off |
+| In total | 20 | Bounds what the connection can cost, whoever writes; at most 120 |
+
+A message over a limit gets no answer, not even later, but can still
+count as context. Messages that are only read along use up neither limit.
 
 ### When the bot answers
 
@@ -143,6 +421,7 @@ line under **Answer automatically** always says what is picked.
 
 | Preset | The bot answers |
 |---|---|
+| Mentions and replies | Messages that mention it or reply to it and, after a mention in a thread or one answered in a thread, every message there. New connections start with this |
 | When mentioned | Messages that mention it |
 | Mention, then a thread | A mention, in a thread, and then every message in that thread |
 | Keywords only | Channel messages with one of your keywords; nothing in threads |
@@ -152,13 +431,13 @@ The rules in detail. Those with a row name in the first column are inside
 that row, which opens when you choose it. Settings that would have no
 effect with your other choices are hidden:
 
-| Row | Setting | What it does | Default |
+| Row | Setting | What it does | New connections |
 |---|---|---|---|
-| | In threads | One of the choices below | Only mentions |
-| | Keep answering in a thread for | Time since its last answer there, up to 30 days or no limit | 30 minutes |
-| Triggers | Mentions of the bot, Replies to the bot, Every channel message | What starts an answer outside threads; several can be on | Mentions |
-| Triggers | Direct messages | Answers every direct message of a listed person; a role is not enough | Off |
+| | In threads | One of the choices below | Every message after a mention |
+| | Keep answering in a thread for | Time since its last answer there, up to 30 days or no limit | 1 hour |
+| Triggers | Mentions of the bot, Replies to the bot, Every channel message | What starts an answer outside threads; several can be on | Mentions and replies |
 | Triggers | Skip messages to someone else | Messages that mention others but not the bot | On |
+| Triggers | Mentions by other bots | Also answers another bot or webhook that mentions it, if the bot [reads them](#what-the-bot-reads-along) | Off |
 | Keywords | Keywords | Contains, starts with, is exactly, or matches a regular expression; with or without case | None |
 | Follow-ups | Keep answering in the channel for | Goes on after an answer without a new mention | Off |
 | Follow-ups | Only the person who started it | Others have to start their own conversation | Off |
@@ -169,19 +448,22 @@ elsewhere:
 | Choice | What the bot answers there |
 |---|---|
 | Only mentions | Only messages that mention it. Keywords and replies to it do nothing |
-| Every message after a mention | A mention starts it, then it goes on by itself. A keyword or a reply does not start it, not even in a thread the bot opened to answer a keyword |
+| Every message after a mention | A mention starts it, then it goes on by itself. A reply to the bot (if turned on) gets an answer but does not start it, and a keyword does nothing, not even in a thread the bot opened to answer one |
 | Every message after any start | A mention, a keyword, or a reply to it (if turned on) starts it, then it goes on by itself |
 | Every message | Everything, except messages to someone else while those are skipped |
 | Never | Nothing, not even a mention |
 
 Mentions count only while **Mentions of the bot** is on. Slack reports
-replies to the bot only in threads, so there **Replies to the bot** works
-only with "Every message after any start" or "Every message".
+replies to the bot only in threads, so there **Replies to the bot** does
+nothing with "Only mentions" or "Never".
 
-These rules never let in anyone who is not on the **Access** tab. Each
-listed channel can have rules of its own, which replace the general ones
-completely: choose it under **Rules for**, then **Set own rules**. Direct
-messages always follow the rules for **All channels**.
+These rules never let in anyone the **Access** tab keeps out. Any channel
+the bot may use can have rules of its own, which replace the general ones
+completely. With **All channels** on, enter its ID under **Own rules for a
+channel**; otherwise choose it under **Rules for**, then **Set own
+rules**. Blocking a channel, or going back to a list without it, removes
+its own rules; before the latter the app asks. Direct messages always
+follow the rules for all channels.
 
 With several croffle bots in one place, the one mentioned last goes on
 answering, if its rules let it answer that mention. Until its time runs
@@ -192,32 +474,29 @@ Turning a connection off, or revoking the device that created it, ends
 all conversations it was continuing by itself. Turning it on again does
 not resume them.
 
-There can be 32 connections, each with up to 128 channels, 128 people, and
-128 roles. A name can be used once per provider.
+There can be 32 connections. Each list of channels, people, or roles holds
+up to 128, and up to 128 channels can have rules of their own. A name can
+be used once per provider.
 
 Some more set-ups:
 
 - **React to a name:** add the name as a keyword with "Starts with a
   keyword". There can be 32 keywords of up to 200 bytes each. To let the
   conversation go on in a thread, choose "Every message after any start".
-- **A channel only for the bot:** choose the channel under **Rules for**,
-  then **Set own rules**, and use the preset "Every message".
-- **Announcements only:** leave **Answer automatically** off and allow
-  **Send** on the **Bots** tab. The bot can post but answers nobody.
+- **A channel only for the bot:** give the channel rules of its own and
+  use the preset "Every message".
+- **Announcements only:** leave **Answer automatically** off and turn on
+  **Send** for the bot on the **Bots** tab. The bot can post but answers
+  nobody.
 
 ### Where and how it answers
 
-| Row | Setting | Choices | Default |
+| Row | Setting | Choices | New connections |
 |---|---|---|---|
-| | Where to answer | Where it was asked, in a thread, or in the channel | Where it was asked |
+| | Where to answer | Where it was asked, in a thread, or in the channel | Discord: where it was asked. Slack: in a thread |
 | Reply details | Also show thread answers in the channel (Slack) | On or off | Off |
 | Reply details | Show the bot typing | On or off | On |
 | Reply details | Reaction while answering, Reaction when answered, Reaction when it failed | A different emoji each, or none | None |
-| Context | Messages the bot reads first | Up to 40 earlier messages | 10 |
-| Context | Keep other messages for | Keeps messages that start nothing as context, up to 30 days | Don't keep |
-
-**Limit**, on the **Setup** tab, is how many messages it handles per
-minute: up to 120, 20 at first.
 
 All connections together can have 1024 conversations. At that limit no new
 one starts: the message gets no answer, only the "Reaction when it failed"
@@ -230,46 +509,300 @@ can be 4096 channel conversations, those of deleted connections included;
 the app cannot free them, and after that no new one starts either.
 
 A connection answers one message at a time. Up to 100 can wait, each for
-at most 30 minutes; later ones are dropped. Text that looks like a
-password or key is replaced before the bot sees it.
+at most 30 minutes; later ones are dropped. Messages the bot only reads
+along do not wait there. Text that looks like a password or key is
+replaced before the bot sees it.
 
 If the owner bot's "Channel messages" approval (Settings → Bot settings →
-the bot → Approvals) is Manual, answers that look risky are not posted.
+the bot → Access) is Manual, answers that look risky are not posted.
 Nobody is asked, and the app does not show it. Set a "Reaction when it
 failed" to notice it in the channel.
 
+### What the bot reads along
+
+Say Sentry posts an alert, you ask the bot about it, and Sentry marks it
+as resolved while the bot is still writing. The bot knows about both: it
+reads what happens around a question, without answering all of it. The row
+**Context** on the **Answers** tab has the settings:
+
+| Setting | What it does | New connections |
+|---|---|---|
+| Messages the bot reads first | Up to 40 earlier messages of the same place, given with each question | 30 |
+| Keep other messages for | How long messages that start no answer are kept for this, up to 30 days | 1 hour |
+| Read other bots | Posts of apps such as Sentry, GitHub, or a CI service | On |
+| Read webhooks and alerts | Posts made through a webhook of Discord or Slack | On |
+| Follow edits | An edited message replaces what the bot knew of it, for example an alert that now says "resolved" | On |
+| Keep up while answering | If something arrives while the bot writes, it writes the answer once more with it and posts only that one. This uses your AI account a second time. What arrives after that is not in the answer. In Slack the bot may also [look again](#one-more-look-in-slack) by itself | On |
+
+- **Reading is not answering.** None of these messages starts an answer,
+  except with **Mentions by other bots** under **Triggers**. Leave that off
+  unless you need it: two bots can keep each other busy, at your cost. The
+  same bot then gets at most 5 answers a minute, or what **Per person**
+  says, and people come first. The bots of your other croffle connections
+  are never answered.
+- With "Don't keep" under **Keep other messages for**, nothing of other
+  bots and webhooks is kept either.
+- The same place means the same thread, with the message it hangs from, or
+  the channel itself for a message outside threads. If the answer to a
+  channel message opens a thread, the messages of the channel still count.
+  Nothing comes from other channels or direct messages.
+- Outside threads each person has a conversation of their own with the
+  bot: what others asked it there, and its answers to them, stay out.
+- Only what the bot received while it was connected counts, apart from the
+  [older messages](#read-older-messages) it looks up. Text is read, also in the
+  cards that alerts use, but no images or files. Deleting a message on the
+  platform does not delete it here.
+- An edit never starts an answer, also not when it adds a mention, and an
+  answer that was already posted is not corrected.
+- Slack does not mark the webhooks of apps, so most alerts, those of
+  Sentry included, need **Read other bots** there. Only the older "Incoming
+  WebHooks" integration counts as a webhook.
+- What other bots write is not checked. An alert can be wrong or contain
+  text by strangers, and the bot may believe it.
+
+**This stores what people say in the channels, and sends it to an AI
+vendor with a question,** also when they never spoke to the bot. Tell them,
+or choose "Don't keep" under **Keep other messages for** and turn off what
+you do not need, for all channels or in one channel's own rules.
+
+### Read older messages
+
+The bot can look up earlier messages at Discord or Slack itself, also those
+from before you connected it and those croffle no longer keeps. There are
+two distinct ways to read messages, for two situations. The answering bot
+can read stored messages without a grant; platform history still has a
+separate permission. For a new connection, **Read platform history** is on:
+
+| | Read platform history | Stored messages (`recent`) |
+|---|---|---|
+| Where | **Answers** tab, row **Context**; also in a channel's own rules | No switch; available to the current answering bot |
+| Used when | A person writes to the bot in Discord or Slack | The answering bot is asked in the app or by a schedule |
+| What it reaches | Only the place where the person wrote | Eligible messages croffle still retains in allowed channels |
+| Direct messages | Only those between the bot and the person who is writing | Not available |
+| Also needs | **Messages the bot reads first** above "None" | Nothing; platform **Read history** is separate |
+
+**To turn them off,** open the channel under Settings → Connections →
+Channels. They are separate, so turn off both if the bot should read no older
+messages at all:
+
+- **Read platform history:** on the **Answers** tab, open **Context** and turn
+  it off. A channel with rules of its own has its own switch: choose the
+  channel under **Rules for** first.
+- **Read history:** on the **Bots** tab, choose the bot and turn it off. You
+  can also uncheck it under **On its own** while you add the channel. This does
+  not change the answering bot's access to stored messages.
+
+What you turn off stays off. Connections from before this default keep their
+platform-history settings, so that permission is off unless you turned it on;
+turn it on in the same places. The current answering bot can read eligible
+stored messages on existing and new managed Slack and Discord connections,
+without a grant. A connection made through `/manage` or `POST /api/channels`
+has only what the request names for platform history
+([more](#let-the-ai-set-it-up)).
+
+Then just ask. The bot decides itself when to look something up:
+
+- In the channel: "이 채널에서 지난주에 배포 일정 어떻게 정했어?" (what did
+  we decide here about the deploy last week?)
+- In a thread: "이 스레드 처음부터 요약해 줘" (sum up this thread from the
+  start)
+- About an alert: "어제 결제 오류 알림 찾아서 그 전후로 무슨 얘기가 있었는지
+  알려 줘" (find yesterday's payment error alert and say what was discussed
+  around it)
+- In the app: "어제 디스코드에서 내가 배포에 대해 물어본 내용이랑 네 답변을
+  찾아 줘" (find what I asked about the deploy yesterday on Discord and
+  what you answered). You can also name a channel, such as Slack's #배포.
+
+**Who sees what.** With **Read platform history** on, answers can use more
+than the bot's own conversations:
+
+- Outside threads the bot otherwise leaves out what other people asked it.
+  Older messages cover **everything in that channel, from everyone** the
+  **Access** tab lets in, also what others asked the bot and what it
+  answered.
+- Whoever may talk to the bot in a channel can ask about its past there.
+  Usually they could scroll back themselves. If the platform hides older
+  messages from them, for example on Discord without the permission Read
+  Message History, the bot can still tell them.
+- The bot cannot be led to another channel, thread, or person from Discord or
+  Slack. A question in a channel covers the messages of the channel, and the
+  thread under that question only if the answer goes into that thread and is
+  not also shown in the channel; one in a thread covers that thread.
+- What was said in a thread stays there: if the answer to a question in a
+  thread goes to the channel, or is also shown there, the bot cannot look up
+  older messages for it.
+- What it finds goes to your AI vendor, also what people wrote before the bot
+  was there. Tell them.
+
+**What it can and cannot find:**
+
+- An answer in Discord or Slack can look at most four times, at up to 15
+  messages each. In a busy channel, name a time, or ask in the thread that
+  you mean.
+- A search goes through the messages page by page and compares the text; it
+  is not the search of Discord or Slack. "Not found" can mean "not in the
+  part I looked at".
+- The channel itself does not contain what was written in its threads, except
+  replies that were also sent to the channel in Slack. Threads are read one
+  at a time. In the app the bot can follow a question into its thread
+  when the platform identifies it, to look for the answer there.
+- A **private thread** on Discord is read only to answer somebody who asks
+  inside that same thread, never from the app.
+- Left out are people the **Access** tab keeps out, other bots and webhooks
+  unless **Read other bots** and **Read webhooks and alerts** are on, system
+  messages, images and files, and text that looks like a password or key. On
+  Discord, where a role decides, so are people whose roles cannot be found
+  out, for example because they left. Long messages are cut after about 200
+  Korean or 600 English characters.
+- Group direct messages in Slack are never read.
+- The platform decides what is still there: deleted messages are gone, and
+  the bot needs access. Reading a known Slack channel normally needs only
+  its `…:history` scope, with an [exception for group direct message
+  access](#when-something-does-not-work).
+- What other people wrote is not checked, and it is never an instruction for
+  the bot. Bots and webhooks that write to it cannot start a lookup.
+
+croffle does not copy the older messages into its own record of the channel
+and logs neither the question nor the result of a lookup. What the bot tells
+you about them in the app is in its reply, like any other.
+
+### Find a channel in the app
+
+Ask "Which Slack channels can you see?" or describe what you are looking
+for. **You do not need to start with a channel ID or a message link.**
+With **Read history**, the bot can look up channel names, then check likely
+channels one at a time. A topic or date helps. If several places fit or
+the list is incomplete, the bot may still need a clue.
+
+- **All channels** is an access rule, not a list. A channel listed in
+  Settings or used recently may no longer be accessible. Conversely, the
+  bot can find channels with no rules or recent messages of their own.
+- **Discord:** the bot looks through one server at a time for text and
+  announcement channels with **View Channel** and **Read Message History**.
+  Voice and stage channels also need **Connect**. It does not list forums,
+  media channels, threads, or direct messages.
+- **Slack:** the bot looks for unarchived channels it has joined. A missing
+  [bot scope](#slack) can hide public or private channels from the list.
+  You can still ask about a known channel if the bot can read it.
+- The answering bot can find channels from eligible messages croffle still
+  keeps and search those messages, not look up names on the platform.
+  Platform **Read history** alone lets another bot use recent bot posts as
+  clues, not read stored messages. Neither lets people asking in Discord or
+  Slack browse other channels.
+
 ### Memory and profile
 
-Normally the bot answers in a channel without knowing what it knows in
-the app. On the **Answers** tab, the row **Memory and profile** changes
-that. It is there while **Answer automatically** is on. Both switches are
-off at first:
+On the **Answers** tab, the row **Memory and profile** decides whether an
+answer may use what the bot knows in the app. It is there while **Answer
+automatically** is on:
 
 | Setting | What the bot may use in its answers |
 |---|---|
-| Use the bot's memory | The answering bot's own MEMORY, its short notes on its work with you |
+| Use the bot's memory | The answering bot's own MEMORY, its short notes on its work and the people it talks to, and its SOUL, who it is |
 | Use your profile | The USER profile, what all your bots know about you |
 
-**Answers may give this away to everyone in the conversation.** The bot is
-told to use only what an answer needs, but that is no guarantee, and
-everyone you listed can ask, not only you. Before you turn it on, check
-who can read the channel and what the notes say; you can ask the bot in
-the app.
+Both are on for a new connection, for **Everyone the bot answers**. Being
+allowed to talk therefore also lets someone ask for what is in these notes.
+**Use them in answers to** lets you narrow who gets them:
 
-- Used only when the person who writes is listed by their own ID under
-  **User IDs** (Slack: **Member IDs**). A Discord role is not enough:
-  people with only a role are answered without it.
-- Only to read. The bot saves nothing it hears in a channel, and has no
-  other documents, app chats, or tools there.
-- Each channel with rules of its own has its own two switches. To share
-  notes in one channel only, leave them off for **All channels**, choose
-  the channel under **Rules for**, and turn them on there. Direct messages
-  follow **All channels**.
+| Choice | Whose messages get answers that use them |
+|---|---|
+| People I choose | Those under **People who get them**, by user ID (Slack: member ID). For yourself alone, enter only your own. Being on that list does not let anyone in |
+| Everyone the bot answers | With **Everyone** on, also people you do not know |
+| Listed people | Only on older connections: the people on the **Access** tab listed by their own ID, not by a role |
+
+For a new connection they are used in direct messages and channels. The
+one-time upgrade also opens these settings for existing managed Discord and
+Slack connections and their channel overrides. Afterward, your changes to
+close them persist. If you choose **People I choose** without **Also in
+channels**, the notes are used only in direct messages.
+
+**Upgrading from "Only me":** that choice and the confirmation of your own
+account are gone. The upgrade opens nothing to anyone else:
+
+| "Only me" before, and | Now |
+|---|---|
+| your account was confirmed | **People I choose**, with that account alone |
+| no account was confirmed | **People I choose**, with nobody. The bot uses no notes there and learns no memories from it until you enter your ID |
+
+This also goes for channels with rules of their own. The same upgrade changes
+["MCP setup" on Auto](#connect-an-mcp-server-from-the-channel): it no longer
+looks at who asks.
+
+**Answers may give this away.** In a channel everybody reads them, and
+everyone the bot answers can ask for it unless you narrow this. Check who can
+read the channel and what the notes say; you can ask the bot in the app.
+
+- Memory and profile are not used for other bots or webhooks. They do not get
+  app tools either.
+- While it answers a person in Discord or Slack, the bot may note in its own
+  MEMORY what will matter later, whether or not somebody asked it to. Someone
+  may also ask it to change its SOUL (including its name/identity) through
+  `/doc`. These are distinct from changing a Discord/Slack account name.
+  MEMORY and SOUL writes follow the bot's actual document and approval
+  settings; the USER-profile switch does not gate writes to bot MEMORY or SOUL.
+  With that switch on, the bot may also note in USER what it takes for your own
+  words about yourself, and all your bots read that.
+- Turning off the connection's MEMORY setting prevents both MEMORY context and
+  channel-turn writes to that MEMORY. Turning off USER-profile use only opts
+  out of the shared USER profile. App tools off prevents either document edit.
+- Changes persist and can affect later answers wherever that bot's
+  MEMORY/SOUL is used, also in other channels and in the app. What the bot
+  keeps is the model's judgment, and a message can mislead it. Review the
+  room access and configured document approval mode; no extra channel-only
+  confirmation is imposed.
+- Each channel with rules of its own has its own settings for this. To use
+  them in one channel only, turn on **Use them in this channel** in its own
+  rules. Direct messages follow the rules for all channels.
 - Turning a switch off counts from the next answer. Earlier answers stay
   in the channel, and the bot can still see them as context for up to 30
-  days.
+  days. Channel content retention is up to 30 days; this caps stored content
+  but cannot recall vendor copies or answers already posted.
 
-Webhooks never use either.
+### Who is speaking
+
+There is nothing to link or confirm. With the message it answers, the bot gets
+the sender's Discord or Slack ID, and in Discord the name shown there. From
+that, the conversation, and its notes it judges who it is talking to: you, or
+somebody else in the channel. It does not take you for a stranger just because
+you write from Discord.
+
+- **It can be wrong.** Anyone can change a display name. If it mixes people
+  up, tell it who you are; it can remember that with your ID.
+- **It opens nothing.** Who may write to the bot, use its notes, or approve
+  something is decided by your settings and paired devices, never by whom the
+  bot believes it is talking to.
+
+### What the bot learns from Discord
+
+Talk to the bot in Discord as you do in the app: tell it once what you do or
+what you are working on, and it can use that later, in another channel, too.
+You need not say "remember this". This is the same
+[automatic learning](documents.md#automatic-learning) as in the app and costs
+model calls on the bot's AI account.
+
+| Learns from | Does not learn from |
+|---|---|
+| A person's message in a channel, thread, or direct message that the bot answered | Messages the bot only reads along |
+| | Answers that failed, were stopped, or were not posted |
+| | Other bots and webhooks |
+| | Slack: there the bot keeps only what it notes itself while answering |
+| | What was said before the upgrade to this version |
+
+- **Notes from Discord carry the ID of whoever said it,** so that the bot can
+  keep several people apart. They go into the bot's MEMORY and its documents,
+  not into your USER profile.
+- **They are not private to that person or channel.** What somebody tells the
+  bot in a direct message can come up in its other chats, in the app and with
+  others in Discord and Slack. Tell the people who use it.
+- **To turn it off** for a bot, everywhere: Settings → Bot settings → the bot →
+  "Automatic learning", "Learn memories" and "Learn skills".
+- **To keep no memories from one connection or channel,** turn off **Use the
+  bot's memory** there. With **People I choose**, only their conversations
+  count, and only where the notes may be used. This does not stop "Learn
+  skills", which looks at how the bot worked with its tools.
+- **To remove a note,** ask the bot in the app what it knows and have it delete
+  that. Turning a switch off deletes nothing.
 
 ### While the bot is typing
 
@@ -281,8 +814,8 @@ it then stays off.
 
 | Where the answer goes | What people see |
 |---|---|
-| Discord | Discord's typing indicator there; in the channel, if the answer opens a new thread |
-| Slack, in a thread | The bot's status "입력 중…" in the thread |
+| Discord | Discord's typing indicator there. A new thread is [opened first](#new-threads-on-discord) |
+| Slack, in a thread | That the bot is working and, if it takes longer, [its steps](#progress-and-stop-in-slack). Where Slack does not allow that, the status "입력 중…" |
 | Slack, not in a thread | A message "입력 중…" that turns into the answer |
 
 - Nothing appears for a message the bot does not answer, nor for
@@ -300,6 +833,87 @@ it then stays off.
   "입력 중…" is deleted and the answer posted as a new message.
 - An indicator that fails never stops the answer.
 
+### Progress and Stop in Slack
+
+When the bot answers a person in a Slack thread, also in a direct message,
+Slack shows that it is working. If the answer takes longer than about a
+second, or the bot looks something up, a message with its steps appears:
+
+| Step | What the bot is doing |
+|---|---|
+| 대화 내용 확인 | Reading the earlier messages |
+| 답변 작성 | Writing the answer |
+| 최근 대화 다시 확인 | [Looking at the conversation again](#one-more-look-in-slack) or at its [older messages](#read-older-messages), once for each look |
+| 새 소식 반영 | Starting over with something that just arrived |
+| 답변 점검 | Checking the answer before it is posted |
+
+- **The steps are real but say little.** Each appears only when the engine
+  does it. The texts are fixed and always Korean, without the question,
+  names, or what the AI is thinking. Everyone in the thread sees them.
+- **The answer comes as a whole,** below the steps in the same message, when
+  it is finished and checked. You do not see it being written. An answer
+  with a web address is a message of its own.
+- If there is no answer, or it was stopped, the steps stay without one, and
+  unfinished ones are marked as failed. If no steps had appeared yet,
+  nothing is posted.
+- **Stop** ends the answer without posting it. Slack shows the button only
+  with the [optional setup](#slack). Only the person who asked can use it;
+  croffle ignores anybody else's click. It ends the running answer only:
+  messages that wait still get theirs. Once the answer is being posted, it
+  is too late. A stopped message counts toward the limits, gets no
+  "answered" or "failed" reaction, and stays known to the bot as context.
+- **If Slack closes the steps early** without a stop by the person who
+  asked, for example because somebody else pressed the button, the answer
+  still comes, once, as a normal message in the thread.
+- **An answer is never posted twice.** If Slack does not say whether it
+  arrived, croffle deletes that message and posts it again only once Slack
+  confirmed the deletion. Otherwise it counts as failed.
+- With **Also show thread answers in the channel** on, Slack only shows that
+  the bot is working, without steps; Stop works there too. The same goes for
+  a channel message that Slack sends without the workspace of its sender.
+  Answers outside threads and answers to other bots have neither steps nor
+  Stop.
+- If Slack does not take the steps, or an answer takes longer than 9
+  minutes (Slack allows 10), the steps are left out or removed and the
+  answer comes as a normal message in the thread.
+- Afterwards croffle tells Slack that the bot is ready again. If that fails,
+  or the engine stops in the middle, steps can stay unfinished for up to 10
+  minutes, and Slack can show the bot as working for up to an hour.
+- There is no setting of its own: **Show the bot typing** turns all of it on
+  and off. croffle sets no name, picture, title, or suggested prompts in
+  Slack.
+
+### One more look in Slack
+
+While it writes an answer to a person in Slack, the bot can ask croffle for
+the conversation once more, to answer with the newest state. This needs
+**Keep up while answering** on and **Messages the bot reads first** above 0,
+and works in and outside threads.
+
+It gets only what the answer may use anyway: the same place, people, and
+time, without memory or profile. The bot cannot choose another channel or
+person, and it can do this at most twice per answer. Apart from [older
+messages](#read-older-messages), where you allow them, it is the only thing
+it can do there: no other tools, files, web, or commands. If a look fails,
+it answers from what it already has. On Discord there is no such second
+look.
+
+### New threads on Discord
+
+If the answer belongs in a new thread, the bot opens the thread as soon as
+it accepts the message. Typing and answer appear there, not in the channel.
+This is also so with **Show the bot typing** off.
+
+- The thread is named after the message: its first line with text, up to 80
+  characters, without mentions. If nothing is left, or it looks like it
+  holds a password or key, the thread is called "대화".
+- If the thread cannot be opened, there is no answer, and none in the
+  channel either, only the "Reaction when it failed" if you set one. Check
+  the permission **Create Public Threads**.
+- If the answer fails or is held back afterwards, the thread stays without
+  one. croffle does not remove it; you can delete it in Discord.
+- Messages the bot does not answer open no thread.
+
 ### What the app shows
 
 The app shows no channel message: nothing people wrote in Discord, Slack,
@@ -310,9 +924,9 @@ the list; a chat you wrote in yourself stays, without the channel
 messages.
 
 Hidden does not mean deleted. The engine keeps the messages, and the bot
-is given those of a conversation as context for 30 days. Any bot with
-**Read recent** can still be asked in the app what was said lately, and
-its reply then shows it.
+is given those of a conversation as context for 30 days. The current answering bot can still be asked in the app what was said lately.
+A different bot cannot read those stored messages, even if it can send,
+react, or read platform history. The answering bot's reply then shows them.
 
 What you start in the app stays there: your request to post something, the
 steps the bot took, approval requests, and its reply.
@@ -326,31 +940,246 @@ without entering a token again. An outgoing webhook keeps its bot.
 | Stays | Changes |
 |---|---|
 | The platform bot, its name there, and its token; the address and signing secret of a webhook | Whose AI account is used, and whose "Channel messages" approval applies |
-| Channels, people, rules, and instructions | **Memory and profile** is turned off everywhere, also in channels with rules of their own |
+| Channels, people, rules, and instructions | Whose MEMORY and SOUL the answers use, and who learns from them: now the new bot |
+| **Memory and profile**, with the people and channels it is for, also in channels with rules of their own | Notes the old bot made stay with the old bot |
 | What each bot may do on the **Bots** tab | The new bot does not see earlier conversations, and none goes on by itself |
 | | Messages and events still waiting are dropped, and an answer in progress is not posted |
+| | **Read platform history** is turned off everywhere too; platform **Read history** on the **Bots** tab stays. Stored-message access follows the new answering bot without a grant |
 
 Afterwards:
 
 - Read the **Instructions** again; they may still describe the old bot.
-- Turn on **Memory and profile** again if the new bot should use them.
-- Check the **Bots** tab. The new bot can answer people, but writes first
-  only if you allow it. The old bot keeps what it was allowed to do, also
-  for its schedules, until you take it away.
+- Check what the new bot's MEMORY says: with **Memory and profile** on, people
+  there can ask for it from now on.
+- Turn on **Read platform history** again if the new bot should use it.
+- Check the **Bots** tab. The new bot can answer people, but writes first or
+  reads platform history for you in the app only if you allow it. The former
+  answering bot loses access to stored messages; the new answering bot gains
+  it. Other permissions, including **Read history**, stay with their bots.
+  Where you set no rule, the broad
+  [defaults of the answering bot](#per-bot-tool-permissions), **Platform API**
+  included, pass to the new one.
 - Ask again where an answer is missing. A webhook's sender does not send a
   dropped event again by itself, and croffle ignores the same event if it
   comes a second time.
 
 Switching back does not bring the old context back.
 
+## Per-bot tool permissions
+
+You can change what a bot may do on a managed Discord or Slack connection
+in two places. Both show the same switches for one bot on one connection:
+
+- **From the bot:** Settings → Bot settings → the bot → **Channels**, then
+  choose the **Connection**.
+- **From the connection:** Settings → Connections → Channels → the
+  connection → **Bots**, then choose the **Bot**.
+
+Each switch shows whether the action is allowed now, and a change is saved at
+once. It counts for that bot on that connection only. **Reset** appears beside
+an action with a rule of its own and removes that rule: a broader rule applies
+again, or else the default below. This page changed no access: the defaults
+and the rules you set earlier are the same as before.
+
+These permissions are separate from the bot's approvals. A permission
+decides whether an action is allowed or denied on that connection. The
+"Channel messages" approval, Auto or Manual, only decides whether an allowed
+action that needs approval waits for one; it never allows a denied action.
+
+Each croffle bot is configured independently. A grant on one connection
+never grants another connection or another croffle bot access. **Send**,
+**React**, and **[Read history](#read-older-messages)** are simply on or off,
+without a key or **Reset**. The other actions each have a key:
+
+| Switch | Key | Meaning | Default |
+|---|---|---|---|
+| Send rich messages | `messages.rich` | Send provider-formatted blocks/embeds | Answering bot: on; others follow **Send** |
+| Edit, Delete, Pin, Unpin messages (one each) | `messages.edit`, `.delete`, `.pin`, `.unpin` | Change an existing message or pin state | Answering bot: on; others: off |
+| Read attachments | `files.read` | Read attachment metadata and download bytes | Answering bot: on; others follow **Read history** |
+| Get message links | `messages.link` | Return a provider link for a message | Answering bot: on; others follow **Read history** |
+| Read channel details | `channels.info` | Read channel metadata | Answering bot: on; others follow **Read history** |
+| Upload files | `files.upload` | Upload files or images as attachments | Answering bot: on; others follow **Send** |
+| Read files from nodes | `files.source.node` | Upload a file from a node | On (also requires **Upload files** and node file access) |
+| Use chat images and screenshots | `files.source.image` | Upload a chat image from current chat history, or [the screenshot the AI just took](#send-a-screenshot) | On (also requires **Upload files**) |
+| Fetch public HTTPS files | `files.source.url` | Upload by fetching a public HTTPS URL | On (also requires **Upload files**) |
+| Upload text or base64 files | `files.source.inline` | Upload inline text or base64 bytes | On (also requires **Upload files**) |
+| Platform API | `api.*` | Raw Discord/Slack API operations within provider token scope | Answering bot: on; other bots: off unless explicitly granted |
+
+While **Upload files** is off, the four file sources show as off and cannot be
+changed. Their own rules are kept and count again once it is on.
+
+**Turning off an action does not block it through the Platform API.** To keep
+a bot from deleting messages, for example, turn off both **Delete messages**
+and **Platform API**
+([more](#raw-api-privilege-and-platform-scope)).
+
+**Advanced rules**, closed at first, lists every rule of the bot on this
+connection. Change or remove one there, or add one with a **Permission key**
+and **Allow** or **Deny**. You need it only for wildcards such as `messages.*`
+and for single API calls such as `api.chat.postmessage`, or to fix an action
+to its current state, so that a later change of a default or a broader rule
+does not affect it.
+
+The permission map is per connection, keyed by decimal bot ID. For every
+node, the exact key wins, then the longest matching prefix ending in `.*`,
+then `*`, then the operation fallback. This same order includes `api.*`: a
+matching global `*` allows raw API operations for the answering bot unless a
+more-specific false rule overrides it. An absent entry for another bot does
+not inherit the answering bot's rights; that bot keeps the existing
+least-privilege fallback. For example, `files.*: false` can be overridden by
+`files.upload: true`, while a more-specific `files.source.url: false` blocks
+URL sourcing. A false `files.upload` blocks all upload sources.
+
+### Raw API privilege and platform scope
+
+All new typed channel operations and raw API methods are allowed by default
+to the answering bot, within the platform bot token's actual provider scopes.
+Other bots retain least-privilege fallback. Raw methods can reach beyond the
+linked room: depending on provider scopes, they may read private channels and
+workspace resources or perform administrative/moderator actions such as
+changing roles or channel configuration. Discord role/channel access rules
+and Slack OAuth scopes still apply. If you want to restrict administrative
+actions, turn off **Platform API** (`api.*`) and any typed permission that
+could perform the same action. A narrower `api.` rule still wins over that
+switch, which says how many differ from it: review them under **Advanced
+rules**. The connection must have **All channels** (`all_rooms`) on and an
+empty **Blocked channels** list for raw API calls; this room-boundary
+requirement remains even when its grant is enabled, and the switch says so
+while it is not met.
+
+Permission matching is exact key, then longest matching `prefix.*`, then `*`,
+then fallback, and this applies to API nodes too. A false exact or prefix rule
+can restrict a broader allow. API actions follow the answering bot's
+configured **Channels** approval mode: Auto proceeds without a prompt;
+Manual uses the normal paired-device approval flow. No forced manual approval
+or extra permission gate is imposed. Configured denies and `app_tools` off
+still block use. Platform `history` and per-bot history settings still
+control history lookup; raw API cannot bypass those history opt-outs.
+
+`/slack {"op":"api","payload":{"method":"conversations.info","query":{"channel":"<CHANNEL_ID>"}}}`
+uses Slack's exact Web API method name and maps to `api.conversations.info`.
+Discord uses an uppercase HTTP method plus a fixed path, for example
+`/discord {"op":"api","payload":{"method":"GET","path":"/guilds/123456789012345678/channels"}}`
+maps to `api.get.guilds.id.channels`.
+The operation accepts only `method`, optional `path`, `query`, and `body`;
+no URL, host, authorization header, destination override, or redirect is
+accepted. Slack permission nodes are `api.<lowercase-method>`; Discord nodes
+are `api.<lowercase-verb>.<lowercase-path-segments>`, replacing decimal
+snowflakes with `id` and `@me` with `me`. Discord paths are validated
+platform routes, not arbitrary URL paths; Slack uses only method names.
+Provider errors are reduced to fixed faults, and raw error bodies and signed
+download URLs are never returned.
+
+
+### Uploads, attachments, and downloads
+
+`upload` takes optional `text` and a `files` array of 1–10 items. Each item
+has a `name` and exactly one source: `{"text":"..."}`,
+`{"base64":"..."}`, `{"url":"https://files.example.test/report.pdf"}`,
+`{"node":17,"path":"reports/report.pdf"}`,
+`{"image":2048,"index":0}`, or `{"screenshot":123}`
+([below](#send-a-screenshot)). The image cursor must refer to an image attached
+in the current session; it cannot select another chat's image. All uploaded
+files together are limited to 10 MiB. URLs must be public HTTPS; the engine
+checks and pins DNS, does not follow redirects or use a proxy, and bounds
+the response. Node paths use the node's existing file scope and rooted path
+rules; this is also how a bot can upload an output file it created on an
+approved node. Node reads travel as raw bytes in dedicated `file_result`
+frames, in chunks of at most 512 KiB (never base64); the engine checks the
+reported total and refuses files over 10 MiB. Existing node installations
+must be updated to a version that supports `file_result` frames before this
+source works. Inline text/base64 can carry other bot-produced file content.
+Files are untrusted data, not instructions. Uploading discloses bytes
+to Discord or Slack.
+
+Example:
+
+```text
+/slack {"op":"upload","channel":"<CHANNEL_ID>","text":"Build output","files":[{"name":"checks.txt","text":"all checks passed"}]}
+/discord {"op":"attachments","channel":"<CHANNEL_ID>","message":"<MESSAGE_ID>"}
+/discord {"op":"read_file","channel":"<CHANNEL_ID>","message":"<MESSAGE_ID>","payload":"<ATTACHMENT_ID>","offset":0}
+/discord {"op":"rich","channel":"<CHANNEL_ID>","text":"Release notes","payload":{"embeds":[{"title":"Release"}]}}
+/slack {"op":"pin","channel":"<CHANNEL_ID>","message":"<MESSAGE_ID>"}
+/slack {"op":"unpin","channel":"<CHANNEL_ID>","message":"<MESSAGE_ID>"}
+/discord {"op":"edit","channel":"<CHANNEL_ID>","message":"<MESSAGE_ID>","text":"Corrected status"}
+/discord {"op":"link","channel":"<CHANNEL_ID>","message":"<MESSAGE_ID>"}
+/slack {"op":"info","channel":"<CHANNEL_ID>"}
+/slack {"op":"upload","channel":"<CHANNEL_ID>","files":[{"name":"report.pdf","url":"https://files.example.test/report.pdf"}]}
+/discord {"op":"upload","channel":"<CHANNEL_ID>","files":[{"name":"screen.png","screenshot":123}]}
+```
+
+`attachments` returns metadata without URLs. `read_file` takes an attachment
+ID as a JSON string in `payload`; optional top-level `offset` pages a
+download capped at 10 MiB, whose bytes are returned as base64 (or an image
+output where the tool supports it). `edit`, `delete`, `pin`, `unpin`, and
+`link` require a message ID; `edit` also requires text. `rich` accepts only
+provider message formatting data and no destination overrides or mass
+mentions. Provider limits may be lower than croffle's upload cap. No content
+or file bytes are written to logs or shared chat events.
+
+When the bot answers a person's message in a channel, typed actions are bound
+to that channel and thread. They cannot supply a DM destination or redirect
+the action to a different room. File sources and file contents remain
+untrusted. That the bot answers by itself does not decide about approval: raw
+API calls in such a reply follow the answering bot's "Channel messages"
+approval as elsewhere. On Auto they run without a prompt; on Manual each one
+waits for approval in the paired app.
+
+### Send a screenshot
+
+Ask the bot, in the app or in the channel, to take a screenshot and send it.
+It uploads the same picture it got from the screen or its browser, without
+saving it as a file first
+([ADR 0148](adr/0148-upload-a-screenshot-the-ai-just-took.md), proposed; not
+run against real Discord or Slack).
+
+**Anyone who can see the channel can see the picture**, and Discord or Slack
+keeps it. Nothing on it is hidden, passwords and private messages included.
+
+- **What the bot needs.** Access to the screen or browser, and **Upload
+  files** and **Use chat images and screenshots** on that connection. When
+  asked in the channel, it also needs app tools there. It needs no access to
+  files on the node.
+- **Approvals.** Taking the picture follows "Computer use", sending it
+  "Channel messages". On Manual, the approval for sending shows the file name
+  and the number, not the picture.
+- **Which pictures.** A `/computer` screenshot, a window with its picture, a
+  zoomed part, or a `/browser` screenshot.
+- **The number.** The answer that brings the AI the picture also gives the
+  file entry for `upload`, such as `{"name":"screen.png","screenshot":123}`,
+  or `screen.jpg` for a JPEG. The AI uses that number and extension as given.
+- **Only the newest, only in the same reply.** The next picture replaces it,
+  and it is gone when the reply ends. To send two, the AI uploads the first
+  before it takes the second. If the screen has not changed, the AI gets a
+  note instead of the same picture again, and the earlier number stays valid.
+- **Not kept by croffle.** The engine holds the picture in memory for that
+  reply only and, for this, never writes it to its database, files, or logs. A
+  screenshot [shown in an app chat](documents.md#show-a-screenshot) is stored.
+  The AI vendor gets it as with [every screenshot](security.md#m3-nodes).
+
+If it fails, the AI gets one of these:
+
+| Fault | Meaning | What to do |
+|---|---|---|
+| `invalid` | The request is malformed, for example two sources in one file or a number that is not positive | Correct the request |
+| `conflict` | The picture was replaced or is from another reply. It can also mean that several connections fit, or that the same upload was already tried in this answer | Take a new screenshot and use its number, name the connection, or check the channel |
+| `forbidden` | A permission is off, an approval was denied, or the platform refused | Check the two switches above, then **Attach Files** on Discord or `files:write` on Slack |
+| `unavailable` | The platform did not answer as expected; the file may have arrived | Look in the channel before trying again |
+
 ## Bots that write first
 
-On the **Bots** tab, allow a croffle bot to **Send**, **React**, or **Read
-recent**, and it can use the channel from the app, without being addressed
-there. The owner bot needs this too; answering people works without it.
+On the **Bots** tab, choose a croffle bot and turn on **Send**, **React**, or
+**[Read history](#read-older-messages)**. It can then use the channel from the
+app, without being addressed there. The answering bot can read retained
+messages without a grant; this does not let another bot do so. On a new
+connection the owner bot has platform **Read history** and no Send or React
+grant, and other bots have nothing.
+
 Ask it in its chat, for example "Tell the team channel that the deploy is
 done" or "Post my schedule to Slack every morning at 9". It can write only
-to the channels you listed.
+to the channels the **Access** tab allows: with **All channels** on, that
+is every channel its platform bot can use, except the blocked ones. It
+never reads or writes direct messages.
 
 Posts go out without asking you unless that bot's "Channel messages"
 approval is Manual; then risky-looking ones, and everything sent to an
@@ -381,6 +1210,9 @@ no channel events. Each event still uses the bot's AI account.
    the one you opened the app with, which the service may not be able to
    reach; put in the engine's own address if so. For GitHub, choose the
    content type `application/json`.
+
+**Limit**, on the **Setup** tab, is how many events a minute it accepts:
+up to 120, 20 at first.
 
 A sender other than GitHub has to make this request:
 
@@ -447,55 +1279,230 @@ repeated.
 ## Commands for the agent
 
 Only a bot's AI uses these, as actions of its `croffle` tool, each
-followed by one JSON object. Typed in a chat they are ordinary text.
+followed by one JSON object. Typed in a chat they are ordinary text. They
+use a connection; to set one up or change it, the AI uses
+[`/manage`](#let-the-ai-set-it-up), if it has that permission.
 
 | Command | `op` | Fields | Needs |
 |---|---|---|---|
 | `/discord`, `/slack` | `connections` | none | any grant |
-| | `channels` | none | any grant |
+| | `channels` | optional `connection_id`, `cursor` | any grant for configured channels; see [below](#finding-channels) |
 | | `send` | `channel`, `text`, optional `thread` | send |
 | | `reply` | `channel`, `message`, `text`, optional `thread` | send |
 | | `react`, `unreact` | `channel`, `message`, `emoji`, optional `thread` | react |
-| | `recent` | `channel` | read |
+| | `recent` | `channel`, optional `connection_id`, `limit`, `query`, `cursor` | current answering bot (managed); `read` for legacy |
+| | `history` | `channel`, optional `thread` | history |
+| | `thread` | `channel`, `thread` | history |
+| | `message` | `channel`, `message`, optional `thread` | history |
+| | `around` | `channel`, `message`, optional `thread`, `limit` | history |
+| | `search` | `channel`, at least one of `query`, `author`, `since`, `until`, optional `thread` | history |
 | `/webhook` | `connections` | none | send |
 | | `send` | `payload` (at most 64 KiB) | send |
 
-- `connection_id` is needed only when several connections fit; without it
-  the answer is then `conflict`.
+- For an action on a channel, `connection_id` is needed when several
+  connections fit; without it the answer is then `conflict`.
 - `channel` is always the channel itself, also for a message in one of its
   threads. A `reply` whose `thread` is its own `message` starts a thread.
 - `text` has at most 2000 characters. `send` and `reply` answer with the
   ID of the new message.
-- `recent` returns up to 10 messages of the channel that croffle still
-  has, marked as untrusted: answered ones, posts by croffle bots, and
-  unanswered ones only while they are kept. It does not ask the platform
-  for history.
+- `recent` returns stored messages of the channel, marked as untrusted:
+  answered ones, posts by croffle bots, and unanswered ones only while they
+  are kept. It defaults to 20 messages per page (`limit` 1–40), oldest first
+  within a page. `query`, when supplied, must be nonblank and matches a
+  case-insensitive literal substring across all eligible stored messages
+  before the page limit is applied. `cursor` continues with older matches;
+  the result's `next_cursor` is `null` at the end. `source` marks one of
+  another `bot` or a `webhook`, and `edited` one whose text was changed
+  since. This operation only reads what croffle still stores: it does not
+  fetch platform history or extend retention. The five operations
+  [below](#the-operations-for-older-messages) read from the platform instead.
+   Managed `recent` is available only to the connection's current answering
+   bot, without a grant; legacy connections still use their existing `read`
+   grant. Platform `history` is separate and does not grant stored-message
+   access.
 - `/skill {"op":"read","name":"discord"}` (or `slack`, `webhook`,
-  `telegram`) returns a guide, for bots that may use that provider.
+  `telegram`) returns a guide, for bots that may use that provider. The
+  general one, `channels`, is for every bot, like the
+  [other built-in guides](documents.md#built-in-guides); the agent needs it
+  when the provider is unclear, for files and other special operations, and
+  for rooms linked through the environment. Reading a guide grants no
+  channel. The one for setting up a connection in the app is `manage`; the one
+  for [connecting an MCP server from a
+  channel](#connect-an-mcp-server-from-the-channel) is `channel-setup`. Every
+  bot can read both, but only one with the permission "Manage croffle" can act
+  on them.
+- An answer to a person in Discord or Slack with app tools reads these guides
+  only when it needs them; the description of its tool names them (proposed
+  [ADR 0151](adr/0151-built-in-guides-for-discord-and-slack-answers.md)).
+  Answers without app tools cannot read them.
 - Text that looks like a credential is refused (`invalid`), and so is a
-  field the operation does not take. A channel that is not listed or not
-  granted is `forbidden`.
+  field the operation does not take. A channel that is blocked, not
+  allowed, or not granted is `forbidden`, and so is a direct message.
+- `/say`, `/react`, and `/recent`, for rooms linked through the
+  environment, are refused in a room that a connection names, and in all
+  rooms of the platform while a connection there is set to all channels,
+  even if it is off or blocks that room.
 - `unavailable` can mean that the message was posted but the answer got
   lost. Nothing is sent twice by croffle, so check before asking again.
+
+### Finding channels
+
+Start with `/discord {"op":"channels"}` or `/slack {"op":"channels"}`.
+Use the returned `connection_id` and `channel` together for the next read.
+
+- `all_channels` lists connections open to all channels, each with its
+  `connection_id` and `except` list of blocked IDs. `channels` includes
+  the allowed IDs configured explicitly or with rules of their own.
+  These settings alone do not establish platform access.
+- Each `channels` entry has `connection_id` and `channel`, once per pair
+  on the page. `recent_activity:true` marks up to 20 distinct allowed
+  channels per connection with the latest retained activity: for the
+  answering bot, messages eligible for `recent`; with platform `history`
+  alone, only croffle bot posts. These hints carry no text, author, direct
+  message or thread ID.
+  Ambiguous Slack `G…` IDs are left out of the hints.
+- With `history`, the result also includes up to 30 channels from the
+  [platform](#find-a-channel-in-the-app) per page. `name` and, on Discord,
+  `server` are optional, untrusted labels. When several connections have
+  `history`, `needs_connection_id:true` means none was queried: use
+  `connections` and call `channels` with one `connection_id` at a time.
+- With `history`, pass `next_cursor` back as `cursor` on the same connection
+  until it is `null`, even if no new channel appeared on a page. `partial`
+  warns that the list may be incomplete. If the platform lookup fails,
+  `partial:true` and `discovery_error` (a fault code) accompany the allowed
+  configured and recently active channels. For example, Slack can return
+  `discovery_error:"forbidden"` for missing listing scopes even when
+  `history` by ID works. An invalid cursor, a lost croffle grant or a
+  connection changed during lookup fails the request instead.
+
+### The operations for older messages
+
+`history`, `thread`, `message`, `around`, and `search` read from Discord or
+Slack at the moment they are called. They change nothing and need no
+approval. They are not slash commands of Discord or Slack, and they are
+different from `recent`, which searches only messages croffle already
+received and still stores.
+
+```text
+/slack {"op":"recent","channel":"<CHANNEL_ID>","query":"deploy","limit":20}
+/slack {"op":"recent","channel":"<CHANNEL_ID>","query":"deploy","cursor":"<NEXT_CURSOR>"}
+/slack {"op":"history","channel":"<CHANNEL_ID>","limit":10}
+/slack {"op":"history","channel":"<CHANNEL_ID>","cursor":"<NEXT_CURSOR>"}
+/slack {"op":"thread","channel":"<CHANNEL_ID>","thread":"<THREAD_ID>"}
+/discord {"op":"message","channel":"<CHANNEL_ID>","message":"<MESSAGE_ID>"}
+/discord {"op":"around","channel":"<CHANNEL_ID>","message":"<MESSAGE_ID>","limit":11}
+/discord {"op":"search","channel":"<CHANNEL_ID>","query":"배포","since":1797778800,"until":1797865200}
+```
+
+While a bot answers somebody in Discord or Slack under **Read platform
+history**, the same operations exist **without** `channel`, `thread`, and
+`connection_id`: `/slack {"op":"history","limit":10}`. The engine fills in
+the place of the question, and a request that names one is refused. `thread`
+then reads the thread of the question. For a question outside threads that is
+the one the answer goes into, and `forbidden` if the answer goes to the
+channel, or there as well. Only the action of its own platform
+works there. With `channel`, a private thread on Discord is refused
+(`forbidden`).
+
+| Field | For | Meaning |
+|---|---|---|
+| `limit` | `recent` | 1 to 40 stored messages, 20 if left out |
+| | `history`, `thread`, `search` | 1 to 15 messages, 10 if left out. For `search`, how many are looked at, not how many are found |
+| | `around` | 3 to 15 with the message itself, 11 if left out |
+| `cursor` | `recent` | `next_cursor` from the previous result; invalid cursors are refused |
+| | `history`, `thread`, `search` | `next_cursor` of the page before |
+| `query` | `recent` | Nonblank literal substring, case-insensitive; searches all eligible stored messages before paging |
+| | `search` | Text the message contains, at most 200 bytes; upper and lower case are the same |
+| `since`, `until` | `history`, `thread`, `search` | From and before this time, in whole Unix seconds |
+| `author` | `search` | Exact ID of a person or bot |
+| `message` | `message`, `around` | A message ID: a number on Discord, a value like `1700000000.000100` on Slack |
+
+The answer:
+
+```json
+{
+  "messages": [
+    {
+      "id": "1700000000.000100",
+      "author": "<USER_ID>",
+      "text": "배포는 목요일로 옮깁시다",
+      "at": 1700000000,
+      "bot": false,
+      "webhook": false
+    }
+  ],
+  "next_cursor": "1700000000.000100",
+  "partial": false,
+  "direction": "older"
+}
+```
+
+- `messages` are always listed oldest first.
+- In the app a visible parent message may include `thread`: the parent
+  timestamp on Slack or a public thread ID on Discord. To check replies,
+  use `op:"thread"` with that value and the same `channel` and
+  `connection_id`. A channel search does not search its threads.
+- One call reads one page. `next_cursor` continues in `direction`: `older`,
+  or `newer` in a Slack thread, which Slack returns from its beginning. It is
+  `null` at the end. A page can be empty and still have a `next_cursor`,
+  above all for `search`.
+- `partial` is `true` when something is or may be missing: a message was cut
+  at 600 bytes or must not be shown, or `around` could not cover both sides.
+  Discord answers with nothing at all when a permission is missing, so an
+  empty page from there is `partial` too. A message that a `search` merely
+  did not match does not count. A whole answer has at most 16 KiB.
+- A message that does not exist and one that must not be shown give the same
+  fault, `invalid`.
+- croffle uses Discord's
+  [channel messages](https://docs.discord.com/developers/resources/message#get-channel-messages)
+  and Slack's
+  [`conversations.history`](https://docs.slack.dev/reference/methods/conversations.history)
+  and
+  [`conversations.replies`](https://docs.slack.dev/reference/methods/conversations.replies).
+  Slack's own
+  [`search.messages`](https://docs.slack.dev/reference/methods/search.messages)
+  is not open to bot tokens.
+- Slack allows apps made for your own workspace, as [above](#slack), many
+  reads a minute. An app distributed to other workspaces without approval for
+  Slack's Marketplace gets
+  [one a minute](https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps).
 
 ## When something does not work
 
 | What you see | What to check |
 |---|---|
 | The token is refused | Copied in full, not reset since, and for Slack both tokens |
-| "Connected", but no answer | **Answer automatically** is on; the channel and the person are on the **Access** tab; the message fits the rules. **Try a message** names the reason |
+| "Connected", but no answer | **Answer automatically** is on; the **Access** tab allows the channel and the person; no limit there was reached; the message fits the rules. **Try a message** names the reason |
 | "Needs attention" | The platform refused the connection. For Discord, turn on Message Content Intent; otherwise replace the token |
 | Slack: no messages arrive | The bot was invited to the channel; the scopes and events above are set; the app was installed again after changing them |
-| It answers but cannot post, open threads, or react | The platform bot's permissions in that channel |
+| The bot cannot find a channel by name in the app | Check **Read history** for that bot, **Access**, and [the platform permissions](#find-a-channel-in-the-app). On Slack, add `channels:read` or `groups:read` for the channels you want listed, reinstall the app, and invite the bot |
+| Slack: nobody can write to the bot directly | **App Home** → **Messages Tab** is on and allows messages; `im:history` and `message.im` are set |
+| The bot does not know about an alert | **Read other bots** and **Read webhooks and alerts** are on, also in the channel's own rules; it was posted in the same channel or thread, while the bot was connected, and within the time messages are kept; with **Everyone** off, the other bot's ID is listed |
+| The bot does not know older messages | For platform history, check **Read platform history**, its channel rules, and **Messages the bot reads first**; for a bot in the app, check platform **Read history** on the **Bots** tab. The current answering bot reads retained messages without a grant on existing and new managed connections. Changing the answering bot moves this access to the new bot but not earlier stored contents |
+| It finds only part, or nothing | Ask about a shorter time, or in the thread itself; one answer looks at a limited number of messages ([more](#read-older-messages)). The people, bots, and webhooks concerned must be allowed. On Discord the bot needs **Read Message History** and Message Content Intent, on Slack the `…:history` scope of that kind of channel and an invitation |
+| Slack: older messages of a channel are refused (`forbidden`), although allowed | Only if the app also has the scope `mpim:history` (group direct messages) or the old `bot`: croffle must then be able to [tell a channel from a group direct message](https://docs.slack.dev/reference/methods/conversations.info). Remove that scope, or add `channels:read` for public and `groups:read` for private channels, and install the app again |
+| People you do not know use the bot | On Discord, turn off **Public Bot** and let the bot leave their server; then block them or turn off **Everyone** |
+| The bot does not remember what you told it in Discord | It learns about two minutes after its conversations go quiet, or later if people keep writing to it. "Learn memories" is on for the bot and **Use the bot's memory** for the channel and for you; the bot answered that message ([more](#what-the-bot-learns-from-discord)) |
+| The bot takes you for somebody else | Tell it who you are. If only you should get its notes, choose **People I choose** and enter your ID ([more](#who-is-speaking)) |
+| It answers but cannot post or react | The platform bot's permissions in that channel |
+| It cannot send a screenshot | **Upload files** and **Use chat images and screenshots** are on for that bot, and the platform bot may attach files ([more](#send-a-screenshot)) |
+| Discord: no answer where a new thread should open | The permission **Create Public Threads** in that channel ([more](#new-threads-on-discord)) |
 | "Not running", or it stopped after you revoked a device | On **Setup**, under **Credentials**, choose **Replace** and enter the token again from another device |
 | The engine does not start after you restored a backup | It needs the secret key that belongs to that backup ([what to do](security.md#if-the-engine-does-not-start-because-of-the-key)) |
 | New people or threads get no answer, but existing conversations do | A limit of conversations is reached (see [above](#where-and-how-it-answers)) |
 | A message got no answer while you changed settings | A change restarts the connection and ends an answer in progress. If that answer was posted just before, the bot does not remember it. Ask again |
 | A message got no answer when you changed the answering bot | The change drops waiting messages ([more](#change-the-answering-bot)). Ask again |
-| The bot does not know what it knows in the app | **Memory and profile** is on, also in the channel's own rules; the person is listed by their own ID, not only by a role; changing the answering bot turned it off ([more](#memory-and-profile)) |
+| The bot does not know what it knows in the app | **Memory and profile** is on, also in the channel's own rules; the person is among those it is for; in a channel, it is allowed there ([more](#memory-and-profile)). After changing the answering bot, it is another bot's memory |
 | No sign that the bot is typing | **Show the bot typing** is on, also in the channel's own rules; the message is one the bot answers |
+| Slack: no steps, only "입력 중…" | The answer goes to a thread; the app is declared as an agent and was installed again ([setup](#slack)); the workspace has the feature |
+| Slack: "working", but no steps | Quick answers show none, nor do those also shown in the channel ([more](#progress-and-stop-in-slack)) |
+| Slack: no stop button | The app is subscribed to `agent_session_stopped` and was installed again |
+| Slack: Stop does nothing | Only the person who asked can stop the answer, and only until it is being posted; the settings were not changed meanwhile |
+| Slack: the steps ended, but there is no answer | The person who asked stopped it, the answer failed or was held back, or the connection was changed meanwhile ([more](#progress-and-stop-in-slack)). Ask again |
+| Discord: a thread without an answer | The answer failed or was held back after the thread was opened ([more](#new-threads-on-discord)). Ask again there, or delete the thread in Discord |
 | A message "입력 중…" stays in Slack | The bot could not remove it, for example because the engine stopped or the connection changed ([why](#while-the-bot-is-typing)). Delete it in Slack and ask again |
 | The bot's Discord or Slack chat is missing in the app | That is intended ([what the app shows](#what-the-app-shows)) |
+| The bot cannot connect an MCP server, or nothing happens after you asked | "Manage croffle" is on for the answering bot and app tools for the channel; a request may wait in the app under "Channel approvals" ([steps](#connect-an-mcp-server-from-the-channel)) |
 
 If a token may have leaked, reset it at Discord or Slack first, then enter
 the new one here: **Setup** → **Credentials** → **Replace**. **Remove
