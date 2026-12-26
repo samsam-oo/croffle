@@ -10,7 +10,7 @@
 //!   `CROFFLE_NODE_STATE`). The engine keeps the node pending until it is
 //!   approved in the app.
 //! - `croffle-node run` keeps the outbound engine link up, serving the
-//!   capabilities in `CROFFLE_NODE_SCOPES` (default `shell,files`, plus
+//!   capabilities in `CROFFLE_NODE_SCOPES` (default `shell,files,mcp`, plus
 //!   `screen` on macOS; `none` or an explicit list always wins) that the
 //!   engine granted, inside `CROFFLE_NODE_ROOT`. The root has no default on
 //!   purpose: the operator picks what the node's tools may touch. The screen
@@ -22,6 +22,12 @@
 //!   takes the driver only from `CROFFLE_CUA_DRIVER`. When the scopes offer
 //!   `browser`, which is never a default, a second line says whether the
 //!   bots' browsers are on (see [`croffle_node::mcp::browser_summary`]).
+//!   `mcp` lets the engine use MCP servers through this node: ones on
+//!   loopback, the exact URLs in `CROFFLE_NODE_MCP_ENDPOINTS` (a comma
+//!   list), the programs `CROFFLE_NODE_MCP_STDIO` (a JSON object by alias)
+//!   names, and, only together with `shell`, the commands entered in the
+//!   app. While the scopes offer `mcp`, a bad `CROFFLE_NODE_MCP_STDIO` fails
+//!   the start.
 //!   `SIGINT` or `SIGTERM` closes the link, then any open bot browsers, and
 //!   exits with status 0.
 //! - `croffle-node run --computer-use` (macOS only) is `run` with Computer
@@ -38,6 +44,10 @@
 //!   private directory of this run, and its own window asks for the macOS
 //!   permissions it lacks. It ignores `CROFFLE_CUA_DRIVER` entirely.
 //!   Elsewhere the flag is refused.
+//! - `croffle-node managed` is not for people, so the usage leaves it out:
+//!   croffle's desktop app runs its bundled node this way, over private pipes
+//!   and without a state file, serving the capabilities the user chose there
+//!   (see [`croffle_node::managed`], also for its exit statuses).
 //!
 //! Any other invocation prints the usage and exits with status 64; failures
 //! print one line on stderr and exit with status 1. Arguments and
@@ -50,8 +60,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use croffle_node::client::{self, Config, State};
+use croffle_node::managed;
 use croffle_node::mcp::{self, Computer, NEEDS_PERMISSIONS, NOT_MACOS};
 use croffle_node::paths::StatePath;
+use croffle_node::shutdown;
 use tokio::sync::watch;
 
 const VERSION_LINE: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"));
@@ -82,6 +94,7 @@ enum Command {
     Run {
         computer_use: bool,
     },
+    Managed,
     Usage,
 }
 
@@ -94,6 +107,7 @@ where
     match (args.next(), args.next(), args.next()) {
         (Some(first), None, None) if first == "--version" => Command::Version,
         (Some(first), None, None) if first == "pair" => Command::Pair,
+        (Some(first), None, None) if first == "managed" => Command::Managed,
         (Some(first), None, None) if first == "run" => Command::Run {
             computer_use: false,
         },
@@ -116,6 +130,15 @@ fn main() -> ExitCode {
             // Nothing useful can be done if stderr itself is unwritable.
             let _ = writeln!(std::io::stderr(), "{USAGE}");
             return ExitCode::from(EXIT_USAGE);
+        }
+        Command::Managed => {
+            return match managed::run() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    let _ = writeln!(std::io::stderr(), "croffle-node: {error}");
+                    ExitCode::from(error.status())
+                }
+            };
         }
         Command::Pair => pair(),
         Command::Run { computer_use } => run(computer_use),
@@ -214,7 +237,7 @@ fn run(computer_use: bool) -> Result<(), String> {
     let app = config.computer().app();
     runtime()?.block_on(async {
         let (stop, stopped) = watch::channel(false);
-        let signal = shutdown_signal()?;
+        let signal = shutdown::signal()?;
         tokio::spawn(async move {
             signal.await;
             // `run` holds the receiver until it returns.
@@ -240,38 +263,6 @@ fn run(computer_use: bool) -> Result<(), String> {
     })
 }
 
-/// Resolves on `SIGINT` or (on Unix) `SIGTERM`. Handlers are installed
-/// before the link starts, so an early signal is not lost.
-#[cfg(unix)]
-fn shutdown_signal() -> Result<impl Future<Output = ()>, &'static str> {
-    use tokio::signal::unix::{SignalKind, signal};
-    const SIGNALS: &str = "could not install signal handlers";
-    let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| SIGNALS)?;
-    let mut terminate = signal(SignalKind::terminate()).map_err(|_| SIGNALS)?;
-    Ok(async move {
-        tokio::select! {
-            _ = interrupt.recv() => {}
-            _ = terminate.recv() => {}
-        }
-    })
-}
-
-#[cfg(not(unix))]
-fn shutdown_signal() -> Result<impl Future<Output = ()>, &'static str> {
-    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
-    const SIGNALS: &str = "could not install signal handlers";
-    let mut interrupt = ctrl_c().map_err(|_| SIGNALS)?;
-    let mut brk = ctrl_break().map_err(|_| SIGNALS)?;
-    let mut close = ctrl_close().map_err(|_| SIGNALS)?;
-    Ok(async move {
-        tokio::select! {
-            _ = interrupt.recv() => {}
-            _ = brk.recv() => {}
-            _ = close.recv() => {}
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Command, parse};
@@ -285,6 +276,7 @@ mod tests {
     fn accepts_exactly_one_known_command() {
         assert_eq!(parse(args(&["--version"])), Command::Version);
         assert_eq!(parse(args(&["pair"])), Command::Pair);
+        assert_eq!(parse(args(&["managed"])), Command::Managed);
         assert_eq!(
             parse(args(&["run"])),
             Command::Run {
@@ -316,6 +308,8 @@ mod tests {
             &["--computer-use", "run"],
             &["--computer-use"],
             &["pair", "--computer-use"],
+            &["managed", "run"],
+            &["--managed"],
             &["Run"],
         ] {
             assert_eq!(parse(args(case)), Command::Usage, "{case:?}");
