@@ -984,7 +984,7 @@ Nodes themselves are managed in Settings → Connections → Nodes, where you
 can also choose [which bots may use each](#which-bots-may-use-a-node); a
 badge beside Settings means that a node waits for your approval, and opens
 that page. In the desktop app, [This computer](#share-this-computer-from-the-desktop-app)
-appears above the list. The app uses names rather than internal node or bot
+comes first in the list. The app uses names rather than internal node or bot
 numbers. Numbers in parentheses distinguish equal names in a list; they
 are not the numbers to use in commands.
 
@@ -1151,8 +1151,8 @@ sheet from the bottom, which a swipe down closes too. App accounts work the
 same way there, with their label and "Disconnect"; in a wider window they
 open in the list itself.
 
-Each paired node has a card showing its status and access. Cards sit side
-by side when there’s room. "Details" and "Edit access", or
+The Nodes list shows each computer's status and access. Choose "Add node"
+beside the page title to connect another computer. "Details" and "Edit access", or
 "Review" while a node waits for approval, each open in a window over the
 list, on a phone in a sheet from the bottom. Permissions and bots chosen
 there count only once you press "Save access" or "Approve node".
@@ -2961,8 +2961,8 @@ other parts are proposed
 The current version has not been verified on real macOS or Windows.
 
 1. [Pair the app](#pairing-and-operator-commands) with your engine as usual.
-2. Open **Settings → Connections → Nodes**. Under **This computer**, above
-   the server's list of nodes, choose **Set up node**. The Node entry in the
+2. Open **Settings → Connections → Nodes**. Under **This computer** at the
+   top of the list, choose **Set up node**. The Node entry in the
    croffle icon's menu opens the same page.
 3. Turn off what you do not want. Shell, Files, Screen, Browser, and MCP are
    on, and so is "All", which stands for every bot including future ones.
@@ -3008,6 +3008,11 @@ or "Stop node". Starting it there asks for confirmation
 again; stopping never does, and works while the server is out of reach. No
 other device and no bot can start it. "Quit croffle" stops it too, also when
 the page does not load. "Cancel" discards edits to your choices.
+
+Open **Server access** under "This computer" to see the node's details or
+change only what the server allows. It opens automatically when the node
+needs approval or you follow a link to its details or access settings.
+Granting access on the server cannot start the node or override local limits.
 
 **It stays as you left it** (proposed
 [ADR 0149](docs/adr/0149-desktop-node-starts-again-with-the-app.md)). Once you
