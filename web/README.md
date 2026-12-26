@@ -7,6 +7,24 @@ the [README](../README.md#development-with-pnpm-dev)).
 `127.0.0.1:5173` only and without an engine, so the app cannot pair or
 chat there.
 
+[Local accounts](../README.md#local-accounts) share an origin but not
+a workspace. `pnpm dev:pair` pairs the original account. To use a second
+one, invite a member from **People** and open their link in another
+browser profile, not another tab. Use the [database upgrade](../README.md#local-accounts)
+first for a pre-existing development volume. A pairing change replaces the
+stored key for that origin; device preferences such as the theme can
+survive it. Never identify a workspace by a bot, device or session number.
+
+**People** (`/chats/people`) opens in the main pane, not a dialog.
+`GET` and `POST /api/accounts` cover the current profile, pairing and
+membership; `/api/social` covers local contacts, bot sharing and opening
+a shared chat. The app talks only to its own engine. Local and independent
+[shared rooms](../README.md#shared-rooms) appear in Chats at
+`/chats/shared/<room ID>` and use `/api/people` for messages and private
+decisions. A room ID is not an invitation. The owner's private requests
+and delegated questions also appear in the direct chat with their bot
+([ADR 0163](../docs/adr/0163-local-accounts-and-friends.md), proposed).
+
 Nodes are managed in Settings → Connections → Nodes, and one live screen
 floats over the open chat, showing a node's desktop or a bot's browser
 (the default one, which is not a node, or one on a node, chosen with
@@ -37,8 +55,10 @@ the newest 12 in page memory; `src/features/chat/ShotStrip.tsx` shows them.
 
 The chat list is `src/features/roster/`, and the new-chat draft with its
 "To" picker is in `src/features/chat/` (`NewChat.tsx`, `useNewChat.ts`,
-`RecipientPicker.tsx`). A chat is created only when its first message is
-sent; until then the draft lives in page memory. The "Helper model" page
+`RecipientPicker.tsx`). A private bot chat is created only when its first
+message is sent; until then the draft lives in page memory. For friends,
+**Start chat** opens a room before the first post and can return an
+existing direct chat. The "Helper model" page
 is `src/features/ai/HelperPage.tsx`, which also tells the user what the
 helper model is sent
 ([ADR 0155](../docs/adr/0155-organize-with-bounded-chat-context.md),
@@ -73,10 +93,15 @@ them in memory for the ten chats left last, at most 80 events and 100,000
 characters each, and drops them on a reload or when the device is
 unpaired; a chat whose kept messages no longer join the live ones loads
 again. Earlier messages load while scrolling up, and the messages in view
-stay in place. "Jump to latest" keeps the messages shown until the latest
-ones have loaded. An open chat holds up to 240 events; the pieces of a
-streaming reply do not count, so a long reply never pushes the messages
-above it out.
+stay in place. If the loaded messages fit without scrolling, use "Load
+earlier messages" or "Load newer messages" to move one page at a time.
+"Jump to latest" keeps the messages shown until the latest ones have
+loaded. When the latest messages start partway through a list of tool
+calls, the chat loads back toward the question so it can show the words
+before and after the calls in order. An open chat normally holds up to
+240 events. Tool calls, their screen markers and results, and pieces of a
+streaming reply count only toward a second limit of 720 events in all.
+Older pending approvals and the starts of running replies stay in reach.
 
 Settings → Notifications → Replies and questions turns on alerts for this
 paired device: when a bot finishes a reply, asks a question, or needs an
@@ -115,6 +140,14 @@ answered. A failed response from a Mac alert shows as "Reply not sent" or
   Apple push is generic and opens only the app. If the extension cannot
   decrypt a preview, the alert stays generic. The iPhone app disconnects
   its live socket in the background and resumes on return.
+- In the [Android app](../README.md#android), `data-croffle-android`
+  selects native FCM delivery, not Web Push or in-tab banners. The page
+  calls `android_notifications` with the same actions as on iPhone. It
+  disconnects the live socket in the background, resumes on return and
+  syncs on `croffle-push-token-changed` while connected. That event carries
+  no token. A tap opens the app; the page takes a pending destination on
+  startup or `croffle-notification-open` and checks the pairing before
+  navigating. No inline actions.
 - While running, the Mac app shows local alerts from the live connection.
   These also work without a gateway.
 - On HTTPS, a supported browser gets Web Push directly from the engine
@@ -151,7 +184,7 @@ key is stored. Without a key it returns to the app's setup through
 `{"pairing":"failed"}` when the engine refused the link, never with an address,
 link, or message. After any other failure it stays, shows the exact message, and
 offers a button to the setup. The page's own form with "Pairing link
-or token" stays for browsers, the Linux and Windows apps, older iPhone and Mac
+or token" stays for browsers, the Android, Linux and Windows apps, older iPhone and Mac
 apps, and while an app's connection request waits for a decision.
 
 A node that the macOS or Windows app set up on its own computer is linked

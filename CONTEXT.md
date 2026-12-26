@@ -13,10 +13,12 @@ croffle is an open-source bot platform. It consists of:
   Computer Use.
 
 Watching each bot's browser or screen live inside the app is the core
-feature. Each engine has one owner. There are no usernames or passwords;
-the owner's devices join through a pairing link. People on separate engines
-can talk in [shared rooms](README.md#shared-rooms) without pairing their
-devices to each other's engines.
+feature. An engine has one owner and can have other [local accounts](README.md#local-accounts).
+Everyone, including the owner, pairs devices to their own account. A
+username is for finding a friend, not signing in. There are no passwords.
+People on the same engine can share chats and selected bots. People on
+different engines can still use [shared rooms](README.md#shared-rooms)
+without pairing devices to each other's accounts.
 
 croffle is built from scratch. OpenMausBot serves only as a methodology
 reference.
@@ -27,18 +29,27 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
-- **People** (proposed [0159](docs/adr/0159-independent-accounts.md)):
-  a display name and ID per participating engine, invitations to shared
-  rooms on a host engine, and text messages for the fixed audience. An
-  owner can include one bot per room and separately allow questions from
-  other bots. The bot reasons from its private context under the owner's
-  sharing instructions. A follow-up needs the requester's yes before the
-  bot's owner gets a private request. There the owner can preview a reply
-  from instructions, permit it once or with a standing rule for the room,
-  decline, or answer in person. Local direct and group chats are separate.
-  A host is trusted, and a model can disclose too much; see the
-  [security limits](docs/security.md#shared-rooms). Public deployment and
-  behavior with real AI providers are unverified.
+- **Local accounts** (proposed [0163](docs/adr/0163-local-accounts-and-friends.md)):
+  one engine, up to 16 people. The owner and admins invite members.
+  The owner can also change roles and transfer ownership. The original
+  workspace stays with its first user. Each further user has a fresh
+  database. Unless stated otherwise, shared history, settings, USER,
+  approvals, device management, bots and computers below are shared
+  **only by the devices of one account**. See [upgrade and operation](README.md#local-accounts).
+- **People and Chats** (proposed [0159](docs/adr/0159-independent-accounts.md)
+  and [0163](docs/adr/0163-local-accounts-and-friends.md)): manage profiles,
+  friends, requests, blocking and per-friend bot sharing in People. Open
+  direct and group conversations in Chats. Each person can share several
+  bots, with separate disclosure instructions and permission for questions
+  from bots. Only one bot per person joins a room and all people see
+  every post. Independent engines still use room invitations. Private
+  chats with one's own bots are distinct from both kinds of shared room.
+  A shared bot reasons from private context. Only the requester's yes
+  sends a follow-up to its owner, who can preview and approve a reply
+  once or with a standing rule for this room, decline, or answer in person.
+  Trust the operator and host. A model can disclose too much; see the
+  [security limits](docs/security.md#local-accounts). Public deployment
+  and behavior with real AI providers are unverified.
 
 - **Pre-alpha.** As of 2026-12-20 the code consists of the milestone M1
   skeleton, the M2 engine core, the M3 self-hosted node, the M4 app, the
@@ -70,7 +81,7 @@ tied to a single bot: one node holds separate sessions for several bots.
     kind is refused without being spent (proposed
     [0020](docs/adr/0020-pairing-request-expected-kind.md));
   - one shared bot and session roster and one append-only event log per
-    engine, readable by every active device over a WebSocket with
+    workspace, readable by its active devices over a WebSocket with
     resumable cursors;
   - chat through an AI adapter (`echo` by default; Codex or Claude Code
     CLIs when configured, with credentials sealed in PostgreSQL), replaced
@@ -147,8 +158,9 @@ tied to a single bot: one node holds separate sessions for several bots.
     zooming the window on macOS, where the page fills the window under the
     system's window buttons (directed by the owner on 2026-12-22).
     For notifications the shell offers `macos_notifications` and
-    `macos_notify` on Mac, `ios_notifications` on iPhone, and
-    `notification_key` and `notification_open` on both (below).
+    `macos_notify` on Mac, `ios_notifications` on iPhone,
+    `android_notifications` on Android, and `notification_key` and
+    `notification_open` on all three (below).
     iOS also has two commands, `ios_theme` and `ios_haptic`, that match the area
     around the page and the keyboard to the page's theme and play one of
     four haptics; on iOS the shell also removes the
@@ -166,10 +178,10 @@ tied to a single bot: one node holds separate sessions for several bots.
     Settings to its list, and from that list out of Settings, never further
     (asked for by the user, 2026-12-22; not checked on a real iPhone); the
     macOS and iOS bundles allow plain HTTP on the local network; Android
-    is a target platform, but the key store fails closed there until an
-    Android Keystore implementation exists (owner-approved, 2026-12-20);
+    uses a fixed HTTPS engine and protects the per-origin device key with
+    Android Keystore, with no plaintext or web storage fallback;
   - the app reads its key store before it redeems a pairing link, so a
-    refused store (Android included) leaves the link unused; if saving
+    refused store leaves the link unused; if saving
     the new key fails, it revokes the new device, and if that revoke
     fails (for example without network) the device stays active until
     it is revoked from another device or the CLI;
@@ -191,7 +203,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   - until the proposed
     [0107](docs/adr/0107-phone-notifications-without-an-account.md) removed
     it, an OLLO login with a push for each approval request;
-  - telemetry and crash reporting: one engine-wide choice, preselected on
+  - telemetry and crash reporting: one choice per workspace, preselected on
     and asked on first paired use, changeable in settings; nothing is sent
     before the answer, after an opt-out, or without `CROFFLE_REPORT_URL`
     (unset by default, like every other M5 endpoint and token), and a
@@ -525,7 +537,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   (`light` or `dark`), written only when the user switches and applied
   before the first render; without a valid entry, or when storage is
   refused, the app starts in light. Disconnect leaves it in place, and
-  it is never sent to the engine.
+  it is never sent to the engine. The dark theme uses a near-black rail,
+  a neutral charcoal conversation background, and muted gold bubbles
+  with near-white text for outgoing messages. The light theme is unchanged.
 - Resizable workspace panes (asked for by the user, 2026-12-20; controls
   and storage drafted in the proposed
   [0043](docs/adr/0043-resizable-workspace-panes.md)): on desktop widths
@@ -543,6 +557,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   Since the proposed
   [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md) only
   the bot list has a divider, and a stored `screen` width is ignored.
+- When the chat list and chat appear side by side, one subtle rounded
+  border frames the whole chat, including "New chat". A chat shown alone
+  stays edge to edge (proposed exception to 0024 items 1 and 3:
+  [0162](docs/adr/0162-one-frame-around-the-chat-pane.md)).
 - Model choice (owner direction, 2026-12-20; defaults in the proposed
   [0029](docs/adr/0029-per-conversation-model-choice.md)): a bot's
   saved model is its default, shown as "Auto" when empty (the CLI picks;
@@ -896,7 +914,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   bot. Preview, takeover, and the chosen node are local to the open
   conversation on this device: opening another bot or leaving the narrow
   panel closes the viewer, and nothing carries over. Nodes, grants, "Add
-  node", and the one viewer per node stay engine-wide and the same for
+  node", and the one viewer per node stay workspace-wide and the same for
   every bot; no engine or API change. Since the proposed
   [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md) there
   is no such panel or pane and no node management in the chat.
@@ -997,7 +1015,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   `CROFFLE_IDLE_REVIEW`, `CROFFLE_SKILL_REVIEW`, and
   `CROFFLE_SKILL_REVIEW_STEPS` are gone. Under Settings → Bot settings → the
   bot → "Automatic learning" each bot has `memory` (Capture and
-  Consolidation), `skills` (Skill Learning), `skill_steps` (3 to 100, 10 by
+  Consolidation, also required for Dream), `dream`, `dream_hour` (0 to 23
+  UTC, default 3), `skills` (Skill Learning), `skill_steps` (3 to 100, 10 by
   default), and `auto_enable`, all on by default, stored as
   `bot.<id>.learning` and applied without a restart. With `auto_enable` on
   and the bot's "Skills" approval on Auto, a new learned skill is active at
@@ -1009,11 +1028,18 @@ tied to a single bot: one node holds separate sessions for several bots.
   on, also where a variable had
   turned it off, and Capture never reads chat from before it (migration
   `0063`). Not run against a real Codex or Claude Code CLI.
+- **Dream** (direction endorsed 2026-12-26; defaults in the proposed
+  [0160](docs/adr/0160-nightly-dream.md)): each idle bot independently
+  compares chats at most once a UTC day, starting at 03:00 by default.
+  It looks for patterns and corrections to MEMORY and shows ideas for
+  24 hours in bot settings without acting on them. Only paired devices
+  read ideas; `/manage` covers settings only. See
+  [Dream](docs/documents.md#dream) for sources, limits and upgrade behavior.
 - One USER profile shared by every bot, engine only (owner direction,
   2026-12-20; defaults in the proposed
   [0060](docs/adr/0060-one-user-profile-shared-by-every-bot.md);
   reference in [docs/documents.md](docs/documents.md#user)): one USER
-  document per engine (migration `0029`, no `bot_id`, at most 8192
+  document per workspace (migration `0029`, no `bot_id`, at most 8192
   bytes, content only, created empty with nothing copied from earlier
   memories) holds durable facts the user states about themselves, such
   as their name, how to address them, and general communication
@@ -1137,7 +1163,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   brief, results are untrusted data, automatic turns cannot start
   handoffs or schedules, and revoking the approving device drops what
   has not started. One worker launches every automatic turn, at most 4
-  at once per engine process; the app shows the four event kinds as
+  at once per workspace; the app shows the four event kinds as
   expandable plain-text entries ("Reminder", "Message from another
   bot", "Delegated task", "Task results").
 - Automatic approval by default, engine only (owner direction,
@@ -1253,8 +1279,15 @@ tied to a single bot: one node holds separate sessions for several bots.
   one session. The app loads earlier messages as the reader nears the
   top, without moving the view, keeps a bounded window of the open
   conversation that loads newer pages again on the way back down, and
-  saves no history pages on the device. Composer feedback sits above the field,
-  out of the layout flow.
+  saves no history pages on the device. When the latest messages begin
+  partway through a list of tool calls, the app loads back toward the
+  question even if the view already scrolls. Calls, their screen markers
+  and results, and pieces of a streaming reply have room beyond the usual
+  240 events, up to 720 events in all, so the text before and after the
+  calls can stay in place. If that window fits without scrolling, as with
+  a long list of closed tool calls, the latest messages
+  stay in view and buttons load earlier or newer messages a page at a time.
+  Composer feedback sits above the field, out of the layout flow.
 - Steering a running reply (user request, 2026-12-20: a message sent
   during a reply should steer it, not only wait in a queue; defaults in
   the proposed [0065](docs/adr/0065-steering-a-running-reply.md)): a
@@ -1399,7 +1432,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   bottom progress strip that shrinks and disappears after six seconds,
   pausing while hovered or focused so Undo is usable. Archive notices are
   unchanged (proposed
-  [0126](docs/adr/0126-chat-list-and-live-viewer-controls.md)). Both jobs use one engine-wide **helper model**,
+  [0126](docs/adr/0126-chat-list-and-live-viewer-controls.md)). Both jobs use one **helper model** per workspace,
   Settings → Other → Helper model (`GET`/`POST /api/ai/helper`, setting
   `ai.helper`): Automatic prefers a signed-in Codex account that offers
   Luna, then any signed-in account's default model; a chosen account is
@@ -2162,8 +2195,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   in [docs/security.md](docs/security.md#channel-connections)): an answer gets
   the sender's platform ID and, in Discord, the display name as context, which
   prove and permit nothing. A person's message in Discord that was answered,
-  in a server or directly, counts for Capture and Skill Learning under the
-  bot's own "Automatic learning" switches, for Capture only where the
+  in a server or directly, counts for Capture, Dream and Skill Learning under
+  the bot's own "Automatic learning" switches, for Capture and Dream only where the
   connection allowed MEMORY for that person. Notes about people carry their
   Discord ID and are not kept apart by person or place, so something said in a
   direct message can come up elsewhere. Slack, messages only read along,
@@ -2394,7 +2427,7 @@ tied to a single bot: one node holds separate sessions for several bots.
     the encrypted **send token** carries it
     ([0121](docs/adr/0121-send-tokens-that-carry-the-phones-address.md)).
     A registration ends after 90 days; the app renews it when opened after
-    30 and revokes the earlier one. No Android app registers.
+    30 and revokes the earlier one.
     For Apple push with an updated gateway, the engine encrypts the
     destination and preview for the app. The signed Notification
     Service Extension opens it with a key shared in the Keychain on iPhone
@@ -2405,6 +2438,13 @@ tied to a single bot: one node holds separate sessions for several bots.
     trusted loopback engine origin. Without a key, including on remote
     HTTP, push stays generic with no chat destination. An unavailable
     extension or a legacy payload without text also leaves a generic alert.
+  - The [Android app](README.md#android) uses that same gateway, proof,
+    send tokens, registration lifetime and acknowledgment rule with Firebase
+    Cloud Messaging (FCM). Data messages carry a registration proof or an
+    alert with an optional encrypted preview. The app handles token changes,
+    checks permission and the local registration before showing an alert,
+    and opens a chat only for a verified target on the current pairing.
+    No inline replies. The gateway and Firebase project are external.
   - HTTPS browsers use **Web Push** directly from the engine, independently
     of that gateway and WebSocket acknowledgments. A service worker shows
     the alert and passes a click to the same origin; the app checks the
@@ -2427,8 +2467,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   consent. On later launches the app opens
   the valid saved origin directly, without the setup screen or separate
   checks of `/healthz` and `/` (proposed
-  [0124](docs/adr/0124-open-the-saved-server-directly.md)). Changing the
-  address, trying again, and a run-time override on Mac still use both
+  [0124](docs/adr/0124-open-the-saved-server-directly.md)). While opening
+  the saved server, the Mac app shows the chat background for that server's
+  saved theme (light by default). Changing the address, trying again, and
+  a run-time override on Mac still use both
   checks. The setup screen returns if the page does not call `server_ready`
   within 12 seconds. Settings → Server and the message
   for a lost connection (in the chat list after 10 seconds) also lead there.
@@ -2544,7 +2586,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   Claude Code run of the earlier idle review, and a fresh Codex session
   recalling MEMORY,
   but no Codex review, fresh sign-in, or prompt-injection test), Capture,
-  Consolidation, Skill Learning, and `/thread` with any real CLI, the
+  Consolidation, Dream, Skill Learning, and `/thread` with any real CLI, the
   agent tools of 0039 and the active skill index with any real CLI or
   node, scheduled, check-back, bot message, assignment, report, and
   group chat turns (the lead bringing others in, questions between
@@ -2788,6 +2830,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0090](docs/adr/0090-capture-consolidation-and-skill-learning.md), and
   their settings per bot in the proposed
   [0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md);
+  nightly review across chats in the proposed
+  [0160](docs/adr/0160-nightly-dream.md);
   which bots may use `/manage` is in the proposed
   [0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md);
   approvals for MCP tools and MCP setup, connecting a server from Discord or
@@ -2836,8 +2880,10 @@ These items are not decided. Do not treat any of them as a requirement.
 
 | Item | State | Notes |
 |---|---|---|
+| Dream across chats | proposed | Nightly independent review per bot endorsed 2026-12-26 ([0160](docs/adr/0160-nightly-dream.md)); schedule, evidence rules and lifetime of ideas drafted. |
 | First release scope | open | Ship macOS/Windows/Linux nodes first, or the OLLO Linux VM image first. |
-| Independent accounts and shared rooms | proposed | Asked for by the user on 2026-12-26 ([0159](docs/adr/0159-independent-accounts.md)): people and bots can ask one another, bots reason with private memory under rules written by their owners, and ask the requester before asking the owner. One account per engine, the host and polling protocol, membership and message limits, and the UI are drafted. Open: stronger identity and delivery assurances, and limits on AI cost. |
+| Local accounts and friends | proposed | User-directed 2026-12-26 ([0163](docs/adr/0163-local-accounts-and-friends.md)): several people on one engine, with an account for the owner too. Account-bound pairing, owner/admin/member roles, private databases, local handles, friendship and explicit per-friend grants drafted. Open: recovery without a device, resource limits and stronger isolation. |
+| Independent accounts and shared rooms | proposed | Asked for by the user on 2026-12-26 ([0159](docs/adr/0159-independent-accounts.md)): people and bots can ask one another, bots reason with private memory under rules written by their owners, and ask the requester before asking the owner. One account per engine superseded by 0163; the host and polling protocol between installations remain. Open: stronger identity and delivery assurances, and limits on AI cost. |
 | Tauri spike | open | Validate chat, the noVNC viewer, and CSS glass on a real iOS device ([0005](docs/adr/0005-client-app-and-ui-stack.md)). M4 adds the shell and its mobile build definition ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)); on a real iPhone only its "New chat" screen with the iOS keyboard open has been seen, so none of the three is validated yet. |
 | Windows support in cua-driver | open | Cua Driver itself is MIT-licensed (its optional `cua-perception` extension is not and is not used), and its documentation describes Windows 10/11, macOS 14+, and 64-bit Linux (with limits); croffle has not verified any of them on a real desktop ([0008](docs/adr/0008-screen-control-and-viewing.md), [0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). |
 | Codex CLI license | owner-directed (2026-12-20) | The Codex CLI is Apache-2.0 with bundled third-party components (for example LGPL libraries); Claude Code is proprietary. The owner directed on 2026-12-20 that both CLIs are present by default and that licensing stays clean by not redistributing them: the engine image built on the operator's machine installs both (`INSTALL_CODEX_CLI` and `INSTALL_CLAUDE_CLI` default to `1`) and is never pushed or published; the VM image build disables both ([0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md) item 1, superseding the 2026-12-19 opt-in of [0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md) item 8). Install at build time is a drafted default; first-run download is the open alternative. Whether a redistributed image could carry Codex was not evaluated. |
@@ -2848,7 +2894,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Design system | proposed | shadcn/ui on Tailwind v4 with CSS-variable tokens, enforced by real ESLint rules so a violation fails lint, the quality gate, and CI (`lint:design`, implemented in M1; see [docs/quality.md](docs/quality.md)). Decided by the owner on 2026-12-19: a light theme (main) and a dark theme as token sets over the same layout, tweakcn used once only to generate the initial tokens, and the layout structure (bot roster left, chat center, right panel for the bot's screen with status/preview/takeover, routines list whose position is not decided). The ESLint plugin (`eslint-plugin-better-tailwindcss`), the spacing scale (4px grid with a fixed step list), and the other token scales and lint rules are no longer open: owner-delegated decisions on 2026-12-19, made by the assistant on the owner's explicit delegation. On 2026-12-20 the owner replaced the thin-line visual direction ([0024](docs/adr/0024-tonal-chat-app-design.md)): a calm chat-app look with regions separated by background tone, not borders, in both themes. Drafted in 0024: tonal color roles, radius steps `xl` and `2xl`, and times shown only for live messages. Later on 2026-12-20 the owner asked for a more premium, messenger-inspired design without help pages (proposed [0027](docs/adr/0027-conversation-first-workspace.md)); its specific defaults are drafted. Implemented: the roster carries the brand and utilities in place of the full-width top bar (partially superseding 0024 item 2), and the Help dialog, command help toggle, and empty-chat tutorial are removed. Also on 2026-12-20 the owner asked to remove the redundant "Online" indicators and suggested a top loading bar while not connected (proposed [0028](docs/adr/0028-quiet-connection-and-status.md), partially superseding 0027 item 2): a connected app shows no connection badge, node rows no "Online", and an idle chat no status; a thin progress strip at the top marks connecting and reconnecting; unavailable nodes, busy bots, and errors with an action still show; the rail, message log, and screen panel scroll on their own and the page never does. Its details are drafted. Also on 2026-12-20 the owner said the light theme was not white and approved redesigning the light theme alone as pure white (proposed [0050](docs/adr/0050-white-light-theme.md), superseding the warm light tones of 0024 item 1 and 0027 item 6): white chat and Settings, neutral gray rail, panel, field, selected rows, and Settings groups, light gray bubbles for both the user and, after the owner's correction following the first preview, the bot (the `surface-raised` tone), no new borders or shadows, and an unchanged dark theme; its values and the `selected`, `bubble-self-foreground`, and `sidebar-raised` roles are drafted. Remaining: owner acceptance of [0013](docs/adr/0013-design-system.md) as a whole, of [0024](docs/adr/0024-tonal-chat-app-design.md), of [0027](docs/adr/0027-conversation-first-workspace.md), of [0028](docs/adr/0028-quiet-connection-and-status.md), and of [0050](docs/adr/0050-white-light-theme.md). |
 | M1 workspace and tooling | proposed | Defaults used by the M1 code ([0014](docs/adr/0014-m1-workspace-and-tooling.md)): one Cargo workspace plus a pnpm `web/` package; SQLx migrations; offline codegen (Prost with vendored `protoc`, local Buf with Protobuf-ES); strict wire validation; ephemeral Unix-socket PostgreSQL for tests; loopback-only Caddy with an internal CA; web shell served by Vite, not the engine; no stylelint, an empty inline `style` allowlist (since the proposed [0043](docs/adr/0043-resizable-workspace-panes.md), only `--workspace-roster` and `--workspace-screen` in `PaneColumns.tsx`), and a zero disable budget. The owner approved these as M1 defaults on 2026-12-19 and confirmed the licensing items (AGPL-3.0-or-later for the root, engine, `proto/`, and `web/`; no shared code linked into the Apache-2.0 node); the ADR itself is not accepted. |
 | Routines list placement | open | Not placed in the M1 web shell ([0013](docs/adr/0013-design-system.md)). |
-| M2 engine core | proposed | Defaults used by the M2 code ([0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md)). Directed by the owner on 2026-12-19: one shared conversation (bots, sessions, events) per engine for all active devices, with the acting device recorded on every event; any active device may decide a pending approval, first decision wins; only risk-classified actions need approval, not every shell command or write. The owner's 2026-12-19 approval of AI credentials sealed in PostgreSQL and of AI CLIs only through opt-in build arguments was withdrawn on 2026-12-20 and replaced by [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md). Pairing details, the socket protocol, and the rest of the AI adapters are drafted defaults; the ADR is not accepted. |
+| M2 engine core | proposed | Defaults used by the M2 code ([0016](docs/adr/0016-m2-core-pairing-events-chat-approvals.md)). Directed by the owner on 2026-12-19: one shared conversation (bots, sessions, events) per engine (now per local account under 0163) for all its active devices, with the acting device recorded on every event; any active device may decide a pending approval, first decision wins; only risk-classified actions need approval, not every shell command or write. The owner's 2026-12-19 approval of AI credentials sealed in PostgreSQL and of AI CLIs only through opt-in build arguments was withdrawn on 2026-12-20 and replaced by [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md). Pairing details, the socket protocol, and the rest of the AI adapters are drafted defaults; the ADR is not accepted. |
 | M3 self-hosted nodes | proposed | Defaults used by the M3 code ([0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). Approved by the owner on 2026-12-19 as defaults: nodes pair pending and are approved in the app (all scopes preselected) or by the CLI; the node offers shell and files by default and screen only when configured (on macOS amended by the proposed [0051](docs/adr/0051-built-in-screen-on-macos-nodes.md), which offers screen by default there and needs no VNC port, and everywhere by the proposed [0102](docs/adr/0102-stdio-commands-entered-in-the-app.md), which also offers MCP; the accepted [0143](docs/adr/0143-nodes-with-everything-on-by-default.md) preselects Browser and MCP too); scope checks and the rooted file API are independent of action approval, which never overrides them; shell access is the OS user's authority, not a sandbox; one outbound link with an independent Apache-2.0 codec carries MCP and RFB, with no inbound node ports; one authenticated viewer per node is relayed to a configured local VNC port; VNC credentials and screen-driver setup stay with the operator. Drafted, not approved: Cua Driver as the only Computer Use backend (no AGPL `cua-perception` or SoM package, no Cua Spaces or `cuabot`), the action set and limits, and the installer and VM image definition. The ADR is not accepted. |
 | Viewing on Windows and Linux nodes without VNC | open | Windows and Linux nodes still need a VNC server on the node's loopback for the relay; whether they get native capture like macOS ([0051](docs/adr/0051-built-in-screen-on-macos-nodes.md)) is not decided ([0008](docs/adr/0008-screen-control-and-viewing.md)). |
 | Built-in screen on macOS nodes | proposed | Approved by the owner on 2026-12-20 as a direction ([0051](docs/adr/0051-built-in-screen-on-macos-nodes.md)): no VNC server on a Mac; ScreenCaptureKit capture, `CGEvent` input for "Take over", and an RFB stream built in the node for the unchanged relay and noVNC viewer; Cua Driver stays the AI agent's input path and the Linux VM keeps VNC. Drafted: `screen` offered by default on macOS (the app grant still required), `CROFFLE_VNC_PORT` as a fail-closed override, the primary display within 1280 × 800 points, RFB 3.8 with security None, Raw or Zlib and no clipboard, permission prompts on first use, the release-all `VoidSymbol` key-up on leaving takeover, and the macOS 14 build. Open: other displays, frame rate, an indicator on the Mac, Windows and Linux, and a signed node with its own permission identity. Not run on a real Mac. |
@@ -2862,12 +2908,12 @@ These items are not decided. Do not treat any of them as a requirement.
 | M4 app | proposed | Defaults used by the M4 code ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): the engine serves the web UI on one origin; the web client pairs, chats, approves, grants node scopes, views screens, and manages devices; the Tauri shell opens one configured engine origin. Directed by the owner on 2026-12-19: persistent device key storage as recorded in [0007](docs/adr/0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys). The rest is drafted; the ADR is not accepted. |
 | Device management in the app | proposed | Implemented in M4 as a default ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): any active device lists devices and revokes any of them, itself included. Whether every device should hold that power is open. |
 | Device list details and removal on revoke | proposed | Directed by the owner on 2026-12-20 ([0042](docs/adr/0042-device-list-details.md)): details that tell devices apart, such as an IP address or device information; a cleaner Devices list; revoked devices not listed at all and deleted from the database. Drafted, not owner-approved: the added fields and writing them at pairing and at each authenticated `/ws` or `/node` connection, the fixed client labels, keeping only the latest values, the number-only `croffle.actors` table for history, idempotent revoke of a removed number, migration `0023` deleting earlier revoked rows, turning an older engine's revoke into deletion, the `{"id"}` revoke answer, the CLI output, and the layout. Whether every device should see the others' addresses is open. |
-| Android native shell | owner-approved (2026-12-20) | Android is a target platform of the native shell. In M4 its key commands fail closed on Android (no plaintext or web storage fallback), so the app refuses to pair there and leaves the pairing link unused; an Android Keystore implementation is remaining roadmap work ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)). |
+| Android native shell | proposed | Owner-approved direction: fail closed without a secure store (2026-12-20), implement Android pairing and push (2026-12-26). Drafted: Android Keystore, fixed HTTPS engine, data-only FCM through the notification gateway ([0161](docs/adr/0161-android-pairing-and-push.md)). No real Android verification. |
 | Pairing request kind | proposed | `POST /api/pair` takes exactly `{"token","kind"}` with `kind` `device` or `node`, mandatory, no aliases or compatibility mode. A token of the other kind gets the same `401` as an invalid one, counts against the rate limits, stays unused, and creates no credential; clients still check the returned kind ([0020](docs/adr/0020-pairing-request-expected-kind.md)). Pre-release breaking change shipped with every client at once; awaiting owner acceptance. |
 | Stored device key lifetime | open | Device keys persist until revoked; expiry, rotation, or a local unlock before use are not decided ([0007](docs/adr/0007-pairing-and-authentication.md)). |
 | M5 services | proposed | Defaults used by the M5 code ([0019](docs/adr/0019-m5-channels-hosted-push-and-telemetry.md)). Directed by the owner on 2026-12-20: no inbound webhooks or history polling (Slack Socket Mode, Discord Gateway, Telegram long polling, bounded reconnects); replies and reactions to the linked room allowed by default, approval only for risky text; unknown targets fail closed; channel text never causes actions, messages, or AI instructions; one linked room per platform, with a risky approval bound to that room across restarts and room changes. Approved as defaults: the optional OLLO login and generic approval push (removed since, see Phone notifications), and telemetry preselected on with nothing sent before the first answer or without an operator-set endpoint. Since 2026-12-20 replies and reactions are sent only by the AI agent ([0023](docs/adr/0023-agent-channel-tools.md)), and the default egress, telemetry storage, and channel settings of [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md) apply. The ADR is not accepted. |
 | Channel bot tokens at rest | open | M5 reads channel tokens only from the environment and never stores them; whether they count as account tokens to be sealed is not decided ([0009](docs/adr/0009-channels-and-push.md), [0012](docs/adr/0012-security-principles.md)). |
-| Phone notifications | proposed | Directed by the owner on 2026-12-22 ([0107](docs/adr/0107-phone-notifications-without-an-account.md)): an anonymous notification gateway without accounts and apart from OLLO, the OLLO push removed, and finished replies first. Drafted, not owner-approved: registering by a proof sent to the phone, a send token for the engine and a revoke token that stays on the phone, skipping a phone that already received the reply, the fixed text without content, one gateway per iOS build, limits and lifetimes, and the iOS-only switch. Open: approval requests and other occasions, proof of a genuine app, and Android. No delivery to a real phone has been seen. Supersedes 0019 item 6 and 0007 and 0009 in part. |
+| Phone notifications | proposed | Directed by the owner on 2026-12-22 ([0107](docs/adr/0107-phone-notifications-without-an-account.md)): an anonymous notification gateway without accounts and apart from OLLO, the OLLO push removed, and finished replies first. Drafted, not owner-approved: registering by a proof sent to the phone, a send token for the engine and a revoke token that stays on the phone, skipping a phone that already received the reply, the fixed text without content, one gateway per iOS build, limits and lifetimes, and the iOS-only switch. Open: approval requests and other occasions, proof of a genuine app. For Android see 0161. No delivery to a real phone has been seen. Supersedes 0019 item 6 and 0007 and 0009 in part. |
 | Notifications on Mac, iPhone, and the web | proposed | Owner direction, 2026-12-23 ([0127](docs/adr/0127-notifications-on-mac-iphone-and-web.md)): user-initiated permission request and guidance after denial, live local alerts on Mac, APNs when closed and on iPhone, direct Web Push over HTTPS, and in-page notices only on HTTP. Drafted: commands, routes, storage, worker, and receipt rules. Supersedes the iOS-only switch of 0107; extends 0116 to the same platforms. Open: additional browser push services and native shells. |
 | Notification previews and opening the chat | proposed | Owner direction, 2026-12-23 ([0130](docs/adr/0130-notification-previews-and-opening-the-chat.md)): actual reply or question text without Markdown, up to 120 characters, no AI; clicking opens the chat, end-to-end encryption through the Apple gateway. Drafted: title format, routes, pairing binding, shared Keychain (on Mac an App Group file since the proposed [0150](docs/adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md)), envelope, extension and tap handling. Supersedes fixed alerts in 0107, 0116, 0121 and 0127 in part. The per-device preview choice is superseded by 0131. |
 | Automatic notification previews | proposed | Owner clarification, 2026-12-23 ([0131](docs/adr/0131-automatic-notification-previews.md)): enabling notifications includes previews without another setting, also for existing pairings. Delivery still requires opt-in. Drafted: read-only binding lookup in place of the preference routes. Supersedes 0130 in part. |
@@ -2944,7 +2990,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Replies split at tool calls and compact tool steps | proposed | Directed by the owner on 2026-12-20 ([0048](docs/adr/0048-replies-split-at-tool-calls-and-compact-tool-steps.md)): tool steps read "Doing…" while running and "Done" after, start collapsed, and take much less room; text written after a tool appears as a new message; reply text is written out smoothly, following OpenMausBot as a methodology reference. Drafted, not owner-approved: the `ai_boundary` event, its UTF-16 offset that counts text the secret guard holds back and its emission rules, the guard releasing an ordinary held last word (never a credential-shaped or ambiguous end) before a tool call, splitting older logs at visible `ai_delta` text turned into boundary markers in the app's memory, the reveal of about 400 ms per piece including a successful reply's end, the English action labels, pending approvals staying open, and the grapheme reveal with its catch-up and reduced-motion rules; since the user's report of 2026-12-22, one waiting bubble with moving dots during and after tool calls and the avatar on a reply that starts with tool steps; after the owner's reported mid-reply failures were traced to `pnpm dev` restarts, `ai_failed` `interrupted` for turns an engine stop left open and the `SIGUSR1` drain of development reloads. Open: the reveal pace for very long replies and slow devices, localizing the labels, and whether a production stop should drain too. Amends 0021 items 8 and 9 and 0024 item 1. |
 | Date dividers and event times | proposed | Asked for by the user on 2026-12-20 ([0052](docs/adr/0052-date-dividers-and-event-times.md)): a date divider when the day changes in a chat. Drafted, not owner-approved: the database append time as `created_at_ms` (migration `0027`; older events 0, unknown, never backfilled), `Event` field 8 and the same field in `POST /api/chat/history`, dating each entry by the event it is keyed by, the full date on the device's calendar, and no divider above the first loaded or an undated entry; amends [0024](docs/adr/0024-tonal-chat-app-design.md) item 5. Open: showing stored times of day, relative labels, and dates in `/history`. |
 | Phone chat in the visible screen | proposed | Asked for by the user on 2026-12-20 ([0059](docs/adr/0059-phone-chat-in-the-visible-screen.md)): the app is still awkward on an iPhone, especially in Safari, and does not feel like a chat app. Drafted, not owner-approved: the app and dialog scrims sized to the Visual Viewport through one constructed style sheet with a `100dvh` fallback, no page scrolling, pinch-zoom kept, 16px messages and tighter spacing below `sm`, the 56px header below `sm` and on touch screens below `lg`, a log that shrinks before the composer, the "Send" Return key with Enter sending, composition-ending Enters ignored, Send and Stop keeping focus, and the phone group-chat composer row; amends [0041](docs/adr/0041-chat-markdown-and-formatting.md) item 1 below `sm`. Open: a new-line key on phones, and phone density for channel messages, date dividers, and reminder notes. |
-| Shared USER profile | proposed | Directed by the owner on 2026-12-20 ([0060](docs/adr/0060-one-user-profile-shared-by-every-bot.md)): one USER profile per engine, shared by every bot in direct chats, for durable facts the user states about themselves (name, how to be addressed, general communication preferences), with SOUL as the bot's own identity and voice changed only on the user's explicit wish, MEMORY for confirmed experiences and project facts and decisions, knowledge in documents, procedures in skills, and group chats with SOUL as their only document (their `/history` stays). Drafted, not owner-approved: no UI as the current scope, migration `0029` with one content-only row without `bot_id` under a unique partial index, 8192 bytes, starting empty with no copy of older memories, `context` as `{"soul","user","memory"}`, read, history, and edit by ID through any bot, no links, sources, search, or embeddings, agent edits in direct chats without approval, never the idle review, the context block with all three keys, the six-number stamp, and the guidance. Open: whether agent changes to USER should need an approval, and how reliably models keep one-off and inferred preferences out. Item 7 (never in groups) superseded in part by [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md): USER is still never group context, but readable and editable there on request. |
+| Shared USER profile | proposed | Directed by the owner on 2026-12-20 ([0060](docs/adr/0060-one-user-profile-shared-by-every-bot.md)): one USER profile per engine (now per local account under 0163), shared by its bots in direct chats, for durable facts the user states about themselves (name, how to be addressed, general communication preferences), with SOUL as the bot's own identity and voice changed only on the user's explicit wish, MEMORY for confirmed experiences and project facts and decisions, knowledge in documents, procedures in skills, and group chats with SOUL as their only document (their `/history` stays). Drafted, not owner-approved: no UI as the current scope, migration `0029` with one content-only row without `bot_id` under a unique partial index, 8192 bytes, starting empty with no copy of older memories, `context` as `{"soul","user","memory"}`, read, history, and edit by ID through any bot, no links, sources, search, or embeddings, agent edits in direct chats without approval, never the idle review, the context block with all three keys, the six-number stamp, and the guidance. Open: whether agent changes to USER should need an approval, and how reliably models keep one-off and inferred preferences out. Item 7 (never in groups) superseded in part by [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md): USER is still never group context, but readable and editable there on request. |
 | MCP servers assigned to bots | proposed | Asked for by the owner on 2026-12-20 ([0062](docs/adr/0062-mcp-servers-assigned-to-bots.md)): register MCP servers in Settings and assign each to chosen bots or to all bots. Drafted, not owner-approved: remote Streamable HTTP by URL only, without authentication or local (stdio) servers; the engine as the MCP client through the agent's `/mcp` (`list`, `tools`, `call`) instead of the CLIs' own MCP configuration; `bot_ids` `null` for all bots including later ones, an array for chosen bots, `[]` disabled; the `mcp` setting with migration `0030`, `GET`/`POST /api/mcp`, random never-reused IDs, fixed names and URLs, and the limits; public HTTPS only with resolved addresses checked and pinned, and `CROFFLE_MCP_ENDPOINTS` for exact private URLs; calls under the bot's "Commands and files" approval (since 0140 "MCP tools") with rechecks before each request; the Settings → Connections → MCP servers page. Open: per-tool allowlists, and MCP resources and prompts; authentication is drafted as OAuth sign-in in [0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md). |
 | OAuth sign-in for MCP servers | proposed | Asked for by the owner on 2026-12-20 ([0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md)): authentication tokens for MCP servers, based on OAuth; the owner's rule of [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md) that no token reaches PostgreSQL stays. Drafted, not owner-approved: an optional sign-in per registration shared by its assigned bots; authorization code with PKCE `S256`, public clients only (typed client ID or dynamic registration), no pasted tokens or client secrets; RFC 9728, RFC 8414, and OpenID Connect discovery with issuer, resource, and RFC 9207 checks; the callback on the engine's `https` or loopback origin; AES-256-GCM files (their key now per [0078](docs/adr/0078-one-engine-secret-key.md)) on the `ai-profiles` volume, metadata in migration `0033`; refresh, `401` without retry, approvals bound to the sign-in; `GET`/`POST /api/mcp/oauth`; disconnect without revocation at the provider; the page. Open: key rotation, revocation at the provider, and acceptance. Sign-in from the app window added by 0134. |
 | MCP sign-in from the app window | proposed | Owner direction, 2026-12-24 ([0134](docs/adr/0134-mcp-sign-in-from-the-app-window.md)): a better approval card than one with a bare ID, and a local server in the app that passes the sign-in on. Drafted, not owner-approved: the server's registered name and address in the card with the exact request on demand; approving and opening the provider's page in one tap; `mcp_sign_in` and `cancel_mcp_sign_in`; a one-shot listener on `127.0.0.1` with a changing port, sent as `X-Croffle-Mcp-Port`; the `POST` callback bound to the device and the flow's cookie and closed to browsers; the engine staying the OAuth client; older shells pointing to a browser. Open: whether the callback arrives on a real iPhone, also after an interruption, and what to use if not, own client IDs at providers that need a fixed port, a run on each platform, and acceptance. Amends 0068 items 3, 5, and 12, 0018 item 6, 0095, and 0104. |
@@ -2999,15 +3045,28 @@ These items are not decided. Do not treat any of them as a requirement.
 
 - **Backups.** Backing up engine data and VMs is the OLLO platform's concern,
   not croffle's.
-- **Multi-user or multi-tenant engines.** One owner per engine. A room
-  invitation does not make someone another user of the host engine.
+- **Hosting mutually untrusted tenants.** Local accounts share a trusted
+  installation. A room invite does not grant a local account. No global
+  account directory or cross-installation friend lookup.
 - **Relay tunnels.** The engine is reached directly through its exposed port.
 
 ## Glossary
 
-- **engine**: The single central service. It owns bots, chat, memory,
-  routines, and channels, stores the event log, and serves the web UI. The
-  user interacts only with the engine.
+- **engine**: The single service running the installation, its local
+  accounts and their workspaces. It serves the web UI.
+- **local account**: One person's identity on this engine. Its ID is
+  stable; its local `@username`, display name, avatar and status can
+  change. This contact profile is neither a credential, an AI login nor
+  the private USER document.
+- **workspace**: A local account's bots, chats, event log, documents,
+  settings, credentials, devices and nodes. Object numbers are local to
+  that workspace. Transferring ownership does not move it.
+- **owner**, **admin**, **member**: Roles for managing local accounts.
+  The single installation owner can transfer the role. A **bot owner**
+  is the person whose workspace contains the bot, whatever their role.
+- **friend**: Another local user after an accepted request. Friendship
+  alone shares no bot. Each person chooses bots, bot-to-bot permission
+  and disclosure instructions separately for each friend.
 - **node**: A computer (physical machine or VM) that the engine controls. It
   provides screen, browser, shell, and file capabilities and connects
   outbound to the engine. In M3 it is the `croffle-node` program, started
@@ -3042,23 +3101,20 @@ These items are not decided. Do not treat any of them as a requirement.
   commands and below which its file access is confined.
 - **bot**: An agent configured in the engine, with its own chats,
   memory, routines, and its own ordered AI steps (accounts and models).
-- **People profile**: The owner's account for shared rooms, one ID and
-  display name per participating engine. Not the private USER document, a
-  credential, or an AI account.
-- **shared room**: A conversation between two to eight owners, hosted on
-  its creator's engine. Each owner joins from their own engine and may
+- **shared room**: A direct or group chat for two to eight people, either
+  local friends or participants on independent engines. Each person may
   include one bot. The audience is fixed at start; targeting a bot never
-  makes a post private. Not a local **group chat** or a channel.
-- **private inbox**: Follow-ups for a shared room bot's owner, on that
-  owner's paired devices only. The requester confirms an offer in the
-  room before the request reaches the inbox.
-- **chat**: One conversation, stored as one engine session with its own
+  makes a post private. Not a private bot group or a channel.
+- **private request**: A follow-up for a shared bot's owner, available on
+  their devices in their own bot chat and the room's private requests.
+  The requester must confirm an offer first.
+- **private bot chat**: One conversation, stored as one session with its own
   history and reply queue (not the planned node **session** below). A
   **direct chat** belongs to one bot, which may have any number; its
   **primary chat**, "General" at first, is the one `GET /api/bots`
   lists. A **group chat** is one chat with 2 to 64 fixed **members**, one
-  of them the **lead**; "group" means nothing else, and chats with the
-  same members are independent
+  of them the **lead**. In these private chats, members are bots, and
+  chats with the same members are independent
   ([0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md),
   proposed). Leading `@Name`, `@#<id>`, or `@all` **mentions** name the
   members who answer; without one, the lead answers. Several answer at
@@ -3225,18 +3281,18 @@ These items are not decided. Do not treat any of them as a requirement.
   **default browser**
   ([0079](docs/adr/0079-browser-for-bots-on-a-node.md), proposed); every
   bot still shares the same nodes, grants, and desktop screens.
-- **pairing**: Joining a device or node to an engine with a pairing link
+- **pairing**: Joining a device or node to one account with a pairing link
   (engine URL plus a random single-use token), after which a per-device key
   is issued.
-- **device**: A client (app or browser) paired with the engine. Any active
-  device can list and revoke devices in the app (M4); the operator CLI can
-  too. Revoking deletes the device; the list holds active devices and
+- **device**: A client (app or browser) paired with a local account. Any
+  active device can list and revoke that account's devices in the app.
+  Revoking deletes the device; the list holds active devices and
   nodes only, with when each was paired and last connected, its last
   address, and a coarse **client label** such as "Chrome on macOS"
   ([0042](docs/adr/0042-device-list-details.md), proposed). Active
   means its key is accepted, not that it is online. A device keeps its
   key across restarts until it is revoked or disconnected. All active
-  devices share the same bots and every bot's conversation.
+  devices of one account share the same bots and private conversations.
 - **actor**: The device that caused an event, recorded by the engine as the
   event's `actor_id`. Since [0042](docs/adr/0042-device-list-details.md)
   (proposed) the number lives in `croffle.actors`, numbers only, and
@@ -3445,13 +3501,14 @@ These items are not decided. Do not treat any of them as a requirement.
   into every new AI session, changed only when the user explicitly
   changes who the bot is, by a device or by the agent (with approval in
   manual mode).
-- **USER**: The one document per engine, of no bot, that holds durable
+- **USER**: The one document per workspace, of no bot, that holds durable
   facts the user stated about themselves (name, how to be addressed,
   general communication preferences) as third-person facts; content
   only, given to every bot in direct chats, and to a bot's answers in
   Discord and Slack unless turned off or narrowed to chosen people,
-  never to group chats as context (their agent may still read or edit it
-  on request) or to automatic learning
+  also to bots answering in shared rooms, never to private bot groups
+  as context (their agent may still read or edit it on request) or to
+  automatic learning
   ([0060](docs/adr/0060-one-user-profile-shared-by-every-bot.md),
   [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md),
   [0089](docs/adr/0089-change-the-answering-bot-and-opt-in-memory-in-channels.md),
@@ -3461,7 +3518,7 @@ These items are not decided. Do not treat any of them as a requirement.
   decisions, and what people in Discord told it about themselves, in short
   lines and points to other documents for detail;
   loaded into every new AI session and kept short by the agent, Capture,
-  and Consolidation.
+  Dream and Consolidation.
 - **Capture**: A separate, one-shot run of a bot's own AI, without tools,
   that proposes facts from recent direct chats and **Discord turns**; the
   engine checks them and
@@ -3476,7 +3533,10 @@ These items are not decided. Do not treat any of them as a requirement.
 - **Skill Learning**: A separate run of a bot's own AI that writes a
   **skill** from finished work in a chat, or improves its own draft (0090,
   proposed). A new one may become active by itself (0109, proposed).
-- **automatic learning**: Capture, Consolidation, and Skill Learning
+- **Dream**: A bot's nightly review across chats for repeated patterns,
+  outdated notes and ideas, separate from Capture
+  ([0160](docs/adr/0160-nightly-dream.md), proposed).
+- **automatic learning**: Capture, Consolidation, Dream and Skill Learning
   together; on by default and set per bot
   ([0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md),
   proposed).
@@ -3509,7 +3569,7 @@ These items are not decided. Do not treat any of them as a requirement.
   proposed).
 - **engine secret key**: The one key, known only to the engine, from
   which it derives the keys that encrypt MCP sign-ins, integration API
-  keys, the secrets of channel connections, Apple send tokens and preview
+  keys, the secrets of channel connections, gateway send tokens and preview
   keys, and Web Push subscriptions. Separate derivations give the Web
   Push signing key and guest credentials for shared rooms. It is
   `CROFFLE_SECRET_KEY` or, without that, a key the engine generated and
@@ -3523,20 +3583,21 @@ These items are not decided. Do not treat any of them as a requirement.
   image (engine and node preinstalled). Not involved in notifications.
 - **notification gateway**: A separate hosted service that forwards generic
   alerts and, when a key is available, encrypted previews through Apple push
-  for iPhone and Mac apps. It has no accounts, sees no chat content and must match in the
+  for iPhone and Mac or through FCM for Android. It has no accounts, sees
+  no chat content and must match in the
   engine and app build ([0107](docs/adr/0107-phone-notifications-without-an-account.md)
   and [0130](docs/adr/0130-notification-previews-and-opening-the-chat.md),
   proposed). It is not part of this repository.
 - **notification binding**: A random, non-secret value identifying a pairing
   for notification clicks. It grants no access.
-- **preview key**: A random secret shared by the paired engine, Apple app
-  and its extension, not the gateway. Protects the preview and chat
+- **preview key**: A random secret shared by the paired engine and the
+  Android app or Apple app and its extension, not the gateway. Protects the preview and chat
   destination. Not the device key or the **send token**.
 - **Web Push**: Browser alerts sent by the engine to the browser's push
   service, encrypted for its subscription and signed by the engine with
   VAPID, without the **notification gateway**
   ([0127](docs/adr/0127-notifications-on-mac-iphone-and-web.md), proposed).
-- **send token**: What the engine needs to send Apple alerts to
+- **send token**: What the engine needs to send gateway alerts to
   one device. The **notification gateway** issues it after the app's proof;
   it contains the device's push token, encrypted so only the gateway can
   read it. Its counterpart, the **revoke token**, ends the
@@ -3591,6 +3652,6 @@ These items are not decided. Do not treat any of them as a requirement.
   a separate permission: the node accepts input from the one authorized
   viewer. On macOS the node posts takeover input itself as `CGEvent`s
   ([0051](docs/adr/0051-built-in-screen-on-macos-nodes.md), proposed).
-- **telemetry preference**: The engine-wide choice whether the app may
+- **telemetry preference**: The per-account choice whether the app may
   send usage and crash reports, stored as the `telemetry` setting. It
   starts enabled and unanswered; nothing is sent until a device answers.
