@@ -61,14 +61,22 @@ This repository is public. Everything committed here is visible to anyone.
 
 ## Automatic local commits
 
-- Local commits are allowed at consistent logical checkpoints, where docs,
-  code, and verification results agree with each other. Do not split work into
-  tiny commits just to commit.
+- Commit each coherent feature, fix, or other logical change locally as soon
+  as its required verification passes and the docs, code, and results agree.
+  Do not wait for a reminder, batch unrelated work, or split work into tiny
+  commits just to commit.
+- The coordinating agent commits delegated work. Delegated agents hand their
+  changes back without committing.
 - Commits stay local. Pushing requires separate, explicit approval from the
   owner. The same applies to releases, publishing, and changes to real
   infrastructure.
-- Stage only explicit paths from your own work: `git add -- <path> [<path>...]`.
-  Never use bulk staging such as `git add .`, `git add -A`, or `git commit -a`.
+- Stage and commit only your task's changes. Select explicit paths and, in
+  shared files, only your task's hunks. Leave others' staged and unstaged
+  changes untouched. Never use bulk staging such as `git add .`, `git add -A`,
+  or `git commit -a`.
+- Before reporting completion, run `git status --untracked-files=all` and
+  review staged, unstaged, and untracked changes. If any task changes cannot
+  be committed, identify what remains uncommitted and why in the final report.
 - Message format: `<scope>: <imperative summary>`, for example
   `docs: define initial service boundaries`.
 - Commit code only after the required verification for that change has
