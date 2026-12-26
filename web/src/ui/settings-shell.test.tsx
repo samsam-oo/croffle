@@ -26,7 +26,7 @@ const SECTIONS: readonly SettingsShellSection[] = [
   {
     id: "appearance",
     title: "Appearance",
-    group: "General",
+    group: "",
     icon: PaletteIcon,
     items: [{ id: "theme", title: "Theme", keywords: "dark light" }],
   },
@@ -106,6 +106,15 @@ const BOTS: readonly SettingsShellSubpage[] = [
   { id: 3, title: "Grace" },
 ];
 
+const MANY_BOTS: readonly SettingsShellSubpage[] = [
+  ...BOTS,
+  { id: 9, title: "Lin" },
+  { id: 7, title: "Joy" },
+  { id: 8, title: "Ken" },
+  { id: 5, title: "Sam" },
+  { id: 4, title: "Max" },
+];
+
 /** Counts how often a bot page mounts, to prove it is kept across bots. */
 const botPageMounted = vi.fn();
 
@@ -130,21 +139,23 @@ function BotPage({ id }: { readonly id: number | undefined }) {
 
 function BotsHarness({
   bots = BOTS,
+  preferredId = 2,
 }: {
   readonly bots?: readonly SettingsShellSubpage[];
+  readonly preferredId?: number;
 }) {
   const sections: readonly SettingsShellSection[] = [
     ...SECTIONS,
     {
       id: "bot-settings",
-      title: "Bot settings",
-      group: "Intelligence",
+      title: "Bots",
+      group: "Bots",
       icon: BotIcon,
       items: [{ id: "order", title: "Model order" }],
       subpages: {
         label: "Bots",
         empty: "No bots yet.",
-        preferredId: 2,
+        preferredId,
         entries: bots,
       },
     },
@@ -207,6 +218,25 @@ describe("SettingsShell", () => {
       "data-settings-highlight",
     );
     expect(add).toHaveFocus();
+  });
+
+  it("omits an empty group from headings and search descriptions", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    const nav = within(
+      screen.getByRole("navigation", { name: "Settings sections" }),
+    );
+    expect(nav.queryByRole("heading", { name: "" })).toBeNull();
+    const field = screen.getByRole("searchbox");
+    await user.type(field, "appearance");
+    expect(
+      screen.getByRole("button", { name: "Appearance" }),
+    ).not.toHaveAccessibleDescription();
+    await user.clear(field);
+    await user.type(field, "theme");
+    expect(
+      screen.getByRole("button", { name: "Theme" }),
+    ).toHaveAccessibleDescription("Appearance");
   });
 
   it("opens the first result on Enter", async () => {
@@ -620,8 +650,8 @@ describe("SettingsShell settings in the place", () => {
           sections={[
             {
               id: "bot-settings",
-              title: "Bot settings",
-              group: "Intelligence",
+              title: "Bots",
+              group: "Bots",
               icon: BotIcon,
               items: [],
               subpages: {
@@ -632,7 +662,7 @@ describe("SettingsShell settings in the place", () => {
               },
             },
           ]}
-          place={{ section: "bot-settings", subpage: 3, item: "order" }}
+          place={{ section: "bot-settings", subpage: 5, item: "order" }}
           onPlaceChange={vi.fn()}
         >
           {(_, subpageId) => <BotPage id={subpageId} />}
@@ -644,8 +674,12 @@ describe("SettingsShell settings in the place", () => {
       vi.advanceTimersByTime(LONG_MS);
     });
 
-    rerender(shell(BOTS));
-    expect(screen.getByRole("region", { name: "Bot 3" })).toBeVisible();
+    rerender(shell(MANY_BOTS));
+    expect(screen.getByRole("region", { name: "Bot 5" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Sam" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
     expect(document.getElementById("order")).toHaveAttribute(
       "data-settings-highlight",
     );
@@ -689,29 +723,24 @@ describe("SettingsShell settings in the place", () => {
 });
 
 describe("SettingsShell subpages", () => {
-  it("lists them under a closed disclosure that opens no page", async () => {
-    const user = userEvent.setup();
-    render(<BotsHarness />);
-    const disclosure = screen.getByRole("button", { name: "Bot settings" });
-    expect(disclosure).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("list", { name: "Bots" })).toBeNull();
-
-    await user.click(disclosure);
-
-    expect(disclosure).toHaveAttribute("aria-expanded", "true");
-    expect(disclosure).not.toHaveAttribute("aria-current");
+  it("lists up to six bots directly in the supplied order", () => {
+    render(<BotsHarness bots={MANY_BOTS.slice(0, 6)} />);
+    expect(screen.getByRole("heading", { name: "Bots" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Bots" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
     const bots = within(screen.getByRole("list", { name: "Bots" }));
     expect(bots.getByRole("button", { name: "Ada (1)" })).toBeVisible();
     expect(bots.getByRole("button", { name: "Ada (2)" })).toBeVisible();
-    expect(bots.getByRole("button", { name: "Grace" })).toBeVisible();
+    expect(
+      bots.getAllByRole("button").map((button) => button.textContent),
+    ).toEqual(["Ada (1)", "Ada (2)", "Grace", "Lin", "Joy", "Ken"]);
     expect(screen.getByRole("region", { name: "Appearance" })).toBeVisible();
   });
 
-  it("switches bots in one mounted page and keeps it when closed", async () => {
+  it("switches bots in one mounted page", async () => {
     botPageMounted.mockClear();
     const user = userEvent.setup();
     render(<BotsHarness />);
-    await user.click(screen.getByRole("button", { name: "Bot settings" }));
     const bots = within(screen.getByRole("list", { name: "Bots" }));
 
     await user.click(bots.getByRole("button", { name: "Ada (2)" }));
@@ -722,15 +751,11 @@ describe("SettingsShell subpages", () => {
     expect(screen.getByRole("region", { name: "Bot 3" })).toBeVisible();
     expect(grace).toHaveAttribute("aria-current", "page");
     expect(botPageMounted).toHaveBeenCalledTimes(1);
-
-    await user.click(screen.getByRole("button", { name: "Bot settings" }));
-    expect(screen.getByRole("region", { name: "Bot 3" })).toBeVisible();
   });
 
   it("never shows another bot when the chosen one is removed", async () => {
     const user = userEvent.setup();
     const { rerender } = render(<BotsHarness />);
-    await user.click(screen.getByRole("button", { name: "Bot settings" }));
     await user.click(screen.getByRole("button", { name: "Grace" }));
 
     rerender(<BotsHarness bots={BOTS.slice(0, 2)} />);
@@ -740,23 +765,23 @@ describe("SettingsShell subpages", () => {
 
     rerender(<BotsHarness bots={[]} />);
     expect(screen.getAllByText("No bots yet.")).toHaveLength(2);
-    expect(screen.queryByRole("list", { name: "Bots" })).toBeNull();
+    const bots = within(screen.getByRole("list", { name: "Bots" }));
+    expect(bots.queryByRole("button")).toBeNull();
   });
 
-  it("opens the preferred bot from search and keeps its list open", async () => {
+  it("reveals a preferred bot beyond the first six after search", async () => {
     const user = userEvent.setup();
-    render(<BotsHarness />);
+    render(<BotsHarness bots={MANY_BOTS} preferredId={5} />);
     const field = screen.getByRole("searchbox", { name: "Search settings" });
 
     await user.type(field, "model order");
-    await user.click(screen.getByRole("button", { name: "Model order" }));
-    expect(screen.getByRole("region", { name: "Bot 2" })).toBeVisible();
+    const result = screen.getByRole("button", { name: "Model order" });
+    expect(result).toHaveAccessibleDescription("Bots");
+    await user.click(result);
+    expect(screen.getByRole("region", { name: "Bot 5" })).toBeVisible();
 
     await user.clear(field);
-    expect(
-      screen.getByRole("button", { name: "Bot settings" }),
-    ).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "Ada (2)" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "Sam" })).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -767,8 +792,8 @@ describe("SettingsShell subpages", () => {
     render(<BotsHarness />);
     const field = screen.getByRole("searchbox", { name: "Search settings" });
 
-    await user.type(field, "bot settings");
-    await user.click(screen.getByRole("button", { name: "Bot settings" }));
+    await user.type(field, "bots");
+    await user.click(screen.getByRole("button", { name: "Bots" }));
 
     expect(field).toHaveValue("");
     const bots = within(screen.getByRole("list", { name: "Bots" }));
@@ -776,36 +801,42 @@ describe("SettingsShell subpages", () => {
     expect(screen.getByRole("region", { name: "Appearance" })).toBeVisible();
   });
 
-  it("moves through the list with the arrow keys", async () => {
+  it("reveals the remaining bots by keyboard and collapses without leaving the page", async () => {
     const user = userEvent.setup();
-    render(<BotsHarness />);
-    const disclosure = screen.getByRole("button", { name: "Bot settings" });
-    disclosure.focus();
-
+    render(<BotsHarness bots={MANY_BOTS} />);
+    const toggle = screen.getByRole("button", { name: "Show more" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: "Sam" })).toBeNull();
+    screen.getByRole("button", { name: "Ken" }).focus();
+    await user.keyboard("{ArrowDown}");
+    expect(toggle).toHaveFocus();
     await user.keyboard("{ArrowRight}");
-    expect(disclosure).toHaveAttribute("aria-expanded", "true");
-    await user.keyboard("{ArrowRight}{ArrowDown}{ArrowDown}");
-    expect(screen.getByRole("button", { name: "Grace" })).toHaveFocus();
+    expect(toggle).toHaveAccessibleName("Show less");
+    expect(screen.getByRole("button", { name: "Sam" })).toHaveFocus();
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(screen.getByRole("region", { name: "Bot 4" })).toBeVisible();
     await user.keyboard("{ArrowLeft}");
-    expect(disclosure).toHaveFocus();
-    await user.keyboard("{ArrowLeft}");
-    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveAccessibleName("Show more");
+    expect(toggle).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Max" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Bot 4" })).toBeVisible();
   });
 
-  it("returns a phone to the open list and the bot used", async () => {
+  it("returns a phone to the expanded list and the bot used", async () => {
     stubPhone();
     const user = userEvent.setup();
-    render(<BotsHarness />);
-    await user.click(screen.getByRole("button", { name: "Bot settings" }));
-    const grace = screen.getByRole("button", { name: "Grace" });
-
-    await user.click(grace);
-    expect(screen.getByRole("heading", { name: "Bot 3" })).toHaveFocus();
+    render(<BotsHarness bots={MANY_BOTS} />);
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    const max = screen.getByRole("button", { name: "Max" });
+    await user.click(max);
+    expect(screen.getByRole("heading", { name: "Bot 4" })).toHaveFocus();
     await user.click(screen.getByRole("button", { name: "Back to settings" }));
-
-    expect(grace).toHaveFocus();
-    expect(
-      screen.getByRole("button", { name: "Bot settings" }),
-    ).toHaveAttribute("aria-expanded", "true");
+    expect(max).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
   });
 });

@@ -145,6 +145,16 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
       return json(200, server.permissions);
     case "GET /api/ai/helper":
       return json(200, { account_id: null, model: "" });
+    case "GET /api/mcp":
+      return json(200, { servers: [] });
+    case "GET /api/mcp/oauth":
+      return json(200, {
+        enabled: true,
+        redirect_uri: "https://engine.example.com/api/mcp/oauth/callback",
+        servers: [],
+      });
+    case "GET /api/integrations":
+      return json(200, { enabled: true, profiles: [], accounts: [] });
     case "POST /api/connect":
       return isConnectRead(body)
         ? json(200, {
@@ -369,29 +379,19 @@ async function searchFor(user: UserEvent, dialog: HTMLElement, words: string) {
   await user.paste(words);
 }
 
-/** The sidebar's sections, where Bot settings lists its bots. */
+/** The sidebar or phone's list of settings. */
 function sections(dialog: HTMLElement) {
   return within(dialog).getByRole("navigation", { name: "Settings sections" });
 }
 
-/** The Bot settings disclosure in the sidebar. */
-function botSettings(dialog: HTMLElement) {
-  return within(sections(dialog)).getByRole("button", {
-    name: "Bot settings",
-  });
-}
-
-/** Expands Bot settings in the sidebar; returns its list of bots. */
-async function expandBots(user: UserEvent, dialog: HTMLElement) {
-  await user.click(botSettings(dialog));
+function botsList(dialog: HTMLElement) {
   return within(sections(dialog)).getByRole("list", { name: "Bots" });
 }
 
 /** Opens Settings, then the bot `name` from the sidebar. */
 async function openBot(user: UserEvent, name: string) {
   const dialog = await openSettings(user);
-  const list = await expandBots(user, dialog);
-  await user.click(within(list).getByRole("button", { name }));
+  await user.click(within(botsList(dialog)).getByRole("button", { name }));
   await within(dialog).findByRole("region", { name });
   return dialog;
 }
@@ -526,7 +526,7 @@ describe("first-use question", () => {
       asked: true,
       configured: true,
     });
-    await openSettings(user, "Privacy");
+    await openSettings(user);
     expect(await reportsSwitch()).not.toBeChecked();
     crash();
     await act(() => Promise.resolve());
@@ -538,7 +538,7 @@ describe("first-use question", () => {
     const user = userEvent.setup();
     render(<Harness />);
 
-    const dialog = await openSettings(user, "Privacy");
+    const dialog = await openSettings(user);
     expect(
       await within(dialog).findByText(
         "Not available from this engine. Nothing is sent.",
@@ -566,7 +566,7 @@ describe("settings", () => {
     server.hold = new Promise<void>((resolve) => {
       release = resolve;
     });
-    await openSettings(user, "Privacy");
+    await openSettings(user);
     const toggle = await reportsSwitch();
     await waitFor(() => {
       expect(toggle).toBeChecked();
@@ -703,14 +703,17 @@ describe("settings", () => {
   it("offers tab alerts over HTTP without registering for push", async () => {
     const user = userEvent.setup();
     render(<Harness />);
-    const dialog = await openSettings(user, "Notifications");
-    expect(within(dialog).getByText(/while this tab is open/)).toBeVisible();
+    const dialog = await openSettings(user);
+    const alerts = within(
+      within(dialog).getByRole("region", { name: "Notifications" }),
+    );
+    expect(alerts.getByText(/while this tab is open/)).toBeVisible();
     expect(
-      within(dialog).getByRole("switch", {
+      alerts.getByRole("switch", {
         name: "Notify about finished replies and questions",
       }),
     ).not.toBeChecked();
-    expect(within(dialog).getAllByRole("switch")).toHaveLength(1);
+    expect(alerts.getAllByRole("switch")).toHaveLength(1);
     expect(
       server.calls.filter((call) => call.path.startsWith("/api/notifications")),
     ).toEqual([]);
@@ -721,7 +724,7 @@ describe("settings", () => {
     server.failures = 1;
     const user = userEvent.setup();
     render(<Harness />);
-    await openSettings(user, "Privacy");
+    await openSettings(user);
     const toggle = await reportsSwitch();
     await waitFor(() => {
       expect(toggle).toBeChecked();
@@ -743,14 +746,57 @@ describe("settings", () => {
 });
 
 describe("settings pages", () => {
-  it("opens on Appearance and switches the theme for this browser", async () => {
+  it("puts General and Integrations together with AI Accounts above the bots", async () => {
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} />);
+    const dialog = await openSettings(user);
+    const nav = within(sections(dialog));
+    expect(
+      nav.getAllByRole("heading").map((heading) => heading.textContent),
+    ).toEqual(["Bots", "Connections", "Other"]);
+    expect(nav.getAllByRole("button")).toEqual(
+      [
+        "General",
+        "AI Accounts",
+        "Integrations",
+        "Helper",
+        "Second",
+        "Nodes",
+        "Devices",
+        "Other engines",
+        "Channels",
+        "Archived chats",
+      ].map((name) => nav.getByRole("button", { name })),
+    );
+
+    const general = within(
+      within(dialog).getByRole("region", { name: "General" }),
+    );
+    expect(general.getAllByRole("region")).toEqual(
+      ["Appearance", "Privacy", "Notifications", "Helper model"].map((name) =>
+        general.getByRole("region", { name }),
+      ),
+    );
+    await user.click(nav.getByRole("button", { name: "Integrations" }));
+    const integrations = within(
+      within(dialog).getByRole("region", { name: "Integrations" }),
+    );
+    expect(integrations.getAllByRole("region")).toEqual(
+      ["MCP servers", "Apps", "App provider"].map((name) =>
+        integrations.getByRole("region", { name }),
+      ),
+    );
+    expect(writes()).toEqual([]);
+  });
+
+  it("opens on General and switches the theme for this browser", async () => {
     const user = userEvent.setup();
     const view = render(<Harness />);
     let dialog = await openSettings(user);
 
     let page = within(dialog).getByRole("region", { name: "Appearance" });
     expect(
-      within(dialog).getByRole("button", { name: "Appearance" }),
+      within(dialog).getByRole("button", { name: "General" }),
     ).toHaveAttribute("aria-current", "page");
     let light = within(page).getByRole("button", { name: "Light" });
     let dark = within(page).getByRole("button", { name: "Dark" });
@@ -944,11 +990,9 @@ describe("settings pages", () => {
       "data-settings-highlight",
     );
 
-    // Clearing the search shows the bot in the expanded sidebar, from where
-    // any other bot is one press away.
+    // Clearing the search shows the current bot beside its peers.
     await user.clear(search);
-    expect(botSettings(dialog)).toHaveAttribute("aria-expanded", "true");
-    const list = within(sections(dialog)).getByRole("list", { name: "Bots" });
+    const list = botsList(dialog);
     expect(
       within(list).getByRole("button", { name: "Second" }),
     ).toHaveAttribute("aria-current", "page");
@@ -1122,7 +1166,7 @@ describe("settings pages", () => {
     expect(writes()).toEqual([]);
   });
 
-  it("lists the bots under Bot settings in the sidebar and switches between them beside it", async () => {
+  it("lists bots directly in the sidebar and switches between them beside it", async () => {
     server.ai = {
       accounts: [],
       bots: [1, 2].map((id) => ({ bot_id: id, steps: [UNBOUND] })),
@@ -1130,19 +1174,7 @@ describe("settings pages", () => {
     const user = userEvent.setup();
     render(<Harness bots={BOTS} botId={1} />);
     const dialog = await openSettings(user);
-    const toggle = botSettings(dialog);
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(
-      within(dialog).queryByRole("list", { name: "Bots" }),
-    ).not.toBeInTheDocument();
-
-    // Expanding lists each bot once, in order, inside the sidebar, and opens
-    // nothing.
-    const list = await expandBots(user, dialog);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(within(dialog).getAllByRole("list", { name: "Bots" })).toEqual([
-      list,
-    ]);
+    const list = botsList(dialog);
     const helper = within(list).getByRole("button", { name: "Helper" });
     const second = within(list).getByRole("button", { name: "Second" });
     expect(within(list).getAllByRole("button")).toEqual([helper, second]);
@@ -1189,7 +1221,6 @@ describe("settings pages", () => {
       1,
     );
     expect(second).toHaveAttribute("aria-current", "page");
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(
       within(dialog).queryByRole("button", { name: "Back to bots" }),
     ).not.toBeInTheDocument();
@@ -1205,19 +1236,6 @@ describe("settings pages", () => {
     expect(helper).toHaveAttribute("aria-current", "page");
     expect(second).not.toHaveAttribute("aria-current");
 
-    // Collapsing hides the bots but keeps the shown one.
-    await user.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(
-      within(dialog).queryByRole("list", { name: "Bots" }),
-    ).not.toBeInTheDocument();
-    expect(
-      within(dialog).getByRole("region", { name: "Helper" }),
-    ).toBeInTheDocument();
-    const again = await expandBots(user, dialog);
-    expect(
-      within(again).getByRole("button", { name: "Helper" }),
-    ).toHaveAttribute("aria-current", "page");
     // Browsing wrote nothing.
     expect(writes()).toEqual([]);
   });
@@ -1228,7 +1246,7 @@ describe("settings pages", () => {
       <Harness bots={[{ id: 1, name: "Helper", sessionId: 11n }]} botId={1} />,
     );
     let dialog = await openSettings(user);
-    const list = await expandBots(user, dialog);
+    const list = botsList(dialog);
     expect(within(list).getAllByRole("button")).toEqual([
       within(list).getByRole("button", { name: "Helper" }),
     ]);
@@ -1237,8 +1255,6 @@ describe("settings pages", () => {
     view.unmount();
     render(<Harness />);
     dialog = await screen.findByRole("dialog", { name: "Settings" });
-    await user.click(botSettings(dialog));
-    expect(botSettings(dialog)).toHaveAttribute("aria-expanded", "true");
     expect(
       within(sections(dialog)).getByText("No bots yet."),
     ).toBeInTheDocument();
@@ -1272,7 +1288,7 @@ describe("settings pages", () => {
     const user = userEvent.setup();
     render(<Harness bots={twins} />);
     const dialog = await openSettings(user);
-    const list = await expandBots(user, dialog);
+    const list = botsList(dialog);
 
     const first = within(list).getByRole("button", { name: "Helper (1)" });
     const second = within(list).getByRole("button", { name: "Helper (2)" });
@@ -1293,35 +1309,26 @@ describe("settings pages", () => {
     expect(first).not.toHaveAttribute("aria-current");
   });
 
-  it("walks the bots with the arrow keys only while Bot settings is expanded", async () => {
+  it("walks through the bots from Integrations to Connections with the arrow keys", async () => {
     const user = userEvent.setup();
     render(<Harness bots={BOTS} />);
     const dialog = await openSettings(user);
-    const list = await expandBots(user, dialog);
-    const toggle = botSettings(dialog);
-    const accounts = within(sections(dialog)).getByRole("button", {
-      name: "AI Accounts",
-    });
-
+    const list = within(botsList(dialog));
+    const nav = within(sections(dialog));
+    await user.click(nav.getByRole("button", { name: "Integrations" }));
     await user.keyboard("{ArrowDown}");
-    expect(within(list).getByRole("button", { name: "Helper" })).toHaveFocus();
+    expect(list.getByRole("button", { name: "Helper" })).toHaveFocus();
     await user.keyboard("{ArrowDown}");
-    expect(within(list).getByRole("button", { name: "Second" })).toHaveFocus();
+    expect(list.getByRole("button", { name: "Second" })).toHaveFocus();
     await user.keyboard("{ArrowDown}");
-    expect(accounts).toHaveFocus();
-    await user.keyboard("{ArrowUp}");
-    await user.keyboard("{Enter}");
+    expect(nav.getByRole("button", { name: "Nodes" })).toHaveFocus();
+    await user.keyboard("{ArrowUp}{Enter}");
     expect(
       await within(dialog).findByRole("region", { name: "Second" }),
     ).toBeInTheDocument();
-
-    await user.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await user.keyboard("{ArrowDown}");
-    expect(accounts).toHaveFocus();
   });
 
-  it("reveals the bots from a search for Bot settings without opening one", async () => {
+  it("reveals the bots from search without opening one", async () => {
     const user = userEvent.setup();
     render(<Harness bots={BOTS} botId={2} />);
     const dialog = await openSettings(user);
@@ -1329,16 +1336,15 @@ describe("settings pages", () => {
       name: "Search settings",
     });
 
-    await user.type(search, "bot settings");
+    await user.type(search, "bots");
     await user.click(
       within(
         within(dialog).getByRole("list", { name: "Search results" }),
-      ).getByRole("button", { name: "Bot settings" }),
+      ).getByRole("button", { name: "Bots" }),
     );
 
     expect(search).toHaveValue("");
-    expect(botSettings(dialog)).toHaveAttribute("aria-expanded", "true");
-    const list = within(sections(dialog)).getByRole("list", { name: "Bots" });
+    const list = botsList(dialog);
     const helper = within(list).getByRole("button", { name: "Helper" });
     expect(helper).toHaveFocus();
     for (const bot of within(list).getAllByRole("button")) {
@@ -1349,7 +1355,7 @@ describe("settings pages", () => {
     ).toBeInTheDocument();
   });
 
-  it("expands the bots in place on phones and goes back to them from a bot", async () => {
+  it("shows a recently used bot among the first six and returns to an overflow bot on phones", async () => {
     vi.stubGlobal("matchMedia", (media: string) => ({
       matches: false,
       media,
@@ -1357,17 +1363,32 @@ describe("settings pages", () => {
       removeEventListener: vi.fn(),
     }));
     const user = userEvent.setup();
-    render(<Harness bots={BOTS} botId={1} />);
+    const bots = Array.from({ length: 7 }, (_, index) => ({
+      id: index + 1,
+      name: `Bot ${String(index + 1)}`,
+      sessionId: BigInt(index + 11),
+    }));
+    const recent: ChatRoom = {
+      id: 17,
+      botId: 7,
+      members: [],
+      title: "Plans",
+      folderId: null,
+      pinned: false,
+      archived: false,
+      activity: 100,
+    };
+    render(<Harness bots={bots} tree={{ folders: [], chats: [recent] }} />);
     const dialog = await openSettings(user);
-    const toggle = botSettings(dialog);
-
-    // Expanding stays in the Settings list.
-    const list = await expandBots(user, dialog);
-    expect(toggle).toHaveFocus();
-    const second = within(list).getByRole("button", { name: "Second" });
-    await user.click(second);
+    const list = within(botsList(dialog));
+    expect(list.getByRole("button", { name: "Bot 7" })).toBeVisible();
+    expect(list.queryByRole("button", { name: "Bot 6" })).toBeNull();
+    await user.click(list.getByRole("button", { name: "Show more" }));
+    expect(window.location.pathname).toBe("/settings");
+    const extra = list.getByRole("button", { name: "Bot 6" });
+    await user.click(extra);
     expect(
-      await within(dialog).findByRole("region", { name: "Second" }),
+      await within(dialog).findByRole("region", { name: "Bot 6" }),
     ).toBeInTheDocument();
 
     // One way back, straight to Settings.
@@ -1379,10 +1400,11 @@ describe("settings pages", () => {
     ).toEqual([back]);
     await user.click(back);
     await waitFor(() => {
-      expect(second).toHaveFocus();
+      expect(extra).toHaveFocus();
     });
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(second).not.toHaveAttribute("aria-current");
+    expect(extra).not.toHaveAttribute("aria-current");
+    await user.click(list.getByRole("button", { name: "Show less" }));
+    expect(extra).not.toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
   });
 
@@ -2213,6 +2235,11 @@ describe("settings links", () => {
     "appearance/items/",
     "appearance/items/reports",
     "appearance/items/theme/1",
+    "general/items/mcp",
+    "general/items/appearance",
+    "integrations/items/theme",
+    "integrations/items/apps",
+    "mcp/items/app-provider",
     "list",
     "list/1",
     "bot-settings/",
@@ -2254,6 +2281,39 @@ describe("settings links", () => {
   });
 
   it.each([
+    ["appearance", "theme", "General"],
+    ["privacy", "reports", "General"],
+    ["notifications", "reply-finished", "General"],
+    ["helper-model", "helper-model", "General"],
+  ])("opens the former /settings/%s at its section", async (old, id, page) => {
+    window.history.replaceState(null, "", `/settings/${old}`);
+    render(<Harness />);
+    const shown = await shownRegion(page);
+    await waitFor(() => {
+      const target = document.getElementById(id);
+      expect(shown).toContainElement(target);
+      expect(target).toHaveAttribute("data-settings-highlight");
+    });
+    expect(window.location.pathname).toBe(`/settings/${old}`);
+  });
+
+  it("opens the former MCP list without highlighting the section", async () => {
+    window.history.replaceState(null, "", "/settings/mcp");
+    render(<Harness />);
+    const shown = await shownRegion("Integrations");
+    const list = document.getElementById("mcp");
+    expect(shown).toContainElement(list);
+    expect(list).not.toHaveAttribute("data-settings-highlight");
+    expect(window.location.pathname).toBe("/settings/mcp");
+  });
+
+  it.each([
+    ["general", "theme"],
+    ["general", "reports"],
+    ["general", "reply-finished"],
+    ["general", "helper-model"],
+    ["integrations", "mcp"],
+    ["integrations", "app-provider"],
     ["appearance", "theme"],
     ["notifications", "reply-finished"],
     ["privacy", "reports"],
@@ -2408,22 +2468,22 @@ describe("settings links", () => {
       name: "Search settings",
     });
     await user.type(search, "dark mode{Enter}");
-    expect(window.location.pathname).toBe("/settings/appearance/items/theme");
+    expect(window.location.pathname).toBe("/settings/general/items/theme");
     const theme = document.getElementById("theme");
     expect(theme).toHaveAttribute("data-settings-highlight");
 
     await user.clear(search);
     await user.click(
-      within(sections(dialog)).getByRole("button", { name: "Appearance" }),
+      within(sections(dialog)).getByRole("button", { name: "General" }),
     );
-    expect(window.location.pathname).toBe("/settings/appearance");
+    expect(window.location.pathname).toBe("/settings/general");
     expect(theme).not.toHaveAttribute("data-settings-highlight");
 
     window.history.back();
     await waitFor(() => {
       expect(theme).toHaveAttribute("data-settings-highlight");
     });
-    expect(window.location.pathname).toBe("/settings/appearance/items/theme");
+    expect(window.location.pathname).toBe("/settings/general/items/theme");
 
     // The same result again shows it again, without another entry.
     const entries = window.history.length;
@@ -2431,9 +2491,34 @@ describe("settings links", () => {
     expect(search).toHaveFocus();
     await user.keyboard("{Enter}");
     expect(theme).toContainElement(document.activeElement as HTMLElement);
-    expect(window.location.pathname).toBe("/settings/appearance/items/theme");
+    expect(window.location.pathname).toBe("/settings/general/items/theme");
     expect(window.history.length).toBe(entries);
   });
+
+  it.each([
+    ["appearance", "general", "theme"],
+    ["privacy", "general", "reports"],
+    ["notifications", "general", "reply-finished"],
+    ["helper model", "general", "helper-model"],
+    ["mcp servers", "integrations", "mcp"],
+    ["gmail", "integrations", "integrations"],
+    ["app provider", "integrations", "app-provider"],
+  ])(
+    "opens “%s” from search at its shared page address",
+    async (words, page, id) => {
+      const user = userEvent.setup();
+      render(<Harness bots={BOTS} />);
+      const dialog = await openSettings(user);
+      await searchFor(user, dialog, words);
+      await user.keyboard("{Enter}");
+      expect(window.location.pathname).toBe(`/settings/${page}/items/${id}`);
+      await waitFor(() => {
+        expect(document.getElementById(id)).toHaveAttribute(
+          "data-settings-highlight",
+        );
+      });
+    },
+  );
 
   it.each([
     ["model order", "model-order", "General"],
@@ -2458,6 +2543,53 @@ describe("settings links", () => {
       expect(botTab(dialog, tab)).toHaveAttribute("aria-selected", "true");
     },
   );
+
+  it("finds an overflow bot by its numbered name and reveals it when search is cleared", async () => {
+    const bots = Array.from({ length: 7 }, (_, index) => ({
+      id: index + 1,
+      name:
+        index === 0 || index === 6
+          ? "Project Scout"
+          : `Bot ${String(index + 1)}`,
+      sessionId: BigInt(index + 11),
+    }));
+    const user = userEvent.setup();
+    render(<Harness bots={bots} botId={1} />);
+    const dialog = await openSettings(user);
+    const name = "Project Scout (2)";
+    expect(within(botsList(dialog)).queryByRole("button", { name })).toBeNull();
+
+    await searchFor(user, dialog, "pRoJ ScO (2)");
+    expect(
+      within(dialog).queryByRole("button", { name: "Project Scout (1)" }),
+    ).toBeNull();
+    const result = within(dialog).getByRole("button", { name });
+    expect(within(result).getByText("Bots")).toBeInTheDocument();
+    await user.click(result);
+    expect(await shownRegion(name)).toBeVisible();
+    expect(window.location.pathname).toBe("/settings/bot-settings/7");
+    expect(window.location.search).toBe("");
+
+    await user.clear(
+      within(dialog).getByRole("searchbox", { name: "Search settings" }),
+    );
+    expect(
+      within(botsList(dialog)).getByRole("button", { name }),
+    ).toHaveAttribute("aria-current", "page");
+  });
+
+  it("opens an exact bot name before a matching setting on Enter", async () => {
+    const user = userEvent.setup();
+    render(<Harness bots={BOTS} botId={2} />);
+    const dialog = await openSettings(user);
+    await searchFor(user, dialog, "hELPer");
+    expect(
+      within(dialog).getByRole("button", { name: "Helper model" }),
+    ).toBeVisible();
+    await user.keyboard("{Enter}");
+    expect(await shownRegion("Helper")).toBeVisible();
+    expect(window.location.pathname).toBe("/settings/bot-settings/1");
+  });
 
   it("leaves the part a search opened when another search or the bot is chosen", async () => {
     const user = userEvent.setup();
@@ -2582,7 +2714,7 @@ describe("settings links", () => {
     );
     expect(window.location.pathname).toBe("/settings");
     expect(
-      within(dialog).getByRole("button", { name: "Privacy" }),
+      within(dialog).getByRole("button", { name: "General" }),
     ).toHaveFocus();
   });
 
@@ -2590,12 +2722,12 @@ describe("settings links", () => {
     window.history.replaceState(null, "", "/chats/21");
     const user = userEvent.setup();
     const view = render(<Harness />);
-    await openSettings(user, "Privacy");
-    expect(window.location.pathname).toBe("/settings/privacy");
+    await openSettings(user, "Integrations");
+    expect(window.location.pathname).toBe("/settings/integrations");
 
     view.unmount();
     render(<Harness />);
-    expect(await shownRegion("Privacy")).toBeVisible();
+    expect(await shownRegion("Integrations")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(window.location.pathname).toBe("/chats/21");
@@ -2616,15 +2748,15 @@ describe("settings links", () => {
     const user = userEvent.setup();
     render(<Harness bots={BOTS} />);
     const dialog = await openSettings(user);
-    expect(window.location.pathname).toBe("/settings/appearance");
+    expect(window.location.pathname).toBe("/settings/general");
     await user.click(
-      within(sections(dialog)).getByRole("button", { name: "Privacy" }),
+      within(sections(dialog)).getByRole("button", { name: "Integrations" }),
     );
-    expect(window.location.pathname).toBe("/settings/privacy");
+    expect(window.location.pathname).toBe("/settings/integrations");
     const entries = window.history.length;
 
     window.history.back();
-    expect(await shownRegion("Appearance")).toBeVisible();
+    expect(await shownRegion("General")).toBeVisible();
     expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
 
     window.history.back();
@@ -2635,7 +2767,7 @@ describe("settings links", () => {
 
     window.history.go(2);
     await screen.findByRole("dialog", { name: "Settings" });
-    expect(await shownRegion("Privacy")).toBeVisible();
+    expect(await shownRegion("Integrations")).toBeVisible();
     expect(window.history.length).toBe(entries);
   });
 
@@ -2650,9 +2782,9 @@ describe("settings links", () => {
     render(<Harness />);
     const dialog = await openSettings(user);
     expect(window.location.pathname).toBe("/settings");
-    const entry = within(dialog).getByRole("button", { name: "Privacy" });
+    const entry = within(dialog).getByRole("button", { name: "General" });
     await user.click(entry);
-    expect(window.location.pathname).toBe("/settings/privacy");
+    expect(window.location.pathname).toBe("/settings/general");
 
     window.history.back();
     await waitFor(() => {
@@ -2691,7 +2823,7 @@ describe("helper model", () => {
   it("stays shown across Settings pages, and loads anew each time Settings opens", async () => {
     const user = userEvent.setup();
     render(<Harness bots={BOTS} />);
-    const dialog = await openSettings(user, "Helper model");
+    const dialog = await openSettings(user);
     await within(dialog).findByRole("combobox", { name: "Account" });
 
     // From here on the engine never answers the helper model.
@@ -2703,19 +2835,16 @@ describe("helper model", () => {
           : handle(path, init),
       ),
     );
-    await user.click(
-      within(dialog).getByRole("button", { name: "Appearance" }),
-    );
-    await user.click(
-      within(dialog).getByRole("button", { name: "Helper model" }),
-    );
+    await user.click(within(dialog).getByRole("button", { name: "Devices" }));
+    await user.click(within(dialog).getByRole("button", { name: "General" }));
     expect(
       within(dialog).getByRole("combobox", { name: "Account" }).textContent,
     ).toBe("Automatic");
 
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
-    const again = await openSettings(user, "Helper model");
-    expect(within(again).getByText("Loading…")).toBeInTheDocument();
+    const again = await openSettings(user);
+    const helper = within(again).getByRole("region", { name: "Helper model" });
+    expect(within(helper).getByText("Loading…")).toBeInTheDocument();
     expect(
       within(again).queryByRole("combobox", { name: "Account" }),
     ).not.toBeInTheDocument();

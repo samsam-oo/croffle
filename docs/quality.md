@@ -405,7 +405,7 @@ prints a summary of the gates that passed. Gates, in order:
   still arrive, a chat longer than the window scrolled to its end moving
   only the message log (the page and the rail header stay
   in place), a risky `/run` on the unconfigured default bot running
-  without an approval, then Settings → Bot settings → that bot →
+  without an approval, then Settings → Bots → that bot →
   Access showing "Approval mode" Auto, one category changed below it
   showing Custom, and Manual setting all nine
   (kept after a reload), after which a risky `/run rm` is denied (file
@@ -419,7 +419,7 @@ prints a summary of the gates that passed. Gates, in order:
   shown as plain chat that the fake Claude Code answers, the first-use
   usage report question answered with an opt-out and Settings showing
   that choice
-  (the engine has no report endpoint), and Settings → Notifications
+  (the engine has no report endpoint), and Settings → General → Notifications
   offering in-page notices for the HTTP tab;
   Screen at 390 and 320 pixels: none in the chat list, "Screen" in the
   open chat's header, which has no AI switch, opening over the chat
@@ -429,15 +429,13 @@ prints a summary of the gates that passed. Gates, in order:
   room beside it, the width kept through a reload with
   `croffle.pane-widths` holding only `roster`, a `screen` width saved by
   an earlier version ignored, and the entry removed once reset;
-  the Settings window: opening on Appearance, each page (Appearance,
-  Privacy, Bot settings, AI Accounts, Nodes, Devices, Notifications, Helper model,
-  Archived chats) checked with axe and for
+  the Settings window: opening on General, pages (General, AI Accounts,
+  Integrations, a bot, Nodes, Devices, Archived chats) checked with axe and for
   no sideways scrolling on the desktop, on the second device, and at 390
   and 320 pixels (page list first, "Back to settings" returning focus to
   the page's entry), the theme switched to Dark and back from
   Appearance, Ctrl+F or ⌘F focusing the search, Escape clearing the
-  query without closing, and Enter on "Model order" opening Bot settings
-  on a bot's page with
+  query without closing, and Enter on "Model order" opening a bot's page with
   "Account 1" focused, a fresh bot showing one "Primary" card
   "Account 1: Choose an account" with a disabled "Model 1" at "Auto",
   no effort, Fast mode, "Remove", or "Add model", the note "Choose an
@@ -473,7 +471,7 @@ prints a summary of the gates that passed. Gates, in order:
   hand-moved chat left alone, order, pins, and one-level folders for
   chats of any bot by mouse, touch, and keyboard (Ctrl+X and Ctrl+V
   included), archiving with Undo and restoring from Settings → Other →
-  Archived chats, and search; Settings → Other → Helper model naming a
+  Archived chats, and search; Settings → General → Helper model naming a
   chat on a chosen account and model and set back to Automatic; the
   button "Sign in to AI in Settings" under the message field opening "AI
   Accounts", no AI

@@ -1434,13 +1434,13 @@
 }
 
 /*
- * Settings window metrics: 960×680, never more than 92% of the viewport
+ * Settings window metrics: 1120×800, never more than 92% of the viewport
  * width or 88% of its visible height; a 240px section rail (208px on
  * tablets); and setting rows at least 48px tall, under 48px title bars.
  */
 @utility settings-window {
-  width: min(60rem, 92vw);
-  height: min(42.5rem, var(--viewport-height) * 0.88);
+  width: min(70rem, 92vw);
+  height: min(50rem, var(--viewport-height) * 0.88);
 }
 
 @utility settings-rail {

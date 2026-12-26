@@ -121,7 +121,7 @@ const UNANSWERED =
 const UNUSABLE =
   "The request ran, but the engine's answer has no link or code this app can use. Ask the bot to try again.";
 const UNOPENED =
-  "Approved, but the app could not open your browser. Set a default browser on this device, then sign in under Settings → MCP servers or ask the bot again.";
+  "Approved, but the app could not open your browser. Set a default browser on this device, then sign in under Settings → Integrations → MCP servers or ask the bot again.";
 
 /** Whether `asked` starts signing in to an MCP server. */
 function startsMcp(asked: ManageRequest): boolean {

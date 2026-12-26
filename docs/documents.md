@@ -38,7 +38,7 @@
   [ADR 0053](adr/0053-approval-settings-per-bot.md) only where the
   bot's own approval for that category is Manual ("manual mode" and
   "auto mode" below mean that category of the acting bot; bots never
-  configured in Settings → Bot settings follow
+  configured in Settings → Bots follow
   `CROFFLE_APPROVAL_MODE`); `/manage` alone asks whatever they say, except
   for MCP setup on Auto
   ([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)),
@@ -67,7 +67,7 @@ are described here as well, and so is what the engine keeps
 
 Select your bot's picture or name at the top of a **direct chat**.
 In **New chat**, choose **Profile** with just that bot selected, even
-before sending your first message. In Settings → Bot settings → the bot →
+before sending your first message. In Settings → Bots → the bot →
 General, find Profile and choose **Open profile**.
 
 All three open the same profile, not a copy for that chat. Go back to
@@ -1545,7 +1545,7 @@ is consent, a delegation, or a sign to take the recommendation or a default.
 
 #### How often a bot asks
 
-Under Settings → Bot settings → the bot → "Asking". A change applies from the
+Under Settings → Bots → the bot → "Asking". A change applies from the
 bot's next reply and does not touch its approvals.
 
 | Mode | The bot asks |
@@ -1598,7 +1598,7 @@ bot and are not in that list.
 
 ### Agent tool `/mcp`
 
-`/mcp` reaches the MCP servers registered under Settings → Connections
+`/mcp` reaches the MCP servers registered under Settings → Integrations
 → MCP servers and assigned to the bot running the turn
 ([ADR 0062](adr/0062-mcp-servers-assigned-to-bots.md), proposed). A
 server is assigned to chosen bots or to all bots ("All", which includes bots
@@ -1611,7 +1611,7 @@ window [ADR 0134](adr/0134-mcp-sign-in-from-the-app-window.md), both
 proposed); the engine then sends its token on every request to that
 server, for every bot it is assigned to, and the agent never sees the
 token. A server without a sign-in works as before. Accounts connected
-under Settings → Connections → Integrations
+under Settings → Integrations → Apps
 ([ADR 0070](adr/0070-optional-integration-providers.md)) are targets of
 the same action; what differs for them is under
 [Connected accounts](#connected-accounts) below.
@@ -1920,7 +1920,7 @@ the other service is up to you.
 
 #### Who may use it
 
-Turn on Settings → Bot settings → the bot → Access → **Manage croffle**
+Turn on Settings → Bots → the bot → Access → **Manage croffle**
 ([ADR 0118](adr/0118-permission-to-manage-croffle-per-bot.md), proposed). It
 is off for every bot until you do, also for bots from before the upgrade and
 with approvals on Auto.
@@ -1955,7 +1955,7 @@ and `POST /api/ai/permissions` stores those of one bot and answers
 
 #### MCP setup without a card
 
-If the bot may add MCP servers without asking, set Settings → Bot settings →
+If the bot may add MCP servers without asking, set Settings → Bots →
 the bot → Access → **MCP setup** to Auto
 ([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
 proposed). It is Manual for every bot until you do, also when "Approval mode"
@@ -2127,7 +2127,7 @@ Setting up Discord and Slack this way is described in
   to the provider's page. In an app window that supports it, that page opens
   in the system's browser at once (on iOS in a Safari view over the app) and
   no link is shown; if it does not open,
-  the approval is used up, so start again in Settings → Connections → MCP
+  the approval is used up, so start again in Settings → Integrations → MCP
   servers or ask the bot again. An older app window can only deny the
   request; update the app, or approve it in a browser.
 - **After an MCP sign-in.** The bot's request for `start` waits until you
@@ -2639,7 +2639,7 @@ Manual.
 
 ### Settings
 
-Each bot has its own, under Settings → Bot settings → the bot →
+Each bot has its own, under Settings → Bots → the bot →
 "Automatic learning". A bot nobody changed has the defaults. A change
 applies at once, without a restart.
 

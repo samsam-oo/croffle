@@ -3,7 +3,6 @@ import { useSyncExternalStore, type ReactNode } from "react";
 import {
   Button,
   SettingsGroup,
-  SettingsPage,
   SettingsRow,
   SettingsSection,
   SettingsSelect,
@@ -206,54 +205,51 @@ export function HelperPage({
     snapshot.state.kind === "failed" ? snapshot.state.message : null;
 
   return (
-    <SettingsPage
+    <SettingsSection
+      id={HELPER_ID}
       title="Helper model"
-      description="The account and model croffle uses for its own small tasks. One choice for every bot and device."
-      action={
-        <span role="status" className="text-sm text-muted-foreground">
-          {STATUS[snapshot.state.kind]}
-        </span>
+      busy={(accounts === null || choice === null) && !loadFailed}
+      description={
+        <>
+          <span role="status" className="block">
+            {STATUS[snapshot.state.kind]}
+          </span>
+          One choice for every bot and device. This account receives the start
+          of each chat’s first message to name it. Organize also sends chat
+          titles, bot names, short excerpts of your messages and folder titles,
+          even for bots using another account. The helper never replies in chat.
+        </>
       }
     >
-      {stale || problem !== null ? (
-        <SettingsSection>
-          <SettingsGroup>
-            {stale ? (
-              <SettingsRow
-                label={
-                  <span role="alert">
-                    Could not refresh the helper model. Showing the last loaded
-                    choice.
-                  </span>
-                }
-                control={retryLoad}
-              />
-            ) : null}
-            {problem === null ? null : (
-              <SettingsRow
-                label={<span role="alert">{problem}</span>}
-                control={
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    aria-label="Retry saving the helper model"
-                    onClick={store.retry}
-                  >
-                    Retry
-                  </Button>
-                }
-              />
-            )}
-          </SettingsGroup>
-        </SettingsSection>
-      ) : null}
-      <SettingsSection
-        id={HELPER_ID}
-        busy={(accounts === null || choice === null) && !loadFailed}
-        description="It names each new chat, direct or group, from the start of its first message. When you choose Organize, it gets chat titles, bot names, short excerpts of your messages, and your folder titles to sort loose chats into folders. That text goes to this account, also for bots that answer with another one. It never answers in a chat."
-      >
-        <SettingsGroup>{choices}</SettingsGroup>
-      </SettingsSection>
-    </SettingsPage>
+      <SettingsGroup>
+        {choices}
+        {stale ? (
+          <SettingsRow
+            label={
+              <span role="alert">
+                Could not refresh the helper model. Showing the last loaded
+                choice.
+              </span>
+            }
+            control={retryLoad}
+          />
+        ) : null}
+        {problem === null ? null : (
+          <SettingsRow
+            label={<span role="alert">{problem}</span>}
+            control={
+              <Button
+                size="sm"
+                variant="secondary"
+                aria-label="Retry saving the helper model"
+                onClick={store.retry}
+              >
+                Retry
+              </Button>
+            }
+          />
+        )}
+      </SettingsGroup>
+    </SettingsSection>
   );
 }

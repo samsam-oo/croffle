@@ -2059,9 +2059,6 @@ describe("HTTP tab notifications", () => {
     await user.click(screen.getByRole("button", { name: "Settings" }));
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     await user.click(
-      within(dialog).getByRole("button", { name: "Notifications" }),
-    );
-    await user.click(
       within(dialog).getByRole("switch", {
         name: "Notify about finished replies and questions",
       }),
@@ -2105,9 +2102,6 @@ describe("HTTP tab notifications", () => {
     expect(await screen.findByText(reply.body)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Settings" }));
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
-    await user.click(
-      within(dialog).getByRole("button", { name: "Notifications" }),
-    );
     await user.click(
       within(dialog).getByRole("switch", {
         name: "Notify about finished replies and questions",
@@ -3142,11 +3136,11 @@ describe("the page in the address", () => {
   ])("closes linked Settings and shows %s", async (_what, wide, behind) => {
     stubViewport(wide);
     const user = userEvent.setup();
-    openAt("/settings/appearance");
+    openAt("/settings/general");
 
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     // What stands in behind it never takes the address of the page open.
-    expect(address()).toBe("/settings/appearance");
+    expect(address()).toBe("/settings/general");
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(dialog).not.toBeInTheDocument();
     expect(address()).toBe(behind);

@@ -724,7 +724,13 @@ describe("connecting", () => {
     engine.profiles = [];
     const user = setup();
     render(<Page />);
-    const form = await screen.findByRole("form", { name: "Connect Composio" });
+    const provider = screen.getByRole("region", { name: "App provider" });
+    const form = await within(provider).findByRole("form", {
+      name: "Connect Composio",
+    });
+    expect(screen.getByRole("region", { name: "Apps" })).toHaveTextContent(
+      /App provider/u,
+    );
     expect(within(form).getByRole("note")).toHaveTextContent(/\bHTTP\b/u);
     await paste(user, within(form).getByLabelText("API key"), API_KEY);
     await user.keyboard("{Enter}");
@@ -2526,7 +2532,9 @@ describe("connected accounts by address", () => {
     engine.down = false;
     await user.click(retry);
     expect(await row("Gmail · Work")).toBeInTheDocument();
-    expect(window.location.pathname).toBe("/settings/integrations");
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/settings/integrations");
+    });
     expect(engine.sent).toEqual([]);
   });
 });

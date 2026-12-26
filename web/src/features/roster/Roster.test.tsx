@@ -696,7 +696,7 @@ describe("Roster organize", () => {
       await organize(user);
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent(reason);
-      expect(alert).toHaveTextContent("Helper model in Settings > Other");
+      expect(alert).toHaveTextContent("Helper model in Settings > General");
       expect(row("Organize")).toHaveFocus();
       await user.click(row("Organize"));
       expect(asks()).toBe(true);

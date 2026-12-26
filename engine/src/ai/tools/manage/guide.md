@@ -6,8 +6,8 @@ other ops, paths, or fields. The user sees exactly what you ask for, and what
 was approved runs once.
 
 - This guide is not a permission. A bot may use `/manage` only while the user
-  has turned on **Manage croffle** for that bot, in the app under Settings > Bot
-  settings > the bot > Access. It is off for every bot at first, new ones
+  has turned on **Manage croffle** for that bot, in the app under Settings >
+  Bots > the bot > Access. It is off for every bot at first, new ones
   included, whatever its approvals are. No op reads or changes it: only the user
   can, for you and for any other bot.
 - It works only in a turn that answers the user's own message in the croffle
@@ -93,7 +93,7 @@ How they work:
   servers and connected accounts with `/mcp`, `mcp_setup` for setting servers up
   with `/manage`. Neither signs in to anything or gives a permission: `mcp_setup`
   does nothing while **Manage croffle** is off. In the app they are "MCP tools"
-  and "MCP setup" under Settings > Bot settings > the bot > Access. Setting
+  and "MCP setup" under Settings > Bots > the bot > Access. Setting
   "Approval mode" there to Auto leaves "MCP setup" as it is: only its own row
   turns it on.
 - `set_learning` needs all seven: read `learning` first and change only what the
@@ -102,8 +102,9 @@ How they work:
   `dream` compares conversations for patterns and changes daily at or after
   `dream_hour` (0 to 23, default 3) in `dream_zone` (IANA name such as
   `"Asia/Seoul"`, default `"UTC"`). Only the user can see and act on ideas
-  in Bot settings. On Discord both reviews need the connection's rules
-  to share memory with the sender. `skills` drafts skills after `skill_steps`
+  under Settings > Bots > the bot > General. On Discord both reviews need the
+  connection's rules to share memory with the sender. `skills` drafts skills
+  after `skill_steps`
   (3 to 100) successful tool steps in a direct chat or a Discord conversation.
   All three reviews use extra model calls.
   `auto_enable` turns a newly learned skill on without asking, only while that
@@ -151,9 +152,9 @@ How they work:
 - `set_telemetry` `{"enabled":true|false}`.
 - Notifications for finished replies, questions, and requests that wait for an
   approval, those from Discord and Slack included, have no op: only the user can
-  turn them on or off under Settings > Notifications on each paired device. One
-  for an approval does not say what is asked for; the user reviews and decides
-  it in the app.
+  turn them on or off under Settings > General > Notifications on each paired
+  device. One for an approval does not say what is asked for; the user reviews
+  and decides it in the app.
 - `local` changes only the open app on the device that approves, with one of
   these as `body`. `{"applied":true}` means that the app did it. `unavailable`
   means that it could not, or did not confirm it in time: say that you could
@@ -187,10 +188,11 @@ How they work:
     `{"op":"open_screen","chat_id":n,"node_id":n}`,
     `{"op":"open_browser","chat_id":n,"node_id"?:n,"bot_id"?:n}`,
     `{"op":"open_settings","page"?:"…","id"?:…,"view"?:"…"}`, and
-    `{"op":"close_settings"}`. Pages: `appearance`, `privacy`, `bot-settings`,
-    `ai-accounts`, `nodes`, `devices`, `mcp`, `integrations`, `channels`,
-    `notifications`, `helper-model`, `archived-chats`. `id` opens one entry of
-    the page (`"new"` to add an AI account, MCP server, or channel), and `view`
+    `{"op":"close_settings"}`. Pages: `general`, `ai-accounts`, `integrations`,
+    `bot-settings`, `nodes`, `devices`, `channels`, `archived-chats`.
+    `appearance`, `privacy`, `notifications`, and `helper-model` open sections
+    of General. Use `mcp` for MCP servers under Integrations. `id` opens one
+    entry (`"new"` to add an AI account, MCP server, or channel), and `view`
     a part of it, such as `approvals`, `permissions`, `learning`,
     `model-order`, or `channels` (what the bot may do on each channel
     connection) of a bot and `answers` or `access` of a channel. It only

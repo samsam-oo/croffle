@@ -76,8 +76,7 @@ M7 also
 fixes the login for the pinned CLIs and adds a script that starts and
 cancels the real logins in a locally built image, which passed once
 against the M7 image; completing a real sign-in is still unverified.
-Settings is a large window with its pages in a side rail (Appearance,
-Notifications, Privacy, Bot settings, AI Accounts, Devices), a search for settings, and
+Settings is a large window with a side rail, a search for settings, and
 no Save button: each change is stored as you make it (proposed
 [ADR 0026](docs/adr/0026-settings-window-and-autosave.md)). A model is
 "Auto" (the CLI's own default) unless Settings sets one, and a small
@@ -126,7 +125,7 @@ quality benchmark or production). Risky node commands, Computer Use, risky
 channel posts, the agent's SOUL changes, skill activations, and
 schedules no longer ask by default (proposed
 [ADR 0046](docs/adr/0046-automatic-approval-by-default.md)). Each bot
-has its own approval settings under Settings → Bot settings, where any
+has its own approval settings under Settings → Bots, where any
 of nine categories can be switched back to Manual, which brings back
 the approval cards for it; `CROFFLE_APPROVAL_MODE` (`auto` unless set
 to `manual`) only applies to bots nobody has configured there (proposed
@@ -219,7 +218,7 @@ A browser for the bots is another opt-in overlay,
 
 **See what your bot remembers.** Select its name or picture at the top
 of a direct chat, or choose **Profile** in a new chat with just that bot.
-In Settings → Bot settings → the bot → General, choose **Open profile**.
+In Settings → Bots → the bot → General, choose **Open profile**.
 Choose **Edit profile** to change its name, picture, bio,
 role or personality. In **Memories**, search, browse by topic or follow
 links on the memory map. Open a note to check its history, visit a linked
@@ -243,7 +242,7 @@ applies at once unless you turn that off or set "Skills" approval to Manual.
 [Dream](docs/documents.md#dream) compares separate conversations with the
 same speaker, even in one long chat. It can update notes and offer ideas
 for 24 hours. Each bot runs when idle from 03:00 UTC by default, with up
-to two retries a day. Under Settings → Bot settings → the bot →
+to two retries a day. Under Settings → Bots → the bot →
 "Automatic learning", choose the hour and time zone, change the skill
 threshold or turn off any review. All three reviews default to on.
 
@@ -273,7 +272,7 @@ other bots, also in scheduled turns nobody watches. Text the agent
 reads (channel messages, node output, files, web pages) can steer all
 of that, and so can a [connected app](#what-chatting-allows) you let chat
 with the bot; pairing, node scopes, the secret guard, and revocation still
-apply. To be asked first, open Settings → Bot settings, choose the bot
+apply. To be asked first, open Settings → Bots, choose the bot
 under it in the sidebar, and on its "Access" tab set "Approval mode" to
 Manual, or choose Auto or Manual below it separately for "Commands and
 files", "MCP tools", "MCP setup", "Computer use", "Channel messages",
@@ -289,7 +288,7 @@ to Auto never approves them. See
 [docs/security.md](docs/security.md#approval-mode).
 
 **Ask the AI to set croffle up.** First choose which bot may do this: turn on
-Settings → Bot settings → the bot → Access → "Manage croffle". It is off
+Settings → Bots → the bot → Access → "Manage croffle". It is off
 for every bot, also after an upgrade, and only you can turn it on; a bot
 cannot. Then you need not look for a setting: tell that
 bot "register this MCP server", "connect my Discord bot", "make a new bot for
@@ -389,7 +388,7 @@ curl --cacert /tmp/croffle-local-root.crt https://localhost:8443/healthz
 ### The engine's secret key
 
 The engine encrypts the MCP sign-ins, integration API keys, and channel
-secrets you add under Settings → Connections, and the Apple send tokens,
+secrets you add in Settings, and the Apple send tokens,
 preview keys and browser subscriptions for [notifications](#notifications-optional),
 with one secret key. It also uses that key to derive your credentials for
 [shared rooms](#shared-rooms) on other engines. On its first start it
@@ -761,7 +760,7 @@ The icon buttons beside the croffle logo at its top are "Organize" and
 - **New bot** creates a bot and opens an empty message to it, ready to
   type. If you like, choose one of your signed-in accounts and its model
   for the bot right there; otherwise it uses the engine's default AI. Both
-  can be changed later in Settings → Bot settings. A message you had not
+  can be changed later in Settings → Bots. A message you had not
   sent yet stays and is now addressed to the new bot. The list shows a
   chat with the bot once you send the first message. Other paired devices
   stay on the page they show.
@@ -806,7 +805,7 @@ An open or closed folder shows the total unread messages in the chats
 listed inside it, excluding pinned and archived chats. The badge disappears
 when there’s nothing left to read.
 
-Titles and Organize use the **helper model** in Settings → Other →
+Titles and Organize use the **helper model** in Settings → General →
 Helper model. "Automatic" uses Luna when a signed-in ChatGPT account
 offers it, otherwise the default model of a connected account. That account
 may be another provider than the chat's bot, and what it gets counts against
@@ -980,7 +979,7 @@ answer right after it, without a mention in the chat. To judge that, the
 lead's AI also gets a short part of each participant's SOUL (proposed
 [ADR 0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md); not
 tried with a real AI CLI). Every bot in a group answers with its own
-default model from Settings → Bot settings; a model, effort, or Fast mode
+default model from Settings → Bots; a model, effort, or Fast mode
 for one chat can be chosen only in a direct chat.
 
 To choose yourself, start the message with one or more mentions, or with
@@ -1077,7 +1076,7 @@ for a card: "Ask me before you choose the colors."
   answer. "Forget remembered answers" in the bot's "Asking" settings deletes all
   of them; there is no list to look at and no way to delete just one.
 
-How often a bot asks is set under Settings → Bot settings → the bot →
+How often a bot asks is set under Settings → Bots → the bot →
 "Asking": "Autonomous", "Balanced" (the default), or "Collaborative".
 Scheduled and other automatic work, connected apps, Discord, and Slack never
 show cards; there the bot goes on without the answer or says what is missing.
@@ -1088,13 +1087,20 @@ None of this has been tried with a real AI CLI. All fields and limits:
 
 #### Settings
 
-Settings opens on Appearance, with Notifications, Privacy, Bot settings, AI Accounts,
-Nodes, Devices, MCP servers, Integrations, Channels, Helper model, and Archived chats in the rail on its left; "Search
-settings" (or Ctrl+F or ⌘F) finds a setting by name. On a phone it shows the page list first, and
-"Back to settings" returns to it. "Bot settings" expands in the rail to
-list every bot under it (proposed
-[ADR 0056](docs/adr/0056-bots-in-the-settings-sidebar.md)); choose a
-bot to open its page, which has four tabs:
+Settings opens on **General**. On a phone you see the page list first;
+"Back to settings" returns to it. Use "Search settings" (Ctrl+F or ⌘F)
+to jump to a setting by name.
+
+- **General** has Appearance, Privacy, Notifications, and Helper model.
+- **AI Accounts** is where you sign in to your AI providers.
+- **Integrations** has MCP servers, Apps, and App provider on one page.
+- **Bots** shows up to six bots based on recent and frequent chats.
+  "Show more" lists the rest in place; "Show less" hides them again.
+- **Connections** includes Nodes, Devices, Channels, Other engines,
+  Members for owners and admins, and Server where available.
+- **Other** has Archived chats.
+
+Choose a bot under **Bots** to open its four tabs:
 
 - **General:** "Model order", "Asking", and "Automatic learning".
 - **Access:** when the bot asks before it acts ("Approval mode"), and
@@ -1178,16 +1184,19 @@ pages you opened. Each address starts with your engine's own, for example
 | `/chats/shared/<ROOM_ID>` | A shared conversation you belong to, not an invitation. |
 | `/chats/new?bots=7,3` | A new chat with bots 7 and 3 chosen, 1 to 64 of them, each once; the first is the lead. |
 | `/chats` | The chat list, on a phone. |
-| `/settings/appearance` | Settings → Appearance; every page has its own name. |
-| `/settings/bot-settings/2` | The page of bot number 2 in Bot settings, on its General tab. |
+| `/settings/general` | General, the first Settings page. |
+| `/settings/bot-settings/2` | Bot number 2 under Bots, on its General tab. |
 | `/settings/bot-settings/2/approvals` | One part of that page, on its tab: `model-order`, `asking`, or `learning` (General), `approvals` or `permissions` (Access), `channels` (Channels), `connected-apps` or `app-inbox` (Apps). |
-| `/settings/privacy/items/reports` | A setting as "Search settings" opens it, scrolled to and marked. What you typed in the search is not in the address. |
-| `/settings/notifications` | Settings → Notifications. `/settings/notifications/items/reply-finished` selects “Replies and questions”. |
+| `/settings/general/items/reports` | Search opens and marks the setting without putting your search text in the address. Other General items are `theme`, `reply-finished` ("Replies and questions"), and `helper-model`. |
+| `/settings/integrations/items/mcp` | MCP servers under Integrations. Use `integrations` for Apps or `app-provider` for App provider in place of `mcp`. |
 | `/settings/nodes/3` | Settings → Connections → Nodes with "Details" of node number 3 open. |
 | `/settings/nodes/3/scopes` | The same with its "Edit access" open, or "Review" while the node waits for approval. Opening it approves nothing. |
 | `/settings/channels/<ID>/access` | One channel connection, on its Access tab. |
 | `/settings/mcp/new` | The empty form for adding an MCP server. |
 | `/settings` | The list of Settings pages, on a phone. |
+
+Earlier links to individual pages and settings still open the corresponding
+section, including `/settings/notifications` and `/settings/mcp`.
 
 Settings opens over your chat, and closing it brings that chat back. Its
 address does not name the chat, so in a new window croffle picks the page
@@ -1828,7 +1837,7 @@ and says "Claude is connected" or "ChatGPT is connected". The link and
 code are shown only on that device. On a fresh engine where nothing was
 chosen yet, this first sign-in also makes that provider the default;
 otherwise nothing changes on its own. Choose the default model of a bot in
-Settings → Bot settings → the bot → "Model order", or for a new bot in the
+Settings → Bots → the bot → "Model order", or for a new bot in the
 "New bot" dialog. While no account can answer a bot, one small button
 stands under the message field: "Sign in to AI in Settings", or, once an
 account is signed in, "Select model", where you choose from one list of all
@@ -1909,8 +1918,8 @@ When a bot looks for a fitting tool, a few search words such as "list pull
 requests" go there too, even if it then uses none.
 Results also go to the AI provider of the bot that uses them. By default
 bots call tools without asking, sending mail included; to approve each
-call, set the bot's "MCP tools" to Manual under Settings → Bot
-settings → the bot → Access.
+call, set the bot's "MCP tools" to Manual under Settings → Bots →
+the bot → Access.
 
 The engine encrypts your Composio key with its own
 [secret key](#the-engines-secret-key). There is nothing to set up for
@@ -1936,12 +1945,12 @@ connections, and croffle does not turn one kind into the other. To use
 both, add a provider for each. For You providers are described in
 [ADR 0094](docs/adr/0094-composio-for-you-connections.md) (proposed).
 
-Once connected, the page has two lists. **Providers** holds the services,
-such as Composio, that connect your apps, one entry per key. **App
-accounts** holds the accounts connected through them, such as your Gmail
+Under Integrations, **App provider** lists the services that connect
+your apps, such as Composio, one entry per key. **Apps** lists the
+accounts connected through them, such as your Gmail
 or GitHub. You choose bots per account, not per provider.
 
-1. Open Settings → Connections → Integrations.
+1. Open Settings → Integrations → App provider.
 2. Paste the key under "API key" and choose "Connect Composio". croffle
    tells the two kinds apart by itself. If your user key belongs to
    several organizations, choose the one your connections are in under
@@ -2271,7 +2280,7 @@ is proposed
 [ADR 0093](docs/adr/0093-connected-apps-read-the-bots-live-knowledge.md),
 [ADR 0098](docs/adr/0098-connected-apps-chat-with-the-bot.md))
 and has not been run against a real AI app. It is the opposite of
-Settings → Connections → MCP servers, where your bots use outside tools.
+Settings → Integrations → MCP servers, where your bots use outside tools.
 
 **Address.** There is one for all bots: croffle's own HTTPS address plus
 `/mcp`, for example `https://engine.example.com/mcp`. The page below shows
@@ -2322,7 +2331,7 @@ The bot belongs to the connection. To use another bot, connect again and
 choose it there. Many apps keep one sign-in per address, so a new one
 replaces the old; disconnect the one you no longer use.
 
-**Use.** Everything is under Settings → Bot settings → the bot → Apps:
+**Use.** Everything is under Settings → Bots → the bot → Apps:
 
 - **Chat** needs no preparation. Ask from the app, for example, "How do we
   deploy this project?" or "Go on with what we planned". The first message
@@ -2501,7 +2510,7 @@ approval."). The check is a heuristic and misses some secrets; see
 "Share usage and crash reports?" with "Send usage and crash reports"
 switched on; "Save choice" records the answer for your local account, and
 any of your paired devices can change it at any time with the "Usage and crash
-reports" switch on Settings → Privacy. Nothing is sent before that
+reports" switch under Settings → General → Privacy. Nothing is sent before that
 answer, after an
 opt-out (which also stops other open tabs and devices at once), or when
 `CROFFLE_REPORT_URL` (an `https` URL) is unset, the default. Once on, the
@@ -2834,7 +2843,7 @@ to Manual.
 
 ### Sign in to an MCP server
 
-Some MCP servers want you to sign in. Open Settings → Connections → MCP
+Some MCP servers want you to sign in. Open Settings → Integrations → MCP
 servers, choose the server and then "Sign-in", or approve a bot's request
 with "Approve & sign in", on a phone just
 "Approve". In a browser, then choose "Continue to …" on the card to open the
@@ -2902,7 +2911,7 @@ If you set `CROFFLE_NODE_SCOPES` yourself, your list replaces the default:
 add `mcp` to it and restart the node once. The node of the OLLO VM image is
 started with such a list, `shell,files`.
 
-**2. Add the server.** In Settings → Connections → MCP servers, choose "Add
+**2. Add the server.** In Settings → Integrations → MCP servers, choose "Add
 server", enter a name, and pick the node under "Connect from". Then follow
 one of the parts below, choose the bots under "Bot access" ("All" also covers
 bots you create later), and press "Add server". Nothing runs yet. Changing the
@@ -2968,7 +2977,7 @@ Servers saved earlier as `stdio://<name>` keep working and stay in the list
 | What you see | What to check |
 |---|---|
 | The node is greyed out under "Connect from" | "offline": start it. "MCP not allowed": step 1. "MCP not offered": update the node and the engine; if `CROFFLE_NODE_SCOPES` is set on the node, add `mcp`. |
-| A bot does not see the server | It needs access to both: the server ("Bot access" in Settings → Connections → MCP servers) and the node (the same field in Settings → Connections → Nodes). |
+| A bot does not see the server | It needs access to both: the server ("Bot access" in Settings → Integrations → MCP servers) and the node (the same field in Settings → Connections → Nodes). |
 | "Command", "Arguments", and "Add server" are disabled for "Stdio" | The node needs Shell: step 1, and `shell` in `CROFFLE_NODE_SCOPES` if you set it. |
 | The command is refused | Only the program goes into "Command", everything else into "Arguments". Leave out passwords, tokens, and keys. |
 | Calls fail although the node is online | Is Figma open with its server on? Is another address listed exactly, path and final slash included? For a command: does it run in Terminal, is it in one of the directories above or entered with its full path, and does it work without your variables? With Node.js from nvm, `npx` finds no `node`: enter the full path of `node`, and the server's script as the first argument. Is Shell still allowed? |

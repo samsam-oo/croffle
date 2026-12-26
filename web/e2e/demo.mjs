@@ -32,9 +32,9 @@
  * a new chat to the default bot, whose unused General chat shows nowhere),
  * offering its AI sign-in in Settings under the message field,
  * the first-use usage report question (opted out)
- * and Settings (Appearance shown first with the theme switched from it, the
+ * and Settings (General shown first with the theme switched from it, the
  * reports switch off, tab notifications off, the paired devices,
- * Bot settings expanding in the section list to list only the only bot; the
+ * Integrations and the only bot listed directly under Bots; the
  * bot's page, opened from there, keeps its only model as the primary one on
  * Auto, asking for an account when there is none, with no effort, Fast
  * mode, removal, or
@@ -43,7 +43,7 @@
  * nothing; Helper
  * model on Automatic without a model to pick; Archived chats empty;
  * every section page checked with axe, and search with Ctrl/Cmd-F finding
- * "Model order" and "Approvals" on the chat's bot's page and the pages
+ * "Model order" and "Approvals" on the chat's bot's page as well as
  * "Archived chats" and "Helper model", focusing inside
  * them), and an account added in Settings while the engine's
  * PATH has no AI CLI (its sign-in reports the missing tool, and closing it
@@ -103,14 +103,14 @@
  * neither the app nor the page, with the headers, the message field, and
  * the app controls in view throughout), Settings on a 390px and a 320px
  * screen as a section list whose pages go back to it with focus restored,
- * the bot's page opened from the keyboard from Bot settings expanded in
- * that list and its only Back to settings restoring focus to the bot's
+ * the bot's page opened from the keyboard under Bots in that list
+ * and its only Back to settings restoring focus to the bot's
  * entry there, and the bot's page listing the three
  * models with its Approvals on Manual, also on the second device, the
  * Claude Code and then the Codex
  * account each removed after its inline confirmation with its profile
  * directory, taking only its own models out of the bot's page until the
- * bot is back on Auto without an account, while Bot settings lists the
+ * bot is back on Auto without an account, while Bots lists the
  * default bot on Manual and the explorer's Scout on Auto, switched between
  * directly; between the two the default bot answers with its Codex model,
  * and a draft to Scout, left without a model, offers "Select model", whose
@@ -2787,16 +2787,14 @@ async function assertDialogFits(dialog, stage) {
   );
 }
 
-/** The Settings sections, in the order of the section list. */
+/** The Settings entries other than the individual bots. */
 const SETTINGS_SECTIONS = [
-  "Appearance",
-  "Notifications",
-  "Privacy",
-  "Bot settings",
+  "General",
   "AI Accounts",
+  "Integrations",
   "Nodes",
   "Devices",
-  "Helper model",
+  "Channels",
   "Archived chats",
 ];
 /** Below this width Settings shows its section list and one page in turn. */
@@ -2999,19 +2997,11 @@ function focused(locator) {
 const DEFAULT_BOT = "croffle";
 
 /**
- * Opens Settings from the app controls. A wide screen shows Appearance
+ * Opens Settings from the app controls. A wide screen shows General
  * next to the section list; a narrow one shows the list alone, with no
- * section marked as shown. Bot settings in the section list is a collapsed
- * disclosure whose expanded branch lists every bot, also a single one, as
- * an indented entry named after it, and nothing else, in a list "Bots"
- * inside the same navigation; expanding or collapsing it opens no page and
- * keeps the one shown. The result shows a section page by its list entry,
- * or the page of a bot by its entry in that branch, reached with the
- * arrow keys from Bot settings and opened with Enter on a narrow screen. A
- * wide screen keeps the branch expanded next to that page, marks its entry
- * as shown, and offers no way back; a narrow screen goes back to the list
- * first with its only Back to settings, checking that focus returns to the
- * entry of the page it left with the branch still expanded.
+ * entry marked as shown. Open each page or bot directly from that list,
+ * using the arrow keys and Enter for a bot on a narrow screen. Going
+ * back from any page must restore focus to its entry.
  */
 async function openSettings(page) {
   await appControls(page)
@@ -3030,7 +3020,6 @@ async function openSettings(page) {
     nav.getByRole("button", { name: title, exact: true });
   const region = (title) =>
     dialog.getByRole("region", { name: title, exact: true });
-  const disclosure = entry("Bot settings");
   const bots = nav.getByRole("list", { name: "Bots", exact: true });
   const botEntry = (name) => bots.getByRole("button", { name, exact: true });
   /** The page shown, a section or a bot, or null for the narrow list. */
@@ -3064,12 +3053,6 @@ async function openSettings(page) {
       await focused(left),
       `Back to settings did not return focus to ${shown}`,
     );
-    if (shownBot) {
-      check(
-        (await disclosure.getAttribute("aria-expanded")) === "true",
-        `Back to settings from ${shown} collapsed Bot settings`,
-      );
-    }
     shown = null;
     shownBot = false;
   };
@@ -3077,26 +3060,6 @@ async function openSettings(page) {
   const toList = async () => {
     if (narrow && shown !== null) {
       await back();
-    }
-  };
-  /** The page shown is still shown and, on a wide screen, marked so. */
-  const kept = async (stage) => {
-    if (narrow) {
-      check(
-        (await nav.isVisible()) &&
-          (await dialog
-            .getByRole("button", { name: "Back to settings", exact: true })
-            .count()) === 0,
-        `${stage} opened a page on a narrow screen`,
-      );
-      return;
-    }
-    await visible(region(shown));
-    if (!shownBot || (await bots.isVisible())) {
-      check(
-        (await shownEntry().getAttribute("aria-current")) === "page",
-        `${stage}: the Settings list does not mark ${shown} as shown`,
-      );
     }
   };
   if (narrow) {
@@ -3108,21 +3071,18 @@ async function openSettings(page) {
       );
     }
   } else {
-    await visible(region("Appearance"));
+    await visible(region("General"));
     check(
-      (await entry("Appearance").getAttribute("aria-current")) === "page",
-      "Settings does not open at Appearance",
+      (await entry("General").getAttribute("aria-current")) === "page",
+      "Settings does not open at General",
     );
-    shown = "Appearance";
+    shown = "General";
   }
-  check(
-    (await disclosure.getAttribute("aria-expanded")) === "false" &&
-      !(await bots.isVisible()),
-    "Settings opens with Bot settings expanded",
-  );
+  await visible(bots);
   return {
     dialog,
     narrow,
+    toList,
     /** Shows the section page `title` and returns it. */
     async show(title) {
       if (shown === title && !shownBot) {
@@ -3141,75 +3101,43 @@ async function openSettings(page) {
       shownBot = false;
       return shownPage;
     },
-    /**
-     * Expands Bot settings, or collapses it with `open` false, from the
-     * keyboard on a narrow screen, which opens no page and keeps the one
-     * shown.
-     */
-    async expand(open = true) {
-      const stage = `${open ? "expanding" : "collapsing"} Bot settings`;
-      await toList();
-      await visible(disclosure);
-      if ((await disclosure.getAttribute("aria-expanded")) !== String(open)) {
-        if (narrow) {
-          await disclosure.focus();
-          await page.keyboard.press("Enter");
-        } else {
-          await disclosure.click();
-        }
-      }
-      await until(
-        `${stage} saying so`,
-        async () =>
-          (await disclosure.getAttribute("aria-expanded")) === String(open),
-      );
-      await bots.waitFor({
-        state: open ? "visible" : "hidden",
-        timeout: STEP_TIMEOUT_MS,
-      });
-      await kept(stage);
-    },
-    /**
-     * Shows the page of the bot `name` from its entry under Bot settings,
-     * expanding it first, and returns that page.
-     */
+    /** Shows the page of the bot `name` directly under Bots. */
     async bot(name) {
       if (shown === name && shownBot) {
         return region(name);
       }
       const left = shownBot ? botEntry(shown) : null;
-      await this.expand();
+      await toList();
       const child = await visible(botEntry(name));
       if (narrow) {
-        // The arrow keys walk from Bot settings into its bots.
+        // The arrow keys walk directly into the next group.
         const children = bots.getByRole("button");
         const count = await children.count();
-        await disclosure.focus();
+        await entry("Integrations").focus();
         for (let moves = 0; moves < count && !(await focused(child));) {
           await page.keyboard.press("ArrowDown");
           moves += 1;
           if (moves === 1) {
             check(
               await focused(children.first()),
-              "ArrowDown from Bot settings does not reach its first bot",
+              "ArrowDown from Integrations does not reach the first bot",
             );
           }
         }
         check(
           await focused(child),
-          `the arrow keys do not reach ${name} under Bot settings`,
+          `the arrow keys do not reach ${name} under Bots`,
         );
         if (await focused(children.last())) {
-          // The last bot ends the branch: next is the next section.
           await page.keyboard.press("ArrowDown");
           check(
-            await focused(entry("AI Accounts")),
-            "ArrowDown from the last bot does not leave Bot settings",
+            await focused(entry("Nodes")),
+            "ArrowDown from the last bot does not reach Nodes",
           );
           await page.keyboard.press("ArrowUp");
           check(
             await focused(child),
-            "ArrowUp from AI Accounts does not return to the last bot",
+            "ArrowUp from Nodes does not return to the last bot",
           );
         }
         await page.keyboard.press("Enter");
@@ -3229,13 +3157,10 @@ async function openSettings(page) {
       if (narrow) {
         await nav.waitFor({ state: "hidden", timeout: STEP_TIMEOUT_MS });
       } else {
-        // The branch stays expanded beside the page, marking only this bot.
         check(
-          (await disclosure.getAttribute("aria-expanded")) === "true" &&
-            (await bots.isVisible()),
-          `opening ${name} collapsed Bot settings`,
+          (await child.getAttribute("aria-current")) === "page",
+          `the Settings list does not mark ${name} as shown`,
         );
-        await kept(`${name}'s page`);
         if (left !== null) {
           check(
             (await left.getAttribute("aria-current")) === null,
@@ -3245,44 +3170,21 @@ async function openSettings(page) {
       }
       return botPage;
     },
-    /**
-     * Bot settings, expanded, lists exactly the bots `names`, top to
-     * bottom, each indented under it.
-     */
+    /** All of the demo's bots are visible without opening a disclosure. */
     async assertBots(names, stage) {
-      await this.expand();
-      const items = bots.getByRole("listitem");
+      await toList();
       await countIs(
-        `${stage}: the entries of Bot settings`,
-        items,
+        `${stage}: the entries under Bots`,
+        bots.getByRole("listitem"),
         names.length,
       );
-      const parent = await boxOf(disclosure, "Bot settings");
-      let top = -Infinity;
       for (const name of names) {
-        const box = await boxOf(
-          await visible(botEntry(name)),
-          `${name} in Bot settings`,
-        );
-        check(box.y > top, `${stage}: Bot settings lists ${name} out of order`);
-        check(
-          box.x > parent.x,
-          `${stage}: ${name} is not indented under Bot settings`,
-        );
-        top = box.y;
+        await visible(botEntry(name));
       }
     },
-    /**
-     * After a search for a setting under Bot settings was cleared, the
-     * section list shows Bot settings expanded with the entry `name`, the
-     * chat's bot unless given, marked as shown on a wide screen.
-     */
+    /** Clearing search reveals the chat's bot, marked as shown on desktop. */
     async assertFound(stage, name = DEFAULT_BOT) {
       await visible(nav);
-      check(
-        (await disclosure.getAttribute("aria-expanded")) === "true",
-        `${stage}: Bot settings is not expanded`,
-      );
       const child = await visible(botEntry(name));
       if (!narrow) {
         await visible(region(name));
@@ -3348,7 +3250,7 @@ async function showBotTab(bot, name, stage) {
 }
 
 /**
- * The page of the bot `name`, opened from Bot settings on its tab General,
+ * The page of the bot `name`, opened from Bots on its tab General,
  * once its choices are loaded: "Model order" and "Automatic learning" are
  * shown, with no archived chats and no switch to another bot.
  */
@@ -3380,7 +3282,7 @@ async function botPage(settings, name = DEFAULT_BOT) {
 /** The helper's choice that follows the engine's own preference. */
 const HELPER_AUTOMATIC = "Automatic";
 
-/** The fields of the page Helper model; `model` shows with an account only. */
+/** The fields of Helper model; `model` shows with an account only. */
 function helperFields(helper) {
   const field = (name) => helper.getByRole("combobox", { name, exact: true });
   return { account: field("Account"), model: field("Model") };
@@ -4360,15 +4262,14 @@ async function assertCompactSteps(bot, count, stage) {
 }
 
 /**
- * Opens Settings and checks every section page: Appearance shows the
- * current theme and, with `appearance`, switches it there and back; the
- * reports switch is off; Bot settings expands to list only the only bot;
+ * Opens Settings and checks its pages: General shows the current theme
+ * and, with `appearance`, switches it there and back; the reports switch
+ * is off; Bots lists the only bot;
  * the bot's page, opened from it and without a switch to another bot,
  * lists the models of `steps` in order, compact, each effort opening its
  * levels as `assertEfforts` checks; the arrow keys walk its tabs, whose
  * names are never cut short, Access showing the Approval mode `approval`;
- * the page stays shown while Bot settings collapses and expands again; the AI
- * accounts page, the Nodes page (listing no node, or with `node` the
+ * the AI accounts page, Integrations, the Nodes page (listing no node, or with `node` the
  * approved one, whose details and access open with Enter in dialogs that
  * Escape and Cancel close into the list, which Back then leaves), and the
  * paired devices with this one are shown, nothing revocable until this
@@ -4377,17 +4278,16 @@ async function assertCompactSteps(bot, count, stage) {
  * offers alerts in this tab; Helper model is on Automatic, offering the
  * signed-in accounts of `steps` and no model; and Archived chats is empty.
  * Each page, also Devices with those details open, fits and
- * passes axe, also the section list of a narrow screen and the expanded
- * Bot settings; the bot's page is saved as the screenshot `shot`, if
- * given. With `search`, Bot settings is collapsed, Ctrl/Cmd-F focuses the
+ * passes axe, also the section list of a narrow screen; the bot's page is
+ * saved as the screenshot `shot`, if given. With `search`, Ctrl/Cmd-F focuses the
  * search, Escape clears a query without closing, and Enter opens the first
  * result for "model order": the page of the chat's bot with its first
  * account focused once it loaded, or, while that cannot be chosen, the
  * focus inside that page; the results "Archived chats" and "Helper model"
- * open their pages with the focus inside; from
+ * open with the focus inside; from
  * there the result for "approval mode" opens the chat's bot's page again
  * with its Approval mode focused once loaded, and clearing that query
- * shows Bot settings expanded with that bot. Escape closes Settings, or
+ * shows that bot under Bots. Escape closes Settings, or
  * Close after a search.
  */
 async function checkSettings(
@@ -4419,7 +4319,9 @@ async function checkSettings(
     page.evaluate(() =>
       globalThis.document.documentElement.classList.contains("dark"),
     );
-  const theme = await settings.show("Appearance");
+  const general = await settings.show("General");
+  const part = (name) => general.getByRole("region", { name, exact: true });
+  const theme = part("Appearance");
   const light = theme.getByRole("button", { name: "Light", exact: true });
   const darkButton = theme.getByRole("button", { name: "Dark", exact: true });
   const isDark = await dark();
@@ -4428,7 +4330,6 @@ async function checkSettings(
       (await darkButton.getAttribute("aria-pressed")) === String(isDark),
     `${label}: Appearance does not show the current theme`,
   );
-  await fits(`${label}: Appearance`);
   if (appearance) {
     await darkButton.click();
     await until("the dark theme from Appearance", dark);
@@ -4443,7 +4344,7 @@ async function checkSettings(
     await until("the light theme from Appearance", async () => !(await dark()));
   }
 
-  const privacy = await settings.show("Privacy");
+  const privacy = part("Privacy");
   const reports = await visible(
     privacy.getByRole("switch", {
       name: "Send usage and crash reports",
@@ -4451,11 +4352,42 @@ async function checkSettings(
     }),
   );
   check(!(await reports.isChecked()), `${label}: Settings shows reports as on`);
-  await fits(`${label}: Privacy`);
 
-  // Bot settings lists the only bot too, rather than opening its page.
+  const notifications = part("Notifications");
+  await visible(notifications.getByText(/while this tab is open/));
+  const alerts = await visible(
+    notifications.getByRole("switch", {
+      name: "Notify about finished replies and questions",
+    }),
+  );
+  check(
+    (await alerts.isEnabled()) && !(await alerts.isChecked()),
+    `${label}: tab notifications must be opt-in`,
+  );
+
+  const helper = part("Helper model");
+  const labels = [
+    ...new Set(
+      steps
+        .filter((entry) => entry.unbound !== true)
+        .map((entry) => entry.account),
+    ),
+  ].sort();
+  await until(`${label}: the helper's accounts`, async () => {
+    const offered = await optionLabels(helperFields(helper).account);
+    return (
+      offered[0] === HELPER_AUTOMATIC &&
+      offered.slice(1).sort().join("|") === labels.join("|")
+    );
+  });
+  check(
+    (await selectedLabel(helperFields(helper).account)) === HELPER_AUTOMATIC &&
+      (await helperFields(helper).model.count()) === 0,
+    `${label}: Helper model is not on Automatic alone`,
+  );
+  await fits(`${label}: General`);
+
   await settings.assertBots([DEFAULT_BOT], label);
-  await fits(`${label}: the bots of Bot settings`);
   const bot = await botPage(settings);
   await assertSteps(bot, steps, label);
   await fits(`${label}: ${DEFAULT_BOT}'s settings`);
@@ -4498,16 +4430,18 @@ async function checkSettings(
       `${stage}: its name is cut short`,
     );
   }
-  // Collapsing Bot settings keeps the bot's page, which expanding it again
-  // marks as shown.
-  await settings.expand(false);
-  await settings.expand();
 
   const accounts = await settings.show("AI Accounts");
   await visible(
     accounts.getByRole("button", { name: "Add account", exact: true }),
   );
   await fits(`${label}: AI Accounts`);
+
+  const integrations = await settings.show("Integrations");
+  for (const name of ["MCP servers", "Apps", "App provider"]) {
+    await visible(integrations.getByRole("region", { name, exact: true }));
+  }
+  await fits(`${label}: Integrations`);
 
   const nodes = await settings.show("Nodes");
   await visible(nodes.getByRole("button", { name: "Add node", exact: true }));
@@ -4637,48 +4571,18 @@ async function checkSettings(
   await page.keyboard.press("Enter");
   await gone(mine.getByRole("button", { name: /^Revoke/ }));
 
-  const notifications = await settings.show("Notifications");
-  await visible(notifications.getByText(/while this tab is open/));
-  const alerts = await visible(
-    notifications.getByRole("switch", {
-      name: "Notify about finished replies and questions",
-    }),
+  const members = await settings.show("Members");
+  await visible(
+    members.getByRole("button", { name: "Invite member", exact: true }),
   );
-  check(
-    (await alerts.isEnabled()) && !(await alerts.isChecked()),
-    `${label}: tab notifications must be opt-in`,
-  );
-  await fits(`${label}: Notifications`);
-
-  const helper = await settings.show("Helper model");
-  const labels = [
-    ...new Set(
-      steps
-        .filter((entry) => entry.unbound !== true)
-        .map((entry) => entry.account),
-    ),
-  ].sort();
-  await until(`${label}: the helper's accounts`, async () => {
-    const offered = await optionLabels(helperFields(helper).account);
-    return (
-      offered[0] === HELPER_AUTOMATIC &&
-      offered.slice(1).sort().join("|") === labels.join("|")
-    );
-  });
-  check(
-    (await selectedLabel(helperFields(helper).account)) === HELPER_AUTOMATIC &&
-      (await helperFields(helper).model.count()) === 0,
-    `${label}: Helper model is not on Automatic alone`,
-  );
-  await fits(`${label}: Helper model`);
+  await fits(`${label}: Members`);
 
   const archived = await settings.show("Archived chats");
   await visible(archived.getByText("No archived chats.", { exact: true }));
   await fits(`${label}: Archived chats`);
 
   if (search) {
-    // Search, not the section list, expands Bot settings for its result.
-    await settings.expand(false);
+    await settings.toList();
     const field = dialog.getByRole("searchbox", {
       name: "Search settings",
       exact: true,
@@ -5992,7 +5896,7 @@ async function checkAiSettings(page, tools, aiHome, shots) {
 }
 
 /**
- * Runs `action` on the page Helper model `helper` and waits until its
+ * Runs `action` in the Helper model section and waits until its
  * change was saved on its own.
  */
 async function helperSaved(page, helper, stage, action) {
@@ -6031,7 +5935,10 @@ async function helperSaved(page, helper, stage, action) {
  */
 async function checkHelperModel(page, tag, shots) {
   let settings = await openSettings(page);
-  let helper = await settings.show("Helper model");
+  let helper = (await settings.show("General")).getByRole("region", {
+    name: "Helper model",
+    exact: true,
+  });
   let { account, model } = helperFields(helper);
   await helperSaved(page, helper, "the helper on Codex", () =>
     pickOption(account, CODEX_ACCOUNT),
@@ -6080,7 +5987,10 @@ async function checkHelperModel(page, tag, shots) {
   await opens(onModel, fakeTitle(onModel, CLAUDE_PLAIN.id));
 
   settings = await openSettings(page);
-  helper = await settings.show("Helper model");
+  helper = (await settings.show("General")).getByRole("region", {
+    name: "Helper model",
+    exact: true,
+  });
   ({ account, model } = helperFields(helper));
   await until(
     "the saved helper after reopening Settings",
@@ -6102,7 +6012,7 @@ async function checkHelperModel(page, tag, shots) {
 /**
  * The account `label` is kept once from its inline confirmation, then
  * removed together with its profile directory, leaving `profiles`
- * directories. Bot settings then lists the bots of `approvals`, in order,
+ * directories. Bots then lists the bots of `approvals`,
  * each with its Approval mode on its page, switched to straight from the
  * page of the one before on a wide screen; the first one's page lists only
  * `steps`, the models of the other accounts, or the bot's only model on

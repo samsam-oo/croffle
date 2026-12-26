@@ -7,7 +7,7 @@ a bot the use of one when the user asks, use `/manage` (guide `manage`).
 
 People on a Discord or Slack connection can ask this bot in an ordinary message
 to connect an MCP server for it, such as Notion's. That needs **Manage croffle**
-on for this bot (Settings > Bot settings > this bot > Access) and "Use app
+on for this bot (Settings > Bots > this bot > Access) and "Use app
 tools" on for the connection. The sign-in is opened in the croffle app on a
 paired device, never in the channel; the same answer waits for it and goes on.
 

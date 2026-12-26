@@ -109,8 +109,8 @@ the sign-in prompt is unverified until the
   classifier and approval rules as a command typed in chat, or one
   [channel action](#channel-tools). Risky calls wait for an approval
   only when the bot's approval for that category ("Commands and
-  files", "Computer use", or "Channel messages" in Settings → Bot
-  settings) is Manual, read at each call; in the default `auto` they
+  files", "Computer use", or "Channel messages" in Settings → Bots)
+  is Manual, read at each call; in the default `auto` they
   run like allowed ones. Bots never configured there follow
   `CROFFLE_APPROVAL_MODE` ([security.md](security.md#approval-mode)).
 - **Browser.** Through the same tool the agent sends
@@ -533,12 +533,12 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   tool steps in a chat, **Skill Learning** makes a call of its own and may
   write a skill. Each call uses the account's quota like a chat reply, even
   when nothing changes. All three are on by default and set per bot under
-  Settings → Bot settings → the bot → "Automatic learning" (step 8
-  [below](#settings--ai-accounts-and-bot-settings)); see
+  Settings → Bots → the bot → "Automatic learning" (step 8
+  [below](#settings--ai-accounts-and-bots)); see
   [documents.md](documents.md#automatic-learning).
 - **Helper model.** New chats are named, and "Organize" files chats into
   folders, by one account and model per workspace chosen in Settings →
-  Other → Helper model
+  General → Helper model
   ([ADR 0074](adr/0074-flat-chats-folders-and-a-helper-model.md),
   proposed), not by a bot's model order. "Automatic" takes the first
   signed-in Codex account whose CLI reports a Luna model, then every
@@ -891,7 +891,7 @@ button to Settings and the model for a new bot in
    the success state and "Done" instead. An
    existing account signed in again ("Sign in" on its row) is never
    deleted and keeps its files if it was ever signed in (see the re-login note
-   under [Settings](#settings--ai-accounts-and-bot-settings)). If
+   under [Settings](#settings--ai-accounts-and-bots)). If
    the sign-in finished just before the cancel reached the engine, it
    stays connected. "Sign-in failed. Try again." means the CLI's sign-in
    ended without success, a wrong Claude code included; "The sign-in tool
@@ -909,7 +909,7 @@ button to Settings and the model for a new bot in
    device then receives a `settings_changed` event, and the button under
    the message field names the new account. In every other case nothing
    changes on its own and the bot keeps its saved AI: choose the new
-   account for the bot in Settings → Bot settings, or, once an account
+   account for the bot in Settings → Bots, or, once an account
    answers, for one chat with the button under the message field. That
    first sign-in is the only
    chance: if it does not switch (because a choice existed, or the
@@ -920,7 +920,7 @@ button to Settings and the model for a new bot in
    from M6 with an account already signed in never switches
    automatically.
 6. **Choose the default.** A bot's default is its own "Model order" in
-   Settings → Bot settings (step 5 [below](#settings--ai-accounts-and-bot-settings));
+   Settings → Bots (step 5 [below](#settings--ai-accounts-and-bots));
    while nothing answers the bot, "Select model" in a chat sets its first
    step (step 2). There is no default model for the whole engine. The first signed-in
    account in that order answers, and the account and model button under
@@ -937,10 +937,10 @@ button to Settings and the model for a new bot in
    choose again. A custom model ID, effort, Fast mode, and fallbacks are
    set in "Model order" afterwards.
 
-### Settings → AI Accounts and Bot settings
+### Settings → AI Accounts and Bots
 
-Settings is the full manager, on two pages under "Intelligence";
-changes made there also show in the chat. Nothing has
+Use AI Accounts to manage sign-ins and choose a bot under Bots to set
+its models. Changes also show in the chat. Nothing here has
 a "Save" button: a choice is stored as soon as it is made, a text field
 when you press Enter or leave it
 ([ADR 0026](adr/0026-settings-window-and-autosave.md)).
@@ -973,20 +973,15 @@ when you press Enter or leave it
    CLI reports one (Claude Code on sign-in or check, Codex only after its
    first chat run; cleared on sign-out). A signed-out account is
    skipped.
-5. **Choose per bot.** "Bot settings" (called "Bot AI" before the
-   proposed [ADR 0053](adr/0053-approval-settings-per-bot.md)) is a
-   disclosure in the Settings sidebar, collapsed when Settings opens;
-   expanding it lists every bot under it, also when there is only one,
-   as a compact entry with the bot's avatar and name, and opens nothing
-   by itself (proposed
-   [ADR 0056](adr/0056-bots-in-the-settings-sidebar.md)). Choosing a bot
-   there shows its page, titled with its name, with four tabs: "General"
+5. **Choose per bot.** Under **Bots** in Settings, choose a bot by
+   name. Up to six appear first based on recent and frequent chats;
+   "Show more" reveals the rest (proposed
+   [ADR 0168](adr/0168-settings-navigation.md)). Each bot has four tabs: "General"
    ("Model order", "Asking" (step 7), and "Automatic learning" (step 8)),
    "Access" (approvals and "Manage croffle", step 6), "Channels" (what the
    bot may do on a Discord or Slack connection, step 6), and "Apps"
-   (connected accounts, connected apps, and the app inbox). The
-   branch stays expanded with that bot marked current, and on a phone "Back
-   to settings" returns to it. Searching Settings for "Model order",
+   (connected accounts, connected apps, and the app inbox). On a phone "Back
+   to settings" returns to the page list. Searching Settings for "Model order",
    "Approvals", "Asking", or "Automatic learning" opens the
    open chat's bot (else the first) at that section, on its tab. "Model
    order" applies to that bot only and is tried top to bottom
@@ -1187,7 +1182,7 @@ CLI, which the app asks through `POST /api/ai/models` (see
 - **Auto.** An empty model or effort is shown as "Auto": croffle passes
   none and the CLI uses its own default. croffle never sends `auto` and
   picks no model itself.
-- **Model of a step (Settings → Bot settings → a bot → Model order).** "Model 1",
+- **Model of a step (Settings → Bots → a bot → Model order).** "Model 1",
   "Model 2", … each offer "Auto", then the models that step's account
   reports (for an "All … accounts" step, those of the first signed-in
   account of that provider), then "Custom…", which shows "Custom model
@@ -1613,7 +1608,7 @@ sign-in link.
    in", and check that the link and code appear only on this device.
    Also start a third sign-in, press "Cancel sign-in", then close the
    dialog, and expect that account to disappear.
-3. In **Settings → Bot settings**, choose the bot and under "Model order" make
+3. In **Settings → Bots**, choose the bot and under "Model order" make
    `codex-1` with "Auto" the only step (saved at once). Send `Reply with
    the word ready.` in chat.
    Expect "Replying" and
@@ -1652,8 +1647,8 @@ sign-in link.
    a risky one, for example `Use the croffle tool to run "rm -rf
    /tmp/croffle-check" on the node.`: in the default auto mode expect
    `ai_tool` and `result` with no approval; then set the bot's
-   "Commands and files" approval to Manual in **Settings → Bot
-   settings** (no restart), ask again, and expect an approval request
+   "Commands and files" approval to Manual in **Settings → Bots → the bot →
+   Access** (no restart), ask again, and expect an approval request
    instead of a run; deny it and expect `approval_denied`.
 9. Optional, with a linked channel (see the
    [README](../README.md#channels-and-telemetry-optional-mock-tested-only)):
