@@ -36,6 +36,7 @@ mod mcp;
 mod nodes;
 mod notifications;
 mod organize;
+mod people;
 mod schedules;
 mod settings;
 mod socket;

@@ -9,6 +9,10 @@
   stored `ai_delta` events of at most 16 KiB each, and live subscribers
   receive those stored events, not uncoalesced deltas. The final reply
   is preserved exactly across `assistant_part` and `assistant` events.
+- Note (2026-12-26): [0159](0159-independent-accounts.md) (proposed)
+  adds a different peer: another person's engine. Shared rooms use JSON
+  over HTTP with polling, including in the app, not access to this log or
+  its WebSocket. App chat streams and node connections stay as below.
 
 ## Context
 
