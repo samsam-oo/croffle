@@ -1314,6 +1314,11 @@
   }
 }
 
+/* Fit two node cards when the Settings pane has room; a lone card fills it. */
+@utility node-columns {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17.5rem), 1fr));
+}
+
 /* A model order step card: its place, the account (shrinking), its actions. */
 @utility step-columns {
   grid-template-columns: auto minmax(0, 1fr) auto;

@@ -217,13 +217,17 @@ it("applies only the bots during work even when both sides withhold permissions"
   app.info.mockResolvedValue({ ...busy, bot_ids: [1, 2] });
   finish?.();
   const allowed = await panel.findByRole("list", { name: "Allowed bots" });
-  expect(allowed).toHaveTextContent("Helper, Writer");
-  expect(panel.getByRole("status")).toHaveTextContent("Running, in use");
-  expect(panel.getByText("Off on the server").parentElement).toHaveTextContent(
-    "Shell",
-  );
   expect(
-    panel.getByText("Off on this computer").parentElement,
+    within(allowed)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent),
+  ).toEqual(["Helper", "Writer"]);
+  expect(panel.getByRole("status")).toHaveTextContent("Running, in use");
+  expect(
+    panel.getByRole("group", { name: "Off on the server" }),
+  ).toHaveTextContent("Shell");
+  expect(
+    panel.getByRole("group", { name: "Off on this computer" }),
   ).toHaveTextContent("Browser");
   expect(app.run.mock.calls).toEqual([
     ["computer_apply", { setup: { scopes: 2, bot_ids: [1, 2] } }],
@@ -241,8 +245,12 @@ it("saves permissions on a stopped node without starting it", async () => {
   expect(app.run.mock.calls).toEqual([
     ["computer_apply", { setup: { scopes: 10, bot_ids: [2] } }],
   ]);
-  const saved = await panel.findByText("Saved access");
-  expect(saved.parentElement).toHaveTextContent("Files, Browser");
+  const saved = within(
+    await panel.findByRole("group", { name: "Saved access" }),
+  );
+  expect(saved.getByText("Files")).toBeVisible();
+  expect(saved.getByText("Browser")).toBeVisible();
+  expect(saved.queryByText("Shell")).not.toBeInTheDocument();
   expect(panel.getByRole("button", { name: "Start node" })).toBeEnabled();
 });
 
@@ -303,19 +311,17 @@ it("distinguishes live access from a wider local or server grant", async () => {
     granted_scopes: 14,
     effective_scopes: 10,
   });
-  const available = await panel.findByText("Current access");
-  expect(available.parentElement).toHaveTextContent("Files");
-  expect(available.parentElement).not.toHaveTextContent(
-    /Shell|Screen|Browser/u,
-  );
-  expect(panel.getByText("Unavailable now").parentElement).toHaveTextContent(
-    "Screen",
-  );
-  expect(panel.getByText("Off on the server").parentElement).toHaveTextContent(
-    "Shell",
-  );
+  const available = await panel.findByRole("group", { name: "Current access" });
+  expect(within(available).getByText("Files")).toBeVisible();
+  expect(available).not.toHaveTextContent(/Shell|Screen|Browser/u);
   expect(
-    panel.getByText("Off on this computer").parentElement,
+    panel.getByRole("group", { name: "Unavailable now" }),
+  ).toHaveTextContent("Screen");
+  expect(
+    panel.getByRole("group", { name: "Off on the server" }),
+  ).toHaveTextContent("Shell");
+  expect(
+    panel.getByRole("group", { name: "Off on this computer" }),
   ).toHaveTextContent("Browser");
   expect(panel.getByRole("list", { name: "Allowed bots" })).toHaveTextContent(
     "Writer",
@@ -428,9 +434,9 @@ it("shows the access of now when the app refuses an outdated one", async () => {
     "Check what is shown now, then try again.",
   );
   expect(panel.getByRole("button", { name: "Start node" })).toBeEnabled();
-  expect(panel.getByText("Off on the server").parentElement).toHaveTextContent(
-    "Shell",
-  );
+  expect(
+    panel.getByRole("group", { name: "Off on the server" }),
+  ).toHaveTextContent("Shell");
 });
 
 it("starts nothing without the home folder, until it is back", async () => {

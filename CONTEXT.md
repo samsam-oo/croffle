@@ -698,9 +698,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   2026-12-22; details drafted in the proposed
   [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md)): the
   workspace is the chat list and the conversation, without a screen panel.
-  Settings → Connections → Nodes adds nodes and lists them at every width as
-  short rows with their name, state, and a summary of what they allow. Each
-  row has two buttons, "Details" and "Edit access", or "Review" while the
+  Settings → Connections → Nodes adds nodes and shows a card for each one,
+  two side by side when there’s room. Each card shows its name, state and
+  access, with "Details" and "Edit access", or "Review" while the
   node waits for approval. Each opens a dialog named for the node, on a
   phone a sheet from the bottom, and only one is open at a time (a modal
   instead of forms in the row asked for by the user, 2026-12-24; the rest

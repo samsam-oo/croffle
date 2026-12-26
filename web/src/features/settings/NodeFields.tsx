@@ -1,9 +1,17 @@
-import { Bot as BotIcon, ShieldCheck } from "lucide-react";
+import {
+  Bot as BotIcon,
+  Folder,
+  Globe,
+  Monitor,
+  Plug,
+  ShieldCheck,
+  Terminal,
+} from "lucide-react";
 import { useId, type Ref } from "react";
 
 import { Checkbox, cn } from "../../ui";
 import type { Bot } from "../connection";
-import { SCOPES } from "../screen/scopes";
+import { BROWSER, FILES, MCP, SCOPES, SCREEN, SHELL } from "../screen/scopes";
 import type { Access } from "./mcp";
 import { botCount } from "./McpPage";
 import { AccessFields } from "./McpServerForm";
@@ -12,6 +20,39 @@ import { AccessFields } from "./McpServerForm";
 export function scopeNames(scopes: number): string[] {
   return SCOPES.filter(({ bit }) => (scopes & bit) !== 0).map(
     ({ label }) => label,
+  );
+}
+
+const scopeIcons = {
+  [SHELL]: Terminal,
+  [FILES]: Folder,
+  [SCREEN]: Monitor,
+  [BROWSER]: Globe,
+  [MCP]: Plug,
+};
+
+export function ScopeTags({ scopes }: { readonly scopes: number }) {
+  return (
+    <span className="block min-w-0 text-balance">
+      {SCOPES.map(({ bit, label }) => {
+        if ((scopes & bit) === 0) return null;
+        const Icon = scopeIcons[bit];
+        return (
+          <span
+            key={bit}
+            className="
+              my-0.5 mr-1 inline-flex items-center gap-1 rounded-sm bg-input
+              px-2 py-1 align-middle text-xs font-medium whitespace-nowrap
+              text-foreground
+              last:mr-0
+            "
+          >
+            <Icon aria-hidden="true" className="size-4 text-muted-foreground" />
+            {label}
+          </span>
+        );
+      })}
+    </span>
   );
 }
 
