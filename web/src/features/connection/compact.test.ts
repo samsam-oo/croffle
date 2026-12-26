@@ -65,6 +65,22 @@ describe("compactReply", () => {
     expect(rows(compactReply(kept, SPEAKER, true))).toEqual(rows(kept));
   });
 
+  it("marks where legacy pieces break around a gallery", () => {
+    const kept = compactReply(
+      [
+        event(2, "ai_delta", "Look:"),
+        event(3, "assistant_images", "two cats"),
+        event(4, "ai_delta", " cute"),
+      ],
+      SPEAKER,
+      true,
+    );
+    expect(rows(kept)).toEqual([
+      [2, "ai_boundary", "5"],
+      [3, "assistant_images", "two cats"],
+    ]);
+  });
+
   it("trusts the engine's own marks over the pieces from its first one on", () => {
     const kept = compactReply(
       [

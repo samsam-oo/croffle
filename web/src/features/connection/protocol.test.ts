@@ -14,6 +14,7 @@ import {
   decideFrame,
   isChatText,
   isEffort,
+  isImageIds,
   isModelOverride,
   pairingToken,
   sendChatFrame,
@@ -222,6 +223,19 @@ describe("frames", () => {
       decode(new Uint8Array([0x52, 0x05, 0x08, 0x01, 0x12, 0x01, 0x61])),
     ).toBeNull();
     expect(decode(new Uint8Array(MAX_FRAME_BYTES + 1))).toBeNull();
+  });
+});
+
+describe("isImageIds", () => {
+  it("takes up to six distinct lowercase hex IDs", () => {
+    const ids = Array.from("1234567", (digit) => digit.repeat(32));
+    expect(isImageIds([])).toBe(true);
+    expect(isImageIds(ids.slice(0, 6))).toBe(true);
+    expect(isImageIds(ids)).toBe(false);
+    for (const bad of ["", "a".repeat(31), "a".repeat(33), "A".repeat(32)]) {
+      expect(isImageIds([bad])).toBe(false);
+    }
+    expect(isImageIds(["a".repeat(32), "a".repeat(32)])).toBe(false);
   });
 });
 

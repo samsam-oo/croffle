@@ -7,18 +7,26 @@
 import type { Event } from "../../generated/croffle/v1/envelope_pb";
 import type {
   Bot,
+  BotModel,
   ChatHistory,
   ChatRoom,
   ChatTree,
   Device,
   EngineStatus,
   HistoryPage,
+  LastMessage,
+  LinkNeed,
   ModelOverride,
   NodeInfo,
   TreeChange,
 } from "./types";
 
+import { inDesktopApp } from "../../desktop";
+import { haptic, inIosApp } from "../../ios";
+import { type LiveEvent, notifyLive } from "../../liveNotifications";
+import { canChangeServer } from "../../server";
 import { cancelTurn } from "../ai/api";
+import { disconnectNotifications } from "../settings/notificationPlatform";
 import { clearKey, loadKey, saveKey } from "../storage";
 import { compactTurn } from "./compact";
 import * as api from "./http";
@@ -29,13 +37,21 @@ import {
   decideFrame,
   decode,
   isChatText,
+  isImageIds,
   isKey,
   isModelOverride,
   pairingToken,
   pingFrame,
   sendChatFrame,
 } from "./protocol";
-import { NEW_CHAT_TITLE, checkChange } from "./tree";
+import { replyHead } from "./replyHead";
+import {
+  NEW_CHAT_TITLE,
+  type Placement,
+  checkChange,
+  isPlacement,
+  place,
+} from "./tree";
 
 /** First reconnect delay; doubles per failed attempt up to the maximum. */
 export const RETRY_BASE_MS = 1000;
@@ -50,12 +66,16 @@ export const CONNECT_TIMEOUT_MS = 15_000;
 export const PING_AFTER_MS = 25_000;
 /** Silence after which an online socket counts as dead. */
 export const DEAD_AFTER_MS = 60_000;
+/** Time between updates in an ordinary burst of live events. */
+export const PUBLISH_MS = 50;
+/** Consecutive tool steps can arrive too far apart for the ordinary window. */
+const TOOL_PUBLISH_MS = 200;
 /** Events kept in memory; older ones are dropped first. */
 export const MAX_EVENTS = 5000;
 /**
  * Newest events the engine replays to a client resuming from cursor zero
- * (the engine's `RECENT_LIMIT`), besides the starts of older open turns
- * sent ahead of them.
+ * (the engine's `RECENT_LIMIT`), besides older open-turn context and
+ * pending approvals sent ahead of them.
  */
 export const RECENT_EVENTS = 100;
 /**
@@ -93,9 +113,25 @@ const TREE_CHANGES: Readonly<Record<string, true>> = {
 function turnKey(event: Event): string {
   return `${String(event.sessionId)}:${String(event.botId)}`;
 }
+
+interface OpenTurn {
+  readonly cursor: bigint;
+  readonly internal: boolean;
+  images: boolean;
+}
 /** Longest name of a bot or node. */
 const MAX_NAME_CHARS = 64;
-const ALL_SCOPES = 15;
+/** The node scopes an engine that does not tell them may know. */
+const LEGACY_SCOPES = 15;
+
+/** Whether the engine takes `ids` as the bots of a node. */
+function isBotList(ids: readonly number[]): boolean {
+  return (
+    ids.length <= api.MAX_NODE_BOTS &&
+    new Set(ids).size === ids.length &&
+    ids.every((id) => Number.isSafeInteger(id) && id > 0)
+  );
+}
 
 /** `name` trimmed, or null when the engine would refuse it. */
 function checkedName(name: string): string | null {
@@ -113,7 +149,11 @@ export const MESSAGES = {
   saveFailed:
     "Could not store the device key on this device, so the new pairing was undone. Fix the key store, then pair again with a new link.",
   storeFailed:
-    "The device key store could not be read, so pairing is blocked and the link was not used. Unlock the system keychain or clear this site's stored data, then try again.",
+    "The device key store could not be read, so pairing is blocked and the link was not used. Unlock the system's key store or clear this site's stored data, then try again.",
+  keychainFailed:
+    "Keychain could not be read, so pairing is blocked and the link was not used. Unlock Keychain, then try again.",
+  computerFailed:
+    "The device key saved on this computer could not be read, so pairing is blocked and the link was not used. Reopen the app, then try again.",
   storeUnsupported:
     "This device has no supported secure key store, so it cannot be paired here. The link was not used; open it in a browser or the desktop app.",
   clearFailed:
@@ -128,6 +168,10 @@ export const MESSAGES = {
   conflict: "Another device already handled this.",
   limited: "Too many requests. Wait a moment and try again.",
   invalid: "The engine refused this request. Check it and try again.",
+  botSignedOut:
+    "The bot was not created: its AI account is not signed in. Sign in under Settings → AI Accounts, or choose another account.",
+  botModel:
+    "The bot was not created: its AI account or model is no longer available. Choose another one and try again.",
   nodeName: `Use a name of 1 to ${String(MAX_NAME_CHARS)} characters, without control characters.`,
   unavailable: "The engine could not finish this request. Try again.",
   stranded:
@@ -137,20 +181,34 @@ export const MESSAGES = {
 export interface Snapshot {
   status: EngineStatus;
   error: string | null;
+  linkNeed: LinkNeed | null;
   deviceId: bigint;
   key: string;
   bots: readonly Bot[];
   nodes: readonly NodeInfo[];
+  defaultBrowser: boolean;
   devices: readonly Device[];
   events: readonly Event[];
   tail: bigint | null;
   log: number;
+  /** Whether the engine, as last connected, takes images with a message. */
+  chatImages: boolean;
   /** Null until the first tree loads after pairing. */
   tree: ChatTree | null;
 }
 
 type Resource = "bots" | "nodes" | "devices" | "tree";
 type Blocked = "unsupported" | "failed" | null;
+
+/** A step of a move, shown until the engine's tree tells its outcome. */
+interface Move {
+  readonly change: Placement;
+  /**
+   * The newest tree request when the step was answered or given up: any
+   * later one tells its outcome. Null while it is not.
+   */
+  settled: number | null;
+}
 
 function codeMessage(code: string): string {
   switch (code) {
@@ -169,6 +227,27 @@ function codeMessage(code: string): string {
   }
 }
 
+/**
+ * Whether the iOS app is in the background. It then holds no connection: iOS
+ * goes on answering the engine's pings for a while, and a device that
+ * answers gets no notification.
+ */
+function away(): boolean {
+  return inIosApp() && document.visibilityState === "hidden";
+}
+
+/** What went wrong creating a bot with a chosen AI account and model. */
+function botModelMessage({ status, code }: api.RequestError): string {
+  switch (status) {
+    case 409:
+      return MESSAGES.botSignedOut;
+    case 400:
+      return MESSAGES.botModel;
+    default:
+      return codeMessage(code);
+  }
+}
+
 export class EngineClient {
   #snapshot: Snapshot;
   readonly #listeners = new Set<() => void>();
@@ -184,28 +263,61 @@ export class EngineClient {
 
   #key = "";
   #error: string | null = null;
+  /** Told only while unpaired; null while the last key is being removed. */
+  #linkNeed: LinkNeed | null = null;
+  /** Settles once the last removal of a stored key ended. */
+  #clearing: Promise<void> = Promise.resolve();
   #deviceId = 0n;
   #bots: readonly Bot[] = [];
   /** Whether `#bots` was read since pairing; the tree waits for it. */
   #botsRead = false;
   #nodes: readonly NodeInfo[] = [];
+  #defaultBrowser = false;
   #devices: readonly Device[] = [];
+  /** The tree as last read, without `#moves`. */
   #tree: ChatTree | null = null;
+  /** Moves to show on top of `#tree`, oldest first; replaced on change. */
+  #moves: readonly Move[] = [];
+  /** `#tree` with `#moves`, kept while both stay the same. */
+  #moved: {
+    readonly tree: ChatTree;
+    readonly moves: readonly Move[];
+    readonly shown: ChatTree;
+  } | null = null;
+  /** Settles once every move made so far was sent and answered. */
+  #sending: Promise<unknown> = Promise.resolve();
   /**
    * Newest event cursor seen per session ID, so a tree that was read before
    * those events arrived still shows their activity.
    */
   readonly #activity = new Map<number, number>();
+  /**
+   * Start of the newest message seen per session ID, for a tree read before
+   * it once its event is no longer in `#events`.
+   */
+  readonly #messages = new Map<number, LastMessage>();
   /** Tree reloads waiting for a reply to their request or a newer one. */
   #treeWaiters: { request: number; done: (read: boolean) => void }[] = [];
   #events: Event[] = [];
   /**
-   * Cursor of each open AI turn, by `turnKey`, kept apart from eviction: a
-   * group session runs one turn per answering bot at once.
+   * Each open AI turn, by `turnKey`, kept apart from eviction: a group
+   * session runs one turn per answering bot at once.
    */
-  readonly #open = new Map<string, bigint>();
-  /** Published copy of `#events`, replaced whenever they change. */
+  readonly #open = new Map<string, OpenTurn>();
+  /** An assignment and its start are appended together, in this order. */
+  #internalCause: string | null = null;
+  /** Published copy of `#events`, replaced by the next `#emit` after Ready. */
   #published: readonly Event[] = [];
+  /** Whether live events were appended since `#published` was copied. */
+  #unpublished = false;
+  /** Alerts of those events, told once they are published. */
+  #alerts: LiveEvent[] = [];
+  /** When `#published` was last copied and shown, by `performance.now()`. */
+  #publishedAt = -Infinity;
+  /** Whether the live stream is in a run of tool events. */
+  #toolTraffic = false;
+  /** Publishes events that came too soon after the last publish. */
+  #trailing: number | undefined;
   /**
    * First cursor of the replay from zero that the engine's recent window
    * holds, once `Ready` ended that replay; null until then.
@@ -226,6 +338,8 @@ export class EngineClient {
    * pinned message from another account.
    */
   #accountOverride = false;
+  /** Whether the last `Ready` announced that the engine takes images. */
+  #chatImages = false;
   /** Connection attempts that failed since the last `Ready`. */
   #failures = 0;
   /** The log is stale (engine `conflict` on resume); replay from zero. */
@@ -267,6 +381,7 @@ export class EngineClient {
     }
     this.#running = true;
     window.addEventListener("online", this.#onOnline);
+    document.addEventListener("visibilitychange", this.#onVisibility);
     if (this.#loaded) {
       this.#connect();
     } else {
@@ -281,6 +396,7 @@ export class EngineClient {
     }
     this.#running = false;
     window.removeEventListener("online", this.#onOnline);
+    document.removeEventListener("visibilitychange", this.#onVisibility);
     this.#close();
     this.#emit();
   };
@@ -292,6 +408,7 @@ export class EngineClient {
     const parsed = pairingToken(input, window.location.origin);
     if ("error" in parsed) {
       this.#error = parsed.error;
+      this.#linkNeed = "refused";
       this.#emit();
       return;
     }
@@ -311,21 +428,49 @@ export class EngineClient {
     sessionId: bigint,
     text: string,
     modelOverride?: ModelOverride,
+    imageIds: readonly string[] = [],
   ): boolean => {
+    const images = imageIds.length > 0;
     const socket = this.#socket;
     if (
       socket === null ||
       !this.#ready ||
       sessionId <= 0n ||
-      !isChatText(text) ||
+      !(isChatText(text) || (images && text === "")) ||
+      !isImageIds(imageIds) ||
+      (images && !this.#chatImages) ||
       (modelOverride !== undefined &&
         (!isModelOverride(modelOverride) ||
           (modelOverride.accountId !== undefined && !this.#accountOverride)))
     ) {
       return false;
     }
-    socket.send(sendChatFrame(sessionId, text, modelOverride));
+    socket.send(sendChatFrame(sessionId, text, modelOverride, imageIds));
     return true;
+  };
+
+  readonly uploadImage = async (image: Blob): Promise<string> => {
+    const key = this.#key;
+    const stale = () => new api.RequestError(0, "stale");
+    if (key === "") {
+      throw stale();
+    }
+    let uploaded: string;
+    try {
+      uploaded = await api.uploadImage(key, image);
+    } catch (error) {
+      if (key !== this.#key) {
+        throw stale();
+      }
+      if (error instanceof api.RequestError && error.status === 401) {
+        this.#forget(MESSAGES.unauthorized);
+      }
+      throw error;
+    }
+    if (key !== this.#key) {
+      throw stale();
+    }
+    return uploaded;
   };
 
   readonly decide = (approvalId: bigint, approve: boolean): void => {
@@ -361,24 +506,36 @@ export class EngineClient {
     );
   };
 
-  readonly grant = (nodeId: number, scopes: number): void => {
+  readonly grant = async (
+    nodeId: number,
+    scopes: number,
+    botIds?: readonly number[] | null,
+    showFailure?: (message: string) => boolean,
+  ): Promise<boolean> => {
+    const known = this.#nodes.find(({ id }) => id === nodeId);
     if (
       !Number.isSafeInteger(nodeId) ||
       nodeId <= 0 ||
       !Number.isInteger(scopes) ||
       scopes < 0 ||
-      scopes > ALL_SCOPES
+      (scopes & ~(known?.supported ?? LEGACY_SCOPES)) !== 0 ||
+      // An engine that does not tell a node's bots would ignore them.
+      (botIds !== undefined &&
+        (known?.bot_ids === undefined ||
+          (botIds !== null && !isBotList(botIds))))
     ) {
-      return;
+      this.#report(MESSAGES.invalid, showFailure);
+      return false;
     }
-    void this.#act(
-      (key) => api.grantNode(key, nodeId, scopes),
+    return this.#act(
+      (key) => api.grantNode(key, nodeId, scopes, botIds),
       (node) => {
         this.#requests.nodes += 1;
         this.#nodes = this.#nodes.map((known) =>
           known.id === node.id ? node : known,
         );
       },
+      showFailure,
     );
   };
 
@@ -435,9 +592,19 @@ export class EngineClient {
         // A list requested before the ack may still hold the device.
         this.#requests.devices += 1;
         const revoked = this.#devices.find((device) => device.id === id);
-        this.#devices = this.#devices.filter((device) => device.id !== id);
-        if (revoked === undefined || revoked.kind === "node") {
-          this.#nodes = this.#nodes.filter((node) => node.id !== id);
+        // The node linked with a device goes with it.
+        const linked = this.#devices.find(
+          (device) => device.linked_device_id === id,
+        );
+        const left = (entry: { readonly id: number }) =>
+          entry.id !== id && entry.id !== linked?.id;
+        this.#devices = this.#devices.filter(left);
+        if (
+          revoked === undefined ||
+          revoked.kind === "node" ||
+          linked !== undefined
+        ) {
+          this.#nodes = this.#nodes.filter(left);
           // Replaces a node list from before the ack that is still in flight.
           this.#fetch("nodes");
         }
@@ -448,6 +615,7 @@ export class EngineClient {
   readonly createBot = (
     name: string,
     onCreated: (sessionId: bigint) => void,
+    ai?: BotModel,
   ): void => {
     const checked = checkedName(name);
     if (checked === null) {
@@ -456,12 +624,14 @@ export class EngineClient {
       return;
     }
     void this.#act(
-      (key) => api.createBot(key, checked),
+      (key) => api.createBot(key, checked, ai),
       (sessionId) => {
         this.#fetch("bots");
         this.#fetch("tree");
         onCreated(sessionId);
       },
+      undefined,
+      ai === undefined ? undefined : botModelMessage,
     );
   };
 
@@ -472,19 +642,52 @@ export class EngineClient {
     this.#fetch("tree");
   };
 
-  readonly changeTree = async (change: TreeChange): Promise<number> => {
-    const checked = checkChange(change);
-    if (checked === null) {
-      throw api.invalid();
-    }
+  readonly changeTree = async (
+    change: TreeChange,
+    ...then: readonly TreeChange[]
+  ): Promise<number> => {
+    const steps = [change, ...then].map((step) => {
+      const checked = checkChange(step);
+      if (checked === null) {
+        throw api.invalid();
+      }
+      return checked;
+    });
     const key = this.#key;
-    const stale = () => new api.RequestError(0, "stale");
     if (key === "") {
+      throw new api.RequestError(0, "stale");
+    }
+    let changed = 0;
+    if (steps.every(isPlacement)) {
+      changed = await this.#move(key, steps);
+    } else {
+      for (const step of steps) {
+        changed = await this.#change(key, step);
+      }
+    }
+    // Only a tree read after the change holds it. A failed read is repeated
+    // by the poll or after a reconnect; the change stays applied and shows
+    // then, so the ID is still the answer.
+    const read = await this.#reloadTree();
+    if (key !== this.#key) {
+      throw new api.RequestError(0, "stale");
+    }
+    const last = steps.at(-1);
+    if (!read && last?.op === "chat") {
+      this.#addChat(changed, last);
+    }
+    return changed;
+  };
+
+  /** Sends one checked change; resolves to the ID it answers. */
+  async #change(key: string, change: TreeChange): Promise<number> {
+    const stale = () => new api.RequestError(0, "stale");
+    if (key !== this.#key) {
       throw stale();
     }
     let changed: number;
     try {
-      changed = await api.changeTree(key, checked);
+      changed = await api.changeTree(key, change);
     } catch (error) {
       if (key !== this.#key) {
         throw stale();
@@ -501,18 +704,83 @@ export class EngineClient {
       throw stale();
     }
     this.#error = null;
-    // Only a tree read after the change holds it. A failed read is repeated
-    // by the poll or after a reconnect; the change stays applied and shows
-    // then, so the ID is still the answer.
-    const read = await this.#reloadTree();
-    if (key !== this.#key) {
-      throw stale();
-    }
-    if (!read && checked.op === "chat") {
-      this.#addChat(changed, checked);
-    }
     return changed;
-  };
+  }
+
+  /**
+   * Shows `steps` at once, then sends them one after another, up to the
+   * first that fails, once every move made before was answered; resolves to
+   * the ID the last one answers.
+   */
+  async #move(key: string, steps: readonly Placement[]): Promise<number> {
+    const moves = steps.map((change): Move => ({ change, settled: null }));
+    this.#moves = [...this.#moves, ...moves];
+    this.#emit();
+    const sent = this.#sending.then(async () => {
+      let changed = 0;
+      for (const move of moves) {
+        changed = await this.#change(key, move.change);
+        move.settled = this.#requests.tree;
+      }
+      return changed;
+    });
+    this.#sending = sent.catch(() => undefined);
+    try {
+      return await sent;
+    } catch (error) {
+      // Unpairing dropped every move already.
+      if (key === this.#key) {
+        await this.#giveUp(
+          moves.filter((move) => move.settled === null),
+          error,
+        );
+        if (key !== this.#key) {
+          throw new api.RequestError(0, "stale");
+        }
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Takes back `moves`, the first of which failed with `error` and the rest
+   * of which were never sent. One the engine refused changed nothing. Any
+   * other may have been made all the same: it stays where it shows until
+   * the tree is read again, instead of going back and forth.
+   */
+  async #giveUp(moves: readonly Move[], error: unknown): Promise<void> {
+    const refused =
+      error instanceof api.RequestError &&
+      error.status >= 400 &&
+      error.status < 500;
+    if (refused) {
+      // The list the move was made on may be out of date.
+      this.#fetch("tree");
+    } else {
+      for (const move of moves) {
+        move.settled = this.#requests.tree;
+      }
+      if (await this.#reloadTree()) {
+        return;
+      }
+    }
+    this.#moves = this.#moves.filter((move) => !moves.includes(move));
+    this.#emit();
+  }
+
+  /** The last tree read with the moves it may not hold yet. */
+  #shownTree(): ChatTree | null {
+    const tree = this.#tree;
+    const moves = this.#moves;
+    if (tree === null || moves.length === 0) {
+      return tree;
+    }
+    if (this.#moved?.tree !== tree || this.#moved.moves !== moves) {
+      const shown = moves.reduce((now, { change }) => place(now, change), tree);
+      this.#moved = { tree, moves, shown };
+    }
+    return this.#moved.shown;
+  }
 
   /**
    * Puts chat `id`, which the engine just created as asked, in the tree
@@ -524,7 +792,7 @@ export class EngineClient {
     if (tree === null || tree.chats.some((chat) => chat.id === id)) {
       return;
     }
-    const chat: ChatRoom = {
+    const chat = this.#withSeen({
       id,
       botId: asked.bot_id,
       members: asked.members,
@@ -532,8 +800,8 @@ export class EngineClient {
       folderId: asked.folder_id,
       pinned: false,
       archived: false,
-      activity: this.#activity.get(id) ?? 0,
-    };
+      activity: 0,
+    });
     this.#tree = {
       ...tree,
       chats: [...tree.chats, chat],
@@ -598,17 +866,20 @@ export class EngineClient {
   };
 
   #build(): Snapshot {
+    const status = this.#status();
     return {
-      status: this.#status(),
+      status,
       error: this.#error,
+      linkNeed: status === "unpaired" ? this.#linkNeed : null,
       deviceId: this.#deviceId,
       key: this.#key,
       bots: this.#bots,
       nodes: this.#nodes,
+      defaultBrowser: this.#defaultBrowser,
       devices: this.#devices,
       events: this.#published,
       // Without the bots that own its chats a tree would look empty.
-      tree: this.#botsRead ? this.#tree : null,
+      tree: this.#botsRead ? this.#shownTree() : null,
       tail:
         this.#start === null
           ? null
@@ -616,6 +887,7 @@ export class EngineClient {
             ? this.#start
             : this.#cut,
       log: this.#log,
+      chatImages: this.#chatImages,
     };
   }
 
@@ -635,10 +907,61 @@ export class EngineClient {
     return this.#failures === 0 ? "connecting" : "offline";
   }
 
+  /** Publishes the state as it now is, with any live events still pending. */
   #emit(): void {
+    window.clearTimeout(this.#trailing);
+    this.#trailing = undefined;
+    const publishing = this.#unpublished;
+    let alerts: readonly LiveEvent[] = [];
+    if (publishing) {
+      this.#unpublished = false;
+      this.#published = this.#events.slice();
+      alerts = this.#alerts;
+      this.#alerts = [];
+      this.#publishedAt = performance.now();
+    }
     this.#snapshot = this.#build();
     for (const listener of this.#listeners) {
       listener();
+    }
+    if (publishing) {
+      // React renders in a microtask the listeners queued. Counting from its
+      // end leaves the page free in between, however long a render takes.
+      queueMicrotask(() => {
+        this.#publishedAt = performance.now();
+      });
+    }
+    for (const alert of alerts) {
+      notifyLive(...alert);
+    }
+  }
+
+  /**
+   * Show the first tool step at once. Anything else (including text, errors,
+   * approvals and turn endings) flushes that run at once, in log order.
+   * A split marker on its own neither starts nor interrupts a run.
+   */
+  #emitEvents({ kind, approvalId }: Event): void {
+    const tools =
+      kind === "ai_boundary"
+        ? this.#toolTraffic
+        : kind === "ai_tool" ||
+          kind === "ai_screen" ||
+          (kind === "result" && approvalId === 0n);
+    if (tools !== this.#toolTraffic) {
+      this.#toolTraffic = tools;
+      this.#emit();
+      return;
+    }
+    // A timer, not an animation frame, so a hidden page keeps up too.
+    const interval = tools ? TOOL_PUBLISH_MS : PUBLISH_MS;
+    const left = this.#publishedAt + interval - performance.now();
+    if (left <= 0) {
+      this.#emit();
+    } else {
+      this.#trailing ??= window.setTimeout(() => {
+        this.#emit();
+      }, left);
     }
   }
 
@@ -651,18 +974,24 @@ export class EngineClient {
         if (key !== null && !isKey(key)) {
           throw new Error("unreadable device key");
         }
+        if (key === null) {
+          // Finishes what an app closed while disconnecting left behind.
+          disconnectNotifications("");
+          this.#linkNeed = "required";
+        }
         if (this.#blocked !== null) {
           this.#error = null;
         }
         this.#blocked = null;
       } catch (error) {
         key = null;
-        // The native shell rejects with the keychain's code as the cause.
+        // The native shell rejects with its key store's code as the cause.
         this.#blocked =
           error instanceof Error && error.cause === "unsupported"
             ? "unsupported"
             : "failed";
         this.#error = this.#blockedMessage();
+        this.#linkNeed = "held";
       }
       this.#loaded = true;
       if (key !== null && this.#key === "") {
@@ -677,9 +1006,12 @@ export class EngineClient {
 
   async #redeem(token: string): Promise<void> {
     const epoch = this.#epoch;
+    // A removal that is still under way could take the new key with it.
+    await this.#clearing;
     if (!(await this.#storeReady())) {
       this.#pairing = false;
       this.#error = this.#blockedMessage();
+      this.#linkNeed = "held";
       this.#emit();
       return;
     }
@@ -689,6 +1021,7 @@ export class EngineClient {
     } catch (error) {
       this.#pairing = false;
       this.#error = this.#pairingMessage(error);
+      this.#linkNeed = this.#error === MESSAGES.badToken ? "refused" : "held";
       this.#emit();
       return;
     }
@@ -709,6 +1042,9 @@ export class EngineClient {
       await this.#undo(paired, null);
       return;
     }
+    // A replacement must not inherit the previous pairing’s opt-in.
+    if (this.#key === "") haptic("success");
+    else disconnectNotifications(this.#key);
     this.#pairing = false;
     this.#close();
     this.#clearData();
@@ -739,7 +1075,10 @@ export class EngineClient {
       case "unsupported":
         return MESSAGES.storeUnsupported;
       case "failed":
-        return MESSAGES.storeFailed;
+        if (inIosApp()) return MESSAGES.keychainFailed;
+        return canChangeServer() || inDesktopApp()
+          ? MESSAGES.computerFailed
+          : MESSAGES.storeFailed;
       case null:
         return null;
     }
@@ -755,6 +1094,7 @@ export class EngineClient {
     }
     this.#pairing = false;
     this.#error = undone ? error : MESSAGES.stranded;
+    if (this.#error !== null) this.#linkNeed = "held";
     this.#emit();
   }
 
@@ -774,26 +1114,40 @@ export class EngineClient {
   #forget(error: string | null): void {
     this.#close();
     this.#clearData();
+    disconnectNotifications(this.#key, error !== null);
     this.#key = "";
     this.#error = error;
+    this.#linkNeed = null;
     this.#emit();
-    clearKey().catch(() => {
-      this.#error = MESSAGES.clearFailed;
-      this.#emit();
-    });
+    const clearing: Promise<void> = clearKey().then(
+      () => {
+        // Not over a later removal, or an error that came up meanwhile.
+        if (this.#clearing !== clearing || this.#linkNeed !== null) return;
+        this.#linkNeed = "required";
+        this.#emit();
+      },
+      () => {
+        this.#error = MESSAGES.clearFailed;
+        this.#linkNeed = "held";
+        this.#emit();
+      },
+    );
+    this.#clearing = clearing;
   }
 
   #clearData(): void {
     this.#deviceId = 0n;
+    this.#chatImages = false;
     this.#bots = [];
     this.#botsRead = false;
     this.#nodes = [];
+    this.#defaultBrowser = false;
     this.#devices = [];
     this.#tree = null;
+    this.#moves = [];
+    this.#moved = null;
+    this.#sending = Promise.resolve();
     this.#unread.clear();
-    // Replies to tree requests sent before are dropped.
-    this.#requests.tree += 1;
-    this.#release(this.#requests.tree, false);
     this.#events = [];
     this.#open.clear();
     this.#published = [];
@@ -802,14 +1156,24 @@ export class EngineClient {
     this.#reset = false;
   }
 
-  /** Forgets the stream position, so the next replay starts from zero. */
+  /**
+   * Forgets the stream position and what was seen of the log, so the next
+   * replay starts from zero.
+   */
   #restart(): void {
+    // Replies to tree requests sent before are dropped.
+    this.#requests.tree += 1;
+    this.#release(this.#requests.tree, false);
+    this.#unpublished = false;
+    this.#alerts = [];
     this.#cursor = 0n;
     this.#start = null;
+    this.#internalCause = null;
     this.#replay = [];
     this.#cut = 0n;
     this.#log += 1;
     this.#activity.clear();
+    this.#messages.clear();
   }
 
   readonly #onOnline = (): void => {
@@ -818,8 +1182,18 @@ export class EngineClient {
     }
   };
 
+  /** Reconnects where it left off once the iOS app is shown again. */
+  readonly #onVisibility = (): void => {
+    if (away()) {
+      this.#close();
+      this.#emit();
+    } else if (inIosApp()) {
+      this.#connect();
+    }
+  };
+
   #connect(): void {
-    if (!this.#running || this.#key === "" || this.#socket !== null) {
+    if (!this.#running || this.#key === "" || this.#socket !== null || away()) {
       return;
     }
     window.clearTimeout(this.#retry);
@@ -876,15 +1250,21 @@ export class EngineClient {
     }
   };
 
-  /** Closes the socket without a reconnect. */
+  /**
+   * Closes the socket without a reconnect. The caller emits, which publishes
+   * the events still pending.
+   */
   #close(): void {
     const socket = this.#socket;
     this.#socket = null;
     this.#ready = false;
+    this.#toolTraffic = false;
     this.#accountOverride = false;
     window.clearTimeout(this.#retry);
     window.clearInterval(this.#watchdog);
     window.clearInterval(this.#poll);
+    window.clearTimeout(this.#trailing);
+    this.#trailing = undefined;
     this.#retry = undefined;
     this.#watchdog = undefined;
     this.#poll = undefined;
@@ -954,6 +1334,7 @@ export class EngineClient {
         }
         this.#ready = true;
         this.#accountOverride = payload.value.chatAccountOverride;
+        this.#chatImages = payload.value.chatImages;
         this.#failures = 0;
         this.#error = null;
         this.#deviceId = payload.value.deviceId;
@@ -963,7 +1344,7 @@ export class EngineClient {
         if (this.#start === null) {
           // Fewer events than the window: the replay was the whole log.
           // Otherwise the window starts no later than the last
-          // `RECENT_EVENTS` replayed, even with older open turns' starts
+          // `RECENT_EVENTS` replayed, even with older open-turn context
           // ahead of it and new events after it.
           this.#start =
             this.#replay.length < RECENT_EVENTS ? 0n : (this.#replay[0] ?? 0n);
@@ -978,7 +1359,7 @@ export class EngineClient {
             this.#fetch(resource);
           }
         }, POLL_MS);
-        this.#published = this.#events.slice();
+        this.#unpublished = true;
         this.refresh();
         this.#emit();
         return;
@@ -1002,20 +1383,20 @@ export class EngineClient {
     ) {
       this.#replay.shift();
     }
-    // It moves the stream's position and the replay's window, nothing else.
-    if (event.kind === CHANNEL) {
-      return;
+    // Keep only the cursor of a legacy channel event, never its content.
+    if (event.kind === CHANNEL || event.kind === "assignment") {
+      this.#internalCause = String(event.cursor);
+      if (event.kind === CHANNEL) {
+        return;
+      }
     }
     const room = Number(event.sessionId);
     const first = room > 0 && !this.#activity.has(room);
     if (room > 0 && TREE_CHANGES[event.kind] !== true) {
       this.#activity.set(room, Number(event.cursor));
     }
-    if (event.kind === "ai_started") {
-      this.#open.set(turnKey(event), event.cursor);
-    } else if (TERMINAL[event.kind] === true) {
-      this.#open.delete(turnKey(event));
-    }
+    const notification = this.#trackTurn(event);
+    this.#remember(room, event);
     if (event.kind === "assistant") {
       // Pieces stay only as the record of a stopped or failed reply, and
       // other bots' turns running alongside keep all of theirs.
@@ -1035,14 +1416,119 @@ export class EngineClient {
       } else if (PIECES[event.kind] !== true) {
         this.#touch(room, event.kind, first);
       }
-      this.#published = this.#events.slice();
-      this.#emit();
+      if (notification) {
+        this.#alerts.push([event.cursor]);
+      } else if (
+        event.kind === "settings_changed" &&
+        event.text === "integration_choices"
+      ) {
+        // An account to choose, or a choice made or no longer needed.
+        this.#alerts.push([event.cursor, true]);
+      }
+      this.#unpublished = true;
+      this.#emitEvents(event);
     }
   }
 
   /**
-   * Raises the activity of chat `room` to its newest event, without a reload;
-   * reply pieces are skipped, so a streaming reply keeps the tree as it is.
+   * Replay can start a turn that finishes live. Remember its trigger and
+   * galleries even then, but only announce an event received after Ready.
+   * An approval needs a person whatever caused the turn, also in session 0,
+   * where the engine puts the requests of channel chats.
+   */
+  #trackTurn(event: Event): boolean {
+    const { kind } = event;
+    if (kind === "approval_requested") {
+      return this.#ready && event.botId !== 0n;
+    }
+    if (kind === "ai_started") {
+      this.#open.set(turnKey(event), {
+        cursor: event.cursor,
+        internal: event.text === this.#internalCause,
+        images: false,
+      });
+    } else if (kind === "assistant_images") {
+      const turn = this.#open.get(turnKey(event));
+      if (turn !== undefined) {
+        turn.images = true;
+      }
+    } else if (TERMINAL[kind] === true || kind === "ask_requested") {
+      const key = turnKey(event);
+      const turn = this.#open.get(key);
+      if (kind !== "ask_requested") {
+        this.#open.delete(key);
+      }
+      if (
+        !this.#ready ||
+        event.sessionId === 0n ||
+        event.botId === 0n ||
+        turn?.internal === true
+      ) {
+        return false;
+      }
+      return (
+        kind === "ask_requested" ||
+        (kind === "assistant" &&
+          (turn?.images === true || /\S/u.test(event.text)))
+      );
+    }
+    return false;
+  }
+
+  /**
+   * Keeps the start of `event`, about to be appended, as the newest message
+   * of session `room` if it is a message, a gallery, or ends a reply.
+   */
+  #remember(room: number, event: Event): void {
+    const { kind, imageCount } = event;
+    if (
+      room <= 0 ||
+      (kind !== "user" && kind !== "assistant" && kind !== "assistant_images")
+    ) {
+      return;
+    }
+    const text =
+      kind === "assistant"
+        ? replyHead(this.#events, this.#events.length, event)
+        : event.text;
+    if (text.trim() === "" && imageCount === 0) {
+      return;
+    }
+    this.#messages.set(room, {
+      cursor: event.cursor,
+      kind: kind === "user" ? "user" : "assistant",
+      botId: event.botId,
+      actorId: event.actorId,
+      createdAtMs: event.createdAtMs,
+      text: api.messageHead(text.trimStart()),
+      ...(imageCount === 0 ? {} : { imageCount }),
+    });
+  }
+
+  /**
+   * `chat` with the activity and message seen on the stream where they are
+   * newer than its own; `chat` itself when neither is.
+   */
+  #withSeen(chat: ChatRoom): ChatRoom {
+    const activity = this.#activity.get(chat.id) ?? 0;
+    const message = this.#messages.get(chat.id);
+    const active = activity > chat.activity;
+    const spoken =
+      message !== undefined &&
+      message.cursor > (chat.lastMessage?.cursor ?? 0n);
+    return active || spoken
+      ? {
+          ...chat,
+          ...(active ? { activity } : {}),
+          ...(spoken ? { lastMessage: message } : {}),
+        }
+      : chat;
+  }
+
+  /**
+   * Raises the activity and last message of chat `room` to the newest seen,
+   * without a reload; reply pieces are skipped, so a streaming reply keeps
+   * the tree as it is.
    * A first message in a chat still titled as new reloads the tree, which
    * then shows that message as its title. So does the `first` event of a
    * chat the tree lacks: a read under way may predate that message.
@@ -1060,22 +1546,25 @@ export class EngineClient {
     if (kind === "user" && chat.title === NEW_CHAT_TITLE) {
       this.#fetch("tree");
     }
-    const activity = this.#activity.get(room) ?? 0;
-    if (activity > chat.activity) {
+    const seen = this.#withSeen(chat);
+    if (seen !== chat) {
       const chats = tree.chats.slice();
-      chats[index] = { ...chat, activity };
+      chats[index] = seen;
       this.#tree = { ...tree, chats };
     }
   }
 
-  /** Applies a loaded tree with the activity seen since it was read. */
-  #applyTree(tree: ChatTree): void {
+  /**
+   * Applies the tree `request` loaded with what was seen since it was read.
+   * Moves settled before that request are now as the engine has them.
+   */
+  #applyTree(tree: ChatTree, request: number): void {
+    this.#moves = this.#moves.filter(
+      ({ settled }) => settled === null || settled >= request,
+    );
     this.#tree = {
       ...tree,
-      chats: tree.chats.map((chat) => {
-        const activity = this.#activity.get(chat.id) ?? 0;
-        return activity > chat.activity ? { ...chat, activity } : chat;
-      }),
+      chats: tree.chats.map((chat) => this.#withSeen(chat)),
     };
   }
 
@@ -1123,7 +1612,7 @@ export class EngineClient {
       const terminal = TERMINAL[event.kind] === true;
       // Only a turn's own events are looked up by their key.
       const key = turn || terminal ? turnKey(event) : "";
-      const open = turn ? this.#open.get(key) : undefined;
+      const open = turn ? this.#open.get(key)?.cursor : undefined;
       // A turn cut off without its terminal event ends at its bot's next
       // start.
       if (event.kind === "ai_started") {
@@ -1185,6 +1674,16 @@ export class EngineClient {
         this.#open.clear();
         this.#published = [];
         this.#restart();
+        // The tree stays until the next read, without the old log's messages.
+        if (this.#tree !== null) {
+          this.#tree = {
+            ...this.#tree,
+            chats: this.#tree.chats.map((chat) => ({
+              ...chat,
+              lastMessage: undefined,
+            })),
+          };
+        }
       }
       return;
     }
@@ -1194,12 +1693,14 @@ export class EngineClient {
 
   /**
    * Runs an authenticated request and applies its result; resolves to
-   * whether the request succeeded. A failure is reported as by `#report`.
+   * whether the request succeeded. A failure is reported as by `#report`,
+   * a refusal in the words of `explain` if given.
    */
   async #act<T>(
     run: (key: string) => Promise<T>,
     apply: (result: T) => void,
     showFailure?: (message: string) => boolean,
+    explain?: (error: api.RequestError) => string,
   ): Promise<boolean> {
     const key = this.#key;
     if (key === "") {
@@ -1210,7 +1711,7 @@ export class EngineClient {
     try {
       result = await run(key);
     } catch (error) {
-      this.#failed(key, error, showFailure);
+      this.#failed(key, error, showFailure, explain);
       return false;
     }
     if (key !== this.#key) {
@@ -1263,7 +1764,7 @@ export class EngineClient {
         api.loadTree(key).then((tree) => {
           if (fresh()) {
             succeeded();
-            this.#applyTree(tree);
+            this.#applyTree(tree, request);
             this.#emit();
             this.#release(request, true);
           }
@@ -1280,10 +1781,11 @@ export class EngineClient {
         }, failed);
         return;
       case "nodes":
-        api.listNodes(key).then((nodes) => {
+        api.listNodes(key).then(({ nodes, defaultBrowser }) => {
           if (fresh()) {
             succeeded();
             this.#nodes = nodes;
+            this.#defaultBrowser = defaultBrowser;
             this.#emit();
           }
         }, failed);
@@ -1304,6 +1806,7 @@ export class EngineClient {
     key: string,
     error: unknown,
     showFailure?: (message: string) => boolean,
+    explain?: (error: api.RequestError) => string,
   ): void {
     if (key !== this.#key) {
       return;
@@ -1313,7 +1816,7 @@ export class EngineClient {
     } else if (error.status === 401) {
       this.#forget(MESSAGES.unauthorized);
     } else {
-      this.#report(codeMessage(error.code), showFailure);
+      this.#report(explain?.(error) ?? codeMessage(error.code), showFailure);
     }
   }
 

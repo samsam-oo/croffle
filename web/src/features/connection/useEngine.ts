@@ -19,10 +19,11 @@ export function useEngine(): Engine {
   }, [client]);
 
   return useMemo(() => {
-    const { tree, ...rest } = snapshot;
+    const { tree, chatImages, ...rest } = snapshot;
     return {
       ...rest,
       ...(tree === null ? {} : { tree }),
+      ...(chatImages ? { uploadImage: client.uploadImage } : {}),
       pair: client.pair,
       disconnect: client.disconnect,
       send: client.send,
