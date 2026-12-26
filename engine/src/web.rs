@@ -1,7 +1,8 @@
 //! The engine-served web UI: the built `index.html` at `/` and at the
 //! address of each page of the app (`/chats`, `/chats/new`, `/chats/<id>`,
 //! `/chats/<id>/messages/<cursor>`, `/chats/<id>/screen/<node>`,
-//! `/chats/<id>/browser/<node>`, also with `/bots/<id>`, `/settings`,
+//! `/chats/<id>/browser/<node>`, also with `/bots/<id>`, `/chats/people`
+//! and its `other`, `create`, and `join` pages, `/chats/shared/<room>`, `/settings`,
 //! `/settings/<section>`, `/settings/<section>/items/<item>`, and
 //! `/settings/<section>/<id>`, for some also with `/<view>`), and the files
 //! directly inside its `assets/` directory at `/assets/<name>`.
@@ -65,10 +66,15 @@ pub const MAX_ASSETS: usize = 1024;
 /// Routes of the document. The app reads the page from the address, so a
 /// reload or a copied link needs the document there too. A parameter matches
 /// any segment; [`WebAssets::page`] checks its shape.
-pub(crate) const PAGE_ROUTES: [&str; 24] = [
+pub(crate) const PAGE_ROUTES: [&str; 29] = [
     "/",
     "/chats",
     NEW_CHAT,
+    PEOPLE,
+    OTHER_PEOPLE,
+    CREATE_ROOM,
+    JOIN_ROOM,
+    "/chats/shared/{room}",
     "/chats/{chat}",
     "/chats/{chat}/messages/{cursor}",
     "/chats/{chat}/screen/{node}",
@@ -94,12 +100,16 @@ pub(crate) const PAGE_ROUTES: [&str; 24] = [
 
 /// Address of a new chat, the only page that takes a query.
 const NEW_CHAT: &str = "/chats/new";
+const PEOPLE: &str = "/chats/people";
+const OTHER_PEOPLE: &str = "/chats/people/other";
+const CREATE_ROOM: &str = "/chats/people/create";
+const JOIN_ROOM: &str = "/chats/people/join";
 /// Start of the query field naming the bots a new chat is for, lead first.
 const BOTS_FIELD: &str = "bots=";
 const WEB_ROOT_MAX_LEN: usize = 4096;
 /// Longest section name in a Settings address, in bytes.
 const MAX_SECTION_LEN: usize = 32;
-/// Length of the hexadecimal ID of a channel, MCP server, or integration.
+/// Length of the hexadecimal ID of a shared room, channel, MCP server, or integration.
 const HEX_ID_LEN: usize = 32;
 /// Most bots a new chat's address names: the most members of a group chat.
 const MAX_PAGE_BOTS: usize = 64;
@@ -409,7 +419,10 @@ fn sole_bot_list(query: &str) -> Option<String> {
 /// or an item of a section. Whether what it names exists is for the app to
 /// say.
 fn is_page(path: &str) -> bool {
-    if matches!(path, "/" | "/chats" | NEW_CHAT | "/settings") {
+    if matches!(
+        path,
+        "/" | "/chats" | NEW_CHAT | PEOPLE | OTHER_PEOPLE | CREATE_ROOM | JOIN_ROOM | "/settings"
+    ) {
         return true;
     }
     if let Some(page) = path.strip_prefix("/chats/") {
@@ -429,6 +442,9 @@ fn is_chat_page(page: &str) -> bool {
     let Some((chat, place)) = page.split_once('/') else {
         return is_decimal(page, MAX_PAGE_ID);
     };
+    if chat == "shared" {
+        return is_hex_id(place);
+    }
     let Some((view, target)) = place.split_once('/') else {
         return false;
     };
