@@ -1391,10 +1391,10 @@ On Android the device key is encrypted using Android Keystore. If the store
 cannot be read, the link stays unused. There is no plaintext or web storage
 fallback.
 
-On macOS the window has no title bar of its own: the page fills it, and
-the system's close, minimize, and zoom buttons float over the top left
-corner. Drag the strip at the top to move the window and double-click it
-to zoom; resizing from the edges and full screen are the system's own.
+In a wide Mac app window, the navigation arrows, clock, and chat search
+share the title bar with the close, minimize, and zoom buttons. Drag an
+empty part of the title bar to move the window or double-click it to zoom.
+macOS handles resizing from the edges and full screen.
 
 **Build the desktop app.** For [Windows x64](#windows-x64) see below. On a Mac
 use Node 24, Rust from rustup, the Tauri CLI 2, and Apple's developer tools

@@ -1501,8 +1501,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   options. Organize requires a distinct second press after the first
   expands its button.
 - On wide screens, a toolbar above both the sidebar and the chat holds
-  Back, Forward, Recent pages, and "Search chats". Navigation stays within
-  the current workspace in this tab. On narrow screens, search stays in
+  Back, Forward, Recent pages, and "Search chats". In the Mac app, this
+  toolbar sits in the title bar alongside the window buttons. Empty space
+  there remains draggable. Navigation stays within the current workspace
+  in this tab. On narrow screens, search stays in
   the chat list (proposed [0182](docs/adr/0182-workspace-navigation.md)).
 - Compact Mode for the chat list (approved as a feature by the user,
   2026-12-22; storage, tree field, and counting drafted in the proposed

@@ -962,6 +962,7 @@ export function Roster({
                 className="
                   pointer-events-none absolute left-3 size-5
                   text-muted-foreground
+                  in-titlebar:left-2 in-titlebar:size-4
                 "
               />
             )}
@@ -980,7 +981,11 @@ export function Roster({
               // In the narrowest list the hint still clears the placeholder.
               className={cn(
                 navigationBar !== undefined &&
-                  "bg-sidebar-raised pl-10 shadow-sm",
+                  `
+                    bg-sidebar-raised pl-10 shadow-sm
+                    in-titlebar:frame-control in-titlebar:rounded-md
+                    in-titlebar:py-0 in-titlebar:pl-8 in-titlebar:text-sm
+                  `,
                 query === "" &&
                   `
                     pr-12

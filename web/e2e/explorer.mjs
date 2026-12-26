@@ -801,7 +801,8 @@ export async function checkChatExplorer(page, kit) {
   const fits = kit.assertNoHorizontalOverflow;
   await page.setViewportSize(DESKTOP);
   const nav = await visible(explorer(page));
-  const search = nav.getByRole("searchbox", { name: "Search chats" });
+  // Wide screens put search above both panes; phones keep it in Chats.
+  const search = page.getByRole("searchbox", { name: "Search chats" });
   const chatRow = (title) => row(nav, title).first();
 
   // A new chat is a draft until its first message, which makes the chat,
