@@ -1693,8 +1693,8 @@
    * sidebar, surface-raised (also bubble-other), input, muted, bubble-self,
    * surface-sunken, selected, secondary, accent, border.
    * Dark (darkest first): surface-sunken, sidebar, background, surface,
-   * input, muted, bubble-other, surface-raised (also selected and
-   * sidebar-raised), secondary, border, accent.
+   * input (also bubble-other), muted, surface-raised (also selected and
+   * sidebar-raised), secondary, border, accent, bubble-self.
    * background is the conversation and Settings canvas, sidebar the roster
    * rail, surface the inline cards; surface-raised holds setting groups,
    * menus and dialogs (recessed gray on the white light canvas, lifted in
@@ -1704,7 +1704,7 @@
    * these (white in light, a step above surface-raised in dark) and
    * popover-active its highlighted row, muted is the quiet hover fill and
    * secondary the pressed one. foreground and muted-foreground keep at
-   * least 4.7:1 on every fill above (WCAG AA 4.5:1).
+   * least 4.7:1 on the neutral fills above (WCAG AA 4.5:1).
    * bubble-self-foreground pairs with bubble-self, primary-foreground with
    * primary, also at the 80% hover and pressed mixes. mention tints any
    * of these as a light blue and keeps their text at least 4.7:1.
@@ -1778,48 +1778,48 @@
       0 6px 16px -4px oklch(0.21 0.006 286 / 0.1);
   }
 
-  /* Dark theme: deep slate, lighter layers sit higher. */
+  /* Dark theme: neutral charcoal layers, muted gold for sent messages. */
   .dark,
   [data-theme="dark"] {
     color-scheme: dark;
 
-    --background: oklch(0.195 0.01 255);
-    --foreground: oklch(0.945 0.004 255);
-    --sidebar: oklch(0.168 0.009 255);
+    --background: oklch(0.209 0 0);
+    --foreground: oklch(0.945 0 0);
+    --sidebar: oklch(0.164 0 0);
     --sidebar-raised: var(--surface-raised);
-    --surface: oklch(0.218 0.01 255);
-    --surface-raised: oklch(0.272 0.011 255);
-    --popover: oklch(0.31 0.011 255);
-    --popover-active: oklch(0.385 0.013 255);
-    --surface-sunken: oklch(0.15 0.008 255);
+    --surface: oklch(0.228 0 0);
+    --surface-raised: oklch(0.26 0 0);
+    --popover: oklch(0.3 0 0);
+    --popover-active: oklch(0.355 0 0);
+    --surface-sunken: oklch(0.14 0 0);
     --selected: var(--surface-raised);
-    --bubble-self: oklch(0.88 0.008 255);
-    --bubble-self-foreground: var(--primary-foreground);
-    --bubble-other: oklch(0.255 0.011 255);
-    --muted: oklch(0.248 0.01 255);
-    --muted-foreground: oklch(0.72 0.012 255);
-    --secondary: oklch(0.298 0.011 255);
-    --secondary-foreground: oklch(0.945 0.004 255);
-    --accent: oklch(0.33 0.012 255);
-    --accent-foreground: oklch(0.96 0.004 255);
-    --primary: oklch(0.925 0.005 255);
-    --primary-foreground: oklch(0.19 0.01 255);
-    --border: oklch(0.315 0.011 255);
-    --input: oklch(0.238 0.01 255);
-    --ring: oklch(0.8 0.012 255);
+    --bubble-self: oklch(0.37 0.046 91);
+    --bubble-self-foreground: var(--foreground);
+    --bubble-other: var(--input);
+    --muted: oklch(0.248 0 0);
+    --muted-foreground: oklch(0.74 0 0);
+    --secondary: oklch(0.298 0 0);
+    --secondary-foreground: var(--foreground);
+    --accent: oklch(0.33 0 0);
+    --accent-foreground: oklch(0.96 0 0);
+    --primary: oklch(0.925 0 0);
+    --primary-foreground: oklch(0.19 0 0);
+    --border: oklch(0.315 0 0);
+    --input: oklch(0.244 0 0);
+    --ring: oklch(0.8 0 0);
     --field-ring: var(--ring);
-    --overlay: oklch(0.08 0.01 255 / 0.6);
+    --overlay: oklch(0.08 0 0 / 0.6);
     --avatar-paper: oklch(0.968 0.012 85);
     --mention: oklch(0.72 0.13 250 / 0.3);
 
     --destructive: oklch(0.72 0.155 24);
-    --destructive-foreground: oklch(0.17 0.01 255);
+    --destructive-foreground: oklch(0.17 0 0);
     --success: oklch(0.74 0.125 155);
-    --success-foreground: oklch(0.17 0.01 255);
+    --success-foreground: oklch(0.17 0 0);
     --warning: oklch(0.8 0.125 75);
-    --warning-foreground: oklch(0.17 0.01 255);
+    --warning-foreground: oklch(0.17 0 0);
 
-    --state-idle: oklch(0.72 0.012 255);
+    --state-idle: var(--muted-foreground);
     --state-thinking: oklch(0.74 0.125 295);
     --state-working: oklch(0.73 0.115 250);
     --state-waiting: oklch(0.8 0.125 75);

@@ -751,7 +751,7 @@ export function Roster({
               <CroffleMark size="sm" />
             </span>
             <span className="text-lg font-semibold tracking-tight">
-              croffle
+              Croffle
             </span>
             <h2 className="sr-only">Chats</h2>
           </div>

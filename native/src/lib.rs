@@ -952,10 +952,12 @@ fn start() -> Result<(), String> {
             preferences::save_preferences
         ])
         .setup(move |app| {
+            #[cfg(any(target_vendor = "apple", test))]
+            let dir = config_dir(app.handle())?;
             #[cfg(target_vendor = "apple")]
             let shell = {
                 app.add_capability(launcher_capability())?;
-                let saved = server::load(&config_dir(app.handle())?);
+                let saved = server::load(&dir);
                 Shell::launcher(chosen.as_ref(), saved, hint.as_ref())
             };
             let shell = Arc::new(shell);
@@ -1025,6 +1027,28 @@ fn start() -> Result<(), String> {
             let window = window
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(360.0, 560.0);
+            // Before the saved engine paints, match --background in
+            // web/src/tokens.css (sRGB). The launcher follows the system.
+            #[cfg(any(target_os = "macos", test))]
+            let window = if let Some(session) = &initial {
+                use tauri::webview::Color;
+
+                let origin = session.engine().origin.as_str();
+                if preferences::starts_dark(&dir, origin) {
+                    // Initialization scripts also run on later navigations.
+                    // Only seed this origin's class; restoreTheme owns it.
+                    window
+                        .background_color(Color(24, 24, 24, 255))
+                        .initialization_script(format!(
+                            "if (location.origin === '{origin}') \
+                             document.documentElement.classList.add('dark');"
+                        ))
+                } else {
+                    window.background_color(Color(255, 255, 255, 255))
+                }
+            } else {
+                window
+            };
             // The page fills the whole window; the system still draws the
             // window buttons and handles resizing and full screen.
             #[cfg(target_os = "macos")]

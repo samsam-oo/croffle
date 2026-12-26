@@ -160,9 +160,9 @@ class CroffleIosPlugin: Plugin {
 @MainActor
 private final class WebViewHost: NSObject, UIScrollViewDelegate {
   /// `--background` of the light and the dark theme in web/src/tokens.css:
-  /// oklch(1 0 0) and oklch(0.195 0.01 255), in sRGB.
+  /// oklch(1 0 0) and oklch(0.209 0 0), in sRGB.
   private static let light = UIColor(red: 1, green: 1, blue: 1, alpha: 1)
-  private static let dark = UIColor(red: 0.0703, green: 0.0831, blue: 0.0998, alpha: 1)
+  private static let dark = UIColor(red: 24 / 255, green: 24 / 255, blue: 24 / 255, alpha: 1)
 
   /// Shortest time between two haptics, in seconds; one asked for sooner is
   /// dropped, not queued.
