@@ -169,22 +169,80 @@ describe("memory detail", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("moves from a memory to its source message and back with the arrow keys", async () => {
+    const preview = "Let's have lunch at noon.";
+    const { user } = open(note, ({ op }) => {
+      if (op === "sources")
+        return reply({
+          items: [{ cursor: 4, session_id: 3, created_at_ms: 0, preview }],
+        });
+      return reply(note);
+    });
+    const read = await screen.findByRole("tab", {
+      name: "Read",
+      selected: true,
+    });
+    await user.click(read);
+    await user.keyboard("{ArrowRight}");
+    expect(
+      screen.getByRole("tab", { name: "Sources", selected: true }),
+    ).toHaveFocus();
+    expect(await screen.findByText(preview)).toBeVisible();
+    expect(
+      screen.queryByRole("tabpanel", { name: "Read" }),
+    ).not.toBeInTheDocument();
+
+    await user.keyboard("{ArrowLeft}");
+    expect(read).toHaveFocus();
+    expect(screen.getByRole("tabpanel", { name: "Read" })).toHaveTextContent(
+      note.content,
+    );
+    expect(
+      screen.queryByRole("button", { name: preview }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("moves directly from Read to History for the shared profile", async () => {
+    const { user } = open(shared, ({ op }) => {
+      if (op === "history")
+        return reply({
+          items: [{ version: shared.version, updated_at: now }],
+          total: 1,
+        });
+      return reply(shared);
+    });
+    await user.click(await screen.findByRole("tab", { name: "Read" }));
+    expect(
+      screen.queryByRole("tab", { name: "Sources" }),
+    ).not.toBeInTheDocument();
+    await user.keyboard("{ArrowRight}");
+    expect(
+      screen.getByRole("tab", { name: "History", selected: true }),
+    ).toHaveFocus();
+    expect(
+      await screen.findByRole("button", { name: /^Version 11\b.*current/i }),
+    ).toBeVisible();
+  });
+
   it("keeps an older page’s revision read-only even when the latest document is editable", async () => {
     const versions = Array.from({ length: note.version }, (_, i) => ({
       version: note.version - i,
       updated_at: now,
     }));
-    const { press } = open(note, ({ op, offset = 0, limit = 0, version }) => {
-      if (op === "history")
-        return reply({
-          items: versions.slice(offset, offset + limit),
-          total: versions.length,
-        });
-      return reply(
-        version === 1 ? { ...note, version, content: "Original note" } : note,
-      );
-    });
-    await press("History");
+    const { user, press } = open(
+      note,
+      ({ op, offset = 0, limit = 0, version }) => {
+        if (op === "history")
+          return reply({
+            items: versions.slice(offset, offset + limit),
+            total: versions.length,
+          });
+        return reply(
+          version === 1 ? { ...note, version, content: "Original note" } : note,
+        );
+      },
+    );
+    await user.click(await screen.findByRole("tab", { name: "History" }));
     expect(
       await screen.findByRole("button", { name: /^Version 11\b.*current/i }),
     ).toBeVisible();
@@ -199,7 +257,7 @@ describe("memory detail", () => {
     await press("Current version");
     expect(await screen.findByText(note.content)).toBeVisible();
     expect(screen.getByRole("button", { name: "Edit" })).toBeEnabled();
-    await press("History");
+    await user.click(await screen.findByRole("tab", { name: "History" }));
     await press("Newer");
     expect(await screen.findByText("1–10 of 11")).toBeVisible();
     expect(screen.getByRole("button", { name: "Newer" })).toBeDisabled();
