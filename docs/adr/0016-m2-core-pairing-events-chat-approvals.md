@@ -64,6 +64,9 @@
   `GET /api/bots`, and a group chat is one session shared by several
   bots. The roster and the event log stay one per engine, shared by
   every active device. The text below is unchanged.
+- Superseded in part by [0163](0163-local-accounts-and-friends.md)
+  (proposed): the roster, event stream and device authority of item 2
+  are shared within one local account, not across the installation.
 
 ## Context
 

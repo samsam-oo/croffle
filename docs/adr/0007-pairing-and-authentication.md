@@ -29,6 +29,9 @@
   adds room invitations and membership credentials between engines. Neither
   is a pairing token or a device key. Only the owner's paired devices manage
   their account, disclosure rules and private answers. Pairing is unchanged.
+- Superseded in part by [0163](0163-local-accounts-and-friends.md)
+  (proposed): local usernames identify accounts to other people, not at
+  sign-in. The owner and other users pair devices to their own accounts.
 
 ## Context
 

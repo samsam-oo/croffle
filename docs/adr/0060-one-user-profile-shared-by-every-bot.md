@@ -51,7 +51,10 @@
 - Note (2026-12-26): [0159](0159-independent-accounts.md) (proposed)
   gives an opted-in bot its owner's USER and its own private memory to
   reason from in shared rooms. These are not the group chats of item 7.
-  The display name in a room is not the USER document.
+- Superseded in part by [0163](0163-local-accounts-and-friends.md)
+  (proposed): one private USER document per local account, not one for
+  the entire installation. The display name in a room is not the USER
+  document.
 
 ## Context
 
