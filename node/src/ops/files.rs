@@ -2,13 +2,12 @@
 //! parent module for the trust model.
 
 use std::io::{self, Read, Write};
-use std::path::Path;
 
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt, OpenOptionsSyncExt};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, Metadata, OpenOptions};
 
-use super::MAX_OUTPUT;
+use super::{MAX_OUTPUT, Root};
 
 const MAX_PATH: usize = 1024;
 const MAX_NAME: usize = 255;
@@ -66,8 +65,38 @@ fn device(name: &str) -> bool {
     }
 }
 
+/// Reads a bounded byte range from a validated path. The caller has run [`validate`].
+pub(super) fn read_bytes(
+    root: &Root,
+    path: &str,
+    offset: u64,
+    length: usize,
+) -> Result<(Vec<u8>, u64), &'static str> {
+    let (dir, name) = parent(root, path)?;
+    regular(&dir.symlink_metadata(name).map_err(fault)?)?;
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No).nonblock(true);
+    let mut file = dir.open_with(name, &options).map_err(fault)?;
+    let meta = file.metadata().map_err(fault)?;
+    single(&meta)?;
+    if meta.len() > 10 * 1024 * 1024 {
+        return Err("file is larger than 10 MiB");
+    }
+    if offset > meta.len() {
+        return Err("invalid file offset");
+    }
+    use std::io::Seek;
+    file.seek(io::SeekFrom::Start(offset)).map_err(fault)?;
+    let remaining = usize::try_from(meta.len() - offset).unwrap_or(usize::MAX);
+    let mut bytes = Vec::with_capacity(length.min(remaining));
+    file.take(u64::try_from(length.min(remaining)).unwrap_or(u64::MAX))
+        .read_to_end(&mut bytes)
+        .map_err(fault)?;
+    Ok((bytes, meta.len()))
+}
+
 /// Reads a file of a validated path. The caller has run [`validate`].
-pub(super) fn read(root: &Path, path: &str) -> Result<String, &'static str> {
+pub(super) fn read(root: &Root, path: &str) -> Result<String, &'static str> {
     let (dir, name) = parent(root, path)?;
     regular(&dir.symlink_metadata(name).map_err(fault)?)?;
     let mut options = OpenOptions::new();
@@ -92,7 +121,7 @@ pub(super) fn read(root: &Path, path: &str) -> Result<String, &'static str> {
 
 /// Creates or replaces a file of a validated path with at most
 /// [`MAX_OUTPUT`] bytes. The caller has run [`validate`] and checked the size.
-pub(super) fn write(root: &Path, path: &str, content: &str) -> Result<String, &'static str> {
+pub(super) fn write(root: &Root, path: &str, content: &str) -> Result<String, &'static str> {
     let (dir, name) = parent(root, path)?;
     match dir.symlink_metadata(name) {
         Ok(meta) => regular(&meta)?,
@@ -116,9 +145,13 @@ pub(super) fn write(root: &Path, path: &str, content: &str) -> Result<String, &'
 }
 
 /// Opens the directory holding the last component, refusing a symlink at
-/// every step, and returns it with the file name.
-fn parent<'a>(root: &Path, path: &'a str) -> Result<(Dir, &'a str), &'static str> {
-    let mut dir = Dir::open_ambient_dir(root, ambient_authority())
+/// every step, and returns it with the file name. Every operation starts
+/// here, so this is also where the rules of a shared home folder apply.
+fn parent<'a>(root: &Root, path: &'a str) -> Result<(Dir, &'a str), &'static str> {
+    if let Some(home) = &root.home {
+        home.check(path)?;
+    }
+    let mut dir = Dir::open_ambient_dir(&**root, ambient_authority())
         .map_err(|_| "root directory is unavailable")?;
     let (parents, name) = match path.rsplit_once('/') {
         Some((parents, name)) => (Some(parents), name),
@@ -175,13 +208,13 @@ mod tests {
     use std::path::PathBuf;
 
     use super::validate;
-    use crate::ops::{MAX_OUTPUT, read, write};
+    use crate::ops::{MAX_OUTPUT, Root, read, read_bytes, write};
 
     /// A throwaway tree: `root/` is the operator root, `outside` a file
     /// beside it that no operation may reach.
     struct Tree {
         _dir: tempfile::TempDir,
-        root: PathBuf,
+        root: Root,
         outside: PathBuf,
     }
 
@@ -194,7 +227,7 @@ mod tests {
         std::fs::write(&outside, "secret").expect("outside file");
         Tree {
             _dir: dir,
-            root,
+            root: Root::new(root),
             outside,
         }
     }
@@ -202,6 +235,44 @@ mod tests {
     fn outside_unchanged(tree: &Tree) {
         let text = std::fs::read_to_string(&tree.outside).expect("outside file");
         assert_eq!(text, "secret");
+    }
+
+    #[tokio::test]
+    async fn reads_bounded_binary_ranges_without_text_conversion() {
+        let tree = tree();
+        let original = [0, 0xff, 0x80, b'\n', 0, 0x7f];
+        std::fs::write(tree.root.join("sub/data.bin"), original).expect("binary file");
+        assert_eq!(
+            read_bytes(&tree.root, "sub/data.bin", 1, 4).await,
+            Ok((original[1..5].to_vec(), original.len() as u64))
+        );
+        assert_eq!(
+            read_bytes(&tree.root, "sub/data.bin", 6, 1).await,
+            Ok((Vec::new(), original.len() as u64))
+        );
+        assert!(read_bytes(&tree.root, "../outside", 0, 1).await.is_err());
+        assert!(read_bytes(&tree.root, "sub/data.bin", 7, 1).await.is_err());
+        outside_unchanged(&tree);
+    }
+
+    #[tokio::test]
+    async fn binary_reads_reject_links_and_oversize_files() {
+        let tree = tree();
+        std::fs::write(tree.root.join("too-large"), vec![0u8; 10 * 1024 * 1024 + 1])
+            .expect("large");
+        assert_eq!(
+            read_bytes(&tree.root, "too-large", 0, 1).await,
+            Err("file is larger than 10 MiB")
+        );
+        #[cfg(unix)]
+        {
+            use std::fs::hard_link;
+            hard_link(&tree.outside, tree.root.join("linked")).expect("hard link");
+            assert_eq!(
+                read_bytes(&tree.root, "linked", 0, 1).await,
+                Err("files with several hard links are not allowed")
+            );
+        }
     }
 
     #[test]
@@ -270,7 +341,7 @@ mod tests {
     #[tokio::test]
     async fn writes_and_reads_back_utf8() {
         let tree = tree();
-        let root = tree.root.as_path();
+        let root = &tree.root;
         assert_eq!(
             write(root, "sub/note.txt", "héllo\nworld").await,
             Ok("wrote 12 bytes to sub/note.txt".to_owned())
@@ -288,7 +359,7 @@ mod tests {
     #[tokio::test]
     async fn enforces_the_size_bound() {
         let tree = tree();
-        let root = tree.root.as_path();
+        let root = &tree.root;
         let full = "a".repeat(MAX_OUTPUT);
         write(root, "full", &full).await.expect("full file");
         assert_eq!(read(root, "full").await, Ok(full.clone()));
@@ -316,7 +387,7 @@ mod tests {
     #[tokio::test]
     async fn reports_missing_targets_without_creating_directories() {
         let tree = tree();
-        let root = tree.root.as_path();
+        let root = &tree.root;
         assert_eq!(read(root, "missing").await, Err("not found"));
         assert_eq!(write(root, "new/file", "x").await, Err("not found"));
         assert!(!root.join("new").exists());
@@ -344,13 +415,13 @@ mod tests {
     #[tokio::test]
     async fn requires_an_existing_root_directory() {
         let tree = tree();
-        let missing = tree.root.join("missing");
+        let missing = Root::new(tree.root.join("missing"));
         assert_eq!(
             read(&missing, "a").await,
             Err("root directory is unavailable")
         );
         assert_eq!(
-            write(&tree.outside, "a", "x").await,
+            write(&Root::new(&tree.outside), "a", "x").await,
             Err("root directory is unavailable")
         );
     }
@@ -371,7 +442,7 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let tree = tree();
-        let root = tree.root.as_path();
+        let root = &tree.root;
         let parent = tree.outside.parent().expect("parent");
         symlink(&tree.outside, root.join("file-out")).expect("file symlink");
         symlink(parent, root.join("dir-out")).expect("directory symlink");

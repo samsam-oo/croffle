@@ -22,21 +22,27 @@
 //! it never talks to or stops the service of another node, and nothing can
 //! put another socket there first. A guard process ends the service and
 //! removes the directory when the node ends in any way, also when killed.
+//!
+//! [`setup`] tells croffle's desktop app where the driver stands, and opens
+//! the installed app's own guide to its permissions when the user asks.
 
+use std::ffi::OsString;
 use std::hash::{BuildHasher, RandomState};
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
 use tokio::time::{Instant, sleep, timeout};
 
-use super::cua::hidden;
+use super::cua::{DRIVER_ENV, hidden};
 
 /// The installed Cua Driver app.
 pub const SIGNED_APP: &str = "/Applications/CuaDriver.app";
@@ -47,7 +53,9 @@ const BUNDLED_APP: &str = "CuaDriver.app";
 const EXECUTABLE: &str = "cua-driver";
 /// The `CFBundleIdentifier` of the bundled app.
 const IDENTIFIER: &str = "com.trycua.driver";
-/// The oldest bundled release whose service the node knows how to run.
+/// The oldest release the node is made for. A bundled app must have it; an
+/// older installed one still runs, but refuses some calls: 0.28.1 knows no
+/// size limit for a desktop screenshot.
 const OLDEST: [u32; 4] = [0, 78, 0, 0];
 /// The code requirement the installed app must satisfy: Apple-issued signing
 /// certificate, Cua Driver's identifier, and Cua's Apple team.
@@ -99,6 +107,12 @@ const ASK: Duration = Duration::from_secs(10);
 const STOP: Duration = Duration::from_secs(10);
 /// Time for the service to go once killed.
 const REAP: Duration = Duration::from_secs(1);
+/// Time for [`setup`] to check the app.
+const CHECK: Duration = Duration::from_secs(10);
+/// Time for a running service to answer [`setup`].
+const PEEK: Duration = Duration::from_secs(5);
+/// The exit status of a call to a service that waits for its permissions.
+const TEMPFAIL: i32 = 75;
 
 /// The guard: `sh -c GUARD sh <program> <socket> <directory>`. Its stdin is a
 /// pipe that only the node holds and never writes to, so `read` returns when
@@ -119,12 +133,19 @@ const NOT_FOR_SERVE: [&str; 2] = [
 /// app, also the [`App`] that runs its service. Starts nothing.
 pub(super) fn find() -> Result<(PathBuf, Option<Arc<App>>), &'static str> {
     let executable = std::env::current_exe().map_err(|_| UNLOCATED)?;
-    // Apple's tools, by absolute path so `PATH` cannot replace them.
-    let tools = Tools {
-        codesign: "/usr/bin/codesign".into(),
-        plutil: "/usr/bin/plutil".into(),
-    };
-    choose(&executable, Path::new(SIGNED_APP), tools)
+    choose(&executable, Path::new(SIGNED_APP), Tools::apple())
+}
+
+/// The app that a node started as `executable` uses: the one beside it if
+/// anything is there, else `installed`.
+fn locate(executable: &Path, installed: &Path) -> io::Result<(PathBuf, Place)> {
+    let bundle = executable.canonicalize()?.with_file_name(BUNDLED_APP);
+    Ok(match bundle.symlink_metadata() {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            (installed.to_owned(), Place::Installed)
+        }
+        _ => (bundle, Place::Bundled),
+    })
 }
 
 fn choose(
@@ -132,12 +153,11 @@ fn choose(
     installed: &Path,
     tools: Tools,
 ) -> Result<(PathBuf, Option<Arc<App>>), &'static str> {
-    let executable = executable.canonicalize().map_err(|_| UNLOCATED)?;
-    let bundle = executable.with_file_name(BUNDLED_APP);
-    if matches!(bundle.symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound) {
-        return Ok((verify(installed, Place::Installed, &tools)?, None));
+    let (bundle, place) = locate(executable, installed).map_err(|_| UNLOCATED)?;
+    let program = verify(&bundle, place, &tools).map_err(|problem| problem.text(place))?;
+    if place == Place::Installed {
+        return Ok((program, None));
     }
-    let program = verify(&bundle, Place::Bundled, &tools)?;
     let dir = private_dir(&std::env::temp_dir());
     let app = App {
         socket: dir.join(SOCKET),
@@ -185,11 +205,71 @@ enum Place {
     Installed,
 }
 
+/// Why an app is not used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Problem {
+    Missing,
+    /// Modified, not signed by Cua, or not laid out like its app.
+    Untrusted,
+    /// The checks could not run.
+    Unchecked,
+    /// Older than [`OLDEST`].
+    Old,
+}
+
+impl Problem {
+    /// The operator's next step.
+    fn text(self, place: Place) -> &'static str {
+        match (place, self) {
+            (Place::Bundled, Self::Missing | Self::Untrusted) => BUNDLED_UNTRUSTED,
+            (Place::Bundled, Self::Unchecked) => BUNDLED_UNCHECKED,
+            (Place::Bundled, Self::Old) => BUNDLED_OLD,
+            (Place::Installed, Self::Missing) => INSTALLED_MISSING,
+            (Place::Installed, Self::Untrusted | Self::Old) => INSTALLED_UNTRUSTED,
+            (Place::Installed, Self::Unchecked) => INSTALLED_UNCHECKED,
+        }
+    }
+}
+
 /// The programs that check the app.
 #[derive(Clone, Debug)]
 struct Tools {
     codesign: PathBuf,
     plutil: PathBuf,
+}
+
+impl Tools {
+    /// Apple's, by absolute path so `PATH` cannot replace them.
+    fn apple() -> Self {
+        Self {
+            codesign: "/usr/bin/codesign".into(),
+            plutil: "/usr/bin/plutil".into(),
+        }
+    }
+
+    /// The value of `key` in the `Info.plist` of the verified `app`.
+    fn declared(&self, app: &Path, key: &str) -> Result<String, Problem> {
+        let output = quiet(&self.plutil)
+            .args(["-extract", key, "raw", "-o", "-"])
+            .arg(app.join("Contents/Info.plist"))
+            .stdout(Stdio::piped())
+            .output()
+            .map_err(|_| Problem::Unchecked)?;
+        let value = String::from_utf8(output.stdout).map_err(|_| Problem::Untrusted)?;
+        if !output.status.success() {
+            return Err(Problem::Untrusted);
+        }
+        Ok(value.strip_suffix('\n').map(str::to_owned).unwrap_or(value))
+    }
+
+    /// Refuses a verified `app` older than [`OLDEST`].
+    fn check_version(&self, app: &Path) -> Result<(), Problem> {
+        if recent(&self.declared(app, "CFBundleShortVersionString")?) {
+            Ok(())
+        } else {
+            Err(Problem::Old)
+        }
+    }
 }
 
 /// Verifies the Cua Driver app at `app` and returns its executable,
@@ -200,80 +280,54 @@ struct Tools {
 /// [`EXECUTABLE`] as `CFBundleExecutable`, so the verified main executable
 /// is the file that runs. The bundled app must also declare [`IDENTIFIER`]
 /// and a version of at least [`OLDEST`]. Anything else fails closed.
-fn verify(app: &Path, place: Place, tools: &Tools) -> Result<PathBuf, &'static str> {
-    let (requirement, missing, untrusted, unchecked) = match place {
-        Place::Bundled => (
-            BUNDLED_REQUIREMENT,
-            BUNDLED_UNTRUSTED,
-            BUNDLED_UNTRUSTED,
-            BUNDLED_UNCHECKED,
-        ),
-        Place::Installed => (
-            INSTALLED_REQUIREMENT,
-            INSTALLED_MISSING,
-            INSTALLED_UNTRUSTED,
-            INSTALLED_UNCHECKED,
-        ),
+fn verify(app: &Path, place: Place, tools: &Tools) -> Result<PathBuf, Problem> {
+    let requirement = match place {
+        Place::Bundled => BUNDLED_REQUIREMENT,
+        Place::Installed => INSTALLED_REQUIREMENT,
     };
     let contents = app.join("Contents");
     let folder = contents.join("MacOS");
     for dir in [app, contents.as_path(), folder.as_path()] {
         match dir.symlink_metadata() {
             Ok(metadata) if metadata.is_dir() => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => return Err(missing),
-            _ => return Err(untrusted),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Err(Problem::Missing),
+            _ => return Err(Problem::Untrusted),
         }
     }
     let program = folder.join(EXECUTABLE);
-    let metadata = program.symlink_metadata().map_err(|_| untrusted)?;
+    let metadata = program.symlink_metadata().map_err(|_| Problem::Untrusted)?;
     if !metadata.is_file() {
-        return Err(untrusted);
+        return Err(Problem::Untrusted);
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if metadata.permissions().mode() & 0o111 == 0 {
-            return Err(untrusted);
+            return Err(Problem::Untrusted);
         }
     }
     let signed = quiet(&tools.codesign)
         .args(["--verify", "--deep", "--strict", "-R", requirement])
         .arg(app)
         .status()
-        .map_err(|_| unchecked)?;
+        .map_err(|_| Problem::Unchecked)?;
     if !signed.success() {
-        return Err(untrusted);
+        return Err(Problem::Untrusted);
     }
-    let plist = contents.join("Info.plist");
-    let declared = |key: &str| {
-        let output = quiet(&tools.plutil)
-            .args(["-extract", key, "raw", "-o", "-"])
-            .arg(&plist)
-            .stdout(Stdio::piped())
-            .output()
-            .map_err(|_| unchecked)?;
-        let value = String::from_utf8(output.stdout).map_err(|_| untrusted)?;
-        if !output.status.success() {
-            return Err(untrusted);
-        }
-        Ok(value.strip_suffix('\n').map(str::to_owned).unwrap_or(value))
-    };
-    if declared("CFBundleExecutable")? != EXECUTABLE {
-        return Err(untrusted);
+    if tools.declared(app, "CFBundleExecutable")? != EXECUTABLE {
+        return Err(Problem::Untrusted);
     }
     if place == Place::Bundled {
-        if declared("CFBundleIdentifier")? != IDENTIFIER {
-            return Err(untrusted);
+        if tools.declared(app, "CFBundleIdentifier")? != IDENTIFIER {
+            return Err(Problem::Untrusted);
         }
-        if !recent(&declared("CFBundleShortVersionString")?) {
-            return Err(BUNDLED_OLD);
-        }
+        tools.check_version(app)?;
     }
     Ok(program)
 }
 
 /// Whether `version`, one to four dotted numbers, is at least [`OLDEST`].
-fn recent(version: &str) -> bool {
+pub(super) fn recent(version: &str) -> bool {
     let mut numbers = [0_u32; 4];
     for (index, part) in version.split('.').enumerate() {
         let digits = part.bytes().all(|byte| byte.is_ascii_digit());
@@ -299,6 +353,165 @@ fn quiet(program: &Path) -> std::process::Command {
         }
     }
     command
+}
+
+/// A [`quiet`] command that is, or runs, the app's `cua-driver`.
+fn driver_command(program: &Path) -> std::process::Command {
+    let mut command = quiet(program);
+    for key in NOT_FOR_SERVE {
+        command.env_remove(key);
+    }
+    command.env("DO_NOT_TRACK", "1");
+    command
+}
+
+/// Asks the service at `socket`, or the installed app's own, about its
+/// permissions. Prompts for nothing, captures nothing, and starts no service.
+/// Returns the exit status and the answer, or `None` after `limit`.
+async fn permissions(
+    program: &Path,
+    socket: Option<&Path>,
+    limit: Duration,
+) -> Option<(Option<i32>, Value)> {
+    let mut call = Command::from(driver_command(program));
+    call.args([
+        "call",
+        "check_permissions",
+        r#"{"prompt":false,"probe_direct_capture":false}"#,
+    ])
+    .kill_on_drop(true);
+    if let Some(socket) = socket {
+        call.arg("--socket").arg(socket);
+    }
+    let output = timeout(limit, call.output()).await.ok()?.ok()?;
+    let answer = serde_json::from_slice(&output.stdout).unwrap_or_default();
+    Some((output.status.code(), answer))
+}
+
+/// Whether the service answered with its own macOS permissions.
+fn is_own(answer: &Value) -> bool {
+    answer["source"]["attribution"] == "driver-daemon"
+}
+
+/// What [`setup`] does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Step {
+    /// Only looks.
+    Status,
+    /// Also opens the app's guide to its permissions.
+    Driver,
+}
+
+/// Where Cua Driver stands on this Mac.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DriverState {
+    Missing,
+    /// Modified or not signed by Cua.
+    Invalid,
+    /// Signed by Cua, but older than [`OLDEST`].
+    Outdated,
+    /// [`DRIVER_ENV`] is set. It is neither run nor looked at.
+    Custom,
+    /// Fit for use; its permissions are not known, as while its service is
+    /// not running.
+    Available,
+    /// Its service says that a permission is missing.
+    NeedsPermissions,
+    /// Its service says that it has both permissions, and has captured the
+    /// screen with them before.
+    Ready,
+    /// It could not be checked.
+    Unknown,
+}
+
+/// Looks at the driver the desktop app's node would use, for at most
+/// [`CHECK`] and [`PEEK`] together: nothing starts and nobody is prompted.
+/// [`Step::Driver`] then runs `cua-driver permissions grant` of a fit
+/// installed app that is not ready, without waiting for it: Cua Driver leads
+/// the user through System Settings and takes a test screenshot of its own.
+/// The state is always the one from before that. macOS only.
+pub(crate) async fn setup(step: Step) -> DriverState {
+    let Ok(executable) = std::env::current_exe() else {
+        return DriverState::Unknown;
+    };
+    let custom = std::env::var_os(DRIVER_ENV);
+    examine(step, custom, executable, SIGNED_APP.into(), Tools::apple()).await
+}
+
+async fn examine(
+    step: Step,
+    custom: Option<OsString>,
+    executable: PathBuf,
+    installed: PathBuf,
+    tools: Tools,
+) -> DriverState {
+    if custom.is_some_and(|program| !program.is_empty()) {
+        return DriverState::Custom;
+    }
+    let check = move || -> Result<(PathBuf, Place), Problem> {
+        let (app, place) = locate(&executable, &installed).map_err(|_| Problem::Unchecked)?;
+        let program = verify(&app, place, &tools)?;
+        tools.check_version(&app)?;
+        Ok((program, place))
+    };
+    let (sender, checked) = oneshot::channel();
+    // Not on the runtime, whose end would wait for a check that hangs.
+    let started = thread::Builder::new().spawn(move || {
+        // Nobody waits for a late answer.
+        let _ = sender.send(check());
+    });
+    if started.is_err() {
+        return DriverState::Unknown;
+    }
+    let (program, place) = match timeout(CHECK, checked).await {
+        Ok(Ok(Ok(found))) => found,
+        Ok(Ok(Err(Problem::Missing))) => return DriverState::Missing,
+        Ok(Ok(Err(Problem::Untrusted))) => return DriverState::Invalid,
+        Ok(Ok(Err(Problem::Old))) => return DriverState::Outdated,
+        Ok(Ok(Err(Problem::Unchecked)) | Err(_)) | Err(_) => return DriverState::Unknown,
+    };
+    // Its service is private to a running node and asks by itself, while
+    // `permissions grant` would open the app in `/Applications`.
+    if place == Place::Bundled {
+        return DriverState::Available;
+    }
+    let state = match permissions(&program, None, PEEK).await {
+        Some((Some(TEMPFAIL), _)) => DriverState::NeedsPermissions,
+        Some((Some(0), answer)) if is_own(&answer) => granted(&answer),
+        _ => DriverState::Available,
+    };
+    if step == Step::Driver && state != DriverState::Ready && grant(&program).is_err() {
+        return DriverState::Unknown;
+    }
+    state
+}
+
+/// What the service's own answer says. macOS can refuse captures although
+/// both permissions are on, so only a recorded capture makes it ready.
+fn granted(answer: &Value) -> DriverState {
+    let both = [&answer["accessibility"], &answer["screen_recording"]];
+    if both.iter().any(|permission| **permission == false) {
+        DriverState::NeedsPermissions
+    } else if both.iter().all(|permission| **permission == true)
+        && answer["direct_capture_verification"].is_object()
+        && answer["direct_capture_verification_error"].is_null()
+    {
+        DriverState::Ready
+    } else {
+        DriverState::Available
+    }
+}
+
+/// Starts the installed app's own guide to its permissions, which outlives
+/// the node.
+fn grant(program: &Path) -> io::Result<()> {
+    let mut command = driver_command(program);
+    command.args(["permissions", "grant"]);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    command.spawn().map(drop)
 }
 
 /// The verified app beside `croffle-node` and its service process.
@@ -386,7 +599,8 @@ impl App {
                 let (bundle, tools) = (self.bundle.clone(), self.tools.clone());
                 tokio::task::spawn_blocking(move || verify(&bundle, Place::Bundled, &tools))
                     .await
-                    .map_err(|_| BUNDLED_UNCHECKED)??;
+                    .map_err(|_| BUNDLED_UNCHECKED)?
+                    .map_err(|problem| problem.text(Place::Bundled))?;
             }
         }
         let running = match &mut service.running {
@@ -429,7 +643,7 @@ impl App {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
         dir.create(&self.dir).ok()?;
-        let mut guard = self.command(Path::new("/bin/sh"));
+        let mut guard = Command::from(driver_command(Path::new("/bin/sh")));
         guard
             .args(["-c", GUARD, "sh"])
             .args([&self.program, &self.socket, &self.dir])
@@ -441,7 +655,7 @@ impl App {
             let _ = std::fs::remove_dir(&self.dir);
             return None;
         };
-        let mut serve = self.command(&self.program);
+        let mut serve = Command::from(driver_command(&self.program));
         serve.arg("serve").arg("--socket").arg(&self.socket);
         let mut serve = CommandWrap::from(serve);
         #[cfg(unix)]
@@ -475,43 +689,14 @@ impl App {
     }
 
     /// Asks the service about its permissions, without any prompt. Until
-    /// they are granted it refuses every call with `EX_TEMPFAIL`.
+    /// they are granted it refuses every call with [`TEMPFAIL`].
     async fn ask(&self) -> Answer {
-        const TEMPFAIL: i32 = 75;
-        let mut call = self.command(&self.program);
-        call.args([
-            "call",
-            "check_permissions",
-            r#"{"prompt":false,"probe_direct_capture":false}"#,
-            "--socket",
-        ])
-        .arg(&self.socket)
-        .kill_on_drop(true);
-        let Ok(Ok(output)) = timeout(ASK, call.output()).await else {
-            return Answer::Down;
-        };
-        match output.status.code() {
-            Some(0) => {
-                let answer: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
-                if answer["source"]["attribution"] == "driver-daemon" {
-                    Answer::Own
-                } else {
-                    Answer::Other
-                }
-            }
-            Some(TEMPFAIL) => Answer::Waiting,
+        match permissions(&self.program, Some(&self.socket), ASK).await {
+            Some((Some(0), answer)) if is_own(&answer) => Answer::Own,
+            Some((Some(0), _)) => Answer::Other,
+            Some((Some(TEMPFAIL), _)) => Answer::Waiting,
             _ => Answer::Down,
         }
-    }
-
-    /// A [`quiet`] command that is, or runs, the app's `cua-driver`.
-    fn command(&self, program: &Path) -> Command {
-        let mut command = quiet(program);
-        for key in NOT_FOR_SERVE {
-            command.env_remove(key);
-        }
-        command.env("DO_NOT_TRACK", "1");
-        command.into()
     }
 }
 
@@ -614,7 +799,29 @@ esac"#,
         }
 
         fn verify(&self, place: Place) -> Result<PathBuf, &'static str> {
-            verify(&self.app(), place, &self.tools())
+            verify(&self.app(), place, &self.tools()).map_err(|problem| problem.text(place))
+        }
+
+        /// What a node without a bundled app says about this one, installed.
+        async fn setup(&self, step: Step, custom: Option<&str>) -> DriverState {
+            let node = tempfile::tempdir().expect("temporary directory");
+            let executable = node.path().join("croffle-node");
+            std::fs::write(&executable, "").expect("write");
+            let custom = custom.map(OsString::from);
+            examine(step, custom, executable, self.app(), self.tools()).await
+        }
+
+        /// Makes the fake driver a service that is already running, or none,
+        /// and logs each whole command.
+        fn installed_driver(&self) {
+            self.script(
+                "CuaDriver.app/Contents/MacOS/cua-driver",
+                r#"dir="$dir/../../.."
+printf '%s\n' "$*" >> "$dir/commands"
+[ "$1" = call ] || exit 0
+cat "$dir/answer"
+exit "$(cat "$dir/answer.status")""#,
+            );
         }
 
         /// What a node started as `executable` uses, with `installed` as the
@@ -833,6 +1040,127 @@ esac"#,
             assert_eq!(bundle.verify(Place::Installed), Err(INSTALLED_UNCHECKED));
             assert_eq!(bundle.verify(Place::Bundled), Err(BUNDLED_UNCHECKED));
         }
+    }
+
+    const CALL: &str = r#"call check_permissions {"prompt":false,"probe_direct_capture":false}"#;
+
+    #[tokio::test]
+    async fn setup_tells_only_what_the_running_service_confirmed() {
+        let own = |rest: &str| format!(r#"{{"source":{{"attribution":"driver-daemon"}}{rest}}}"#);
+        let both = r#","accessibility":true,"screen_recording":true"#;
+        let captured = r#","direct_capture_verification":{"source":"grant"}"#;
+        for (status, answer, state) in [
+            ("0", own(&format!("{both}{captured}")), DriverState::Ready),
+            // Granted, but macOS may still refuse the capture itself.
+            ("0", own(both), DriverState::Available),
+            (
+                "0",
+                own(&format!(
+                    r#"{both}{captured},"direct_capture_verification_error":{{"code":"x"}}"#
+                )),
+                DriverState::Available,
+            ),
+            (
+                "0",
+                own(&format!(
+                    r#","accessibility":true,"screen_recording":false{captured}"#
+                )),
+                DriverState::NeedsPermissions,
+            ),
+            (
+                "0",
+                own(r#","accessibility":false,"screen_recording":true"#),
+                DriverState::NeedsPermissions,
+            ),
+            ("75", String::new(), DriverState::NeedsPermissions),
+            // Another program's permissions, no service, and nonsense.
+            (
+                "0",
+                format!(r#"{{"source":{{"attribution":"caller"}}{both}{captured}}}"#),
+                DriverState::Available,
+            ),
+            ("0", own(""), DriverState::Available),
+            ("1", String::new(), DriverState::Available),
+            ("0", "not JSON".to_owned(), DriverState::Available),
+        ] {
+            let bundle = Bundle::new();
+            bundle.installed_driver();
+            bundle.write("answer", &answer);
+            bundle.write("answer.status", status);
+            assert_eq!(bundle.setup(Step::Status, None).await, state, "{answer}");
+            assert_eq!(bundle.read("commands").trim_end(), CALL, "{answer}");
+        }
+    }
+
+    #[tokio::test]
+    async fn setup_runs_no_unfit_or_custom_driver() {
+        let unsigned = Bundle::new();
+        unsigned.write("codesign.status", "1");
+        let old = Bundle::new();
+        old.write("CFBundleShortVersionString", "0.28.1\n");
+        let missing = Bundle::new();
+        std::fs::remove_dir_all(missing.app()).expect("remove");
+        let unchecked = Bundle::new();
+        std::fs::remove_file(unchecked.path("codesign")).expect("remove");
+        for (bundle, custom, state) in [
+            (&unsigned, None, DriverState::Invalid),
+            (&old, None, DriverState::Outdated),
+            (&missing, None, DriverState::Missing),
+            (&unchecked, None, DriverState::Unknown),
+            (&missing, Some("/opt/cua-driver"), DriverState::Custom),
+            // An empty setting counts as none, as when the node starts.
+            (&missing, Some(""), DriverState::Missing),
+        ] {
+            for step in [Step::Status, Step::Driver] {
+                assert_eq!(bundle.setup(step, custom).await, state);
+            }
+            assert_eq!(bundle.read("commands"), "", "{state:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn setup_opens_the_guide_only_of_an_app_that_is_not_ready() {
+        let bundle = Bundle::new();
+        bundle.installed_driver();
+        bundle.write("answer.status", "75");
+        assert_eq!(
+            bundle.setup(Step::Driver, None).await,
+            DriverState::NeedsPermissions
+        );
+        let expected = format!("{CALL}\npermissions grant\n");
+        timeout(STOP, async {
+            while bundle.read("commands") != expected {
+                sleep(POLL).await;
+            }
+        })
+        .await
+        .expect("the guide starts");
+
+        let ready = Bundle::new();
+        ready.installed_driver();
+        ready.write(
+            "answer",
+            r#"{"source":{"attribution":"driver-daemon"},"accessibility":true,"screen_recording":true,"direct_capture_verification":{}}"#,
+        );
+        assert_eq!(ready.setup(Step::Driver, None).await, DriverState::Ready);
+        assert_eq!(ready.read("commands").trim_end(), CALL);
+    }
+
+    /// `permissions grant` would open the app in `/Applications` instead.
+    #[tokio::test]
+    async fn setup_never_runs_a_bundled_app() {
+        let bundle = Bundle::new();
+        let installed = Bundle::new();
+        let state = examine(
+            Step::Driver,
+            None,
+            bundle.path("croffle-node"),
+            installed.app(),
+            bundle.tools(),
+        )
+        .await;
+        assert_eq!(state, DriverState::Available);
+        assert_eq!(bundle.read("commands") + &installed.read("commands"), "");
     }
 
     #[test]

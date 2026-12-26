@@ -16,15 +16,54 @@
 //! portable names without `..`, symlinks, hard links, or special files, and
 //! every lookup is resolved beneath the root with `cap-std`, so a path cannot
 //! escape it even when the tree changes concurrently. Reads and writes are
-//! limited to [`MAX_OUTPUT`] bytes of UTF-8.
+//! limited to [`MAX_OUTPUT`] bytes of UTF-8. Binary reads use bounded chunks
+//! of at most 512 KiB and reject files larger than 10 MiB. When the desktop
+//! app shares the user's home folder, every read and write also stays out of
+//! the hidden files, settings, keys, and programs in it.
 
 mod files;
 mod shell;
 
-use std::path::Path;
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-/// Upper bound in bytes for command output, file reads, and file writes.
+use crate::managed::Home;
+
+/// Upper bound in bytes for command output, text file reads, and file writes.
 pub const MAX_OUTPUT: usize = 12 * 1024;
+
+/// The directory the shell and file tools work in, already checked.
+#[derive(Clone, Debug)]
+pub struct Root {
+    path: PathBuf,
+    /// The rules for its files when it is the desktop user's home folder.
+    home: Option<Arc<Home>>,
+}
+
+impl Root {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            home: None,
+        }
+    }
+
+    pub(crate) fn home(home: Home) -> Self {
+        Self {
+            path: home.path().to_owned(),
+            home: Some(Arc::new(home)),
+        }
+    }
+}
+
+impl Deref for Root {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
 
 /// Runs `command` through the platform shell in `root` and returns its
 /// combined output followed by its exit status.
@@ -38,21 +77,46 @@ pub async fn run(root: &Path, command: &str) -> Result<String, &'static str> {
 }
 
 /// Reads the UTF-8 file at the relative `path` beneath `root`.
-pub async fn read(root: &Path, path: &str) -> Result<String, &'static str> {
+pub async fn read(root: &Root, path: &str) -> Result<String, &'static str> {
     files::validate(path)?;
-    let root = root.to_path_buf();
+    let root = root.clone();
     let path = path.to_owned();
     blocking(move || files::read(&root, &path)).await
 }
 
+/// Reads up to `length` raw bytes at `offset` from a file beneath `root`.
+pub async fn read_bytes(
+    root: &Root,
+    path: &str,
+    offset: u64,
+    length: usize,
+) -> Result<(Vec<u8>, u64), &'static str> {
+    files::validate(path)?;
+    if length > 512 * 1024 {
+        return Err("invalid file range");
+    }
+    let root = root.clone();
+    let path = path.to_owned();
+    blocking_bytes(move || files::read_bytes(&root, &path, offset, length)).await
+}
+
+async fn blocking_bytes<F>(work: F) -> Result<(Vec<u8>, u64), &'static str>
+where
+    F: FnOnce() -> Result<(Vec<u8>, u64), &'static str> + Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| "file access failed")?
+}
+
 /// Creates or replaces the file at the relative `path` beneath `root` with
 /// `content`. The parent directory must already exist.
-pub async fn write(root: &Path, path: &str, content: &str) -> Result<String, &'static str> {
+pub async fn write(root: &Root, path: &str, content: &str) -> Result<String, &'static str> {
     files::validate(path)?;
     if content.len() > MAX_OUTPUT {
         return Err("content is larger than 12 KiB");
     }
-    let root = root.to_path_buf();
+    let root = root.clone();
     let path = path.to_owned();
     let content = content.to_owned();
     blocking(move || files::write(&root, &path, &content)).await
