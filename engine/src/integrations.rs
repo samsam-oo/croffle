@@ -2,9 +2,10 @@
 //! them.
 //!
 //! A [`Profile`] is one named credential of a provider built into the
-//! engine (only [`COMPOSIO`] so far); an [`Account`] is one app account
-//! connected through it, by a sign-in made here or as a connection its
-//! project already had, and assigned to bots on its own. [`registry`] stores
+//! engine: so far only Composio, by the key of a project ([`COMPOSIO`]) or
+//! of a person ([`COMPOSIO_PERSONAL`]). An [`Account`] is one app account
+//! connected through it, by a sign-in made here or as a connection that
+//! already existed, and assigned to bots on its own. [`registry`] stores
 //! both, [`vault`] a profile's API key, [`provider`] talks to the provider,
 //! [`choices`] holds a chat's choice between accounts of one app, and
 //! [`api`] serves Settings. Without a profile nothing here does anything.
@@ -19,8 +20,15 @@ pub(crate) mod vault;
 
 use serde::Serialize;
 
-/// The provider of a Composio profile.
+use self::provider::Client;
+use crate::Fault;
+
+/// The provider of a profile with the key of one Composio project.
 pub(crate) const COMPOSIO: &str = "composio";
+/// The provider of a profile with a person's own Composio key, which opens
+/// only their connections in the consumer project ("For You") of one
+/// organization. Chosen by the engine from the key, never by a request.
+pub(crate) const COMPOSIO_PERSONAL: &str = "composio_personal";
 /// Status of an account that can be used.
 pub(crate) const CONNECTED: &str = "connected";
 /// Status of an account that needs a new sign-in.
@@ -39,8 +47,9 @@ pub(crate) struct Profile {
     /// 64 random lowercase hex digits, new with every key.
     #[serde(skip)]
     pub(crate) generation: String,
-    /// The opaque user, at the provider, of every sign-in made through this
-    /// profile; never changes.
+    /// Random and opaque; never changes. The user, at the provider, of every
+    /// sign-in made through this profile, except a [`COMPOSIO_PERSONAL`]
+    /// one: its user is sealed with its key.
     #[serde(skip)]
     pub(crate) user_id: String,
 }
@@ -86,6 +95,14 @@ impl Account {
             .as_ref()
             .is_none_or(|bots| bots.binary_search(&bot).is_ok())
     }
+}
+
+/// The provider client of `profile` with its stored key. `Unavailable`
+/// whenever that cannot be used, also when what was sealed is not what this
+/// kind of profile holds: as in [`vault::read`], that says nothing about
+/// the profile's accounts.
+pub(crate) fn client(profile: &Profile) -> Result<Client, Fault> {
+    Client::new(profile, vault::read(profile)?).map_err(|_| Fault::Unavailable)
 }
 
 /// An account with the profile it is reached through.

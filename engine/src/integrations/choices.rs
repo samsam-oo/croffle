@@ -30,7 +30,8 @@
 //!
 //! Both need `Authorization: Bearer <key>` of any active device, as
 //! approvals do. Each new, answered, replaced, or closed question commits
-//! with a `settings_changed` event whose text is [`EVENT`].
+//! with a `settings_changed` event whose text is [`EVENT`]. A new one keeps
+//! that event's cursor, by which [`crate::notifications`] finds it.
 
 use std::collections::BTreeMap;
 use std::collections::hash_map::{Entry, HashMap};
@@ -43,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use sqlx::{PgPool, Postgres, Transaction};
 
-use super::{Target, registry};
+use super::{COMPOSIO, COMPOSIO_PERSONAL, Target, registry};
 use crate::Fault;
 use crate::ai::tools::{Context, turn_runs};
 use crate::api::{device, read_json_within, respond};
@@ -57,7 +58,7 @@ pub(crate) const MAX_BYTES: usize = 4 * 1024;
 /// Most accounts one answer may select, the most one engine holds.
 const MAX_SELECTED: usize = 64;
 /// Text of the `settings_changed` event of a changed question.
-const EVENT: &str = "integration_choices";
+pub(crate) const EVENT: &str = "integration_choices";
 /// Random bytes of a question ID.
 const ID_BYTES: usize = 16;
 
@@ -66,7 +67,7 @@ const ID_BYTES: usize = 16;
 /// selected accounts; a provider's own read-only marks are never trusted.
 const READ_ONLY: [(&str, &str, &[&str]); 2] = [
     (
-        "composio",
+        COMPOSIO,
         "gmail",
         &[
             "GMAIL_FETCH_EMAILS",
@@ -80,7 +81,7 @@ const READ_ONLY: [(&str, &str, &[&str]); 2] = [
         ],
     ),
     (
-        "composio",
+        COMPOSIO,
         "googlecalendar",
         &[
             "GOOGLECALENDAR_EVENTS_GET",
@@ -97,8 +98,13 @@ const READ_ONLY: [(&str, &str, &[&str]); 2] = [
 
 /// Whether `tool` of `target` is known to change nothing.
 pub(crate) fn read_only(target: &Target, tool: &str) -> bool {
-    READ_ONLY.iter().any(|(provider, app, tools)| {
-        *provider == target.profile.provider && *app == target.account.app && tools.contains(&tool)
+    // Both kinds of Composio profile reach the same tools.
+    let provider = match target.profile.provider.as_str() {
+        COMPOSIO_PERSONAL => COMPOSIO,
+        provider => provider,
+    };
+    READ_ONLY.iter().any(|(reviewed, app, tools)| {
+        *reviewed == provider && *app == target.account.app && tools.contains(&tool)
     })
 }
 
@@ -233,6 +239,7 @@ pub(crate) async fn ask(
 ) -> Result<(), Fault> {
     let mut random = [0u8; ID_BYTES];
     getrandom::fill(&mut random).map_err(|_| Fault::Unavailable)?;
+    let id = hex::encode(random);
     let app = &suggested.account.app;
     let mut tx = context.pool.begin().await?;
     turn_runs(&mut *tx, context.session, context.bot, context.turn).await?;
@@ -249,7 +256,7 @@ pub(crate) async fn ask(
          (id, session_id, bot_id, turn, requested_by, app, suggested, multiple) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
-    .bind(hex::encode(random))
+    .bind(&id)
     .bind(context.session)
     .bind(context.bot)
     .bind(context.turn)
@@ -259,7 +266,13 @@ pub(crate) async fn ask(
     .bind(multiple)
     .execute(&mut *tx)
     .await?;
-    changed(&mut tx, context.device).await?;
+    // The row comes first: no other lock may be waited for under the log's.
+    let asked = changed(&mut tx, context.device).await?;
+    sqlx::query("UPDATE croffle.integration_choices SET asked = $2 WHERE id = $1")
+        .bind(&id)
+        .bind(asked)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     context.events.notify();
     Ok(())
@@ -293,14 +306,15 @@ pub(crate) async fn expire(
     Ok(())
 }
 
-/// Appends the `settings_changed` event of a changed question.
-async fn changed(tx: &mut Transaction<'_, Postgres>, device: i64) -> Result<(), Fault> {
+/// Appends the `settings_changed` event of a changed question; answers its
+/// cursor.
+async fn changed(tx: &mut Transaction<'_, Postgres>, device: i64) -> Result<i64, Fault> {
     let event = v1::Event {
         kind: settings::EVENT_KIND.to_owned(),
         text: EVENT.to_owned(),
         ..v1::Event::default()
     };
-    events::append_in(tx, device, event).await.map(drop)
+    Ok(events::append_in(tx, device, event).await?.cursor)
 }
 
 #[derive(Serialize)]
@@ -501,7 +515,7 @@ async fn decide(pool: &PgPool, device: i64, answer: Answer) -> Result<(), Fault>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::integrations::{Account, COMPOSIO, CONNECTED, Profile};
+    use crate::integrations::{Account, CONNECTED, Profile};
 
     fn target(id: &str, app: &str, generation: &str) -> Target {
         Target {
@@ -596,5 +610,11 @@ mod tests {
         assert!(read_only(&gmail, "GMAIL_FETCH_EMAILS"));
         assert!(!read_only(&gmail, "GMAIL_SEND_EMAIL"));
         assert!(!read_only(&target("x", "slack", "1"), "GMAIL_FETCH_EMAILS"));
+        let mut personal = gmail;
+        personal.profile.provider = COMPOSIO_PERSONAL.to_owned();
+        assert!(read_only(&personal, "GMAIL_FETCH_EMAILS"));
+        assert!(!read_only(&personal, "GMAIL_SEND_EMAIL"));
+        personal.profile.provider = "other".to_owned();
+        assert!(!read_only(&personal, "GMAIL_FETCH_EMAILS"));
     }
 }

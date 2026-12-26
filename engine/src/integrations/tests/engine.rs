@@ -17,7 +17,7 @@ use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use super::composio::Composio;
+use super::composio::{Composio, Membership};
 use crate::ai::tools::{self, Context, Focus};
 use crate::auth::{Auth, Credentials, Kind};
 use crate::config::ApprovalMode;
@@ -30,6 +30,7 @@ const WAIT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(20);
 const INTEGRATIONS: &str = "/api/integrations";
 const CHOICES: &str = "/api/integrations/choices";
+const PREVIEW: &str = "/api/notifications/preview";
 /// `Host` of the engine reached over plain HTTP on another host than
 /// loopback.
 const LAN: &str = "croffle.example:8080";
@@ -185,6 +186,23 @@ impl Engine {
         self.composio.accept(key, project, &self.composio_base);
     }
 
+    /// Makes `key` a person's with `memberships` at the mock.
+    pub(super) fn admit(&self, key: &str, memberships: &[Membership]) {
+        self.composio.admit(key, memberships, &self.composio_base);
+    }
+
+    /// Waits until every session that could run a tool is deleted, which
+    /// the engine does in the background.
+    pub(super) async fn closed(&self) {
+        tokio::time::timeout(WAIT, async {
+            while self.composio.running() > 0 {
+                tokio::time::sleep(POLL).await;
+            }
+        })
+        .await
+        .expect("sessions are deleted in time");
+    }
+
     // The HTTP API, as the app uses it.
 
     /// `GET path`, or `POST` with `body`, with device key `key` under the
@@ -276,6 +294,11 @@ impl Engine {
         id(&self.change(op).await)
     }
 
+    /// Adds the profile `name` with a person's `key` for `organization`.
+    pub(super) async fn add_personal(&self, name: &str, key: &str, organization: &str) -> String {
+        id(&self.change(personal(name, key, Some(organization))).await)
+    }
+
     pub(super) async fn assign(&self, account: &str, bots: Value) {
         self.change(json!({"op": "assign", "id": account, "bot_ids": bots}))
             .await;
@@ -335,7 +358,7 @@ impl Engine {
         }
     }
 
-    /// Every connection `profile` offers for reuse, read page by page.
+    /// Every connection of `profile`'s project, read page by page.
     pub(super) async fn existing(&self, profile: &str) -> Vec<Value> {
         let mut accounts = Vec::new();
         let mut cursor = Value::Null;
@@ -465,6 +488,18 @@ impl Engine {
             .collect()
     }
 
+    /// The texts of the `ai_tool` events in the chat of `turn`.
+    pub(super) async fn steps(&self, turn: Turn) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT text FROM croffle.events \
+             WHERE session_id = $1 AND kind = 'ai_tool' ORDER BY cursor",
+        )
+        .bind(turn.session)
+        .fetch_all(self.pool())
+        .await
+        .expect("read the steps")
+    }
+
     // The questions the user answers.
 
     /// The open questions of `turn`.
@@ -493,6 +528,19 @@ impl Engine {
         })
         .await
         .expect("the user is asked in time")
+    }
+
+    /// The notification of the question `id` as the other device gets it.
+    pub(super) async fn notice(&self, id: &Value) -> (u16, Value) {
+        let asked: i64 =
+            sqlx::query_scalar("SELECT asked FROM croffle.integration_choices WHERE id = $1")
+                .bind(id.as_str())
+                .fetch_one(self.pool())
+                .await
+                .expect("the event of the question");
+        let body = json!({"cursor": asked.to_string()});
+        self.request(&self.other.key, "localhost", PREVIEW, Some(&body))
+            .await
     }
 
     /// Answers `choice` with `accounts` from the other device; answers the
@@ -550,12 +598,12 @@ impl Engine {
     }
 
     /// Asserts that `keys` and the generated secret key are in no API answer,
-    /// and neither they nor `links` in a table, the event log included, or a
-    /// file below the AI home `home`.
-    pub(super) async fn assert_secret_free(&self, home: &Path, keys: &[&str], links: &[&str]) {
+    /// and neither they nor `others`, such as sign-in links, in a table, the
+    /// event log included, or a file below the AI home `home`.
+    pub(super) async fn assert_secret_free(&self, home: &Path, keys: &[&str], others: &[&str]) {
         let generated = super::generated_key(home);
         let keys: Vec<&str> = keys.iter().copied().chain(generated.as_deref()).collect();
-        let secrets: Vec<&str> = keys.iter().chain(links).copied().collect();
+        let secrets: Vec<&str> = keys.iter().chain(others).copied().collect();
         self.assert_unanswered(&keys);
         let tables: Vec<String> = sqlx::query_scalar(
             "SELECT table_name::text FROM information_schema.tables \
@@ -606,6 +654,16 @@ impl Call {
 /// The `id` of an answer.
 pub(super) fn id(answer: &Value) -> String {
     answer["id"].as_str().expect("an ID").to_owned()
+}
+
+/// The change that adds the profile `name` with a person's `key`, for the
+/// organization the user picked, if any.
+pub(super) fn personal(name: &str, key: &str, organization: Option<&str>) -> Value {
+    let mut op = json!({"op": "add_profile", "provider": "composio", "name": name, "api_key": key});
+    if let Some(organization) = organization {
+        op["org_id"] = organization.into();
+    }
+    op
 }
 
 pub(super) fn finish(attempt: &str, label: &str, bots: Value) -> Value {

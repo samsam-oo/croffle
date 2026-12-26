@@ -1,7 +1,8 @@
 //! One authenticated JSON request to Composio's fixed REST host.
 //!
-//! The project key goes only into the `x-api-key` header of requests to
-//! [`BASE`], through the pinned client of
+//! The key goes only into one header of requests to [`BASE`] (`x-api-key`
+//! for a project key, `x-user-api-key` for a User API key), through the
+//! pinned client of
 //! [`oauth_client`](crate::mcp::transport::oauth_client): `https`, public
 //! addresses only, never redirected, proxied, or retried. A body is at most
 //! [`MAX_BODY_BYTES`]. Composio's error texts, URLs, and bodies are never
@@ -15,7 +16,7 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
-use reqwest::header::{ACCEPT, HeaderValue};
+use reqwest::header::{ACCEPT, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -38,12 +39,25 @@ const REFUSALS: [StatusCode; 6] = [
     StatusCode::UNPROCESSABLE_ENTITY,
 ];
 
-/// A connection to one host with one key. Cloning shares both.
+/// The headers `fields`, hidden from debug output. `Invalid` when a value
+/// cannot be one.
+pub(super) fn headers(fields: &[(&'static str, &str)]) -> Result<HeaderMap, Fault> {
+    fields
+        .iter()
+        .map(|&(name, value)| {
+            let mut value = HeaderValue::from_str(value).map_err(|_| Fault::Invalid)?;
+            value.set_sensitive(true);
+            Ok((HeaderName::from_static(name), value))
+        })
+        .collect()
+}
+
+/// A connection to one host with one key and its scope, if it needs one.
 #[derive(Clone)]
 pub(super) struct Wire {
     http: reqwest::Client,
     base: Cow<'static, str>,
-    key: HeaderValue,
+    headers: HeaderMap,
 }
 
 /// A 2xx answer, or a refusal of this one request.
@@ -64,13 +78,19 @@ impl Reply {
 }
 
 impl Wire {
-    /// Resolves and pins the host; nothing is sent.
-    pub async fn open(base: Cow<'static, str>, key: HeaderValue) -> Result<Self, Fault> {
+    /// Resolves and pins the host; nothing is sent. Every request carries
+    /// `headers`.
+    pub async fn open(base: Cow<'static, str>, headers: HeaderMap) -> Result<Self, Fault> {
         Ok(Self {
             http: http(&base).await?,
             base,
-            key,
+            headers,
         })
+    }
+
+    /// The same connection with `headers` instead of its own.
+    pub fn under(self, headers: HeaderMap) -> Self {
+        Self { headers, ..self }
     }
 
     pub async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Reply, Fault> {
@@ -100,7 +120,7 @@ impl Wire {
     fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
         self.http
             .request(method, format!("{}{VERSION}{path}", self.base))
-            .header("x-api-key", self.key.clone())
+            .headers(self.headers.clone())
             .header(ACCEPT, "application/json")
     }
 }

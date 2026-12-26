@@ -24,7 +24,9 @@
 use croffle_proto::v1;
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 
-use super::{Account, COMPOSIO, CONNECTED, Profile, RECONNECT, REVOCATION_FAILED, Target};
+use super::{
+    Account, COMPOSIO, COMPOSIO_PERSONAL, CONNECTED, Profile, RECONNECT, REVOCATION_FAILED, Target,
+};
 use crate::settings::{self, mcp_name as checked_name, same_mcp_name as same_name};
 use crate::{Fault, events, guard, mcp};
 
@@ -58,7 +60,7 @@ impl Profile {
     /// A profile to be stored by [`add_profile`], with fresh random IDs.
     /// `Invalid` for a bad name or a provider the engine does not have.
     pub(crate) fn new(name: &str, provider: &str) -> Result<Self, Fault> {
-        if provider != COMPOSIO {
+        if ![COMPOSIO, COMPOSIO_PERSONAL].contains(&provider) {
             return Err(Fault::Invalid);
         }
         Ok(Self {
@@ -161,7 +163,7 @@ pub(crate) async fn add_profile(
 }
 
 /// Moves the profile `expected` to `generation`, whose key is already in
-/// the vault and proven to open the same project.
+/// the vault and proven to open the same connections.
 pub(crate) async fn replace_key(
     pool: &PgPool,
     device: i64,

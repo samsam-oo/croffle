@@ -1,3 +1,5 @@
+mod personal;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -18,20 +20,28 @@ const TOOL: &str = "GMAIL_SEND_EMAIL";
 const ACCOUNTS: &str = "GET /connected_accounts";
 const SESSIONS: &str = "POST /tool_router/session";
 const TOOLS: &str = "GET /tool_router/session/trs_1/tools";
+const CATALOG: &str = "GET /tools";
 const EXECUTE: &str = "POST /tool_router/session/trs_1/execute";
 const LINK: &str = "POST /tool_router/session/trs_1/link";
 const CLOSE: &str = "DELETE /tool_router/session/trs_1";
 const REVOKE: &str = "POST /connected_accounts/ca_work/revoke";
 const DELETE: &str = "DELETE /connected_accounts/ca_work";
 
+/// The headers that say who is asking: the project's key, or a user's key
+/// with its organization and project.
+const ACCESS: [&str; 4] = ["x-api-key", "x-user-api-key", "x-org-id", "x-project-id"];
+
 struct Seen {
     call: String,
     query: String,
     body: Value,
+    /// The value of each header of [`ACCESS`].
+    access: [Option<String>; 4],
 }
 
 /// A loopback Composio that answers each `METHOD /path` from its queue,
-/// repeating the last answer, and 500 for anything unplanned.
+/// repeating the last answer, and 500 for anything unplanned. Any key but
+/// `key` is refused.
 struct Mock {
     key: String,
     answers: Mutex<BTreeMap<String, VecDeque<(u16, Value)>>>,
@@ -51,6 +61,14 @@ impl Mock {
     fn calls(&self) -> Vec<String> {
         let seen = self.seen.lock().expect("seen");
         seen.iter().map(|seen| seen.call.clone()).collect()
+    }
+
+    /// Every call with its headers of [`ACCESS`], in order.
+    fn access(&self) -> Vec<(String, [Option<String>; 4])> {
+        let seen = self.seen.lock().expect("seen");
+        seen.iter()
+            .map(|seen| (seen.call.clone(), seen.access.clone()))
+            .collect()
     }
 
     fn body(&self, call: &str) -> Value {
@@ -101,12 +119,19 @@ async fn answer(
 ) -> Response {
     let path = uri.path().strip_prefix("/api/v3.1").unwrap_or("?");
     let call = format!("{method} {path}");
+    let access = ACCESS.map(|name| {
+        let value = headers.get(name)?;
+        Some(value.to_str().expect("plain header").to_owned())
+    });
+    let [project_key, user_key, ..] = &access;
+    let known = project_key.as_ref().or(user_key.as_ref()) == Some(&mock.key);
     mock.seen.lock().expect("seen").push(Seen {
         call: call.clone(),
         query: uri.query().unwrap_or_default().to_owned(),
         body: serde_json::from_slice(&body).unwrap_or_default(),
+        access,
     });
-    if headers.get("x-api-key").map(HeaderValue::as_bytes) != Some(mock.key.as_bytes()) {
+    if !known {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let mut answers = mock.answers.lock().expect("answers");
@@ -186,10 +211,17 @@ fn pairs(query: &[(&str, &str)]) -> Vec<(String, String)> {
 /// A mock of its own, and a client with a key only this test uses.
 async fn start(test: &str) -> (Arc<Mock>, Client) {
     let key = format!("fake-project-key-{test}");
+    let mock = serve(&key).await;
+    let client = Client::new(&profile(), Zeroizing::new(key)).expect("client");
+    (mock, client)
+}
+
+/// A mock that everything sent with `key` goes to.
+async fn serve(key: &str) -> Arc<Mock> {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
     let address = listener.local_addr().expect("mock address");
     let mock = Arc::new(Mock {
-        key: key.clone(),
+        key: key.to_owned(),
         answers: Mutex::default(),
         seen: Mutex::default(),
     });
@@ -200,9 +232,8 @@ async fn start(test: &str) -> (Arc<Mock>, Client) {
         IngressPolicy::default(),
         std::future::pending(),
     ));
-    test_endpoint(&key, &format!("http://{address}"));
-    let client = Client::new(&profile(), Zeroizing::new(key)).expect("client");
-    (mock, client)
+    test_endpoint(key, &format!("http://{address}"));
+    mock
 }
 
 fn remote(status: &str) -> Value {
@@ -300,6 +331,10 @@ async fn a_call_runs_in_a_closed_session_of_one_account_and_one_tool() {
         json!({ "isError": false, "content": [{ "type": "text", "text": "{\"id\":\"m1\"}" }] })
     );
     mock.closed().await;
+    for (call, access) in mock.access() {
+        let key = Some("fake-project-key-call".to_owned());
+        assert_eq!(access, [key, None, None, None], "{call}");
+    }
 
     let filter = mock.query(ACCOUNTS);
     assert_eq!(filter["connected_account_ids"], "ca_work");
@@ -344,7 +379,14 @@ async fn a_session_wider_than_asked_is_refused_and_deleted() {
     let wider = [
         ("/user_id", json!("someone-else")),
         ("/toolkits", json!({ "disabled": [] })),
+        ("/toolkits", json!({ "enabled": ["gmail", "GMAIL"] })),
+        ("/toolkits", json!({ "enabled": ["slack"] })),
         ("/connected_accounts", json!({ "gmail": ["ca_personal"] })),
+        (
+            "/connected_accounts",
+            json!({ "gmail": ["ca_work"], "GMAIL": ["ca_personal"] }),
+        ),
+        ("/connected_accounts", json!({ "slack": ["ca_work"] })),
         (
             "/connected_accounts",
             json!({ "gmail": ["ca_work", "ca_personal"] }),
@@ -450,6 +492,227 @@ async fn tools_are_paged_as_an_mcp_list() {
     let page = client.tools(&target(), Some("cGFnZTI=")).await;
     assert_eq!(page, Ok(json!({ "tools": [] })));
     assert_eq!(mock.query(TOOLS)["cursor"], "cGFnZTI=");
+}
+
+const PULLS: &str = "GITHUB_LIST_PULL_REQUESTS";
+const PULL: &str = "GITHUB_GET_A_PULL_REQUEST";
+
+/// [`target`] as an account of GitHub.
+fn github() -> Target {
+    let mut target = target();
+    target.account.app = "github".to_owned();
+    target
+}
+
+/// Plans a search for the account of [`github`]: the catalog's page, and a
+/// session limited to `enabled` that offers `offered`.
+fn searched(mock: &Mock, catalog: Value, enabled: &[&str], offered: Value) {
+    let mut connection = remote("ACTIVE");
+    connection["toolkit"]["slug"] = json!("github");
+    let mut session = opened(None);
+    session["config"]["toolkits"] = json!({ "enabled": ["github"] });
+    session["config"]["connected_accounts"] = json!({ "github": ["ca_work"] });
+    session["config"]["tools"] = json!({ "github": { "enabled": enabled } });
+    mock.on(ACCOUNTS, 200, items(json!([connection])))
+        .on(CATALOG, 200, catalog)
+        .on(SESSIONS, 201, session)
+        .on(TOOLS, 200, items(offered));
+}
+
+#[tokio::test]
+async fn a_search_finds_a_late_tool_in_one_closed_session() {
+    let (mock, client) = start("search").await;
+    // What the catalog says beside the slug is not passed on, and one of
+    // the tools it finds is not offered to the account.
+    let mut told = tool(PULLS, "github");
+    told["description"] = json!("Told by the catalog.");
+    told["input_parameters"] = json!({ "told": true });
+    let hidden = "GITHUB_MERGE_A_PULL_REQUEST";
+    let catalog = json!([
+        told,
+        tool(hidden, "github"),
+        tool(PULL, "GITHUB"),
+        tool(PULLS, "github"),
+    ]);
+    let offered = json!([tool(PULL, "github"), tool(PULLS, "github")]);
+    searched(&mock, items(catalog), &[PULL, PULLS, hidden], offered);
+
+    let query = "List pull requests, for dana@example.com #42 https://example.com/x!";
+    let page = client.search(&github(), query).await.expect("found");
+    let schema = json!({ "type": "object", "properties": { "to": { "type": "string" } } });
+    let entry = |name: &str| json!({ "name": name, "description": "Sends an email.", "inputSchema": schema });
+    // In the catalog's order, not the session's.
+    assert_eq!(
+        page,
+        json!({ "tools": [entry(PULLS), entry(PULL)], "nextCursor": null })
+    );
+    mock.closed().await;
+    assert_eq!(mock.calls(), [ACCOUNTS, CATALOG, SESSIONS, TOOLS, CLOSE]);
+    assert_eq!(
+        mock.queries(CATALOG),
+        [pairs(&[
+            ("toolkit_slug", "github"),
+            ("query", "List pull requests for"),
+            ("include_deprecated", "false"),
+            ("user_id", USER),
+            ("limit", "20"),
+        ])]
+    );
+    let session = mock.body(SESSIONS);
+    assert_eq!(
+        session["tools"],
+        json!({ "github": { "enable": [PULLS, hidden, PULL] } })
+    );
+    assert_eq!(
+        session["connected_accounts"],
+        json!({ "github": ["ca_work"] })
+    );
+    assert_eq!(session["search"], json!({ "enable": false }));
+    assert_eq!(session["execute"], json!({ "enable_multi_execute": false }));
+}
+
+#[tokio::test]
+async fn a_search_says_when_it_left_tools_out() {
+    // The catalog has a next page, or ignored the limit.
+    let slugs: Vec<String> = (0..=MAX_FOUND)
+        .map(|n| format!("GITHUB_PULL_{n}"))
+        .collect();
+    let slugs: Vec<&str> = slugs.iter().map(String::as_str).collect();
+    let listed =
+        |slugs: &[&str]| -> Value { slugs.iter().map(|slug| tool(slug, "github")).collect() };
+    for (index, (found, next)) in [(1, json!("Mg==")), (slugs.len(), Value::Null)]
+        .into_iter()
+        .enumerate()
+    {
+        let (mock, client) = start(&format!("search-more-{index}")).await;
+        let kept = &slugs[..found.min(MAX_FOUND)];
+        let catalog = json!({ "items": listed(&slugs[..found]), "next_cursor": next });
+        searched(&mock, catalog, kept, listed(kept));
+        let page = client.search(&github(), "pull").await.expect("found");
+        assert_eq!(page["truncated"], true, "{index}");
+        assert_eq!(page["nextCursor"], Value::Null, "{index}");
+        let tools = page["tools"].as_array().expect("tools");
+        assert_eq!(tools.len(), kept.len(), "{index}");
+        let calls = mock.calls();
+        assert_eq!(calls.iter().filter(|call| *call == CATALOG).count(), 1);
+    }
+
+    // Nothing found needs no session.
+    let (mock, client) = start("search-none").await;
+    searched(&mock, items(json!([])), &[], json!([]));
+    let page = client.search(&github(), "pull").await;
+    assert_eq!(page, Ok(json!({ "tools": [], "nextCursor": null })));
+    assert_eq!(mock.calls(), [ACCOUNTS, CATALOG]);
+}
+
+#[tokio::test]
+async fn a_search_refuses_what_is_not_the_apps_or_the_accounts() {
+    // Another app's or a meta tool in the catalog's answer.
+    for (index, foreign) in [
+        tool("SLACK_LIST_PULLS", "slack"),
+        tool("COMPOSIO_SEARCH_TOOLS", "github"),
+        tool("COMPOSIO_SEARCH_TOOLS", "composio"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mock, client) = start(&format!("search-foreign-{index}")).await;
+        let catalog = items(json!([tool(PULLS, "github"), foreign]));
+        searched(&mock, catalog, &[PULLS], json!([tool(PULLS, "github")]));
+        let fault = client.search(&github(), "pulls").await.err();
+        assert_eq!(fault, Some(Fault::Forbidden), "{index}");
+        assert_eq!(mock.calls(), [ACCOUNTS, CATALOG], "{index}");
+    }
+
+    // A session limited to other tools than asked, or offering others.
+    let pulls = || tool(PULLS, "github");
+    let merge = "GITHUB_MERGE_A_PULL_REQUEST";
+    for (index, (enabled, offered)) in [
+        (vec![PULLS, PULL, merge], json!([pulls()])),
+        (vec![PULLS, merge], json!([pulls()])),
+        (vec![PULLS, PULLS], json!([pulls()])),
+        (vec![PULLS], json!([pulls()])),
+        (vec![PULLS, PULL], json!([pulls(), tool(merge, "github")])),
+        (vec![PULLS, PULL], json!([pulls(), tool(PULL, "slack")])),
+        (
+            vec![PULLS, PULL],
+            json!([pulls(), tool("COMPOSIO_SEARCH_TOOLS", "github")]),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mock, client) = start(&format!("search-wider-{index}")).await;
+        let catalog = items(json!([pulls(), tool(PULL, "github")]));
+        searched(&mock, catalog, &enabled, offered);
+        let fault = client.search(&github(), "pulls").await.err();
+        assert_eq!(fault, Some(Fault::Forbidden), "{index}");
+        mock.closed().await;
+    }
+}
+
+#[tokio::test]
+async fn a_refused_search_says_nothing_about_the_account() {
+    for (index, (call, status, expected)) in [
+        (CATALOG, 400, Fault::Unavailable),
+        (CATALOG, 401, Fault::Unavailable),
+        (CATALOG, 403, Fault::Unavailable),
+        (CATALOG, 429, Fault::Limited),
+        (CATALOG, 503, Fault::Unavailable),
+        // A slug of the catalog that sessions do not know.
+        (SESSIONS, 400, Fault::Unavailable),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mock, client) = start(&format!("search-refused-{index}")).await;
+        mock.on(call, status, Value::Null);
+        let found = items(json!([tool(PULLS, "github")]));
+        searched(&mock, found, &[PULLS], json!([]));
+        let fault = client.search(&github(), "pulls").await.err();
+        assert_eq!(fault, Some(expected), "{call} {status}");
+        assert_eq!(mock.calls().last().map(String::as_str), Some(call));
+    }
+
+    // Whether the account can be used is still found out first.
+    let (mock, client) = start("search-expired").await;
+    mock.on(ACCOUNTS, 200, items(json!([remote("EXPIRED")])));
+    let fault = client.search(&target(), "send email").await.err();
+    assert_eq!(fault, Some(Fault::Conflict));
+    let mut other = target();
+    other.profile.generation = "55".repeat(32);
+    let fault = client.search(&other, "send email").await.err();
+    assert_eq!(fault, Some(Fault::Forbidden));
+    assert_eq!(mock.calls(), [ACCOUNTS]);
+}
+
+#[tokio::test]
+async fn a_query_leaves_only_as_a_few_plain_words() {
+    let (mock, client) = start("search-query").await;
+    let shaped = format!("list {}{}", "ghp_", "Ab1".repeat(14));
+    let long = "a".repeat(MAX_QUERY + 1);
+    for query in [
+        "",
+        " \n",
+        "#42 dana@example.com https://example.com",
+        "-- __",
+        "send fake-project-key-search-query",
+        shaped.as_str(),
+        long.as_str(),
+    ] {
+        let fault = client.search(&target(), query).await.err();
+        assert_eq!(fault, Some(Fault::Invalid), "{query:?}");
+    }
+    assert!(mock.calls().is_empty());
+
+    for (query, words) in [
+        ("GITHUB_LIST_PULL_REQUESTS", "GITHUB_LIST_PULL_REQUESTS"),
+        ("풀 리퀘스트 목록 조회", "풀 리퀘스트 목록 조회"),
+        ("(list)\topen \"issues\", 2026-12-22?", "list open issues"),
+        ("a b c d e f g h i j", "a b c d e f g h"),
+    ] {
+        assert_eq!(keywords(query).as_deref(), Ok(words));
+    }
 }
 
 #[tokio::test]
@@ -573,7 +836,7 @@ async fn inspecting_proves_the_connection_and_its_identity() {
 }
 
 #[tokio::test]
-async fn existing_connections_are_offered_without_their_owners_or_the_key() {
+async fn every_existing_connection_is_listed_without_its_owner_or_the_key() {
     let (mock, client) = start("existing").await;
     let key = "fake-project-key-existing";
     let mut told = held("ca_told", "PRIVATE", Some(OWNER));
@@ -587,30 +850,46 @@ async fn existing_connections_are_offered_without_their_owners_or_the_key() {
     let mut mine = held("ca_mine", "PRIVATE", None);
     mine.as_object_mut().expect("item").remove("experimental");
     let mut unmanaged = held("ca_shared", "SHARED", None);
-    unmanaged["toolkit"]["slug"] = json!("own_app");
+    unmanaged["toolkit"]["slug"] = json!("Own_App");
     unmanaged["state"] = Value::Null;
 
-    let mut expired = held("ca_expired", "PRIVATE", Some(OWNER));
-    expired["status"] = json!("EXPIRED");
-    let mut disabled = held("ca_disabled", "PRIVATE", Some(OWNER));
-    disabled["is_disabled"] = json!(true);
-    let mut config_disabled = held("ca_config", "PRIVATE", Some(OWNER));
-    config_disabled["auth_config"]["is_disabled"] = json!(true);
-    let mut meta_app = held("ca_meta", "PRIVATE", Some(OWNER));
-    meta_app["toolkit"]["slug"] = json!("composio_search");
+    // Their owners are not told, but nobody has to enter them.
+    let with = |id: &str, field: &str, value: Value| {
+        let mut held = held(id, "PRIVATE", None);
+        *held.pointer_mut(field).expect("field") = value;
+        held
+    };
+    let mut config_disabled = with("ca_config", "/auth_config/is_disabled", json!(true));
+    config_disabled["status"] = json!("EXPIRED");
+    let long_app = "a".repeat(MAX_APP + 1);
     let listed = json!([
         told,
-        expired,
+        with("ca_expired", "/status", json!("EXPIRED")),
         theirs,
-        disabled,
+        with("ca_disabled", "/is_disabled", json!(true)),
         mine,
         config_disabled,
         unmanaged,
-        meta_app,
-        held("ca/../x", "PRIVATE", Some(OWNER)),
+        with("ca_initiated", "/status", json!("INITIATED")),
+        with("ca_initializing", "/status", json!("INITIALIZING")),
+        with("ca_failed", "/status", json!("FAILED")),
+        with("ca_revoked", "/status", json!("REVOKED")),
+        with("ca_inactive", "/status", json!("INACTIVE")),
+        with("ca_new_status", "/status", json!("PAUSED")),
+        with("ca_no_status", "/status", Value::Null),
+        with("ca_meta", "/toolkit/slug", json!("COMPOSIO_SEARCH")),
+        with("ca_long_app", "/toolkit/slug", json!(long_app)),
         held("ca_kind", "PUBLIC", Some(OWNER)),
         held("ca_owners", "PRIVATE", Some("dana,minji")),
         held("ca_key_owner", "PRIVATE", Some(key)),
+        // Not even their ID or app can be trusted.
+        held("ca/../x", "PRIVATE", Some(OWNER)),
+        held("ca_1,ca_2", "PRIVATE", Some(OWNER)),
+        held(&"c".repeat(MAX_ID + 1), "PRIVATE", Some(OWNER)),
+        with("ca_app", "/toolkit/slug", json!("gmail/../x")),
+        with("ca_no_app", "/toolkit", Value::Null),
+        with("ca_no_id", "/id", Value::Null),
+        7,
     ]);
     mock.on(
         ACCOUNTS,
@@ -630,34 +909,119 @@ async fn existing_connections_are_offered_without_their_owners_or_the_key() {
             "needs_user_id": needs_user_id,
         })
     };
+    let refused = |id: &str, app: &str, reason: &str| {
+        let mut refused = offered(id, app, json!(dana), Value::Null, false);
+        refused["reason"] = json!(reason);
+        refused
+    };
     assert_eq!(
         serde_json::to_value(page).expect("page serializes"),
         json!({
             "accounts": [
                 offered("ca_told", "gmail", json!(dana), json!("gmail_red-castle"), false),
+                refused("ca_expired", "gmail", "expired"),
                 offered("ca_theirs", "gmail", Value::Null, json!("Work mail"), true),
+                refused("ca_disabled", "gmail", "disabled"),
                 offered("ca_mine", "gmail", json!(dana), Value::Null, false),
+                refused("ca_config", "gmail", "disabled"),
                 offered("ca_shared", "own_app", Value::Null, Value::Null, false),
+                refused("ca_initiated", "gmail", "pending"),
+                refused("ca_initializing", "gmail", "pending"),
+                refused("ca_failed", "gmail", "failed"),
+                refused("ca_revoked", "gmail", "unavailable"),
+                refused("ca_inactive", "gmail", "unavailable"),
+                refused("ca_new_status", "gmail", "unavailable"),
+                refused("ca_no_status", "gmail", "unavailable"),
+                refused("ca_meta", "composio_search", "unavailable"),
+                refused("ca_long_app", &long_app, "unavailable"),
+                refused("ca_kind", "gmail", "unavailable"),
+                refused("ca_owners", "gmail", "unavailable"),
+                refused("ca_key_owner", "gmail", "unavailable"),
             ],
             "next_cursor": "Mg==",
         })
     );
-    // Only connections whose owner is not told are looked up as our own.
+    // Only importable connections whose owner is not told are looked up as
+    // our own.
     assert_eq!(
         mock.queries(ACCOUNTS),
         [
-            pairs(&[
-                ("account_type", "ALL"),
-                ("statuses", "ACTIVE"),
-                ("limit", "50"),
-            ]),
+            pairs(&[("account_type", "ALL"), ("limit", CONNECTIONS_PAGE)]),
             pairs(&[
                 ("connected_account_ids", "ca_theirs,ca_mine"),
                 ("user_ids", USER),
-                ("limit", "50"),
+                ("limit", CONNECTIONS_PAGE),
             ]),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_page_is_kept_when_its_owners_cannot_be_looked_up() {
+    for (index, (status, body)) in [
+        (400, Value::Null),
+        (403, Value::Null),
+        (429, Value::Null),
+        (503, Value::Null),
+        (200, json!({ "items": [{}] })),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mock, client) = start(&format!("existing-lookup-{index}")).await;
+        let listed = json!([
+            held("ca_told", "PRIVATE", Some(OWNER)),
+            held("ca_untold", "PRIVATE", None),
+        ]);
+        mock.on(
+            ACCOUNTS,
+            200,
+            json!({ "items": listed, "next_cursor": "Mg==" }),
+        )
+        .on(ACCOUNTS, status, body);
+        let page = client.existing(None).await.expect("page");
+        let needed: Vec<(&str, bool)> = page
+            .accounts
+            .iter()
+            .map(|account| (account.id.as_str(), account.needs_user_id))
+            .collect();
+        assert_eq!(needed, [("ca_told", false), ("ca_untold", true)], "{index}");
+        assert_eq!(page.next_cursor.as_deref(), Some("Mg=="), "{index}");
+        assert_eq!(mock.calls(), [ACCOUNTS; 2], "{index}");
+    }
+}
+
+#[tokio::test]
+async fn an_app_slug_in_another_case_is_the_same_app() {
+    let (mock, client) = start("slug-case").await;
+    let mut listed = held("ca_work", "PRIVATE", Some(OWNER));
+    listed["toolkit"]["slug"] = json!("GMAIL");
+    let mut session = opened(Some(TOOL));
+    session["config"]["user_id"] = json!(OWNER);
+    session["config"]["toolkits"] = json!({ "enabled": ["GMAIL"] });
+    session["config"]["connected_accounts"] = json!({ "GMAIL": ["ca_work"] });
+    session["config"]["tools"] = json!({ "GMAIL": { "enabled": [TOOL] } });
+    mock.on(ACCOUNTS, 200, items(json!([listed])))
+        .on(SESSIONS, 201, session)
+        .on(TOOLS, 200, items(json!([tool(TOOL, "GMAIL")])));
+    let page = client.existing(None).await.expect("page");
+    let [found] = page.accounts.as_slice() else {
+        panic!("one account");
+    };
+    assert_eq!((found.app.as_str(), found.reason), ("gmail", None));
+    let (connection, user) = client
+        .import(&found.app, &found.id, found.identity.as_deref(), None)
+        .await
+        .expect("imported");
+    assert_eq!(user, OWNER);
+    assert!(connection.verified, "known as a Google account");
+    let prepared = client.prepare(&imported(OWNER), TOOL).await;
+    drop(prepared.expect("prepared"));
+    assert_eq!(
+        mock.body(SESSIONS)["toolkits"],
+        json!({ "enable": ["gmail"] })
+    );
+    mock.closed().await;
 }
 
 #[tokio::test]

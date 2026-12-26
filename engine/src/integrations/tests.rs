@@ -1,7 +1,9 @@
 //! Integrations end to end and offline: Settings over the real HTTP API, the
 //! agent's `/mcp` calls through [`tools::execute`](crate::ai::tools::execute)
 //! under turns stored as the chat stores them, and a loopback
-//! [`composio::Composio`] that records every tool that ran and as whom.
+//! [`composio::Composio`] that records every tool that ran and as whom. A
+//! profile there is a project of the user's or, with the user's own key,
+//! the user in one organization.
 //!
 //! They need `DATABASE_URL`, like the tests in `engine/tests/integration`:
 //! each makes a database of its own there and drops it. The engine's secret
@@ -17,10 +19,15 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use self::composio::{Composio, Run};
-use self::engine::{Database, Engine, Gmail, LAN_ORIGIN, Turn, files, finish, id, import, pair};
+use self::composio::{Composio, Membership, Run};
+use self::engine::{
+    Database, Engine, Gmail, LAN_ORIGIN, Turn, files, finish, id, import, pair, personal,
+};
 use super::registry::{self, NewAccount};
-use super::{Account, COMPOSIO, CONNECTED, Profile, RECONNECT, REVOCATION_FAILED, Target};
+use super::{
+    Account, COMPOSIO, COMPOSIO_PERSONAL, CONNECTED, Profile, RECONNECT, REVOCATION_FAILED, Target,
+    vault,
+};
 use crate::{Fault, ai};
 
 /// Set only for the child process of [`isolated`].
@@ -35,12 +42,59 @@ const ACME_KEY: &str = "offline-mock-acme-project";
 /// A key of the shape Composio's have, which [`crate::guard`] knows also
 /// where another key is in use. In two parts, so that none is in the source.
 const SHAPED_KEY: &str = concat!("ak_", "OfflineMockProject01");
-const KEYS: [&str; 4] = [HOME_KEY, NEW_HOME_KEY, ACME_KEY, SHAPED_KEY];
+/// Keys of people, in the exact shape Composio's have, in two parts too.
+const DANA_KEY: &str = concat!("uak_", "OfflineMockUserKeyDana000000000000000000000");
+const NEW_DANA_KEY: &str = concat!("uak_", "OfflineMockUserKeyDanaNew000000000000000000");
+const MINJI_KEY: &str = concat!("uak_", "OfflineMockUserKeyMinji00000000000000000000");
+const KEYS: [&str; 7] = [
+    HOME_KEY,
+    NEW_HOME_KEY,
+    ACME_KEY,
+    SHAPED_KEY,
+    DANA_KEY,
+    NEW_DANA_KEY,
+    MINJI_KEY,
+];
 /// Users at the mock that made connections outside croffle.
 const OWNERS: [&str; 3] = [
     "offline-mock-dana",
     "auth0|offline-mock-minji",
     "offline-mock+team@owner.example",
+];
+/// Where the people are members at the mock. Everybody in an organization
+/// keeps their connections in one project.
+const DANA_AT_ACME: Membership = Membership {
+    organization: "org_OfflineMockAcme",
+    name: "Acme",
+    project: "proj_OfflineMockAcme",
+    user: "consumer-offline-mock-dana-acme",
+};
+const DANA_AT_HOME: Membership = Membership {
+    organization: "org_OfflineMockHome",
+    name: "Home",
+    project: "proj_OfflineMockHome",
+    user: "consumer-offline-mock-dana-home",
+};
+const DANA_AT_LAB: Membership = Membership {
+    organization: "org_OfflineMockLab",
+    name: "Lab",
+    project: "proj_OfflineMockLab",
+    user: "consumer-offline-mock-dana-lab",
+};
+const MINJI_AT_ACME: Membership = Membership {
+    user: "consumer-offline-mock-minji-acme",
+    ..DANA_AT_ACME
+};
+const DANA: [Membership; 3] = [DANA_AT_ACME, DANA_AT_HOME, DANA_AT_LAB];
+/// The scopes of the people's keys, which only the engine knows.
+const SCOPES: [&str; 7] = [
+    DANA_AT_ACME.project,
+    DANA_AT_HOME.project,
+    DANA_AT_LAB.project,
+    DANA_AT_ACME.user,
+    DANA_AT_HOME.user,
+    DANA_AT_LAB.user,
+    MINJI_AT_ACME.user,
 ];
 
 const HOME: &str = "dana@home.example";
@@ -50,8 +104,8 @@ const SEND: &str = "GMAIL_SEND_EMAIL";
 
 /// Runs `test`, whose body is `body`, in a child process with an AI home of
 /// its own and no engine setting of this process. Neither the secret key
-/// generated there nor one of [`KEYS`] or [`OWNERS`] may be in what the
-/// child, which logs everything down to `DEBUG`, prints.
+/// generated there nor one of [`KEYS`], [`OWNERS`], or [`SCOPES`] may be in
+/// what the child, which logs everything down to `DEBUG`, prints.
 async fn isolated(test: &str, body: impl Future<Output = ()>) {
     use std::os::unix::fs::DirBuilderExt as _;
 
@@ -92,7 +146,8 @@ async fn isolated(test: &str, body: impl Future<Output = ()>) {
         "child test failed:\n{stdout}\n{stderr}"
     );
     let generated = generated_key(&home);
-    for secret in KEYS.into_iter().chain(OWNERS).chain(generated.as_deref()) {
+    let secrets = KEYS.into_iter().chain(OWNERS).chain(SCOPES);
+    for secret in secrets.chain(generated.as_deref()) {
         assert!(
             !stdout.contains(secret) && !stderr.contains(secret),
             "secret logged"
@@ -131,6 +186,19 @@ fn ran(account: &Gmail, request: &Value) -> Run {
         tool: request["name"].as_str().expect("a tool").to_owned(),
         arguments: request["arguments"].clone(),
     }
+}
+
+/// The connection of each `offered` one and why it cannot be reused, if so.
+fn reasons(offered: &[Value]) -> Vec<(String, Option<&str>)> {
+    offered
+        .iter()
+        .map(|account| {
+            // Left out, not `null`, when there is none.
+            let reason = account.get("reason");
+            let reason = reason.map(|reason| reason.as_str().expect("a reason"));
+            (id(account), reason)
+        })
+        .collect()
 }
 
 /// Dana's accounts of ADR 0070 item 7: Work, in one profile, for Assistant
@@ -232,6 +300,17 @@ async fn single_account() {
     assert!(answer.to_string().contains(HOME), "{answer}");
     assert_eq!(engine.composio.runs(), [ran(&gmail, &request)]);
     assert!(engine.choices(assistant).await.is_empty());
+    // The log names the app and the tool, not the account.
+    let called = format!(r#"/mcp call {{"service":"Gmail","tool":"{SEND}"}}"#);
+    assert_eq!(
+        engine.steps(assistant).await,
+        [
+            "/mcp list",
+            "/mcp list",
+            r#"/mcp tools {"service":"Gmail","page":1}"#,
+            called.as_str(),
+        ]
+    );
 
     // An ID that is not the bot's own is refused without the provider.
     let before = engine.composio.requests();
@@ -247,6 +326,10 @@ async fn single_account() {
         assert_eq!(refused, Err(Fault::Invalid), "{request}");
     }
     assert_eq!(engine.composio.requests(), before);
+    assert_eq!(
+        engine.steps(ops).await,
+        ["/mcp list", "/mcp tools", "/mcp call"]
+    );
 
     // Composio's meta tools and another app's tools never run.
     for tool in [
@@ -319,6 +402,11 @@ async fn picking() {
         })
     );
     assert_eq!(engine.composio.requests(), before);
+    let (status, notice) = engine.notice(&choice["id"]).await;
+    assert_eq!(status, 200, "{notice}");
+    assert_eq!(notice["kind"], "answer_needed");
+    assert_eq!(notice["session_id"], choice["session_id"].to_string());
+    assert_eq!(notice["body"], "Open the chat to choose an account.");
 
     // Only an offered account can be the answer.
     let unknown = format!("app_{}", "0".repeat(32));
@@ -329,6 +417,7 @@ async fn picking() {
 
     // Another account than the suggested one: the held call is not moved.
     assert_eq!(engine.choose(&choice, &[&personal.id]).await, 200);
+    assert_eq!(engine.notice(&choice["id"]).await.0, 400);
     assert_eq!(held.ended().await, Err(Fault::Conflict));
     assert_eq!(engine.composio.requests(), before);
     assert_eq!(
@@ -403,9 +492,12 @@ async fn nothing_sent() {
     let turn = *assistant;
     let before = engine.composio.requests();
 
-    // Refusing every account holds for the rest of the request.
+    // Refusing every account holds for the rest of the request. The call
+    // shows while it waits.
     let held = engine.spawn(turn, &send(work));
     let choice = engine.choice(turn, "").await;
+    let called = format!(r#"/mcp call {{"service":"Gmail","tool":"{SEND}"}}"#);
+    assert_eq!(engine.steps(turn).await.last(), Some(&called));
     assert_eq!(engine.choose(&choice, &[]).await, 200);
     assert_eq!(held.ended().await, Err(Fault::Forbidden));
     for request in [read(work), read(personal)] {
@@ -798,19 +890,37 @@ async fn reused() {
     // Dana's newest is not the one picked below.
     let stray = composio.hold("home", dana, "gmail", "stray@home.example");
     composio.update(&stray, |stray| stray.alias = Some(SHAPED_KEY.to_owned()));
-    let expired = composio.hold("home", dana, "gmail", "old@home.example");
-    composio.set_status(&expired, "EXPIRED");
+    let mut expected: Vec<(String, Option<&str>)> = [&personal, &work, &shared, &stray]
+        .map(|usable| (usable.clone(), None))
+        .into();
+    for (status, reason) in [
+        ("EXPIRED", "expired"),
+        ("INITIALIZING", "pending"),
+        ("INITIATED", "pending"),
+        ("FAILED", "failed"),
+        ("REVOKED", "unavailable"),
+        ("INACTIVE", "unavailable"),
+        ("UNHEARD_OF", "unavailable"),
+    ] {
+        let unusable = composio.hold("home", dana, "gmail", "old@home.example");
+        composio.set_status(&unusable, status);
+        expected.push((unusable, Some(reason)));
+    }
     let disabled = composio.hold("home", dana, "gmail", "off@home.example");
     composio.update(&disabled, |disabled| disabled.disabled = true);
+    expected.push((disabled, Some("disabled")));
+    let disabled = composio.hold("home", dana, "gmail", "off@home.example");
+    composio.update(&disabled, |disabled| disabled.config_disabled = true);
+    expected.push((disabled, Some("disabled")));
+    expected.reverse();
     let foreign = composio.hold("acme", dana, "gmail", "dana@acme.example");
     let held = composio.held();
 
-    // Every usable connection of the project is offered, whoever made it.
+    // Every connection of the project is listed, on whichever page and
+    // whoever made it, and one that cannot be used now says why.
     let home = engine.add_profile("Home", SHAPED_KEY).await;
     let offered = engine.existing(&home).await;
-    let mut ids: Vec<String> = offered.iter().map(id).collect();
-    ids.sort_unstable();
-    assert_eq!(ids, [&personal, &work, &shared, &stray].map(String::clone));
+    assert_eq!(reasons(&offered), expected);
     let pick = |id: &str| {
         let found = offered.iter().find(|account| account["id"] == id);
         found.expect("offered").clone()
@@ -834,6 +944,12 @@ async fn reused() {
     let ownerless = import(&home, &pick(&work), "Work", json!([ops.bot]));
     for op in [ownerless, of_work(dana), botless, elsewhere] {
         assert_eq!(engine.refused(op.clone()).await, 400, "{op}");
+    }
+    // Neither is one that was listed as unusable.
+    for (unusable, reason) in expected.iter().filter(|(_, reason)| reason.is_some()) {
+        let op = import(&home, &pick(unusable), "Unusable", json!([]));
+        let status = engine.refused(op).await;
+        assert!(matches!(status, 409 | 503), "{reason:?} {status}");
     }
     assert_eq!(engine.overview().await["accounts"], json!([]));
 
@@ -864,6 +980,16 @@ async fn reused() {
         let tools = json!({"op": "tools", "id": account.id});
         let tools = engine.ask(turn, &tools).await.expect("tools").to_string();
         assert!(tools.contains(request["name"].as_str().expect("a tool")));
+        // A search finds the tool too, as the account's session describes it.
+        let query = json!({"op": "tools", "id": account.id, "query": request["name"]});
+        let found = engine.ask(turn, &query).await.expect("a search");
+        assert_eq!(found["tools"][0]["name"], request["name"]);
+        assert_eq!(
+            found["tools"][0]["inputSchema"],
+            json!({"type": "object"}),
+            "{found}"
+        );
+        assert_eq!(found["nextCursor"], Value::Null);
         engine.ask(turn, &request).await.expect("runs unasked");
         assert_eq!(composio.runs(), [ran(account, &request)]);
         let list = engine.ask(turn, &json!({"op": "list"})).await;
@@ -874,9 +1000,20 @@ async fn reused() {
     }
     let refused = engine.ask(ops, &read(&personal)).await;
     assert_eq!(refused, Err(Fault::Invalid));
+    // Nor is another bot's account searched, or a credential sent on.
+    let before = composio.requests();
+    for (turn, account, query) in [
+        (ops, &personal, "send email"),
+        (assistant, &personal, SHAPED_KEY),
+    ] {
+        let search = json!({"op": "tools", "id": account.id, "query": query});
+        assert_eq!(engine.ask(turn, &search).await, Err(Fault::Invalid));
+    }
+    assert_eq!(composio.requests(), before);
 
-    // An ordinary sign-in goes on beside them. No account in use is offered
-    // or added again, also not through another profile of the project.
+    // An ordinary sign-in goes on beside them. An account in use is listed
+    // as added and not added again, also not through another profile of the
+    // project.
     let helper = engine.bot("Helper").await;
     let bots = json!([helper.bot]);
     let own = engine.connect(&home, "own@home.example", "Own", bots).await;
@@ -885,6 +1022,15 @@ async fn reused() {
     engine.ask(helper, &send(&own)).await.expect("runs unasked");
     assert_eq!(composio.runs(), [ran(&own, &send(&own))]);
     let again = engine.add_profile("Home again", NEW_HOME_KEY).await;
+    for (connection, reason) in &mut expected {
+        if [&personal, &work, &shared]
+            .map(|used| &used.connection)
+            .contains(&&*connection)
+        {
+            *reason = Some("added");
+        }
+    }
+    expected.insert(0, (own.connection.clone(), Some("added")));
     // Its alias is withheld when it is the key in use, whatever its shape,
     // or another key that Composio could have issued.
     for (profile, alias) in [
@@ -894,11 +1040,14 @@ async fn reused() {
     ] {
         composio.update(&stray, |stray| stray.alias = Some(alias.to_owned()));
         let offered = engine.existing(profile).await;
-        assert_eq!(
-            offered.iter().map(id).collect::<Vec<_>>(),
-            std::slice::from_ref(&stray)
-        );
-        assert_eq!(offered[0]["alias"], Value::Null);
+        assert_eq!(reasons(&offered), expected);
+        // Nobody is asked for the owner of one that cannot be added, such as
+        // Work, whose owner had to be entered before.
+        for account in offered.iter().filter(|account| account["id"] != stray) {
+            assert_eq!(account["needs_user_id"], false, "{account}");
+        }
+        let stray = offered.iter().find(|account| account["id"] == stray);
+        assert_eq!(stray.expect("listed")["alias"], Value::Null);
     }
     for (account, identity) in [(&personal, HOME), (&own, "own@home.example")] {
         let used = json!({"id": account.connection, "app": "gmail", "identity": identity});
@@ -968,10 +1117,13 @@ async fn kept_connection() {
     let expired = engine.ask(assistant, &request).await;
     assert_eq!(expired, Err(Fault::Unauthorized));
     assert_eq!(engine.account(&first.id).await["status"], RECONNECT);
+    let listed = engine.existing(&home).await;
+    assert_eq!(reasons(&listed), [(connection.clone(), Some("added"))]);
     let forget = json!({"op": "disconnect", "id": first.id, "revoke": false});
     let kept = json!({"revoked": false, "deleted": false});
     assert_eq!(engine.change(forget).await, kept);
-    assert!(engine.existing(&home).await.is_empty());
+    let listed = engine.existing(&home).await;
+    assert_eq!(reasons(&listed), [(connection.clone(), Some("expired"))]);
     composio.set_status(&connection, "ACTIVE");
     assert_eq!(engine.existing(&home).await, [offered]);
     let renewed = engine.reuse(op).await;
@@ -983,6 +1135,391 @@ async fn kept_connection() {
         .change(json!({"op": "remove_profile", "id": home}))
         .await;
     assert_eq!(composio.held(), held, "the connection outlives its profile");
+    engine.finish().await;
+}
+
+#[tokio::test]
+async fn a_persons_key_is_added_for_the_organization_the_user_picks() {
+    isolated(
+        "a_persons_key_is_added_for_the_organization_the_user_picks",
+        organizations(),
+    )
+    .await;
+}
+
+async fn organizations() {
+    let engine = Engine::start().await;
+    engine.accept(HOME_KEY, "home");
+    engine.admit(DANA_KEY, &DANA);
+    engine.admit(MINJI_KEY, &[MINJI_AT_ACME]);
+    let composio = &engine.composio;
+
+    // Several organizations are a question, over all their pages, that
+    // stores and creates nothing.
+    let asked = engine.change(personal("Dana", DANA_KEY, None)).await;
+    let offered = DANA.map(|at| json!({"id": at.organization, "name": at.name}));
+    assert_eq!(asked, json!({"organizations": offered}));
+
+    // Only one of the person's own is an answer.
+    engine.admit(DANA_KEY, &[DANA_AT_HOME, DANA_AT_LAB]);
+    for organization in [
+        DANA_AT_ACME.organization,
+        "org_OfflineMockNowhere",
+        "org_OfflineMockHome/../org_OfflineMockAcme",
+        DANA_AT_HOME.project,
+        "",
+    ] {
+        let op = personal("Dana", DANA_KEY, Some(organization));
+        assert_eq!(engine.refused(op).await, 400, "{organization}");
+    }
+    let op = personal("Minji", MINJI_KEY, Some(DANA_AT_HOME.organization));
+    assert_eq!(engine.refused(op).await, 400, "also when there is only one");
+    let op = personal("Project", HOME_KEY, Some(DANA_AT_HOME.organization));
+    assert_eq!(engine.refused(op).await, 400, "a project has none");
+    composio.refuse(DANA_KEY);
+    for organization in [None, Some(DANA_AT_HOME.organization)] {
+        let op = personal("Dana", DANA_KEY, organization);
+        assert_eq!(engine.refused(op).await, 400, "a refused key");
+    }
+    engine.admit(DANA_KEY, &DANA);
+    // The kind of a profile follows from its key, not from the device.
+    let mut op = personal("Dana", DANA_KEY, Some(DANA_AT_ACME.organization));
+    op["provider"] = COMPOSIO_PERSONAL.into();
+    assert_eq!(engine.refused(op).await, 400);
+    assert_eq!(engine.overview().await["profiles"], json!([]));
+    assert_eq!(sealed(), 0, "no key is left behind");
+    assert!(composio.resolved().is_empty(), "no project was created");
+
+    // One key serves several organizations, beside a project's profile. The
+    // only organization of a person needs no question.
+    let work = DANA_AT_ACME.organization;
+    let work = engine.add_personal("Dana at work", DANA_KEY, work).await;
+    assert_eq!(composio.resolved(), [DANA_AT_ACME.organization]);
+    let home = DANA_AT_HOME.organization;
+    let pasted = format!(" {DANA_KEY}\n");
+    let home = engine.add_personal("Dana at home", &pasted, home).await;
+    let minji = engine.add_profile("Minji", MINJI_KEY).await;
+    let project = engine.add_profile("Project", HOME_KEY).await;
+    let resolved = [DANA_AT_ACME.organization, DANA_AT_HOME.organization];
+    assert_eq!(composio.resolved(), resolved);
+    let listed = |id: &str, name: &str, of: &str| json!({"id": id, "name": name, "provider": of});
+    assert_eq!(
+        engine.overview().await,
+        json!({
+            "enabled": true,
+            "profiles": [
+                listed(&work, "Dana at work", COMPOSIO_PERSONAL),
+                listed(&home, "Dana at home", COMPOSIO_PERSONAL),
+                listed(&minji, "Minji", COMPOSIO_PERSONAL),
+                listed(&project, "Project", COMPOSIO),
+            ],
+            "accounts": [],
+        })
+    );
+    assert_eq!(sealed(), 4);
+
+    engine.assert_unanswered(&SCOPES);
+    engine
+        .assert_secret_free(&self::home(), &KEYS, &SCOPES)
+        .await;
+    engine
+        .change(json!({"op": "remove_profile", "id": work}))
+        .await;
+    assert_eq!(sealed(), 3, "the key goes with its profile");
+    assert!(engine.existing(&home).await.is_empty());
+    engine.finish().await;
+}
+
+#[tokio::test]
+async fn a_persons_profile_reaches_only_the_persons_own_connections() {
+    isolated(
+        "a_persons_profile_reaches_only_the_persons_own_connections",
+        own_connections(),
+    )
+    .await;
+}
+
+async fn own_connections() {
+    let engine = Engine::start().await;
+    engine.accept(HOME_KEY, "home");
+    engine.admit(DANA_KEY, &DANA);
+    engine.admit(MINJI_KEY, &[MINJI_AT_ACME]);
+    let assistant = engine.bot("Assistant").await;
+    let ops = engine.bot("Ops").await;
+    let composio = &engine.composio;
+    let Membership {
+        organization,
+        project,
+        user,
+        ..
+    } = DANA_AT_ACME;
+
+    // Dana's own at Acme, more than a page of them.
+    let work = composio.hold(project, user, "gmail", WORK);
+    composio.update(&work, |work| {
+        work.names_user = false;
+        work.alias = Some("Work mail".to_owned());
+    });
+    let private = composio.hold(project, user, "gmail", HOME);
+    let team = composio.hold(project, user, "github", "acme-bot");
+    composio.update(&team, |team| team.shared = true);
+    let expired = composio.hold(project, user, "gmail", "old@work.example");
+    composio.set_status(&expired, "EXPIRED");
+    // Those of others there, of Dana elsewhere, and of a project, whose
+    // expired aliases croffle once made.
+    let minji = MINJI_AT_ACME.user;
+    let theirs = composio.hold(project, minji, "gmail", "minji@work.example");
+    let unnamed = composio.hold(project, minji, "gmail", "minji@home.example");
+    composio.update(&unnamed, |unnamed| unnamed.names_user = false);
+    let theirs_shared = composio.hold(project, minji, "github", "minji-bot");
+    composio.update(&theirs_shared, |theirs| theirs.shared = true);
+    let at_home = composio.hold(DANA_AT_HOME.project, DANA_AT_HOME.user, "gmail", HOME);
+    let alias = composio.hold("home", OWNERS[0], "gmail", "alias@home.example");
+    composio.update(&alias, |alias| {
+        alias.status = "EXPIRED";
+        alias.alias = Some("croffle-0123456789abcdef".to_owned());
+    });
+    let held = composio.held();
+
+    let acme = engine.add_personal("Acme", DANA_KEY, organization).await;
+    let home = DANA_AT_HOME.organization;
+    let home = engine.add_personal("Home", DANA_KEY, home).await;
+    let minjis = engine.add_profile("Minji", MINJI_KEY).await;
+    let developer = engine.add_profile("Project", HOME_KEY).await;
+    let offered = engine.existing(&acme).await;
+    assert_eq!(
+        reasons(&offered),
+        [
+            (expired.clone(), Some("expired")),
+            (team.clone(), None),
+            (private.clone(), None),
+            (work.clone(), None),
+        ]
+    );
+    // Whose they are is known, and never asked for or told.
+    for account in &offered {
+        assert_eq!(account["needs_user_id"], false, "{account}");
+    }
+    assert_eq!(offered[3]["alias"], "Work mail");
+    for (profile, expected) in [
+        (&home, vec![(at_home.clone(), None)]),
+        (
+            &minjis,
+            [&theirs_shared, &unnamed, &theirs]
+                .map(|own| (own.clone(), None))
+                .into(),
+        ),
+        (&developer, vec![(alias.clone(), Some("expired"))]),
+    ] {
+        assert_eq!(reasons(&engine.existing(profile).await), expected);
+    }
+    let overview = engine.overview().await;
+    assert_eq!(overview["accounts"], json!([]), "nothing is granted");
+    let list = json!({"op": "list"});
+    let nothing = Ok(json!({"servers": []}));
+    assert_eq!(engine.ask(assistant, &list).await, nothing);
+
+    // Nothing else is added by its ID, whoever is said to own it.
+    for (connection, app, identity) in [
+        (&theirs, "gmail", "minji@work.example"),
+        (&unnamed, "gmail", "minji@home.example"),
+        (&theirs_shared, "github", "minji-bot"),
+        (&at_home, "gmail", HOME),
+        (&alias, "gmail", "alias@home.example"),
+    ] {
+        let used = json!({"id": connection, "app": app, "identity": identity});
+        let op = import(&acme, &used, "Foreign", json!([assistant.bot]));
+        assert_eq!(engine.refused(op.clone()).await, 400, "{connection}");
+        for owner in [minji, DANA_AT_HOME.user, OWNERS[0]] {
+            let mut op = op.clone();
+            op["user_id"] = owner.into();
+            assert_eq!(engine.refused(op).await, 400, "{connection} of {owner}");
+        }
+    }
+    let mut forged = import(&acme, &offered[3], "Work", json!([assistant.bot]));
+    forged["user_id"] = minji.into();
+    assert_eq!(engine.refused(forged).await, 400);
+    assert_eq!(engine.overview().await["accounts"], json!([]));
+    assert!(composio.users(project).is_empty(), "no session was opened");
+
+    let bots = json!([assistant.bot]);
+    let work = import(&acme, &offered[3], "Work", bots.clone());
+    let work = engine.reuse(work).await;
+    let private = import(&acme, &offered[2], "Private", bots.clone());
+    let private = engine.reuse(private).await;
+    let team = import(&acme, &offered[1], "Team", json!([ops.bot]));
+    let team = engine.reuse(team).await;
+    assert_eq!(composio.held(), held, "no sign-in was started");
+    assert_eq!(
+        engine.account(&work.id).await,
+        json!({
+            "id": work.id, "profile_id": acme, "app": "gmail", "label": "Work",
+            "identity": WORK, "status": CONNECTED, "bot_ids": bots, "confirm_bot_ids": [],
+            "imported": true,
+        })
+    );
+
+    // The bot of two accounts asks which, and then runs as that one alone.
+    assert_eq!(
+        engine.listed(assistant).await,
+        [
+            target("Gmail · Work", Some("required")),
+            target("Gmail · Private", Some("required")),
+        ]
+    );
+    let request = read(&private);
+    let pending = engine.spawn(assistant, &request);
+    let choice = engine.choice(assistant, "").await;
+    assert_eq!(engine.choose(&choice, &[&private.id]).await, 200);
+    pending.ended().await.expect("the selected account answers");
+    assert_eq!(composio.runs(), [ran(&private, &request)]);
+    assert_eq!(
+        engine.ask(assistant, &send(&work)).await,
+        Err(Fault::Conflict)
+    );
+    // Another bot has only its own, and no ID gives it more.
+    let issue = call(&team.id, "GITHUB_CREATE_AN_ISSUE", &json!({"title": "x"}));
+    engine.ask(ops, &issue).await.expect("runs unasked");
+    assert_eq!(composio.runs(), [ran(&team, &issue)]);
+    for foreign in [&work.id, &private.id, &theirs] {
+        let refused = engine.ask(ops, &call(foreign, READ, &json!({}))).await;
+        assert_eq!(refused, Err(Fault::Invalid), "{foreign}");
+    }
+
+    // Neither what a bot may read nor a result says whose they are, also
+    // when Composio repeats it.
+    let tools = json!({"op": "tools", "id": private.id});
+    let request = send(&private);
+    for note in [DANA_KEY, organization, project, user] {
+        composio.set_note(&format!("sent with {note}"));
+        for request in [&list, &tools, &request] {
+            let answer = engine.ask(assistant, request).await.expect("an answer");
+            let answer = answer.to_string();
+            for hidden in [note, private.connection.as_str()] {
+                assert!(!answer.contains(hidden), "{answer}");
+            }
+        }
+        assert_eq!(composio.runs(), [ran(&private, &request)]);
+    }
+    composio.set_note("");
+
+    // A sign-in made here is Dana's own there too, and is croffle's to
+    // delete, unlike those that were there before.
+    let apps = json!({"op": "apps", "profile_id": acme, "search": ""});
+    assert_eq!(engine.change(apps).await["apps"][0]["slug"], "gmail");
+    let helper = engine.bot("Helper").await;
+    let bots = json!([helper.bot]);
+    let new = "new@work.example";
+    let own = engine.connect(&acme, new, "New", bots).await;
+    let owner = (project.to_owned(), user.to_owned());
+    assert_eq!(composio.owner(&own.connection), owner);
+    engine.ask(helper, &send(&own)).await.expect("runs unasked");
+    assert_eq!(composio.runs(), [ran(&own, &send(&own))]);
+    let used = |connection: &str| (connection.to_owned(), Some("added"));
+    assert_eq!(
+        reasons(&engine.existing(&acme).await),
+        [
+            used(&own.connection),
+            (expired, Some("expired")),
+            used(&team.connection),
+            used(&private.connection),
+            used(&work.connection),
+        ]
+    );
+    let revoke = |id: &str| json!({"op": "disconnect", "id": id, "revoke": true});
+    let gone = json!({"revoked": false, "deleted": true});
+    assert_eq!(engine.change(revoke(&own.id)).await, gone);
+    assert_eq!(engine.account(&own.id).await, Value::Null);
+    assert_eq!(engine.refused(revoke(&work.id)).await, 409);
+    assert_eq!(composio.held(), held);
+
+    assert_eq!(composio.users(project), [user], "every session is Dana's");
+    engine.closed().await;
+    engine.assert_unanswered(&OWNERS);
+    engine.assert_unanswered(&SCOPES);
+    engine
+        .assert_secret_free(&self::home(), &KEYS, &[project])
+        .await;
+    engine.finish().await;
+}
+
+#[tokio::test]
+async fn a_persons_key_is_replaced_only_by_one_of_the_same_person() {
+    isolated(
+        "a_persons_key_is_replaced_only_by_one_of_the_same_person",
+        person_keys(),
+    )
+    .await;
+}
+
+async fn person_keys() {
+    let engine = Engine::start().await;
+    engine.accept(HOME_KEY, "home");
+    engine.admit(DANA_KEY, &DANA);
+    engine.admit(MINJI_KEY, &[MINJI_AT_ACME]);
+    let assistant = engine.bot("Assistant").await;
+    let composio = &engine.composio;
+    let Membership { project, user, .. } = DANA_AT_ACME;
+    // Minji could use the shared one as well.
+    let team = composio.hold(project, user, "github", "acme-bot");
+    composio.update(&team, |team| team.shared = true);
+    let acme = DANA_AT_ACME.organization;
+    let acme = engine.add_personal("Acme", DANA_KEY, acme).await;
+    let home = DANA_AT_HOME.organization;
+    let home = engine.add_personal("Home", DANA_KEY, home).await;
+    let developer = engine.add_profile("Project", HOME_KEY).await;
+    let [offered] = engine.existing(&acme).await.try_into().expect("one");
+    let team = import(&acme, &offered, "Team", json!([assistant.bot]));
+    let team = engine.reuse(team).await;
+    let issue = call(&team.id, "GITHUB_CREATE_AN_ISSUE", &json!({"title": "x"}));
+    let replace = |id: &str, key: &str| json!({"op": "replace_key", "id": id, "api_key": key});
+
+    // What is stored for a profile is no key that a device could enter.
+    let profile = registry::profile(engine.pool(), &acme).await;
+    let stored = vault::read(&profile.expect("the profile")).expect("the stored credential");
+    let add = personal("Copy", &stored, None);
+    for op in [add, replace(&acme, &stored), replace(&developer, &stored)] {
+        assert_eq!(engine.refused(op).await, 400);
+    }
+    // Another person, also one of the same organization, is not Dana, with
+    // or without accounts; nor does a profile change its kind.
+    for profile in [&acme, &home] {
+        assert_eq!(engine.refused(replace(profile, MINJI_KEY)).await, 409);
+        assert_eq!(engine.refused(replace(profile, HOME_KEY)).await, 400);
+    }
+    assert_eq!(engine.refused(replace(&developer, DANA_KEY)).await, 400);
+    // Neither is Dana's own new key good without the organization.
+    engine.admit(NEW_DANA_KEY, &[DANA_AT_LAB]);
+    assert_eq!(engine.refused(replace(&acme, NEW_DANA_KEY)).await, 409);
+    composio.refuse(NEW_DANA_KEY);
+    assert_eq!(engine.refused(replace(&acme, NEW_DANA_KEY)).await, 400);
+    assert_eq!(sealed(), 3, "no refused key is left behind");
+    engine.ask(assistant, &issue).await.expect("the old key");
+    assert_eq!(composio.runs(), [ran(&team, &issue)]);
+
+    engine.admit(NEW_DANA_KEY, &DANA);
+    for profile in [&acme, &home] {
+        engine.change(replace(profile, NEW_DANA_KEY)).await;
+    }
+    composio.refuse(DANA_KEY);
+    assert_eq!(sealed(), 3, "the old keys are deleted");
+    engine.ask(assistant, &issue).await.expect("the new key");
+    assert_eq!(composio.runs(), [ran(&team, &issue)]);
+    assert!(engine.existing(&home).await.is_empty());
+
+    // A refused key is no revoked device, and marks no account.
+    composio.refuse(NEW_DANA_KEY);
+    let existing = json!({"op": "existing", "profile_id": acme});
+    assert_eq!(engine.refused(existing).await, 403);
+    assert!(engine.ask(assistant, &issue).await.is_err());
+    assert_eq!(engine.account(&team.id).await["status"], CONNECTED);
+    assert_eq!(composio.runs(), []);
+
+    assert_eq!(composio.users(project), [user]);
+    engine.assert_unanswered(&SCOPES);
+    engine
+        .assert_secret_free(&self::home(), &KEYS, &[DANA_AT_ACME.project])
+        .await;
     engine.finish().await;
 }
 

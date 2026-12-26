@@ -9,6 +9,9 @@
 //! provider, and generation, so a file opens only for the profile and
 //! generation it was written for, and never as an OAuth grant.
 //!
+//! What is sealed as the key of a personal profile is the key with the
+//! scope it was checked for, as [`provider`](super::provider) encodes them.
+//!
 //! A new or replaced key goes under a fresh generation: [`write()`] comes
 //! before the transaction that names the generation in
 //! `croffle.integration_profiles`, [`discard`] after it ended. A file left

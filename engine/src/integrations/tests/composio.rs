@@ -8,8 +8,14 @@
 //! A private connection works only in a session of its own user, a shared
 //! one in any session that pins it. As at Composio, connections are listed
 //! newest first in pages, shared ones only when asked for.
+//!
+//! A person's key opens, in each organization the person is a member of,
+//! the one project everybody there keeps their own connections in. It has
+//! to name both with every request, and reads the others' connections there
+//! too unless it asks for the person's own. Revoking is documented for
+//! projects' keys only, so a person's is refused it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::Router;
@@ -25,6 +31,8 @@ use crate::integrations::provider;
 const LINK: &str = "https://connect.composio.dev/link/";
 /// Most connections of one page, whatever limit is asked for.
 const CONNECTIONS_PAGE: usize = 3;
+/// Most organizations of one page, whatever limit is asked for.
+const ORGANIZATIONS_PAGE: usize = 2;
 
 /// A tool that ran.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +42,17 @@ pub(super) struct Run {
     pub(super) arguments: Value,
 }
 
+/// A person's place in one organization.
+#[derive(Clone, Copy)]
+pub(super) struct Membership {
+    pub(super) organization: &'static str,
+    pub(super) name: &'static str,
+    /// The project of the organization's people.
+    pub(super) project: &'static str,
+    /// The person's user there.
+    pub(super) user: &'static str,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Composio(Arc<Mutex<Cloud>>);
 
@@ -41,6 +60,12 @@ pub(super) struct Composio(Arc<Mutex<Cloud>>);
 struct Cloud {
     /// The project each accepted key opens.
     keys: HashMap<String, String>,
+    /// Where each accepted person's key is a member.
+    people: HashMap<String, Vec<Membership>>,
+    /// The organizations whose project was asked for, which creates it.
+    resolved: BTreeSet<&'static str>,
+    /// The project and user of every session opened so far.
+    users: BTreeSet<(String, String)>,
     /// Oldest first.
     connections: Vec<Connection>,
     sessions: HashMap<String, Session>,
@@ -65,6 +90,8 @@ pub(super) struct Connection {
     pub(super) identity: Option<String>,
     pub(super) alias: Option<String>,
     pub(super) disabled: bool,
+    /// Whether the app's sign-in configuration is disabled instead.
+    pub(super) config_disabled: bool,
     pub(super) shared: bool,
     /// Whether answers name its user, which Composio no longer promises.
     pub(super) names_user: bool,
@@ -75,6 +102,19 @@ impl Connection {
     fn serves(&self, project: &str, user: &str) -> bool {
         self.project == project && (self.shared || self.user == user)
     }
+}
+
+/// The credentials and scope a request names in its headers.
+#[derive(Clone, Copy)]
+struct Caller<'a> {
+    /// `x-api-key`.
+    project_key: Option<&'a str>,
+    /// `x-user-api-key`.
+    user_key: Option<&'a str>,
+    /// `x-org-id`.
+    organization: Option<&'a str>,
+    /// `x-project-id`.
+    project: Option<&'a str>,
 }
 
 struct Session {
@@ -101,9 +141,49 @@ impl Composio {
         self.lock().keys.insert(key.to_owned(), project.to_owned());
     }
 
+    /// Makes `key` a person's at the mock served at `base`, with
+    /// `memberships`.
+    pub(super) fn admit(&self, key: &str, memberships: &[Membership], base: &str) {
+        provider::test_endpoint(key, base);
+        self.lock()
+            .people
+            .insert(key.to_owned(), memberships.to_vec());
+    }
+
     /// Refuses `key` from now on.
     pub(super) fn refuse(&self, key: &str) {
-        self.lock().keys.remove(key);
+        let mut cloud = self.lock();
+        cloud.keys.remove(key);
+        cloud.people.remove(key);
+    }
+
+    /// The organizations whose project was asked for so far.
+    pub(super) fn resolved(&self) -> Vec<&'static str> {
+        self.lock().resolved.iter().copied().collect()
+    }
+
+    /// Every user a session in `project` was opened for so far.
+    pub(super) fn users(&self, project: &str) -> Vec<String> {
+        let cloud = self.lock();
+        let users = cloud.users.iter().filter(|(of, _)| of == project);
+        users.map(|(_, user)| user.clone()).collect()
+    }
+
+    /// How many sessions that can run a tool are open.
+    pub(super) fn running(&self) -> usize {
+        let cloud = self.lock();
+        let sessions = cloud.sessions.values();
+        sessions.filter(|session| session.pinned.is_some()).count()
+    }
+
+    /// The project and user of the connection `id`.
+    pub(super) fn owner(&self, id: &str) -> (String, String) {
+        let cloud = self.lock();
+        let mut connections = cloud.connections.iter();
+        connections
+            .find(|connection| connection.id == id)
+            .map(|connection| (connection.project.clone(), connection.user.clone()))
+            .expect("a connection of the mock")
     }
 
     /// The connection the sign-in link `link` is for.
@@ -128,6 +208,7 @@ impl Composio {
             identity: Some(identity.to_owned()),
             alias: None,
             disabled: false,
+            config_disabled: false,
             shared: false,
             names_user: true,
         });
@@ -197,12 +278,15 @@ async fn serve(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let key = headers
-        .get("x-api-key")
-        .and_then(|key| key.to_str().ok())
-        .unwrap_or_default();
+    let named = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let caller = Caller {
+        project_key: named("x-api-key"),
+        user_key: named("x-user-api-key"),
+        organization: named("x-org-id"),
+        project: named("x-project-id"),
+    };
     let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let (status, answer) = composio.lock().answer(&method, &uri, key, &body);
+    let (status, answer) = composio.lock().answer(&method, &uri, caller, &body);
     let json = [(header::CONTENT_TYPE, "application/json")];
     (status, json, answer.to_string()).into_response()
 }
@@ -215,10 +299,34 @@ fn error(status: StatusCode) -> (StatusCode, Value) {
 fn catalog(app: &str) -> Vec<String> {
     let tools: &[&str] = match app {
         "gmail" => &["GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL"],
-        "github" => &["GITHUB_CREATE_AN_ISSUE"],
+        "github" => &["GITHUB_CREATE_AN_ISSUE", "GITHUB_LIST_PULL_REQUESTS"],
         _ => &[],
     };
     tools.iter().map(|&tool| tool.to_owned()).collect()
+}
+
+/// The public catalog's tools of the one app `query` names that have one of
+/// its words in their name; with schemas no session has.
+fn search(query: Option<&str>) -> Value {
+    let query: HashMap<String, String> =
+        url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+            .into_owned()
+            .collect();
+    let app = &query["toolkit_slug"];
+    let words = query["query"].to_ascii_uppercase();
+    let items: Vec<Value> = catalog(app)
+        .into_iter()
+        .filter(|tool| words.split(' ').any(|word| tool.contains(word)))
+        .map(|tool| {
+            json!({
+                "slug": tool,
+                "description": "From the catalog.",
+                "toolkit": { "slug": app },
+                "input_parameters": { "catalog": true },
+            })
+        })
+        .collect();
+    json!({ "items": items, "next_cursor": null })
 }
 
 impl Cloud {
@@ -231,7 +339,7 @@ impl Cloud {
         &mut self,
         method: &Method,
         uri: &Uri,
-        key: &str,
+        caller: Caller<'_>,
         body: &Value,
     ) -> (StatusCode, Value) {
         let path = uri.path().strip_prefix("/api/v3.1/").unwrap_or_default();
@@ -240,11 +348,32 @@ impl Cloud {
         if !matches!(route, ("DELETE", ["tool_router", ..])) {
             self.requests += 1;
         }
-        let Some(project) = self.keys.get(key).cloned() else {
+        match route {
+            ("GET", ["org", "list"]) => return self.organizations(caller, uri.query()),
+            ("POST", ["org", "consumer", "project", "resolve"]) => return self.resolve(caller),
+            _ => {}
+        }
+        let Some(project) = self.project(caller) else {
             return error(StatusCode::UNAUTHORIZED);
         };
         match route {
+            ("GET", ["toolkits"]) => {
+                let gmail = json!({
+                    "slug": "gmail",
+                    "name": "Gmail",
+                    "no_auth": false,
+                    "composio_managed_auth_schemes": ["OAUTH2"],
+                });
+                (
+                    StatusCode::OK,
+                    json!({ "items": [gmail], "next_cursor": null }),
+                )
+            }
+            ("GET", ["tools"]) => (StatusCode::OK, search(uri.query())),
             ("GET", ["connected_accounts"]) => self.connections(&project, uri.query()),
+            ("POST", ["connected_accounts", _, "revoke"]) if caller.user_key.is_some() => {
+                error(StatusCode::FORBIDDEN)
+            }
             ("POST", ["connected_accounts", id, "revoke"]) => match self.owned(&project, id) {
                 None => error(StatusCode::NOT_FOUND),
                 Some(_) if self.stuck => error(StatusCode::INTERNAL_SERVER_ERROR),
@@ -264,7 +393,8 @@ impl Cloud {
             },
             ("POST", ["tool_router", "session"]) => self.open(project, body),
             ("DELETE", ["tool_router", "session", id]) => {
-                self.sessions.remove(*id);
+                self.sessions
+                    .retain(|open, session| open != id || session.project != project);
                 (StatusCode::OK, json!({ "success": true }))
             }
             (_, ["tool_router", "session", id, action]) => {
@@ -284,6 +414,116 @@ impl Cloud {
             }
             _ => error(StatusCode::NOT_FOUND),
         }
+    }
+
+    /// The project `caller` may use: that of a project's key, which names
+    /// nothing else, or the one a person's key names with its organization.
+    fn project(&self, caller: Caller<'_>) -> Option<String> {
+        match caller {
+            Caller {
+                project_key: Some(key),
+                user_key: None,
+                organization: None,
+                project: None,
+            } => self.keys.get(key).cloned(),
+            Caller {
+                project_key: None,
+                user_key: Some(key),
+                organization: Some(organization),
+                project: Some(project),
+            } => {
+                let mut memberships = self.people.get(key)?.iter();
+                memberships
+                    .find(|at| at.organization == organization && at.project == project)
+                    .filter(|at| self.resolved.contains(at.organization))
+                    .map(|at| at.project.to_owned())
+            }
+            _ => None,
+        }
+    }
+
+    /// One page of the organizations of a person's key, which names none.
+    fn organizations(&self, caller: Caller<'_>, query: Option<&str>) -> (StatusCode, Value) {
+        let Caller {
+            project_key: None,
+            user_key: Some(key),
+            organization: None,
+            project: None,
+        } = caller
+        else {
+            return error(StatusCode::UNAUTHORIZED);
+        };
+        let Some(memberships) = self.people.get(key) else {
+            return error(StatusCode::UNAUTHORIZED);
+        };
+        let cursor = url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+            .find(|(name, _)| name == "cursor")
+            .map_or(Ok(0), |(_, cursor)| cursor.parse::<usize>());
+        let Ok(skipped) = cursor else {
+            return error(StatusCode::BAD_REQUEST);
+        };
+        let page: Vec<Value> = memberships
+            .iter()
+            .skip(skipped)
+            .take(ORGANIZATIONS_PAGE)
+            .map(|at| {
+                json!({
+                    "id": at.organization,
+                    "name": at.name,
+                    "created_at": "2026-01-01T00:00:00.000Z",
+                    "updated_at": "2026-01-01T00:00:00.000Z",
+                })
+            })
+            .collect();
+        let read = skipped + page.len();
+        let next = (read < memberships.len()).then(|| read.to_string());
+        let answer = json!({
+            "organizations": page,
+            "next_cursor": next,
+            "total_pages": memberships.len().div_ceil(ORGANIZATIONS_PAGE),
+            "current_page": skipped / ORGANIZATIONS_PAGE + 1,
+            "total_items": memberships.len(),
+        });
+        (StatusCode::OK, answer)
+    }
+
+    /// The project of the organization's people, created when there is none
+    /// yet, and who the caller is there.
+    fn resolve(&mut self, caller: Caller<'_>) -> (StatusCode, Value) {
+        let Caller {
+            project_key: None,
+            user_key: Some(key),
+            organization: Some(organization),
+            project: None,
+        } = caller
+        else {
+            return error(StatusCode::UNAUTHORIZED);
+        };
+        let Some(memberships) = self.people.get(key) else {
+            return error(StatusCode::UNAUTHORIZED);
+        };
+        let Some(at) = memberships
+            .iter()
+            .find(|at| at.organization == organization)
+        else {
+            return error(StatusCode::FORBIDDEN);
+        };
+        let answer = json!({
+            "project_id": "00000000-0000-4000-8000-000000000000",
+            "project_nano_id": at.project,
+            "project_name": "consumer",
+            "org_id": at.organization,
+            "project_type": "CONSUMER",
+            "config": {
+                "consumer_experience_enabled": true,
+                "enhanced_controls": false,
+                "enable_instant": true,
+            },
+            "consumer_user_id": at.user,
+            "user_id": "offline-mock-member",
+        });
+        self.resolved.insert(at.organization);
+        (StatusCode::OK, answer)
     }
 
     fn owned(&self, project: &str, id: &str) -> Option<usize> {
@@ -339,7 +579,7 @@ impl Cloud {
                     "word_id": null,
                     "alias": connection.alias,
                     "toolkit": { "slug": connection.app },
-                    "auth_config": { "is_disabled": false },
+                    "auth_config": { "is_disabled": connection.config_disabled },
                     "is_disabled": connection.disabled,
                     "status": connection.status,
                     "state": { "val": { "displayName": connection.identity } },
@@ -402,6 +642,7 @@ impl Cloud {
         if let Some(limit) = limit {
             config["tools"] = json!({ app.as_str(): { "enabled": limit } });
         }
+        self.users.insert((project.clone(), user.clone()));
         let id = format!("trs_{}", self.next());
         let answer = json!({ "session_id": id, "tool_router_tools": [], "config": config });
         let session = Session {
@@ -431,6 +672,7 @@ impl Cloud {
             identity: None,
             alias: body["alias"].as_str().map(str::to_owned),
             disabled: false,
+            config_disabled: false,
             shared: false,
             names_user: false,
         });
