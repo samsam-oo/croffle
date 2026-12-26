@@ -10,9 +10,32 @@
     <meta name="referrer" content="no-referrer" />
     <meta name="description" content="croffle: watch and talk to your bots." />
     <title>croffle</title>
+    <link rel="stylesheet" href="/src/boot.css" />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot">
+        <div class="boot-drag" data-tauri-drag-region aria-hidden="true"></div>
+        <div
+          class="boot-progress"
+          role="progressbar"
+          aria-label="Loading"
+        ></div>
+        <p class="boot-slow" role="status">
+          This is taking longer than usual. Check the connection to your engine,
+          or <a href="">reload</a>.
+        </p>
+      </div>
+    </div>
+    <div class="boot boot-problem" role="alert">
+      <div class="boot-drag" data-tauri-drag-region aria-hidden="true"></div>
+      <p class="boot-name">croffle could not be shown</p>
+      <p>
+        Something went wrong while loading. Check the connection to your engine,
+        then <a href="">reload</a>.
+      </p>
+    </div>
+    <script type="module" src="/src/boot.ts"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
