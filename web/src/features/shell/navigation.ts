@@ -54,6 +54,8 @@ const PREVIEW_HASH = "#design-preview-app";
 
 /** What a history entry holds here, beside anything others keep in it. */
 interface EntryState {
+  /** Only the mounted workspace knows this entry's neighbors. */
+  workspaceEntry?: string;
   /** The chat page under the settings; null where the path names it. */
   readonly backgroundChat?: unknown;
   /** An overlay for this workspace mount only, never part of a copied link. */
@@ -240,30 +242,196 @@ function currentChatPage(): ChatPage {
   return lastChatPage;
 }
 
-/** `pushState` and `replaceState` fire no event, so `navigate` calls these. */
-const listeners = new Set<() => void>();
+/**
+ * Notify the whole route store in one browser callback. Between separate
+ * popstate listeners React can commit the new route with the previous chat
+ * still selected, making the workspace replace the page we just reached.
+ */
+type RouteListener = (travel: boolean) => void;
+const listeners = new Set<RouteListener>();
 
 /** The browser itself animated the way to the open page, as a swipe does. */
 let browserMoved = false;
 
-function subscribe(onChange: () => void): () => void {
-  const onTravel = (event: PopStateEvent) => {
-    browserMoved = event.hasUAVisualTransition;
-    onChange();
-  };
+function subscribe(onChange: RouteListener): () => void {
+  if (listeners.size === 0) window.addEventListener("popstate", changed);
   listeners.add(onChange);
-  window.addEventListener("popstate", onTravel);
   return () => {
     listeners.delete(onChange);
-    window.removeEventListener("popstate", onTravel);
+    if (listeners.size === 0) window.removeEventListener("popstate", changed);
   };
 }
 
-function changed(): void {
-  browserMoved = false;
+/** `pushState` and `replaceState` fire no event, so `writePage` calls this. */
+function changed(event?: PopStateEvent): void {
+  browserMoved = event?.hasUAVisualTransition ?? false;
   for (const notify of listeners) {
-    notify();
+    notify(event !== undefined);
   }
+}
+
+interface Visit extends Route {
+  readonly key: string;
+  readonly profileId: number | null;
+}
+
+interface WorkspaceHistory {
+  readonly back: (() => void) | null;
+  readonly forward: (() => void) | null;
+  readonly recent: readonly (Visit & { readonly go: () => void })[];
+}
+
+const NO_HISTORY: WorkspaceHistory = { back: null, forward: null, recent: [] };
+
+/** An opaque marker, also available on an HTTP origin on the local network. */
+function historyMarker(): string {
+  return crypto.getRandomValues(new Uint32Array(4)).join("-");
+}
+
+/** The page on top, regardless of which chat or settings it covers. */
+function destination({ chat, settings, profileId }: Visit): string {
+  if (profileId !== null) return `profile:${String(profileId)}`;
+  return settings === null ? `chat:${chat ?? ""}` : `settings:${settings}`;
+}
+
+function isAppPage({ chat, settings }: Route): boolean {
+  return chat !== null || settings !== null || window.location.pathname === "/";
+}
+
+/** An unrelated address does not belong to us even if it copied the state. */
+function atVisit(page: Visit): boolean {
+  const route = currentRoute();
+  return (
+    isAppPage(route) &&
+    route.chat === page.chat &&
+    route.settings === page.settings
+  );
+}
+
+type RecordVisit = (
+  from: string | undefined,
+  visit: Visit,
+  push: boolean,
+) => void;
+
+let recordVisit: RecordVisit | null = null;
+
+/**
+ * Follow only contiguous entries written here. A fresh mount starts at the
+ * current app page, never at an earlier pairing or a page before a reload.
+ * Keep the pages in memory, not in history.state or browser storage.
+ */
+function trackWorkspace(update: (history: WorkspaceHistory) => void) {
+  const pages: Visit[] = [];
+  const route = currentRoute();
+  if (isAppPage(route)) {
+    const key = historyMarker();
+    const state = window.history.state as EntryState | null;
+    window.history.replaceState({ ...state, workspaceEntry: key }, "");
+    pages.push({ ...route, key, profileId: null });
+  }
+
+  let index = pages.length - 1;
+  let moving = false;
+
+  function publish() {
+    const here = pages[index];
+    if (here === undefined) {
+      update(NO_HISTORY);
+      return;
+    }
+    const go = (to: number, page: Visit) => () => {
+      // A second click before popstate could go past the first entry. A
+      // stale menu item must not travel on a new branch or after unmount.
+      const state = window.history.state as EntryState | null;
+      if (
+        moving ||
+        pages[index] !== here ||
+        pages[to] !== page ||
+        state?.workspaceEntry !== here.key ||
+        !atVisit(here)
+      ) {
+        return;
+      }
+      moving = true;
+      window.history.go(to - index);
+    };
+    const seen = new Set([destination(here)]);
+    const recent = [];
+    for (let i = pages.length - 1; i >= 0 && recent.length < 10; i--) {
+      const page = pages[i];
+      if (page === undefined) continue;
+      const name = destination(page);
+      if (seen.has(name)) continue;
+      seen.add(name);
+      recent.push({ ...page, go: go(i, page) });
+    }
+    const previous = pages[index - 1];
+    const next = pages[index + 1];
+    update({
+      back: previous === undefined ? null : go(index - 1, previous),
+      forward: next === undefined ? null : go(index + 1, next),
+      recent,
+    });
+  }
+
+  recordVisit = (from, visit, push) => {
+    if (pages[index]?.key !== from || index < 0) {
+      pages.length = 0;
+      index = 0;
+    } else if (push) {
+      index++;
+      pages.length = index;
+    }
+    pages[index] = visit;
+    // Browsers can discard the oldest entries as new ones are added.
+    const expired = pages.length - window.history.length;
+    if (expired > 0) {
+      pages.splice(0, expired);
+      index -= expired;
+    }
+    publish();
+  };
+
+  const unsubscribe = subscribe((travel) => {
+    if (!travel) return;
+    moving = false;
+    const state = window.history.state as EntryState | null;
+    index = pages.findIndex(
+      (page) => page.key === state?.workspaceEntry && atVisit(page),
+    );
+    if (index < 0) pages.length = 0;
+    publish();
+  });
+  return () => {
+    unsubscribe();
+    recordVisit = null;
+    pages.length = 0;
+  };
+}
+
+/** Mounted once with the workspace, including while its controls are hidden. */
+export function useWorkspaceHistory(): WorkspaceHistory {
+  const [history, update] = useState(NO_HISTORY);
+  useLayoutEffect(() => trackWorkspace(update), []);
+  return history;
+}
+
+/** One path for recording both address changes and same-address overlays. */
+function writePage(state: EntryState, push: boolean, url?: URL): void {
+  const from = state.workspaceEntry;
+  const key = recordVisit === null ? null : historyMarker();
+  if (key !== null) state.workspaceEntry = key;
+  if (push) window.history.pushState(state, "", url);
+  else window.history.replaceState(state, "", url);
+  if (key !== null) {
+    recordVisit?.(
+      from,
+      { ...currentRoute(), key, profileId: state.botProfile?.id ?? null },
+      push,
+    );
+  }
+  changed();
 }
 
 interface ProfileNavigation {
@@ -284,9 +452,7 @@ export function useProfileNavigation(
   bots: readonly Bot[],
   online: boolean,
 ): ProfileNavigation {
-  const [mount] = useState(() =>
-    crypto.getRandomValues(new Uint32Array(4)).join("-"),
-  );
+  const [mount] = useState(historyMarker);
   const selected = useSyncExternalStore(subscribe, () => {
     const profile = (window.history.state as EntryState | null)?.botProfile;
     return profile?.mount === mount ? profile.id : null;
@@ -301,8 +467,9 @@ export function useProfileNavigation(
       online,
       show(id) {
         const state = window.history.state as EntryState | null;
-        window.history.pushState({ ...state, botProfile: { mount, id } }, "");
-        changed();
+        const profile = state?.botProfile;
+        if (profile?.mount === mount && profile.id === id) return;
+        writePage({ ...state, botProfile: { mount, id } }, true);
       },
       close() {
         const profile = (window.history.state as EntryState | null)?.botProfile;
@@ -376,9 +543,7 @@ interface InboxDestination extends Pick<Item, "kind" | "target"> {
  * specific card to focus on Back and Forward only for this workspace mount.
  */
 export function useInboxNavigation() {
-  const [mount] = useState(() =>
-    crypto.getRandomValues(new Uint32Array(4)).join("-"),
-  );
+  const [mount] = useState(historyMarker);
   const destination = useSyncExternalStore(subscribe, () => {
     const inbox = (window.history.state as EntryState | null)?.inbox;
     return inbox?.mount === mount ? inbox : null;
@@ -453,10 +618,9 @@ export function messageUrl(sessionId: bigint, cursor: bigint): string {
  * sign-in, stays as it is.
  */
 function cleanAddress(): void {
-  const { chat, settings } = currentRoute();
-  if (chat === null && settings === null && window.location.pathname !== "/") {
-    return;
-  }
+  const route = currentRoute();
+  if (!isAppPage(route)) return;
+  const { chat, settings } = route;
   const url = new URL(window.location.href);
   url.search = settings === null && chat !== null ? splitPage(chat)[1] : "";
   const state = window.history.state as EntryState | null;
@@ -509,7 +673,10 @@ export function navigate(
   if (
     before[name] === value &&
     previous?.botProfile === undefined &&
-    inbox === undefined
+    (inbox === undefined ||
+      (previous?.inbox?.mount === inbox.mount &&
+        previous.inbox.kind === inbox.kind &&
+        previous.inbox.target === inbox.target))
   ) {
     cleanAddress();
     return;
@@ -526,17 +693,14 @@ export function navigate(
     ...previous,
     backgroundChat: settings === null ? null : chat,
   };
+  if (!isAppPage(before)) delete state.workspaceEntry;
   delete state.botProfile;
   if (name === "chat") {
     if (inbox === undefined) delete state.inbox;
     else state.inbox = inbox;
   }
-  if (mode === "push" && (name === "settings" || settings === null)) {
-    window.history.pushState(state, "", url);
-  } else {
-    window.history.replaceState(state, "", url);
-  }
-  changed();
+  const push = mode === "push" && (name === "settings" || settings === null);
+  writePage(state, push, url);
 }
 
 /** The element ID of the panel with the approvals of linked channels. */

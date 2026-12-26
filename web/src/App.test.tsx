@@ -218,6 +218,10 @@ function explorer() {
   return screen.getByRole("navigation", { name: "Chats" });
 }
 
+function chatSearch() {
+  return screen.getByRole("searchbox", { name: "Search chats" });
+}
+
 /** The row of the chat `title` with `owner`, its bots' names, lead first. */
 function chatRow(owner: string, title: string) {
   return within(explorer()).getByRole("button", {
@@ -751,7 +755,7 @@ describe("Friends", () => {
     render(<App />);
     const rail = within(explorer());
     await rail.findByRole("button", { name: /^Bo,/u });
-    await user.type(rail.getByRole("searchbox"), "@bo_here");
+    await user.type(chatSearch(), "@bo_here");
     const found = rail.getByRole("button", { name: /^Bo,/u });
     expect(found).not.toHaveAccessibleDescription(/unread/u);
     messages.push({
@@ -821,7 +825,7 @@ describe("Friends", () => {
     const rail = within(explorer());
     await rail.findByRole("button", { name: /^Bo,/u });
     await user.click(rail.getByRole("button", { name: "Weekly" }));
-    await user.type(rail.getByRole("searchbox"), "@bo_here");
+    await user.type(chatSearch(), "@bo_here");
     expect(badges.at(-1)).toEqual({ count: 0 });
 
     update({
@@ -1348,7 +1352,7 @@ describe("chat explorer", () => {
     expect(field()).toHaveValue("for plans tomorrow");
 
     // A refreshed tree keeps the open chat and its draft.
-    const search = within(explorer()).getByRole("searchbox");
+    const search = chatSearch();
     await user.click(search);
     update({
       tree: {
@@ -2277,11 +2281,6 @@ describe("HTTP tab notifications", () => {
 });
 
 describe("workspace shortcuts", () => {
-  /** The search over the list. */
-  function chatSearch() {
-    return within(explorer()).getByRole("searchbox", { name: "Search chats" });
-  }
-
   it("shows and opens Settings with Command+comma on a Mac", async () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)",
@@ -2319,10 +2318,15 @@ describe("workspace shortcuts", () => {
     expect(chatSearch()).toHaveFocus();
     await user.keyboard("plans");
     expect(chatSearch()).toHaveValue("plans");
+    expect(chatRow("Research", "Plans")).toBeInTheDocument();
+    expect(
+      within(explorer()).queryByRole("button", { name: /^General,/u }),
+    ).toBeNull();
 
     await user.click(messageField());
     await user.keyboard("{Control>}k{/Control}inbox");
     expect(chatSearch()).toHaveValue("inbox");
+    expect(chatRow("Inbox", "General")).toBeInTheDocument();
     expect(messageField()).toHaveValue("for later");
   });
 
@@ -2335,7 +2339,9 @@ describe("workspace shortcuts", () => {
     await user.type(messageField(), "for later");
     await user.keyboard("{Control>}k{/Control}");
     expect(window.location.pathname).toBe("/chats");
-    expect(chatSearch()).toHaveFocus();
+    expect(
+      within(explorer()).getByRole("searchbox", { name: "Search chats" }),
+    ).toHaveFocus();
     await user.click(chatRow("Research", "Plans"));
     expect(messageField()).toHaveValue("for later");
   });
@@ -3030,6 +3036,69 @@ describe("the page in the address", () => {
       await arrived;
     });
   }
+
+  it("goes back and forward between a chat and Inbox from the toolbar", async () => {
+    const user = userEvent.setup();
+    openAt("/chats/21");
+    const back = screen.getByRole("button", { name: "Go back" });
+    const forward = screen.getByRole("button", { name: "Go forward" });
+    expect(back).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "Open Inbox" }));
+    expect(address()).toBe("/chats/inbox");
+    await user.click(back);
+    await screen.findByRole("log", { name: "Conversation with Research" });
+    expect(openRows()).toEqual([chatRow("Research", "Plans")]);
+    expect(address()).toBe("/chats/21");
+    expect(back).toBeDisabled();
+
+    await user.click(forward);
+    expect(await screen.findByRole("heading", { name: "Inbox" })).toBeVisible();
+    expect(address()).toBe("/chats/inbox");
+    expect(forward).toBeDisabled();
+  });
+
+  it("jumps to a recent chat and drops the forward pages on a new branch", async () => {
+    const user = userEvent.setup();
+    openAt("/chats/21");
+    await user.click(screen.getByRole("button", { name: "Open Inbox" }));
+    await user.click(chatRow("Inbox", "General"));
+    expect(screen.getByRole("log")).toHaveAccessibleName(
+      "Conversation with Inbox",
+    );
+
+    const recent = screen.getByRole("button", { name: "Recent pages" });
+    const pages = () =>
+      within(screen.getByRole("group", { name: "Recent pages" }));
+    await user.click(recent);
+    expect(pages().getByRole("button", { name: "Inbox" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("group", { name: "Recent pages" })).toBeNull();
+    expect(recent).toHaveFocus();
+
+    await user.click(recent);
+    await user.click(pages().getByRole("button", { name: /Plans/u }));
+    await screen.findByRole("log", { name: "Conversation with Research" });
+    expect(openRows()).toEqual([chatRow("Research", "Plans")]);
+    expect(address()).toBe("/chats/21");
+    expect(screen.getByRole("button", { name: "Go back" })).toBeDisabled();
+    const forward = screen.getByRole("button", { name: "Go forward" });
+    expect(forward).toBeEnabled();
+
+    await user.click(chatRow("Research", "General"));
+    expect(address()).toBe("/chats/11");
+    expect(forward).toBeDisabled();
+    await user.click(recent);
+    expect(pages().queryByRole("button", { name: "Inbox" })).toBeNull();
+    expect(pages().getByRole("button", { name: /Plans/u })).toBeVisible();
+
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await waitFor(() => {
+      expect(openRows()).toEqual([chatRow("Research", "Plans")]);
+    });
+    expect(address()).toBe("/chats/21");
+  });
 
   it("opens Inbox on a phone, links one exact reply, and returns to Inbox after Back and reload", async () => {
     stubViewport(false);

@@ -9,6 +9,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Search,
   X,
 } from "lucide-react";
 import {
@@ -76,6 +77,7 @@ import { LiftedRow, TreeRow, type QuickEvent } from "./TreeRow";
 import { useCompactChats } from "./useCompactChats";
 import { useTreeDrag } from "./useTreeDrag";
 import { useUnread, useUnreadBadge } from "./useUnread";
+import { WorkspaceHistory } from "./WorkspaceHistory";
 
 /** How long a notice stays that leaves nothing to do. */
 const BRIEF_MS = 3000;
@@ -195,6 +197,7 @@ export function Roster({
   asking = NO_CHATS,
   selectedRef,
   searchRef,
+  navigationBar,
   onSelect,
   onNewChat,
   onCreateBot,
@@ -224,6 +227,8 @@ export function Roster({
   readonly selectedRef: Ref<HTMLButtonElement>;
   /** Receives the search field, for the shortcut that focuses it. */
   readonly searchRef: Ref<HTMLInputElement>;
+  /** Absent on narrow screens; null until the desktop bar has mounted. */
+  readonly navigationBar?: HTMLDivElement | null | undefined;
   readonly onSelect: (id: number, focusComposer?: boolean) => void;
   /** Opens the draft of a new chat. */
   readonly onNewChat: () => void;
@@ -803,6 +808,31 @@ export function Roster({
     />
   );
 
+  // In the rail, cover the last row of controls while dragging a first pin.
+  const pinDrop =
+    drag.draggingChat && results === null && pinned.length === 0 ? (
+      <div
+        className="
+          absolute -inset-x-1 -top-1 -bottom-2 flex bg-sidebar
+          motion-safe:animate-fade-in
+        "
+      >
+        <h3
+          {...drag.bindPin(true)}
+          className={cn(
+            `
+              flex flex-1 items-center rounded-t-md px-2 text-xs font-medium
+              transition-colors duration-100 ease-standard
+            `,
+            pinning ? "bg-muted text-foreground" : "text-muted-foreground",
+          )}
+        >
+          Pinned
+        </h3>
+        {pinDivider}
+      </div>
+    ) : null;
+
   return (
     <nav
       aria-label="Chats"
@@ -815,8 +845,8 @@ export function Roster({
       <div
         className="
           flex shrink-0 flex-col gap-2 px-3 titlebar-pt-1 pb-2
-          lg:titlebar-pt-4
-          sm:pointer-fine:titlebar-pt-4
+          lg:pt-3
+          sm:max-lg:pointer-fine:titlebar-pt-4
           sm:max-lg:pointer-coarse:phone-stage:flex-row
           sm:max-lg:pointer-coarse:phone-stage:flex-wrap
           sm:max-lg:pointer-coarse:phone-stage:items-center
@@ -909,14 +939,30 @@ export function Roster({
             onCreate={onCreateBot}
             disabled={!online}
           />
+          {navigationBar === undefined ? null : pinDrop}
         </div>
-        <div
-          className="
-            relative flex min-w-0 items-center gap-1
-            sm:max-lg:pointer-coarse:phone-stage:flex-1
-          "
+        <WorkspaceHistory
+          bar={navigationBar}
+          chats={explorer.chats}
+          threads={shared?.threads}
+          names={names}
         >
-          <div className="relative flex min-w-0 flex-1 items-center">
+          <div
+            className="
+              relative flex min-w-0 items-center
+              lg:flex-1
+              sm:max-lg:pointer-coarse:phone-stage:flex-1
+            "
+          >
+            {navigationBar === undefined ? null : (
+              <Search
+                aria-hidden="true"
+                className="
+                  pointer-events-none absolute left-3 size-5
+                  text-muted-foreground
+                "
+              />
+            )}
             <Input
               ref={searchRef}
               type="search"
@@ -931,10 +977,14 @@ export function Roster({
               }}
               // In the narrowest list the hint still clears the placeholder.
               className={cn(
+                navigationBar !== undefined &&
+                  "bg-sidebar-raised pl-10 shadow-sm",
                 query === "" &&
                   `
                     pr-12
+                    lg:pointer-none:pr-16
                     pointer-coarse:pr-3
+                    lg:pointer-fine:pr-16
                   `,
               )}
             />
@@ -944,40 +994,16 @@ export function Roster({
                 className="
                   pointer-events-none absolute right-2 font-sans text-xs
                   text-muted-foreground
+                  lg:right-4
                   pointer-coarse:hidden
                 "
               >
                 {shortcutLabel("searchChats")}
               </kbd>
             ) : null}
+            {navigationBar === undefined ? pinDrop : null}
           </div>
-          {/* Where the first chat is pinned: down to the list's edge, as
-              wide as its rows, and gone with the drag. */}
-          {drag.draggingChat && results === null && pinned.length === 0 ? (
-            <div
-              className="
-                absolute -inset-x-1 -top-1 -bottom-2 flex bg-sidebar
-                motion-safe:animate-fade-in
-              "
-            >
-              <h3
-                {...drag.bindPin(true)}
-                className={cn(
-                  `
-                    flex flex-1 items-center rounded-t-md px-2 text-xs
-                    font-medium transition-colors duration-100 ease-standard
-                  `,
-                  pinning
-                    ? "bg-muted text-foreground"
-                    : "text-muted-foreground",
-                )}
-              >
-                Pinned
-              </h3>
-              {pinDivider}
-            </div>
-          ) : null}
-        </div>
+        </WorkspaceHistory>
         {problem === null ? null : (
           <div
             className="

@@ -1499,12 +1499,16 @@ tied to a single bot: one node holds separate sessions for several bots.
   live viewer sizes the title opens a compact bot-and-browser dropdown under
   the title over the picture; the Computer/Browser source switch is
   unchanged. The chat-list actions are Organize, New folder, and Chat list
-  options, with full-width search. Organize requires a distinct second press
-  after the first expands its button.
+  options. Organize requires a distinct second press after the first
+  expands its button.
+- On wide screens, a toolbar above both the sidebar and the chat holds
+  Back, Forward, Recent pages, and "Search chats". Navigation stays within
+  the current workspace in this tab. On narrow screens, search stays in
+  the chat list (proposed [0182](docs/adr/0182-workspace-navigation.md)).
 - Compact Mode for the chat list (approved as a feature by the user,
   2026-12-22; storage, tree field, and counting drafted in the proposed
   [0103](docs/adr/0103-compact-mode-for-the-chat-list.md)): "Chat list
-   options", beside full-width search, holds one switch, "Compact Mode". On,
+  options" holds one switch, "Compact Mode". On,
   the default, keeps one line per chat; off shows larger avatars, the title
   and the latest message's time, and one line of that message. The line
   never shows a command's arguments, tool steps, approvals, or channel
