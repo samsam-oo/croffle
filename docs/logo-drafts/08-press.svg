@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+  <title>croffle — Press</title>
+  <g fill="currentColor" transform="translate(48 48) rotate(45)">
+    <path fill-rule="evenodd" d="
+      M-18 -33 H18 A15 15 0 0 1 33 -18 V18 A15 15 0 0 1 18 33
+      H-18 A15 15 0 0 1 -33 18 V-18 A15 15 0 0 1 -18 -33 Z
+      M-18 -22 H-10 A4 4 0 0 1 -6 -18 V-10 A4 4 0 0 1 -10 -6
+      H-18 A4 4 0 0 1 -22 -10 V-18 A4 4 0 0 1 -18 -22 Z
+      M10 -22 H18 A4 4 0 0 1 22 -18 V-10 A4 4 0 0 1 18 -6
+      H10 A4 4 0 0 1 6 -10 V-18 A4 4 0 0 1 10 -22 Z
+      M10 6 H18 A4 4 0 0 1 22 10 V18 A4 4 0 0 1 18 22
+      H10 A4 4 0 0 1 6 18 V10 A4 4 0 0 1 10 6 Z
+      M-18 6 H-10 A4 4 0 0 1 -6 10 V18 A4 4 0 0 1 -10 22
+      H-18 A4 4 0 0 1 -22 18 V10 A4 4 0 0 1 -18 6 Z"/>
+  </g>
+</svg>

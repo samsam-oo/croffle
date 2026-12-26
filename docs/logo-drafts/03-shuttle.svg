@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+  <title>croffle — Shuttle</title>
+  <g fill="currentColor" transform="matrix(.9 0 -.18 1 13.44 0)">
+    <path d="M6 14 80 88H60L6 34Z"/>
+    <path d="M16 8H36L51 23 41 33ZM63 55 73 45 90 62V82Z"/>
+    <path d="M11 73 24 60 36 72 23 85ZM42 42 74 10H86V22L54 54Z"/>
+  </g>
+</svg>

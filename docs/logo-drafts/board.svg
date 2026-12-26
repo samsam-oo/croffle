@@ -1,0 +1,174 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="740" viewBox="0 0 1200 740" font-family="Arial, Helvetica, sans-serif" color="#171B35" fill="#171B35">
+  <title>croffle — Mark studies</title>
+  <defs>
+    <g id="current" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round">
+      <path
+        transform="rotate(45 16 16)"
+        d="M3 11H16.25M25.75 11H29M3 21H6.25M15.75 21H29M11 3V6.25M11 15.75V29M21 3V16.25M21 25.75V29"
+      />
+    </g>
+    <g id="study-1"><g fill="currentColor" transform="translate(48 48) rotate(45)">
+    <path d="M-34.5-20.5H-1.5Q1-20.5 1-18V-9Q1-6.5-1.5-6.5H-34.5Q-39.5-6.5-39.5-11.5V-15.5Q-39.5-20.5-34.5-20.5Z
+             M28.5-20.5H34.5Q39.5-20.5 39.5-15.5V-11.5Q39.5-6.5 34.5-6.5H28.5Q26-6.5 26-9V-18Q26-20.5 28.5-20.5Z"/>
+    <path transform="rotate(90)" d="M-34.5-20.5H-1.5Q1-20.5 1-18V-9Q1-6.5-1.5-6.5H-34.5Q-39.5-6.5-39.5-11.5V-15.5Q-39.5-20.5-34.5-20.5Z
+             M28.5-20.5H34.5Q39.5-20.5 39.5-15.5V-11.5Q39.5-6.5 34.5-6.5H28.5Q26-6.5 26-9V-18Q26-20.5 28.5-20.5Z"/>
+    <path transform="rotate(180)" d="M-34.5-20.5H-1.5Q1-20.5 1-18V-9Q1-6.5-1.5-6.5H-34.5Q-39.5-6.5-39.5-11.5V-15.5Q-39.5-20.5-34.5-20.5Z
+             M28.5-20.5H34.5Q39.5-20.5 39.5-15.5V-11.5Q39.5-6.5 34.5-6.5H28.5Q26-6.5 26-9V-18Q26-20.5 28.5-20.5Z"/>
+    <path transform="rotate(270)" d="M-34.5-20.5H-1.5Q1-20.5 1-18V-9Q1-6.5-1.5-6.5H-34.5Q-39.5-6.5-39.5-11.5V-15.5Q-39.5-20.5-34.5-20.5Z
+             M28.5-20.5H34.5Q39.5-20.5 39.5-15.5V-11.5Q39.5-6.5 34.5-6.5H28.5Q26-6.5 26-9V-18Q26-20.5 28.5-20.5Z"/>
+  </g></g>
+    <g id="study-2"><g fill="currentColor" transform="translate(48 48) rotate(-45)">
+    <path d="M15-37.75A7 7 0 0 1 15-23.75H-10A9.5 9.5 0 0 0-19.5-14.25V-6.25A9.5 9.5 0 0 0-10 3.25H9Q12.5 3.25 12.5 6.75V13.75Q12.5 17.25 9 17.25H-10A23.5 23.5 0 0 1-33.5-6.25V-14.25A23.5 23.5 0 0 1-10-37.75Z"/>
+    <path transform="rotate(180)" d="M15-37.75A7 7 0 0 1 15-23.75H-10A9.5 9.5 0 0 0-19.5-14.25V-6.25A9.5 9.5 0 0 0-10 3.25H9Q12.5 3.25 12.5 6.75V13.75Q12.5 17.25 9 17.25H-10A23.5 23.5 0 0 1-33.5-6.25V-14.25A23.5 23.5 0 0 1-10-37.75Z"/>
+  </g></g>
+    <g id="study-3"><g fill="currentColor" transform="matrix(.9 0 -.18 1 13.44 0)">
+    <path d="M6 14 80 88H60L6 34Z"/>
+    <path d="M16 8H36L51 23 41 33ZM63 55 73 45 90 62V82Z"/>
+    <path d="M11 73 24 60 36 72 23 85ZM42 42 74 10H86V22L54 54Z"/>
+  </g></g>
+    <g id="study-4"><g fill="currentColor" transform="translate(48 48)">
+    <path d="M-12.5-11.5 0-24C1.5-25.5 3.25-25.75 4.5-27C6.75-29.25 4.5-32.5 0-32.5S-6.75-29.25-4.5-27L-11.5-20C-20.5-29-14-42 0-42S20.5-29 11.5-20L-4.75-3.75Z"/>
+    <path transform="rotate(90)" d="M-12.5-11.5 0-24C1.5-25.5 3.25-25.75 4.5-27C6.75-29.25 4.5-32.5 0-32.5S-6.75-29.25-4.5-27L-11.5-20C-20.5-29-14-42 0-42S20.5-29 11.5-20L-4.75-3.75Z"/>
+    <path transform="rotate(180)" d="M-12.5-11.5 0-24C1.5-25.5 3.25-25.75 4.5-27C6.75-29.25 4.5-32.5 0-32.5S-6.75-29.25-4.5-27L-11.5-20C-20.5-29-14-42 0-42S20.5-29 11.5-20L-4.75-3.75Z"/>
+    <path transform="rotate(270)" d="M-12.5-11.5 0-24C1.5-25.5 3.25-25.75 4.5-27C6.75-29.25 4.5-32.5 0-32.5S-6.75-29.25-4.5-27L-11.5-20C-20.5-29-14-42 0-42S20.5-29 11.5-20L-4.75-3.75Z"/>
+  </g></g>
+    <g id="study-5"><g fill="none" stroke="currentColor" stroke-width="13" transform="translate(48 48) rotate(45)">
+    <path d="M-3-15H27a15 15 0 0 1 0 30M15-3V27a15 15 0 0 1-30 0M3 15H-27a15 15 0 0 1 0-30M-15 3V-27a15 15 0 0 1 30 0"/>
+  </g></g>
+    <g id="study-6"><g fill="currentColor">
+    <path d="M39 13 Q51 1 63 13 L84 34 Q89 39 82 39 H66 Q63 39 61 37 L56 32 Q52 28 48 32 L25 55 C21.7 58.3 26.7 63.3 30 60 L38 52 L48 62 Q52 66 56 62 L59 59 Q61 57 64 57 H82 Q89 57 84 62 L63 83 Q51 95 39 83 L16 60 Q4 48 16 36 Z"/>
+  </g></g>
+    <g id="study-7"><g fill="none" stroke="currentColor" stroke-width="13" stroke-linecap="round">
+    <path d="M71 24 C57 10 39 10 25 24 L22 27 C10 39 10 57 22 69 L25 72 C39 86 57 86 71 72 L80 63"/>
+    <path d="M70 48 L59 37 C53 31 43 31 37 37 C31 43 31 53 37 59 C42 64 50 65 56 61"/>
+  </g></g>
+    <g id="study-8"><g fill="currentColor" transform="translate(48 48) rotate(45)">
+    <path fill-rule="evenodd" d="
+      M-18 -33 H18 A15 15 0 0 1 33 -18 V18 A15 15 0 0 1 18 33
+      H-18 A15 15 0 0 1 -33 18 V-18 A15 15 0 0 1 -18 -33 Z
+      M-18 -22 H-10 A4 4 0 0 1 -6 -18 V-10 A4 4 0 0 1 -10 -6
+      H-18 A4 4 0 0 1 -22 -10 V-18 A4 4 0 0 1 -18 -22 Z
+      M10 -22 H18 A4 4 0 0 1 22 -18 V-10 A4 4 0 0 1 18 -6
+      H10 A4 4 0 0 1 6 -10 V-18 A4 4 0 0 1 10 -22 Z
+      M10 6 H18 A4 4 0 0 1 22 10 V18 A4 4 0 0 1 18 22
+      H10 A4 4 0 0 1 6 18 V10 A4 4 0 0 1 10 6 Z
+      M-18 6 H-10 A4 4 0 0 1 -6 10 V18 A4 4 0 0 1 -10 22
+      H-18 A4 4 0 0 1 -22 18 V10 A4 4 0 0 1 -18 6 Z"/>
+  </g></g>
+    <g id="study-9"><g fill="currentColor" transform="translate(48 48) rotate(45)">
+    <rect x="-8" y="-8" width="16" height="16" rx="4"/>
+    <path d="
+      M-8 -18 V-32 A8 8 0 0 1 8 -32 V-18 Q8 -14 4 -14 H-4 Q-8 -14 -8 -18 Z
+      M18 -8 H32 A8 8 0 0 1 32 8 H18 Q14 8 14 4 V-4 Q14 -8 18 -8 Z
+      M8 18 V32 A8 8 0 0 1 -8 32 V18 Q-8 14 -4 14 H4 Q8 14 8 18 Z
+      M-18 8 H-32 A8 8 0 0 1 -32 -8 H-18 Q-14 -8 -14 -4 V4 Q-14 8 -18 8 Z"/>
+    <path d="
+      M-30 -26 Q-30 -30 -26 -30 H-24 A10 10 0 0 1 -14 -20 V-18 Q-14 -14 -18 -14 H-20 A10 10 0 0 1 -30 -24 Z
+      M26 -30 Q30 -30 30 -26 V-24 A10 10 0 0 1 20 -14 H18 Q14 -14 14 -18 V-20 A10 10 0 0 1 24 -30 Z
+      M30 26 Q30 30 26 30 H24 A10 10 0 0 1 14 20 V18 Q14 14 18 14 H20 A10 10 0 0 1 30 24 Z
+      M-26 30 Q-30 30 -30 26 V24 A10 10 0 0 1 -20 14 H-18 Q-14 14 -14 18 V20 A10 10 0 0 1 -24 30 Z"/>
+  </g></g>
+    <g id="study-10"><g fill="currentColor" transform="translate(48 48) rotate(45)">
+    <path fill-rule="evenodd" d="
+      M-25 -30 A8.5 8.5 0 0 1 -8 -30 V-28 Q-8 -25 -5 -25 H5 Q8 -25 8 -28 V-30
+      A8.5 8.5 0 0 1 25 -30 V-28 Q25 -25 28 -25 H30
+      A8.5 8.5 0 0 1 30 -8 H28 Q25 -8 25 -5 V5 Q25 8 28 8 H30
+      A8.5 8.5 0 0 1 30 25 H28 Q25 25 25 28 V30
+      A8.5 8.5 0 0 1 8 30 V28 Q8 25 5 25 H-5 Q-8 25 -8 28 V30
+      A8.5 8.5 0 0 1 -25 30 V28 Q-25 25 -28 25 H-30
+      A8.5 8.5 0 0 1 -30 8 H-28 Q-25 8 -25 5 V-5 Q-25 -8 -28 -8 H-30
+      A8.5 8.5 0 0 1 -30 -25 H-28 Q-25 -25 -25 -28 Z
+      M13.5 -16.5 C17.5 -19.5 19.5 -17.5 16.5 -13.5 C7.5 -1.5 7.5 1.5 16.5 13.5
+      C19.5 17.5 17.5 19.5 13.5 16.5 C1.5 7.5 -1.5 7.5 -13.5 16.5
+      C-17.5 19.5 -19.5 17.5 -16.5 13.5 C-7.5 1.5 -7.5 -1.5 -16.5 -13.5
+      C-19.5 -17.5 -17.5 -19.5 -13.5 -16.5 C-1.5 -7.5 1.5 -7.5 13.5 -16.5 Z"/>
+  </g></g>
+  </defs>
+  <rect width="1200" height="740" fill="#F9F9FC"/>
+  <text x="60" y="65" font-size="32" letter-spacing="-1" font-weight="bold">croffle</text>
+  <path d="M172 68L185 38" stroke="#A6AABE" stroke-width="2"/>
+  <text x="203" y="65" font-size="32" letter-spacing="-1">Mark studies</text>
+  <text x="1084" y="59" font-size="15" text-anchor="end" fill="#666C84">Current</text>
+  <use xlink:href="#current" transform="translate(1100 34) scale(1.25)"/>
+  <path d="M60 104.5H1140" stroke="#D9DBE5"/>
+  <g transform="translate(60 136)">
+    <text y="14" font-size="15" fill="#666C84">01</text>
+    <text x="32" y="14" font-size="17" font-weight="bold">Loom</text>
+    <use xlink:href="#study-1" transform="translate(20 36) scale(1.5)"/>
+    <rect y="200" width="184" height="48" rx="8" fill="#10142E"/>
+    <rect x="69" y="210" width="46" height="28" rx="14" fill="#454A70"/>
+    <use xlink:href="#study-1" color="#FFFFFF" transform="translate(83 215) scale(.1875)"/>
+  </g>
+  <g transform="translate(284 136)">
+    <text y="14" font-size="15" fill="#666C84">02</text>
+    <text x="32" y="14" font-size="17" font-weight="bold">Selvedge</text>
+    <use xlink:href="#study-2" transform="translate(20 36) scale(1.5)"/>
+    <rect y="200" width="184" height="48" rx="8" fill="#10142E"/>
+    <rect x="69" y="210" width="46" height="28" rx="14" fill="#454A70"/>
+    <use xlink:href="#study-2" color="#FFFFFF" transform="translate(83 215) scale(.1875)"/>
+  </g>
+  <g transform="translate(508 136)">
+    <text y="14" font-size="15" fill="#666C84">03</text>
+    <text x="32" y="14" font-size="17" font-weight="bold">Shuttle</text>
+    <use xlink:href="#study-3" transform="translate(20 36) scale(1.5)"/>
+    <rect y="200" width="184" height="48" rx="8" fill="#10142E"/>
+    <rect x="69" y="210" width="46" height="28" rx="14" fill="#454A70"/>
+    <use xlink:href="#study-3" color="#FFFFFF" transform="translate(83 215) scale(.1875)"/>
+  </g>
+  <g transform="translate(732 136)">
+    <text y="14" font-size="15" fill="#666C84">04</text>
+    <text x="32" y="14" font-size="17" font-weight="bold">Clover</text>
+    <use xlink:href="#study-4" transform="translate(20 36) scale(1.5)"/>
+    <rect y="200" width="184" height="48" rx="8" fill="#10142E"/>
+    <rect x="69" y="210" width="46" height="28" rx="14" fill="#454A70"/>
+    <use xlink:href="#study-4" color="#FFFFFF" transform="translate(83 215) scale(.1875)"/>
+  </g>
+  <g transform="translate(956 136)">
+    <text y="14" font-size="15" fill="#666C84">05</text>
+    <text x="32" y="14" font-size="17" font-weight="bold">Link</text>
+    <use xlink:href="#study-5" transform="translate(20 36) scale(1.5)"/>
+    <rect y="200" width="184" height="48" rx="8" fill="#10142E"/>
+    <rect x="69" y="210" width="46" height="28" rx="14" fill="#454A70"/>
+    <use xlink:href="#study-5" color="#FFFFFF" transform="translate(83 215) scale(.1875)"/>
+  </g>
+  <g transform="translate(60 436)">
+    <text y="14" font-size="15" fill="#666C84">06</text>
+    <text x="32" y="14" font-size="17" font-weight="bold">Fold</text>
+    <use xlink:href="#study-6" transform="translate(20 36) scale(1.5)"/>
+    <rect y="200" width="184" height="48" rx="8" fill="#10142E"/>
+    <rect x="69" y="210" width="46" height="28" rx="14" fill="#454A70"/>
+    <use xlink:href="#study-6" color="#FFFFFF" transform="translate(83 215) scale(.1875)"/>
+  </g>
+  <g transform="translate(284 436)">
+    <text y="14" font-size="15" fill="#666C84">07</text>
+    <text x="32" y="14" font-size="17" font-weight="bold">Echo</text>
+    <use xlink:href="#study-7" transform="translate(20 36) scale(1.5)"/>
+    <rect y="200" width="184" height="48" rx="8" fill="#10142E"/>
+    <rect x="69" y="210" width="46" height="28" rx="14" fill="#454A70"/>
+    <use xlink:href="#study-7" color="#FFFFFF" transform="translate(83 215) scale(.1875)"/>
+  </g>
+  <g transform="translate(508 436)">
+    <text y="14" font-size="15" fill="#666C84">08</text>
+    <text x="32" y="14" font-size="17" font-weight="bold">Press</text>
+    <use xlink:href="#study-8" transform="translate(20 36) scale(1.5)"/>
+    <rect y="200" width="184" height="48" rx="8" fill="#10142E"/>
+    <rect x="69" y="210" width="46" height="28" rx="14" fill="#454A70"/>
+    <use xlink:href="#study-8" color="#FFFFFF" transform="translate(83 215) scale(.1875)"/>
+  </g>
+  <g transform="translate(732 436)">
+    <text y="14" font-size="15" fill="#666C84">09</text>
+    <text x="32" y="14" font-size="17" font-weight="bold">Bloom</text>
+    <use xlink:href="#study-9" transform="translate(20 36) scale(1.5)"/>
+    <rect y="200" width="184" height="48" rx="8" fill="#10142E"/>
+    <rect x="69" y="210" width="46" height="28" rx="14" fill="#454A70"/>
+    <use xlink:href="#study-9" color="#FFFFFF" transform="translate(83 215) scale(.1875)"/>
+  </g>
+  <g transform="translate(956 436)">
+    <text y="14" font-size="15" fill="#666C84">10</text>
+    <text x="32" y="14" font-size="17" font-weight="bold">Spark</text>
+    <use xlink:href="#study-10" transform="translate(20 36) scale(1.5)"/>
+    <rect y="200" width="184" height="48" rx="8" fill="#10142E"/>
+    <rect x="69" y="210" width="46" height="28" rx="14" fill="#454A70"/>
+    <use xlink:href="#study-10" color="#FFFFFF" transform="translate(83 215) scale(.1875)"/>
+  </g>
+</svg>
