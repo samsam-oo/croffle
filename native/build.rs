@@ -20,9 +20,10 @@ fn main() {
             "connect_server",
             "show_server_setup",
             "server_ready",
-            "notification_key",
-            "notification_open",
         ]);
+    }
+    if matches!(os.as_str(), "ios" | "macos" | "android") {
+        commands.extend(["notification_key", "notification_open"]);
     }
     if matches!(os.as_str(), "macos" | "windows") {
         commands.extend([
@@ -38,6 +39,8 @@ fn main() {
     }
     if ios {
         commands.extend(["ios_theme", "ios_haptic", "ios_notifications"]);
+    } else if os == "android" {
+        commands.push("android_notifications");
     } else if os == "macos" {
         commands.extend([
             "macos_notifications",

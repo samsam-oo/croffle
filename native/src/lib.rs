@@ -11,9 +11,9 @@
 //! two that drag and zoom the window, one that presents a local alert, and
 //! one that shows and helps to allow what the screen needs,
 //! on iOS two that match the window to the page's theme and play a haptic,
-//! and on both Apple platforms commands for registration, sharing a preview
-//! key with the engine, and taking a notification tap or a response typed in
-//! a notification.
+//! and on Apple platforms and Android commands for registration, sharing a
+//! preview key with the engine, and taking a notification tap or, on Mac,
+//! a response typed in a notification.
 //! All require the main window showing the engine origin.
 //!
 //! On macOS and Windows the app stays in the menu bar or tray, and the page
@@ -25,6 +25,8 @@
 //! inside the app, by its address or a pairing link. Only that page can name
 //! an engine, and it has no other command; see [`shell`].
 
+#[cfg(target_os = "android")]
+mod android;
 pub mod composio;
 #[cfg(any(target_os = "macos", windows, test))]
 mod desktop;
@@ -62,10 +64,12 @@ use keystore::KeyError;
 use origin::{DEFAULT_ORIGIN, EngineOrigin, OriginError};
 use shell::{Session, Shell};
 
+#[cfg(target_os = "android")]
+type NativeNotifications = notifications::Notifications<android::AndroidPlugin>;
 #[cfg(target_os = "ios")]
-type AppleNotifications = notifications::Notifications<ios::IosPlugin>;
+type NativeNotifications = notifications::Notifications<ios::IosPlugin>;
 #[cfg(target_os = "macos")]
-type AppleNotifications = notifications::Notifications<macos::MacPlugin>;
+type NativeNotifications = notifications::Notifications<macos::MacPlugin>;
 
 /// Label of the main window and its webview that shows the engine.
 pub const MAIN: &str = "main";
@@ -78,9 +82,8 @@ pub const ORIGIN_VAR: &str = "CROFFLE_ENGINE_ORIGIN";
 /// The build-time value of [`ORIGIN_VAR`].
 const BUILT_ORIGIN: Option<&str> = option_env!("CROFFLE_ENGINE_ORIGIN");
 
-/// The shell's own commands on every platform. Some allow the engine page
-/// more: `SERVER_PERMISSIONS`, `WINDOW_PERMISSIONS`, `MACOS_PERMISSIONS`,
-/// `IOS_PERMISSIONS`, `desktop::PERMISSIONS`, and `preferences::PERMISSIONS`.
+/// Commands granted to the engine page on every platform. See
+/// [`engine_capability`] for platform-specific permissions.
 const COMMANDS: [&str; 6] = [
     "load_key",
     "save_key",
@@ -92,12 +95,10 @@ const COMMANDS: [&str; 6] = [
 
 /// Shared by both Apple apps. No command accepts a server address.
 #[cfg(target_vendor = "apple")]
-const SERVER_PERMISSIONS: [&str; 4] = [
-    "allow-show-server-setup",
-    "allow-server-ready",
-    "allow-notification-key",
-    "allow-notification-open",
-];
+const SERVER_PERMISSIONS: [&str; 2] = ["allow-show-server-setup", "allow-server-ready"];
+
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
+const NOTIFICATION_PERMISSIONS: [&str; 2] = ["allow-notification-key", "allow-notification-open"];
 
 /// The permissions of the launcher.
 #[cfg(target_vendor = "apple")]
@@ -129,7 +130,7 @@ const IOS_PERMISSIONS: [&str; 3] = [
 ];
 
 /// Marks the page as shown in an app that has `mcp_sign_in`. Runs like the
-/// macOS marker. Not on Android, where no device key can be stored.
+/// macOS marker. Android sets it together with its platform marker.
 #[cfg(not(target_os = "android"))]
 const MCP_MARKER: &str = "document.documentElement.dataset.croffleMcp = 'true';";
 
@@ -343,6 +344,14 @@ async fn save_key(
     #[cfg(any(target_os = "macos", windows, test))]
     let saving = desktop::change_key(&_app, saving);
     let saved = saving.await;
+    #[cfg(target_os = "android")]
+    if saved.is_ok() {
+        // A replacement pairing must opt in for itself.
+        let _ = _app
+            .state::<NativeNotifications>()
+            .unpair(&caller.0.engine().origin)
+            .await;
+    }
     #[cfg(target_vendor = "apple")]
     if saved.is_ok() && _app.state::<Arc<Shell>>().settle(&caller.0, true) {
         // The key counts, also when the address cannot be written.
@@ -366,8 +375,13 @@ async fn clear_key(
         // Not from an engine that has not replaced the previous one.
         if caller.0.settled().await {
             // Do not let a failure in the shared store keep a device paired.
-            let _ = _app.state::<AppleNotifications>().disconnect().await;
+            let _ = _app.state::<NativeNotifications>().disconnect().await;
         }
+        #[cfg(target_os = "android")]
+        let _ = _app
+            .state::<NativeNotifications>()
+            .unpair(&engine.origin)
+            .await;
         blocking(move || engine.keys.clear()).await?;
         #[cfg(any(target_os = "macos", windows, test))]
         desktop::forget(&_app, &caller.0).await?;
@@ -524,21 +538,24 @@ async fn server_ready(
 /// next start connects to, and ends the notifications of an earlier one.
 #[cfg(target_vendor = "apple")]
 fn keep(app: &AppHandle, session: &Session) -> Result<(), &'static str> {
-    // Not awaited: it may wait for the gateway.
-    tauri::async_runtime::spawn({
-        let (app, session) = (app.clone(), session.clone());
-        async move {
-            let notifications = app.state::<AppleNotifications>();
-            tokio::select! {
-                biased;
-                () = session.closed() => {}
-                () = notifications.adopt(&session.engine().origin) => {}
-            }
-        }
-    });
+    adopt(app, session);
     let dir = config_dir(app).map_err(|_| UNAVAILABLE)?;
     app.state::<Arc<Shell>>()
         .remember(session, |origin| server::save(&dir, origin))
+}
+
+/// Not awaited: retrying a pending revocation may wait for the gateway.
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
+fn adopt(app: &AppHandle, session: &Session) {
+    let (app, session) = (app.clone(), session.clone());
+    tauri::async_runtime::spawn(async move {
+        let notifications = app.state::<NativeNotifications>();
+        tokio::select! {
+            biased;
+            () = session.closed() => {}
+            () = notifications.adopt(&session.engine().origin) => {}
+        }
+    });
 }
 
 /// Where the saved server and the page's preferences are. A Mac signed for
@@ -643,26 +660,37 @@ async fn ios_haptic(
     plugin.haptic(&kind).await.map_err(|_| UNAVAILABLE)
 }
 
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn android_notifications(
+    caller: EngineCaller,
+    notifications: State<'_, NativeNotifications>,
+    action: notifications::Action,
+    gateway: String,
+) -> Result<notifications::Settings, &'static str> {
+    native_notifications(caller, &notifications, action, &gateway).await
+}
+
 #[cfg(target_os = "ios")]
 #[tauri::command]
 async fn ios_notifications(
     caller: EngineCaller,
-    notifications: State<'_, AppleNotifications>,
+    notifications: State<'_, NativeNotifications>,
     action: notifications::Action,
     gateway: String,
 ) -> Result<notifications::Settings, &'static str> {
-    apple_notifications(caller, &notifications, action, &gateway).await
+    native_notifications(caller, &notifications, action, &gateway).await
 }
 
 #[cfg(target_os = "macos")]
 #[tauri::command]
 async fn macos_notifications(
     caller: EngineCaller,
-    notifications: State<'_, AppleNotifications>,
+    notifications: State<'_, NativeNotifications>,
     action: notifications::Action,
     gateway: String,
 ) -> Result<notifications::Settings, &'static str> {
-    apple_notifications(caller, &notifications, action, &gateway).await
+    native_notifications(caller, &notifications, action, &gateway).await
 }
 
 /// All arguments of `macos_notify` together. Anything malformed rejects the
@@ -687,19 +715,19 @@ impl<'de, R: Runtime> CommandArg<'de, R> for LiveAlert {
 #[tauri::command]
 async fn macos_notify(
     caller: EngineCaller,
-    notifications: State<'_, AppleNotifications>,
+    notifications: State<'_, NativeNotifications>,
     alert: LiveAlert,
 ) -> Result<(), &'static str> {
     let work = notifications.notify(&caller.0.engine().origin, alert.0);
     while_open(&caller, work).await
 }
 
-/// The extension key goes only to the active engine, never the launcher.
-#[cfg(target_vendor = "apple")]
+/// The preview key goes only to the active engine, never the launcher.
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
 #[tauri::command]
 async fn notification_key(
     caller: EngineCaller,
-    notifications: State<'_, AppleNotifications>,
+    notifications: State<'_, NativeNotifications>,
     binding: String,
 ) -> Result<Option<String>, &'static str> {
     let work = notifications.preview_key(&caller.0.engine().origin, &binding, now());
@@ -708,17 +736,17 @@ async fn notification_key(
 
 /// Takes the oldest pending tap or typed response once. A warm wake signal
 /// itself contains no data.
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
 #[tauri::command]
 async fn notification_open(
     caller: EngineCaller,
-    notifications: State<'_, AppleNotifications>,
+    notifications: State<'_, NativeNotifications>,
 ) -> Result<Option<notifications::Open>, &'static str> {
     let work = notifications.take_open(&caller.0.engine().origin);
     while_open(&caller, work).await
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
 fn now() -> u64 {
     // A clock before 1970 only makes a registration look old.
     std::time::UNIX_EPOCH
@@ -726,7 +754,7 @@ fn now() -> u64 {
         .map_or(0, |time| time.as_secs())
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
 async fn while_open<T>(
     caller: &EngineCaller,
     work: impl Future<Output = Result<T, notifications::Failure>>,
@@ -743,15 +771,15 @@ async fn while_open<T>(
 
 /// The previous server keeps its registration until this one takes its place.
 /// Never return a token to a session that was left.
-#[cfg(target_vendor = "apple")]
-async fn apple_notifications(
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
+async fn native_notifications(
     caller: EngineCaller,
-    notifications: &AppleNotifications,
+    notifications: &NativeNotifications,
     action: notifications::Action,
     gateway: &str,
 ) -> Result<notifications::Settings, &'static str> {
     let origin = &caller.0.engine().origin;
-    #[cfg(target_os = "ios")]
+    #[cfg(mobile)]
     let work = notifications.run(origin, action, gateway, now());
     #[cfg(target_os = "macos")]
     let work = notifications.run_mac(origin, action, gateway, now());
@@ -786,6 +814,12 @@ fn engine_capability(origin: &EngineOrigin) -> CapabilityBuilder {
         .map(|command| format!("allow-{}", command.replace('_', "-")))
         .into_iter()
         .fold(capability, CapabilityBuilder::permission);
+    #[cfg(any(target_vendor = "apple", target_os = "android"))]
+    let capability = NOTIFICATION_PERMISSIONS
+        .into_iter()
+        .fold(capability, CapabilityBuilder::permission);
+    #[cfg(target_os = "android")]
+    let capability = capability.permission("allow-android-notifications");
     #[cfg(target_vendor = "apple")]
     let capability = SERVER_PERMISSIONS
         .into_iter()
@@ -826,15 +860,22 @@ fn start() -> Result<(), String> {
     let runtime = runtime_origin()?;
     let invalid = |error: OriginError| format!("invalid {ORIGIN_VAR}: {error}");
     #[cfg(not(target_vendor = "apple"))]
-    let shell = Shell::fixed(configured_origin(runtime.as_deref()).map_err(invalid)?)
-        .ok_or_else(|| format!("invalid {ORIGIN_VAR}: not usable as an IPC origin"))?;
+    let shell = {
+        let origin = configured_origin(runtime.as_deref()).map_err(invalid)?;
+        #[cfg(target_os = "android")]
+        if origin.url().scheme() != "https" {
+            return Err(format!("{ORIGIN_VAR} must be an HTTPS origin on Android"));
+        }
+        Shell::fixed(origin)
+            .ok_or_else(|| format!("invalid {ORIGIN_VAR}: not usable as an IPC origin"))?
+    };
     #[cfg(target_vendor = "apple")]
     let parse = |text: &str| EngineOrigin::parse(text).map_err(invalid);
     #[cfg(target_vendor = "apple")]
     let chosen = runtime.as_deref().map(parse).transpose()?;
     #[cfg(target_vendor = "apple")]
     let hint = BUILT_ORIGIN.map(parse).transpose()?;
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", target_os = "android"))]
     let gateway =
         notifications::gateway_origin(option_env!("CROFFLE_GATEWAY_URL").filter(|v| !v.is_empty()))
             .map_err(|error| format!("invalid CROFFLE_GATEWAY_URL: {error}"))?;
@@ -850,6 +891,8 @@ fn start() -> Result<(), String> {
     // that creates the first webview, not necessarily after it exists.
     #[cfg(target_os = "ios")]
     let builder = builder.plugin(ios::init());
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android::init());
     let app = builder
         // Used from Rust only: the engine page gets none of the plugin's
         // commands, and links in the page are left alone.
@@ -873,10 +916,12 @@ fn start() -> Result<(), String> {
             show_server_setup,
             #[cfg(target_vendor = "apple")]
             server_ready,
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", target_os = "android"))]
             notification_key,
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", target_os = "android"))]
             notification_open,
+            #[cfg(target_os = "android")]
+            android_notifications,
             #[cfg(target_os = "ios")]
             ios_theme,
             #[cfg(target_os = "ios")]
@@ -929,6 +974,20 @@ fn start() -> Result<(), String> {
                 let phone = app.state::<ios::IosPlugin>().inner().clone();
                 app.manage(notifications::Notifications::new(phone, gateway));
             }
+            #[cfg(target_os = "android")]
+            {
+                let session = initial.as_ref().ok_or("missing Android engine")?;
+                let phone = app.state::<android::AndroidPlugin>().inner().clone();
+                #[cfg(not(test))]
+                session
+                    .engine()
+                    .keys
+                    .plugin
+                    .set(phone.clone())
+                    .map_err(|_| "Android key store already initialized")?;
+                app.manage(notifications::Notifications::new(phone, gateway));
+                adopt(app.handle(), session);
+            }
             let navigation = Arc::clone(&shell);
             let permissions = Arc::clone(&shell);
             app.manage(shell);
@@ -958,6 +1017,8 @@ fn start() -> Result<(), String> {
                 });
             #[cfg(not(target_os = "android"))]
             let window = window.initialization_script(MCP_MARKER);
+            #[cfg(target_os = "android")]
+            let window = window.initialization_script(android::MARKER);
             // iOS would make the window exactly this large instead of filling
             // the screen, leaving most of the page outside it.
             #[cfg(desktop)]

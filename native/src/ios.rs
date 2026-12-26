@@ -13,7 +13,8 @@ use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
 use tauri::{Manager, Wry};
 
 use crate::notifications::{
-    Environment, Failure, Open, Phone, PreviewKeyArgs, PushToken, Request, Response, credentials,
+    Environment, Failure, Open, Phone, Platform, PreviewKeyArgs, PushToken, Request, Response,
+    credentials,
 };
 
 tauri::ios_plugin_binding!(init_plugin_croffle_ios);
@@ -96,7 +97,11 @@ impl Phone for IosPlugin {
             .await
             .map_err(|_| Failure::Unavailable)?;
         match (answer.token, answer.environment) {
-            (Some(token), Some(environment)) => Ok(PushToken { token, environment }),
+            (Some(token), Some(environment)) => Ok(PushToken {
+                token,
+                environment,
+                platform: Platform::Apns,
+            }),
             _ => Err(Failure::Denied),
         }
     }
