@@ -46,6 +46,7 @@ import {
   PrivateRequests,
   usePeople,
 } from "../people/People";
+import type { PeopleApi } from "../people/types";
 import { loadPhoto } from "../profile/api";
 import { BotProfile } from "../profile/BotProfile";
 import { archiveIndex, isUnusedPrimary } from "../roster/explorer";
@@ -174,7 +175,7 @@ function EmptyConversation({
         No bots yet
       </h2>
       <p className="text-center text-sm text-muted-foreground">
-        Create a bot or add a friend in People to start a conversation.
+        Create a bot or open Friends to add someone.
       </p>
       <CreateBotDialog
         engineKey={engine.key}
@@ -249,7 +250,7 @@ export interface ActiveRoom {
 /**
  * The chat shown from `tree` (see `shownTree`): never one archived or under
  * an archived folder, nor one whose bot is unknown. A bot's own unused chat
- * can be opened explicitly from People, but is never a default. The selected
+ * can be opened explicitly, but is never a default. The selected
  * chat while it is among them, else the one with the latest activity; null
  * while the tree loads or when there is none.
  */
@@ -485,7 +486,11 @@ export function Workspace({
    * The app-wide actions at the foot of the rail, for the bot of the chat
    * shown, or the lead of the new chat in its place; undefined without one.
    */
-  readonly controls: (botId: number | undefined) => ReactNode;
+  readonly controls: (
+    botId: number | undefined,
+    people: PeopleApi | null,
+    membersNotice: ReactNode,
+  ) => ReactNode;
 }) {
   // The chat just created from here, which opens ready to write in.
   const [created, setCreated] = useState<number | null>(null);
@@ -766,27 +771,6 @@ export function Workspace({
     newBot.forget();
     navigate("chat", String(id));
   };
-  // A bot's own contact opens its most recent direct chat, never a group
-  // or an archived conversation. Without one, address a new draft to it.
-  const openBot = (id: number) => {
-    newBot.forget();
-    let latest: ChatRoom | undefined;
-    if (tree !== null) {
-      const { hiddenChat } = archiveIndex(tree.folders);
-      for (const chat of tree.chats) {
-        if (
-          chat.botId === id &&
-          chat.members.length === 0 &&
-          !hiddenChat(chat) &&
-          (latest === undefined || latest.activity < chat.activity)
-        ) {
-          latest = chat;
-        }
-      }
-    }
-    if (latest === undefined) chooseNew([id]);
-    else navigate("chat", String(latest.id));
-  };
 
   // What a bot may do here once this device's user approved it.
   const revealList = () => {
@@ -962,14 +946,15 @@ export function Workspace({
       ref={chatBack}
       variant="ghost"
       size="icon"
-      aria-label="Back to chats"
+      aria-label={people.back?.label ?? "Back to chats"}
       onClick={() => {
-        navigate("chat", "list");
+        if (people.back !== null) people.back.open();
+        else navigate("chat", "list");
       }}
-      className="
-        -ml-2 shrink-0 rounded-full
-        lg:hidden
-      "
+      className={cn(
+        "-ml-2 shrink-0 rounded-full",
+        people.back === null && "lg:hidden",
+      )}
     >
       <ChevronLeft aria-hidden="true" className="size-5" />
     </Button>
@@ -1078,7 +1063,11 @@ export function Workspace({
             "
           >
             {people.entry}
-            {controls(peoplePane ? undefined : composing ? lead?.id : bot?.id)}
+            {controls(
+              peoplePane ? undefined : composing ? lead?.id : bot?.id,
+              people.api,
+              people.membersNotice,
+            )}
           </div>
         </div>
         <main
@@ -1104,12 +1093,7 @@ export function Workspace({
               fades={arrival.motion === "fade"}
               framed={people.room !== null}
             >
-              <PeoplePane
-                people={people}
-                engine={engine}
-                navigation={back}
-                onBot={openBot}
-              />
+              <PeoplePane people={people} engine={engine} navigation={back} />
             </PaneContent>
           ) : composing ? (
             <PaneContent key="new" fades={arrival.motion === "fade"}>

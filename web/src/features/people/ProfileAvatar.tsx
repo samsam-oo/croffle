@@ -53,7 +53,7 @@ export function PersonRow({
   return (
     <Button
       variant="ghost"
-      className="-mx-2 gap-3 rounded-xl p-2 text-left text-foreground"
+      className="-mx-2 min-w-0 gap-3 rounded-xl p-2 text-left text-foreground"
       onClick={onClick}
     >
       <ProfileAvatar
@@ -71,15 +71,6 @@ export function PersonRow({
           >
             <PlainText text={person.name} strict />
           </bdi>
-          {profile ? (
-            <>
-              <Pencil
-                aria-hidden="true"
-                className="size-4 shrink-0 text-muted-foreground"
-              />
-              <span className="sr-only">Edit profile</span>
-            </>
-          ) : null}
         </span>
         <span className="truncate font-normal text-muted-foreground">
           @{person.username}
@@ -93,6 +84,12 @@ export function PersonRow({
           ) : null}
         </span>
       </span>
+      {profile ? (
+        <span className="flex shrink-0 items-center gap-1 text-muted-foreground">
+          <Pencil aria-hidden="true" className="size-4" />
+          Edit<span className="sr-only"> profile</span>
+        </span>
+      ) : null}
       {children}
     </Button>
   );

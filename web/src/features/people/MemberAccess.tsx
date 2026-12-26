@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "../../ui";
 import { PersonHeading } from "./ProfileAvatar";
@@ -13,14 +13,15 @@ interface Choice {
 }
 
 /** Never show controls for a peer admin, the owner or yourself. */
+export function canManage(me: User, member: User): boolean {
+  return (
+    me.id !== member.id &&
+    member.role !== "owner" &&
+    (me.role === "owner" || (me.role === "admin" && member.role === "member"))
+  );
+}
+
 function choices(me: User, member: User): Choice[] {
-  if (
-    me.id === member.id ||
-    me.role === "member" ||
-    member.role === "owner" ||
-    (me.role === "admin" && member.role === "admin")
-  )
-    return [];
   const user = member.id;
   const admin = member.role === "admin";
   const options: Choice[] = [];
@@ -54,13 +55,22 @@ function choices(me: User, member: User): Choice[] {
 export function MemberAccess({
   api,
   member,
+  done,
 }: {
   readonly api: PeopleApi;
   readonly member: User;
+  readonly done: () => void;
 }) {
   const [confirm, setConfirm] = useState("");
   const options = choices(api.accounts.me, member);
   const selected = options.find(({ label }) => label === confirm);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const previous = useRef<HTMLButtonElement>(null);
+  const [lastChoice, setLastChoice] = useState("");
+  useLayoutEffect(() => {
+    if (confirm !== "") cancel.current?.focus();
+    else previous.current?.focus();
+  }, [confirm]);
   return (
     <>
       <PersonHeading person={member} />
@@ -75,9 +85,11 @@ export function MemberAccess({
           {options.map(({ label }) => (
             <Button
               key={label}
+              ref={label === lastChoice ? previous : undefined}
               variant="secondary"
               disabled={api.busy}
               onClick={() => {
+                setLastChoice(label);
                 setConfirm(label);
               }}
             >
@@ -100,7 +112,9 @@ export function MemberAccess({
           ) : null}
           <div className="flex flex-wrap gap-2">
             <Button
+              ref={cancel}
               variant="secondary"
+              disabled={api.busy}
               onClick={() => {
                 setConfirm("");
               }}
@@ -111,10 +125,9 @@ export function MemberAccess({
               variant="destructive"
               disabled={api.busy}
               onClick={() => {
-                const close = () => {
+                api.account(selected.action).then(done, () => {
                   setConfirm("");
-                };
-                api.account(selected.action).then(close, close);
+                });
               }}
             >
               {selected.label}

@@ -172,7 +172,7 @@ function BotQuestions({
           ) : offered ? (
             <p className="text-sm wrap-anywhere text-muted-foreground">
               First share <PlainText text={botName} strict /> with your friend
-              in People. Their bot must also accept questions from bots.
+              in Friends. Their bot must also accept questions from bots.
             </p>
           ) : null}
           {target ? (

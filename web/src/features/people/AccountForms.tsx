@@ -1,10 +1,4 @@
-import {
-  Camera,
-  Copy,
-  ExternalLink,
-  Smartphone,
-  UserRoundCog,
-} from "lucide-react";
+import { Camera, Copy, Smartphone, UserRoundCog } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { Button, Checkbox, Input } from "../../ui";
@@ -54,39 +48,51 @@ function PairingLink({
   token,
   username,
   invite,
+  request,
   close,
 }: {
-  readonly token: string;
+  readonly token: string | null;
   readonly username: string;
   readonly invite: boolean;
+  readonly request: PeopleApi | null;
   readonly close: () => void;
 }) {
   const field = useRef<HTMLInputElement>(null);
-  const [notice, setNotice] = useState("");
-  const [expired, setExpired] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setExpired(true);
-    }, 5 * 60_000);
-    return () => {
-      window.clearTimeout(timer);
-    };
+    heading.current?.focus();
   }, []);
-  const url = `${window.location.origin}/#pair=${token}`;
+  const [notice, setNotice] = useState("");
+  const [sent, setSent] = useState(false);
+  const url = token === null ? "" : `${window.location.origin}/#pair=${token}`;
   const manual = () => {
     field.current?.select();
     setNotice("Copy the selected link manually.");
   };
   return (
     <div className="flex flex-col items-start gap-3 wrap-anywhere">
-      <h3 className="text-lg font-semibold">Pairing link for @{username}</h3>
-      {expired ? (
-        <p role="status">This link has expired. Create a new one if needed.</p>
+      <h3
+        ref={heading}
+        tabIndex={-1}
+        className="
+          text-lg font-semibold
+          focus:outline-none
+        "
+      >
+        {invite ? "Invite" : "Your pairing link"} for @{username}
+      </h3>
+      {token === null ? (
+        <p role="status">
+          This link has expired.{" "}
+          {invite
+            ? "If they haven’t signed in yet, use the same username and display name to invite them again."
+            : "Create a new one if needed."}
+        </p>
       ) : (
         <>
           <p>
             {invite
-              ? "Send privately. They should open it on their device or in a separate browser profile, not yours."
+              ? "Send this link privately. Whoever opens it first gets access to the new account. Have them open it on their device, not yours."
               : "Open only on your other device. Anyone with this link can access your account."}
           </p>
           <p className="text-sm text-muted-foreground">
@@ -103,33 +109,50 @@ function PairingLink({
               event.currentTarget.select();
             }}
           />
-          <div className="flex flex-wrap items-center gap-3">
-            <Button
-              onClick={() => {
-                if ("clipboard" in navigator) {
-                  navigator.clipboard.writeText(url).then(() => {
-                    setNotice("Link copied.");
-                  }, manual);
-                } else manual();
-              }}
-            >
-              <Copy aria-hidden="true" className="size-4" /> Copy link
-            </Button>
-            <a
-              href={url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-sm underline"
-            >
-              Open in new tab
-              <ExternalLink aria-hidden="true" className="size-4" />
-            </a>
-          </div>
+          <Button
+            onClick={() => {
+              if ("clipboard" in navigator) {
+                navigator.clipboard.writeText(url).then(() => {
+                  setNotice("Link copied.");
+                }, manual);
+              } else manual();
+            }}
+          >
+            <Copy aria-hidden="true" className="size-4" /> Copy link
+          </Button>
           <p role="status" className="text-sm text-muted-foreground">
             {notice}
           </p>
         </>
       )}
+      {request !== null ? (
+        sent ? (
+          <p role="status">Friend request sent to @{username}.</p>
+        ) : (
+          <>
+            <p className="text-sm text-muted-foreground">
+              Once they join, send a friend request. You can also do this later
+              from Add friend.
+            </p>
+            <Button
+              className="max-w-full whitespace-normal"
+              disabled={request.busy}
+              onClick={() => {
+                request.social({ op: "request", username }).then(
+                  () => {
+                    setSent(true);
+                  },
+                  () => {
+                    // The workspace announces the error. Keep the link for copying.
+                  },
+                );
+              }}
+            >
+              Send request to @{username}
+            </Button>
+          </>
+        )
+      ) : null}
       <Button variant="secondary" onClick={close}>
         Done
       </Button>
@@ -194,7 +217,17 @@ function SwitchAccount({
   );
 }
 
-type Mode = "profile" | "invite" | "request";
+type FormProps = {
+  readonly api: PeopleApi;
+  readonly done: () => void;
+  readonly offerRequest?: boolean;
+} & (
+  | {
+      readonly mode: "profile" | "invite" | "request";
+      readonly onPair: (input: string) => void;
+    }
+  | { readonly mode: "invite"; readonly onPair?: never }
+);
 
 /** A request finds an existing person; an invite creates a separate account. */
 export function AccountForm({
@@ -202,12 +235,8 @@ export function AccountForm({
   api,
   onPair,
   done,
-}: {
-  readonly mode: Mode;
-  readonly api: PeopleApi;
-  readonly onPair: (input: string) => void;
-  readonly done: () => void;
-}) {
+  offerRequest = false,
+}: FormProps) {
   const me = api.accounts.me;
   const editing = mode === "profile";
   const adding = mode === "request";
@@ -220,9 +249,18 @@ export function AccountForm({
   const [avatar, setAvatar] = useState(me.avatar);
   const [photo, setPhoto] = useState<"loading" | "invalid" | null>(null);
   const [link, setLink] = useState<{
-    token: string;
+    token: string | null;
     username: string;
   } | null>(null);
+  useEffect(() => {
+    if (!link?.token) return;
+    const timer = window.setTimeout(() => {
+      setLink({ username: link.username, token: null });
+    }, 5 * 60_000);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [link]);
   const [switching, setSwitching] = useState(false);
   const username = handle.trim().replace(/^@/, "").toLowerCase();
   const valid = /^[a-z0-9_]{3,32}$/.test(username);
@@ -281,13 +319,14 @@ export function AccountForm({
       <PairingLink
         {...link}
         invite={!editing}
+        request={mode === "invite" && offerRequest ? api : null}
         close={() => {
           if (editing) setLink(null);
           else done();
         }}
       />
     );
-  if (switching)
+  if (switching && onPair)
     return (
       <>
         <SwitchAccount username={me.username} onPair={onPair} />
@@ -372,8 +411,8 @@ export function AccountForm({
         ) : (
           <p className="text-muted-foreground">
             {adding
-              ? "Send a friend request to someone on this server."
-              : "Create a separate account on this server. They’ll sign in with a one-use link."}
+              ? "Enter the exact @username of someone who already has an account on this server."
+              : "Choose a username and display name for their new account. They’ll sign in with a one-use link. This won’t add them as a friend."}
           </p>
         )}
         {!adding ? (
@@ -478,7 +517,11 @@ export function AccountForm({
         ) : null}
       </form>
       {editing ? (
-        <div className="flex flex-wrap gap-2">
+        <div className="mt-4 flex flex-wrap gap-2">
+          <p className="w-full text-sm text-muted-foreground">
+            Pair only your own devices. Anyone with your pairing link gets
+            access to your account.
+          </p>
           <Button
             variant="secondary"
             disabled={busy}
