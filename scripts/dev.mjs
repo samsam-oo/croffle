@@ -3,14 +3,17 @@
 // Compose project croffle-hot). The engine container watches its sources,
 // rebuilds, and restarts the engine itself (scripts/dev-engine.mjs); a failed
 // build keeps the last good engine running. It is published only on
-// 127.0.0.1:3000. Ctrl-C (or SIGTERM, or a fatal error) stops the web server
-// and the engine container; the database keeps running.
+// 127.0.0.1:3000. The container of the bots' default browser is built and
+// started in the background; without it everything else still works. Ctrl-C
+// (or SIGTERM, or a fatal error) stops the web server and the engine and
+// browser containers; the database keeps running.
 //
 // `pnpm dev:pair [ORIGIN]`: prints a one-time device pairing link for the
 // development engine, on ORIGIN (default http://127.0.0.1:5173). With
 // `pnpm dev` running it runs the engine's CLI in that container; otherwise it
 // starts the database and builds and runs the CLI in a one-off container.
-// Either way it never retries, so each run creates at most one link.
+// Either way it never retries, so each run creates at most one link, and
+// never builds or starts the browser.
 //
 // Compose settings of the shell never apply: the project, env file, and
 // compose file are always passed explicitly, and COMPOSE_* variables and the
@@ -24,7 +27,8 @@
 // croffle-hot/ under $XDG_DATA_HOME (when absolute and existing) or
 // ~/.local/share, mode 0700: ai/ (the engine's AI accounts), ai.secrets/
 // (its generated encryption key, never read here), cache/ (Cargo home and
-// target directory), workspace/ (copies of the root Cargo.toml and
+// target directory, and in croffle-browser/ the socket between the engine
+// and the default browser), workspace/ (copies of the root Cargo.toml and
 // Cargo.lock, mounted with engine/, proto/, native/, and node/ as the
 // container's workspace), and dev.pid (the lock of the running `pnpm dev`).
 
@@ -65,12 +69,15 @@ const ENGINE_STOP_TIMEOUT_MS = 30_000;
 const DEV_HOME = devHome();
 const DB_STOP = `docker ${COMPOSE.join(' ')} stop`;
 const ENGINE_STOP = `docker ${COMPOSE.join(' ')} stop engine`;
+const BROWSER_BUILD = `docker ${COMPOSE.join(' ')} build browser`;
+const BROWSER_STOP = `docker ${COMPOSE.join(' ')} stop browser`;
 
 const children = new Set();
 let stopping = false;
 let forced = false;
 let web = null;
 let engine = null;
+let browser = null;
 let manifestWatcher = null;
 let debounce = null;
 let lockFile = null;
@@ -136,6 +143,35 @@ async function stopEngine() {
   if (result !== 0) log(`could not stop the engine container (${result}); stop it with: ${ENGINE_STOP}`);
 }
 
+// Builds and starts the default browser's container without holding up or
+// ending anything else. Quiet, because its build runs beside the engine's.
+function startBrowser() {
+  log("starting the bots' default browser in the background; its first image build takes several minutes");
+  browser = spawnGroup(
+    'docker',
+    [...COMPOSE, '--progress', 'quiet', 'up', '--detach', '--build', '--no-deps', 'browser'],
+    { env: composeEnv(), stdio: ['ignore', 'inherit', 'inherit'] },
+    'SIGINT',
+  );
+  browser.exited.then((result) => {
+    if (stopping) return;
+    if (result === 0) log("the bots' default browser is running");
+    else log(`the default browser did not start (${result}); the rest keeps running. Check its build with: ${BROWSER_BUILD}`);
+  });
+}
+
+// Cancels a start still under way, then stops the container, which runs
+// detached. Compose gives the browsers their stop grace period to save the
+// bots' profiles.
+async function stopBrowser() {
+  await stop(browser);
+  const result = await spawnGroup('docker', [...COMPOSE, 'stop', 'browser'], {
+    env: composeEnv(),
+    stdio: ['ignore', 'inherit', 'inherit'],
+  }).exited;
+  if (result !== 0) log(`could not stop the browser container (${result}); stop it with: ${BROWSER_STOP}`);
+}
+
 async function shutdown(code) {
   if (stopping) {
     // A second signal makes Compose kill the engine container at once; a
@@ -149,7 +185,8 @@ async function shutdown(code) {
   clearTimeout(debounce);
   manifestWatcher?.close();
   await Promise.all([
-    ...[...children].map((child) => (child === engine ? stopEngine() : stop(child))),
+    ...[...children].filter((child) => child !== browser).map((child) => (child === engine ? stopEngine() : stop(child))),
+    browser && stopBrowser(),
     web?.close().catch((error) => log(`web: ${error.message}`)),
   ]);
   process.exit(code);
@@ -193,7 +230,9 @@ function compose(...args) {
 }
 
 // Creates the private directories (mode 0700), changing the mode only where
-// it differs.
+// it differs. Only the browser's socket directory is open to every user,
+// with the sticky bit: the browser's container runs as another user than the
+// engine's, and the private directories above it keep everyone else out.
 async function prepareHome() {
   const home = DEV_HOME;
   const workspace = join(home, 'workspace');
@@ -202,10 +241,11 @@ async function prepareHome() {
     ...['ai', 'ai.secrets', 'cache'].map((dir) => join(home, dir)),
     workspace,
     ...MOUNTS.map((dir) => join(workspace, dir)),
-  ];
-  for (const dir of dirs) {
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    if (((await stat(dir)).mode & 0o7777) !== 0o700) await chmod(dir, 0o700);
+  ].map((dir) => [dir, 0o700]);
+  dirs.push([join(home, 'cache', 'croffle-browser'), 0o1777]);
+  for (const [dir, mode] of dirs) {
+    await mkdir(dir, { recursive: true, mode });
+    if (((await stat(dir)).mode & 0o7777) !== mode) await chmod(dir, mode);
   }
   return home;
 }
@@ -379,6 +419,7 @@ async function dev() {
     { env: composeEnv(), stdio: ['ignore', 'inherit', 'inherit'] },
     'SIGINT',
   );
+  startBrowser();
   log('pair a device with: pnpm dev:pair http://<LAN-IP>:5173');
   const result = await engine.exited;
   if (stopping) return;
