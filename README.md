@@ -1,10 +1,11 @@
 # croffle
 Open-source bot platform: one engine, many computer-use nodes
 
-croffle is a single-user bot platform built around one main engine that you
-talk to, plus any number of nodes — computers the engine controls through
-Computer Use. The core feature is watching each bot's browser or screen live
-inside the app. You can self-host it or run it on OLLO cloud VMs.
+You talk to your own engine. It controls any number of nodes — computers
+your bots use — and you can watch each bot's browser or screen live in the
+app. You can self-host it or run it on OLLO cloud VMs. Each engine has one
+owner. To talk to other people and their bots, use
+[shared rooms](#shared-rooms), not device pairing.
 
 ## Status
 
@@ -21,19 +22,27 @@ Computer Use actions, a screen relay, a checksum-verified installer, and
 a VM image definition. Milestone M4 adds
 the app: the engine serves the web client, which pairs, chats, approves
 actions and nodes, shows a node's screen through noVNC, and lists and
-revokes devices, plus a Tauri shell for one engine origin. Milestone M5
+revokes devices, plus a Tauri shell for one engine at a time. Milestone M5
 adds optional services whose external endpoints are all unset by
 default: Slack, Discord, and Telegram channels that receive messages from
-one linked room each and reply with `/say` and `/react`, a proposed OLLO
-login and approval push interface, and telemetry and crash reporting,
-preselected on but sent only after an explicit first-use answer and only
-to an operator-set endpoint. The quality runner drives the web client in
+one linked room each and reply with `/say` and `/react`, and telemetry
+and crash reporting, preselected on but sent only after an explicit
+first-use answer and only to an operator-set endpoint. (Its OLLO login
+with approval push is gone; see
+[Notifications](#notifications-optional).) The quality
+runner drives the web client in
 headless Chromium against a local engine, node, and mock VNC server, and
 tests the M5 services only against local
-mocks: no real Slack, Discord, Telegram, OLLO, or report endpoint has
-been called. Nothing has been tested on a real desktop, VM, or phone;
-the native shell has not been bundled, and its release build has run
-only on Linux under Xvfb with a throwaway Secret Service. Milestone M6
+mocks: no real Slack, Discord, Telegram, or report endpoint has
+been called. Nothing has been tested on a real VM. On a real
+Mac, the native shell has loaded the engine's page over the LAN, and a
+separate diagnostic build has shown the pairing screen; pairing and
+dragging the window by hand are not verified there. On a
+real iPhone, a user's screenshot shows the development-signed shell on
+the "New chat" screen with the iOS keyboard open; pairing and the
+Keychain are not verified there. Otherwise its release
+build has run only on Linux under Xvfb with a throwaway Secret Service.
+Milestone M6
 replaces the AI adapter: the locally built engine image contains the
 Codex CLI and Claude Code, accounts sign in through the CLI itself from
 the app's Settings (any number per provider), each bot picks its
@@ -45,21 +54,28 @@ type, and a node pairs from an "Add node" command in the app without
 any environment variable. All of it is tested against fake CLI programs
 only; no real Codex or Claude Code login or chat has been run (see
 [docs/ai-engines.md](docs/ai-engines.md)). Milestone M7 makes signing
-in part of the chat: a "Connect AI" card with one-tap "Sign in with
-Claude" and "Sign in with ChatGPT (Codex)", one sign-in dialog shared
-with Settings, an always-visible AI status with a quick switch, a
-first-run hint, and a one-time switch of the default provider from Echo
-to the first signed-in provider when nothing was chosen before. It also
+in part of the app: one-tap "Sign in with Claude" and "Sign in with
+ChatGPT (Codex)", one sign-in dialog for Settings and chat, and a
+one-time switch of the default provider to the first signed-in one when
+nothing was chosen before. Its "Connect AI" card and first-run hint in
+chat are gone again: accounts and each bot's default model are set in
+Settings, a new bot can get its model when you create it (proposed
+[ADR 0092](docs/adr/0092-default-model-in-settings-and-for-a-new-bot.md)),
+and a bot without a usable model gets one with "Select model" in its chat
+(proposed
+[ADR 0137](docs/adr/0137-select-a-bots-default-model-in-chat.md) and
+[ADR 0147](docs/adr/0147-one-model-list-and-a-guarded-default.md)).
+M7 also
 fixes the login for the pinned CLIs and adds a script that starts and
 cancels the real logins in a locally built image, which passed once
 against the M7 image; completing a real sign-in is still unverified.
 Settings is a large window with its pages in a side rail (Appearance,
-Privacy, Bot settings, AI Accounts, Devices, OLLO), a search for settings, and
+Notifications, Privacy, Bot settings, AI Accounts, Devices), a search for settings, and
 no Save button: each change is stored as you make it (proposed
 [ADR 0026](docs/adr/0026-settings-window-and-autosave.md)). A model is
 "Auto" (the CLI's own default) unless Settings sets one, and a small
 "Model for this chat" choice under the message field changes the first
-one for one conversation on that device only (proposed
+one for one direct chat on that device only (proposed
 [ADR 0029](docs/adr/0029-per-conversation-model-choice.md)). The Echo
 test provider is gone: a bot without an AI is "not connected" (proposed
 [ADR 0030](docs/adr/0030-remove-echo-provider.md)). Instead of one
@@ -67,11 +83,11 @@ provider and model above an account list, each bot now has a numbered
 "Model order": first, second, third, each one account with its own
 model, effort, and, on models that offer it, Fast mode, tried in that
 order; the first step's model, effort, and Fast mode can also change
-for one chat (proposed
+for one direct chat (proposed
 [ADR 0034](docs/adr/0034-ordered-account-and-model-steps.md)). The chat
 header no longer shows or switches the AI; instead one "<account> ·
-<model>" button under the message field lists the accounts and then the
-chosen account's models, for one conversation only, and a model picked
+<model>" button under a direct chat's message field lists the accounts
+and then the chosen account's models, for that chat only, and a model picked
 there runs on that account alone, without fallback (proposed
 [ADR 0040](docs/adr/0040-account-and-model-for-this-chat.md)). Each bot keeps
 documents in the engine's database: a SOUL and a MEMORY that every new
@@ -80,8 +96,10 @@ agent reads, writes, and searches with its `/doc` tool (keyword search
 plus, with an optional Compose overlay, semantic search with a local
 multilingual model and pgvector). While the bot is quiet, the engine
 keeps confirmed facts from recent chats in MEMORY and in documents by
-subject, and tidies them. If you turn it on,
-it also drafts skills from finished work, which apply only once enabled.
+subject, and tidies them. It also writes skills from finished work, and new
+ones apply at once unless you set that differently. All of this is set per
+bot (proposed
+[ADR 0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md)).
 The bot can also keep notes for one chat only (proposed
 [ADR 0090](docs/adr/0090-capture-consolidation-and-skill-learning.md)).
 One USER profile, shared by every bot in direct chats but
@@ -99,7 +117,7 @@ channel posts, the agent's SOUL changes, skill activations, and
 schedules no longer ask by default (proposed
 [ADR 0046](docs/adr/0046-automatic-approval-by-default.md)). Each bot
 has its own approval settings under Settings → Bot settings, where any
-of seven categories can be switched back to Manual, which brings back
+of nine categories can be switched back to Manual, which brings back
 the approval cards for it; `CROFFLE_APPROVAL_MODE` (`auto` unless set
 to `manual`) only applies to bots nobody has configured there (proposed
 [ADR 0053](docs/adr/0053-approval-settings-per-bot.md)).
@@ -120,8 +138,8 @@ nothing to install, `./croffle-node run --computer-use` turns AI control
 on, and Cua's own AI cursor shows where the AI acts (proposed
 [ADR 0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md);
 none is published, and it has not been built or run on a real Mac). An
-optional Compose service adds a browser node: each bot gets its own
-persistent browser there, used by the AI
+optional Compose service, started by `pnpm dev` as well, gives each bot its
+own persistent browser without any node or device, used by the AI
 through page elements and watched or taken over by you in the app
 (proposed
 [ADR 0079](docs/adr/0079-browser-for-bots-on-a-node.md); see
@@ -186,32 +204,45 @@ docker compose --env-file .env -f deploy/compose.yaml \
 ```
 
 A browser for the bots is another opt-in overlay,
-`deploy/compose.browser.yaml`; it needs pairing once, see
+`deploy/compose.browser.yaml`, without anything to pair or approve; see
 [Browser for bots](#browser-for-bots).
 
-**Automatic memory costs model calls.** Two minutes after a direct chat
-goes quiet, or after six turns, the engine asks the bot's AI account what
-to remember. `CROFFLE_IDLE_REVIEW=0` in `.env` turns that off, and the
-tidying with it. `CROFFLE_SKILL_REVIEW=1` also lets the engine draft skills
-from finished work, for one more call each time; it is off by default, and
-drafts do nothing until you have them enabled. See
+**Bots learn by themselves, and that costs model calls.** Two minutes after
+a direct chat or a [conversation in
+Discord](docs/channels.md#what-the-bot-learns-from-discord) goes quiet, or
+after six turns, the engine asks the bot's AI
+account what to remember. After ten successful tool steps in a chat, it
+also asks whether they make a reusable skill. A new skill applies at once,
+without anyone having read it. Both are on for every bot. To change that,
+open Settings → Bot settings → the bot → "Automatic learning": turn off
+either one, choose after how many steps to look for a skill, or keep new
+skills disabled until you have them enabled. If the bot's "Skills" approval
+is Manual, they always wait. See
 [Automatic learning](docs/documents.md#automatic-learning).
+
+Upgrading: `CROFFLE_IDLE_REVIEW`, `CROFFLE_SKILL_REVIEW`, and
+`CROFFLE_SKILL_REVIEW_STEPS` no longer do anything. If you had turned
+learning off, turn it off again for each bot
+([details](docs/documents.md#upgrading)). Conversations in Discord now count
+too.
 
 **Approvals are off by default.** Unless you change a bot's approvals,
 the engine runs what used to wait for an "Approval needed" card at
-once: risky `/run`, `/read`, and `/write` commands, every `/computer`
+once: risky `/run`, `/read`, and `/write` commands, calls to MCP servers
+and app accounts, every `/computer`
 action on a node's screen, every action in a bot's browser (signed-in
 sites included), sensitive-looking channel posts, and the
 agent's SOUL changes, skill activations, schedules, and handoffs to
 other bots, also in scheduled turns nobody watches. Text the agent
 reads (channel messages, node output, files, web pages) can steer all
-of that; pairing, node scopes, the secret guard, and revocation still
+of that, and so can a [connected app](#what-chatting-allows) you let chat
+with the bot; pairing, node scopes, the secret guard, and revocation still
 apply. To be asked first, open Settings → Bot settings, choose the bot
-under it in the sidebar,
-and under "Approvals" set "Approval mode" to Manual, or open "Customize
-approvals" to choose Auto or Manual separately for "Commands and
-files", "Computer use", "Channel messages", "SOUL changes", "Skills",
-"Schedules", and "Bot handoffs". A change is saved at once and applies
+under it in the sidebar, and on its "Access" tab set "Approval mode" to
+Manual, or choose Auto or Manual below it separately for "Commands and
+files", "MCP tools", "MCP setup", "Computer use", "Channel messages",
+"SOUL changes", "Skills", "Schedules", and "Bot handoffs". A change is
+saved at once and applies
 to the bot's next action, even in a reply already running. Bots you
 never configure follow `CROFFLE_APPROVAL_MODE`: unset (or `auto`) runs
 everything at once; to have them ask instead, set
@@ -220,6 +251,44 @@ again so the engine restarts with it; an empty or other value stops the
 engine. Requests already pending stay pending either way, and switching
 to Auto never approves them. See
 [docs/security.md](docs/security.md#approval-mode).
+
+**Ask the AI to set croffle up.** First choose which bot may do this: turn on
+Settings → Bot settings → the bot → Access → "Manage croffle". It is off
+for every bot, also after an upgrade, and only you can turn it on; a bot
+cannot. Then you need not look for a setting: tell that
+bot "register this MCP server", "connect my Discord bot", "make a new bot for
+research", or "switch to dark", and it does that itself. It can do so only in
+reply to your own messages in the app, not for a connected app, another bot, or
+a schedule. From Discord or Slack it can only
+[connect an MCP server](docs/channels.md#connect-an-mcp-server-from-the-channel).
+For all this it
+asks, whatever the approvals above say, also when it only looks something
+up. Only adding MCP servers and choosing their bots can go without asking: set
+"MCP setup" on the same tab to Auto, which "Approval mode" Auto does not do.
+You still sign in yourself. On Auto this also holds for everyone who may use
+the bot in Discord or Slack.
+Read the card before you approve, and deny what you did not ask for: a
+web page or mail that the bot read can have caused it. Tokens, API keys, and
+sign-in codes are typed into the card, **never into the chat**. Signing in at
+another service, and approving, stay with you; for an MCP server see
+[Sign in to an MCP server](#sign-in-to-an-mcp-server). Proposed
+([ADR 0104](docs/adr/0104-the-ai-manages-croffle-itself.md),
+[ADR 0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md),
+[ADR 0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)), and not
+run with a real AI CLI; what it can do is in
+[docs/documents.md](docs/documents.md#agent-tool-manage), and what to watch
+out for in [docs/security.md](docs/security.md#the-ai-managing-croffle).
+
+**"Read skill" in a chat.** Before a bot uses a feature such as the browser,
+schedules, or Slack, it may first read croffle's own guide to it, which shows
+as a "Read skill" step. You need not set anything up for this. Reading a
+guide changes nothing, and what needs your approval still does. When it answers
+people in Discord or Slack with app tools, it reads the guides in the same way.
+The names of the guides are in
+[docs/documents.md](docs/documents.md#built-in-guides) (proposed
+[ADR 0135](docs/adr/0135-built-in-guides-read-when-needed.md) and
+[ADR 0151](docs/adr/0151-built-in-guides-for-discord-and-slack-answers.md), not
+run with a real AI CLI).
 
 When a bot runs a shell command without asking, the chat says only what
 it did, for example "Ran tests" or "Ran a command", and whether it failed.
@@ -232,6 +301,17 @@ belong to, but they are not deleted and still reach your paired devices, so
 replace any password or key that was in one. See
 [docs/security.md](docs/security.md#shell-commands-of-the-agent) (proposed
 [ADR 0088](docs/adr/0088-shell-commands-kept-out-of-the-shared-log.md)).
+
+Other steps name what the bot worked with where that is known: the service
+and tool of an MCP call, the page of a tool list, which kind of memory it
+read or changed, or the site it was told to open. Open a step to see this
+together with how long the call took, waiting included. What the bot sent
+and what it got back are not part of it. These names are stored in the
+shared history and reach all your paired devices, so give MCP servers names
+without anything private. Steps from before this was added stay general. See
+[docs/security.md](docs/security.md#tool-details-in-the-shared-log)
+(proposed
+[ADR 0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md)).
 
 **Upgrading a stack from before M6 deletes its imported AI accounts and
 needs other commands;** follow
@@ -273,12 +353,16 @@ curl --cacert /tmp/croffle-local-root.crt https://localhost:8443/healthz
 ### The engine's secret key
 
 The engine encrypts the MCP sign-ins, integration API keys, and channel
-secrets you add under Settings → Connections with one secret key. On its
-first start it generates one, so a new installation has nothing to do.
+secrets you add under Settings → Connections, and the Apple send tokens,
+preview keys and browser subscriptions for [notifications](#notifications-optional),
+with one secret key. It also uses that key to derive your credentials for
+[shared rooms](#shared-rooms) on other engines. On its first start it
+generates one, so a new installation has nothing to do.
 
-- **Back it up,** apart from backups of your data. Without it those
-  entries are lost, and the engine does not start while they exist. In the
-  Compose stack it is on a volume of its own, `engine-secrets`:
+- **Back it up,** apart from backups of your data. Without it the engine
+  cannot start while encrypted entries exist. Even without encrypted
+  entries a different key loses access to rooms you joined. In the Compose
+  stack the key is on a volume of its own, `engine-secrets`:
 
   ```sh
   docker compose --env-file .env -f deploy/compose.yaml \
@@ -298,8 +382,9 @@ first start it generates one, so a new installation has nothing to do.
 
 It replaces none of the three values in `.env` above, and it does not
 encrypt your AI logins or chats, nor keys and tokens on their way from
-your browser to the engine; only HTTPS does that. Signing in to MCP
-servers still needs the app on `localhost` or over `https`. See
+your browser to the engine; only HTTPS does that. In a browser, signing in to
+MCP servers still needs the app on `localhost` or over `https`
+([more](#sign-in-to-an-mcp-server)). See
 [docs/security.md](docs/security.md#engine-secret-key), also for when the
 engine does not start because of the key.
 
@@ -328,16 +413,22 @@ Compose stack above.
   user and group, sees `engine/`, `proto/`, `native/`, and `node/`
   read-only (never the repository root, so not `.env`, `.env.hot`, or
   `.git`), and gets only the environment `deploy/compose.dev.yaml` sets,
-  so channels, OLLO, telemetry reports, and semantic search stay off. It
+  so channels, the Apple notification gateway, telemetry reports, and
+  semantic search stay off. HTTP tabs can still show in-page notices. It
   keeps its state in `croffle-hot` under `~/.local/share` (or
   `XDG_DATA_HOME`), outside the repository, created with mode `0700`:
   - `ai/` is the engine's AI account directory, with your CLI logins;
   - `ai.secrets/` holds the engine's generated
     [secret key](#the-engines-secret-key);
-  - `cache/` holds Cargo's downloads and build output; delete it to
-    reclaim disk space or force a clean build;
+  - `cache/` holds Cargo's downloads and build output, and in
+    `croffle-browser/` the socket between the engine and the browser;
+    delete it while `pnpm dev` is stopped to reclaim disk space or force a
+    clean build;
   - `workspace/` holds only copies of the root `Cargo.toml` and
     `Cargo.lock`, which `pnpm dev` keeps in step with the repository.
+- **Browser.** The bots' default browser, in a container of the same
+  project. It needs no setup; see
+  [Browser in `pnpm dev`](#browser-in-pnpm-dev).
 - **Web.** Vite on the host on `0.0.0.0:5173` with hot module
   replacement. Vite forwards `/api`, `/ws`, `/node`, and `/healthz` to
   the engine on `127.0.0.1:3000`, so the app talks to the real engine at
@@ -347,9 +438,11 @@ Compose stack above.
 Web and Rust edits reload differently. Saving a file under `web/`
 updates the open page through hot module replacement, usually without
 a reload. Saving an engine source or migration, a source under
-`proto/`, an `engine/` or `proto/` build script, the `Cargo.toml` of
-`engine/`, `proto/`, `native/`, or `node/`, or the root `Cargo.toml` or
-`Cargo.lock` rebuilds the engine in the container and then restarts it;
+`proto/`, a Markdown file under `engine/src/` (the AI's instructions and
+guides, compiled into the engine), an `engine/` or `proto/` build script,
+the `Cargo.toml` of `engine/`, `proto/`, `native/`, or `node/`, or the root
+`Cargo.toml` or `Cargo.lock` rebuilds the engine in the container and then
+restarts it;
 other changes under `native/` and `node/` do not. On a compile error
 the last good build keeps running and the next save tries again.
 After a successful build the running engine first drains: it finishes
@@ -387,52 +480,49 @@ pnpm dev:pair http://<LAN_IP>:5173     # link for another device on the LAN
 ```
 
 Open the app at exactly the origin you paired with. Ctrl-C stops the web
-server and the engine container but leaves the database running; stop
-both containers with:
+server and the engine and browser containers but leaves the database
+running; stop every container with:
 
 ```sh
 docker compose -p croffle-hot --env-file .env.hot -f deploy/compose.dev.yaml stop
 ```
 
-`down -v` instead of `stop` deletes the development database; the
+`down -v` instead of `stop` deletes the development database and the bots'
+browser profiles with their sign-ins; the
 `croffle-hot` directory with the AI accounts and the build cache stays.
 The design preview at `http://127.0.0.1:5173/#design-preview` shows the
 app with fixture data and needs no engine.
 
-**Browser for bots (optional).** `pnpm dev` does not start the browser
-node. The requirements and risks under
-[Browser for bots](#browser-for-bots) apply here too; read them first.
-Then set it up once, from the repository root, while `pnpm dev` is
-running and its engine is up:
+#### Browser in `pnpm dev`
 
-```sh
-dc() { docker compose -p croffle-hot --env-file .env.hot \
-  -f deploy/compose.dev.yaml --profile browser "$@"; }
-dc build browser
-dc up -d --no-deps caddy
-dc exec -T engine /cache/target/debug/croffle-engine pair node |
-  dc run --rm -T --no-deps browser pair    # prints the node's <ID>
-dc exec -T engine /cache/target/debug/croffle-engine grant <ID> browser
-dc up -d --no-deps browser
-```
+`pnpm dev` builds and starts the bots' default browser in the background,
+with nothing to pair or approve. The first image build takes several
+minutes; until it is done, and if it fails, everything else works without
+it. `pnpm dev:pair` never builds or starts it. How to use it, and its
+risks, are under [Browser for bots](#browser-for-bots); read them first,
+because every bot can use it at once.
 
-Keep `--no-deps`: without it Compose may recreate the running engine
-without the settings `pnpm dev` gives it.
+- **Profiles.** The bots' profiles, with their sign-ins, stay in the
+  project's `browser-profiles` volume, apart from those of the Compose
+  stack.
+- **Rebuild.** `pnpm dev` does not watch the browser's sources. After
+  changes under `node/` or `deploy/browser/`, start `pnpm dev` again, or
+  run this beside it, from the repository root; it leaves the engine and
+  the database alone:
 
-- **Reuse.** The pairing and the bots' profiles, with their sign-ins, stay
-  in the project's `browser-state` and `browser-profiles` volumes, apart
-  from those of the Compose stack. Ctrl-C in `pnpm dev` leaves `caddy` and
-  `browser` running, and the node reconnects when the engine is back. Stop
-  them with `dc stop browser caddy` and start them again with
-  `dc up -d --no-deps caddy browser`; do not pair again. After changes
-  under `node/` or `deploy/browser/`, run `dc build browser` and then
-  `dc up -d --no-deps browser`.
-- **Delete.** `dc down -v` deletes both volumes together with the
-  development database.
-- **Network.** Neither service publishes a host port; do not add one. The
-  browser cannot reach the database directly, but its outbound access is
-  not filtered: a bot or a page can reach the internet, this host, and
-  your LAN (see [docs/security.md](docs/security.md#browser-node)).
+  ```sh
+  CROFFLE_DEV_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/croffle-hot" \
+    docker compose -p croffle-hot --env-file .env.hot \
+    -f deploy/compose.dev.yaml up -d --build --no-deps browser
+  ```
+
+- **Network.** The browser publishes no host port; do not add one. It
+  cannot reach the database or the engine's container directly, but its
+  outbound access is not filtered: a bot or a page can reach the internet,
+  this host, and your LAN (see
+  [docs/security.md](docs/security.md#browsers-for-bots)).
+
+#### Access to port 5173
 
 **Port 5173 listens on every IPv4 interface,** including VPN and
 container networks. It drops connections from addresses other than
@@ -479,15 +569,17 @@ origin instead of `localhost`, for example `croffle-engine pair device
 http://<LAN_IP>:8080`, and open the app at exactly that origin
 afterwards. Open the link in a browser: the app removes the token from
 the address bar, redeems it, and stores the device key it receives. You
-can also paste the link or the 64-character token into the app's
-"Pairing link or token" field. A node link pasted there is refused like
+can also paste the link or the 64-character token into the page's
+"Pairing link or token" field. In the iPhone and Mac app, paste the whole
+link into ["Server address"](#choose-the-server-iphone-and-mac) instead;
+there is no separate field for a token. A node link is refused like
 an invalid or expired one and stays unused, so you can still give it to
 `croffle-node pair` before it expires; likewise `croffle-node pair`
 refuses a device link without using it. If the browser already holds a key for
 that address, the app asks
 before replacing it. Before it uses the link, the app checks that it can
-read its key store; if it cannot (a locked keychain, unreadable stored
-data, or Android), it says so and leaves the link unused. If storing the
+read its key store; if it cannot (a locked credential store, unreadable
+stored data, or Android), it says so and leaves the link unused. If storing the
 new key fails after the link was used, the app revokes the new device
 again; if that fails too, for example because the network dropped, it
 says so, and you then revoke the new device yourself: in Settings →
@@ -504,23 +596,33 @@ non-extractable key in IndexedDB; on a LAN
 clear in `localStorage`. Either way, script running on that address can
 read it; see
 [docs/security.md](docs/security.md#m4-app-and-device-keys). Bots give
-no AI reply until you connect an AI (node actions such as `/run` still
-work): after pairing, open a chat and use the "Connect AI" card (below).
+no AI reply until you sign in to an AI (node actions such as `/run` still
+work): after pairing, open Settings → AI Accounts, or press "Sign in to AI
+in Settings" under the message field
+([details below](#ai-engines-codex-and-claude-code)).
 The list on the left holds the chats with all your bots side by side,
 like tabs, in an order you set and every device shares (proposed
 [ADR 0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md)).
 The icon buttons beside the croffle logo at its top are "Organize" and
 "New folder".
 
-- **New chat** opens an empty message. "To" starts with the bot you used
-  last; choose another, or add more bots for a group chat. The chat is
+- **New chat** opens an empty message. "To" starts with the bot of the
+  chat you have open, or with all bots of an open group chat, its lead
+  first (proposed
+  [ADR 0101](docs/adr/0101-new-chat-keeps-the-bots-of-the-open-group.md));
+  with no chat open, it starts with the bot you used last. Choose
+  another, or add more bots for a group chat. A message you had not sent
+  yet stays, with the bots and model chosen for it. The chat is
   created when you send the first message, and it is always a new one
   with its own history, even if you already have a chat with the same
   bots.
 - **New bot** creates a bot and opens an empty message to it, ready to
-  type. A message you had not sent yet stays and is now addressed to the
-  new bot. The list shows a chat with the bot once you send the first
-  message. Other paired devices stay on the page they show.
+  type. If you like, choose one of your signed-in accounts and its model
+  for the bot right there; otherwise it uses the engine's default AI. Both
+  can be changed later in Settings → Bot settings. A message you had not
+  sent yet stays and is now addressed to the new bot. The list shows a
+  chat with the bot once you send the first message. Other paired devices
+  stay on the page they show.
 - **Titles** are made in the background from that first message. Rename a
   chat with F2 or from "Actions for <title>"; your name always stays.
 - **Order, pins, and folders:** drag a chat above or below another, into
@@ -528,26 +630,55 @@ The icon buttons beside the croffle logo at its top are "Organize" and
   keyboard, Alt+Up and Alt+Down reorder, and Ctrl+X and Ctrl+V (⌘X and
   ⌘V) move a chat into or out of a folder. "New folder" is optional;
   folders only sort, and one folder can hold chats with different bots.
-- **Organize** sorts related chats outside folders into folders by their
-  titles. A chat without a title yet counts by the start of its first
-  message, as the list shows it; that text is compared only in your
-  engine. Organize leaves alone what is pinned, what you have moved
-  yourself, and what does not belong together; if that is everything, it
-  says "No related chats found". "Undo" takes the last one back for an
-  hour, unless you changed its result.
-- **Archive**, the archive icon on a chat's row, takes the chat out of the
-  list and search; it is never deleted. "Undo" in the notice above
-  "Settings" or Settings → Other → Archived chats brings it back; until
-  then it cannot be opened.
+  A line separates "Pinned" from the other chats: drop a chat just above
+  it to pin, just below it to unpin. With nothing pinned yet, "Pinned"
+  and its line appear while you drag a chat. Dropped at the line, a chat
+  keeps its folder: a pinned one returns there when you unpin it.
+- **Organize** sorts related chats outside folders into new folders or ones
+  you already have. The first press moves no chats and sends nothing: the
+  button only widens to the left to show "Organize", and pressing it again
+  starts. Escape or a press anywhere else cancels. Organize goes by the
+  chats' titles and bots and by short excerpts of your own messages, which
+  it sends to the helper model (see below). It leaves alone what is pinned,
+  what you have moved yourself, and what does not belong together; if
+  that is everything, it says "No related chats found" for three
+  seconds. "Undo" takes the last one back for an hour, unless you changed
+  its result.
+- **Archive**, the archive icon on a chat's row or, on a phone or touch
+  screen, "Archive" in the chat's "Actions for <title>" menu, takes the
+  chat out of the list and search; it is never deleted. "Undo" in the
+  notice above "Settings" or Settings → Other → Archived chats brings it
+  back; until then it cannot be opened.
+
+The menu button right of "Search chats" ("Chat list options") holds one
+switch, **Compact Mode**. On, as at first, each chat takes one line. Turn
+it off for larger avatars, the time of the latest message, and one line of
+its text (proposed
+[ADR 0103](docs/adr/0103-compact-mode-for-the-chat-list.md)). The choice is
+remembered on this browser or device only. In both views a badge counts
+the bots' new replies, and messages from your other devices, that came in
+since you opened the page; opening the chat clears it. Nothing is counted
+while the page is closed, and a reload starts again at none.
 
 Titles and Organize use the **helper model** in Settings → Other →
 Helper model. "Automatic" uses Luna when a signed-in ChatGPT account
-offers it, otherwise the default model of a connected account. The first
-message of every new chat, and for Organize the saved titles of up to 150
-chats, go to that account, which may be another provider than the chat's
-bot, and count against its quota. Choose a fixed account there to control
-that; if it is signed out, chats are not named, Organize cannot use it,
-and no other account is used.
+offers it, otherwise the default model of a connected account. That account
+may be another provider than the chat's bot, and what it gets counts against
+its quota:
+
+- for a title, the first message of the new chat;
+- for each Organize, your folder titles and, for up to 150 chats, the
+  title, up to 3 bot names, and the start of the first and up to 2 latest
+  messages you wrote, at most 200 characters each (proposed
+  [ADR 0155](docs/adr/0155-organize-with-bounded-chat-context.md)).
+
+Organize never sends bots' replies, tool output, channel messages, messages
+that start with `/`, or messages of connected AI apps. It also leaves out
+messages that look like they hold a password or key, but not other personal
+content. Choose a fixed account under Helper model to control where this
+goes; if it is signed out, chats are not named and no other account is
+used. Without a working helper, Organize still files chats whose titles
+clearly share topic words, and shows an error only when it files none.
 
 Settings, the theme switch, and Disconnect sit at the foot of the list;
 paired devices are in Settings → Devices. The theme you
@@ -561,53 +692,132 @@ time.
 What a bot works on shows in a small floating view over the open chat.
 The "Screen" button in the chat's header pins it: on, the view stays;
 off, it opens and closes by itself with the bot's work. With nothing
-open, a press also offers a "Preview". The switch below the picture
+open, a press opens the same view with a "Preview" button in place of the
+picture. Nothing connects until you press that button, and you can already
+move and resize the view; it stays exactly where it is when the picture
+appears. "Close screen" or Escape closes it. The switch below the picture
 chooses between "Computer", the desktop of a node, and "Browser", the
-bot's own browser on a browser node (see
+bot's own browser (see
 [Browser for bots](#browser-for-bots)). It starts with the one the AI
 used last in a reply that is still running; "Preview" connects to it. If
-there are several nodes, or several bots in a group chat, you choose
-there too.
+there are several bots in a group chat, you choose there too. "Node to
+view" chooses between several nodes that share their screen, before the
+preview and also while connected, small or large. "Browser to view" chooses
+between "Default browser" and a node that offers one as well. While a
+browser is live, press its title, such as "croffle · Default browser", to
+choose another bot of this chat or another browser, in the small view or
+the large one; the new one starts view-only and is pinned. If the default
+browser, or the one you chose, is not available, switching to "Browser"
+names another one and waits for "Preview" before it connects, unless the
+bot is using a browser then.
 
 When a bot in that chat uses a node's screen or its browser, the view
 opens by itself, view-only, and follows the bot from one to the other. It
 closes 30 seconds after the work ends, and stays when the bot goes on
 within that time; shell and file work does not open it. While it is
 pinned or large it stays on what it shows. A view you open with
-"Preview", or switch yourself, is pinned; press "Screen" or the pin on
-the view again to let it follow the bot and close by itself. Drag it to
-another corner (or focus it and press an arrow key). "Stop preview"
-closes it and keeps it from opening by itself for the rest of that reply.
-Opening another chat closes it too.
+"Preview" or switch yourself is pinned; press "Screen" or the
+pin on the view again to let it follow the bot and close by itself.
 
-"Expand screen" (or a click or tap on it) makes it large, full screen on
-a phone, and only there you can act yourself. "Take over" gives you a
-computer's mouse and keyboard until "Exit takeover", while the bot can
-still act on it too. "Take control" gives you the browser until "Return
-control", and the bot's browser actions wait meanwhile. Shift+Esc ends
-either. One device at a time can watch a computer; several can watch a
-browser (proposed
+Drag the view anywhere you like: it stays exactly where you let go, also in
+the middle or at the very bottom over the message field, and always wholly
+inside the window and above an open keyboard. Or focus it and press an
+arrow key to move it to that edge. Before a preview, drag any empty part of
+it, or focus "Move screen preview". It keeps its place until you close it or
+open another chat.
+
+"Stop preview" ends the connection and goes back to the "Preview" button,
+in the same place and size. The `×`, "Close screen", closes the view. After
+either, it does not open by itself for the rest of that reply. Opening
+another chat closes it too.
+
+The view first opens at the upper right, close to the edge of the window.
+While it covers "Screen" in the chat's header, that button is hidden; the
+pin on the view does the same, and before a preview "Close screen" closes
+it. On a phone it first opens below the header, so that "Back to chats"
+stays free; drag it up, or press the Up arrow key, to move it over the
+header.
+
+On a phone held upright the view is nearly as wide as the screen; on a
+wider window it starts smaller. To resize it, drag the side edge of the
+picture that faces the middle of the page: toward the middle is wider,
+back is narrower. A small bar marks the edge, always on a touch screen
+and otherwise when you point at it. With the keyboard, focus the edge,
+"Resize screen preview", and press Left or Right to move it, or Home and
+End for the narrowest
+and widest size. A double click restores the default. The picture keeps
+its proportions, and the view never gets wider than the window and is
+narrower where the window is short, such as on a phone held sideways, to
+leave room for the controls. Your width stays while this chat is open, also
+when you switch between "Computer" and "Browser", expand and minimize,
+stop the preview, or close the view and open it again; opening another chat
+or reloading the page restores the default.
+
+Click or tap the live picture (or focus it and press Enter) to make it
+large, full screen on a phone. It grows from where the small picture is and
+shrinks back there, or changes at once if your system asks for reduced
+motion. The large picture has no border either, and its controls sit above
+and below it. "Minimize screen", Escape, or a press beside it makes it
+small again. On a phone, also held sideways, the large view is one dark
+screen that hides the chat, with the controls along its top and bottom; only
+"Minimize screen" or Escape makes it small there. A browser's tabs and
+navigation buttons show there only while you have control.
+
+While a browser's tab is still empty, the view shows "New tab" on a dark
+start screen instead of a white page. To open a page yourself, take control
+and enter an address.
+
+The small view is only for watching. To act yourself, make it large first.
+"Take over", below the picture, gives you a computer's mouse and keyboard
+until "Exit takeover", while the bot can still act on it too. For a browser
+"Take control" first waits for the bot's current step, and "Cancel
+takeover" stops waiting; then the browser is yours until "Return control",
+and the bot's browser actions wait meanwhile. Shift+Esc ends either. Making
+the view small, switching, stopping, or closing also ends your control, and
+what you see next starts view-only. One device at a time can watch a
+computer; several can watch a browser (proposed
 [ADR 0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md) and
 [ADR 0082](docs/adr/0082-one-screen-for-computer-and-browser.md)).
 
-"Step screenshots in chat", under the picture and off by default, puts a
-small picture of the view into the chat after the bot's steps on that
-screen and at the end of its reply; click one to enlarge it. They may show
-private content. The newest 12 stay in the memory of that page only, and
-go when you turn the choice off, leave the chat, or reload; nothing is
-saved or sent to the AI. While you act yourself none are taken (proposed
-[ADR 0086](docs/adr/0086-continue-work-in-the-same-window-and-tab.md)).
+When the AI takes a screenshot of a computer or its browser, you can look at
+that same picture in the open chat, whether or not "Screen" is open. It stays
+out of the conversation: open the list of tool calls, then the step that took
+it. If you approved the step, open the screenshot line in its approval card
+instead. Click the picture to enlarge it like any other image in the chat.
+There is nothing to turn on or off, and nothing else is captured. Pictures are
+unfiltered and may show private content; every paired device showing the chat
+receives them, opened or not. The newest 12 stay in the memory of that page
+only and go when you leave the chat or reload. croffle does not save them, so
+those taken while the chat was closed or the page hidden do not show later
+(proposed
+[ADR 0086](docs/adr/0086-continue-work-in-the-same-window-and-tab.md) and
+[ADR 0154](docs/adr/0154-ai-screenshots-inside-their-tool-call.md)).
 
-Nodes themselves are managed in Settings → Connections → Nodes and are
-the same for every bot; a badge beside Settings means that a node waits
-for your approval, and opens that page.
+To keep a screenshot in the conversation, ask the bot to show you one. That one
+is stored with the chat and in backups like any other
+[image](docs/documents.md#show-a-screenshot), with everything visible on that
+screen, and there is no way yet to delete it (proposed
+[ADR 0157](docs/adr/0157-show-a-screenshot-the-ai-just-took-in-the-chat.md)).
+
+Nodes themselves are managed in Settings → Connections → Nodes, where you
+can also choose [which bots may use each](#which-bots-may-use-a-node); a
+badge beside Settings means that a node waits for your approval, and opens
+that page.
 
 On a phone the app keeps to the part of the screen the keyboard leaves
 visible, so the message field stays above it (proposed
-[ADR 0059](docs/adr/0059-phone-chat-in-the-visible-screen.md); not yet
-tried on a real phone or in Safari). Enter, the "Send" key on a phone
+[ADR 0059](docs/adr/0059-phone-chat-in-the-visible-screen.md); on a real
+phone only the "New chat" screen of the native iPhone app has been seen
+with the keyboard open, and Safari is untried). Enter, the "Send" key on a phone
 keyboard, sends the message and Shift+Enter adds a line, so a phone
 keyboard alone cannot type a new line.
+
+While a bot replies and nothing is entered, the Send button is a Stop
+button. Once you type or attach something it is Send again, and your
+message goes out during the reply. Esc stops the reply in either case and
+keeps your draft; without a keyboard, clear the draft to get the Stop
+button back (proposed
+[ADR 0141](docs/adr/0141-stop-in-place-of-send-and-with-escape.md)).
 
 In a group chat, just write: the chat's lead answers at once. When
 another participant suits part of your message better, or you ask for
@@ -615,12 +825,13 @@ several views or speak to everyone, the lead can bring others in; they
 answer right after it, without a mention in the chat. To judge that, the
 lead's AI also gets a short part of each participant's SOUL (proposed
 [ADR 0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md); not
-tried with a real AI CLI).
+tried with a real AI CLI). Every bot in a group answers with its own
+default model from Settings → Bot settings; a model, effort, or Fast mode
+for one chat can be chosen only in a direct chat.
 
 To choose yourself, start the message with one or more mentions, or with
 `@all` for every participant; everyone you name answers at the same
-time, each with its own saved model, and "Stop all replies" stops them
-together (proposed
+time, and "Stop all replies" stops them together (proposed
 [ADR 0064](docs/adr/0064-several-group-members-answering-at-once.md)).
 Type `@` at the start to list the participants and "Everyone (@all)",
 then pick with the arrow keys and Enter, a click, or a tap (Escape
@@ -635,34 +846,164 @@ other participants by starting its reply with their mentions and a
 question; those brought in answer once and bring in no one further
 (proposed
 [ADR 0054](docs/adr/0054-one-visible-question-between-group-members.md)).
-To start a group chat, press "New chat" and add two or more bots under
-"To"; the first one is the lead.
+To start a group chat, press "New chat" and choose two or more bots under
+"To"; the first one is the lead. From an open group chat, its bots are
+already chosen.
 Ordinary chat messages show basic Markdown: bold `**`, italic `*`,
 strikethrough `~~`, inline code `` ` ``, quotes `>`, lists, headings, and
 fenced code, with line breaks kept; only `http` and `https` links become
-links, HTML is not interpreted, and images are not loaded. Commands,
+links, HTML is not interpreted, and images written in Markdown are not
+loaded. Commands,
 approvals, and tool output stay literal. To format a draft, select text,
 open the formatting tools by right-clicking
 in the composer, pressing Shift+F10 or the context-menu key, or tapping
 "Formatting" on a touch screen, and pick Bold, Italic, Strikethrough,
-Inline code, or Quote (hover or focus one for its name and any
-shortcut); Escape or a click outside closes them. Ctrl+B or ⌘B for bold
-and Ctrl+I or ⌘I for italic work without opening them.
+Inline code, or Quote (hover or focus one for its name and shortcut);
+Escape or a click outside closes them. The
+[shortcuts](#keyboard-shortcuts) work without opening them.
 The message is sent exactly as typed, and the "Copy message" and "Quote
-reply" quick actions (right-click a message) keep its source Markdown,
-with hidden characters spelled out. "Copy message link" in the same menu
-copies a link to that message, described after the address table below.
-Settings opens on Appearance, with Privacy, Bot settings, AI Accounts,
-Nodes, Devices, MCP servers, Integrations, OLLO, Helper model, and Archived chats in the rail on its left; "Search
+reply" quick actions (right-click a message, or touch and hold it) keep
+its source Markdown, with hidden characters spelled out. "Copy message
+link" in the same menu copies a link to that message, described after the
+address table below.
+To send images, press "Attach images", paste them, or drop them on the
+message field: up to 6 PNG or JPEG files in one message, each at most
+4 MiB and together at most 8 MiB, with or without text. They are uploaded
+only when you send. A bot can show images in the chat too, also several at
+once; ask it to. Click any image, before or after sending, to enlarge it over
+the dimmed app, at its own size or smaller to fit. Pinch, use the wheel or
+trackpad, or press "Zoom in" and "Zoom out" to zoom, and drag to move a zoomed
+image. When the message you are writing, a sent message, or a bot's gallery
+has several, the arrow buttons or the Left, Right, Home, and End keys show the
+others of that message. Click or tap once, on the image or beside it, press
+the X, or press Escape to close it. Images are stored
+in the engine's database with the message, every paired device can see them,
+and they go to the AI vendor of each bot that answers. croffle does not check
+what is in them and does not remove a photo's metadata, such as where it was
+taken, and there is no way yet to delete one. This works in the
+app only, not in Discord or Slack, and has not been tried with a real AI CLI
+(proposed
+[ADR 0113](docs/adr/0113-images-in-chat-in-both-directions.md)).
+
+#### Questions from a bot
+
+When a bot needs a decision from you, it can show a card in the chat instead of
+ending its work with a question (proposed
+[ADR 0116](docs/adr/0116-the-ai-asks-the-user-with-ask.md)). Choose or type
+your answer, press "Send answer", and the bot goes on where it was. On a card
+with one simple choice, a tap on an option sends it at once. You can also ask
+for a card: "Ask me before you choose the colors."
+
+- **Nothing is chosen for you.** A recommendation or a value already filled in
+  counts only when you send it. If you do not answer in time, usually 15
+  minutes, the question closes without an answer.
+- **Other ways to answer,** where the card offers them: "Something else" takes
+  your own words, "Let … decide" lets the bot choose, and "Skip" only means
+  that you do not say. "Don't answer" closes the whole card without an answer.
+- **Keep writing.** The message field stays free. A message there is not the
+  answer to the card; the bot gets it as usual, during its reply or after it.
+- **Any device.** The card is on all your paired devices, and the chat list
+  marks the chat. The first answer counts, and the card closes everywhere. In a
+  group chat the answer goes only to the bot that asked.
+- **Stop** ends the question with the reply. So does a restart of the engine;
+  ask the bot again then.
+- **It is not an approval.** Your answer never allows an action.
+  [Approvals](docs/security.md#approval-mode) stay separate.
+- **Never enter a password, key, or code in such a card,** also if the bot asks
+  for it. croffle refuses what looks like one but cannot recognize them all.
+- **Files** can be text, CSV, or Excel (`.xlsx`, up to 2 MiB), with at most 16
+  KiB of text in them. An Excel file is turned into CSV on your device: hidden
+  sheets are left out, but **hidden rows and columns are sent**. Open "Text the
+  bot gets" to see exactly what goes out. Old `.xls` files and files with a
+  password do not work. To show a picture, attach it to a message.
+- **Remember an answer** only if you want to: in a direct chat, tick "Remember
+  my answer for later chats with …", and that bot gets it in your later
+  direct chats with it. Files cannot be
+  remembered. Answering the same question again with the tick replaces the old
+  answer. "Forget remembered answers" in the bot's "Asking" settings deletes all
+  of them; there is no list to look at and no way to delete just one.
+
+How often a bot asks is set under Settings → Bot settings → the bot →
+"Asking": "Autonomous", "Balanced" (the default), or "Collaborative".
+Scheduled and other automatic work, connected apps, Discord, and Slack never
+show cards; there the bot goes on without the answer or says what is missing.
+You can [turn on notifications](#notifications-optional) for waiting questions
+and answer simple ones there on a Mac or in an HTTP tab.
+None of this has been tried with a real AI CLI. All fields and limits:
+[docs/documents.md](docs/documents.md#agent-tool-ask).
+
+#### Settings
+
+Settings opens on Appearance, with Notifications, Privacy, Bot settings, AI Accounts,
+Nodes, Devices, MCP servers, Integrations, Channels, Helper model, and Archived chats in the rail on its left; "Search
 settings" (or Ctrl+F or ⌘F) finds a setting by name. On a phone it shows the page list first, and
 "Back to settings" returns to it. "Bot settings" expands in the rail to
 list every bot under it (proposed
 [ADR 0056](docs/adr/0056-bots-in-the-settings-sidebar.md)); choose a
-bot to open its page with its "Model order" and "Approvals". There is no
-Save button: a switch, a
-choice, or a new order is stored at once, a text field when you press
-Enter or leave it, and a failed save says so with a button to retry.
-Removing an account or revoking a device still asks first.
+bot to open its page, which has four tabs:
+
+- **General:** "Model order", "Asking", and "Automatic learning".
+- **Access:** when the bot asks before it acts ("Approval mode"), and
+  "Manage croffle".
+- **Channels:** what the bot may do on a Discord or Slack connection
+  ([details](docs/channels.md#per-bot-tool-permissions)).
+- **Apps:** "Connected accounts", "Connected apps", and "App inbox".
+
+MCP servers are short rows with their address, bots, and status. Choose one
+to open its bots and its sign-in in a window over the list; "More actions"
+(⋯) at the top removes it. "Close" or Back returns to the list. On a phone,
+or in any window narrower than 48rem (usually 768 pixels), it opens in a
+sheet from the bottom, which a swipe down closes too. App accounts work the
+same way there, with their label and "Disconnect"; in a wider window they
+open in the list itself.
+
+Nodes are short rows at every width. "Details" and "Edit access", or
+"Review" while a node waits for approval, each open in a window over the
+list, on a phone in a sheet from the bottom. Permissions and bots chosen
+there count only once you press "Save access" or "Approve node".
+
+Otherwise there is no Save button: a switch, a choice, or a new order is stored at
+once, a text field when you press Enter or leave it, and a failed save
+says so with a button to retry. Removing an account or revoking a device
+still asks first.
+
+#### Keyboard shortcuts
+
+| Action | Mac | Other systems |
+|---|---|---|
+| Open Settings | ⌘, | Ctrl+, |
+| Search chats | ⌘K | Ctrl+K |
+| New chat | ⌘N or ⇧⌘O | Ctrl+N or Ctrl+Shift+O |
+| Search settings, inside Settings | ⌘F or Ctrl+F | Ctrl+F or ⌘F |
+| Bold | ⌘B | Ctrl+B |
+| Italic | ⌘I | Ctrl+I |
+| Strikethrough | ⇧⌘X | Ctrl+Shift+X |
+| Inline code | ⇧⌘E | Ctrl+Shift+E |
+| Quote | ⇧⌘9 | Ctrl+Shift+9 |
+| Stop the reply, or all replies in a group chat | Esc | Esc |
+
+You need not remember them: hover or focus "Settings", "New chat", or a
+formatting tool to see its shortcut. The empty "Search chats" and
+"Search settings" fields show theirs inside, except on a touch screen.
+
+- The first three also work while you type a message or search chats, and
+  a draft is kept. They do nothing while a dialog, a menu, or Settings is
+  open, or while you type in another field. "New chat" also needs its
+  button to be available.
+- The five formatting shortcuts work only in the message field.
+- Esc stops the reply in the open chat from the message field, from the
+  messages, or with nothing focused. If suggestions, a menu, or a dialog is
+  open, it closes that first.
+- While an input method is composing text, such as Korean or Japanese,
+  no shortcut acts; finish the text first.
+- While you control a bot's computer or browser, the keys go there. Press
+  Shift+Esc to end control first.
+- In a browser, ⌘N or Ctrl+N may open a new browser window instead; use
+  ⇧⌘O or Ctrl+Shift+O there.
+- Your browser or system may keep other combinations for itself too; use
+  the button instead.
+
+#### Page addresses
 
 The address bar names the chat or Settings page you are on, so you can
 copy it, bookmark it, reload it, or open it in a new window and land on
@@ -675,24 +1016,60 @@ pages you opened. Each address starts with your engine's own, for example
 | `/` | croffle, which picks the page to show. |
 | `/chats/16` | That chat; the number stays the same when you rename or move it. |
 | `/chats/16/messages/2048` | That chat, at one message. |
+| `/chats/16/screen/3` | That chat with the screen of node number 3, view-only. |
+| `/chats/16/browser/default` | That chat with its bot's default browser, view-only; a node's number in place of `default` means the browser on that node. |
+| `/chats/16/browser/default/bots/9` | The same in a group chat, for bot number 9 instead of the lead. |
 | `/chats/new` | A new, empty chat. |
+| `/chats/new?bots=7,3` | A new chat with bots 7 and 3 chosen, 1 to 64 of them, each once; the first is the lead. |
 | `/chats` | The chat list, on a phone. |
 | `/settings/appearance` | Settings → Appearance; every page has its own name. |
-| `/settings/bot-settings/2` | The page of bot number 2 in Bot settings. |
+| `/settings/bot-settings/2` | The page of bot number 2 in Bot settings, on its General tab. |
+| `/settings/bot-settings/2/approvals` | One part of that page, on its tab: `model-order`, `asking`, or `learning` (General), `approvals` or `permissions` (Access), `channels` (Channels), `connected-apps` or `app-inbox` (Apps). |
+| `/settings/privacy/items/reports` | A setting as "Search settings" opens it, scrolled to and marked. What you typed in the search is not in the address. |
+| `/settings/notifications` | Settings → Notifications. `/settings/notifications/items/reply-finished` selects “Replies and questions”. |
+| `/settings/nodes/3` | Settings → Connections → Nodes with "Details" of node number 3 open. |
+| `/settings/nodes/3/scopes` | The same with its "Edit access" open, or "Review" while the node waits for approval. Opening it approves nothing. |
+| `/settings/channels/<ID>/access` | One channel connection, on its Access tab. |
+| `/settings/mcp/new` | The empty form for adding an MCP server. |
 | `/settings` | The list of Settings pages, on a phone. |
 
 Settings opens over your chat, and closing it brings that chat back. Its
 address does not name the chat, so in a new window croffle picks the page
 behind it.
 
+When you open one channel, node, device, AI account, MCP server, or
+connected Integrations account in Settings, the address names it and the
+tab or panel you are on. Copy it from the address bar rather than typing
+it: many of these IDs are long. If the entry has been removed, you see
+the page's list instead. A question such as "Remove?" is never part of an
+address, and opening one does not save, remove, or sign in to anything.
+
+An address with `screen` or `browser` opens the same view as "Preview":
+pinned, and you only watch until you make it large and press "Take over" or
+"Take control" yourself. The address names a view only while it is pinned:
+unpin or stop it and the address is the chat's again. A view that opens by
+itself with the bot's work does not change the address unless you pin it. After a
+reload or Back you see what the browser shows now, not the page it was on
+before: the address never names a site or tab, and cannot send a browser
+anywhere. The address of a new chat names only the bots chosen
+under "To"; nothing is sent or created until you send the first message.
+
+Only the address of a new chat may have a part after a `?`: the numbers of
+its bots, as in `/chats/new?bots=7,3`, and never the text you are writing.
+croffle removes anything else added after a `?`, on every page. If the list
+of bots is not valid or is given twice, it is removed too, and you get the
+plain `/chats/new`.
+
 An address gives no access by itself: it works only in a browser paired
 with the same engine at the same address; any other asks to be paired
-first. It never holds a message or draft, so text you have not sent stays
-in the window where you typed it. A link to an archived chat does not
-open it: restore the chat first in Settings → Other → Archived chats.
+first. It never holds a message, a draft, or anything you typed in a
+form, so text you have not sent or saved stays in the window where you
+typed it. A link to an archived chat does not open it: restore the chat
+first in Settings → Other → Archived chats.
 
 **Link to a message.** Right-click a message, yours or a bot's, and
-choose "Copy message link".
+choose "Copy message link". On a touch screen, touch and hold the message
+instead (not checked on a real phone).
 With the keyboard, focus the message and press Shift+F10 or the
 context-menu key. When a reply is split into several messages, each one
 has its own link.
@@ -718,26 +1095,43 @@ do not share their output.
 
 ### Native app shell (largely unverified)
 
-`native/` (`croffle-native`) is a Tauri v2 window for one engine origin
-that keeps the device key in the OS credential store (never in web
-storage). It has not been bundled, signed, or run on a physical device,
-macOS, Windows, iOS, or Android; a release build was run only on Linux
-under Xvfb, where it paired and stayed paired across a restart with a
-throwaway Secret Service. `cargo build --workspace --release` compiles it
-into `target/release/croffle-native`; to run it on a desktop against an
-engine that serves the app:
+`native/` (`croffle-native`) is a Tauri v2 window for one engine at a time
+that keeps the device key itself, never in web storage: on a Mac in a
+[private file](#credentials-and-settings-on-this-computer), elsewhere in the
+OS credential store. On iPhone and Mac you paste the engine's pairing link
+into the app; see [Choose the server](#choose-the-server-iphone-and-mac). The runs below
+are of builds from before that. A release build ran on Linux under Xvfb, where
+it paired and stayed paired across a restart with a throwaway Secret
+Service. On one real Mac an early ad-hoc signed arm64 bundle showed an empty
+page; a later build loaded the engine's page over the LAN, and a separate
+diagnostic build showed the pairing screen. Pairing and
+dragging the window by hand are not verified there. On one real iPhone a
+build signed with an Apple Development certificate was installed, and a
+user's screenshot shows its "New chat" screen with the iOS keyboard open;
+pairing and the Keychain are not verified there. It has not been
+run on Windows or Android. `cargo build --workspace --release` compiles it into
+`target/release/croffle-native`; to run it on a desktop against an engine
+that serves the app:
 
 ```sh
 CROFFLE_ENGINE_ORIGIN=http://127.0.0.1:8080 cargo run -p croffle-native
 ```
 
-`CROFFLE_ENGINE_ORIGIN` (default `http://127.0.0.1:8080`) is a bare
-`http(s)://host[:port]`; plain `http` only for `localhost` and loopback,
-private, link-local, or unique-local addresses. Its value at build time is
-the default on every platform; on desktop it can be overridden at run
-time. The shell is a device of its own: pair it by pasting a device link
-or token into its pairing field (a node link is refused and stays
-unused), and pair again after switching origins.
+`CROFFLE_ENGINE_ORIGIN` is a bare `http(s)://host[:port]`; plain `http` only
+for `localhost` and loopback, private, link-local, or unique-local
+addresses. An invalid value stops the shell.
+
+| Platform | Value at build time | Value at run time |
+|---|---|---|
+| Linux, Windows, Android | The engine to open; without one `http://127.0.0.1:8080`. | Desktop only: the engine for this start. |
+| macOS | Only fills in the address field on first use. | The engine for this start; the saved server stays saved. |
+| iOS | Only fills in the address field on first use. | None. |
+
+The shell is a device of its own. On iPhone and Mac, pair it by pasting the
+whole device link into ["Server address"](#choose-the-server-iphone-and-mac);
+on Linux and Windows, by pasting the link or its token into the field on the
+pairing page. A node link is refused and stays unused. Every address is paired
+separately.
 On Linux it needs a running, unlocked Secret Service keyring (for example
 GNOME Keyring or KWallet).
 Android is a target platform, but this milestone has no Android key store:
@@ -746,20 +1140,443 @@ Android (the link stays unused), and there is no plaintext or web storage
 fallback (owner-approved, 2026-12-20). Storing the key in the Android
 Keystore is remaining roadmap work.
 
-iOS (macOS with Xcode and the Tauri CLI 2, which this repository does not
-pin), with the origin set at build time:
+On macOS the window has no title bar of its own: the page fills it, and
+the system's close, minimize, and zoom buttons float over the top left
+corner. Drag the strip at the top to move the window and double-click it
+to zoom; resizing from the edges and full screen are the system's own.
+
+**Build the desktop app.** On the system it is for, with Node 24, Rust from
+rustup, and the Tauri CLI 2, which this repository does not pin. A Mac also
+needs Apple's developer tools with a macOS 14 SDK:
+
+```sh
+cd native
+# macOS
+cargo tauri build --bundles app --config tauri.node.conf.json
+# Windows (MSI and NSIS installers)
+cargo tauri build --config tauri.node.conf.json
+```
+
+`tauri.node.conf.json` builds `croffle-node` first and puts it into the app
+with its licence notices. Without that option, or with `cargo build` alone,
+the app has no node inside and cannot
+[share the computer](#share-this-computer-from-the-desktop-app). Cargo may
+download crates. The build stops if the notices cannot be made, for example
+with Homebrew's Rust. Without a signing identity the Mac node is signed ad hoc
+only. Nothing is notarized or published, so macOS and Windows may warn about
+the app or block it. An earlier Mac build, whose node had Files only, predates
+the current
+[node dialog and defaults](#share-this-computer-from-the-desktop-app). The
+current version has not been verified on real macOS or Windows.
+
+To run the desktop app from a checkout with a node beside it:
+
+```sh
+cargo build -p croffle-node -p croffle-native
+CROFFLE_ENGINE_ORIGIN=http://127.0.0.1:8080 target/debug/croffle-native
+```
+
+**Menu bar and tray (Mac and Windows).** The app has an icon in the Mac's menu
+bar or in the Windows notification area. Closing the window hides the app and
+ends any screen or browser view open in it; notifications go on. "Open
+croffle" in the icon's menu brings the window back, "Quit croffle" ends the
+app. The app does not start at login. If the system gives it no icon, closing
+the window quits. Between the two is the state of the
+[node on this computer](#share-this-computer-from-the-desktop-app), such as
+"Node: Running"; choosing it opens the app with the node's dialog. Proposed
+([ADR 0138](docs/adr/0138-desktop-menu-and-linked-node.md)); the current
+version has not been verified on real macOS or Windows.
+
+iOS (macOS with Xcode and the Tauri CLI 2):
 
 ```sh
 cd native
 cargo tauri ios init
-CROFFLE_ENGINE_ORIGIN=http://<ENGINE_HOST>:8080 cargo tauri ios build
+cargo tauri ios build
 ```
 
-`native/Info.ios.plist` allows plain HTTP to local-network addresses
-(`NSAllowsLocalNetworking`) and asks for the local network permission;
-anyone on that LAN can read and change plain HTTP traffic. The generated
-`native/gen/` stays untracked. See
+To suggest an address on first use, set `CROFFLE_ENGINE_ORIGIN` for the
+macOS build. `cargo tauri ios build` does not pass it from the shell on to
+the Rust build, so give it to Cargo after `--`:
+`cargo tauri ios build -- --config 'env.CROFFLE_ENGINE_ORIGIN="http://<ENGINE_HOST>:8080"'`.
+
+The iOS app's bundle identifier is `app.croffle.client`, set in
+`native/tauri.ios.conf.json`. The [Mac push build](#notifications-optional)
+uses the same identifier. Other builds keep `dev.croffle.client` from
+`native/tauri.conf.json`.
+
+On iOS the window takes the size of the device's screen; the shell sets
+an initial and a minimum window size only on desktop.
+
+Also on iOS, the shell drops the bar with arrows and a check mark above
+the keyboard: tap an empty area or swipe down to close the keyboard. The
+area around the page, the status bar, and the keyboard follow the app's
+light or dark theme. The page as a whole neither bounces nor, unless you
+zoom in, scrolls, while lists in it do. A long press on a
+chat or folder picks it up; its "…" button and the menu button of the
+chat list open their menus on a tap or a long press. A short haptic marks
+only a message you send, a chat or folder picked up, a menu opened by
+touch, and the first pairing; the one for picking up is the firmest. The
+Swift code for this is in `native/ios/` and needs iOS 15 or later. In the
+iOS 26.5 simulator the bar was gone, a tap on an empty area and a swipe
+down closed the keyboard, and the keyboard followed the theme both ways.
+The simulator plays no haptics. On a real iPhone, an earlier, fainter
+haptic for picking up a row could not be felt; the firmer one has not been
+tried on an iPhone yet. The screenshot above is of an earlier build.
+
+The Tauri CLI merges `native/Info.plist` into both the macOS and the iOS
+app, and `native/Info.ios.plist`, which holds only the iOS window (scene)
+setup, into the iOS app as well. `native/Info.plist` allows plain HTTP to
+IP addresses, `.local` names, and unqualified
+names (`NSAllowsLocalNetworking`; since macOS 14 and iOS 17 the system
+blocks plain HTTP to IP addresses without it) and gives the reason shown
+when the system asks for the local network permission (iOS, and macOS 15
+or later). If you refused that permission, allow croffle under System
+Settings → Privacy & Security → Local Network. Plain HTTP to other hosts
+stays blocked. A program started with `cargo run` is not a bundle and does
+not carry these settings. Anyone on that LAN can read and change plain
+HTTP traffic. The generated `native/gen/` and `native/.tauri/` stay untracked. See
 [docs/security.md](docs/security.md#m4-app-and-device-keys).
+
+#### Choose the server (iPhone and Mac)
+
+The first time you open the iPhone or Mac app, paste one pairing link. It chooses
+your server and pairs the app; there is no separate step for a token. One build
+works for any engine. Proposed
+([ADR 0114](docs/adr/0114-choose-the-server-in-the-iphone-and-mac-app.md),
+[ADR 0152](docs/adr/0152-pair-with-the-server-address.md))
+and not yet tried on a real iPhone or Mac.
+
+1. On the engine's host, create a pairing link for the address that this
+   device uses to reach the engine (`dc` as
+   [above](#pairing-and-operator-commands)):
+
+   ```sh
+   dc exec engine croffle-engine pair device https://engine.example.com
+   ```
+
+   On a trusted LAN without HTTPS, use `http://<LAN_IP>:8080` instead.
+2. Copy the whole line it prints, such as
+   `https://engine.example.com/#pair=<PAIRING_TOKEN>`, and paste it into
+   "Server address". Do not open it in a browser: it would pair the browser
+   instead. It works once, within 5 minutes.
+3. Choose "Connect". The app checks that a croffle engine with its web app
+   answers there, opens it, and pairs.
+
+Treat the pairing link like a password until it is used, and paste only one
+from your own engine. Once paired, the app remembers the address without the
+token. If this app is already paired with that server, it asks before it
+replaces the pairing.
+
+**Already paired with a server?** Then its address alone is enough, for example
+`https://engine.example.com`. Without `http://` or `https://` the app uses
+HTTPS; a pairing link always needs one of them. Plain HTTP works only for `localhost`
+and private or link-local IP addresses, and you have to type `http://`. If the
+app is not paired there, it stays on this screen and asks for the full pairing
+link. The same screen returns when the link is refused or the device was
+disconnected or revoked. After another problem, such as a lost connection, the
+app first shows what went wrong and a button back to this screen.
+
+**Other apps and versions.** Browsers and the Linux and Windows apps keep the
+pairing page with its "Pairing link or token" field. So does an iPhone or Mac
+app from before this change: enter the address alone there, then paste the link
+on the pairing page. With an older engine, a new app can still show that page
+after a failed pairing; update the engine.
+
+On later launches the app opens the saved server directly, without repeating
+the connection check ([ADR 0124](docs/adr/0124-open-the-saved-server-directly.md),
+proposed). A Mac started with `CROFFLE_ENGINE_ORIGIN` still checks that
+address instead. If the page does not start within 12 seconds, the address
+screen returns. Try again to check the connection, or correct the address.
+
+**Change it later** in Settings → Connections → Server → "Change server…"
+or in the notice that the chat list shows after 10
+seconds without a connection. Paste the new server's pairing link, or enter
+its address alone if the app is paired there. The app stays paired with the
+earlier server, so you can go back without pairing again. A
+[node running in the app](#share-this-computer-from-the-desktop-app) stops
+first and does not start again by itself. If you no longer need it, revoke
+this device there under Settings → Connections → Devices. The same engine
+under another address counts as another server and is paired anew. The
+server changes for this app only, and the AI cannot change it. "Back to …" on
+the address screen returns to the saved server.
+
+In the iPhone and Mac apps, a change ends the
+[notifications](#notifications-optional) of the earlier server once
+the app is paired with the new one. Turn them on again for the new server, also when you
+go back.
+
+| What you see | What to do |
+|---|---|
+| "That pairing link isn’t complete. Copy all of it." | Paste the whole line that `pair device` printed, with `http://` or `https://`. The token alone is not enough. |
+| "Enter an address like https://engine.example.com." | Enter only scheme, host, and port, or paste the pairing link with nothing added. |
+| "This device isn’t paired yet. Paste the full pairing link." | Create a pairing link for exactly this address and paste it. |
+| "Pairing didn’t finish. The link may be used or expired." | Create a new link with `pair device` and paste it. A link works once, within 5 minutes, and one for a node does not work here. |
+| "Use https://. Plain http:// needs localhost or a private IP." | Use `https://` for a domain name or a public IP address. |
+| "No answer. …" | Check that the engine and its database run and that this device is on the same network. On iOS and macOS 15 or later, allow croffle to use the local network when asked, or later in the system's privacy settings, and try again. HTTPS needs a certificate the device trusts. An HTTP proxy is not used. |
+| "This address answered, but not as a croffle server." | Check the port. The engine must also serve the web app (`CROFFLE_WEB_ROOT`). |
+| "croffle didn’t load. …" | The server may be unreachable or its web app did not start in time. Try again to check the connection. If the engine is older than this app, update it. |
+
+After an update from a build with a fixed address, the app shows that address
+once. An iPhone is still paired: choose "Connect". A Mac has to be
+[paired again](#credentials-and-settings-on-this-computer): replace the address
+with a new pairing link.
+
+#### Credentials and settings on this computer
+
+Proposed
+([ADR 0150](docs/adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md));
+not yet verified on a real Mac or Windows computer.
+
+**Mac: no Keychain.** The app keeps its device key, the key of the
+[node on this computer](#share-this-computer-from-the-desktop-app), and its
+notification registration in files that only your account can open, in
+`~/Library/Application Support/dev.croffle.client/credentials`. It never opens
+the Keychain and never asks for access to it.
+
+> **The files are not encrypted.** Every program that runs under your account
+> can read them and then act as this device. That includes a bot that may use
+> Shell on this Mac. Backups such as Time Machine contain them too. If someone
+> may have a copy, revoke the device.
+
+**After updating a Mac app that still used the Keychain**, set it up again
+once; nothing is taken over:
+
+1. [Pair the app](#choose-the-server-iphone-and-mac) with a new pairing link.
+2. If you use them, set up the node again and turn on the notifications again.
+3. In Settings → Connections → Devices, revoke the Mac's earlier entry; its
+   details show when it was paired. Its old key works until then. Revoking also
+   removes its node and ends its notifications.
+
+The app leaves its old Keychain entries where they are. Once the earlier device
+is revoked, its keys in them no longer work.
+
+If the app cannot use its files, for example because their permissions were
+changed, it says so and does not store the key anywhere else.
+
+**Mac and Windows: settings that stay.** The theme, Compact Mode, and the width
+of the chat list are kept when you close the app, for each server separately.
+This needs a current app and a current engine. Choices from before the update
+have to be made once more. "Disconnect" keeps them. Nothing else of the page is
+stored, and no chat.
+
+### Notifications (optional)
+
+**Notifications start off on each device.** To get alerts, turn on
+**Settings → Notifications → Replies and questions** and allow notifications
+if asked. Opening croffle or Settings does not ask, and the AI cannot turn
+them on for you.
+
+**Alerts automatically include previews**, even on devices where you hid
+them before upgrading. Names and message text can appear on the **lock
+screen** and stay in notification history. There is no separate preview
+switch in croffle. To keep text off the lock screen, use your system's
+notification settings or turn off **Replies and questions** on that device.
+
+A finished reply shows the bot's name, or “Chat title · Bot” in a group.
+“Scheduled” marks a scheduled reply, not the text of the prompt.
+“Answer needed” shows a [question waiting for you](#questions-from-a-bot), or
+that a bot wants to know which connected account to use.
+“Approval needed” means that a bot waits for your
+[approval](docs/security.md#approval-mode).
+On a Mac and in an HTTP tab this label has its own line above the name;
+elsewhere it follows the name, as in “Bot · Answer needed”.
+The preview is the start of the actual reply or first question, in plain text
+without Markdown formatting, up to 120 Unicode characters. No AI summarizes
+it. An image-only reply can show a caption or “Image”, not the image.
+No alerts for reminders themselves, failed or stopped replies,
+bot-to-bot work, or channel conversations, unless an approval waits there.
+
+**An approval alert does not say what the bot wants to do.** Open it to see
+the request and decide in croffle; you can neither approve nor deny it from
+the alert (proposed
+[ADR 0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)).
+A request made from Discord or Slack opens “Channel approvals” in the app, not
+the channel's messages. Update and rebuild the Mac and iPhone apps for this;
+an older one calls the approvals of a chat “Answer needed” and does not lead
+you to those from a channel.
+
+**Click or tap an alert to open its chat.** You still need the same pairing
+and access to the engine. Older alerts can show generic text. An alert
+without a chat destination can only bring you back to croffle.
+
+| Where you use croffle | What to expect |
+|---|---|
+| Mac app | A local macOS alert while the app is running and connected. With the Apple push setup below, you can also get alerts after quitting. |
+| iPhone app | Apple push. The gateway is required. No push for an event the app already received and acknowledged in time on that iPhone. |
+| Browser over `https://` | Web Push, even with the tab closed if the browser and system support it. No croffle gateway needed. |
+| Browser over `http://`, **including localhost** | Only a notice inside an open, connected tab. No system permission or alert, and no catch-up notices when you reconnect. |
+
+**Reply or answer from the alert** (proposed
+[ADR 0139](docs/adr/0139-notification-quick-actions.md)):
+
+| Alert | A reply | A simple question | Any other question |
+|---|---|---|---|
+| Mac app | Type a reply in the alert | Type the answer, or Yes / No; choices open the chat | Opens the chat |
+| Notice in an open HTTP tab | Type a reply in the notice | Type the answer, Yes / No, or pick a choice | Opens the chat |
+| Browser over `https://` | “Open chat” and “Dismiss”, if the browser supports buttons | Same | Same |
+| iPhone app | Tap to open the chat | Same | Same |
+
+- **Simple** means a card with one question that the alert can show in full,
+  with the card's title in front: a text, a yes or no, or a choice of 2 to 5
+  options. Cards with several questions, explanations, a recommendation or
+  a filled-in value, pictures or files are answered in the chat.
+- **A reply is an ordinary message; an answer goes only to that question.**
+  If the question is already closed, your answer is not sent as a message.
+  Neither is ever an [approval](docs/security.md#approval-mode).
+  Commands that start with `/` must be sent in the chat.
+- **If sending fails,** croffle says so and does not try again by itself.
+  On a Mac this shows **in the croffle window, not as a new alert**, and the
+  window does not come to the front. Check the chat before sending again.
+- On a Mac, what you send while the app is disconnected waits until it is
+  connected again; quitting the app discards it.
+- Generic alerts have no reply field. macOS and your browser decide how an
+  alert looks and where its buttons are. This needs no permission beyond
+  notifications. Update the engine and the Mac app, and open the app once;
+  older versions only open the chat.
+
+**If you said no**, allow notifications for croffle in Settings →
+Notifications on iPhone or System Settings → Notifications on Mac. In a
+browser, allow notifications in the site's permissions and check that the
+system allows alerts from the browser. Return to croffle and choose “Try
+again”. If the browser lacks push support, granting permission alone won't
+add it. Other native apps do not offer notifications.
+
+**Browser setup.** Use the engine's HTTPS address with a certificate the
+browser trusts. With the [Compose HTTPS profile](#quick-start), the browser
+must trust Caddy's local CA. Another TLS proxy must forward the scheme and
+client address with the engine's proxy key, as in
+[the Caddy configuration](deploy/caddy/engine-proxy.caddyfile). Pair at the
+HTTPS address even if already paired over HTTP. Allow site storage, service
+workers and push. The engine creates its Web Push signing identity from its
+[secret key](#the-engines-secret-key); no extra key or account is needed.
+It must be able to reach the [supported push services](docs/security.md#web-push)
+over HTTPS. A tab receiving chat updates does not silence Web Push.
+
+**For Safari**, put a public operator contact in the engine's `.env` and
+restart the stack, for example:
+
+```sh
+CROFFLE_WEB_PUSH_SUBJECT=mailto:operator@example.com
+```
+
+A public HTTPS contact URL also works. The push service receives this
+address; don't put a secret in it. Other browsers can use Web Push without
+it. On iPhone or iPad, add the HTTPS site to the Home Screen and open it
+there before turning notifications on.
+
+**Mac local alerts.** Use the bundled `.app` (macOS 12 or later,
+Swift 6 or later to build). An ad hoc signed bundle supports local previews
+and clicks; an unbundled `cargo run` does not. If the signed app lacks
+the push entitlement, or either the app or the engine has no gateway,
+turning on notifications enables only local alerts. A local-only choice
+stays that way even after push is set up. To also
+get alerts after quitting, finish the Apple push setup below, then turn
+“Replies and questions” off and back on.
+
+**Apple push setup.** The engine and app must use the same HTTPS
+notification gateway. If both name different gateways, registration is
+refused. None is preset. This is a separate service, **not in
+this repository**. It must have the publisher's Apple credentials for the
+team and topic `app.croffle.client`, support `reply_finished` and
+`answer_needed`, and use the [current token contract](docs/adr/0121-send-tokens-that-carry-the-phones-address.md).
+It needs no user login.
+
+**Upgrade the gateway first.** Its send route must also accept and forward
+the optional [encrypted envelope](docs/adr/0130-notification-previews-and-opening-the-chat.md#decision)
+to APNs with `mutable-content: 1`. An older gateway may reject those sends
+altogether. Then update the engine, including its web client, and the apps.
+Open each updated app to sync its registration. No preview key is configured
+at the gateway.
+
+Use **HTTPS for the engine address** in the Apple app. Only HTTPS and
+trusted loopback (including `localhost`) allow the app to share its preview
+key with the engine. Plain HTTP to a LAN address still allows generic
+Apple pushes, without chat routing. Local Mac alerts and in-tab notices
+can still show previews there, but HTTP does not protect them or your
+chat from anyone on the network path.
+
+Put this in the engine's `.env` and restart the stack:
+
+```sh
+CROFFLE_GATEWAY_URL=https://notify.example.com
+```
+
+Use the real gateway origin, without a path. It is fixed into each push
+build, unlike the engine address. Changing the gateway requires a new build.
+For either platform use a paid Apple Developer team. For previews, sign
+**two targets** with the same team and matching profiles, on iPhone also with
+the same App ID prefix:
+
+- `app.croffle.client` (host app): enable Push Notifications.
+- `app.croffle.client.NotificationService` (Notification Service Extension):
+  no push entitlement of its own. It decrypts the preview on the device.
+
+The two share the preview key differently on each platform:
+
+- **iPhone:** enable Keychain Sharing for both. Both profiles must allow the
+  access group `$(AppIdentifierPrefix)app.croffle.client.notifications`.
+- **Mac:** the script below signs both with the App Group
+  `<TEAM_ID>.app.croffle.client.notifications`. You need not register it with
+  Apple, and the profiles need neither App Groups nor Keychain Sharing. The app
+  does not use the Keychain; signing takes your identity from the one of the
+  Mac you build on.
+
+Keep profiles and signing credentials outside the repository. Run these commands
+from `native/` on a Mac with Xcode, replacing the example values:
+
+- **iPhone:** install the `xcodeproj` gem for the Ruby you use. After each
+  `cargo tauri ios init`, add the extension and entitlements before building.
+  Use `development` for sandbox or `production` to match the app profile.
+
+  ```sh
+  export APPLE_DEVELOPMENT_TEAM='<TEAM_ID>'
+  ruby ios/setup-push.rb development
+  cargo tauri ios build -- \
+    --config 'env.CROFFLE_GATEWAY_URL="https://notify.example.com"'
+  ```
+
+- **Mac:** build with the push configuration, then embed and sign the
+  sandboxed extension and sign the app **before** notarization. The script
+  takes the team, prefix and APNs environment from the supplied profiles.
+
+  ```sh
+  CROFFLE_GATEWAY_URL=https://notify.example.com \
+    cargo tauri build --bundles app --config tauri.apns.conf.json \
+    --config tauri.node.conf.json
+  bash macos/embed-push.sh '<PATH_TO_CROFFLE.APP>' \
+    '<APP.provisionprofile>' '<EXTENSION.provisionprofile>' '<SIGNING_IDENTITY>'
+  ```
+
+  Both `--config` options are needed: the second adds the
+  [bundled node](#native-app-shell-largely-unverified). The script signs that
+  node too, without the app's entitlements.
+
+**If you see only generic Apple alerts**, check the system's lock-screen
+settings, the engine address, gateway version, embedded extension and the
+shared group: the Keychain group on iPhone, the App Group on a Mac. Without the
+key, or if the extension is missing or can't decrypt in time, Apple can still
+show the generic alert. Unlock an iPhone once after restarting it so the
+extension can read its key.
+
+If upgrading from the older gateway tokens, update gateway, engine and app
+together. Open the updated app on each opted-in device to register again.
+Apple registrations expire after 90 days; opening the app after 30 days
+renews them. A switch of [servers](#choose-the-server-iphone-and-mac) ends
+the earlier server's notifications. `CROFFLE_OLLO_URL` is no longer used.
+
+Delivery can be late or missing. The isolated Compose stack cannot send
+either kind of push. Web Push encrypts previews for the browser; the engine
+encrypts Apple previews and chat destinations for the app, end to end
+through the gateway and APNs. Push services learn when alerts are sent.
+The Apple gateway sees the kind of alert and the device's push token, but
+does not keep the token in its database. See [privacy and limits](docs/security.md#notifications)
+and proposed ADRs [0127](docs/adr/0127-notifications-on-mac-iphone-and-web.md),
+[0130](docs/adr/0130-notification-previews-and-opening-the-chat.md),
+[0131](docs/adr/0131-automatic-notification-previews.md) and
+[0139](docs/adr/0139-notification-quick-actions.md).
+Signing, extension behavior, taps and actions on real devices, and delivery through
+a deployed gateway, APNs or browser push service are unverified.
 
 ### AI engines: Codex and Claude Code
 
@@ -771,13 +1588,10 @@ either: Claude Code is proprietary and Codex bundles third-party
 components, so **never push, publish, or share an image built with
 them**. The build performs no login and the image holds no credentials.
 
-Sign accounts in from the chat: while a bot is not connected or has no
-signed-in account of its provider, its chat shows a "Connect AI" card
-that leads with one step: sign a signed-out account in again, choose a
-signed-in account ("Use Work · Codex"), or sign in.
-"Sign in with Claude" or "Sign in with ChatGPT (Codex)" creates an
-account named "Claude 1" or "ChatGPT 1"
-(rename it later) and runs the CLI's own login in a dialog that walks
+Sign accounts in under Settings → AI Accounts. While there is no account,
+"Sign in with Claude" or "Sign in with ChatGPT (Codex)" there creates one
+named "Claude 1" or "ChatGPT 1" (rename it later); after that, use "Add
+account". Both run the CLI's own login in a dialog that walks
 through "Prepare", "Sign in", "Verify", and "Done": press "Open
 sign-in page", sign in there, then enter the shown code on that page
 (ChatGPT) or paste the page's code back into the dialog (Claude); the
@@ -785,12 +1599,13 @@ dialog then verifies the connection (shown for at least about 600 ms)
 and says "Claude is connected" or "ChatGPT is connected". The link and
 code are shown only on that device. On a fresh engine where nothing was
 chosen yet, this first sign-in also makes that provider the default;
-otherwise nothing changes on its own and the new account can be chosen
-under the message field. The chat adds no line of its own after a
-sign-in; the dialog's "Done" is the confirmation. Settings stays the full manager, with "AI Accounts"
-(add, sign in, check, rename, remove) and "Bot settings" (its bots
-listed under it in the sidebar; each bot's page has its "Model order"
-and "Approvals").
+otherwise nothing changes on its own. Choose the default model of a bot in
+Settings → Bot settings → the bot → "Model order", or for a new bot in the
+"New bot" dialog. While no account can answer a bot, one small button
+stands under the message field: "Sign in to AI in Settings", or, once an
+account is signed in, "Select model", where you choose from one list of all
+signed-in accounts and their models right in the chat, and "Set default"
+saves the choice for all chats of that bot.
 Any number of
 Codex and Claude Code accounts can exist.
 Each account's login stays in its own `0700` directory on the
@@ -813,8 +1628,9 @@ always has at least one step: until an account is chosen it shows
 "Choose an account" with "Auto" and cannot answer (croffle never picks
 another account for it), and removing an account removes its steps,
 leaving that same step when none is left. Whether a model or effort
-works for a turn is still up to the provider. Under the message field,
-one "<account> · <model>" button (for example "Work · Auto") opens the
+works for a turn is still up to the provider. Under the message field of
+a direct chat, never of a group chat, one "<account> · <model>" button
+(for example "Work · Auto") opens the
 signed-in accounts ("Default" first, which follows the saved order),
 then the chosen account's models; "Effort for this chat" and Fast mode
 sit beside it. These choices last for that conversation in this page's
@@ -822,11 +1638,10 @@ memory only; they save nothing and other devices keep the saved order.
 A model picked there runs on that account alone: if it is signed out
 or removed, the message fails instead of reaching another account, and
 an engine from before this change is not sent such a message (the text
-stays in the message field). The chat header shows no AI status any
-more; the Connect AI card's "Use …" and "More accounts" still choose
-an account for the bot and save it. Replies stream
-to every device, and
-"Stop" cancels them. `CROFFLE_AI` (`codex` or `claude`; empty or unset,
+stays in the message field). The account list there also offers "Add
+account" and signs a signed-out account in again; the saved order changes
+only in Settings. Replies stream to every device, and
+"Stop" or Esc cancels them. `CROFFLE_AI` (`codex` or `claude`; empty or unset,
 the default, leaves bots not connected) only sets the default provider
 once, for a fresh database; `echo` is no longer accepted and stops the
 engine at startup.
@@ -853,55 +1668,148 @@ Real CLI behavior is unverified until that manual check has been run.
 
 Optional
 ([ADR 0070](docs/adr/0070-optional-integration-providers.md)); not run
-against a real Composio project yet. Bots can use your Gmail, GitHub,
-Google Calendar, and other app accounts through
+against a real Composio account or project yet. Bots can use your Gmail,
+GitHub, Google Calendar, and other app accounts through
 [Composio](https://composio.dev). MCP servers work without it, and
-croffle contacts Composio only once you add a project.
+croffle contacts Composio only once you enter a key.
 
 **Know this first.** Composio is a cloud service. It stores the sign-in
 to each app you connect and receives what your bots send to and read
 from it; by default it
 [keeps that content in its logs for up to one year](https://docs.composio.dev/docs/security/data-retention).
+When a bot looks for a fitting tool, a few search words such as "list pull
+requests" go there too, even if it then uses none.
 Results also go to the AI provider of the bot that uses them. By default
 bots call tools without asking, sending mail included; to approve each
-call, set the bot's "Commands and files" to Manual under Settings → Bot
-settings.
+call, set the bot's "MCP tools" to Manual under Settings → Bot
+settings → the bot → Access.
 
 The engine encrypts your Composio key with its own
 [secret key](#the-engines-secret-key). There is nothing to set up for
 that, but back that key up.
 
-**Connect.** Use a web browser; the desktop app cannot open the sign-in
-pages. Over plain HTTP from another device the key crosses the network
-unencrypted, and someone who can change the traffic could also swap the
-sign-in link. Do this only on a network you trust; `https`, or
+**Connect.** This works in a web browser and in the
+[desktop app](#composio-in-the-desktop-app). Over plain HTTP from another
+device the key crosses the network unencrypted, and someone who can change
+the traffic could also swap the sign-in link. Do this only on a network
+you trust, above all with a user API key (below); `https`, or
 `http://localhost:8080` on the engine's own computer, is safer. An engine
 reachable from the internet must be behind HTTPS.
 
-1. Open Settings → Connections → Integrations. "Get a key from Composio"
-   opens Composio's API keys page. Use a project API key (`ak_…`), best
-   from a project used only for croffle, not a user key (`uak_…`).
-2. Paste it under "Project API key" and choose "Connect Composio".
-3. "Use existing" lists what is already connected in that Composio
-   project; pick a connection and no new sign-in is needed. For anything
-   else use "Connect new": pick an app, choose "Sign in to …", finish on
-   Composio's page in the new tab, and come back. With nothing to use, the
-   app list opens by itself.
+**Which key?** It decides which connections you see:
+
+| Your connections are in | Use | It opens |
+|---|---|---|
+| **Composio For You**: apps you connected for yourself on Composio's site, in its CLI, or through Composio Connect | Your **user API key** (`uak_…`), see [below](#get-your-composio-user-api-key) | Everything you can reach at Composio. croffle uses only your own For You connections. |
+| A **developer project**: apps connected for an application you build | That project's **project API key** (`ak_…`) from [its API keys page](https://dashboard.composio.dev/~/project/settings/api-keys), best from a project used only for croffle | That one project |
+
+The two are separate at Composio: a project key never shows your For You
+connections, and croffle does not turn one kind into the other. To use
+both, add a provider for each. For You providers are described in
+[ADR 0094](docs/adr/0094-composio-for-you-connections.md) (proposed).
+
+Once connected, the page has two lists. **Providers** holds the services,
+such as Composio, that connect your apps, one entry per key. **App
+accounts** holds the accounts connected through them, such as your Gmail
+or GitHub. You choose bots per account, not per provider.
+
+1. Open Settings → Connections → Integrations.
+2. Paste the key under "API key" and choose "Connect Composio". croffle
+   tells the two kinds apart by itself. If your user key belongs to
+   several organizations, choose the one your connections are in under
+   "Organization" and confirm again.
+3. "Use existing" lists the connections that key opens; pick one and no
+   new sign-in is needed. For anything else use "Connect new": pick an
+   app, choose "Sign in to …", finish on Composio's page in your browser,
+   and come back. If there are no connections yet, the app list opens by
+   itself.
 4. Check the account, give it a label such as Work, choose its bots, and
    choose "Add account".
 
-"Connect app" opens the same choice again at any time, also for a project
-you added earlier. Add one account at a time, a second one of the same app
-included; "Add profile" adds another Composio project. Accounts can be
-given to bots separately, and each bot's settings page lists its own.
+"Connect app" opens the same choice again at any time, and "View
+connections" beside a provider opens that provider's list. Add one
+account at a time, a second one of the same app included; "Add provider"
+adds another key. Accounts can be given to bots separately, and each
+bot's settings page lists its own. Under "Bot access", "All" also covers bots
+you create later; for an account already added, a change applies at once.
+
+#### Composio in the desktop app
+
+Everything above works in the app window too
+([ADR 0095](docs/adr/0095-composio-pages-from-the-app-window.md),
+proposed). Composio's pages open in your normal web browser, never in the
+app window. Finish there and return to croffle, which continues by itself.
+This has not been tried in an installed app on a real desktop yet.
+
+App windows installed before this feature get the new page from the
+engine, so keys, existing connections, and bots work without an update.
+They cannot open the browser: after "Sign in to …" fails to open it,
+choose "Show link", copy the address, and open it in a browser yourself.
+The buttons for getting a key work the same way. To open pages with one
+click, build and install the
+[app shell](#native-app-shell-largely-unverified) again.
+Treat a sign-in link as private: whoever opens it decides which account is
+connected. It disappears from croffle when that sign-in ends.
+
+#### Get your Composio user API key
+
+Composio's own CLI fetches it. Do this on your own computer, the one
+on which you use croffle.
+
+1. [Install the Composio CLI](https://docs.composio.dev/docs/cli). Its
+   installer also adds plugins to Codex and Claude Code if it finds them;
+   its [options](https://docs.composio.dev/docs/cli/installation#installer-behavior)
+   can turn that off.
+2. Sign in with the account you use for Composio For You, and check that
+   it is the right one:
+
+   ```sh
+   composio login --no-skill-install
+   composio whoami
+   ```
+
+   The option only keeps the CLI from adding its skill to Claude Code or
+   Codex.
+3. The CLI
+   [stores the key](https://docs.composio.dev/reference/authenticating-to-composio#user-api-key)
+   as `api_key` in `.composio/user_data.json` in your home directory. Copy
+   it without showing it (macOS and Linux need `jq`):
+
+   ```sh
+   # macOS
+   jq -j '.api_key // empty' ~/.composio/user_data.json | pbcopy
+   # Linux with Wayland; with X11 end with: | xclip -selection clipboard
+   jq -j '.api_key // empty' ~/.composio/user_data.json | wl-copy
+   ```
+
+   ```powershell
+   # Windows PowerShell
+   (Get-Content "$HOME\.composio\user_data.json" -Raw | ConvertFrom-Json).api_key | Set-Clipboard
+   ```
+
+4. Paste it into croffle right away, then copy something else. If you use
+   a clipboard history or sync, delete the entry there.
+
+**Treat this key like a password.** It acts as you in every Composio
+project you can reach, not only in For You. Enter it only in croffle's
+Settings: never in a chat, a terminal command, an issue, or a screenshot,
+and do not share `user_data.json`. It is the key your CLI uses itself:
+`composio logout` removes it from your computer but, as far as the CLI's
+source shows, does not end it. If it may have leaked, revoke it at
+Composio ([how](docs/security.md#integrations)), which stops croffle and
+the CLI until both have a new one.
 
 **Existing connections**
 ([ADR 0091](docs/adr/0091-use-existing-composio-connections.md),
-proposed). The list shows every active connection of the project that
-croffle does not have yet, other people's included. No bot can use one
-until you add it and choose its bots. If croffle asks for the "Composio
-User ID", enter the user ID under which the connection was made in
-Composio; a connection works only for its owner unless it is shared.
+proposed). With a project key the list shows every connection of the
+project, other people's included; with a user key only your own For You
+connections in the chosen organization and those shared with you. It fills
+by itself until all are there. Ones you cannot pick say why: "Already
+added", "Disabled", "Expired", "Pending", "Failed", or "Unavailable". No
+bot can use a connection until you add it and choose its bots. If croffle
+asks for the "Composio User ID" (only with a project key), enter the user
+ID under which the connection was made in Composio; a connection works
+only for its owner unless it is shared.
 Composio keeps managing these connections: croffle can remove one from its
 own list, but does not reconnect, revoke, or delete it.
 
@@ -912,41 +1820,162 @@ cannot ask and stops there, so give such a bot only one account of the
 app. After you take one of two accounts away, the bot keeps asking until
 you choose "Use … without asking" on the Integrations page.
 
-**Disconnect.** The bin beside an account offers "Remove and revoke
-access", which also asks Composio to give up and delete the sign-in, and
-"Remove from croffle", which leaves it at Composio. An account added with
+**Disconnect.** The bin beside an account (on a phone, tap the account, then
+"More actions" (⋯) and the entry there) offers "Remove and revoke access",
+which also asks Composio to give up and delete the sign-in, and "Remove from
+croffle", which leaves it at Composio. An account added with
 "Use existing" can only be removed from croffle; to end its access, delete
-it in Composio. Removing a profile leaves its accounts signed in at
-Composio too. A sign-in you finished there but did not add in croffle also
-stays in your Composio project, where "Use existing" can find it.
+it in Composio. For an account of a For You provider, Composio may only
+delete the sign-in: also remove Composio in the app's own security
+settings. "Remove provider" also removes its accounts from croffle, but
+leaves them signed in and its key valid at Composio. A sign-in you
+finished there but did not add in croffle also stays there, where "Use
+existing" can find it.
 
 | What you see | What to do |
 |---|---|
-| "Composio refused this key" | Copy a project API key again. Projects in Composio's EU region are not supported. |
+| "Composio refused this key" | Copy the key again. Only project API keys (`ak_…`) and user API keys (`uak_…`) work, not organization keys (`oak_…`). For a user key, `composio whoami` shows whether the CLI is still signed in. Composio's EU region is not supported. |
+| Copying the user key copies nothing | The CLI is not signed in, or it was set up to keep the key in the system's keychain or, with `COMPOSIO_CACHE_DIR`, in another directory. Sign in, or take the key from there. |
+| Connections you made on Composio's site are missing, or only old or expired ones show | The provider uses a project API key. Choose "Add Composio For You" in that list, or "Add provider", and enter your [user API key](#get-your-composio-user-api-key). If it is a For You provider already, the connections may be in another organization: add a provider for that one. |
+| "This app could not open your web browser." (desktop app) | Choose "Show link" and open the address in a browser yourself. The sign-in keeps waiting. If it happens every time, the installed app may be older than this feature: build and install it again. |
 | "Sign-in expired. Reconnect needed." | Choose "Reconnect" and sign in as the same person. Where Composio does not report a unique identity (today all but Google and GitHub accounts), it becomes a new account without bots. |
 | The sign-in of an account added with "Use existing" expired | Repair the connection in Composio. If the account still does not work, remove it from croffle and add it again with its label and bots. |
-| "This key could not be shown to belong to the same Composio project" | A new key must reach an account the profile already has. For another project, add a profile. |
-| "Composio or the engine could not be reached" for every account of a profile, after restoring a backup | The profile's stored key may be missing from the backup. Use "Replace key". |
+| "Replace key" refuses the new key | For a project provider, the key must be a project key that reaches an account the provider already has. For a For You provider, it must be a user key of the same person in the same organization. For anything else, add a provider. |
+| "Composio or the engine could not be reached" for every account of a provider, after restoring a backup | The provider's stored key may be missing from the backup. For a project provider use "Replace key". A For You provider cannot be repaired that way: remove it and add it and its accounts again. |
 | An app is missing under "Connect new" | Only apps that Composio offers a ready sign-in for are listed; ones that need your own OAuth app or an API key are not. Connect those in Composio, then choose "Use existing". |
-| A connection is missing under "Use existing" | Only active, enabled connections of that profile's project that croffle does not have yet are listed. Load further pages if there are any, and check the connection in Composio. |
+| A connection under "Use existing" cannot be picked | "Already added": croffle has it, perhaps under another provider. Otherwise finish, repair, or enable it in Composio and open the list again, or sign in with "Connect new". |
+| Another connection is missing under "Use existing" | If loading stopped with an error, choose "Try again". A project key lists only its own project; for another project, choose "Add provider" and use that project's key. An entry croffle cannot read safely may also be missing. |
 
-Limits: 16 profiles and 64 accounts. See
-[docs/security.md](docs/security.md#integrations) for what is protected
-and what is not.
+Limits: 16 providers and 64 accounts. With 64 accounts "View connections"
+still shows a provider's connections, but you must remove an account before
+adding one. See [docs/security.md](docs/security.md#integrations) for what
+is protected and what is not.
+
+### Shared rooms
+
+Open **People** above Settings in the chat list. Each person needs their
+own engine and a device paired with **that engine only**. Choose **Create
+profile** and enter a display name. This account is shared by your paired
+devices. It needs no password, AI login or node. Your existing chats stay
+on your engine.
+
+**Trust the host and everyone in the room.** The host runs the conversation.
+Everyone sees every post, even a question for one bot, and can keep a copy.
+Names are not verified. Joining does not give anyone your device key, AI
+credentials, screen, computer controls or private chats.
+
+1. **Host:** choose **Create room**, then **Create invite**. Send the whole
+   invitation privately to one person. It works once for ten minutes;
+   create a separate one for each guest. Never send a pairing link.
+2. **Guest:** choose **Join room** on your own engine and paste the invite
+   there, not in the browser address bar or the app's server setup. Check
+   the host address with the person who invited you first.
+3. At creation or joining, participate as yourself alone or bring one bot.
+   Allowing other bots to question yours is a separate choice. For a bot,
+   review **Sharing** → **Sharing instructions**. For example: “You may
+   tell this room when I'm free, never why I'm busy. Ask me before agreeing
+   to a meeting.”
+4. **Host:** check the members, then choose **Start room**. That fixes the
+   audience at two to eight people. You cannot add someone later. Leaving
+   or closing ends the room for everyone; start a new one for a different
+   group or when the room fills up (256 posts or 448 KiB of text, including
+   space reserved to finish outstanding questions). Closing does not erase
+   earlier posts.
+
+**Send a message.** Choose **Everyone** to talk without triggering a bot,
+or **Ask** a named bot to get one answer. With **Ask through my bot**, give
+your bot a private brief. It writes and sends the question under its own
+name, without a review step. The question, not the brief, is the room post.
+The other bot does not start another exchange on its own.
+
+**When the bot needs its owner.** For something private, unknown or requiring
+a decision, the bot can offer “Shall I ask?” Only the requester, including
+the person who asked through a bot, can choose **Yes, ask** or **No, cancel**.
+Only yes puts a request in the bot owner's **Private inbox**. As that owner:
+
+- Review or edit the answer and **Allow once**. To add a standing instruction,
+  choose **Always allow in this room**, review the rule as well, then
+  **Allow always**. It applies to the whole room, not just this requester.
+- Or **Give instructions** privately and **Preview reply**. Nothing goes to
+  the room until you approve the resulting answer.
+- **Answer directly** posts your words as you. **Decline** sends a neutral
+  response without explaining why.
+
+**Cost and privacy.** Each bot uses its owner's AI account, including for
+delegated questions and previews. The model gets private memory, profile
+and relevant notes to reason from, alongside room text. It is instructed
+to share only allowed conclusions, but can make mistakes or be tricked.
+Even a generated question could reveal a private detail. If that's not an
+acceptable risk, leave your bot out. Other members' AI providers may still
+see room text. See [security limits](docs/security.md#shared-rooms).
+
+#### Hosting a shared room
+
+Guests need outbound access to the host, not inbound ports of their own.
+Keep the engines running: guests poll the host and a bot can answer with
+the app closed. A disconnected engine's view can be stale. Leaving stops
+participation locally first; the rest of the room may continue until the
+host receives the closure.
+
+- Make the host reachable at a public HTTPS origin with a trusted
+  certificate, for example `https://engine.example.com`. Open the host app
+  at that origin to create the invitation; pair your own device there if
+  necessary. The address in the invite comes from that request.
+- Terminate HTTPS at the trusted proxy, preserving `Host` and sending the
+  verified scheme and client address as in
+  `deploy/caddy/engine-proxy.caddyfile`. Forward `POST /api/people/exchange`
+  with `Authorization` intact. Keep the owner UI and other routes restricted
+  to your own devices at the proxy or firewall. `CROFFLE_ALLOW_PUBLIC=1`
+  admits public clients **on every route**, not just exchange. Never expose
+  the plain HTTP port. The default Compose stack does not set up a public
+  site; the optional local CA and a private LAN address are not enough.
+- For local testing only, two engines listening directly on different
+  loopback ports can use HTTP when the devices also connect on loopback.
+  `localhost` inside a container is that container, not another engine.
+  The isolated Compose override blocks outbound connections to public hosts.
+
+This is pre-alpha ([ADR 0159](docs/adr/0159-independent-accounts.md),
+proposed). Public hosting and answers from real AI providers are unverified.
 
 ### Discord, Slack, and webhooks
 
 Connect a Discord or Slack bot to one of your croffle bots under
-Settings → Connections → Channels. People you list can then talk to it
-there, by mention, by keyword, or freely, in the channel or in threads,
-and it can post on its own, for example every morning. Webhooks let other
-services hand a bot an event or receive one from it. People outside can
-only talk with the bot: their messages are answered without tools or
-nodes, and without the bot's memory or your profile unless you turn those
-on, which can disclose them to everyone in the conversation. You can
-change which bot answers. While the bot works on an answer, Discord and
-Slack show that it is typing. The app does not show what is said in a
-channel, nor the results of incoming webhooks.
+Settings → Connections → Channels, or
+[ask a bot to do it](docs/channels.md#let-the-ai-set-it-up). **A new
+connection made in Settings is open:** everyone
+can talk to the bot in every channel it can use and in direct messages,
+by mentioning it or replying to it, at the cost of your AI account. You can
+block channels and people, or allow only those you list. On Discord, first
+make the bot private, so that nobody adds it to a server of their own.
+
+The bot also reads other messages in its channels, such as alerts from
+other bots, and takes in what arrives while it answers. On a new connection it
+can [look up older messages](docs/channels.md#read-older-messages) too, even
+from before you connected it, both for people who ask it there and for you in
+the app; you can turn off either. If you allow it, it can post on its own, for
+example every morning.
+
+**Everyone it answers can also use what the bot can do and knows:** its tools
+from the app, within its approvals and node access, its memory, and your
+profile. You can turn these off or limit the memory and profile to people you
+list. The bot judges who is writing from their ID and name; there is no
+account to link. It
+[learns from Discord](docs/channels.md#what-the-bot-learns-from-discord) as it
+does from your chats in the app, also about the people it talks to.
+
+**Upgrading?** If memory was set to "Only me", it is now a list with the account
+you had confirmed, or an empty one if you had not: then
+[enter your ID](docs/channels.md#memory-and-profile). If "MCP setup" is on Auto
+for a bot in Discord or Slack, everyone it answers there can now
+[connect it to an MCP server](docs/channels.md#connect-an-mcp-server-from-the-channel)
+without asking you.
+
+Webhooks let other services hand a bot an event or receive one from it. You can change
+which bot answers. While the bot works on an answer, Discord and Slack show
+that it is typing. In Slack threads people can also see its steps and stop
+their own answer, after some [optional setup](docs/channels.md#slack). The
+app does not show what is said in a channel, nor the results of incoming
+webhooks.
 
 Tokens are entered in the app and stored encrypted. Over plain HTTP they
 cross the network unencrypted, so prefer HTTPS and otherwise use only a
@@ -954,17 +1983,26 @@ network you trust. Setup, step by step:
 [docs/channels.md](docs/channels.md); risks:
 [docs/security.md](docs/security.md#channel-connections). This is
 proposed
-([ADR 0076](docs/adr/0076-channel-connections-owned-by-one-bot.md)) and
-has not been run against real Discord or Slack or a real webhook sender.
+([ADR 0076](docs/adr/0076-channel-connections-owned-by-one-bot.md),
+[ADR 0097](docs/adr/0097-open-defaults-and-live-context-in-channels.md),
+[ADR 0106](docs/adr/0106-progress-in-slack-and-early-threads-in-discord.md),
+[ADR 0115](docs/adr/0115-read-older-discord-and-slack-messages.md),
+[ADR 0122](docs/adr/0122-older-messages-readable-in-new-connections.md),
+[ADR 0129](docs/adr/0129-open-memory-and-full-context-by-default.md), and
+[ADR 0144](docs/adr/0144-discord-learning-without-account-linking.md))
+and has not been run against real Discord or Slack or a real webhook sender.
 
 ### Connected apps: other AI apps talking to a bot
 
-An AI app outside croffle, such as a coding agent, can write to one of
-your bots, ask it questions, and request tasks, if it supports remote MCP
-servers with OAuth. This is proposed
-([ADR 0077](docs/adr/0077-external-ai-apps-connect-to-a-bot.md)) and has
-not been run against a real AI app. It is the opposite of Settings →
-Connections → MCP servers, where your bots use outside tools.
+An AI app outside croffle, such as a coding agent, can chat with one of
+your bots the way you do, search what it knows, and leave messages and
+task requests for you, if it supports remote MCP servers with OAuth. This
+is proposed
+([ADR 0077](docs/adr/0077-external-ai-apps-connect-to-a-bot.md),
+[ADR 0093](docs/adr/0093-connected-apps-read-the-bots-live-knowledge.md),
+[ADR 0098](docs/adr/0098-connected-apps-chat-with-the-bot.md))
+and has not been run against a real AI app. It is the opposite of
+Settings → Connections → MCP servers, where your bots use outside tools.
 
 **Address.** There is one for all bots: croffle's own HTTPS address plus
 `/mcp`, for example `https://engine.example.com/mcp`. The page below shows
@@ -999,47 +2037,108 @@ it to copy.
 2. Add the address to the AI app as a remote (HTTP) MCP server, and start
    its sign-in. croffle opens in the browser.
 3. Check the address the app returns to, since its name is not verified.
-   Choose the bot under "Bot it may reach", untick what the app does not
-   need (everything it asked for starts checked), and press "Allow
-   access". Press "Deny" for a request you did not start.
+   Choose the bot under "Bot to connect" and the permissions, and press
+   "Allow access". Press "Deny" for a request you did not start.
+
+   - **"Chat with the bot, with full access"** starts unticked. Tick it
+     to let the app talk to the bot; read [what it allows](#what-chatting-allows)
+     first. If you leave it off here, the app has to connect again to get
+     it later.
+   - Everything else the app asked for starts ticked; untick what it does
+     not need. "Search the bot's memory and knowledge documents" lets the
+     app search them directly. It does not limit the chat: a bot that
+     chats uses all it knows, also with this off.
 
 The bot belongs to the connection. To use another bot, connect again and
 choose it there. Many apps keep one sign-in per address, so a new one
 replaces the old; disconnect the one you no longer use.
 
-**Use.** Everything is under Settings → Bot settings → the bot:
+**Use.** Everything is under Settings → Bot settings → the bot → Apps:
 
-- **Shared with apps** holds the bot's profile, which every connected app
-  can read, and shared notes, which apps with that permission can search.
-  Put nothing private there. The app gets neither your chats nor the bot's
-  memory or documents, so the bot answers its questions from these alone.
+- **Chat** needs no preparation. Ask from the app, for example, "How do we
+  deploy this project?" or "Go on with what we planned". The first message
+  opens a chat under Chats titled "MCP ·" and the app's name, and later
+  ones continue it. You can read along there, write in it yourself (your
+  message waits until the running reply has ended), stop a reply, and
+  answer approval cards.
 - **App inbox** holds messages, information, and task requests waiting for
-  you; press "Refresh" to see new ones. Nothing runs by itself: do a task
+  you, and questions from before the upgrade with their answers; press
+  "Refresh" to see new ones. Nothing here runs by itself: do a task
   yourself or with your bot and choose "Send result", or choose "Decline".
-  Information becomes a shared note only with "Save as note".
+  Information is only there to read; "Dismiss" it when you are done.
 - **Connected apps** lists the apps. "Manage" changes permissions, writes
   to the app, and disconnects it. The app sees your message only when it
-  next checks its inbox; croffle cannot wake it. Disconnecting deletes
-  what was exchanged with that app, and so does revoking the device you
-  approved it with.
+  next checks its inbox; croffle cannot wake it. Disconnecting stops a
+  reply the app is waiting for and deletes the app's items in the App
+  inbox, and so does revoking the device you approved it with. The chat
+  stays under Chats, and connecting again starts a new one.
 
-A question can be refused while the bot is busy in a chat; the app has to
-ask again. An app can ask at most 30 questions an hour, and they use the
-bot's AI account.
+There is no profile or note to fill in for apps. Every connected app can
+read the bot's name, the same one you see in croffle; everything else needs
+a permission (proposed
+[ADR 0119](docs/adr/0119-no-separate-profile-or-notes-for-connected-apps.md)).
+
+**Wrote a profile or published notes in an earlier version?** The first
+start after the upgrade changes them, and going back needs a database
+backup from before:
+
+- Each published note becomes an ordinary document of the same bot, with its
+  title and text. The bot can now use it in its own chats too, and apps
+  allowed to search find it among the documents. Ask the bot to change or
+  archive it.
+- The separate name, description, and capabilities you wrote for apps are
+  deleted for good. Copy what you still need before you upgrade.
+
+Stop every older engine that uses the same database before the upgrade.
+
+#### What chatting allows
+
+An app with "Chat with the bot, with full access" gets the same bot as
+you, with everything it has except changing croffle itself: in a reply to an
+app the bot cannot use `/manage`, also if "Manage croffle" is on for it.
+
+- **Actions.** Commands on your nodes, the screen and browser with the
+  sites it is signed in to, connected accounts, schedules, and other bots.
+  Approvals are Auto unless you changed them, so these run without asking
+  you, also when the app only passes on text from a web page or repository.
+- **Private information.** The bot uses its SOUL, your user profile shared
+  by all bots, its memory, documents, and this chat. What it answers goes
+  to the app and its AI provider, and disconnecting does not take it back.
+- **Memory.** The bot can note what the app writes, and automatic learning
+  does so too, as if you had said it. That stays after you disconnect.
+
+To keep it narrower, set the bot's
+[approvals](docs/security.md#approval-mode) to Manual, or make a bot for
+the app. Every bot shares your user profile.
+
+An app waits for the bot's answer, and for your approval where the bot
+asks for one. If the app gives up first, the bot goes on, and the answer
+is in the chat; asking again sends a second message. Messages use the
+bot's AI account like your own, without a limit per app.
+
+**Connected before the upgrade?** Chatting now allows far more than the
+questions you once approved, and searching covers memory and documents,
+not only notes you shared. The upgrade therefore turns both off. Open
+"Manage" for the app and tick what you want; the app does not have to sign
+in again. A sign-in that was still open during the upgrade has to be
+started again in the app.
 
 | What you see | What to do |
 |---|---|
 | No URL under "MCP server URL", or the app gets `403` | croffle is open over plain HTTP. Use the HTTPS address, as above, also instead of `http://localhost:8080`. |
 | The app reports a certificate error | Make it trust the certificate of your HTTPS site, or Caddy's local root. |
 | The consent request is no longer valid | It lasts 10 minutes. Start the sign-in again in the app. |
+| The app cannot talk to the bot | "Chat off" in the app's row: tick "Chat with the bot, with full access" under "Manage". "Chat not allowed": it was not approved when connecting; connect the app again. |
+| The app finds nothing when it searches | Look under "Manage" whether "Search the bot's memory and knowledge documents" is on. It is off for apps connected before the upgrade. |
+| The app waits long or gives up | Open the app's chat under Chats. The bot may still be working or waiting for your approval. |
 | The app is signed out | A connection ends after 90 days without use, when disconnected, or when the approving device is revoked. Connect again. |
 
 See [docs/security.md](docs/security.md#connected-apps) for what is
 protected and what is not.
 
-### Channels, OLLO login, and telemetry (optional, mock-tested only)
+### Channels and telemetry (optional, mock-tested only)
 
-Channels and the OLLO login are off, and no report endpoint is set, until
+Channels are off, and no report endpoint is set, until
 you set their variables in `.env`; the commented block in
 [`.env.example`](.env.example) lists them with placeholders. The
 telemetry choice itself starts on but sends nothing before it is
@@ -1128,16 +2227,6 @@ approval."). The check is a heuristic and misses some secrets; see
 [docs/security.md](docs/security.md#m5-services) and
 [ADR 0023](docs/adr/0023-agent-channel-tools.md).
 
-**OLLO login (proposed interface).** `CROFFLE_OLLO_URL` names an OLLO
-service origin; there is no default, and no real service exists yet.
-On the "OLLO" page of the app's Settings you enter a
-one-time code from OLLO (a masked field the app does not keep); the
-engine keeps the resulting session only in memory (a restart logs out)
-and, while logged in, sends one push per new approval request that says
-only that an approval is waiting (only with
-a bot's approvals set to Manual; the default makes none). Logging out
-stops pushes at once.
-
 **Telemetry and crash reports.** On first use after pairing, the app asks
 "Share usage and crash reports?" with "Send usage and crash reports"
 switched on; "Save choice" records the answer for the whole engine, and
@@ -1153,6 +2242,11 @@ version, once, without any ID, message, stack, or content. The receiving
 server still sees the engine's address.
 
 ### Self-hosted nodes
+
+On a Mac or Windows computer with the desktop app you can let your bots use
+that computer without a terminal; see
+[Share this computer](#share-this-computer-from-the-desktop-app). The rest of
+this section is about `croffle-node` on its own.
 
 A node is a computer the engine may control, as the OS user that runs
 `croffle-node`. Granting `shell` hands that user's rights to every paired
@@ -1256,17 +2350,17 @@ mkdir -p -m 700 "$HOME/croffle-work"
 CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle-node run   # foreground; Ctrl-C stops
 ```
 
-A paired node is pending until a device approves it in Settings →
-Connections → Nodes (every scope but Browser preselected; scopes can be
-edited or withdrawn later; a badge beside Settings leads there while a
-node waits),
-which calls `POST /api/nodes/{id}/scopes` `{"scopes":0..15}` (1 `shell`,
-2 `files`, 4 `screen`, 8 `browser`), or the operator runs
+A paired node is pending until a device approves it under "Review" in Settings →
+Connections → Nodes (every scope and all bots are preselected, so clear what
+you do not want first; scopes can be edited or withdrawn later; a badge
+beside Settings leads there while a node waits),
+which calls `POST /api/nodes/{id}/scopes` `{"scopes":0..31}` (1 `shell`,
+2 `files`, 4 `screen`, 8 `browser`, 16 `mcp`), or the operator runs
 `croffle-engine grant`. The
 node also limits itself with `CROFFLE_NODE_SCOPES`
-(default `shell,files`, on macOS `shell,files,screen`; an explicit list
-such as `shell,files` or `none` always wins; `browser` is only ever
-offered when listed). In chat, `/run`,
+(default `shell,files,mcp`, on macOS also `screen`; an explicit list
+such as `shell,files` or `none` always wins; `browser` is only
+ever offered when listed). In chat, `/run`,
 `/read`, `/write`, and `/computer` go to the only eligible node or to
 `@<node-id>`, for example `/run@2 ls`. By default risky commands and
 `/computer` run without asking (see "Approvals are off by default"
@@ -1285,12 +2379,331 @@ host name does not show.
 
 Screen (unverified on real desktops): the floating screen in a chat shows
 a node's screen through the relay `GET /api/nodes/{id}/screen` as a
-view-only preview or, expanded and after "Take over", with your mouse and
-keyboard.
+view-only preview or, after "Take over" in the large view, with your mouse
+and keyboard.
 On Linux and Windows set `CROFFLE_VNC_PORT` to a VNC server listening on
 the node's `127.0.0.1`; on macOS the node has its own screen (see
 "Screen on a Mac" below). Separately, Cua Driver lets the AI agent act
-on and look at the screen (next section).
+on and look at the screen
+([below](#ai-control-and-vision-with-cua-driver)).
+
+#### Share this computer from the desktop app
+
+The Mac and Windows app can run a node of its own, so that your bots can use
+this computer. It needs an app
+[built with the node](#native-app-shell-largely-unverified), an engine of the
+same version, and on a Mac macOS 14 or later. Everything being on by default is
+decided ([ADR 0143](docs/adr/0143-nodes-with-everything-on-by-default.md));
+other parts are proposed
+([ADR 0138](docs/adr/0138-desktop-menu-and-linked-node.md),
+[ADR 0146](docs/adr/0146-desktop-node-uses-the-home-folder-and-the-web-ui.md)).
+The current
+version has not been verified on real macOS or Windows.
+
+1. [Pair the app](#pairing-and-operator-commands) with your engine as usual.
+2. Click the dot beside the theme button at the foot of the chat list. Its
+   tooltip says "Node: Off", as does the entry in the menu of the croffle
+   icon. Both open the same dialog, "Node on this computer".
+3. Turn off what you do not want. Shell, Files, Screen, Browser, and MCP are
+   on, and so is "All", which stands for every bot including future ones.
+   There is no folder to choose: the node uses your home folder.
+4. Choose "Allow and start", then agree in the confirmation of macOS or
+   Windows. It repeats what you allow. Without your agreement nothing changes.
+
+> **Shell is full access.** With it, every allowed bot and every paired device
+> can do on this computer whatever you can, without asking each time unless
+> the bot's approvals are set to Manual. Shell, Screen, and programs started
+> through MCP are not limited to the home folder. To let bots only work with
+> files, leave just Files on.
+
+Before it starts, the dialog sums up in one line what you allow; the
+confirmation of macOS or Windows has the details. Allowed does not always mean
+available. Only for Screen on a Mac does the dialog show
+[what is still missing](#allow-the-screen-on-a-mac):
+
+| | Works when |
+|---|---|
+| Shell, Files | Always |
+| Screen on a Mac | You [allow croffle](#allow-the-screen-on-a-mac) Screen Recording and, to control it, Accessibility |
+| Screen on Windows | A VNC server runs on this computer and `CROFFLE_VNC_PORT` names its port |
+| AI seeing and controlling the screen | [Cua Driver](#ai-control-and-vision-with-cua-driver) is installed; it does not come with the app. On a Mac the signed app in `/Applications` is found by itself, else `CROFFLE_CUA_DRIVER` names the program. It needs [permissions of its own](#allow-the-screen-on-a-mac) there. |
+| Browser on a Mac | You set it up as for [a browser on a node](#browser-for-bots), without `CROFFLE_NODE_SCOPES`. Not available on Windows. |
+| MCP | You add a server that [this node calls](#mcp-servers-on-your-own-computer-figma-and-stdio); one entered as a command also needs Shell. `CROFFLE_NODE_MCP_STDIO` and `CROFFLE_NODE_MCP_ENDPOINTS` do not count here. |
+
+An app opened from the Dock or the Start menu sees only variables set for your
+whole login session.
+
+**Files in the home folder.** Bots can read and replace your ordinary files,
+personal documents included. Hidden files such as `.ssh` and `.env`, `Library`,
+`AppData`, `Applications`, and other known places of keys, settings, and
+programs are off limits to file actions. A key with an ordinary name, say in
+Downloads, is not. The app has no setting for another folder. To share only a
+smaller one, run
+[`croffle-node` on its own](#self-hosted-nodes) with `CROFFLE_NODE_ROOT`, or
+turn Files off here; neither helps while Shell is on. If your home folder
+cannot be used, the node does not start and the dialog offers "Try again".
+
+**Later** the same dot is green while the node runs, its tooltip names the
+state, such as "Node: Running", and clicking it opens the dialog with
+"Start node" or "Stop node". Starting it there asks for the confirmation
+again; stopping never does, and works while the server is out of reach. No
+other device and no bot can start it. "Quit croffle" stops it too, also when
+the page does not load. Closing the dialog, or "Cancel" after changing the
+choices, changes nothing.
+
+**It stays as you left it** (proposed
+[ADR 0149](docs/adr/0149-desktop-node-starts-again-with-the-app.md)). Once you
+have started the node, it starts by itself, without asking, whenever you open
+the app. After "Stop node" it stays off, however often you open the app, until
+you start it again. "Quit croffle" alone does not turn it off for next time.
+
+- The app itself does not start at login.
+- If the node cannot start when the app opens, for example because the server is
+  out of reach, it is not tried again. Choose "Start node" once the cause is
+  gone.
+- Opening another server from the app does not start a node there.
+- A node set up in an earlier version stays off until you start it once. On a
+  Mac it has to be
+  [set up again](#credentials-and-settings-on-this-computer) if that version
+  still used the Keychain.
+- If "Stop node" shows an error, the node may start again next time; choose it
+  again.
+
+| To | Do this |
+|---|---|
+| Change permissions or bots | "Change access" in the dialog, or "Review access" when the server shares nothing. Then "Allow and start", or "Allow and restart" while the node runs, and the confirmation |
+| Take something away from another device | "Edit access" of the node in Settings → Connections → Nodes. What you did not allow on this computer stays off, whatever is granted there. |
+| Stop sharing for good | Revoke the node in Settings → Connections → Nodes. The app stays paired. |
+| Remove the computer and its node | Revoke the device in Settings → Connections → Devices, from any paired device |
+| Finish or cancel a setup that stopped halfway | Open the dialog: "Allow and start" or "Cancel setup" |
+
+A node set up in an earlier version with another folder, such as
+`croffle-work`, needs one review before it runs again. The dialog shows its
+permissions and bots as they were and says that it will use your home folder;
+that happens only after "Allow and start" and the confirmation. A permission
+that was withdrawn on the server is not silently turned on again. Your files
+stay where they are. The same review comes up if your home folder has changed.
+
+"Disconnect" in the app stops the node and forgets its key here, but both
+entries stay on the engine until you revoke the device. A node you set up with
+`croffle-node` is separate: the app does not see, start, or stop it, and both
+can run on one computer. What to watch out for is in
+[docs/security.md](docs/security.md#node-in-the-desktop-app).
+
+##### Allow the screen on a Mac
+
+While Screen is ticked, the dialog shows "Screen on this Mac" (proposed
+[ADR 0153](docs/adr/0153-set-up-the-screen-with-the-node-on-a-mac.md); not
+verified on a real Mac). macOS allows two apps separately, and allowing one
+does nothing for the other:
+
+| Row | For | Needs in System Settings → Privacy & Security |
+|---|---|---|
+| Live view | Watching this screen from croffle | Screen & System Audio Recording for croffle |
+| Take over | Your own mouse and keyboard from another device | Accessibility for croffle |
+| Computer Use | Bots seeing and controlling the screen | Both, for CuaDriver |
+
+1. Choose "Allow" beside a row and agree. System Settings opens; turn the
+   switch on there. croffle cannot do that for you.
+2. For Computer Use, first choose "Get Cua Driver" if it is missing. It opens
+   [Cua's installation page](https://cua.ai/docs/cua-driver/quickstart);
+   croffle installs nothing. The app has to be in `/Applications`, unmodified,
+   and at version 0.78.0 or later. "Update Cua Driver" means that yours is
+   older. Read Cua's install script before you run it: it may also connect the
+   driver to other AI apps on this Mac.
+3. Come back to croffle. The rows are checked again by themselves.
+
+You can start the node before any of this is done, and set it up later with
+"Set up screen" or "Change access". Checking takes no picture and asks macOS
+for nothing. Cua Driver takes one test picture while you set it up, which
+croffle does not get.
+
+| What you see | What to do |
+|---|---|
+| croffle stays "Off" although its switch is on | Quit croffle and open it again. macOS may offer this itself. |
+| Cua Driver was just installed or updated | Restart the node: "Stop node", then "Start node" |
+| Computer Use is installed, but its access is not known | Normal while Cua Driver is not running. "Check access" opens it. |
+| Cua Driver could not be verified | Replace the app in `/Applications` with the official one |
+| "Your own driver" | `CROFFLE_CUA_DRIVER` is set. Check that program's permissions yourself. |
+| You chose "Cancel" or "Deny" | Nothing was changed. Choose "Allow" again, or turn the switch on in System Settings. |
+| Only written steps, no buttons | The app is older than this. Follow the steps, or update the app. |
+
+What you allow croffle also counts for commands that bots run through Shell.
+To take a permission back, turn its switch off in System Settings.
+
+#### Which bots may use a node
+
+Every bot can use an approved node unless you choose otherwise, also one
+[set up in the desktop app](#share-this-computer-from-the-desktop-app)
+([ADR 0143](docs/adr/0143-nodes-with-everything-on-by-default.md); how bots are
+chosen is the proposed
+[ADR 0117](docs/adr/0117-choose-which-bots-may-use-a-node.md)). In
+Settings → Connections → Nodes, open "Review" to approve a waiting node, or
+"Edit access" later, and set "Bot access":
+
+- "All" includes bots you create later.
+- Without "All", only the bots you tick have access, or none. Bots you create
+  later do not, even if you ticked every bot; add them yourself.
+- Clearing one bot while "All" is ticked keeps the other current bots.
+
+Nothing changes until you choose "Approve node" or "Save access".
+
+The choice holds for everything the node allows, from commands and files to
+its browser and the MCP servers it calls. "Withdraw" and
+`croffle-engine grant` leave it as it is. It also applies to commands you
+type in a bot's chat. You can still manage the node and open its screen
+yourself, and the [default browser](#browser-for-bots) stays open to every
+bot.
+
+This is not a sandbox. Bots allowed on the same node share its files and
+desktop, and a bot without access can ask one that has it to do something
+there. To approve such requests yourself, set the first bot's "Bot handoffs"
+to Manual.
+
+### Sign in to an MCP server
+
+Some MCP servers want you to sign in. Open Settings → Connections → MCP
+servers, choose the server and then "Sign-in", or approve a bot's request
+with "Approve & sign in", on a phone just
+"Approve". In a browser, then choose "Continue to …" on the card to open the
+provider's page. The card shows the name and address of the server you added;
+the ID under "Details", on a phone the info icon, is only croffle's own
+identifier for it. One sign-in serves every bot with access to the server.
+
+| Where croffle is open | Signing in |
+|---|---|
+| Browser at an `https://` address, or at `localhost` on the engine's computer | Works. The provider's page opens in a new tab. |
+| Browser at an `http://` address of your LAN | Not possible. Use one of the other ways. |
+| App window | Works at every address the app can open. The provider's page opens in your normal web browser, on an iPhone in a Safari view over croffle. Close it and return to croffle afterwards. Not on Android, where the app cannot be paired yet. |
+| App window installed before this feature | Not possible; approving is disabled there. Build and install the [app](#native-app-shell-largely-unverified) again, or use a browser. |
+
+The app takes the provider's answer on your own device and passes it to the
+engine, which alone keeps the sign-in. With an `http://` engine address that
+last step is not encrypted, so do this only on a network you trust. Before
+you sign in, check in the browser's address bar that it is the right
+provider.
+
+- **Leave the app open** until croffle shows that you are signed in; you have
+  10 minutes. **On an iPhone**, stay in croffle: if you switch to another app
+  or lock the phone, the sign-in may not finish. If so, start again, or use a
+  computer.
+- **A bot asked for the sign-in?** It waits and goes on with your task by
+  itself once you are signed in, also in Discord or Slack; you need not tell
+  it. If you stopped its reply, the sign-in failed, or you started it in
+  Settings, ask the bot again (proposed
+  [ADR 0142](docs/adr/0142-the-ai-continues-after-an-mcp-sign-in.md)).
+- **The browser did not open?** Start again in Settings.
+- **Your own client ID:** in the app the callback is
+  `http://127.0.0.1:<port>/api/mcp/oauth/callback` with another port each
+  time, so the provider must accept any port there. If it wants one exact
+  address, sign in from a browser with the callback URL that Settings shows.
+  If the client ID, scopes, and callback URL do not show, open "Advanced".
+
+Not tried with a real provider or an installed app, also not on a real iPhone
+(proposed [ADR 0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md) and
+[ADR 0134](docs/adr/0134-mcp-sign-in-from-the-app-window.md)). What to watch
+out for is in [docs/security.md](docs/security.md#mcp-servers).
+
+### MCP servers on your own computer: Figma and stdio
+
+The engine usually cannot reach an MCP server that only runs on your
+computer. A node there can call it instead
+([ADR 0099](docs/adr/0099-mcp-servers-called-from-a-node.md) and
+[ADR 0102](docs/adr/0102-stdio-commands-entered-in-the-app.md), proposed;
+not run against the real Figma app or another real MCP server). You choose
+who calls when you add a server. The other one never steps in: while the
+node is off, calls fail. Servers the engine calls, and signing in to them,
+work as before.
+
+Update both the engine and the node first. The node needs no MCP variables
+and no restart when you add a server.
+
+**1. Allow it.** "MCP" is preselected when you approve a node. For one
+approved without it, tick it in the node's "Edit access" in Settings →
+Connections → Nodes. To enter a command (stdio) in the app, the node
+needs "Shell" too. The bots that will use the server also need
+[access to the node](#which-bots-may-use-a-node). Or run
+`dc exec engine croffle-engine grant <ID> shell,files,mcp`; the list replaces
+all earlier permissions of the node, so add `screen` if it had that.
+
+If you set `CROFFLE_NODE_SCOPES` yourself, your list replaces the default:
+add `mcp` to it and restart the node once. The node of the OLLO VM image is
+started with such a list, `shell,files`.
+
+**2. Add the server.** In Settings → Connections → MCP servers, choose "Add
+server", enter a name, and pick the node under "Connect from". Then follow
+one of the parts below, choose the bots under "Bot access" ("All" also covers
+bots you create later), and press "Add server". Nothing runs yet. Changing the
+bots of a server later applies at once.
+
+**Figma.** The desktop server needs the Figma desktop app and a Dev or Full
+seat on a paid plan
+([Figma's guide](https://developers.figma.com/docs/figma-mcp-server/local-server-installation/)).
+On the node's computer, open a Design file, switch to Dev Mode with nothing
+selected, and click "Enable desktop MCP server" in the "MCP server" section
+of the right sidebar. In croffle keep "HTTP" and enter
+`http://127.0.0.1:3845/mcp` as "Endpoint URL". Leave Figma open while bots
+use it. Bots get its text answers, cut to 32 KiB, but not its images.
+
+Any `localhost` or loopback address works this way. For a server on another
+computer, list its exact URL on the node, several separated by commas, and
+restart it: `CROFFLE_NODE_MCP_ENDPOINTS=http://mcp.example:8000/mcp`.
+
+**A stdio server.** Choose "Stdio" and fill in "Command" and "Arguments".
+For example, to share one folder of a Mac that has Node.js from Homebrew:
+
+- "Command": `npx`
+- "Arguments", one per line, without quotes:
+
+  ```text
+  -y
+  @modelcontextprotocol/server-filesystem
+  /Users/you/Documents
+  ```
+
+Most servers show a JSON block for other apps. Copy its `command` into
+"Command" and each entry of its `args` onto a line of its own; spaces are
+kept. An `env` block cannot be entered.
+
+The command is a program name or a full path. Names are looked up only in
+`/opt/homebrew/bin`, `/usr/local/bin`, and the system's own directories, not
+in your shell's `PATH`. Enter other programs with the full path that
+`command -v <name>` prints. On Windows only `.exe` programs work, so not
+`npx`.
+
+Run the command once in Terminal first (Ctrl-C ends it): the first `npx`
+start downloads the server, which can take longer than croffle waits.
+
+- **It runs as your user**, without a shell, in `CROFFLE_NODE_ROOT`, but it
+  is not confined to that folder or to the ones you name. Enter only
+  programs you trust. `npx` and `uvx` run code from the internet; add a
+  version to the package name to stay on one.
+- **Every use starts it anew**, also when a bot only lists its tools. Both
+  follow the bot's "MCP tools" approval. That is Auto unless you
+  changed it, so nobody is asked; in Manual each request shows the exact
+  command and arguments.
+- **No secrets.** Every paired device sees the command, and other programs
+  on the computer can see it while it runs. croffle refuses text it
+  recognizes as a password, token, or key, but not every secret.
+
+The program gets only a basic `PATH`, without `HOME` or your other variables.
+If it needs more, enter the full path of a small script of yours that sets it
+up.
+
+Servers saved earlier as `stdio://<name>` keep working and stay in the list
+([reference](docs/documents.md#through-a-node)).
+
+| What you see | What to check |
+|---|---|
+| The node is greyed out under "Connect from" | "offline": start it. "MCP not allowed": step 1. "MCP not offered": update the node and the engine; if `CROFFLE_NODE_SCOPES` is set on the node, add `mcp`. |
+| A bot does not see the server | It needs access to both: the server ("Bot access" in Settings → Connections → MCP servers) and the node (the same field in Settings → Connections → Nodes). |
+| "Command", "Arguments", and "Add server" are disabled for "Stdio" | The node needs Shell: step 1, and `shell` in `CROFFLE_NODE_SCOPES` if you set it. |
+| The command is refused | Only the program goes into "Command", everything else into "Arguments". Leave out passwords, tokens, and keys. |
+| Calls fail although the node is online | Is Figma open with its server on? Is another address listed exactly, path and final slash included? For a command: does it run in Terminal, is it in one of the directories above or entered with its full path, and does it work without your variables? With Node.js from nvm, `npx` finds no `node`: enter the full path of `node`, and the server's script as the first argument. Is Shell still allowed? |
+| The server wants a sign-in | Not possible through a node. If the engine can reach the server, add it with "Connect from" on "Engine" and sign in there. |
+
+What this opens on the node is under
+[MCP servers through a node](docs/security.md#mcp-servers-through-a-node).
 
 ### AI control and vision with Cua Driver
 
@@ -1415,6 +2828,16 @@ not yet run on a real Mac):
   configured on this node".
 - `/nodes capabilities` lists neither tool: the node is not running,
   started with AI control off, or lacks Screen in the app.
+- The AI can list windows but gets no picture of the screen: these are
+  separate steps, so one can work without the other. The AI is told the
+  reason where the driver names it. Cua Driver before 0.78.0: update it,
+  quit and reopen it, and restart the node. A permission is missing, or
+  macOS does not yet let the driver capture the screen directly, which can
+  happen with both switches on: in the desktop app choose "Allow" or "Check
+  access" beside [Computer Use](#allow-the-screen-on-a-mac), elsewhere on a
+  Mac run the `permissions grant` command above, and allow what macOS asks.
+  The display is off: wake it. Then ask the AI again; croffle does not
+  repeat a failed step by itself.
 - Only `computer`, no `computer_observe`: the node or the engine
   predates AI vision. Update the engine and the node (on a Mac use a new
   bundle or `bash node/install-macos.sh`), and start it again.
@@ -1451,10 +2874,10 @@ window snapshot first, so its corners are pixels of that window's
 without a screenshot (for example on native Wayland) fails, unless the AI
 asks for its accessibility tree alone with `"screenshot":false`. The desktop
 screenshot covers the primary display only. You can type `/computer` inputs in chat
-yourself, but an observation you type is refused (`invalid`): there is
-nowhere to show you the picture; use "Screen" in the chat instead. The chat
-never shows the picture either, only a line such as "Checked the screen"
-or "Couldn't check the screen".
+yourself, but an observation you type is refused (`invalid`): only the AI
+can take one; use "Screen" in the chat instead. To see a picture the AI got,
+open its step in the chat, such as "Checked the screen" (see "Screen" above);
+a failed look has none and says "Couldn't check the screen".
 
 **Working beside the AI.** The AI can click, scroll, and type in one
 window in the background, so you can use another window meanwhile
@@ -1478,9 +2901,12 @@ without asking, also in scheduled turns; set the bot's "Computer use"
 approval to Manual to approve each one (the card shows the request,
 not the picture). A screenshot holds whatever is on screen, passwords
 and tokens included: croffle's secret guard checks text only, never
-images. Images go to Anthropic or OpenAI under the bot's signed-in
-account and stay in that CLI's session files in the account's profile
-directory, which archiving the chat does not remove. Codex models
+images. Every paired device that shows the chat at that moment gets the
+same picture. If you ask for it, the AI can also
+[send a screenshot to Discord or Slack](docs/channels.md#send-a-screenshot),
+where everyone in the channel sees it. Images go to Anthropic or OpenAI
+under the bot's signed-in account and stay in that CLI's session files in the
+account's profile directory, which archiving the chat does not remove. Codex models
 without image input get a placeholder instead; with Codex's code mode
 the model has to open the image itself. An image near 4 MiB may exceed
 Anthropic's per-image limit; normal captures are far smaller.
@@ -1513,7 +2939,7 @@ approval stay as they are; the state file is not touched:
    below). If you set `CROFFLE_NODE_SCOPES` yourself, add `screen` to
    it or unset it.
 4. In the app, make sure the node's scopes include Screen (approving a
-   node preselects it; you can edit scopes later in Settings →
+   node preselects it; you can edit them later in Settings →
    Connections → Nodes), or run
    `dc exec engine croffle-engine grant <ID> shell,files,screen`.
 5. Start it again, from a terminal in your logged-in desktop session
@@ -1578,35 +3004,27 @@ to the built-in one.
 
 ### Browser for bots
 
-An optional Compose service runs a **browser node**: each bot gets its
-own Chromium there with a persistent profile, so cookies and site data
-survive restarts; open tabs may not.
-It is separate from Screen and Cua Driver and needs no desktop (proposed
-[ADR 0079](docs/adr/0079-browser-for-bots-on-a-node.md)). It needs Docker
-Engine 28 or later and Compose 2.33.1 or later, on `linux/amd64` or
-`linux/arm64`. Read
-[docs/security.md](docs/security.md#browser-node) first: by default a bot
-acts on every site it is signed in to without asking.
+The **default browser** is a service of croffle's own Compose stack: each
+bot gets its own Chromium there with a persistent profile, so cookies and
+site data survive restarts; open tabs may not. It is not a node: you pair
+and approve nothing, and it does not appear in your list of nodes. It is
+separate from Screen and Cua Driver and needs no desktop (proposed
+[ADR 0079](docs/adr/0079-browser-for-bots-on-a-node.md)). The image builds
+for `linux/amd64` and `linux/arm64`. Read
+[docs/security.md](docs/security.md#browsers-for-bots) first: where it
+runs, every bot can use it, and by default a bot acts on every site it is
+signed in to without asking.
 
-Set it up once, from the repository root, with the stack's `.env` filled
-in:
+`pnpm dev` starts it by itself. For the Compose stack, add its overlay,
+from the repository root, with the stack's `.env` filled in:
 
 ```sh
 dc() { docker compose --env-file .env -f deploy/compose.yaml \
   -f deploy/compose.browser.yaml "$@"; }
-dc build engine browser   # both: an older engine refuses a browser node
-dc up -d engine caddy     # recreates them with the new image and network
-dc exec -T engine croffle-engine pair node | dc run --rm -T browser pair
-dc exec engine croffle-engine grant <ID> browser
-dc up -d
+dc up --build -d
 ```
 
-The pipe passes the one-time link on stdin, so it is never shown or put
-in an argument; `pair` prints the node's `<ID>`. Keep the default address
-`http://localhost:8080` in that link: inside the container it leads to
-Caddy. Instead of `grant` you can start the node and allow Browser in
-Settings → Connections → Nodes, where it is not preselected. Pass both
-files, and any other overlay you use, on every later command.
+Pass both files, and any other overlay you use, on every later command.
 
 **Use it.** Ask the bot in chat to do something on the web. It opens
 pages, reads them, and clicks and types on their elements with
@@ -1614,18 +3032,21 @@ pages, reads them, and clicks and types on their elements with
 same browser shows live in the chat's floating screen, which opens by
 itself when the bot uses it. You can also open it with "Screen" in the
 chat header and "Browser" in the switch; in a group chat you choose the
-bot there, and with several browser nodes the node. When the bot opens an
+bot there. If a node has a browser too, "Browser to view" switches between
+it and "Default browser". While one is live, press its title to change the
+bot or the browser. When the bot opens an
 address that one of its tabs already shows, it goes back to that tab as it
 is instead of loading the page again (proposed
 [ADR 0086](docs/adr/0086-continue-work-in-the-same-window-and-tab.md)).
-The view starts view-only.
-After "Expand screen", "Take control" waits for the bot's current step
-and then gives you the mouse, keyboard, tabs, and address field, while
-the bot's browser actions wait; "Return control" or Shift+Esc gives them
-back, as does minimizing, switching, or closing the view.
+The view starts view-only. In the large view, "Take control" waits for the
+bot's current step and then gives you the mouse and keyboard, while the
+bot's browser actions wait. Tabs, the address field, and "Open keyboard" for
+typing on a phone are there too; the small view is only for watching.
+"Return control" or Shift+Esc gives the browser back, as does minimizing,
+switching, stopping, or closing the view.
 
-**Signing in.** Take control and type passwords and codes there yourself.
-Do not send them in chat.
+**Signing in.** Make the view large, take control, and type passwords and
+codes there yourself. Do not send them in chat.
 
 **Approvals.** Every browser action, looking included, belongs to the
 bot's "Computer use" approval: Auto by default, or one card per action
@@ -1636,38 +3057,35 @@ local files; no sound, and only a few pictures per second. A browser
 closes after 10 minutes without use; its profile stays, its open tabs may
 not. A site can still end a sign-in on its own.
 
-**Update.** After updating croffle, rebuild both images:
-`dc build engine browser`, then `dc up -d`. With only the engine updated,
-the bot's `open` fails. Chromium comes from Debian
-and is not pinned, so also rebuild it regularly for security updates:
-`dc build --no-cache --pull browser`, then `dc up -d`.
+**Update.** After updating croffle, rebuild both images with
+`dc up --build -d`; the engine and the browser belong together. Chromium
+comes from Debian and is not pinned, so also rebuild it regularly for
+security updates: `dc build --no-cache --pull browser`, then `dc up -d`.
 
-**Pair again.** The profiles stay:
+**Stored data.** The volume `browser-profiles` holds the profiles with
+their sign-ins; treat it as a secret. `dc down --volumes` deletes it
+together with the rest of the stack's data.
 
-```sh
-dc exec engine croffle-engine revoke <ID>
-dc stop browser
-dc run --rm --no-deps --entrypoint rm browser \
-  /var/lib/croffle-node/state/node.state
-```
-
-Then repeat from the `pair` line. The volume `browser-state` holds the
-node key and `browser-profiles` the profiles with their sign-ins;
-`down --volumes` deletes both.
+**A browser on a node.** A Linux or macOS node you run yourself can offer
+the bots another browser, on that computer. Install agent-browser 0.45.0
+and Chrome or Chromium there, list `browser` in `CROFFLE_NODE_SCOPES`, and
+set `CROFFLE_AGENT_BROWSER` to the program and `CROFFLE_BROWSER_PROFILES`
+to a private directory, both absolute; `AGENT_BROWSER_EXECUTABLE_PATH`
+names the browser. Then allow Browser for that node in Settings →
+Connections → Nodes, where it is preselected for a new node, or with
+`croffle-engine grant`. Only bots with
+[access to that node](#which-bots-may-use-a-node) can use it, and only when
+they name the node, as in `/browser@3`; tell the bot which browser you want.
+The two have separate tabs and sign-ins, and neither replaces the other when
+it is unavailable.
+Prefer the default browser: there it is apart from your own files.
 
 | What you see | What to check |
 |---|---|
-| "No browser yet. Pair a browser node, …" | No node has the Browser scope: approve it, or run `grant`. |
-| "The browser node is offline. …" | `dc ps browser` and `dc logs browser`; an unpaired container exits and restarts. |
-| "The node allowed to use Browser does not offer one. …" | `CROFFLE_NODE_SCOPES` on that node lacks `browser`, or the paths it needs are not set; the Compose service sets both. |
+| "No browser to show. The browser service is not running." | Is `deploy/compose.browser.yaml` passed? Then `dc ps browser` and `dc logs browser`; with `pnpm dev`, its output says whether the browser started. |
+| "… the node allowed to use Browser does not offer one." | Besides the service above: `CROFFLE_NODE_SCOPES` on that node lacks `browser`, or the paths it needs are not set. |
+| "… no node allowed to use Browser is online." | Besides the service above: that node is not running or not connected. |
 | The view never shows a page | Chromium may not start where the host forbids unprivileged user namespaces, which its sandbox needs. |
-
-The same works on a Linux or macOS node you run yourself, if you install
-agent-browser 0.45.0 and Chrome or Chromium: list `browser` in
-`CROFFLE_NODE_SCOPES` and set `CROFFLE_AGENT_BROWSER` to the program and
-`CROFFLE_BROWSER_PROFILES` to a private directory, both absolute;
-`AGENT_BROWSER_EXECUTABLE_PATH` names the browser. Prefer the container:
-there the browser is apart from your own files.
 
 ### OLLO Linux VM image (definition only)
 

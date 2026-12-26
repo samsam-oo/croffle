@@ -78,8 +78,8 @@ prints a summary of the gates that passed. Gates, in order:
 | 7 | Lint, web, including the design-system gate | `pnpm --dir web run lint` |
 | 8 | Type check, Rust | `cargo check --workspace --all-targets --locked` |
 | 9 | Type check, web | `pnpm --dir web run typecheck` |
-| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI runs against fake Codex and Claude Code CLIs (with ordered account and model steps across providers, each step's effort and Fast mode, per-message model, effort, and Fast mode overrides on the first step, model lists read from the fake CLIs, and bots without a chosen account), AI accounts, login, the first-sign-in switch, renaming, settings and the migrations from Echo and to steps, tool calls, and the channel helper, the secret guard, wire interop, node link and screen relay, node program, device routes and web UI serving, native shell origin and command checks, channel adapters, intake, settings, agent channel tools, and room binding, OLLO login and push, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
-| 11 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages left out, AI settings with the ordered steps (account, model, effort, and Fast mode in compact cards, offered from synthetic per-account model lists, and the "Choose an account" step), Connect AI, the sign-in dialog, the quick switch behind the Connect AI card, and the per-chat account and model picker (accounts, then that account's models, pinning the account) and effort and Fast mode choices from the model lists, the Settings window (pages, search, phone layout, and saving each change as it is made), telemetry, OLLO login, adding a node, the Nodes page (approval, scopes, withdraw, and revoke) with its badge for waiting nodes, the narrow panes ("Back to chats"), and the floating screen (a computer or a browser, chosen with its switch, opened by hand or by a live `ai_screen` event, never by a replayed one, and closed with its chat), plus design rule tests) | `pnpm --dir web run test` |
+| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI runs against fake Codex and Claude Code CLIs (with ordered account and model steps across providers, each step's effort and Fast mode, per-message model, effort, and Fast mode overrides on the first step, model lists read from the fake CLIs, and bots without a chosen account), AI accounts, login, the first-sign-in switch, renaming, settings and the migrations from Echo and to steps, tool calls, and the channel helper, the secret guard, wire interop, node link and screen relay, the AI's screenshots for the open chat, images in chat in both directions, node program, device routes and web UI serving, native shell origin and command checks, channel adapters, intake, settings, agent channel tools, and room binding, notification delivery, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
+| 11 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages left out, AI settings with the ordered steps (account, model, effort, and Fast mode in compact cards, offered from synthetic per-account model lists, and the "Choose an account" step), the button to Settings while no account is signed in, "Select model" and its dialog while none answers the bot, the account and model of a new bot, the sign-in dialog, and the per-chat account and model picker (accounts, then that account's models, pinning the account) and effort and Fast mode choices from the model lists, the Settings window (pages, search, phone layout, and saving each change as it is made), telemetry, notification opt-in, previews and permission handling, adding a node, the Nodes page (approval, scopes, withdraw, and revoke) with its badge for waiting nodes, the narrow panes ("Back to chats"), and the floating screen (a computer or a browser, chosen with its switch, opened by hand or by a live `ai_screen` event, never by a replayed one, and closed with its chat), the AI's screenshots at their tool calls and approvals, and attaching, sending, and showing images in chat, plus design rule tests) | `pnpm --dir web run test` |
 | 12 | Tests, image scripts (offline) | `bash image/tests/run.sh` |
 | 13 | Build, Rust release | `cargo build --workspace --release --locked` |
 | 14 | Build, web | `pnpm --dir web run build` |
@@ -104,7 +104,8 @@ prints a summary of the gates that passed. Gates, in order:
   applies only `0001`; every other test applies all migrations. WebSocket
   tests run a real server on loopback. Node link, screen relay, and browser
   tests (`nodes.rs`, `viewer.rs`, `browser_viewer.rs`, `browser_tools.rs`)
-  use mock nodes on loopback.
+  use mock nodes on loopback and, for the default browser, a mock service
+  on a temporary Unix socket.
 - **M6 AI tests.** `ai.rs` runs the engine against fake `codex` and
   `claude` executables (`fakes.rs`) in temporary directories that speak
   the app-server and stream-json formats of the pinned versions:
@@ -114,7 +115,10 @@ prints a summary of the gates that passed. Gates, in order:
   step's model, effort, and Fast mode reaching its CLI, a chat's
   override of model, effort, or Fast mode changing only the first step,
   and no further step after text or a tool call), idle
-  timeout, cancellation, and tool calls; since
+  timeout, cancellation, tool calls, and replies ended for too many of them
+  ([ADR 0156](adr/0156-stop-replies-that-run-away-with-tool-calls.md)
+  and [ADR 0158](adr/0158-tool-call-bursts-and-chat-rendering.md));
+  since
   [ADR 0036](adr/0036-guided-sign-in-and-models-from-the-clis.md) also
   `POST /api/ai/models` against fake model lists (Codex `model/list`
   pages, Claude Code `initialize` models with a default entry): lists
@@ -145,7 +149,14 @@ prints a summary of the gates that passed. Gates, in order:
   without a provider listing the unbound step) and
   renaming, `ai_data.rs` the account, settings, and removal routes
   (including that removal deletes the profile directory) and the
-  ordered steps: the unbound Auto step listed, saved, and allowed only
+  ordered steps: a bot created with an account and model keeping them, or
+  not created at all when they are refused
+  ([ADR 0092](adr/0092-default-model-in-settings-and-for-a-new-bot.md),
+  proposed), a default set from a chat put before the saved steps and
+  answered with the whole order, and refused for an order changed meanwhile,
+  a bot something already answers, or an account not signed in
+  ([ADR 0147](adr/0147-one-model-list-and-a-guarded-default.md),
+  proposed), the unbound Auto step listed, saved, and allowed only
   alone without model, effort, Fast mode, or account, `[]` refused,
   removal storing the unbound step with its `settings_changed`, efforts
   checked by shape, the Fast mode write checks against fake model lists,
@@ -174,6 +185,25 @@ prints a summary of the gates that passed. Gates, in order:
   fake token, sign-in URL, device code, or helper credential appears in
   any table, event, or captured log line. No test calls a real Codex or
   Claude Code CLI, logs in, uses real credentials, or needs network.
+- **Connected app tests.** `connect.rs` covers sign-in, consent, tokens,
+  the separation of connections, the tools with their permissions, and what
+  `search_knowledge` finds and leaves out. `connect/ask.rs` sends `ask`
+  through the real `/mcp` route to the fake Claude Code CLI in its chat
+  mode, so that an app's message and the same message typed in croffle are
+  compared as one kind of turn: context, tools, and guidance with
+  `questions:ask` alone, one lasting chat per connection, waiting in line,
+  a client that hangs up, long and failed replies, fallback, Stop,
+  approvals and typed commands against a mock node, access ending while a
+  reply runs or waits, and the consent (`enable_chat`)
+  ([ADR 0098](adr/0098-connected-apps-chat-with-the-bot.md), proposed).
+  `connect_upgrade.rs` applies migrations `0056` and `0058` to connections
+  from before: which permissions, open sign-ins, and codes go, and that
+  everything else stays. It also applies `0068`: published notes become
+  documents, the tables of the profiles and notes go, and everything else
+  stays
+  ([ADR 0119](adr/0119-no-separate-profile-or-notes-for-connected-apps.md),
+  proposed). No test uses a real AI app or a real model, so
+  none shows how a model reacts to an app's text.
 - **M5 service tests.** The Slack, Discord, and Telegram adapters are
   tested in their modules against loopback HTTP and WebSocket servers
   that imitate Socket Mode, the Gateway, and the Bot API, with test
@@ -182,12 +212,74 @@ prints a summary of the gates that passed. Gates, in order:
   path; `/say` and `/react` typed by a user are plain chat),
   `agent_channel.rs` the agent's channel tools and the `croffle channel`
   helper through a real AI turn, risk approval, and the room bound to an
-  approval across a reconfiguration, `hosted.rs` the OLLO routes against a mock
-  service, and `telemetry.rs` the preference and reports against a mock
+  approval across a reconfiguration, and `telemetry.rs` the preference and
+  reports against a mock
   collector, including no report before the answer or after an opt-out.
   Tests use fabricated tokens that do not match real token formats of
   secret scanners, need no network or CA store, and never reach a real
-  provider, OLLO, or collector.
+  provider or collector.
+- **Notification tests** (proposed
+  [ADR 0107](adr/0107-phone-notifications-without-an-account.md),
+  [ADR 0121](adr/0121-send-tokens-that-carry-the-phones-address.md),
+  [ADR 0127](adr/0127-notifications-on-mac-iphone-and-web.md),
+  [ADR 0130](adr/0130-notification-previews-and-opening-the-chat.md),
+  [ADR 0131](adr/0131-automatic-notification-previews.md),
+  [ADR 0139](adr/0139-notification-quick-actions.md) and
+  [ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)).
+  Use loopback
+  and synthetic credentials for the paired routes, sealed registrations,
+  token upgrade, eligibility, receipts and retries. A receipt suppresses
+  Apple push, not Web Push. Check browser permission and denial handling
+  without prompting a real user; HTTP, including localhost, must never ask.
+  Live alerts exclude initial history and reconnect replay.
+  - Check that both title and body are included for new and existing
+    pairings, even after upgrading a device that hid previews, without
+    enabling delivery on a device that was off. Check that the read-only
+    binding survives the upgrade. Cover direct, group, scheduled, image-only
+    and question text, Markdown, hidden characters and the 120-scalar limit.
+    Check that a local alert, HTTP notice and Web Push click can open the
+    right chat, never a supplied URL or a chat from a stale pairing.
+  - For quick actions, check that `scheduled` and `question` appear only
+    where they apply, with the exact request ID and mode, and not for
+    several questions, a description, reason, recommendation, default or
+    screen, more than 5 options, or a card title and question that do not fit
+    or are withheld. Check a reply, a text answer, “No” (`false`) and a
+    choice; a changed pairing or engine before sending; a closed or different
+    question in the same chat, which must not become a message; a `/`
+    command, which is refused; and a failed send, which must show an error
+    without the text and not repeat. Check that a newer notice is not closed
+    by an earlier send, that a title keeps “ · ” in a name, that the Web Push
+    worker only opens or closes, also without support for actions, and that
+    Mac responses are taken once each, in order, and never from a page event
+    or URL.
+  - For approvals ([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
+    proposed), check an alert for a pending one from a chat, `/manage` and a
+    channel, and none for one already decided or ended, for an action on
+    Auto, on replay, or on a device that is off. Check that neither the
+    action nor, for a channel, the real session number is in it, that it has
+    no `question` and no reply, approve or deny, and that session `0` opens
+    "Channel approvals" only for a matching pairing.
+  - Check the Apple envelope with its preview, generic fallback for older
+    payloads without text and keyless registrations, and that no key,
+    plaintext excerpt, name or destination
+    reaches the gateway. A wrong key, changed kind or ID and corrupt
+    ciphertext must not yield text or a destination. Native registration,
+    renewal and revocation tests use a stand-in. On a Mac with Xcode,
+    run `bash notification-service/test.sh` from `native/` for the Swift
+    interoperability and tamper cases with the engine's shared test vector,
+    and for the Mac's preview key file in a temporary folder. It needs no
+    signing identity and no Keychain.
+  - Linux gates do not build the Apple-only code, exercise system permission
+    prompts or check signing. Test signed builds separately: inspect both
+    profiles and the shared group (Keychain group on iPhone; on Mac the App
+    Group, and no `keychain-access-groups` in either signature), check for
+    generic fallback over remote HTTP and, on iPhone, before first unlock, and
+    tap notifications with
+    the app running, after quitting and after changing servers. Do the same
+    for “Reply”, a text answer and Yes / No on a Mac, and check that a
+    generic alert has no reply field. Local
+    tests cannot establish delivery through a browser push service, APNs
+    or the separately operated gateway.
 - **Node tests.** Unit tests in `node/src/` and integration tests in
   `node/tests/` (`cli.rs`, `client.rs`) run in gate 10. They use mock
   engines, a mock VNC server, and throwaway directories on loopback; the
@@ -202,11 +294,70 @@ prints a summary of the gates that passed. Gates, in order:
   the engine and the node check the node wire format against the same
   byte fixtures, written separately into each side's tests.
 - **Native shell.** `native/` is a Cargo workspace member, so gates 2, 5,
-  8, 10, and 13 format, lint, check, test (origin policy and command
-  checks), and compile it for the host. No gate bundles it with the Tauri
+  8, 10, and 13 format, lint, check, test (origin policy, command checks,
+  which addresses `open_composio` takes,
+  [ADR 0095](adr/0095-composio-pages-from-the-app-window.md), proposed, and
+  for choosing the server,
+  [ADR 0114](adr/0114-choose-the-server-in-the-iphone-and-mac-app.md),
+  proposed, the typed address, the check against loopback servers, the saved
+  file, and which page is trusted when, and for pairing with that address,
+  [ADR 0152](adr/0152-pair-with-the-server-address.md), proposed, which pairing
+  links are taken and that only the origin is saved), and compile it for the host. On
+  Linux that leaves out the code for macOS and iOS only, such as the
+  commands for choosing the server and their time limit, and no gate opens
+  the setup page (`native/launcher/`). No gate bundles it with the Tauri
   CLI, signs it, builds a mobile target, or starts it; a manual run of the
   release build on Linux under Xvfb with a throwaway Secret Service is
   recorded in [security.md](security.md#implementation-boundaries).
+- **Pairing with the server address**
+  ([ADR 0152](adr/0152-pair-with-the-server-address.md), proposed). Web tests
+  cover the page's side against a stand-in for the app: a link redeemed once,
+  consent when a key is stored, and the return to the app's setup. No gate runs
+  the setup page with the app. By hand on an iPhone and a Mac, with a throwaway
+  link that is never put into a report: pasting the full pairing link pairs
+  in one step; the address alone opens a paired server, and otherwise asks for
+  the full one on the same screen; a used link, "Disconnect", and a revoked
+  device lead back there with the origin alone in the field; a second link for
+  a paired server asks first, and declining keeps the pairing; and no token is
+  left in the field or, after a restart, in the saved address.
+- **Mac credential files and saved view settings**
+  ([ADR 0150](adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md),
+  proposed). The shell's tests run the Mac app's file store on Linux in
+  temporary folders: an entry after a restart and after clearing, entries kept
+  apart by service and origin, modes, links, an interrupted save, and two
+  copies of the app. They also cover the three view settings per origin, refused
+  values, and damaged or unreadable files. Web tests cover the page's side
+  against a stand-in for the app. No gate runs either in a real app. By hand on
+  a Mac: after an update from a build that used the Keychain, no Keychain prompt
+  appears and the app asks for pairing; pairing, the node, and notifications
+  hold through a restart; and so do the theme, Compact Mode, and the chat list's
+  width, there and on Windows, also when changed right before quitting.
+- **Desktop menu and linked node**
+  ([ADR 0138](adr/0138-desktop-menu-and-linked-node.md), proposed). On Linux
+  the shell's tests compile the icon, menu, and node manager, which
+  the Linux app itself leaves out. They cover the menu of each state, who may
+  call the node's commands, and setup, resuming, cancelling, and stopping
+  against a stand-in engine, node, and credential store, also that a setup
+  from before the choice of scopes keeps files only and that one with another
+  folder needs a review before it uses the home folder, what the
+  confirmation says
+  ([ADR 0146](adr/0146-desktop-node-uses-the-home-folder-and-the-web-ui.md)),
+  and that a node that was started starts again with a new run of the app and a
+  stopped one does not
+  ([ADR 0149](adr/0149-desktop-node-starts-again-with-the-app.md)).
+  `node/tests/managed.rs` runs the real `croffle-node managed` against a mock
+  engine: only the chosen scopes whatever is granted, unsafe folders, and its
+  end with the app; the node's unit tests cover what file actions leave out in
+  the home folder. Web tests cover the status button, the approval's
+  preselection, and, against a stand-in for the app, the dialog "Node on this
+  computer": setup, start, and stop, the review of a node with another folder,
+  a declined confirmation, an unfinished setup, and a home folder or server that
+  is not available. Engine tests cover the link and its tokens. No gate shows
+  the operating system's confirmation or runs a tray, a real credential store,
+  or the dialog inside the app, nor `native/scripts/stage-node.mjs` or a
+  package. Check those by hand
+  on a Mac and on Windows, with the *Done when* lists of the ADR and the
+  [first-view review](#first-view-review).
 - **Image tests (gate 12 since M4).** `bash image/tests/run.sh` tests the
   node installer, the VM seed builder, first-boot bundle verification,
   and the macOS bundle packager `image/package-macos.sh` (from a fake
@@ -244,23 +395,29 @@ prints a summary of the gates that passed. Gates, in order:
   node with it through `croffle-node pair` on stdin without
   `CROFFLE_NODE_STATE` (the state file lands on the default path, mode
   0600 in a 0700 directory), opens Settings → Nodes from the badge of the
-  waiting node, approves the node there with every
+  waiting node, approves the node there in its "Review" dialog with every
   scope preselected, checks that before any sign-in the chat offers no
   account or model to pick, a message gets no reply but a failure naming
-  Connect AI, and the output and exit status of a `/run printf` command
+  Settings, and the output and exit status of a `/run printf` command
   still arrive, a chat longer than the window scrolled to its end moving
   only the message log (the page and the rail header stay
   in place), a risky `/run` on the unconfigured default bot running
   without an approval, then Settings → Bot settings → that bot →
-  Approvals showing "Approval mode" Auto, one category changed under
-  "Customize approvals" showing Custom, and Manual setting all seven
+  Access showing "Approval mode" Auto, one category changed below it
+  showing Custom, and Manual setting all nine
   (kept after a reload), after which a risky `/run rm` is denied (file
-  kept) and then approved (file removed), bots the chat list adds
+  kept) and then approved (file removed), "Automatic learning" on that
+  bot's page showing everything on with 10 steps and the hint that Manual
+  "Skills" keeps new skills as drafts, a step count of 2 refused without a
+  write, each change saved on its own and kept when Settings opens again,
+  and "Learn skills" off hiding its two choices and keeping them, bots the
+  chat list adds
   later showing "Approval mode" Auto, `/say` and `/react` typed by the user
   shown as plain chat that the fake Claude Code answers, the first-use
   usage report question answered with an opt-out and Settings showing
   that choice
-  without an OLLO login (the engine has no report or OLLO endpoint);
+  (the engine has no report endpoint), and Settings → Notifications
+  offering in-page notices for the HTTP tab;
   Screen at 390 and 320 pixels: none in the chat list, "Screen" in the
   open chat's header, which has no AI switch, opening over the chat
   without leaving it or losing its draft and without sideways scrolling
@@ -270,7 +427,7 @@ prints a summary of the gates that passed. Gates, in order:
   `croffle.pane-widths` holding only `roster`, a `screen` width saved by
   an earlier version ignored, and the entry removed once reset;
   the Settings window: opening on Appearance, each page (Appearance,
-  Privacy, Bot settings, AI Accounts, Nodes, Devices, OLLO, Helper model,
+  Privacy, Bot settings, AI Accounts, Nodes, Devices, Notifications, Helper model,
   Archived chats) checked with axe and for
   no sideways scrolling on the desktop, on the second device, and at 390
   and 320 pixels (page list first, "Back to settings" returning focus to
@@ -301,21 +458,27 @@ prints a summary of the gates that passed. Gates, in order:
   calls a tool; everything else exits 64, so no real model request is
   possible; the first run with an empty "Chats", the draft of a new
   chat, and the unused "General" hidden; the chat list
-  (`web/e2e/explorer.mjs`) with chats created only by a draft's first
-  message, to one bot or to several, the same several again making
-  another independent chat, titles and
-  Organize from the fake helper with an undo, a hand-given name and a
+  (`web/e2e/explorer.mjs`) with the message field, Send, and the account
+  and model choice still in view when a focused draft shrinks to a
+  667 × 240 touch viewport, chats created only by a draft's first
+  message, to one bot or to several, the same several, already chosen by
+  "New chat" in their group chat, making
+  another independent chat, a new bot created on a chosen account and
+  model, titles and
+  Organize, confirmed by a second press, from the fake helper with an
+  undo, a hand-given name and a
   hand-moved chat left alone, order, pins, and one-level folders for
   chats of any bot by mouse, touch, and keyboard (Ctrl+X and Ctrl+V
   included), archiving with Undo and restoring from Settings → Other →
   Archived chats, and search; Settings → Other → Helper model naming a
   chat on a chosen account and model and set back to Automatic; the
-  "Getting started" hint, the "Connect AI" card, no AI
+  button "Sign in to AI in Settings" under the message field opening "AI
+  Accounts", no AI
   switch in the chat header, and no account or model to pick; a Codex
-  sign-in showing its device code and
+  sign-in there showing its device code and
   "Copy code", "Cancel sign-in" leaving no profile directory, and
-  "Close" dropping the account; at a 390-pixel width "Show Connect AI",
-  a wrong Claude code ending in "Sign-in failed. Try again.", "Try
+  "Close" dropping the account; at a 390-pixel width the same way to
+  Settings, a wrong Claude code ending in "Sign-in failed. Try again.", "Try
   again" with the right code, "Claude is connected" and "Done", no
   sign-in line in the chat afterwards, the account and
   model button under the message field naming that account on "Auto"
@@ -362,23 +525,40 @@ prints a summary of the gates that passed. Gates, in order:
   model, effort, and Fast mode on one line below its account and
   actions, checked with axe and for no sideways scrolling on
   the desktop and at 390 and 320 pixels, the chat's account and model
-  button still at the saved default, and removing the Codex account leaving
-  the two Claude cards, then removing the Claude account bringing back
-  the "Choose an account" card, a Connect AI card with both sign-ins,
-  and no account or model to pick in chat, rather
+  button still at the saved default, and removing the two accounts one
+  after the other, each taking only its own cards along: with one account
+  left, a bot without a model offers "Select model", whose dialog lists the
+  signed-in account's models and saves its default without leaving the chat
+  ([ADR 0137](adr/0137-select-a-bots-default-model-in-chat.md) and
+  [ADR 0147](adr/0147-one-model-list-and-a-guarded-default.md),
+  proposed); with none, the bot is back on the "Choose an
+  account" card and the chat on "Sign in to AI in Settings", with no
+  account or model to pick, rather
   than any other account; the engine's output and the
   page and its storage checked free of the fake link, code, and
   credential; the
   sign-in dialog checked with axe and for no sideways scrolling at 390
-  pixels; the noVNC preview in the floating screen (the mock frame on the
-  canvas, no input) and pointer input after "Expand screen" and "Take
-  over", a second device paired from a
+  pixels; the floating screen before "Preview", moved by mouse and keyboard
+  on the wide page and by a finger on a phone, and resized, without any
+  connection, left in the middle and at the very bottom, 8 pixels from the
+  edge, and moved to an edge by an arrow key without changing the other
+  direction, then the same element in the same place and width once
+  connected; the noVNC preview in it (the mock frame on the
+  canvas, no input), its width changed with "Resize screen preview" by
+  keys, dragging, and a double click and kept through "Expand screen", on
+  a phone 12 pixels clear on each side, and within the screen on its
+  side; no control in the small view, and pointer input only after "Take
+  over" in the large one, ended with Shift+Esc, "Exit takeover", and
+  "Minimize screen"; "Stop
+  preview" back to the view before "Preview" as the same element in the same
+  place, and "Close screen"; a second device paired from a
   `#pair=` link (fragment removed, same conversation, not asked again
   about usage reports) and revoked from the first, a browser restart
   with the same profile that stays paired (a non-extractable
   AES-GCM key in IndexedDB, nothing in `localStorage` but the theme
-  entry `croffle.theme` and, if the bot list was resized,
-  `croffle.pane-widths` with only its `roster` field, nothing in
+  entry `croffle.theme`, if the bot list was resized,
+  `croffle.pane-widths` with only its `roster` field, and, with Compact
+  Mode off, `croffle.compact-chats` as `false`, nothing in
   `sessionStorage`) and replays the
   conversation in the dark theme chosen before, removing the account
   after a first "Keep" with no profile directory left, "Disconnect"
@@ -396,6 +576,8 @@ prints a summary of the gates that passed. Gates, in order:
   output. When the script is run on its own, `CROFFLE_E2E_PROFILE=debug`
   uses the binaries of `cargo build --workspace` in `target/debug`
   instead of the release ones; `pnpm quality` always uses release.
+  `CROFFLE_E2E_ONLY=learning` pairs and then runs only the "Automatic
+  learning" check, there with approvals on Auto.
   `CROFFLE_E2E_SCREENSHOTS`, set to an existing absolute directory
   outside the repository, saves screenshots there, with the sign-in link
   and code masked; nothing is written into the repository.
@@ -477,8 +659,13 @@ explicit delegation (owner-delegated, 2026-12-19):
   the pane widths `--workspace-roster` and `--workspace-screen`, set
   only in `PaneColumns.tsx`; the proposed
   [ADR 0071](adr/0071-nodes-in-settings-and-a-floating-screen.md) removes
-  `--workspace-screen` with the screen panel. The visible viewport's lengths of the
-  proposed [ADR 0059](adr/0059-phone-chat-in-the-visible-screen.md) are
+  `--workspace-screen` with the screen panel, and the proposed
+  [ADR 0082](adr/0082-one-screen-for-computer-and-browser.md) adds
+  `--screen-preview-width`, the floating screen's width once the user
+  resized it, and `--screen-offset-x` and `--screen-offset-y`, the place
+  the user left it at, all set only in `ViewerFrame.tsx`. The visible
+  viewport's
+  lengths of the proposed [ADR 0059](adr/0059-phone-chat-in-the-visible-screen.md) are
   not inline `style`: `web/src/viewport.ts` declares them in one
   constructed style sheet.
 - **Settings pages** (proposed
@@ -559,8 +746,54 @@ understand a screen stays unverified until people are tested with it.
   revoked keys refused, a stored policy winning over the fallback in
   both directions, each category gating only its own actions, a change
   applying to the next action of a running turn, and a switch to auto
-  leaving pending approvals pending. For M3 it means pending nodes, scope
-  grants and withdrawals, revoked nodes and devices, scope intersection on
+  leaving pending approvals pending. Since the proposed
+  [ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
+  it also means a policy saved with the earlier seven fields reading `mcp`
+  as its `commands` and `mcp_setup` as `manual`, the seven-field body
+  refused, and `commands` and `mcp` each gating only its own actions. Since
+  the proposed
+  [ADR 0109](adr/0109-automatic-learning-on-by-default-and-set-per-bot.md)
+  it also means `POST /api/ai/learning` refusing the same kinds of bodies
+  and keys, one bot's settings never reaching another, nothing sent or
+  written for a review that is off, nothing from that time sent after it is
+  on again, and a learned skill becoming active only when it is new,
+  automatic activation is on, and "Skills" is Auto. Since the proposed
+  [ADR 0118](adr/0118-permission-to-manage-croffle-per-bot.md) it also means
+  `/manage` refused without an approval event for a bot without the
+  permission, also with every approval on Auto, and in turns of connected
+  apps, other bots, and schedules with it; one bot's permission never
+  counting for another in a group; every permitted request still waiting for
+  an approval; and a waiting request that cannot be opened or approved after
+  the permission was turned off, or off and on again, while an approved one
+  runs to its end. Since ADR 0140 it also means `mcp_setup` on Auto running
+  only the listed MCP requests and nothing without the permission, a switch to
+  Manual asking again, a channel turn getting only its two requests for the
+  answering bot alone, one notice
+  without the request while it waits, and no sign-in
+  link toward the bot or the channel. Since the proposed
+  [ADR 0144](adr/0144-discord-learning-without-account-linking.md) it also
+  means that Auto there needs no particular sender and Manual still waits;
+  that a former "Only me" reaches the once linked account or nobody after the
+  upgrade; that Discord exchanges are learned from only when a person was
+  answered and the answer was posted, for Capture only where MEMORY was
+  allowed, and never while the bot's switch is off; that no Slack message,
+  bot, webhook, or message only read along gets there; and that changing the
+  answering bot keeps the memory and profile settings while the old context
+  goes. Since the proposed
+  [ADR 0142](adr/0142-the-ai-continues-after-an-mcp-sign-in.md) it also means
+  the approving device answered before the sign-in ends, `connected` only for
+  the flow that the request started and only once it is saved, a failure, a
+  timeout, a cancelled and a replaced flow never reported as success, and a
+  stopped turn that a later sign-in does not resume. For questions to the user
+  ([ADR 0116](adr/0116-the-ai-asks-the-user-with-ask.md), proposed) it means
+  an answer that never approves or runs anything, the first of two answers
+  winning and a late one refused, Stop, time running out, and a restart never
+  yielding an answer, no card in automatic turns, credential-shaped text
+  refused, no file content in events, and nothing remembered without the
+  user's mark or outside direct chats. For M3 it means pending nodes, scope
+  grants and withdrawals, bots not allowed on a node (since the proposed
+  [ADR 0117](adr/0117-choose-which-bots-may-use-a-node.md)) or removed from
+  it while an approval waits, revoked nodes and devices, scope intersection on
   both sides, root escapes in file paths, shell timeouts and output
   bounds, and malformed or oversized node frames. For M4 it means device
   listing and revocation by devices only, active entries only in the
@@ -573,7 +806,8 @@ understand a screen stays unverified until people are tested with it.
   into deletion, the static file boundary of the
   web UI, keys kept out of URLs, logs, and the page, the stored key's
   storage choice and failure handling, the native shell's origin and
-  command checks, and pairing, revocation, and persistence in the
+  command checks and the only addresses it opens in a browser, and
+  pairing, revocation, and persistence in the
   end-to-end demo. For M5 it means channel text that never becomes a
   command, approval, or AI input and never reaches a client (live,
   replayed, or in the chat history), messages from other rooms and bots
@@ -582,10 +816,17 @@ understand a screen stays unverified until people are tested with it.
   replies gated and bound to their room across restarts and room
   changes, provider URLs validated before credentials are sent, no
   telemetry before the first answer or after an opt-out, only allowlisted
-  report fields, OLLO and telemetry routes refusing node and missing
-  keys, and no credential in logs. For M6 it means no fake token,
-  sign-in URL, device code, or helper credential in any table, event,
-  or log line during login, chat, fallback, and channel tool flows; two
+  report fields, telemetry routes refusing node and missing
+  keys, and no credential in logs. For phone notifications it means routes
+  that serve only the calling device, a send token never logged and used
+  only for its own device and gateway, no token of the earlier form sent or
+  accepted, a token deleted once the gateway refuses it with `401` or `410`,
+  nothing sent for a revoked device, and an app that talks to no gateway but
+  its own. No Apple preview key in web storage, logs or a gateway request;
+  no native key handoff over remote HTTP or across server changes.
+  For M6 it means no fake token, sign-in URL, device code, or helper
+  credential in any table, event, or log line during login, chat, fallback,
+  and channel tool flows; two
   accounts whose fake logins never mix; removal that leaves no profile
   directory; sign-in prompts only for the starting device; AI tool
   calls and channel posts gated by the classifier and approvals, bound
@@ -599,6 +840,40 @@ understand a screen stays unverified until people are tested with it.
 - Tests never use real accounts, real customer data, or production services.
 - No test without an assertion, and no test that merely mirrors the
   implementation.
+
+### Shared room checks
+
+For [ADR 0159](adr/0159-independent-accounts.md) (proposed), distinguish
+protocol and storage checks from judgments about the model. Use separate
+engines with isolated databases, loopback transport, synthetic identities
+and fake AI output. Report which scenarios were actually exercised:
+
+- A one-use invitation joins only its room. Device, node, invitation and
+  guest credentials cannot substitute for one another. A second guest
+  cannot post as the first, change a frozen audience, rewrite an earlier
+  post or confirm another member's offer.
+- Posting to everyone starts no bot. Address one bot, both directly and
+  through another opted-in bot. Check the incoming bot choice, attribution,
+  lack of recursion and that the public timeline excludes private briefs,
+  rules, instructions, drafts and credentials. A missing or malformed model answer
+  must not contact the owner.
+- Confirm and cancel separate offers. Check that only yes opens the private
+  request, that preview posts nothing, and that direct, decline, once and
+  always give the intended content and author. Only always adds a rule,
+  only for that room. Check concurrent paired devices, rule edits, restart,
+  repeated pulls and failed delivery for stale decisions and duplicates.
+- Close with work outstanding. Check local behavior offline, host closure
+  on reconnection, no new answers and the distinction between closing a
+  room and erasing history.
+- In the [first-view review](#first-view-review), distinguish an invite
+  from pairing, the whole audience from the bot addressed, a private brief
+  from the generated post and a one-time answer from a standing rule.
+
+These are review targets, not a claim of coverage. Loopback does not verify
+deployment with public DNS, certificates, proxy and firewall rules. Scripted
+model output does not test vendor behavior, cost, prompt injection or the
+reliability of disclosure judgments. Report real-device, public-host and
+real-provider verification separately; do not use production data.
 
 ## Reporting rule
 
@@ -619,13 +894,15 @@ understand a screen stays unverified until people are tested with it.
   Claude Code CLIs and vendor logins, a real desktop, VNC server, or Cua
   Driver, Windows and macOS node runs (including building the macOS
   screen code, its permission prompts, and takeover input), other
-  browsers, the browser node with a real Chromium or agent-browser
+  browsers, the bots' default browser service or a browser on a node with a
+  real Chromium or agent-browser
   ([ADR 0079](adr/0079-browser-for-bots-on-a-node.md)), background input to
-  a real window and step screenshots of a real screen
+  a real window and the AI's screenshots of a real screen in the chat
   ([ADR 0086](adr/0086-continue-work-in-the-same-window-and-tab.md)),
-  running the native
-  shell, and any real Slack, Discord, Telegram, OLLO, or telemetry
-  endpoint are not covered. Starting
+  running the native shell or the node in it, a real Composio project or
+  Composio For You account (tests use synthetic keys and mocks only), and any
+  real Slack, Discord, Telegram, or telemetry endpoint, notification gateway,
+  APNs, browser push service, or phone are not covered. Starting
   the Compose stack (with or without egress), building the engine image
   with the AI CLIs, building or booting
   the VM image, and bundling the native shell are not gates;
