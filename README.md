@@ -1485,7 +1485,10 @@ Browsers, Linux and Windows are unchanged.
 - **Android:** Google Play asks before an Immediate update and resumes an
   interrupted update when you return. If Immediate is unavailable, you
   can open the Google Play listing instead.
-- **Mac (direct distribution only):** Choose **Check for Updates…** in
+- **Mac (direct distribution only):** For a first install, when a Mac
+  release is available on [GitHub Releases](https://github.com/samsam-oo/croffle/releases),
+  open its `.dmg`, drag croffle to Applications and launch it from there.
+  The `.app.tar.gz` is for the updater. Choose **Check for Updates…** in
   croffle's menu in the menu bar. There is no automatic check. Choose
   **Install and Restart** to let Tauri verify and replace the app in
   place, or **Cancel**. Finish work on the bundled node first: restarting
@@ -1513,33 +1516,71 @@ currently returns `{"ios":"0.0.0","android":"0.0.0"}`.
 
 **Preparing a direct Mac release.** Use Tauri CLI 2.13.1. Generate a
 Tauri signing key pair once with `cargo tauri signer generate -w <KEY_PATH>`
-outside the repository. Before the desktop build above, set
-`CROFFLE_UPDATER_ENDPOINT` to your HTTPS feed URL and
-`CROFFLE_UPDATER_PUBKEY` to the contents of the `.pub` file. Without both,
-updates are off. Keep the same bundle ID, feed and key across upgrades;
-use separate feeds and keys for different app variants.
+outside the repository. Before the desktop build above, set the feed and
+public key in the build environment. For GitHub Releases:
+
+```sh
+export CROFFLE_UPDATER_ENDPOINT=https://github.com/samsam-oo/croffle/releases/latest/download/latest.json
+export CROFFLE_UPDATER_PUBKEY="$(cat '<KEY_PATH>.pub')"
+```
+
+For a public fork replace `samsam-oo/croffle` here and below. Without
+both settings updates are off. Keep the same bundle ID, feed and key
+across upgrades; use separate feeds and keys for different app variants.
 
 Bump `native/Cargo.toml` for each release. Finish Developer ID signing
 (including [embedding push](#notifications-optional) if used), notarization
-and stapling **before** packaging. For this step only, supply
-`TAURI_SIGNING_PRIVATE_KEY_PATH` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
-securely. From `native/`:
+and stapling **before** packaging. Use the same final app for both files.
+From `native/`, make the first-install disk image separately, using a
+Developer ID Application identity and a Keychain profile for `notarytool`:
 
 ```sh
-bash macos/package-update.sh ../target/release/bundle/macos/croffle.app
+app=../target/release/bundle/macos/croffle.app
+(
+  set -e
+  stage=$(mktemp -d)
+  trap 'rm -r "$stage"' EXIT
+  ditto "$app" "$stage/croffle.app"
+  hdiutil create -srcfolder "$stage" -volname croffle -format UDZO croffle.dmg
+  codesign --timestamp --sign '<SIGNING_IDENTITY>' croffle.dmg
+  xcrun notarytool submit croffle.dmg --keychain-profile '<PROFILE>' --wait
+)
 ```
 
-The script checks the code signature and stapled ticket, then prepares
-`croffle.app.tar.gz` and its `.sig` beside the app without publishing
-them. In a static Tauri JSON feed, set `version` to the signed app
-version. Under `platforms`, give each supported `darwin-aarch64` or
-`darwin-x86_64` entry its archive `url` and the **contents** of its
-`.sig` as `signature`. Feed and archives must share one HTTPS origin;
-no redirects, embedded credentials or fragments. Serve both with HTTP
-200, up to 128 KiB for the feed and 512 MiB per archive. See the
+Only after Apple accepts the image:
+
+```sh
+xcrun stapler staple croffle.dmg
+```
+
+For the updater step only, supply `TAURI_SIGNING_PRIVATE_KEY_PATH` and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` securely. With Node installed, run:
+
+```sh
+bash macos/package-update.sh "$app" samsam-oo/croffle
+```
+
+The script checks the app signature and stapled ticket and writes
+`croffle.app.tar.gz`, `croffle.app.tar.gz.sig` and `latest.json` beside
+the app. A universal app gives both `darwin-aarch64` and `darwin-x86_64`
+the same archive; a single-architecture app covers only that architecture.
+The feed includes the app version, signature contents and a fixed URL like
+`https://github.com/samsam-oo/croffle/releases/download/v1.2.3/croffle.app.tar.gz`.
+
+Nothing is published by these steps. For a release, attach the DMG and
+all three updater files to the matching `vX.Y.Z` tag before making it
+the latest stable release. Every release marked latest needs those assets:
+GitHub won't fall back to a previous feed.
+
+**Other HTTPS hosts.** Omit the repository argument to produce only the
+archive and signature. Serve a static Tauri JSON feed with `version` set
+to the signed app version and, under `platforms`, each supported platform's
+archive `url` and the **contents** of its `.sig` as `signature`. Use one
+HTTPS origin without redirects. For either setup, serve HTTP 200, up to
+128 KiB for the feed and 512 MiB per archive. See the
 [security notes](docs/security.md#native-app-updates) and
-[device checks](docs/quality.md#native-app-updates). Store delivery and
-signed Mac replacement are unverified.
+[device checks](docs/quality.md#native-app-updates). Store delivery,
+GitHub downloads and signed Mac replacement are unverified.
 
 #### Windows x64
 

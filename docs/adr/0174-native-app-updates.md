@@ -24,6 +24,10 @@ choose software to install.
   public key built into the app, Tauri Updater can replace the signed
   bundle in place after confirmation and restart the app. No engine
   version check or automatic poll.
+  For open-source distribution, offer a disk image for first installs
+  and a static feed on GitHub Releases. Follow the latest stable release
+  for the feed only; pin each archive to a versioned release in that
+  repository. Keep custom HTTPS feeds available.
 - Installing software changes what runs on the device, so consent stays
   with the person there ([0104](0104-the-ai-manages-croffle-itself.md)
   item 4). No update command for bots or the page. Browsers are unchanged.
