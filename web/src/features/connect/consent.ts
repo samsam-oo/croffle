@@ -38,6 +38,12 @@ export type Decision =
       readonly op: "allow";
       readonly bot_id: number;
       readonly scopes: readonly string[];
+      /**
+       * Exactly when `scopes` has the full chat, which the owner turned on
+       * here: without it the engine refuses that permission, such as from an
+       * older page that called it something smaller.
+       */
+      readonly enable_chat?: boolean;
     }
   | { readonly op: "deny" };
 

@@ -21,13 +21,18 @@ import { MAX_TIME_MS } from "../connection/protocol";
 
 export { RequestError };
 
-/** Everything an app may be allowed, in the order it is shown. */
+/** The permission that lets an app chat with the bot like the owner does. */
+export const CHAT = "questions:ask";
+/** The permission for direct searches; chatting does not depend on it. */
+export const KNOWLEDGE = "knowledge:read";
+
+/** Everything an app may be allowed. */
 export const scopes: readonly string[] = [
   "messages:write",
   "messages:read",
-  "questions:ask",
+  CHAT,
   "information:write",
-  "knowledge:read",
+  KNOWLEDGE,
   "tasks:create",
   "tasks:read",
 ];
@@ -36,19 +41,30 @@ export const scopes: readonly string[] = [
 export const scopeLabels: Readonly<Record<string, string>> = {
   "messages:write": "Send you messages and reply to yours",
   "messages:read": "Read the messages you send it",
-  "questions:ask": "Ask the bot questions",
+  [CHAT]: "Chat with the bot, with full access",
   "information:write": "Send information for you to review",
-  "knowledge:read": "Search the notes you share",
+  [KNOWLEDGE]: "Search the bot's memory and knowledge documents",
   "tasks:create": "Request tasks for you to accept",
   "tasks:read": "Read the status and results of its tasks",
 };
 
-/** Limits the engine enforces; text sizes are in UTF-8 bytes. */
-export const MAX_NAME_BYTES = 64;
-export const MAX_DESCRIPTION_BYTES = 1024;
-export const MAX_CAPABILITIES = 16;
-export const MAX_CAPABILITY_BYTES = 64;
-export const MAX_TITLE_BYTES = 128;
+/**
+ * What a permission gives away, where its label alone does not say so: one
+ * line, or the points of a list.
+ */
+export const scopeDetails: Readonly<
+  Record<string, string | readonly string[]>
+> = {
+  [CHAT]: [
+    "The bot can read chat history and update your profile, memory, and documents.",
+    "It can use tools and control computers. Auto runs actions without asking.",
+    "Private data may reach the app and its AI provider.",
+  ],
+  [KNOWLEDGE]:
+    "Private data may reach the app and its AI provider. Turning this off doesn't limit chat.",
+};
+
+/** The longest message or reply the engine takes, in UTF-8 bytes. */
 export const MAX_TEXT_BYTES = 8192;
 
 /** Largest reply read: bounded lists of texts of up to 8 KiB, escaped. */
@@ -87,13 +103,6 @@ export async function connectPost<T>(
   );
 }
 
-/** What every connected app may read about the bot. */
-export interface Profile {
-  readonly name: string;
-  readonly description: string;
-  readonly capabilities: readonly string[];
-}
-
 /** One app the owner connected to the bot. */
 export interface Grant {
   readonly id: number;
@@ -103,13 +112,6 @@ export interface Grant {
   readonly allowedScopes: readonly string[];
   /** When the app last used the connection; null if it never did. */
   readonly lastUsedMs: number | null;
-}
-
-/** A note connected apps may search. */
-export interface Note {
-  readonly id: number;
-  readonly title: string;
-  readonly body: string;
 }
 
 /** Something an app sent, was answered, or was sent by the owner. */
@@ -123,12 +125,11 @@ export interface Item {
   readonly createdMs: number;
 }
 
+/** A bot's connected apps and what they sent, as every change answers it. */
 export interface ConnectState {
   /** The engine's one MCP address; null where it cannot be used safely. */
   readonly url: string | null;
-  readonly profile: Profile;
   readonly grants: readonly Grant[];
-  readonly notes: readonly Note[];
   /** Newest first, only the most recent ones. */
   readonly items: readonly Item[];
 }
@@ -136,20 +137,22 @@ export interface ConnectState {
 /** One change of a bot's connected apps. */
 export type ConnectChange =
   | { readonly op: "get" }
-  | ({ readonly op: "profile" } & Profile)
   | {
       readonly op: "permissions";
       readonly id: number;
       readonly scopes: readonly string[];
+      /**
+       * Only when the owner just turned `knowledge:read` on: without it the
+       * engine refuses `scopes` that would, such as those of a page left
+       * open while the permission was turned off.
+       */
+      readonly enable_knowledge?: boolean;
+      /** The same for `questions:ask`, the full chat with the bot. */
+      readonly enable_chat?: boolean;
     }
-  | {
-      readonly op: "disconnect" | "unshare" | "dismiss";
-      readonly id: number;
-    }
-  | { readonly op: "share"; readonly title: string; readonly body: string }
+  | { readonly op: "disconnect" | "dismiss"; readonly id: number }
   | { readonly op: "reply"; readonly id: number; readonly text: string }
-  | { readonly op: "send"; readonly grant_id: number; readonly text: string }
-  | { readonly op: "publish"; readonly id: number; readonly title: string };
+  | { readonly op: "send"; readonly grant_id: number; readonly text: string };
 
 function nullable<T>(
   value: Json | undefined,
@@ -166,21 +169,15 @@ function time(value: Json | undefined): number {
   return Number(value);
 }
 
-/** A list of texts, such as permissions or capabilities. */
+/** A list of texts, such as permissions. */
 export function texts(value: Json | undefined): string[] {
   return list(value ?? null).map(text);
 }
 
 function readState(value: Json): ConnectState {
   const fields = record(value);
-  const profile = record(fields["profile"] ?? null);
   return {
     url: nullable(fields["url"], text),
-    profile: {
-      name: text(profile["name"]),
-      description: text(profile["description"]),
-      capabilities: texts(profile["capabilities"]),
-    },
     grants: list(fields["grants"] ?? null).map((entry) => {
       const grant = record(entry);
       return {
@@ -189,14 +186,6 @@ function readState(value: Json): ConnectState {
         scopes: texts(grant["scopes"]),
         allowedScopes: texts(grant["allowed_scopes"]),
         lastUsedMs: nullable(grant["last_used_ms"], time),
-      };
-    }),
-    notes: list(fields["notes"] ?? null).map((entry) => {
-      const note = record(entry);
-      return {
-        id: id(note["id"]),
-        title: text(note["title"]),
-        body: text(note["body"]),
       };
     }),
     items: list(fields["items"] ?? null).map((entry) => {

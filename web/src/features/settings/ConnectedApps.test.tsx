@@ -1,13 +1,24 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useSyncExternalStore } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SettingsJumpContext, type SettingsTarget } from "../../ui";
+import {
+  APP_INBOX_ID,
+  BOT_PANELS,
+  botPanelHref,
+  botPanelRoute,
+  CONNECTED_APPS_ID,
+} from "./botPanels";
 import { ConnectedApps } from "./ConnectedApps";
 
 /** Not a real key; only proves which device a request is from. */
 const KEY = "fake-device-key-for-tests-only";
 const BOT = 2;
 const URL_TEXT = "https://engine.example.com/mcp";
+const KNOWLEDGE = "Search the bot's memory and knowledge documents";
+const CHAT = "Chat with the bot, with full access";
 
 type Body = Record<string, unknown>;
 
@@ -33,9 +44,7 @@ interface StoredItem {
 const engine = {
   missing: false,
   url: URL_TEXT as string | null,
-  profile: { name: "Second", description: "", capabilities: [] as string[] },
   grants: [] as StoredGrant[],
-  notes: [] as { id: number; title: string; body: string }[],
   items: [] as StoredItem[],
   /** Refusals by op, each used once. */
   refuse: new Map<string, { status: number; error: string }>(),
@@ -91,35 +100,32 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
   }
   const found = engine.items.find((entry) => entry.id === body["id"]);
   switch (op) {
-    case "permissions":
+    case "get":
+    case "send":
+      break;
+    case "permissions": {
+      const scopes = body["scopes"] as string[];
+      const now = engine.grants.find((entry) => entry.id === body["id"]);
+      const silently = (scope: string, flag: string) =>
+        scopes.includes(scope) &&
+        now?.scopes.includes(scope) !== true &&
+        body[flag] !== true;
+      if (
+        silently("knowledge:read", "enable_knowledge") ||
+        silently("questions:ask", "enable_chat")
+      ) {
+        return json(400, { error: "invalid" });
+      }
       engine.grants = engine.grants.map((entry) =>
-        entry.id === body["id"]
-          ? { ...entry, scopes: body["scopes"] as string[] }
-          : entry,
+        entry.id === body["id"] ? { ...entry, scopes } : entry,
       );
       break;
+    }
     case "disconnect":
       engine.grants = engine.grants.filter((entry) => entry.id !== body["id"]);
       engine.items = engine.items.filter(
         (entry) => entry.grant_id !== body["id"],
       );
-      break;
-    case "profile":
-      engine.profile = {
-        name: String(body["name"]),
-        description: String(body["description"]),
-        capabilities: body["capabilities"] as string[],
-      };
-      break;
-    case "publish":
-      if (found !== undefined) {
-        found.status = "done";
-        engine.notes.unshift({
-          id: 90,
-          title: String(body["title"]),
-          body: found.text,
-        });
-      }
       break;
     case "reply":
       if (found !== undefined) found.status = "done";
@@ -127,12 +133,12 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     case "dismiss":
       if (found !== undefined) found.status = "declined";
       break;
+    default:
+      return json(400, { error: "invalid" });
   }
   return json(200, {
     url: engine.url,
-    profile: engine.profile,
     grants: engine.grants,
-    notes: engine.notes,
     items: engine.items,
   });
 }
@@ -154,12 +160,60 @@ function show() {
   return render(<ConnectedApps engineKey={KEY} botId={BOT} />);
 }
 
+/**
+ * Shows the page as Settings does after a jump to the part `id`; `go` moves
+ * the address to another part, and `jump` hears of the links pressed.
+ */
+function showAt(id: string | null) {
+  const jump = vi.fn<(id: string) => void>();
+  const listeners = new Set<() => void>();
+  let target: SettingsTarget | null = id === null ? null : { id };
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+  function Page() {
+    const current = useSyncExternalStore(subscribe, () => target);
+    return (
+      <SettingsJumpContext
+        value={{ target: current, jump, name: () => undefined }}
+      >
+        <ConnectedApps engineKey={KEY} botId={BOT} />
+      </SettingsJumpContext>
+    );
+  }
+  render(<Page />);
+  return {
+    jump,
+    go: (next: SettingsTarget) => {
+      act(() => {
+        target = next;
+        for (const notify of listeners) {
+          notify();
+        }
+      });
+    },
+  };
+}
+
+/** The element a jump to the part `id` reveals, once there is one. */
+async function revealed(id: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const element = document.getElementById(id);
+    if (element === null) {
+      throw new Error(`Nothing to reveal for ${id}.`);
+    }
+    expect(element).not.toHaveAttribute("aria-busy");
+    return element;
+  });
+}
+
 beforeEach(() => {
   engine.missing = false;
   engine.url = URL_TEXT;
-  engine.profile = { name: "Second", description: "", capabilities: [] };
   engine.grants = [];
-  engine.notes = [];
   engine.items = [];
   engine.refuse = new Map();
   engine.hold = new Map();
@@ -194,6 +248,25 @@ describe("connected apps of a bot", () => {
     });
   });
 
+  it("shows an app without permissions as reading only the bot's name", async () => {
+    engine.grants = [grant(1, "Desk app", [])];
+    const user = userEvent.setup();
+    show();
+    await user.click(
+      await screen.findByRole("button", { name: "Manage Desk app" }),
+    );
+    expect(
+      screen.getByText(/^The app can always read the bot's name\./u),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("group", { name: "Permissions of Desk app" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Disconnect app" }),
+    ).toBeInTheDocument();
+  });
+
   it("saves quick permission changes in order and takes back a refused one", async () => {
     engine.grants = [
       grant(1, "Desk app", ["messages:read", "questions:ask", "tasks:read"]),
@@ -216,7 +289,7 @@ describe("connected apps of a bot", () => {
     const box = (name: string) =>
       within(permissions).getByRole("checkbox", { name });
 
-    await user.click(box("Ask the bot questions"));
+    await user.click(box(CHAT));
     await user.click(box("Read the messages you send it"));
     release();
     await waitFor(() => {
@@ -228,14 +301,152 @@ describe("connected apps of a bot", () => {
     await waitFor(() => {
       expect(engine.grants[0]?.scopes).toEqual(["tasks:read"]);
     });
-    expect(box("Ask the bot questions")).not.toBeChecked();
+    expect(box(CHAT)).not.toBeChecked();
 
     engine.refuse.set("permissions", { status: 409, error: "conflict" });
-    await user.click(box("Ask the bot questions"));
+    await user.click(box(CHAT));
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Something changed first.",
     );
-    expect(box("Ask the bot questions")).not.toBeChecked();
+    expect(box(CHAT)).not.toBeChecked();
+  });
+
+  it("turns full chat on only by its own box, offered first", async () => {
+    engine.grants = [
+      {
+        ...grant(1, "Desk app", ["messages:read", "questions:ask"]),
+        scopes: ["messages:read"],
+      },
+    ];
+    const user = userEvent.setup();
+    show();
+    await user.click(
+      await screen.findByRole("button", { name: "Manage Desk app" }),
+    );
+    expect(screen.getByText(/^Chat off/u)).toBeInTheDocument();
+    const [chat, messages] = within(
+      screen.getByRole("group", { name: "Permissions of Desk app" }),
+    ).getAllByRole("checkbox");
+    if (chat === undefined || messages === undefined) {
+      throw new Error("expected both permissions");
+    }
+    expect(chat).toHaveAccessibleName(CHAT);
+    expect(chat).not.toBeChecked();
+    expect(chat).toHaveAccessibleDescription(
+      /Auto runs actions without asking.*Private data may reach the app/u,
+    );
+
+    await user.click(messages);
+    await user.click(chat);
+    await user.click(messages);
+    await user.click(chat);
+    await waitFor(() => {
+      expect(sent("permissions")).toEqual([
+        { id: 1, scopes: [] },
+        { id: 1, scopes: ["questions:ask"], enable_chat: true },
+        { id: 1, scopes: ["messages:read", "questions:ask"] },
+        { id: 1, scopes: ["messages:read"] },
+      ]);
+    });
+    await waitFor(() => {
+      expect(engine.grants[0]?.scopes).toEqual(["messages:read"]);
+    });
+  });
+
+  it("says to reconnect where chat was never allowed", async () => {
+    engine.grants = [grant(1, "Desk app", ["messages:read"])];
+    const user = userEvent.setup();
+    show();
+    await user.click(
+      await screen.findByRole("button", { name: "Manage Desk app" }),
+    );
+    expect(screen.getByText(/^Chat not allowed/u)).toBeInTheDocument();
+    expect(screen.getByText(/reconnect the app/u)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("checkbox", { name: CHAT }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("turns knowledge on only by its own box, saying what that gives away", async () => {
+    engine.grants = [
+      {
+        ...grant(1, "Desk app", ["questions:ask", "knowledge:read"]),
+        scopes: ["questions:ask"],
+      },
+      grant(2, "Phone app", ["questions:ask"]),
+    ];
+    const user = userEvent.setup();
+    show();
+    const manage = await screen.findByRole("button", {
+      name: "Manage Desk app",
+    });
+    // Only on the first app: the other never asked for it.
+    expect(screen.getByText(/knowledge search/u)).toHaveTextContent(
+      /knowledge search off$/u,
+    );
+
+    await user.click(manage);
+    const knowledge = screen.getByRole("checkbox", { name: KNOWLEDGE });
+    const ask = screen.getByRole("checkbox", { name: CHAT });
+    expect(knowledge).not.toBeChecked();
+    expect(knowledge).toHaveAccessibleDescription(
+      /Private data may reach the app.*doesn't limit chat/u,
+    );
+
+    await user.click(knowledge);
+    expect(
+      await screen.findByText(/knowledge search on$/u),
+    ).toBeInTheDocument();
+    // Changing another one keeps it on without turning it on again.
+    await user.click(ask);
+    await user.click(knowledge);
+    await waitFor(() => {
+      expect(sent("permissions")).toEqual([
+        {
+          id: 1,
+          scopes: ["questions:ask", "knowledge:read"],
+          enable_knowledge: true,
+        },
+        { id: 1, scopes: ["knowledge:read"] },
+        { id: 1, scopes: [] },
+      ]);
+    });
+  });
+
+  it("never turns knowledge back on from an outdated page", async () => {
+    engine.grants = [
+      grant(1, "Desk app", ["questions:ask", "knowledge:read", "tasks:read"]),
+    ];
+    const user = userEvent.setup();
+    show();
+    await user.click(
+      await screen.findByRole("button", { name: "Manage Desk app" }),
+    );
+    const knowledge = screen.getByRole("checkbox", { name: KNOWLEDGE });
+    const ask = screen.getByRole("checkbox", { name: CHAT });
+    expect(knowledge).toBeChecked();
+
+    // Turned off elsewhere, such as by an update.
+    engine.grants = engine.grants.map((entry) => ({
+      ...entry,
+      scopes: ["questions:ask", "tasks:read"],
+    }));
+    await user.click(ask);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "These permissions were out of date",
+    );
+    expect(sent("permissions")).toEqual([
+      { id: 1, scopes: ["knowledge:read", "tasks:read"] },
+    ]);
+    expect(knowledge).not.toBeChecked();
+    expect(ask).toBeChecked();
+
+    // The same change now goes through, and leaves it off.
+    await user.click(ask);
+    await waitFor(() => {
+      expect(engine.grants[0]?.scopes).toEqual(["tasks:read"]);
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("tells apps with one name apart and asks before disconnecting", async () => {
@@ -312,74 +523,222 @@ describe("the app inbox", () => {
     });
   });
 
-  it("shares information only on request, keeping a refused title", async () => {
+  it("shows information to read and dismiss, never to answer", async () => {
     const long = `Opening hours ${"and more ".repeat(100)}end`;
-    engine.grants = [grant(1, "Desk app", [])];
-    engine.items = [item(13, "information", long)];
-    engine.refuse.set("publish", { status: 400, error: "invalid" });
+    // Allowed to read replies: information gets none all the same.
+    engine.grants = [grant(1, "Desk app", ["messages:read", "tasks:read"])];
+    engine.items = [
+      item(14, "information", long),
+      // Handled in an earlier version; it stays so.
+      { ...item(13, "information", "Closed on Monday"), status: "done" },
+    ];
     const user = userEvent.setup();
     show();
-    expect(await screen.findByText(/^Opening hours/u)).not.toHaveTextContent(
-      /end$/u,
-    );
-    await user.click(screen.getByRole("button", { name: "Save as note" }));
-    // What is about to be shared shows whole.
-    expect(screen.getByText(/^Opening hours/u)).toHaveTextContent(/end$/u);
+    const [information, handled] = await screen.findAllByRole("listitem", {
+      name: "Information from Desk app",
+    });
+    if (information === undefined || handled === undefined) {
+      throw new Error("expected both pieces of information");
+    }
+    expect(handled).toHaveTextContent("Closed on Monday");
+    expect(within(handled).getByText("Done")).toBeInTheDocument();
+    expect(within(handled).queryByRole("button")).not.toBeInTheDocument();
 
-    const title = screen.getByLabelText("Note title");
-    await user.type(title, "Hours");
-    await user.click(screen.getByRole("button", { name: "Share note" }));
+    expect(
+      within(information)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Show all", "Dismiss"]);
+    expect(
+      within(information).queryByText(/You cannot reply/u),
+    ).not.toBeInTheDocument();
+    const text = within(information).getByText(/^Opening hours/u);
+    expect(text).not.toHaveTextContent(/end$/u);
+    await user.click(
+      within(information).getByRole("button", { name: "Show all" }),
+    );
+    expect(text).toHaveTextContent(/end$/u);
+
+    await user.click(
+      within(information).getByRole("button", { name: "Dismiss" }),
+    );
+    expect(
+      await within(information).findByText("Dismissed"),
+    ).toBeInTheDocument();
+    expect(sent("dismiss")).toEqual([{ id: 14 }]);
+    expect(
+      within(information).queryByRole("button", { name: "Dismiss" }),
+    ).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(information).toHaveFocus();
+    });
+  });
+
+  it("counts bytes, keeps a refused reply, and closes with Escape", async () => {
+    engine.grants = [grant(1, "Desk app", ["messages:read"])];
+    engine.items = [item(11, "message", "Hello")];
+    engine.refuse.set("reply", { status: 400, error: "invalid" });
+    const user = userEvent.setup();
+    show();
+    const opener = await screen.findByRole("button", { name: "Reply" });
+    await user.click(opener);
+    const reply = screen.getByLabelText("Reply to Desk app");
+    const submit = screen.getByRole("button", { name: "Send reply" });
+
+    // 2731 characters, but 8193 bytes.
+    await user.click(reply);
+    await user.paste("가".repeat(2731));
+    expect(reply).toBeInvalid();
+    expect(submit).toBeDisabled();
+
+    await user.clear(reply);
+    await user.type(reply, "Hi");
+    await user.click(submit);
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "The engine refused this.",
     );
-    expect(title).toHaveValue("Hours");
+    expect(reply).toHaveValue("Hi");
 
-    await user.click(screen.getByRole("button", { name: "Share note" }));
+    await user.type(reply, "{Escape}");
     expect(
-      await screen.findByRole("button", { name: "Remove Hours" }),
-    ).toBeInTheDocument();
-    expect(sent("publish")).toHaveLength(2);
+      screen.queryByLabelText("Reply to Desk app"),
+    ).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+    expect(sent("reply")).toHaveLength(1);
   });
 });
 
-describe("what apps see", () => {
-  it("counts bytes, sends one capability per line, and closes with Escape", async () => {
-    const user = userEvent.setup();
-    show();
-    const edit = await screen.findByRole("button", { name: "Edit profile" });
-    await user.click(edit);
-    const name = screen.getByLabelText("Name");
-    const save = screen.getByRole("button", { name: "Save profile" });
+describe("a link to a part of the connected apps", () => {
+  it("leads to the apps and to their inbox", async () => {
+    engine.grants = [grant(1, "Desk app", ["messages:write"])];
+    engine.items = [item(5, "message", "Lunch at noon?")];
+    const { go } = showAt(CONNECTED_APPS_ID);
+    const manage = await screen.findByRole("button", {
+      name: "Manage Desk app",
+    });
+    expect(await revealed(CONNECTED_APPS_ID)).toContainElement(manage);
 
-    // 22 characters, but 66 bytes.
-    await user.clear(name);
-    await user.click(name);
-    await user.paste("가".repeat(22));
-    expect(name).toBeInvalid();
-    expect(save).toBeDisabled();
+    go({ id: APP_INBOX_ID });
+    expect(await revealed(APP_INBOX_ID)).toHaveTextContent("Lunch at noon?");
+  });
 
-    await user.clear(name);
-    await user.type(name, "Desk");
-    await user.type(
-      screen.getByLabelText("Capabilities"),
-      " Travel {Enter}{Enter}Rooms",
+  it("says why the inbox is empty with no app connected, only when opened", async () => {
+    const { go } = showAt(null);
+    await screen.findByText("No apps connected to this bot.");
+    expect(document.getElementById(APP_INBOX_ID)).toBeNull();
+
+    go({ id: APP_INBOX_ID });
+    const inbox = await revealed(APP_INBOX_ID);
+    expect(inbox).toBe(screen.getByRole("region", { name: "App inbox" }));
+    expect(inbox).toHaveTextContent(
+      "Nothing here while no app is connected to this bot.",
     );
-    await user.click(save);
-    await waitFor(() => {
-      expect(sent("profile")).toEqual([
-        { name: "Desk", description: "", capabilities: ["Travel", "Rooms"] },
-      ]);
-    });
-    expect(
-      await screen.findByText("Capabilities: Travel, Rooms"),
-    ).toBeInTheDocument();
-    await waitFor(() => {
-      expect(edit).toHaveFocus();
-    });
+  });
 
-    await user.click(edit);
-    await user.type(screen.getByLabelText("Name"), " two{Escape}");
-    expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
-    expect(sent("profile")).toHaveLength(1);
+  it("leads to the failed load instead of the inbox, which a retry then shows", async () => {
+    engine.grants = [grant(1, "Desk app", ["messages:write"])];
+    engine.refuse.set("get", { status: 500, error: "internal" });
+    const user = userEvent.setup();
+    showAt(APP_INBOX_ID);
+    const problem = await revealed(APP_INBOX_ID);
+    expect(within(problem).getByRole("alert")).toHaveTextContent(
+      "Could not load the connected apps.",
+    );
+
+    await user.click(
+      within(problem).getByRole("button", {
+        name: "Retry loading the connected apps",
+      }),
+    );
+    const inbox = await screen.findByRole("region", { name: "App inbox" });
+    expect(document.querySelectorAll(`#${APP_INBOX_ID}`)).toHaveLength(1);
+    expect(await revealed(APP_INBOX_ID)).toBe(inbox);
+  });
+
+  it.each([CONNECTED_APPS_ID, APP_INBOX_ID])(
+    "says at %s that the engine has no connected apps",
+    async (id) => {
+      engine.missing = true;
+      showAt(id);
+      await screen.findByText(
+        "Connected apps are not available on this engine.",
+      );
+      expect(await revealed(id)).toBe(
+        screen.getByRole("region", { name: "Connected apps" }),
+      );
+    },
+  );
+
+  it("is beside each part, and leaves a press with Ctrl to the browser", async () => {
+    engine.grants = [grant(1, "Desk app", ["messages:write"])];
+    const user = userEvent.setup();
+    const { jump } = showAt(null);
+    const inbox = await screen.findByRole("link", {
+      name: "Link to App inbox",
+    });
+    const apps = screen.getByRole("link", { name: "Link to Connected apps" });
+    expect(apps).toHaveAttribute(
+      "href",
+      `/settings/bot-settings/${String(BOT)}/connected-apps`,
+    );
+    expect(inbox).toHaveAttribute(
+      "href",
+      `/settings/bot-settings/${String(BOT)}/app-inbox`,
+    );
+
+    const left: boolean[] = [];
+    const follow = (event: MouseEvent) => {
+      left.push(!event.defaultPrevented);
+      // jsdom cannot open pages.
+      event.preventDefault();
+    };
+    document.addEventListener("click", follow);
+    try {
+      await user.click(inbox);
+      expect(jump.mock.calls).toEqual([[APP_INBOX_ID]]);
+      await user.keyboard("{Control>}");
+      await user.click(apps);
+      await user.keyboard("{/Control}");
+      expect(jump).toHaveBeenCalledTimes(1);
+      expect(left).toEqual([false, true]);
+    } finally {
+      document.removeEventListener("click", follow);
+    }
+  });
+
+  it("names every part once, and nothing else", () => {
+    const routes = [...BOT_PANELS].map(([name, id]) => {
+      expect(botPanelRoute(7, id)).toBe(`bot-settings/7/${name}`);
+      return name;
+    });
+    expect(routes.toSorted()).toEqual([
+      "app-inbox",
+      "approvals",
+      "asking",
+      "channels",
+      "connected-apps",
+      "learning",
+      "model-order",
+      "permissions",
+    ]);
+    expect(botPanelRoute(7, "channel-permissions")).toBe(
+      "bot-settings/7/channels",
+    );
+    expect(botPanelRoute(7, "constructor")).toBeNull();
+  });
+
+  it("stays in the design preview in development, and carries no other fragment", () => {
+    const link = "/settings/bot-settings/7/approvals";
+    try {
+      window.history.replaceState(null, "", "/settings#private");
+      expect(botPanelHref(7, "approvals")).toBe(link);
+      window.history.replaceState(null, "", "/settings#design-preview-app");
+      expect(botPanelHref(7, "approvals")).toBe(`${link}#design-preview-app`);
+      vi.stubEnv("DEV", false);
+      expect(botPanelHref(7, "approvals")).toBe(link);
+    } finally {
+      vi.unstubAllEnvs();
+      window.history.replaceState(null, "", "/");
+    }
   });
 });
