@@ -1,0 +1,212 @@
+//! An account's Inbox is projected from its conversations. Reading an
+//! occurrence on any device is permanent for that occurrence only. It is
+//! never a decision on a question, approval, or request.
+
+mod chats;
+mod social;
+
+use std::collections::HashSet;
+
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::auth::Kind;
+use crate::http::{self, AppState};
+use crate::{Fault, api};
+
+/// Space for 100 occurrence IDs of up to 128 ASCII bytes each.
+pub(crate) const MAX_BYTES: usize = 16 * 1024;
+
+#[derive(Serialize)]
+pub(crate) struct Item {
+    pub(crate) id: String,
+    pub(crate) kind: &'static str,
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) at: i64,
+    pub(crate) count: i64,
+    pub(crate) read: bool,
+    pub(crate) pending: bool,
+    pub(crate) session: Option<String>,
+    pub(crate) cursor: Option<String>,
+    pub(crate) room: Option<String>,
+    pub(crate) target: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Feed {
+    items: Vec<Item>,
+}
+
+pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match snapshot(&state, &headers).await {
+        Ok(response) => response,
+        Err(fault) => http::fault(fault),
+    }
+}
+
+// Sample every validator before projecting the items. A change racing the
+// projection will thus invalidate the next poll, even across engines. The
+// source stamps include time-based transitions without new events.
+async fn snapshot(state: &AppState, headers: &HeaderMap) -> Result<Response, Fault> {
+    api::device(state, headers).await?;
+    let (revision, head, cutoff): (i64, i64, i64) = sqlx::query_as(
+        "SELECT revision, COALESCE((SELECT max(cursor) FROM croffle.events), 0), \
+             floor(extract(epoch FROM now() - interval '168 hours') * 1000)::bigint \
+         FROM croffle.inbox_version",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let digest = stamp(state, revision, head)
+        .await?
+        .chain_update(chats::stamp(state).await?)
+        .finalize();
+    let tag = HeaderValue::from_str(&format!("W/\"{}\"", hex::encode(digest)))
+        .map_err(|_| Fault::Unavailable)?;
+    let mut response = if headers.get(header::IF_NONE_MATCH) == Some(&tag) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        let mut items = items(state).await?;
+        apply_reads(state, &mut items).await?;
+        // The failure source cannot know about an explicit resolution.
+        items.retain(|item| item.pending || item.at >= cutoff);
+        api::respond(StatusCode::OK, &Feed { items })
+    };
+    response.headers_mut().insert(header::ETAG, tag);
+    Ok(response)
+}
+
+async fn stamp(state: &AppState, revision: i64, head: i64) -> Result<Sha256, Fault> {
+    Ok(Sha256::new()
+        .chain_update(state.accounts.id().await?)
+        .chain_update(revision.to_be_bytes())
+        .chain_update(head.to_be_bytes())
+        .chain_update(social::stamp(state).await?))
+}
+
+/// The notification worker watches the sources without regular event-based
+/// delivery. Only a failure or a successful retry can change that chat set;
+/// streaming and tool events must not keep rebuilding it.
+pub(crate) async fn extra_stamp(state: &AppState) -> Result<[u8; 32], Fault> {
+    let (revision, head) = sqlx::query_as(
+        "SELECT revision, COALESCE((SELECT max(cursor) FROM croffle.events \
+             WHERE kind IN ('assistant', 'ai_failed')), 0) FROM croffle.inbox_version",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(stamp(state, revision, head).await?.finalize().into())
+}
+
+pub(crate) async fn extra(state: &AppState) -> Result<Vec<Item>, Fault> {
+    let mut items = chats::failures(state).await?;
+    items.extend(social::items(state).await?);
+    apply_reads(state, &mut items).await?;
+    items.retain(|item| item.kind != "failure" || item.pending);
+    Ok(items)
+}
+
+async fn items(state: &AppState) -> Result<Vec<Item>, Fault> {
+    let mut items = chats::items(state).await?;
+    items.extend(social::items(state).await?);
+    Ok(items)
+}
+
+async fn apply_reads(state: &AppState, items: &mut [Item]) -> Result<(), Fault> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<_> = items.iter().map(|item| item.id.as_str()).collect();
+    // Match flags in the same order without bringing the IDs back over the wire.
+    let reads: Vec<Option<bool>> = sqlx::query_scalar(
+        "SELECT r.resolved FROM unnest($1::text[]) WITH ORDINALITY AS i(id, position) \
+         LEFT JOIN croffle.inbox_reads r USING (id) ORDER BY i.position",
+    )
+    .bind(ids)
+    .fetch_all(&state.pool)
+    .await?;
+    for (item, read) in items.iter_mut().zip(reads) {
+        if let Some(resolved) = read {
+            item.read = true;
+            item.pending &= !resolved;
+        }
+    }
+    items.sort_unstable_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Change {
+    Read(Vec<String>),
+    Resolve(String),
+}
+
+pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
+    let device = match api::device(&state, request.headers()).await {
+        Ok(device) => device,
+        Err(fault) => return http::fault(fault),
+    };
+    let change = match api::read_json_within(request, MAX_BYTES).await {
+        Ok(change) => change,
+        Err(response) => return response,
+    };
+    match record(&state, device, change).await {
+        Ok(()) => http::json(StatusCode::OK, r#"{"ok":true}"#),
+        Err(fault) => http::fault(fault),
+    }
+}
+
+async fn record(state: &AppState, device: i64, change: Change) -> Result<(), Fault> {
+    let (ids, resolve) = match &change {
+        Change::Read(ids) => (ids.as_slice(), false),
+        Change::Resolve(id) if id.starts_with("failure:") => (std::slice::from_ref(id), true),
+        Change::Resolve(_) => return Err(Fault::Invalid),
+    };
+    if !(1..=100).contains(&ids.len())
+        || ids.iter().any(|id| {
+            !(1..=128).contains(&id.len())
+                || !id
+                    .bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b':' | b'_' | b'-'))
+        })
+    {
+        return Err(Fault::Invalid);
+    }
+    // Never persist arbitrary strings or acknowledge a guessed future ID.
+    // A superseded occurrence is a successful no-op, not a read of its group.
+    let requested: HashSet<_> = ids.iter().map(String::as_str).collect();
+    let current = items(state).await?;
+    let visible: Vec<_> = current.iter().map(|item| item.id.as_str()).collect();
+    let selected: Vec<_> = visible
+        .iter()
+        .copied()
+        .filter(|id| requested.contains(id))
+        .collect();
+    if selected.is_empty() {
+        return Ok(());
+    }
+    state.auth.check(device, Kind::Device).await?;
+    // Expire superseded reads on writes. Keep even an old acknowledgment
+    // while its source can still project it (including resolved failures).
+    sqlx::query(
+        "WITH marked AS ( \
+            INSERT INTO croffle.inbox_reads AS r (id, resolved) \
+            SELECT id, $2 FROM unnest($1::text[]) AS ids(id) ORDER BY id \
+            ON CONFLICT (id) DO UPDATE SET resolved = true \
+                WHERE EXCLUDED.resolved AND NOT r.resolved RETURNING 1 \
+         ), retired AS ( \
+            DELETE FROM croffle.inbox_reads WHERE read_at < now() - interval '168 hours' \
+                AND NOT (id = ANY($3)) RETURNING 1 \
+         ) UPDATE croffle.inbox_version SET revision = revision + 1 \
+            WHERE EXISTS (SELECT FROM marked) OR EXISTS (SELECT FROM retired)",
+    )
+    .bind(selected)
+    .bind(resolve)
+    .bind(visible)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}

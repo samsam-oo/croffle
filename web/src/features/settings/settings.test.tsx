@@ -714,7 +714,7 @@ describe("settings", () => {
     expect(alerts.getByText(/while this tab is open/)).toBeVisible();
     expect(
       alerts.getByRole("switch", {
-        name: "Notify about finished replies and questions",
+        name: "Notify this device",
       }),
     ).not.toBeChecked();
     expect(alerts.getAllByRole("switch")).toHaveLength(1);

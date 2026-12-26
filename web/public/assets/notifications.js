@@ -1,6 +1,6 @@
 // Keep only the routing fields in notification.data, and validate them again
 // at click time: the notification can outlive the worker and the pairing.
-// Chat "0" is no chat but the app's channel approvals.
+// "0" and "inbox" are fixed app destinations, not chats.
 function openTarget(value) {
   const binding = value?.binding;
   const session = value?.session_id;
@@ -8,8 +8,9 @@ function openTarget(value) {
     typeof binding !== "string" ||
     !/^[0-9a-f]{32}$/.test(binding) ||
     typeof session !== "string" ||
-    !/^(?:0|[1-9]\d{0,18})$/.test(session) ||
-    BigInt(session) > 9223372036854775807n
+    (session !== "inbox" &&
+      (!/^(?:0|[1-9]\d{0,18})$/.test(session) ||
+        BigInt(session) > 9223372036854775807n))
   ) {
     return null;
   }
@@ -33,6 +34,7 @@ function previewText(value, length) {
 const dismiss = { action: "dismiss", title: "Dismiss" };
 const chatActions = [{ action: "open", title: "Open chat" }, dismiss];
 const approvalActions = [{ action: "open", title: "Review" }, dismiss];
+const inboxActions = [{ action: "open", title: "Open Inbox" }, dismiss];
 
 globalThis.addEventListener("push", (event) => {
   let message;
@@ -58,11 +60,26 @@ globalThis.addEventListener("push", (event) => {
   }
   let target = openTarget(message);
   if (target?.session_id === "0" && !approval) target = null;
+  if (target?.session_id === "inbox") {
+    if (
+      message.kind !== "answer_needed" ||
+      message.approval !== undefined ||
+      message.question !== undefined ||
+      message.scheduled !== undefined
+    )
+      return;
+    body = "New activity in your Inbox.";
+  }
   const options = { body, tag: message.id };
   if (target) {
     options.data = target;
     const slots = globalThis.Notification?.maxActions;
-    const actions = approval ? approvalActions : chatActions;
+    const actions =
+      target.session_id === "inbox"
+        ? inboxActions
+        : approval
+          ? approvalActions
+          : chatActions;
     if (slots > 0) options.actions = actions.slice(0, slots);
   }
   let title = "Croffle";

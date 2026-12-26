@@ -181,7 +181,9 @@ export async function takeNativeNotification(
   const target = notificationTarget(taken);
   if (target === null) return null;
   const { response } = taken as { readonly response?: unknown };
-  return platform !== "mac" || response === undefined
+  return platform !== "mac" ||
+    response === undefined ||
+    target.session_id === "inbox"
     ? { target }
     : { target, response: nativeResponse(response) };
 }

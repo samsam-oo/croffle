@@ -342,7 +342,7 @@ account's workspace**. They do not grant access across local accounts.
 | Notification registrations | [ADR 0127](adr/0127-notifications-on-mac-iphone-and-web.md) (proposed). Both APIs below need the calling device's active key (node keys `403`) and follow the JSON and `Origin` rules. Each `POST` takes at most 8 KiB and answers like its `GET`. A device can change only its own registration. Migration `0072` extends `croffle.notifications` (originally `0061`) to one row per `(device_id, web_push)` with `scope` (gateway origin or public VAPID key) and `generation` (file name). The send token with any preview key, or the browser subscription, lives in an AES-256-GCM file under `notifications/` in the AI home, bound to device, scope and generation; no secret in the database, logs or API answers. Device deletion removes the rows; unused files are swept later. See [Engine secret key](#engine-secret-key). |
 | Notification gateway | [0107](adr/0107-phone-notifications-without-an-account.md) and [0121](adr/0121-send-tokens-that-carry-the-phones-address.md), proposed. `CROFFLE_GATEWAY_URL` unset or empty disables gateway sends only. Otherwise it must be an `https` origin with a host and no credentials, path, query or fragment, else startup fails. `GET /api/notifications` → `{"gateway","enabled"}`, the origin or `null` and whether this device has a send token for it. `POST /api/notifications` takes `send_token`: `s1.` and 64 to 6144 characters of `A`–`Z`, `a`–`z`, `0`–`9`, `-`, and `_` replace its token (`503` without a gateway); `null` removes it. Only with a non-null token may the request include `preview_key`, exactly 64 lowercase hex characters, not `null`. Earlier registrations without a key remain valid for generic pushes. Migration `0071` deleted earlier 64-hex registrations. `POST <origin>/v1/notifications/send` uses the token as bearer, without redirects. `401` and `410` remove the registration. |
 | Web Push API | `GET /api/notifications/web` → `{"public_key","enabled"}`, the uncompressed P-256 VAPID public key in unpadded base64url and whether the device has a registration for it. `POST /api/notifications/web` takes `{"subscription":{"endpoint":"<URL>","keys":{"p256dh":"<PUBLIC_KEY>","auth":"<SECRET>"}}}` or `{"subscription":null}` to remove it. On HTTP, including loopback, status is `{"public_key":null,"enabled":false}` and registration is forbidden (`403`); removal is still possible. HTTPS requires `X-Forwarded-Proto: https` from the trusted proxy. No notification gateway setting needed. An Apple browser endpoint requires `CROFFLE_WEB_PUSH_SUBJECT` (`503` without it). The engine sends directly with a one-hour TTL. `404` and `410`, not `401`, remove the subscription. See [Web Push](#web-push) for provider, address and encryption rules. |
-| Push delivery | Every 2 s, starting at the end of the log: a finished `assistant` with nonblank text or an `assistant_images` event from that bot since its latest `ai_started`, or, only while it is still pending, `ask_requested`, a choice of a connected account, or an approval ([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md), proposed). No channel-only sessions or turns triggered by an assignment or channel, except their approvals, sent as session `0`. The kind is `reply_finished` or `answer_needed`, the latter also for approvals; the opaque ID is stable across retries. See [Notifications](#notifications) for the payloads. Migration `0078` adds `asked` to `croffle.integration_choices`, the event that announced the choice; choices from before have none and send nothing. After a 3 s grace, a cursor acknowledgment on `/ws` suppresses **only** gateway push (APNs or FCM) to that device, not Web Push. Network failure, `429` or `5xx`: retry after 5, 30 and 120 s, or later if `Retry-After` asks for up to 5 minutes. Recheck pairing, registration, the state of the question, choice or approval with its turn, and (gateway only) receipt before each attempt. Other failures drop the alert. At most 64 wait in memory; restarting drops them. |
+| Push delivery | Every 2 s, starting at the end of the log: a finished `assistant` with nonblank text or an `assistant_images` event from that bot since its latest `ai_started`, or, only while it is still pending, `ask_requested`, a choice of a connected account, or an approval ([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md), proposed). No channel-only sessions or turns triggered by an assignment or channel, except their approvals, sent as session `0`. The kind is `reply_finished` or `answer_needed`, the latter also for approvals; the opaque ID is stable across retries. See [Notifications](#notifications) for additional Inbox alerts, device filters and payloads. Migration `0078` adds `asked` to `croffle.integration_choices`, the event that announced the choice; choices from before have none and send nothing. After a 3 s grace, a cursor acknowledgment on `/ws` suppresses duplicate gateway push for that event unless registered with `push_only:true`, never Web Push. Network failure, `429` or `5xx`: retry after 5, 30 and 120 s, or later if `Retry-After` asks for up to 5 minutes. Recheck pairing, registration, the state of the question, choice or approval with its turn, and where applicable receipt before each attempt. Other failures drop the alert. At most 64 wait in memory; restarting drops them. |
 | Telemetry | Settings key `telemetry` in `croffle.settings` (a JSON boolean with the answering device and time; absent means enabled and not asked). Migration `0010` copies the former `croffle.telemetry` row, answering device and time included, and drops that table. Every stored answer appends a `settings_changed` event with text `telemetry` (bot, session, and approval `0`, the answering device as actor), never the value; an ignored `"first":true` answer writes nothing and appends no event, and of concurrent first answers exactly one is stored. `GET /api/telemetry` → `{"enabled","asked","configured"}`; `POST /api/telemetry` `{"enabled", "first"?}` sets the choice for the local account and answers the stored object; with `"first":true` it applies only while the question is unanswered, so a stale first-use prompt cannot undo an earlier answer. `POST /api/telemetry/report` `{"kind":"app_open"\|"app_crash"}` → `{"sent"}`. All need an active device key (node keys `403`) and the JSON and `Origin` rules. The engine never reports on its own. A report is sent only when `CROFFLE_REPORT_URL` is set, the question was answered, and the preference, read again from the database for every report, is enabled; otherwise `sent:false` and nothing leaves the engine. It is one `POST` to `CROFFLE_REPORT_URL` with `Content-Type: application/json` and exactly `{"kind","version"}` (the engine version): no device ID, client address or headers, user agent, content, or error details. At most 30 reports a minute per engine (else `429`); a collector failure (non-`2xx`, redirect, connection error, 5 s timeout) is `503`, with no queue or retry, and the collector's response is not read. `CROFFLE_REPORT_URL` must be an absolute `https` URL without user information or fragment (plain `http` is refused, loopback included), else startup fails; there is no default. The URL and errors are never logged. |
 
 The rows above describe the implementation. The quality runner tests the
@@ -1585,6 +1585,21 @@ Known risks:
   call, real provider limits and error behavior, and a deployment with
   egress.
 
+## Personal Inbox
+
+[ADR 0172](adr/0172-personal-inbox.md) (proposed). Only an active paired
+device can access its account's `GET /api/inbox` or change its read marks
+(`POST` with `read`, up to 100 item IDs) or mark a failure handled
+(`resolve`, one ID). These changes affect all the account's devices.
+Neither operation answers a question or authorizes anything. Decisions
+still go through the original request and its access checks.
+
+Previews can disclose private conversations to anyone using a paired
+device. Treat names and excerpts as untrusted. Don't include channel
+messages, approval arguments or private reply drafts. A channel approval
+uses session `0`, not the hidden conversation's number. The seven-day
+window for ordinary activity does not delete history or backups.
+
 ## Notifications
 
 [ADR 0127](adr/0127-notifications-on-mac-iphone-and-web.md),
@@ -1593,11 +1608,26 @@ Known risks:
 [ADR 0139](adr/0139-notification-quick-actions.md) and
 [ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
 (proposed); see [setup](../README.md#notifications-optional).
-“Replies and questions” starts **off** per paired device. Only an explicit
+“Notify this device” starts **off** per paired device. Only an explicit
 action to enable it requests permission; starting the app, synchronizing
 or renewing does not. A refusal requires changing the site's or app's
 permission, not repeated prompts. The AI cannot enable notifications.
 
+- **Delivery preferences.** Paired `GET`/`POST /api/inbox/alerts` reads
+  or changes this device's categories and up to 4096 chat or room
+  overrides. Each override applies to all categories. Read marks shared
+  across devices don't suppress delivery. A tab also reports its focused
+  view there: Inbox, a chat or room ID, or none.
+  This tells the engine which conversation is open. The report expires
+  after 45 seconds without renewal. It can suppress alerts on that
+  device even for **Always**. It grants no access and proves neither
+  reading nor consent. A lost update can silence or allow an alert.
+- **Inbox alerts.** Friend and shared-room activity and actionable
+  failures use fixed generic text, not the Inbox excerpt, and offer no
+  quick reply. They can reveal that something happened and when. They
+  aren't delivered by chat cursor. They use `answer_needed` with an
+  `inbox` destination in the protected payload. A Mac registered for
+  gateway push skips local delivery of these alerts.
 - **App icon** (proposed [ADR 0170](adr/0170-unread-messages-on-app-icons.md)).
   On iOS, Android and macOS only the main webview at the active engine
   origin can call `set_unread_count` with `{"count":3}` (an unsigned 32-bit
@@ -1637,19 +1667,21 @@ permission, not repeated prompts. The AI cannot enable notifications.
   or an authorization token. The upgrade keeps `notification_binding` on
   `croffle.devices` from migration `0075` but removes `notification_previews`.
   There is no writable preview preference.
-- **Alert lookup.** Paired `POST /api/notifications/preview` takes only
-  `{"cursor":"<POSITIVE_DECIMAL>"}`. The engine checks eligibility and
-  returns `kind` (`reply_finished` or `answer_needed`), `session_id`
-  (positive decimal string), `binding`, `title` and `body`, and where they
-  apply `scheduled` (only `true`), `approval` (only `true`, never together
+- **Alert lookup.** Paired `POST /api/notifications/preview` takes
+  `{"cursor":"<POSITIVE_DECIMAL>"}` for a chat event or
+  `{"item":"<ITEM_ID>"}` for an additional Inbox alert. The engine checks
+  eligibility for this device and returns `kind` (`reply_finished` or
+  `answer_needed`), `session_id` (positive decimal string, `0` or `inbox`),
+  `binding`, `title` and `body`, and where they apply `scheduled`
+  (only `true`), `approval` (only `true`, never together
   with `question`) and `question` (`request_id`, 32 lowercase
   hex, and `mode`: `text`, `boolean` or `choice`). `session_id` `0` occurs
   only with `approval`. No
   caller-supplied text or destination. Invalid or ineligible
-  cursors give `400`. These two routes use the calling device's active key,
+  cursors or items give `400`. Both routes use the calling device's active key,
   not a node key, and the normal JSON, `Origin`, 1 KiB and `no-store` rules.
 - **Clicks.** Only navigate within the current engine to
-  `/chats/<session_id>`, or for session `0` to the panel “Channel
+  `/chats/<session_id>`, `/chats/inbox`, or for session `0` to “Channel
   approvals”, never to a supplied URL. Check the binding against
   the current pairing before navigating; a click for an earlier server or
   pairing does not select a chat. No reply, approval or pairing is implicit.
@@ -1679,10 +1711,13 @@ permission, not repeated prompts. The AI cannot enable notifications.
 - **Live only.** A connected Mac can show a local system alert without a
   push registration. An HTTP browser tab can show an in-page notice only:
   no OS permission, worker, or push, including on localhost. It stores
-  `croffle.tab-notifications` in `localStorage` only while enabled (`true`),
-  or remembers it only for the page when storage fails. Disconnect clears
-  the choice. Both paths look up alerts by cursor only for opted-in live
-  events, never history or reconnect replay. An HTTP connection exposes
+  `croffle.tab-notifications` in `localStorage` only while enabled
+  (`enabled`, formerly `true`), or remembers it only for the page when
+  storage fails. Opt-out or Disconnect clears the choice. HTTP tabs and
+  local Mac alerts initialize categories with `legacy:true` for existing
+  opt-ins, without replacing saved categories. Both paths look up chat
+  alerts by cursor only for opted-in
+  live events, never history or reconnect replay. An HTTP connection exposes
   both chat and lookup to network attackers. A closed, disconnected, or
   suspended client can miss a live notice.
 - **Revocation.** The engine checks the pairing and registration before
@@ -1810,8 +1845,10 @@ existing opt-in is paused, not permission to ask again.
   do not defend against malicious same-origin script.
 - **Availability.** Anonymous registration limits can be exhausted by
   strangers. The gateway must accept `answer_needed` to deliver question
-  alerts. A question card works without the alert. APNs suppression relies
-  on a timely receipt, not proof that the user saw the message. An open
+  alerts. A question card works without the alert. A timely receipt on Mac
+  isn't proof that the user saw the message. iPhone and Android send
+  `push_only:true` with their send token to `POST /api/notifications`:
+  receiving the event doesn't replace push on those devices. An open
   browser elsewhere cannot suppress another device's push.
 
 ### Android push

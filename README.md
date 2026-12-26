@@ -1188,6 +1188,7 @@ pages you opened. Each address starts with your engine's own, for example
 | `/chats/16/browser/default` | That chat with its bot's default browser, view-only; a node's number in place of `default` means the browser on that node. |
 | `/chats/16/browser/default/bots/9` | The same in a group chat, for bot number 9 instead of the lead. |
 | `/chats/new` | A new, empty chat. |
+| `/chats/inbox` | Your [Inbox](#inbox). |
 | `/chats/people` | Friends and your local profile. |
 | `/chats/people/other` | Settings → Connections → Other engines. |
 | `/settings/members` | Settings → Connections → Members (owner and admins). |
@@ -1462,7 +1463,7 @@ CROFFLE_ENGINE_ORIGIN=https://engine.example.com \
   CROFFLE_GATEWAY_URL=https://notify.example.com cargo tauri android build
 ```
 
-Install a signed build and turn on [“Replies and questions”](#notifications-optional).
+Install a signed build and turn on [“Notify this device”](#notifications-optional).
 Only enabling asks for notification permission on Android 13 or later.
 If alerts don't arrive, check app and channel permissions, the Firebase
 project and both gateway settings, then reopen croffle to sync. Delivery
@@ -1664,18 +1665,61 @@ This needs a current app and a current engine. Choices from before the update
 have to be made once more. "Disconnect" keeps them. Nothing else of the page is
 stored, and no chat.
 
+### Inbox
+
+Choose the bell beside Friends to see what needs you, even with
+[notifications](#notifications-optional) off. **Unread only** works
+with any of these views:
+
+- **All** includes activity you've read.
+- **Needs attention** shows everything still waiting, including bot
+  questions, account choices and failures.
+- **Replies** includes scheduled results, direct messages and mentions.
+- **Requests** includes approvals, friend requests and [shared bot
+  offers and private requests](#questions-and-private-requests).
+
+The bell's number counts things waiting for you, not messages. A dot
+signals unread activity. Open an item to go to the conversation or review
+the request. You can answer a simple question right in Inbox. **Mark all
+read** applies to the whole Inbox, even when filtered. It doesn't answer
+a question, grant permission or clear a failure. Choose **Mark resolved**
+when you've handled a failure; that doesn't retry the work.
+
+Inbox groups replies by conversation and shows the latest with a count.
+Ordinary activity covers the last seven days. Pending items stay at the
+top until handled or no longer actionable. Your devices share this list
+and its read marks, including activity that arrived while you were away.
+The Chats list and app icon count unread messages separately.
+
 ### Notifications (optional)
 
 **Notifications start off on each device.** To get alerts, turn on
-**Settings → Notifications → Replies and questions** and allow notifications
-if asked. Opening croffle or Settings does not ask, and the AI cannot turn
-them on for you.
+**Settings → General → Notifications → Notify this device** and allow
+notifications if asked. Opening croffle or Settings does not ask, and
+the AI cannot turn them on for you.
 
-**Alerts automatically include previews**, even on devices where you hid
-them before upgrading. Names and message text can appear on the **lock
-screen** and stay in notification history. There is no separate preview
+- **Important activity** starts on when you first opt in: questions,
+  account choices, approvals, failures that need attention, mentions,
+  friend requests and shared bot requests or offers.
+- Turn on **Replies** for ordinary replies and direct messages, or
+  **Scheduled replies** for scheduled results. Devices already opted in
+  keep getting both on upgrade.
+- For one chat, **Default** follows those choices, **Always** includes
+  all eligible activity and **Muted** silences it. Neither turns on
+  notifications or removes anything from Inbox.
+
+While you're looking at a chat, its activity still appears in Inbox,
+already read, without a banner or push on that device. Questions and
+requests can still need attention. While Inbox itself has focus, it
+updates quietly without marking everything read. Even **Always** respects
+these rules. An alert already on its way can still arrive.
+
+**Bot reply and question alerts automatically include previews**, even
+on devices where you hid them before upgrading. Names and message text
+can appear on the **lock screen** and stay in notification history.
+There is no separate preview
 switch in croffle. To keep text off the lock screen, use your system's
-notification settings or turn off **Replies and questions** on that device.
+notification settings or turn off **Notify this device** on that device.
 
 A finished reply shows the bot's name, or “Chat title · Bot” in a group.
 “Scheduled” marks a scheduled reply, not the text of the prompt.
@@ -1688,7 +1732,7 @@ elsewhere it follows the name, as in “Bot · Answer needed”.
 The preview is the start of the actual reply or first question, in plain text
 without Markdown formatting, up to 120 Unicode characters. No AI summarizes
 it. An image-only reply can show a caption or “Image”, not the image.
-No alerts for reminders themselves, failed or stopped replies,
+No alerts for reminders themselves, stopped replies,
 bot-to-bot work, or channel conversations, unless an approval waits there.
 
 **An approval alert does not say what the bot wants to do.** Open it to see
@@ -1700,15 +1744,17 @@ the channel's messages. Update and rebuild the Mac and iPhone apps for this;
 an older one calls the approvals of a chat “Answer needed” and does not lead
 you to those from a channel.
 
-**Click or tap an alert to open its chat.** You still need the same pairing
-and access to the engine. Older alerts can show generic text. An alert
-without a chat destination can only bring you back to croffle.
+**Click or tap an alert to open its chat.** Alerts for friends, shared
+rooms and failures use a generic message and lead to Inbox instead.
+Rebuild native apps for the Inbox destination. You still need the same
+pairing and access to the engine. Older alerts can show generic text.
+An alert without a destination can only bring you back to croffle.
 
 | Where you use croffle | What to expect |
 |---|---|
 | Mac app | A local macOS alert while the app is running and connected. With the Apple push setup below, you can also get alerts after quitting. |
-| iPhone app | Apple push. The gateway is required. No push for an event the app already received and acknowledged in time on that iPhone. |
-| [Android app](#android) | Firebase Cloud Messaging (FCM) through the gateway while the app is in the background. No push for an event acknowledged in time by this device. |
+| iPhone app | Apple push. The gateway is required. |
+| [Android app](#android) | Firebase Cloud Messaging (FCM) through the gateway. |
 | Browser over `https://` | Web Push, even with the tab closed if the browser and system support it. No croffle gateway needed. |
 | Browser over `http://`, **including localhost** | Only a notice inside an open, connected tab. No system permission or alert, and no catch-up notices when you reconnect. |
 
@@ -1725,7 +1771,7 @@ versions still receive alerts but have no unread badge.
 While the app sleeps or is closed, only authenticated reply alerts that
 reach the device can add to the estimate, not questions or approvals.
 When the page resumes, its own total replaces the estimate. A fresh page
-starts at zero. Unread counts do not sync between devices.
+starts at zero. These message counts do not sync between devices.
 
 On iPhone and Mac, check **Badges** in system notification settings,
 especially if you enabled alerts before upgrading. A Mac with local
@@ -1799,7 +1845,7 @@ the push entitlement, or either the app or the engine has no gateway,
 turning on notifications enables only local alerts. A local-only choice
 stays that way even after push is set up. To also
 get alerts after quitting, finish the Apple push setup below, then turn
-“Replies and questions” off and back on.
+“Notify this device” off and back on.
 
 **Apple push setup.** The engine and app must use the same HTTPS
 notification gateway. If both name different gateways, registration is

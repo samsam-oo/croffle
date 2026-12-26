@@ -745,7 +745,18 @@ function startSeek(
 ): State {
   const { state, held, tail } = view;
   const event = held.find(({ cursor }) => cursor === seek.cursor);
-  const at = event === undefined ? null : locate(held, event, state.newer);
+  // Pending approvals older than the live window are pinned in front of
+  // it. Opening their historical page instead would disable the decision.
+  const at =
+    event !== undefined
+      ? locate(held, event, state.newer)
+      : view.events !== held &&
+          view.events.some(
+            ({ cursor, kind }) =>
+              cursor === seek.cursor && kind === "approval_requested",
+          )
+        ? seek.cursor
+        : null;
   if (at !== null) {
     return { ...state, seek: { ...seek, status: "done", at } };
   }

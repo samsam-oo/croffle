@@ -32,6 +32,7 @@ mod explorer;
 mod fakes;
 mod history_tools;
 mod http;
+mod inbox;
 mod ingress;
 mod mcp;
 mod nodes;

@@ -42,6 +42,11 @@ export function openNotificationTarget(target: NotificationTarget): void {
     openChannelApprovals();
     return;
   }
+  if (target.session_id === "inbox") {
+    navigate("settings", null, "replace");
+    navigate("chat", "inbox");
+    return;
+  }
   navigate("chat", target.session_id);
   navigate("settings", null);
 }
@@ -238,7 +243,7 @@ export function useNotificationOpen(
     if (platform !== "web" || typeof navigator.serviceWorker === "undefined")
       return;
     const worker = navigator.serviceWorker;
-    // Any script here can post one, so it only ever names a chat to open.
+    // Any script here can post one, so it only names an in-app destination.
     const message = ({ data }: MessageEvent<unknown>) => {
       if (
         typeof data !== "object" ||

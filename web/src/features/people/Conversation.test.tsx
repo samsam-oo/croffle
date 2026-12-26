@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import { openOptions, pickOption } from "../../test/select";
@@ -181,7 +182,13 @@ describe("Shared conversation", () => {
 
   it("keeps private cards out of the thread and preserves the public draft during a review", async () => {
     const { props, user } = setup();
-    render(<Room {...props} inbox={false} submit={vi.fn()} />);
+    function Chat() {
+      const [review, setReview] = useState(false);
+      return (
+        <Room {...props} inbox={review} onReview={setReview} submit={vi.fn()} />
+      );
+    }
+    render(<Chat />);
     const message = screen.getByRole("textbox", { name: "Message everyone" });
     await user.type(message, "Public note");
     expect(screen.queryByDisplayValue(pending.draft)).not.toBeInTheDocument();
@@ -216,6 +223,32 @@ describe("Shared conversation", () => {
       />,
     );
     expect(screen.getByRole("textbox")).toHaveValue("");
+  });
+
+  it("opens an offer that arrives after the room does, without sending anything or refocusing on a poll", () => {
+    const { props } = setup();
+    const { rerender } = render(<Conversation {...props} message={offer.id} />);
+    const messages = [
+      question,
+      offer,
+      { ...question, id: "newer", text: "Another question" },
+    ];
+    const current = { ...local, room: { ...local.room, messages } };
+    rerender(<Conversation {...props} local={current} message={offer.id} />);
+    expect(document.activeElement).toHaveTextContent("Yes, ask");
+    expect(document.activeElement).not.toHaveTextContent("Another question");
+    const field = screen.getByRole("textbox");
+    field.focus();
+    const updated = {
+      ...local,
+      room: {
+        ...local.room,
+        messages: [...messages, { ...question, id: "newest" }],
+      },
+    };
+    rerender(<Conversation {...props} local={updated} message={offer.id} />);
+    expect(field).toHaveFocus();
+    expect(props.run).not.toHaveBeenCalled();
   });
 
   it("only the original requester's owner can decide a specific offer, including one from delegation", async () => {

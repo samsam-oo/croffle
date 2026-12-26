@@ -280,6 +280,36 @@ it.each([
   });
 });
 
+it("opens the bound Inbox, never an inline action or a URL from the payload", async () => {
+  const { send, showNotification, openWindow } = worker({ maxActions: 2 });
+  const data = { ...target, session_id: "inbox" };
+  await send("push", {
+    ...question,
+    ...data,
+    actions: [{ action: "reply", title: "Reply" }],
+    url: "https://other.example.com",
+  });
+  expect(showNotification).toHaveBeenCalledExactlyOnceWith("Croffle", {
+    body: "New activity in your Inbox.",
+    tag: question.id,
+    data,
+    actions: [{ action: "open", title: "Open Inbox" }, dismiss],
+  });
+  await send("notificationclick", data, "open");
+  expect(openWindow).toHaveBeenCalledExactlyOnceWith(
+    `/#notification=${target.binding}:inbox`,
+  );
+});
+
+it.each([reply, approval, { ...question, question: { mode: "text" } }])(
+  "refuses an Inbox destination with the wrong action %#",
+  async (payload) => {
+    const { send, showNotification } = worker();
+    await send("push", { ...payload, session_id: "inbox" });
+    expect(showNotification).not.toHaveBeenCalled();
+  },
+);
+
 it("opens the bound chat from the Open chat button", async () => {
   const { send, close, openWindow } = worker();
   await send("notificationclick", target, "open");

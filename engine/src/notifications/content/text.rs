@@ -11,7 +11,7 @@ const SEPARATOR: &str = " · ";
 
 /// Preserve the answering bot and the type of alert even for a long group
 /// name. Chat titles and names are labels, not Markdown.
-pub(super) fn title(bot: &str, room: Option<&str>, label: Option<&str>) -> String {
+pub(crate) fn title(bot: &str, room: Option<&str>, label: Option<&str>) -> String {
     let suffix = label.map_or_else(String::new, |label| format!("{SEPARATOR}{label}"));
     let mut name = Line::new(TITLE - suffix.chars().count());
     name.push(bot);
@@ -33,7 +33,7 @@ pub(super) fn title(bot: &str, room: Option<&str>, label: Option<&str>) -> Strin
 
 /// Keep link labels, image alt text, inline code and code block contents,
 /// not their destinations, fences, language names or formatting markers.
-pub(super) fn body(markdown: &str, fallback: &str) -> String {
+pub(crate) fn body(markdown: &str, fallback: &str) -> String {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
     let mut line = Line::new(BODY);

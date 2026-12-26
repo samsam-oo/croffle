@@ -6,7 +6,7 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
-use super::content;
+use super::{content, extras};
 use crate::Fault;
 use crate::api::{device, read_json, respond};
 use crate::http::{self, AppState};
@@ -17,9 +17,10 @@ struct Binding {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Preview {
-    cursor: String,
+#[serde(rename_all = "snake_case")]
+enum Preview {
+    Cursor(String),
+    Item(String),
 }
 
 async fn load(pool: &PgPool, device: i64) -> Result<Binding, Fault> {
@@ -49,20 +50,38 @@ pub(crate) async fn preview(State(state): State<AppState>, request: Request) -> 
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
     };
-    let Preview { cursor } = match read_json(request).await {
+    let preview = match read_json(request).await {
         Ok(body) => body,
         Err(response) => return response,
     };
     let result = async {
-        if cursor.starts_with('0') || !cursor.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err(Fault::Invalid);
-        }
-        let cursor = cursor.parse().map_err(|_| Fault::Invalid)?;
         let Binding { binding } = load(&state.pool, device).await?;
-        let source = content::source(&state.pool, cursor, true)
-            .await?
-            .ok_or(Fault::Invalid)?;
-        source.alert(&state.pool, binding).await
+        match preview {
+            Preview::Cursor(cursor) => {
+                if cursor.starts_with('0') || !cursor.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(Fault::Invalid);
+                }
+                let cursor = cursor.parse().map_err(|_| Fault::Invalid)?;
+                let source = content::source(&state.pool, cursor, true, device)
+                    .await?
+                    .ok_or(Fault::Invalid)?;
+                source.alert(&state.pool, binding).await
+            }
+            Preview::Item(id) => {
+                // A Mac with push gets these from the gateway even while
+                // running: unlike a cursor, there is no WebSocket receipt.
+                if state
+                    .notifications
+                    .status(&state.pool, device)
+                    .await?
+                    .enabled
+                    || !extras::current(&state, device, &id).await?
+                {
+                    return Err(Fault::Invalid);
+                }
+                Ok(extras::alert(binding))
+            }
+        }
     };
     match result.await {
         Ok(alert) => respond(StatusCode::OK, &alert),

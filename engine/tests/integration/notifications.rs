@@ -51,6 +51,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use crate::support::{self, RawResponse, TestDb, TestServer};
 
 const ROUTE: &str = "/api/notifications";
+const ALERTS: &str = "/api/inbox/alerts";
 const WEB_ROUTE: &str = "/api/notifications/web";
 const BINDING: &str = "/api/notifications/binding";
 const PREVIEW: &str = "/api/notifications/preview";
@@ -294,13 +295,18 @@ impl Fixture {
             .await
     }
 
+    async fn alerts(&self, device: &Device, change: Value) -> Value {
+        live_alert(self.post_to(device, ALERTS, &change).await)
+    }
+
     fn status(&self, enabled: bool) -> String {
         format!(r#"{{"gateway":"{}","enabled":{enabled}}}"#, self.origin)
     }
 
-    /// A paired device whose send token is `token`.
+    /// A device opted into replies as well as important alerts.
     async fn register(&self, token: &str) -> Device {
         let device = pair(&self.pool, Kind::Device).await;
+        self.alerts(&device, json!({"replies":true})).await;
         self.replace(&device, token).await;
         device
     }
@@ -585,8 +591,8 @@ async fn pair(pool: &PgPool, kind: Kind) -> Device {
 }
 
 /// Seed an existing pairing on schemas that predate account-bound issuance.
-async fn legacy_device(pool: &PgPool) -> Device {
-    let key = "de".repeat(32);
+async fn legacy_device(pool: &PgPool, byte: u8) -> Device {
+    let key = hex::encode([byte; 32]);
     let id = sqlx::query_scalar(
         "INSERT INTO croffle.devices (kind, key_hash) \
          VALUES ('device', sha256(decode($1, 'hex'))) RETURNING id",
@@ -668,6 +674,24 @@ async fn routes_need_an_active_device_and_strict_bodies() {
         (&[JSON, &revoked_auth][..], 401),
     ] {
         assert_eq!(
+            support::request(engine.addr(), "GET", ALERTS, headers)
+                .await
+                .status,
+            status
+        );
+        assert_eq!(
+            support::request_with_body(
+                engine.addr(),
+                "POST",
+                ALERTS,
+                headers,
+                r#"{"replies":true}"#
+            )
+            .await
+            .status,
+            status
+        );
+        assert_eq!(
             support::request(engine.addr(), "GET", BINDING, headers)
                 .await
                 .status,
@@ -698,6 +722,25 @@ async fn routes_need_an_active_device_and_strict_bodies() {
             .await
             .assert_json(400, r#"{"error":"invalid"}"#);
     }
+    for body in [
+        "{}",
+        r#"{"important":null}"#,
+        r#"{"legacy":true,"replies":false}"#,
+        r#"{"scheduled":false,"scheduled":true}"#,
+        r#"{"chat":"chat:01","mode":"always"}"#,
+        r#"{"chat":"chat:9223372036854775808","mode":"muted"}"#,
+        r#"{"chat":"room:INVALID","mode":"muted"}"#,
+        r#"{"chat":"chat:1","mode":"other"}"#,
+        r#"{"important":false,"device":1}"#,
+        r#"{"view":"inbox"}"#,
+        r#"{"view":"other","tab":"a"}"#,
+        r#"{"tab":"a"}"#,
+        r#"{"view":null,"tab":""}"#,
+    ] {
+        support::request_with_body(engine.addr(), "POST", ALERTS, &[JSON, &auth], body)
+            .await
+            .assert_json(400, r#"{"error":"invalid"}"#);
+    }
     let (earlier, revoke) = ("a".repeat(64), format!("r1.{}", "a".repeat(64)));
     let (short, long) = ("a".repeat(63), "a".repeat(6145));
     for body in [
@@ -711,6 +754,8 @@ async fn routes_need_an_active_device_and_strict_bodies() {
         json!({ "send_token": format!("s1.{short}") }).to_string(),
         json!({ "send_token": format!("s1.{long}") }).to_string(),
         json!({"send_token":null,"preview_key":hex::encode(PREVIEW_KEY)}).to_string(),
+        json!({"send_token":null,"push_only":true}).to_string(),
+        json!({"send_token":token('a'),"push_only":null}).to_string(),
         json!({"send_token":token('a'),"preview_key":null}).to_string(),
         json!({"send_token":token('a'),"preview_key":"AB".repeat(32)}).to_string(),
         json!({"send_token":token('a'),"preview_key":"0".repeat(63)}).to_string(),
@@ -750,13 +795,28 @@ async fn live_previews_follow_the_pairing_without_a_push_registration() {
         let db = TestDb::create().await;
         let pool = db.pool().await;
         db::migrator().run_to(75, &pool).await.expect("migrate to preview settings");
-        let tab = legacy_device(&pool).await;
+        let tab = legacy_device(&pool, 0xde).await;
+        let phone = legacy_device(&pool, 0xad).await;
+        sqlx::query(
+            "INSERT INTO croffle.notifications (device_id, scope, generation) \
+             VALUES ($1, 'https://gateway.example.com', $2)",
+        )
+        .bind(phone.id).bind("a".repeat(64)).execute(&pool).await.expect("existing opt-in");
         let tab_binding: String = sqlx::query_scalar(
             "UPDATE croffle.devices SET notification_previews = false WHERE id = $1 RETURNING notification_binding",
         )
         .bind(tab.id).fetch_one(&pool).await.expect("existing pairing");
+        db::migrate(&pool).await.expect("upgrade existing pairings");
+        // No real key or sealed file in this migration fixture. The
+        // pairing's migrated preference survives loss of its token.
+        sqlx::query("DELETE FROM croffle.notifications WHERE device_id = $1")
+            .bind(phone.id).execute(&pool).await.expect("forget old registration");
         let fx = Fixture::start_with(db, pool).await;
         let mac = pair(&fx.pool, Kind::Device).await;
+        let all = json!({"important":true,"replies":true,"scheduled":true,"chats":{}});
+        assert_eq!(fx.alerts(&phone, json!({"legacy":false})).await, all);
+        assert_eq!(fx.alerts(&tab, json!({"legacy":true})).await, all);
+        assert_eq!(fx.alerts(&mac, json!({"replies":true,"scheduled":true})).await, all);
         let binding = fx.binding(&mac).await;
         assert_ne!(tab_binding, binding);
         assert_eq!(fx.binding(&tab).await, tab_binding);
@@ -864,6 +924,252 @@ async fn live_previews_follow_the_pairing_without_a_push_registration() {
 }
 
 #[tokio::test]
+async fn live_policy_is_per_pairing_and_each_foreground_tab_has_its_own_lease() {
+    isolated(
+        "live_policy_is_per_pairing_and_each_foreground_tab_has_its_own_lease",
+        async {
+            let fx = Fixture::start().await;
+            let first = pair(&fx.pool, Kind::Device).await;
+            let other = pair(&fx.pool, Kind::Device).await;
+            let chat = format!("chat:{}", fx.session);
+            let defaults = json!({"important":true,"replies":false,"scheduled":false,"chats":{}});
+            let status =
+                support::request(fx.engine.addr(), "GET", ALERTS, &[&bearer(&first.key)]).await;
+            assert_eq!(live_alert(status), defaults);
+            assert_eq!(fx.alerts(&first, json!({"legacy":false})).await, defaults);
+            assert_eq!(fx.alerts(&first, json!({"legacy":true})).await, defaults);
+            fx.event("ai_started", "").await;
+            let reply = fx.event("assistant", "answer").await;
+            let prompt = fx.event("scheduled", "private").await;
+            fx.event("ai_started", &prompt.to_string()).await;
+            let scheduled = fx.event("assistant", "scheduled answer").await;
+            let question = fx.ask('a', "pending", 15).await;
+
+            let check = async |cursor, expected| {
+                assert_eq!(fx.preview(&first, cursor).await.status, expected);
+            };
+            check(reply, 400).await;
+            check(scheduled, 400).await;
+            check(question, 200).await;
+            fx.alerts(&first, json!({"replies":true})).await;
+            check(reply, 200).await;
+            check(scheduled, 400).await;
+            fx.alerts(
+                &first,
+                json!({"replies":false,"scheduled":true,"important":false}),
+            )
+            .await;
+            check(reply, 400).await;
+            check(scheduled, 200).await;
+            check(question, 400).await;
+
+            let prefs = fx
+                .alerts(&first, json!({"chat":chat,"mode":"always"}))
+                .await;
+            assert_eq!(prefs["chats"][&chat], "always");
+            check(question, 200).await;
+            check(reply, 200).await;
+            fx.alerts(&first, json!({"tab":"one","view":chat})).await;
+            fx.alerts(&first, json!({"tab":"two","view":"inbox"})).await;
+            check(reply, 400).await;
+            fx.alerts(&first, json!({"tab":"two","view":null})).await;
+            check(question, 400).await;
+            assert_eq!(fx.preview(&other, question).await.status, 200);
+            fx.alerts(&first, json!({"tab":"one","view":"chat:987"}))
+                .await;
+            check(question, 200).await;
+            fx.alerts(&first, json!({"tab":"two","view":"inbox"})).await;
+            check(question, 400).await;
+            sqlx::query("UPDATE croffle.alert_views SET expires_at = now() WHERE device_id = $1")
+                .bind(first.id)
+                .execute(&fx.pool)
+                .await
+                .expect("simulated expiry");
+            check(question, 200).await;
+
+            fx.alerts(&first, json!({"chat":chat,"mode":"muted"})).await;
+            check(scheduled, 400).await;
+            let prefs = fx
+                .alerts(&first, json!({"chat":chat,"mode":"default"}))
+                .await;
+            assert_eq!(prefs["chats"], json!({}));
+            check(scheduled, 200).await;
+            check(question, 400).await;
+            fx.get(&first).await.assert_json(200, &fx.status(false));
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn mobile_push_obeys_policy_not_socket_receipts_and_rechecks_during_retries() {
+    isolated(
+        "mobile_push_obeys_policy_not_socket_receipts_and_rechecks_during_retries",
+        async {
+            let mut fx = Fixture::start().await;
+            let phone = pair(&fx.pool, Kind::Device).await;
+            fx.post(&phone, &json!({"send_token":token('a'),"push_only":true}))
+                .await
+                .assert_json(200, &fx.status(true));
+            let chat = format!("chat:{}", fx.session);
+            let other = fx.register(&token('b')).await;
+            fx.alerts(&other, json!({"tab":"one","view":"inbox"})).await;
+            fx.watch().await;
+            let mut ws = fx.connect(&phone).await;
+            tokio::select! {
+                () = read(&mut ws) => {}
+                () = async {
+                    fx.reply().await;
+                    fx.no_call(QUIET).await;
+                    fx.alerts(&phone, json!({"tab":"one","view":"chat:987"})).await;
+                    fx.ask('1', "pending", 15).await;
+                    assert_eq!(fx.call().await.token, token('a'));
+                    fx.alerts(&phone, json!({"tab":"one","view":chat})).await;
+                    fx.alerts(&other, json!({"tab":"one","view":null})).await;
+                    fx.ask('2', "pending", 15).await;
+                    assert_eq!(fx.call().await.token, token('b'));
+                    fx.no_call(QUIET).await;
+                } => {}
+            }
+            drop(ws);
+            fx.alerts(&phone, json!({"tab":"one","view":null})).await;
+            fx.alerts(&other, json!({"chat":chat,"mode":"muted"})).await;
+            fx.alerts(&phone, json!({"chat":chat,"mode":"always"}))
+                .await;
+            fx.answer_next(StatusCode::BAD_GATEWAY);
+            fx.reply().await;
+            assert_eq!(fx.call().await.token, token('a'));
+            fx.alerts(&phone, json!({"tab":"one","view":"inbox"})).await;
+            fx.no_call(NO_RETRY).await;
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn inbox_alerts_are_open_only_and_do_not_replay_or_retry_resolved_items() {
+    isolated(
+        "inbox_alerts_are_open_only_and_do_not_replay_or_retry_resolved_items",
+        async {
+            let mut fx = Fixture::start().await;
+            let phone = pair(&fx.pool, Kind::Device).await;
+            let tab = pair(&fx.pool, Kind::Device).await;
+            fx.post(&phone, &json!({"send_token":token('a'),"preview_key":hex::encode(PREVIEW_KEY)}))
+                .await
+                .assert_json(200, &fx.status(true));
+            let expected = json!({
+                "kind":"answer_needed", "binding":fx.binding(&phone).await,
+                "session_id":"inbox", "title":"Croffle", "body":"Open your Inbox to see what’s new."
+            });
+
+            fx.event("ai_started", "").await;
+            fx.event("ai_failed", "unavailable").await;
+            fx.watch().await;
+            fx.no_call(QUIET).await;
+            fx.event("user", "a question").await;
+            fx.event("ai_started", "").await;
+            fx.answer_next(StatusCode::BAD_GATEWAY);
+            let failed = fx.event("ai_failed", "limited").await;
+            let id = format!("failure:{failed}");
+            let first = fx.call().await;
+            assert_eq!(first.decrypt(&PREVIEW_KEY), expected);
+            let item = json!({"item":id});
+            assert_eq!(fx.post_to(&phone, PREVIEW, &item).await.status, 400);
+            let mut preview = live_alert(fx.post_to(&tab, PREVIEW, &item).await);
+            assert_eq!(preview["binding"], fx.binding(&tab).await);
+            preview["binding"] = expected["binding"].clone();
+            assert_eq!(preview, expected);
+            fx.post_to(&tab, "/api/inbox", &json!({"resolve":id})).await
+                .assert_json(200, r#"{"ok":true}"#);
+            assert_eq!(fx.post_to(&tab, PREVIEW, &item).await.status, 400);
+            fx.no_call(NO_RETRY).await;
+
+            // Unlike a chat reply, a friend request never has a log
+            // cursor. Changing the display name must not notify again.
+            let friend: String = sqlx::query_scalar(
+                "INSERT INTO croffle.users (name, username, provisioned) VALUES ($1, 'friend', true) RETURNING id",
+            )
+            .bind(PRIVATE_REPLY)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("create a friend");
+            sqlx::query(
+                "INSERT INTO croffle.friends (left_id,right_id,requested_by) \
+                 SELECT least(id,$1), greatest(id,$1), $1 FROM croffle.users WHERE is_primary",
+            )
+            .bind(&friend)
+            .execute(&fx.pool)
+            .await
+            .expect("incoming request");
+            let request = fx.call().await;
+            assert_ne!(request.id, first.id);
+            assert_eq!(request.decrypt(&PREVIEW_KEY), expected);
+            sqlx::query("UPDATE croffle.users SET name = 'Renamed' WHERE id = $1")
+                .bind(&friend)
+                .execute(&fx.pool)
+                .await
+                .expect("rename the requester");
+            fx.no_call(QUIET).await;
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn room_mentions_are_important_but_direct_messages_follow_reply_settings() {
+    isolated(
+        "room_mentions_are_important_but_direct_messages_follow_reply_settings",
+        async {
+            let fx = Fixture::start().await;
+            let tab = pair(&fx.pool, Kind::Device).await;
+            let me: String = sqlx::query_scalar("SELECT id FROM croffle.users WHERE is_primary")
+                .fetch_one(&fx.pool)
+                .await
+                .expect("owner");
+            let room = "a".repeat(32);
+            let peer = "b".repeat(32);
+            let direct = "c".repeat(32);
+            let mention = "d".repeat(32);
+            let message = |id: &str, text: &str| {
+                json!({"kind":"message","author":peer,"via_bot":false,"id":id,"text":text})
+            };
+            let timeline = json!({
+                "id":room,"title":"Private room","status":"active","host":me,
+                "members":[{"id":me,"name":"Owner"},{"id":peer,"name":"Friend"}],
+                "messages":[message(&direct, PRIVATE_REPLY),message(&mention, "@owner please look")]
+            });
+            sqlx::query("INSERT INTO croffle.people_rooms (id, me, timeline) VALUES ($1, $2, $3)")
+                .bind(&room)
+                .bind(me)
+                .bind(timeline)
+                .execute(&fx.pool)
+                .await
+                .expect("direct room");
+            let preview = async |id: &str| {
+                fx.post_to(&tab, PREVIEW, &json!({"item":format!("room:{room}:{id}")})).await
+            };
+            assert_eq!(preview(&direct).await.status, 400);
+            let alert = live_alert(preview(&mention).await);
+            assert_eq!(alert["session_id"], "inbox");
+            assert_eq!(alert["body"], "Open your Inbox to see what’s new.");
+            let key = format!("room:{room}");
+            fx.alerts(&tab, json!({"chat":key,"mode":"muted"})).await;
+            assert_eq!(preview(&mention).await.status, 400);
+            fx.alerts(&tab, json!({"chat":key,"mode":"always"})).await;
+            assert_eq!(live_alert(preview(&direct).await), alert);
+            fx.alerts(&tab, json!({"tab":"tab","view":key})).await;
+            assert_eq!(preview(&direct).await.status, 400);
+            assert_eq!(preview(&mention).await.status, 400);
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn apple_previews_are_sealed_afresh_on_retry() {
     isolated("apple_previews_are_sealed_afresh_on_retry", async {
         let mut fx = Fixture::start().await;
@@ -871,6 +1177,7 @@ async fn apple_previews_are_sealed_afresh_on_retry() {
         let binding = fx.binding(&phone).await;
         let key = hex::encode(PREVIEW_KEY);
         let registration = json!({"send_token":longest(), "preview_key":key});
+        fx.alerts(&phone, json!({"replies":true})).await;
         fx.post(&phone, &registration)
             .await
             .assert_json(200, &fx.status(true));
@@ -1072,6 +1379,7 @@ async fn web_push_is_https_only_and_sealed_without_an_apple_gateway() {
 
             // Lose the Web Push file before starting the watcher. Even when
             // this browser ACKs the event, delivery must notice the lost file.
+            fx.alerts(&browser, json!({"replies":true})).await;
             fx.replace(&browser, &token('a')).await;
             send(&browser, Some(&body))
                 .await
@@ -1206,7 +1514,7 @@ async fn an_upgrade_drops_tokens_of_the_earlier_format() {
             .run_to(EARLIER_TOKENS, &pool)
             .await
             .expect("migrate to before the current tokens");
-        let phone = legacy_device(&pool).await;
+        let phone = legacy_device(&pool, 0xad).await;
         sqlx::query(
             "INSERT INTO croffle.notifications (device_id, gateway, generation) \
              VALUES ($1, $2, $3)",
@@ -1262,8 +1570,10 @@ async fn only_new_finished_replies_notify() {
         fx.event("ai_delta", "partial").await;
         fx.event("assistant_part", "first part").await;
         fx.event("approval_requested", "/run true").await;
-        fx.event("ai_failed", "unavailable").await;
         fx.event("ai_cancelled", "").await;
+        let internal = fx.event("bot_message", "internal").await;
+        fx.event("ai_started", &internal.to_string()).await;
+        fx.event("ai_failed", "unavailable").await;
         fx.event("ai_started", "").await;
         fx.event("assistant", "").await;
         let channel: i64 = sqlx::query_scalar(

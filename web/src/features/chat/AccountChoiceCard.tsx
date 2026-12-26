@@ -1,5 +1,11 @@
 import { CircleUserRound } from "lucide-react";
-import { useId, useRef, useState, type ReactNode } from "react";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import type { Engine } from "../connection";
 import { appName, providerName } from "../settings/integrations";
@@ -50,8 +56,10 @@ export function AccountChoiceCard({
   bot,
   engine,
   reload,
+  selected: opened = false,
 }: {
   readonly choice: AccountChoice;
+  readonly selected?: boolean;
   /** Name of the bot that asked. */
   readonly bot: string;
   readonly engine: Pick<Engine, "key" | "status">;
@@ -60,6 +68,13 @@ export function AccountChoiceCard({
 }) {
   const titleId = useId();
   const card = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (opened) {
+      card.current?.focus({ preventScroll: true });
+      if (typeof card.current?.scrollIntoView === "function")
+        card.current.scrollIntoView({ block: "start" });
+    }
+  }, [opened]);
   const [sending, setSending] = useState(false);
   const [changing, setChanging] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);

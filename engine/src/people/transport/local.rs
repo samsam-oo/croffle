@@ -150,7 +150,7 @@ struct Delivery {
 
 /// No database transaction spans a delivery. Newer copies win even if two
 /// refreshes finish out of order. Never replace a network room or its policy.
-pub(in crate::people) async fn refresh(state: &AppState) -> Result<(), Fault> {
+pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
     let me = state.accounts.id().await?;
     let deliveries: Vec<Delivery> = sqlx::query_as(
         "SELECT m.version, m.policy, m.bot_id, extract(epoch FROM r.created_at)::float8 AS created, \

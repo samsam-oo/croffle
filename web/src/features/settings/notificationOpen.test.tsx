@@ -114,6 +114,28 @@ describe("opening a notification", () => {
     },
   );
 
+  it.each(["web", "mac"] as const)(
+    "only opens a bound Inbox on %s, even if given an inline response",
+    async (platform) => {
+      navigate("chat", "7");
+      navigate("settings", "notifications");
+      const target = { ...TARGET, session_id: "inbox" };
+      if (platform === "mac") {
+        vi.mocked(invoke).mockResolvedValueOnce({
+          ...target,
+          response: { type: "reply", text: "Do not send" },
+        });
+      }
+      renderHook(() =>
+        useNotificationOpen(ONLINE, platform, `${TARGET.binding}:inbox`),
+      );
+      await waitFor(() => {
+        expect(location.pathname).toBe("/chats/inbox");
+      });
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["android", "mac"] as const)(
     "never trusts a %s click left over from another pairing",
     async (platform) => {

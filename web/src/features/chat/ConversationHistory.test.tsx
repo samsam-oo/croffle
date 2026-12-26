@@ -1203,6 +1203,74 @@ describe("Conversation opened by a link to a message", () => {
     expect(marked()).toEqual([text]);
   });
 
+  it("focuses an older reminder and the exact pending approval, never deciding it", () => {
+    const events = [
+      event(101n, "reminder", { text: "Pack the tickets" }),
+      event(102n, "approval_requested", { text: "/run date", approvalId: 8n }),
+      event(103n, "approval_requested", { text: "/run pwd", approvalId: 9n }),
+      ...messages(104, 118),
+    ];
+    visit(linkTo(101));
+    history({ events });
+    const engine = engineWith(events);
+    render(<Conversation engine={engine} bot={bot} />);
+    expect(document.activeElement).toHaveTextContent("Pack the tickets");
+    expect(readingTop()).toBe(0);
+    visit(linkTo(103));
+    expect(document.activeElement).toHaveTextContent("pwd");
+    expect(document.activeElement).not.toHaveTextContent("date");
+    expect(engine.decide).not.toHaveBeenCalled();
+  });
+
+  it("keeps a pending approval before the live window actionable when opened", () => {
+    visit(linkTo(50));
+    const engine = {
+      ...engineWith([
+        event(50n, "approval_requested", { text: "/run date", approvalId: 7n }),
+        ...messages(101, 200),
+      ]),
+      tail: 101n,
+      history: vi.fn().mockResolvedValue({ events: [], more: false }),
+    };
+    render(<Conversation engine={engine} bot={bot} />);
+    expect(
+      screen.getByRole("article", { name: "Approval needed" }),
+    ).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+    expect(engine.decide).not.toHaveBeenCalled();
+  });
+
+  it("lands on the requested question when several arrive after opening the chat", () => {
+    const engine = engineWith(messages(1, 12));
+    const target = "a".repeat(32);
+    const destination = { kind: "question" as const, target };
+    const { rerender } = render(
+      <Conversation engine={engine} bot={bot} destination={destination} />,
+    );
+    const submit = vi.fn();
+    const requests = [target, "b".repeat(32)].map((request_id) => ({
+      request_id,
+      session_id: "10",
+      bot_id: "1",
+      turn: "1",
+      expires_at_ms: Date.now() + 60_000,
+      prompt: {
+        title: request_id === target ? "Plan a trip" : "Another question",
+        questions: [{ id: "where", type: "text" as const, title: "Where?" }],
+      },
+    }));
+    rerender(
+      <Conversation
+        engine={engine}
+        bot={bot}
+        destination={destination}
+        asking={{ requests, submit, reload: vi.fn(), missed: new Set() }}
+      />,
+    );
+    expect(screen.getByRole("article", { name: "Plan a trip" })).toHaveFocus();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it("marks nothing for a link to a tool call", () => {
     visit(linkTo(104));
     history({ events: split });

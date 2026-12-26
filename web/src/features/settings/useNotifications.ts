@@ -15,16 +15,18 @@ import {
 } from "../../browserPush";
 import {
   CHANNEL_APPROVALS,
+  subscribeInboxNotifications,
   subscribeLiveNotifications,
   type LiveEvent,
   type NotificationAlert,
 } from "../../liveNotifications";
+import { suppressAlert, watchAlertView } from "../inbox/visibility";
 import * as api from "./api";
 import {
   TAB_NOTIFICATIONS,
   notificationPlatform,
   saveTabNotifications,
-  tabNotificationsOn,
+  tabNotificationChoice,
   type NotificationPlatform,
 } from "./notificationPlatform";
 
@@ -94,10 +96,12 @@ class DeviceNotifications {
   /** Which device already has a native registration check queued. */
   #checkWaits = "";
   #revision = 0;
-  #latest = 0n;
+  // Cursors and Inbox occurrence IDs have no common ordering.
+  #order = 0;
+  #latest = 0;
   /** The banner has a draft in it, so a later alert waits in `#waiting`. */
   #held = false;
-  #waiting: NotificationAlert | null = null;
+  #waiting: { alert: NotificationAlert; chat: string } | null = null;
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
@@ -115,28 +119,46 @@ class DeviceNotifications {
     if (key !== this.#key) {
       this.#key = key;
       ++this.#revision;
-      // Another engine numbers its events on its own.
-      this.#latest = 0n;
       this.#checkWaits = "";
       this.#browserReady = false;
       this.#set(UNKNOWN);
       if (key === "") return;
       if (this.platform === "tab") {
         this.check();
-      } else if (
+        return;
+      }
+      if (
         this.platform === "unsupported" ||
         (this.platform === "web" && !browserPushSupported())
       ) {
         this.#set({ ...UNKNOWN, on: false, problem: "unsupported" });
       }
     }
-    if (online && this.platform !== "tab") this.check();
+    if (
+      online &&
+      (this.platform !== "tab" || tabNotificationChoice() === "legacy")
+    ) {
+      this.check();
+    }
   }
 
   readonly check = (): void => {
     if (this.#key === "" || this.#state.problem === "unsupported") return;
     if (this.platform === "tab") {
-      this.#set({ ...this.#state, on: tabNotificationsOn() });
+      const choice = tabNotificationChoice();
+      this.#set({ ...this.#state, on: choice !== null });
+      if (choice === "legacy") {
+        const key = this.#key;
+        void api.alertPreferences(key, { legacy: true }).then(
+          () => {
+            if (this.#key === key && tabNotificationChoice() === "legacy") {
+              saveTabNotifications(true);
+            }
+          },
+          // Leave the old marker until we can migrate this device.
+          () => undefined,
+        );
+      }
       return;
     }
     if (this.platform === "web") {
@@ -190,7 +212,12 @@ class DeviceNotifications {
       if (!this.#canRegister(key)) return false;
     }
     try {
-      await api.setNotifications(key, token, previewKey);
+      await api.setNotifications(
+        key,
+        token,
+        previewKey,
+        this.platform === "ios" || this.platform === "android",
+      );
       return true;
     } catch {
       return false;
@@ -198,14 +225,21 @@ class DeviceNotifications {
   }
 
   readonly dismiss = (alert: NotificationAlert): void => {
-    if (alert === this.#state.banner) this.#showBanner(this.#waiting);
+    if (alert === this.#state.banner) this.#showWaiting();
   };
 
   readonly hold = (alert: NotificationAlert, held: boolean): void => {
     if (alert !== this.#state.banner) return;
     this.#held = held;
-    if (!held && this.#waiting !== null) this.#showBanner(this.#waiting);
+    if (!held && this.#waiting !== null) this.#showWaiting();
   };
+
+  #showWaiting(): void {
+    const next = this.#waiting;
+    this.#showBanner(
+      next !== null && !suppressAlert(this.#key, next.chat) ? next.alert : null,
+    );
+  }
 
   #showBanner(banner: NotificationAlert | null): void {
     this.#held = false;
@@ -217,37 +251,57 @@ class DeviceNotifications {
     void this.#deliver(...event);
   };
 
-  async #deliver(...[cursor, uncertain]: LiveEvent): Promise<void> {
+  readonly alertInbox = (
+    key: string,
+    id: string,
+    chat: string | null,
+  ): void => {
+    if (key === this.#key) void this.#deliver(id, true, chat);
+  };
+
+  async #deliver(
+    source: bigint | string,
+    uncertain?: true,
+    chat: string | null = null,
+  ): Promise<void> {
     if (!this.#state.on || this.#state.switching !== null) return;
     const key = this.#key;
+    if (suppressAlert(key, chat)) return;
     const revision = this.#revision;
+    const order = ++this.#order;
     // An event that may come to nothing leaves the alert shown until it does
     // bring another one.
     if (uncertain !== true) {
-      this.#latest = cursor;
+      this.#latest = order;
       if (this.#state.banner !== null && !this.#held) this.#showBanner(null);
     }
     // The paired lookup supplies both content and destination. Unlike a push,
     // the banner lives only for this pairing and is cleared on a key change.
-    const alert = await api.notificationPreview(key, cursor).catch(() => null);
+    const alert = await api.notificationPreview(key, source).catch(() => null);
     if (
       revision !== this.#revision ||
       this.#listeners.size === 0 ||
-      alert === null
+      alert === null ||
+      suppressAlert(key, chat ?? `chat:${alert.session_id}`)
     ) {
       return;
     }
     if (this.platform === "tab") {
-      if (cursor < this.#latest) return;
-      this.#latest = cursor;
-      if (this.#held) this.#waiting = alert;
+      if (order < this.#latest) return;
+      this.#latest = order;
+      if (this.#held)
+        this.#waiting = { alert, chat: chat ?? `chat:${alert.session_id}` };
       else this.#showBanner(alert);
       return;
     }
     const fault = await notifyMac(alert);
-    // An app from before channel approvals refuses them like a missing
-    // permission. That must not end the alerts it can show.
-    if (fault === "denied" && alert.session_id === CHANNEL_APPROVALS) return;
+    // Older apps reject a non-chat destination like a missing permission.
+    // That must not end the alerts they can show.
+    if (
+      fault === "denied" &&
+      (alert.session_id === CHANNEL_APPROVALS || alert.session_id === "inbox")
+    )
+      return;
     if (fault !== null && revision === this.#revision) {
       this.#apply(key, {
         problem: fault === "unavailable" ? "delivery" : fault,
@@ -354,6 +408,11 @@ class DeviceNotifications {
       return;
     }
     const on = answer.token !== null || answer.local === true;
+    if (answer.local) {
+      // Local-only opt-ins predate the engine's registration records.
+      await api.alertPreferences(key, { legacy: true }).catch(() => null);
+      if (key !== this.#key) return;
+    }
     // Always hand over an existing token: the app may have replaced it.
     const handed =
       answer.token !== null || enabled
@@ -388,12 +447,19 @@ class DeviceNotifications {
       return;
     }
     const { token } = answer;
-    const handed = token === null || (await this.#hand(key, token));
+    // Mark a new local opt-in before a subsequent sync can mistake it for
+    // an existing all-replies device. Re-enabling never resets saved choices.
+    const handed = answer.local
+      ? await api.alertPreferences(key, { legacy: false }).then(
+          () => true,
+          () => false,
+        )
+      : token !== null && (await this.#hand(key, token));
     if (!handed && key === this.#key) {
       // Shown as off, so it must not come on by itself later.
       await nativeNotifications("disable", "");
     }
-    const on = answer.local === true || (token !== null && handed);
+    const on = handed;
     this.#apply(key, {
       local: answer.local === true,
       on,
@@ -473,11 +539,25 @@ export function useNotifications(key: string, online: boolean): Notifications {
     state.problem !== "denied" &&
     state.problem !== "unsupported" &&
     state.problem !== "mismatch";
+  useEffect(() => {
+    if (enabled && online) return watchAlertView(key);
+    return undefined;
+  }, [enabled, key, online]);
+
   const live = enabled && (platform === "mac" || platform === "tab");
   useEffect(() => {
     if (live) return subscribeLiveNotifications(device.alertLive);
     return undefined;
   }, [device, live]);
+
+  // A registered Mac gets these by push: unlike cursors they have no socket
+  // receipt to prevent duplicates. A local-only Mac uses the feed like HTTP.
+  useEffect(() => {
+    if (live && (platform === "tab" || state.local)) {
+      return subscribeInboxNotifications(device.alertInbox);
+    }
+    return undefined;
+  }, [device, live, platform, state.local]);
 
   return useMemo(
     () => ({

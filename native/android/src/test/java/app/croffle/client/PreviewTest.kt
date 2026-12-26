@@ -100,6 +100,23 @@ class PreviewTest {
     }
 
     @Test
+    fun inboxIsReviewOnlyAndItsTapRetainsThePairing() {
+        val inbox = "session_id" to "inbox"
+        val alert = open(inbox, "title" to "Inbox", "body" to "Review a request.")!!
+        assertEquals("Review a request.", alert.body)
+        assertFalse(alert.reply)
+        val preview = Preview.create(origin, binding)
+        val ticket = preview.issue(alert.session)
+        val target = Preview.restore(preview.encode()).consume(ticket)!!
+        assertEquals("inbox", target.getString("session_id"))
+        assertEquals(binding, target.getString("binding"))
+        assertNull(open(inbox, "binding" to "c".repeat(32)))
+        assertNull(open(inbox, "approval" to true))
+        assertNull(open(inbox, "scheduled" to true))
+        assertNull(open(inbox, "question" to JSONObject().put("mode", "text").put("request_id", binding)))
+    }
+
+    @Test
     fun rejectHalfPreviewsOversizedAndInvisibleTextAsAUnit() {
         val full = "\uD834\uDD1E".repeat(120)
         assertEquals(full, open("title" to "Title", "body" to full)!!.body)

@@ -2400,16 +2400,29 @@ tied to a single bot: one node holds separate sessions for several bots.
   The approving device gets the provider's page at once, as before. A stopped
   reply is not resumed, and a sign-in started in Settings tells no bot. No
   migration. Not run with a real AI CLI, provider, Discord, or Slack.
+- **[Inbox](README.md#inbox)** (proposed
+  [0172](docs/adr/0172-personal-inbox.md)) is personal to a local account,
+  separate from App inbox and the unread message counts in Chats. It
+  groups recent replies by conversation, shows seven days of activity
+  and keeps pending items first even when read. Read marks sync across
+  that account's devices. A focused conversation counts as read; Inbox
+  itself does not mark the list read. Neither view needs alerts enabled.
 - Notifications (owner direction, 2026-12-23; proposed
   [0127](docs/adr/0127-notifications-on-mac-iphone-and-web.md),
   [0130](docs/adr/0130-notification-previews-and-opening-the-chat.md) and
   [0131](docs/adr/0131-automatic-notification-previews.md); quick actions,
   user direction, 2026-12-24, proposed
   [0139](docs/adr/0139-notification-quick-actions.md)):
-  Settings → Notifications → "Replies and questions" is off by default per
-  paired device. Only turning it on can request system permission; a denial
-  points to system or site settings and a retry. For finished direct and
-  group replies, including scheduled ones, a waiting question
+  Settings → General → Notifications → "Notify this device" is off by
+  default per paired device. Only turning it on can request system
+  permission; a denial points to system or site settings and a retry.
+  Under 0172, a new opt-in starts with important activity only. Ordinary
+  and scheduled replies are separate choices, both on for upgrades of
+  opted-in devices. A chat can follow the default, always alert or be
+  muted. Suppress alerts for the focused chat and all alerts while Inbox
+  has focus on that device. Important activity includes mentions, friend
+  requests, shared bot requests and offers, failures needing attention,
+  a waiting question
   ([0116](docs/adr/0116-the-ai-asks-the-user-with-ask.md)) or choice of a
   connected account, and since the proposed
   [0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
@@ -2463,8 +2476,9 @@ tied to a single bot: one node holds separate sessions for several bots.
     **notification gateway** of
     [0107](docs/adr/0107-phone-notifications-without-an-account.md), without
     an OLLO account. The engine and signed app build need the same
-    `CROFFLE_GATEWAY_URL`, unset by default. An acknowledgment from that
-    device suppresses its push. `GET`/`POST /api/notifications`, migrations
+    `CROFFLE_GATEWAY_URL`, unset by default. A timely event acknowledgment
+    suppresses duplicate push on Mac. Phones register for push even if
+    connected (`push_only`). `GET`/`POST /api/notifications`, migrations
     `0061` and `0071`. The gateway keeps no device address in its database:
     the encrypted **send token** carries it
     ([0121](docs/adr/0121-send-tokens-that-carry-the-phones-address.md)).
@@ -2481,7 +2495,7 @@ tied to a single bot: one node holds separate sessions for several bots.
     HTTP, push stays generic with no chat destination. An unavailable
     extension or a legacy payload without text also leaves a generic alert.
   - The [Android app](README.md#android) uses that same gateway, proof,
-    send tokens, registration lifetime and acknowledgment rule with Firebase
+    send tokens and registration lifetime with Firebase
     Cloud Messaging (FCM). Data messages carry a registration proof or an
     alert with an optional encrypted preview. The app handles token changes,
     checks permission and the local registration before showing an alert,
@@ -2624,8 +2638,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   showing or posting the results of incoming webhooks,
   Telegram as a channel connection, server streams or
   notifications to connected apps, showing connected apps' items to a bot
-  in its chats or in a badge, notifications outside finished replies,
-  waiting questions, and approvals, notifications in other native shells, a
+  in its chats or in a badge, notifications in other native shells, a
   telemetry
   collector, egress filtering inside the stack, a general document editor
   or managers for tasks, schedules or handoffs between bots,
@@ -2981,6 +2994,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Device management in the app | proposed | Implemented in M4 as a default ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): any active device lists devices and revokes any of them, itself included. Whether every device should hold that power is open. |
 | Device list details and removal on revoke | proposed | Directed by the owner on 2026-12-20 ([0042](docs/adr/0042-device-list-details.md)): details that tell devices apart, such as an IP address or device information; a cleaner Devices list; revoked devices not listed at all and deleted from the database. Drafted, not owner-approved: the added fields and writing them at pairing and at each authenticated `/ws` or `/node` connection, the fixed client labels, keeping only the latest values, the number-only `croffle.actors` table for history, idempotent revoke of a removed number, migration `0023` deleting earlier revoked rows, turning an older engine's revoke into deletion, the `{"id"}` revoke answer, the CLI output, and the layout. Whether every device should see the others' addresses is open. |
 | Android native shell | proposed | Owner-approved direction: fail closed without a secure store (2026-12-20), implement Android pairing and push (2026-12-26). Drafted: Android Keystore, fixed HTTPS engine, data-only FCM through the notification gateway ([0161](docs/adr/0161-android-pairing-and-push.md)). No real Android verification. |
+| Personal Inbox | proposed | Requested 2026-12-26 ([0172](docs/adr/0172-personal-inbox.md)). Keep activity even when looking at the conversation, suppress interruptions and distinguish reading from acting. |
 | Unread messages on app icons | proposed | Requested for iOS, Android and macOS on 2026-12-26 ([0170](docs/adr/0170-unread-messages-on-app-icons.md)). Drafted: use the device's notification choice, the page's total and a temporary estimate from authenticated reply pushes. No engine read positions. |
 | Pairing request kind | proposed | `POST /api/pair` takes exactly `{"token","kind"}` with `kind` `device` or `node`, mandatory, no aliases or compatibility mode. A token of the other kind gets the same `401` as an invalid one, counts against the rate limits, stays unused, and creates no credential; clients still check the returned kind ([0020](docs/adr/0020-pairing-request-expected-kind.md)). Pre-release breaking change shipped with every client at once; awaiting owner acceptance. |
 | Stored device key lifetime | open | Device keys persist until revoked; expiry, rotation, or a local unlock before use are not decided ([0007](docs/adr/0007-pairing-and-authentication.md)). |

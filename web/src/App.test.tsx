@@ -31,6 +31,7 @@ import type {
 } from "./features/connection";
 import { RequestError } from "./features/connection/http";
 import { MESSAGES } from "./features/connection/client";
+import type { Item } from "./features/inbox/api";
 import { BROWSER, SCREEN } from "./features/screen/scopes";
 import {
   messageUrl,
@@ -2035,6 +2036,20 @@ describe("HTTP tab notifications", () => {
       if (path === "/api/notifications/binding") {
         return Promise.resolve(Response.json({ binding }));
       }
+      if (path === "/api/inbox") {
+        return Promise.resolve(Response.json({ items: [] }));
+      }
+      if (path === "/api/inbox/alerts") {
+        const view =
+          typeof init.body === "string" && init.body.includes('"view"');
+        return Promise.resolve(
+          Response.json(
+            view
+              ? { ok: true }
+              : { important: true, replies: true, scheduled: false, chats: {} },
+          ),
+        );
+      }
       return Promise.resolve(new Response(null, { status: 404 }));
     });
     return requests;
@@ -2059,7 +2074,7 @@ describe("HTTP tab notifications", () => {
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     await user.click(
       within(dialog).getByRole("switch", {
-        name: "Notify about finished replies and questions",
+        name: "Notify this device",
       }),
     );
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
@@ -2090,6 +2105,39 @@ describe("HTTP tab notifications", () => {
     expect(requestPermission).not.toHaveBeenCalled();
   });
 
+  it("keeps the open chat and Inbox quiet but not a chat behind a dialog", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    localStorage.setItem("croffle.tab-notifications", "enabled");
+    window.history.replaceState(null, "", "/chats/21");
+    const requests = alerts(() => Promise.resolve(Response.json(reply)));
+    const user = userEvent.setup();
+    render(<App />);
+    await act(async () => {
+      notifyLive(1n);
+      await Promise.resolve();
+    });
+    expect(requests).toEqual(['{"cursor":"1"}']);
+    expect(screen.queryByText(reply.body)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Open Inbox" }));
+    await act(async () => {
+      notifyLive(2n);
+      await Promise.resolve();
+    });
+    expect(requests).toEqual(['{"cursor":"1"}']);
+    expect(screen.queryByText(reply.body)).not.toBeInTheDocument();
+
+    await user.click(chatRow("Research", "Plans"));
+    await user.click(
+      screen.getByRole("button", { name: "Chat notifications" }),
+    );
+    await screen.findByRole("dialog", { name: "Chat notifications" });
+    act(() => {
+      notifyLive(3n);
+    });
+    expect(await screen.findByText(reply.body)).toBeInTheDocument();
+  });
+
   it("shows previews immediately after reload and clears the banner when alerts turn off", async () => {
     localStorage.setItem("croffle.tab-notifications", "true");
     const requests = alerts(() => Promise.resolve(Response.json(reply)));
@@ -2103,7 +2151,7 @@ describe("HTTP tab notifications", () => {
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     await user.click(
       within(dialog).getByRole("switch", {
-        name: "Notify about finished replies and questions",
+        name: "Notify this device",
       }),
     );
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
@@ -2968,6 +3016,126 @@ describe("the page in the address", () => {
       await arrived;
     });
   }
+
+  it("opens Inbox on a phone, links one exact reply, and returns to Inbox after Back and reload", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    const entry: Item = {
+      id: "reply:21:8",
+      kind: "reply",
+      title: "Travel plans",
+      body: "A reservation",
+      at: 123,
+      count: 2,
+      read: false,
+      pending: false,
+      session: "21",
+      cursor: "8",
+      room: null,
+      target: null,
+    };
+    const writes: unknown[] = [];
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+      if (path !== "/api/inbox")
+        return Promise.reject(new TypeError("offline"));
+      if (typeof init.body === "string") {
+        writes.push(JSON.parse(init.body));
+        return Promise.resolve(Response.json({ ok: true }));
+      }
+      return Promise.resolve(
+        Response.json({ items: [{ ...entry, read: writes.length > 0 }] }),
+      );
+    });
+    fake.set(
+      makeEngine({
+        events: [8n, 9n].map((cursor) =>
+          create(EventSchema, {
+            cursor,
+            botId: 1n,
+            sessionId: 21n,
+            kind: "assistant",
+            text: cursor === 8n ? "A reservation" : "Another message",
+          }),
+        ),
+      }),
+    );
+    const page = openAt("/chats");
+    await user.click(screen.getByRole("button", { name: "Open Inbox" }));
+    expect(address()).toBe("/chats/inbox");
+    expect(screen.queryByRole("log")).toBeNull();
+    const item = await screen.findByRole("button", { name: /Travel plans/u });
+    expect(writes).toEqual([]);
+    await user.click(item);
+    expect(writes).toEqual([{ read: [entry.id] }]);
+    expect(address()).toBe("/chats/21/messages/8");
+    expect(document.activeElement).toHaveAttribute("aria-current", "true");
+    expect(document.activeElement).toHaveTextContent("A reservation");
+
+    await travel(-1);
+    expect(address()).toBe("/chats/inbox");
+    page.unmount();
+    render(<App />);
+    expect(
+      await screen.findByRole("button", { name: /Travel plans/u }),
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Back to chats" }));
+    expect(address()).toBe("/chats");
+    expect(screen.getByRole("button", { name: "Open Inbox" })).toBeVisible();
+  });
+
+  it("keeps channel actions off Inbox and opens only the requested approval", async () => {
+    const user = userEvent.setup();
+    const approval: Item = {
+      id: "approval:9",
+      kind: "approval",
+      at: 1000,
+      title: "A linked channel",
+      body: "A decision is needed",
+      session: "0",
+      cursor: "8",
+      target: "9",
+      room: null,
+      count: 1,
+      pending: true,
+      read: true,
+    };
+    vi.stubGlobal("fetch", (path: string) =>
+      path === "/api/inbox"
+        ? Promise.resolve(Response.json({ items: [approval] }))
+        : Promise.reject(new TypeError("offline")),
+    );
+    const engine = makeEngine({
+      events: [8n, 9n].map((cursor) =>
+        create(EventSchema, {
+          cursor,
+          sessionId: 0n,
+          kind: "approval_requested",
+          approvalId: cursor + 1n,
+          text: cursor === 8n ? "/run date" : "/run pwd",
+        }),
+      ),
+    });
+    fake.set(engine);
+    openAt("/chats/inbox");
+    const item = await screen.findByRole("button", {
+      name: /A linked channel/u,
+    });
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.queryByText(/\b(date|pwd)\b/u)).toBeNull();
+    await user.click(item);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Channel approvals",
+    });
+    const card = within(dialog).getByRole("article");
+    expect(card).toHaveFocus();
+    expect(card).toHaveTextContent("date");
+    expect(dialog).not.toHaveTextContent("pwd");
+    expect(address()).toBe("/chats/inbox");
+    await travel(-1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(item).toBeVisible();
+    expect(engine.decide).not.toHaveBeenCalled();
+  });
 
   it("opens its chat once the tree loads, and again after a reload", () => {
     const pushed = vi.spyOn(window.history, "pushState");

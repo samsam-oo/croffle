@@ -1,0 +1,170 @@
+//! The directory knows the account's contacts. Room content and the
+//! authority to review a private request come only from its own replica.
+
+use serde::Deserialize;
+
+use super::Item;
+use crate::http::AppState;
+use crate::{Fault, notifications, people};
+
+#[derive(sqlx::FromRow)]
+struct Viewer {
+    id: String,
+    username: String,
+    due: bool,
+    friends: String,
+}
+
+#[derive(Deserialize)]
+struct Friend {
+    request: String,
+    at: i64,
+    id: String,
+    name: String,
+    username: String,
+}
+
+async fn viewer(state: &AppState) -> Result<Viewer, Fault> {
+    let viewer: Viewer = sqlx::query_as(
+        "SELECT me.id, me.username, EXISTS (SELECT FROM croffle.local_members \
+            WHERE user_id = me.id AND delivered < version) AS due, \
+            COALESCE((SELECT json_agg(json_build_object( \
+                'request', f.request_id, 'id', u.id, 'name', u.name, 'username', u.username, \
+                'at', floor(extract(epoch FROM f.requested_at) * 1000)::bigint \
+            ) ORDER BY f.request_id)::text FROM croffle.friends f \
+            JOIN croffle.users u ON u.id = f.requested_by AND u.provisioned AND NOT u.suspended \
+            WHERE NOT f.accepted AND f.requested_by <> me.id \
+                AND me.id IN (f.left_id, f.right_id)), '[]') AS friends \
+         FROM croffle.users me WHERE me.id = $1 AND me.provisioned AND NOT me.suspended",
+    )
+    .bind(state.accounts.id().await?)
+    .fetch_optional(state.accounts.control())
+    .await?
+    .ok_or(Fault::Forbidden)?;
+    // Posts, confirmations and revocations can precede the room worker's
+    // next pass. Like the room view, never wait for the worker to catch up.
+    if viewer.due {
+        people::refresh(state).await?;
+    }
+    Ok(viewer)
+}
+
+/// The room version covers appends and closure. A private request can open
+/// or resolve without a new public post. Watch the next expiry as well, but
+/// never read a timeline, draft, or rule on an idle poll.
+pub(super) async fn stamp(state: &AppState) -> Result<Vec<u8>, Fault> {
+    let viewer = viewer(state).await?;
+    let rooms: String = sqlx::query_scalar(
+        "SELECT json_build_array( \
+            (SELECT json_agg((r.id, r.version, p.confirmation) ORDER BY r.id, p.confirmation) \
+             FROM croffle.people_rooms r LEFT JOIN croffle.people_requests p ON p.room = r.id \
+                AND p.confirmation IS NOT NULL AND p.decision IS NULL \
+             WHERE r.me = $1 AND r.status = 'active' AND r.version >= 100), \
+            (SELECT min(received_at) FROM croffle.inbox_posts WHERE kind IN ('reply', 'group') \
+                AND received_at >= now() - interval '168 hours') \
+         )::text",
+    )
+    .bind(&viewer.id)
+    .fetch_one(&state.pool)
+    .await?;
+    let mut bytes = viewer.friends.into_bytes();
+    bytes.extend_from_slice(viewer.username.as_bytes());
+    bytes.extend_from_slice(rooms.as_bytes());
+    Ok(bytes)
+}
+
+// Rank only lightweight pointers. Each actionable request keeps its own
+// identity; a mention is not buried by a subsequent ordinary DM. Use the
+// host's append order even when a poll delivered several posts together.
+const POSTS: &str = "\
+    WITH candidates AS ( \
+        SELECT room, target, pos, received_at, \
+            CASE WHEN $2 = ANY(mentions) THEN 'mention' ELSE kind END AS activity \
+        FROM croffle.inbox_posts \
+        WHERE kind IN ('request', 'offer') OR (received_at >= now() - interval '168 hours' \
+            AND (kind = 'reply' OR $2 = ANY(mentions))) \
+    ), ranked AS ( \
+        SELECT *, count(*) OVER thread AS total, row_number() OVER (thread ORDER BY pos DESC) AS rank \
+        FROM candidates WINDOW thread AS (PARTITION BY room, activity, \
+            CASE WHEN activity IN ('request', 'offer') THEN target END) \
+    ), latest AS MATERIALIZED ( \
+        SELECT a.*, r.timeline->>'title' AS title, r.timeline->'members' AS members, \
+               r.timeline->'messages'->a.pos AS post, r.bot_id \
+        FROM ranked a JOIN croffle.people_rooms r ON r.id = a.room \
+        WHERE a.rank = 1 AND r.me = $1 AND r.status = 'active' \
+    ) \
+    SELECT a.room, a.target, a.activity, a.title, a.total, \
+           floor(extract(epoch FROM a.received_at) * 1000)::bigint AS at, \
+           CASE WHEN a.post->>'via_bot' = 'true' THEN m->>'bot' ELSE m->>'name' END AS sender, \
+           a.post->>'text' AS body \
+    FROM latest a JOIN LATERAL jsonb_array_elements(a.members) m ON m->>'id' = a.post->>'author' \
+    WHERE a.activity <> 'request' OR (a.bot_id IS NOT NULL AND EXISTS ( \
+        SELECT FROM croffle.people_requests p WHERE p.room = a.room AND p.confirmation = a.target \
+           AND p.decision IS NULL AND p.question->>'target' = $1 \
+           AND p.question->>'author' = a.post->>'author' AND p.response->>'id' = a.post->>'reply_to' \
+    ))";
+
+#[derive(sqlx::FromRow)]
+struct Post {
+    room: String,
+    target: String,
+    activity: String,
+    title: String,
+    total: i64,
+    at: i64,
+    sender: String,
+    body: String,
+}
+
+pub(crate) async fn items(state: &AppState) -> Result<Vec<Item>, Fault> {
+    let viewer = viewer(state).await?;
+    let friends: Vec<Friend> =
+        serde_json::from_str(&viewer.friends).map_err(|_| Fault::Unavailable)?;
+    let posts: Vec<Post> = sqlx::query_as(POSTS)
+        .bind(viewer.id)
+        .bind(viewer.username)
+        .fetch_all(&state.pool)
+        .await?;
+    let mut items = Vec::with_capacity(friends.len() + posts.len());
+    for friend in friends {
+        items.push(Item {
+            id: format!("friend:{}", friend.request),
+            kind: "friend",
+            title: notifications::title(&friend.name, None, None),
+            body: format!("@{} sent you a friend request.", friend.username),
+            at: friend.at,
+            count: 1,
+            read: false,
+            pending: true,
+            session: None,
+            cursor: None,
+            room: None,
+            target: Some(friend.id),
+        });
+    }
+    for post in posts {
+        let (kind, body) = match post.activity.as_str() {
+            "request" => ("request", "Asked your bot to check with you.".into()),
+            "offer" => ("offer", "Ask the bot’s owner for a follow-up?".into()),
+            "mention" => ("mention", notifications::body(&post.body, "Mentioned you.")),
+            "reply" => ("reply", notifications::body(&post.body, "Sent a message.")),
+            _ => return Err(Fault::Unavailable),
+        };
+        items.push(Item {
+            id: format!("room:{}:{}", post.room, post.target),
+            kind,
+            title: notifications::title(&post.sender, Some(&post.title), None),
+            body,
+            at: post.at,
+            count: post.total,
+            read: false,
+            pending: matches!(kind, "request" | "offer"),
+            session: None,
+            cursor: None,
+            room: Some(post.room),
+            target: Some(post.target),
+        });
+    }
+    items.sort_unstable_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
+    Ok(items)
+}

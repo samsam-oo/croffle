@@ -1,0 +1,290 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import type { AskRequest, Question } from "../chat/asking/types";
+import type { AskingView } from "../chat/asking/useAsking";
+import type { Engine } from "../connection";
+import type { Item } from "./api";
+import { Inbox, InboxButton } from "./Inbox";
+import type { InboxState } from "./useInbox";
+
+function item(
+  kind: Item["kind"],
+  title: string,
+  changes: Partial<Item> = {},
+): Item {
+  return {
+    id: kind,
+    kind,
+    title,
+    body: "",
+    count: 1,
+    read: false,
+    pending: false,
+    at: Date.now(),
+    session: "10",
+    cursor: "20",
+    room: null,
+    target: null,
+    ...changes,
+  };
+}
+
+function request(question: Question): AskRequest {
+  return {
+    request_id: "a".repeat(32),
+    session_id: "10",
+    bot_id: "1",
+    turn: "20",
+    expires_at_ms: Date.now() + 60_000,
+    prompt: { title: "Release", questions: [question] },
+  };
+}
+
+function show(items: Item[], requests: AskRequest[] = []) {
+  const engine: Engine = {
+    status: "online",
+    error: null,
+    deviceId: 3n,
+    key: "device-key",
+    bots: [],
+    nodes: [],
+    defaultBrowser: false,
+    devices: [],
+    events: [],
+    pair: vi.fn(),
+    disconnect: vi.fn(),
+    send: vi.fn(),
+    decide: vi.fn(),
+    cancel: vi.fn(),
+    grant: vi.fn(),
+    revoke: vi.fn(),
+    createBot: vi.fn(),
+    refresh: vi.fn(),
+  };
+  const asking: AskingView = {
+    requests,
+    missed: new Set(),
+    reload: vi.fn(),
+    submit: vi.fn().mockResolvedValue(undefined),
+  };
+  const state: InboxState = {
+    items,
+    loading: false,
+    error: false,
+    markRead: vi.fn(),
+    resolve: vi.fn(),
+    refresh: vi.fn(),
+  };
+  const user = userEvent.setup();
+  const onOpen = vi.fn();
+  const openInbox = vi.fn();
+  const view = (current: InboxState) => (
+    <>
+      <InboxButton active state={current} onOpen={openInbox} />
+      <Inbox
+        state={current}
+        engine={engine}
+        back={null}
+        asking={asking}
+        onOpen={onOpen}
+      />
+    </>
+  );
+  const { rerender } = render(view(state));
+  return {
+    state,
+    engine,
+    submit: vi.mocked(asking.submit),
+    user,
+    onOpen,
+    update: (changes: Partial<InboxState>) => {
+      rerender(view({ ...state, ...changes }));
+    },
+    click: (name: string | RegExp) =>
+      user.click(screen.getByRole("button", { name })),
+  };
+}
+
+const section = (name: string) => within(screen.getByRole("list", { name }));
+const bell = () => screen.getByRole("button", { name: "Open Inbox" });
+
+describe("personal Inbox", () => {
+  it("keeps read work ahead of newer replies and counts only unresolved items on the bell", async () => {
+    const replies = item("reply", "Plans", { count: 12 });
+    const failure = item("failure", "Import", { pending: true, at: 1 });
+    const approval = item("approval", "Photos", { pending: true, read: true });
+    const items = [replies, approval, failure];
+    const { click, state, update } = show(items);
+    expect(bell()).toHaveAccessibleDescription("2 pending, 2 unread");
+    expect(within(bell()).getByText("2")).toBeVisible();
+    expect(screen.getAllByRole("list")[0]).toHaveAccessibleName(
+      "Needs attention",
+    );
+    expect(section("Needs attention").getByText("Photos")).toBeVisible();
+    expect(screen.getByText("12 replies")).toBeVisible();
+    expect(state.markRead).not.toHaveBeenCalled();
+
+    await click("Replies");
+    expect(screen.queryByText("Import")).not.toBeInTheDocument();
+    await click("Mark all read");
+    expect(state.markRead).toHaveBeenCalledExactlyOnceWith([
+      replies.id,
+      failure.id,
+    ]);
+    expect(state.resolve).not.toHaveBeenCalled();
+    update({ items: items.map((row) => ({ ...row, read: true })) });
+    expect(bell()).toHaveAccessibleDescription("2 pending, 0 unread");
+    await click(/^Needs attention/);
+    expect(screen.getByText("Photos")).toBeVisible();
+    await click("Mark resolved");
+    expect(state.resolve).toHaveBeenCalledExactlyOnceWith(failure.id);
+  });
+
+  it("combines Unread only with each source filter without suppressing read history", async () => {
+    const mention = item("mention", "Standup");
+    const scheduled = item("scheduled", "Digest", { read: true });
+    const offer = item("offer", "Library", { pending: true });
+    const approval = item("approval", "Reports", { read: true });
+    const { click, user, update } = show([mention, scheduled, offer, approval]);
+    await click("Replies");
+    expect(screen.getByText("Standup")).toBeVisible();
+    expect(screen.getByText("Digest")).toBeVisible();
+    expect(screen.queryByText("Library")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("checkbox", { name: "Unread only" }));
+    expect(screen.queryByText("Digest")).not.toBeInTheDocument();
+    await click("Requests");
+    expect(screen.getByText("Library")).toBeVisible();
+    expect(screen.queryByText("Standup")).not.toBeInTheDocument();
+    expect(screen.queryByText("Reports")).not.toBeInTheDocument();
+    update({ items: [mention, scheduled, approval] });
+    expect(screen.getByText("No unread items")).toBeVisible();
+    expect(bell()).toHaveAccessibleDescription("1 unread");
+    await click("Show all activity");
+    expect(screen.getByText("Reports")).toBeVisible();
+  });
+
+  it("groups by the local day rather than rolling 24-hour windows", () => {
+    vi.useFakeTimers({ now: new Date(2026, 0, 1, 0, 1) });
+    try {
+      show([
+        item("reply", "Now"),
+        item("scheduled", "Two minutes ago", {
+          at: new Date(2025, 11, 31, 23, 59).getTime(),
+        }),
+        item("mention", "Earlier", {
+          at: new Date(2025, 11, 30, 23, 59).getTime(),
+        }),
+      ]);
+      expect(section("Today").getByText("Now")).toBeVisible();
+      expect(section("Yesterday").getByText("Two minutes ago")).toBeVisible();
+      expect(section("Recent").getByText("Earlier")).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("answers the specific open question, not a newer one or its chat, and refreshes", async () => {
+    const current = request({
+      id: "site",
+      type: "single_select",
+      title: "Where?",
+      options: [
+        { id: "prod", label: "Production" },
+        { id: "test", label: "Staging" },
+      ],
+    });
+    const target = current.request_id;
+    const { click, submit, state, engine, onOpen } = show(
+      [item("question", "Build", { target, pending: true })],
+      [{ ...current, request_id: "b".repeat(32) }, current],
+    );
+    expect(screen.getByText("Release · Where?")).toBeVisible();
+    await click("Staging");
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      request_id: target,
+      status: "answered",
+      answers: { site: { state: "answered", option: "test" } },
+    });
+    expect(engine.send).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(state.refresh).toHaveBeenCalledOnce();
+  });
+
+  it("preserves a refused text answer but never carries it to a replacement question", async () => {
+    const ask = request({ id: "notes", type: "text", title: "Notes?" });
+    const question = item("question", "Build", {
+      target: ask.request_id,
+      pending: true,
+    });
+    const { user, click, submit, update } = show([question], [ask]);
+    submit.mockRejectedValueOnce(new Error("Could not send your answer."));
+    const input = screen.getByRole("textbox", { name: "Notes?" });
+    await user.type(input, "keep this note");
+    await click("Send answer");
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not send");
+    expect(input).toHaveValue("keep this note");
+    update({ items: [{ ...question, target: "c".repeat(32) }] });
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(submit).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the last snapshot on a refresh error without presenting it as current", async () => {
+    const { state, click, update } = show([item("reply", "Report")]);
+    update({ error: true });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Could not update Inbox",
+    );
+    expect(screen.getByText("Report")).toBeVisible();
+    await click("Try again");
+    expect(state.refresh).toHaveBeenCalledOnce();
+    update({ items: [] });
+    expect(screen.getByText("No activity yet")).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("does not offer an answer for a different chat with the same request id", () => {
+    const ask = request({ id: "next", title: "Continue?", type: "boolean" });
+    show(
+      [
+        item("question", "Plans", {
+          target: ask.request_id,
+          pending: true,
+          session: "11",
+        }),
+      ],
+      [ask],
+    );
+    expect(screen.getByText("Plans")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Yes" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("opens approvals and questions needing context for review without inline decisions", async () => {
+    const ask = request({
+      id: "continue",
+      type: "boolean",
+      title: "Continue?",
+      reason: "Read the file first",
+    });
+    const target = ask.request_id;
+    const approval = item("approval", "Channel", {
+      pending: true,
+      session: "0",
+      target,
+    });
+    const question = item("question", "Review", { pending: true, target });
+    const { click, engine, submit, onOpen } = show([approval, question], [ask]);
+    expect(
+      screen.queryByRole("button", { name: "Yes" }),
+    ).not.toBeInTheDocument();
+    await click(/Review channel approval/);
+    expect(onOpen).toHaveBeenCalledWith(approval);
+    await click(/Answer needed/);
+    expect(onOpen).toHaveBeenCalledWith(question);
+    expect(engine.decide).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+  });
+});

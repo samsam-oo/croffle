@@ -133,12 +133,15 @@ internal class Notice private constructor(val id: String, private val kind: Stri
         }
         if (alert.opt("kind") != kind || alert.opt("binding") != binding) return null
         val session = alert.opt("session_id") as? String ?: return null
-        val number = session.toLongOrNull() ?: return null
-        if (number < 0 || number.toString() != session) return null
         val approval = alert.opt("approval") ?: false
         val scheduled = alert.opt("scheduled") ?: false
         if (approval !is Boolean || scheduled !is Boolean) return null
-        if (number == 0L && !approval) return null
+        if (session == "inbox") {
+            if (kind != "answer_needed" || approval || !alert.isNull("question")) return null
+        } else {
+            val number = session.toLongOrNull() ?: return null
+            if (number < 0 || number.toString() != session || number == 0L && !approval) return null
+        }
         if (approval && kind != "answer_needed" || scheduled && kind != "reply_finished") return null
         if (!alert.isNull("question")) {
             if (kind != "answer_needed" || approval) return null

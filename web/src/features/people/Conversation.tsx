@@ -174,14 +174,30 @@ export function threads(messages: readonly Message[]) {
   return { questions, answered };
 }
 
-function Timeline({ local, run, busy }: Controls) {
+function Timeline({
+  local,
+  run,
+  busy,
+  target,
+}: Controls & { readonly target: string | null }) {
   const { messages, status } = local.room;
   const log = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const post = useRef<HTMLElement>(null);
+  const reached = useRef<string | null>(null);
   useLayoutEffect(() => {
     const list = log.current;
-    if (list !== null && following.current) list.scrollTop = list.scrollHeight;
-  }, [messages.length]);
+    if (list === null) return;
+    // The room snapshot may still be catching up with Inbox. Once the post
+    // arrives, leave scrolling to the reader, even when another poll lands.
+    if (target !== reached.current && post.current !== null) {
+      reached.current = target;
+      following.current = false;
+      post.current.focus({ preventScroll: true });
+      if (typeof post.current.scrollIntoView === "function")
+        post.current.scrollIntoView({ block: "center" });
+    } else if (following.current) list.scrollTop = list.scrollHeight;
+  }, [messages.length, target]);
 
   const { questions, answered } = threads(messages);
   return (
@@ -217,8 +233,13 @@ function Timeline({ local, run, busy }: Controls) {
         return (
           <article
             key={message.id}
+            ref={target === message.id ? post : undefined}
+            tabIndex={target === message.id ? -1 : undefined}
             className={cn(
-              "flex max-w-11/12 flex-col gap-1 wrap-anywhere",
+              `
+                flex max-w-11/12 flex-col gap-1 wrap-anywhere
+                focus:rounded-lg focus:outline-2 focus:outline-ring
+              `,
               mine ? "items-end self-end" : "items-start self-start",
             )}
           >
@@ -388,7 +409,11 @@ export function Conversation({
   busy,
   run,
   children,
-}: RoomProps & { readonly children?: ReactNode }) {
+  message = null,
+}: RoomProps & {
+  readonly children?: ReactNode;
+  readonly message?: string | null;
+}) {
   const { id, status } = local.room;
   if (status === "open") return null;
   return (
@@ -403,7 +428,7 @@ export function Conversation({
         <Audience local={local} />
         {children}
       </div>
-      <Timeline local={local} busy={busy} run={run} />
+      <Timeline local={local} busy={busy} run={run} target={message} />
       {status === "active" ? (
         <Composer local={local} busy={busy} run={run} />
       ) : (

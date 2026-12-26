@@ -202,7 +202,14 @@ export function Reply({
           </p>
         ) : null}
         {reply.state === "failed" ? (
-          <p className="flex items-start gap-2 px-1 text-sm text-destructive">
+          <p
+            aria-current={(linked && blank) || undefined}
+            tabIndex={linked && blank ? -1 : undefined}
+            className={cn(
+              "flex items-start gap-2 px-1 text-sm text-destructive",
+              linked && blank && "outline-2 outline-ring",
+            )}
+          >
             <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
             <span>
               <span className="font-medium">Reply failed</span> ·{" "}

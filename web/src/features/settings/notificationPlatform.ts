@@ -21,17 +21,19 @@ export function notificationPlatform(): NotificationPlatform {
 
 export const TAB_NOTIFICATIONS = "croffle.tab-notifications";
 
-export function tabNotificationsOn(): boolean {
+/** Before categories, a stored opt-in meant all replies and schedules. */
+export function tabNotificationChoice(): "legacy" | "enabled" | null {
   try {
-    return localStorage.getItem(TAB_NOTIFICATIONS) === "true";
+    const value = localStorage.getItem(TAB_NOTIFICATIONS);
+    return value === "true" ? "legacy" : value === "enabled" ? value : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
 export function saveTabNotifications(on: boolean): void {
   try {
-    if (on) localStorage.setItem(TAB_NOTIFICATIONS, "true");
+    if (on) localStorage.setItem(TAB_NOTIFICATIONS, "enabled");
     else localStorage.removeItem(TAB_NOTIFICATIONS);
   } catch {
     // Without storage the choice still applies for this page load.
