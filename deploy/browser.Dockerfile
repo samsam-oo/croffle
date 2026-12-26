@@ -1,12 +1,15 @@
 # syntax=docker/dockerfile:1
 
-# Browser node image for deploy/compose.browser.yaml: `croffle-node` with
-# agent-browser and Chromium, linux/amd64 and linux/arm64. Build from the
-# repository root (.dockerignore keeps docs, build output, and secrets out):
+# Image of the bots' default browser (deploy/compose.browser.yaml):
+# `croffle-browser` with agent-browser and Chromium, linux/amd64 and
+# linux/arm64. Build from the repository root (.dockerignore keeps docs,
+# build output, and secrets out):
 #   docker build -f deploy/browser.Dockerfile -t croffle-browser:local .
 #
-# The image holds no key and no profile: pairing writes the node key, and
-# Chromium each bot's profile, to the volumes the Compose file mounts.
+# The image holds no profile: Chromium writes each bot's to the volume the
+# Compose file mounts. The service has no key and takes requests only on the
+# Unix socket /cache/croffle-browser/control.sock, which it shares with the
+# engine.
 
 ARG RUST_VERSION=1.99.1
 
@@ -14,7 +17,7 @@ FROM rust:${RUST_VERSION}-slim-trixie AS build
 WORKDIR /src
 
 # Every workspace member must be present for Cargo to load the workspace;
-# only the node package is compiled.
+# only the browser service of the node package is compiled.
 COPY Cargo.toml Cargo.lock ./
 COPY engine engine
 COPY native native
@@ -23,8 +26,9 @@ COPY proto proto
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --locked --release --package croffle-node --bin croffle-node \
-    && install -D -m 0755 -t /out target/release/croffle-node
+    cargo build --locked --release --package croffle-node \
+        --features browser-service --bin croffle-browser \
+    && install -D -m 0755 -t /out target/release/croffle-browser
 
 # agent-browser (Vercel, Apache-2.0): the native binary from its GitHub
 # release, checked against the asset digest published there. Changing the
@@ -53,29 +57,24 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
         ca-certificates chromium fonts-liberation fonts-noto-cjk \
-        fonts-noto-color-emoji socat; \
+        fonts-noto-color-emoji; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd --gid 65532 croffle; \
     useradd --uid 65532 --gid 65532 --no-create-home \
         --home-dir /home/croffle --shell /usr/sbin/nologin croffle; \
-    install -d -m 0755 /var/lib/croffle-node /var/lib/croffle-node/root; \
+    install -d -m 0755 /cache /var/lib/croffle-node; \
     install -d -o 65532 -g 65532 -m 0700 \
-        /home/croffle /var/lib/croffle-node/state /var/lib/croffle-node/profiles
+        /cache/croffle-browser /home/croffle /var/lib/croffle-node/profiles
 
-COPY --from=build /out/croffle-node /usr/local/bin/
+COPY --from=build /out/croffle-browser /usr/local/bin/
 COPY --from=agent-browser --chown=0:0 --chmod=0755 /agent-browser /usr/local/bin/agent-browser
-COPY --chown=0:0 --chmod=0755 deploy/browser/entrypoint.sh /usr/local/bin/croffle-browser-entrypoint
 COPY --chown=0:0 --chmod=0755 deploy/browser/chromium.sh /usr/local/bin/croffle-chromium
 # No local files, downloads, or file dialogs, whoever drives the browser.
 COPY --chown=0:0 --chmod=0644 deploy/browser/policy.json /etc/chromium/policies/managed/croffle.json
 
-# Docker copies the owner and mode of state and profiles into a fresh named
-# volume mounted there. The working directory `run` asks for is empty and
-# read-only: this node offers no shell or file tools.
+# Docker copies the owner and mode of /cache/croffle-browser and of the
+# profile directory into a fresh named volume mounted there.
 ENV HOME=/home/croffle \
-    CROFFLE_NODE_STATE=/var/lib/croffle-node/state/node.state \
-    CROFFLE_NODE_ROOT=/var/lib/croffle-node/root \
-    CROFFLE_NODE_SCOPES=browser \
     CROFFLE_AGENT_BROWSER=/usr/local/bin/agent-browser \
     CROFFLE_BROWSER_PROFILES=/var/lib/croffle-node/profiles \
     AGENT_BROWSER_EXECUTABLE_PATH=/usr/local/bin/croffle-chromium
@@ -84,9 +83,8 @@ USER 65532:65532
 
 # Fails the build if a binary does not start or is not the pinned version.
 RUN set -eux; \
-    croffle-node --version; \
+    croffle-browser --version; \
     test "$(agent-browser --version)" = 'agent-browser 0.45.0'; \
     croffle-chromium --version
 
-ENTRYPOINT ["/usr/local/bin/croffle-browser-entrypoint"]
-CMD ["run"]
+ENTRYPOINT ["/usr/local/bin/croffle-browser"]

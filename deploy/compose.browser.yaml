@@ -1,53 +1,41 @@
-# Optional browser node, added to deploy/compose.yaml: a croffle node that
-# offers only the `browser` capability and runs agent-browser with Chromium,
-# one persistent profile per bot (browser.Dockerfile). It pairs, is granted,
-# and is revoked like any other node. Pass this file on every later command
-# too, along with any other override in use. From the repository root:
+# The bots' default browser, added to deploy/compose.yaml: the internal
+# service `browser` runs `croffle-browser` with agent-browser and Chromium,
+# one persistent profile per bot (browser.Dockerfile). It is not a node:
+# nothing is paired, approved, or granted, and it is not in the app's list of
+# nodes. Pass this file on every later command too, along with any other
+# override in use. From the repository root:
 #
-#   dc() { docker compose --env-file .env -f deploy/compose.yaml \
-#     -f deploy/compose.browser.yaml "$@"; }
-#   dc build browser
-#   dc up -d caddy          # recreates Caddy once, to join the new network
-#   dc exec -T engine croffle-engine pair node | dc run --rm -T browser pair
-#   dc exec engine croffle-engine grant <ID> browser   # or allow it in the app
-#   dc up -d
+#   docker compose --env-file .env -f deploy/compose.yaml \
+#     -f deploy/compose.browser.yaml up --build -d
 #
-# The pipe hands the one-time link over on stdin, so it never appears on the
-# screen, in an argument, or in the shell history; `pair` prints the node's
-# ID. The link must use the default origin http://localhost:8080: in this
-# container that address is forwarded to Caddy (browser/entrypoint.sh).
-# Start `browser` only after pairing; unpaired, it exits and is restarted.
+# The engine reaches it only through the Unix socket control.sock on the
+# volume `browser-socket`, mounted at /cache/croffle-browser in both
+# containers and read-only in the engine's. The service listens on no network
+# port. The engine looks for the socket on every use, so either container may
+# start, stop, or be recreated without the other.
 #
-# To pair again, revoke the node, delete its key, and repeat from `pair`;
-# the profiles stay:
-#   dc exec engine croffle-engine revoke <ID>
-#   dc stop browser
-#   dc run --rm --no-deps --entrypoint rm browser \
-#     /var/lib/croffle-node/state/node.state
+# Volumes: `browser-profiles` holds the bots' cookies and sign-ins. Treat it
+# as a secret. `down --volumes` deletes it. `browser-socket` holds nothing
+# worth keeping.
 #
-# Volumes: `browser-state` holds the node key and `browser-profiles` the
-# bots' cookies and sign-ins. Treat both as secrets. `down --volumes`
-# deletes them.
-#
-# Network: the container joins only `browser`, shared with Caddy, so it
-# reaches the engine through the ingress like any other client, and neither
-# the engine nor PostgreSQL directly. It publishes no port. The network has
+# Network: the container is alone on `browser` and reaches neither the
+# engine, Caddy, nor PostgreSQL over the stack's networks. That network has
 # unfiltered outbound access: a page or a bot can reach whatever the Docker
 # host can, including its LAN. Restrict it with host firewall rules for the
 # subnet of `<project>_browser` (croffle_browser by default), as described
-# for the engine in docs/ai-engines.md, but keep traffic inside that subnet
-# allowed: it is the node's way to Caddy.
-#
-# Needs Docker Engine 28 and Docker Compose 2.33.1 or later (gw_priority).
+# for the engine in docs/ai-engines.md.
 
 services:
-  caddy:
-    networks:
-      # Keeps the published port on `edge`, so firewall rules for the
-      # `browser` subnet do not cut off the app's own clients.
-      edge:
-        gw_priority: 1
-      browser: {}
+  # Everything else about the engine stays as compose.yaml has it.
+  engine:
+    volumes:
+      - type: volume
+        source: browser-socket
+        target: /cache/croffle-browser
+        read_only: true
+        volume:
+          # The browser image alone sets the volume's owner and mode.
+          nocopy: true
 
   browser:
     build:
@@ -56,23 +44,21 @@ services:
     # Local name only; never pushed.
     image: croffle-browser:local
     restart: unless-stopped
-    depends_on:
-      caddy:
-        condition: service_started
-    # Also the node's default name in the app. Fixed, because Chromium takes
-    # a profile lock left by another host name for a browser still running
-    # elsewhere and would refuse the profile after the container is recreated.
+    # Fixed, because Chromium takes a profile lock left by another host name
+    # for a browser still running elsewhere and would refuse the profile after
+    # the container is recreated.
     hostname: croffle-browser
     # Reaps the processes agent-browser and Chromium leave behind and passes
-    # stop signals to the node.
+    # stop signals to the service.
     init: true
     # Time for the browsers to close and write their profiles.
     stop_grace_period: 30s
     # Chromium's shared memory; Docker's default of 64 MB is too small.
     shm_size: 1gb
     volumes:
-      # Both owned by the image's user (uid 65532), mode 0700.
-      - browser-state:/var/lib/croffle-node/state
+      # Both owned by the image's user (uid 65532, also the engine's), mode
+      # 0700. compose.dev.yaml replaces the first by its target.
+      - browser-socket:/cache/croffle-browser
       - browser-profiles:/var/lib/croffle-node/profiles
     # The only other writable paths; emptied when the container stops.
     tmpfs:
@@ -92,9 +78,9 @@ services:
       - seccomp:./browser/seccomp.json
 
 networks:
-  # Bridge with outbound NAT; only Caddy and the browser join it.
+  # Bridge with outbound NAT; only the browser joins it.
   browser: {}
 
 volumes:
-  browser-state: {}
+  browser-socket: {}
   browser-profiles: {}
