@@ -1,6 +1,6 @@
 //! The remote MCP client: one Streamable HTTP session per operation.
 //!
-//! [`request`] checks the endpoint as [`validate`] does, resolves and pins
+//! [`exchange`] checks the endpoint as [`validate`] does, resolves and pins
 //! its addresses (see [`address`]), then runs a whole session:
 //!
 //! 1. `initialize` (JSON-RPC id 1) offering [`PROTOCOL_VERSIONS`]`[0]`
@@ -59,7 +59,7 @@ use tokio::time::{Instant, timeout_at};
 use url::Url;
 use zeroize::Zeroizing;
 
-use self::address::Listed;
+pub(crate) use self::address::Listed;
 use crate::Fault;
 use crate::outbound::MAX_BODY_BYTES;
 
@@ -94,12 +94,12 @@ const LAST_EVENT_ID: &str = "last-event-id";
 const JSON: &str = "application/json";
 const EVENT_STREAM: &str = "text/event-stream";
 
-/// `Ok` when `url` is an endpoint [`request`] may contact: `https` to a
+/// `Ok` when `url` is an endpoint [`exchange`] may contact: `https` to a
 /// public host, or exactly a URL the operator listed in
 /// `CROFFLE_MCP_ENDPOINTS` (which may be `http` and private). Otherwise
 /// [`Fault::Invalid`]. Nothing is resolved or contacted.
-pub(crate) fn validate(url: &str) -> Result<(), Fault> {
-    address::check(url, Listed::from_env()).map(drop)
+pub(crate) fn validate(url: &str, listed: &Listed) -> Result<(), Fault> {
+    address::check(url, listed).map(drop)
 }
 
 /// `url` parsed when the engine may contact it for OAuth (discovery,
@@ -108,8 +108,8 @@ pub(crate) fn validate(url: &str) -> Result<(), Fault> {
 /// `https`, or exactly listed `http` to a loopback IP literal or
 /// `localhost`. Otherwise [`Fault::Invalid`]. Nothing is resolved or
 /// contacted.
-pub(crate) fn oauth_endpoint(url: &str) -> Result<Url, Fault> {
-    let (parsed, reach) = address::check(url, Listed::from_env())?;
+pub(crate) fn oauth_endpoint(url: &str, listed: &Listed) -> Result<Url, Fault> {
+    let (parsed, reach) = address::check(url, listed)?;
     address::secure(&parsed, reach)?;
     Ok(parsed)
 }
@@ -119,8 +119,8 @@ pub(crate) fn oauth_endpoint(url: &str) -> Result<Url, Fault> {
 /// are: never redirected or proxied, with the shared connect timeout.
 /// `Forbidden` for an address it may not reach, `Unavailable` when its name
 /// does not resolve; nothing is contacted.
-pub(crate) async fn oauth_client(url: &str) -> Result<reqwest::Client, Fault> {
-    let (parsed, reach) = address::check(url, Listed::from_env())?;
+pub(crate) async fn oauth_client(url: &str, listed: &Listed) -> Result<reqwest::Client, Fault> {
+    let (parsed, reach) = address::check(url, listed)?;
     let reach = address::secure(&parsed, reach)?;
     address::client(&parsed, reach).await
 }
@@ -179,17 +179,7 @@ impl Bearer {
 /// the handshake and right before the request is sent; its error is
 /// returned and the request is not sent. Nothing is ever retried, also
 /// after a 401.
-pub(crate) async fn request(
-    url: &str,
-    method: &str,
-    params: Value,
-    bearer: Option<&Bearer>,
-    authorize: impl Future<Output = Result<(), Fault>> + Send,
-) -> Result<Value, Fault> {
-    exchange(url, method, params, bearer, authorize, Listed::from_env()).await
-}
-
-async fn exchange(
+pub(crate) async fn exchange(
     url: &str,
     method: &str,
     params: Value,

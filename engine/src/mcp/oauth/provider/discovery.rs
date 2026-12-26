@@ -33,7 +33,7 @@ use serde::Deserialize;
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::{JSON, REQUEST_TIMEOUT, client, json_body, normalized_scope, remote};
+use super::{JSON, Listed, REQUEST_TIMEOUT, client, json_body, normalized_scope, remote};
 use crate::Fault;
 
 /// Time for the probe's answer headers.
@@ -86,29 +86,29 @@ struct Described {
 }
 
 /// Discovers the authorization server of the MCP endpoint `target`.
-pub(super) async fn discover(target: &Url) -> Result<Found, Fault> {
-    let challenge = probe(target).await?;
+pub(super) async fn discover(target: &Url, listed: &Listed) -> Result<Found, Fault> {
+    let challenge = probe(target, listed).await?;
     let document = match &challenge.metadata {
-        Some(url) => document(&remote(url)?).await?,
-        None => first(&protected_resource_urls(target)).await?,
+        Some(url) => document(&remote(url, listed)?, listed).await?,
+        None => first(&protected_resource_urls(target), listed).await?,
     }
     .ok_or(Fault::Unavailable)?;
     let described = protected_resource(&document, target)?;
-    let issuer = remote(&described.authorization_server)?;
-    let document = first(&authorization_server_urls(&issuer))
+    let issuer = remote(&described.authorization_server, listed)?;
+    let document = first(&authorization_server_urls(&issuer), listed)
         .await?
         .ok_or(Fault::Unavailable)?;
     Ok(Found {
         resource: described.resource,
         scope: challenge.scope.or(described.scopes),
-        server: authorization_server(&document, &issuer)?,
+        server: authorization_server(&document, &issuer, listed)?,
     })
 }
 
 /// The `Bearer` challenge of an unauthenticated `GET` of `target`; empty
 /// when the server does not answer `401` with one.
-async fn probe(target: &Url) -> Result<Challenge, Fault> {
-    let Ok(response) = client(target)
+async fn probe(target: &Url, listed: &Listed) -> Result<Challenge, Fault> {
+    let Ok(response) = client(target, listed)
         .await?
         .get(target.clone())
         .header(ACCEPT, "text/event-stream")
@@ -273,9 +273,9 @@ fn authorization_server_urls(issuer: &Url) -> Vec<String> {
 }
 
 /// The first JSON document found among `urls`.
-async fn first(urls: &[String]) -> Result<Option<Zeroizing<Vec<u8>>>, Fault> {
+async fn first(urls: &[String], listed: &Listed) -> Result<Option<Zeroizing<Vec<u8>>>, Fault> {
     for url in urls {
-        if let Some(body) = document(&remote(url)?).await? {
+        if let Some(body) = document(&remote(url, listed)?, listed).await? {
             return Ok(Some(body));
         }
     }
@@ -284,8 +284,8 @@ async fn first(urls: &[String]) -> Result<Option<Zeroizing<Vec<u8>>>, Fault> {
 
 /// The JSON document at `url`; `None` when the server answers 4xx other
 /// than 429.
-async fn document(url: &Url) -> Result<Option<Zeroizing<Vec<u8>>>, Fault> {
-    let response = client(url)
+async fn document(url: &Url, listed: &Listed) -> Result<Option<Zeroizing<Vec<u8>>>, Fault> {
+    let response = client(url, listed)
         .await?
         .get(url.clone())
         .header(ACCEPT, JSON)
@@ -364,7 +364,7 @@ fn covers(declared: &Url, target: &Url) -> bool {
 
 /// Validates authorization server metadata (RFC 8414, or OpenID Connect
 /// discovery) fetched for `issuer`.
-fn authorization_server(body: &[u8], issuer: &Url) -> Result<Server, Fault> {
+fn authorization_server(body: &[u8], issuer: &Url, listed: &Listed) -> Result<Server, Fault> {
     #[derive(Deserialize)]
     struct Metadata {
         issuer: String,
@@ -408,8 +408,8 @@ fn authorization_server(body: &[u8], issuer: &Url) -> Result<Server, Fault> {
     if !same_issuer || !usable {
         return Err(Fault::Unavailable);
     }
-    let authorization_endpoint = remote(&metadata.authorization_endpoint)?;
-    remote(&metadata.token_endpoint)?;
+    let authorization_endpoint = remote(&metadata.authorization_endpoint, listed)?;
+    remote(&metadata.token_endpoint, listed)?;
     Ok(Server {
         issuer: metadata.issuer,
         iss_required: metadata.authorization_response_iss_parameter_supported == Some(true),
@@ -615,7 +615,8 @@ mod tests {
     #[test]
     fn authorization_server_metadata_must_match_its_issuer_and_offer_s256() {
         let issuer = url("https://auth.example.com");
-        let server = authorization_server(&metadata(&[]), &issuer);
+        let listed = Listed::default();
+        let server = authorization_server(&metadata(&[]), &issuer, &listed);
         let server = server.map(|server| {
             (
                 server.issuer,
@@ -651,6 +652,7 @@ mod tests {
                 ),
             ]),
             &issuer,
+            &listed,
         );
         assert_eq!(promised.map(|server| server.iss_required), Ok(true));
         let refused: [&[(&str, serde_json::Value)]; 8] = [
@@ -674,13 +676,14 @@ mod tests {
         ];
         for changes in refused {
             assert_eq!(
-                authorization_server(&metadata(changes), &issuer).map(|_| ()),
+                authorization_server(&metadata(changes), &issuer, &listed).map(|_| ()),
                 Err(Fault::Unavailable)
             );
         }
         let plain = authorization_server(
             &metadata(&[("token_endpoint", "http://auth.example.com/token".into())]),
             &issuer,
+            &listed,
         );
         assert_eq!(plain.map(|_| ()), Err(Fault::Forbidden));
         let fragment = authorization_server(
@@ -689,6 +692,7 @@ mod tests {
                 "https://auth.example.com/authorize#x".into(),
             )]),
             &issuer,
+            &listed,
         );
         assert_eq!(fragment.map(|_| ()), Err(Fault::Forbidden));
     }

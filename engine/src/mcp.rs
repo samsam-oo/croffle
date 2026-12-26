@@ -199,9 +199,9 @@ pub(crate) async fn sign_ins(tx: &mut Transaction<'_, Postgres>) -> Result<Value
 
 /// Whether a server may be registered as `name` at `url` for the engine to
 /// call, as far as these two tell; the registration checks them again.
-pub(crate) fn addable(name: &str, url: &str) -> Result<(), Fault> {
+pub(crate) fn addable(name: &str, url: &str, listed: &transport::Listed) -> Result<(), Fault> {
     settings::mcp_name(name)?;
-    endpoint(url, None)
+    endpoint(url, None, listed)
 }
 
 /// Makes the change `body` of `POST /api/mcp` in `tx` for `device`, with
@@ -213,6 +213,7 @@ pub(crate) async fn set_up(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     body: Value,
+    listed: &transport::Listed,
 ) -> Result<Option<McpServers>, Fault> {
     let change: Change = serde_json::from_value(body).map_err(|_| Fault::Invalid)?;
     settings::lock_mcp(tx).await?;
@@ -231,7 +232,7 @@ pub(crate) async fn set_up(
     if !own {
         return Ok(None);
     }
-    apply_in(tx, device, change)
+    apply_in(tx, device, change, listed)
         .await
         .map(|(registry, _)| Some(registry))
 }
@@ -295,7 +296,7 @@ async fn apply(
     change: Change,
 ) -> Result<(McpServers, Option<Removed>), Fault> {
     let mut tx = pool.begin().await?;
-    let applied = apply_in(&mut tx, device, change).await?;
+    let applied = apply_in(&mut tx, device, change, transport::Listed::for_pool(pool)).await?;
     tx.commit().await?;
     Ok(applied)
 }
@@ -307,6 +308,7 @@ async fn apply_in(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     change: Change,
+    listed: &transport::Listed,
 ) -> Result<(McpServers, Option<Removed>), Fault> {
     let mut removed = None;
     settings::lock_mcp(tx).await?;
@@ -322,7 +324,7 @@ async fn apply_in(
             let name = settings::mcp_name(&name)?;
             let scopes = match (&url, &stdio, node_id) {
                 (Some(url), None, _) => {
-                    endpoint(url, node_id)?;
+                    endpoint(url, node_id, listed)?;
                     MCP
                 }
                 (None, Some(stdio), Some(_)) => {
@@ -394,13 +396,13 @@ async fn apply_in(
 /// credential-shaped, and an endpoint that [`transport::validate`] allows
 /// the engine or, for a node, [`settings::mcp_node_url`] allows. The
 /// engine's network rules say nothing about what a node may reach.
-fn endpoint(url: &str, node: Option<i64>) -> Result<(), Fault> {
+fn endpoint(url: &str, node: Option<i64>, listed: &transport::Listed) -> Result<(), Fault> {
     if url.len() > settings::MAX_MCP_URL_BYTES {
         return Err(Fault::Invalid);
     }
     match node {
         Some(_) => settings::mcp_node_url(url)?,
-        None => transport::validate(url)?,
+        None => transport::validate(url, listed)?,
     }
     guard::check(url)
 }

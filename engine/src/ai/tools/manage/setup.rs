@@ -33,6 +33,7 @@ use super::{Origin, PREFIX, Plan, ask, is_request, permitted, told};
 use crate::auth::{Auth, Kind};
 use crate::config::ApprovalMode;
 use crate::documents::{self, Unique};
+use crate::mcp::transport::Listed;
 use crate::{Fault, events, guard, mcp, settings};
 
 /// Runs `plan` at once where the bot's user lets it set up MCP servers on
@@ -57,7 +58,8 @@ pub(super) async fn alone(
         return Ok(None);
     }
     let action = format!("{PREFIX}{}", plan.op());
-    let answer = match plan.set_up(&mut tx, context.device).await {
+    let listed = Listed::for_pool(context.pool);
+    let answer = match plan.set_up(&mut tx, context.device, listed).await {
         Ok(Some(answer)) => told(&answer),
         Ok(None) => return Ok(None),
         Err(fault) => {
@@ -93,7 +95,7 @@ pub(crate) async fn execute_channel(context: &Context<'_>, action: &str) -> Resu
     let Ok(Unique(Value::Object(request))) = serde_json::from_str(body) else {
         return Err(Fault::Invalid);
     };
-    let request = narrowed(request, context.bot)?;
+    let request = narrowed(request, context.bot, Listed::for_pool(context.pool))?;
     documents::guarded(&request)?;
     let plan = Plan::parse(request)?;
     Auth::new(context.pool.clone())
@@ -141,7 +143,7 @@ struct Start {
 
 /// The request a channel message may make, for `bot` alone: `Forbidden` for
 /// any other operation, `Invalid` for one with other fields.
-fn narrowed(mut request: Map<String, Value>, bot: i64) -> Result<Value, Fault> {
+fn narrowed(mut request: Map<String, Value>, bot: i64, listed: &Listed) -> Result<Value, Fault> {
     let op = request.remove("op");
     let mut body = match request.remove("body") {
         Some(Value::Object(body)) => body,
@@ -152,7 +154,7 @@ fn narrowed(mut request: Map<String, Value>, bot: i64) -> Result<Value, Fault> {
         |value: &Option<Value>, name: &str| value.as_ref().and_then(Value::as_str) == Some(name);
     let body = if named(&op, "change_mcp") && named(&verb, "add") {
         let Add { name, url } = parse(Value::Object(body))?;
-        mcp::addable(&name, &url)?;
+        mcp::addable(&name, &url, listed)?;
         json!({"op": "add", "name": name, "url": url, "bot_ids": [bot]})
     } else if named(&op, "change_mcp_oauth") && named(&verb, "start") {
         let Start { id } = parse(Value::Object(body))?;
@@ -176,7 +178,7 @@ mod tests {
         let Value::Object(request) = request else {
             panic!("a request is an object");
         };
-        narrowed(request, 7)
+        narrowed(request, 7, &Listed::default())
     }
 
     #[test]

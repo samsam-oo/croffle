@@ -547,7 +547,7 @@ async fn add_profile(
             return Ok(json!({"organizations": organizations}));
         }
     };
-    vault::write(&profile, &key)?;
+    vault::write(&state.pool, &profile, &key)?;
     let added = registry::add_profile(&state.pool, device, &profile).await;
     if added.is_err() {
         // Kept if the row was committed after all.
@@ -586,7 +586,7 @@ async fn replace_key(
     next.generation = registry::new_generation()?;
     let key = match (current.provider == COMPOSIO_PERSONAL, user_key(&key)) {
         (true, Some(key)) => {
-            let previous = client(&current)?;
+            let previous = client(&state.pool, &current)?;
             proven(async {
                 let key = previous.rotate(key).await?;
                 Client::new(&next, key.clone())?.check().await?;
@@ -605,7 +605,7 @@ async fn replace_key(
         }
         _ => return Err(Fault::Invalid),
     };
-    vault::write(&next, &key)?;
+    vault::write(&state.pool, &next, &key)?;
     let replaced = registry::replace_key(&state.pool, device, &current, &next.generation).await;
     // Whichever key no profile names; both calls keep one still in use.
     let unused = if replaced.is_ok() { &current } else { &next };
@@ -635,7 +635,7 @@ async fn apps(
 ) -> Result<Value, Fault> {
     guard::check(search)?;
     let profile = registry::profile(&state.pool, profile).await?;
-    let apps = client(&profile)?
+    let apps = client(&state.pool, &profile)?
         .apps(search, cursor)
         .await
         .map_err(stored)?;
@@ -647,7 +647,10 @@ async fn apps(
 /// keys of one project.
 async fn existing(state: &AppState, profile: &str, cursor: Option<&str>) -> Result<Value, Fault> {
     let profile = registry::profile(&state.pool, profile).await?;
-    let mut page = client(&profile)?.existing(cursor).await.map_err(stored)?;
+    let mut page = client(&state.pool, &profile)?
+        .existing(cursor)
+        .await
+        .map_err(stored)?;
     let (_, accounts) = registry::overview(&state.pool).await?;
     for candidate in &mut page.accounts {
         if accounts
@@ -665,7 +668,7 @@ async fn existing(state: &AppState, profile: &str, cursor: Option<&str>) -> Resu
 /// provider confirms for it now; returns the account's ID.
 async fn import(state: &AppState, device: i64, new: Import) -> Result<String, Fault> {
     let profile = registry::profile(&state.pool, &new.profile_id).await?;
-    let (connection, owner) = client(&profile)?
+    let (connection, owner) = client(&state.pool, &profile)?
         .import(
             &new.app,
             &new.id,
@@ -711,7 +714,10 @@ async fn start(
         None => None,
     };
     state.integrations.room()?;
-    let link = client(&profile)?.start(&app).await.map_err(stored)?;
+    let link = client(&state.pool, &profile)?
+        .start(&app)
+        .await
+        .map_err(stored)?;
     let mut random = [0_u8; ATTEMPT_BYTES];
     getrandom::fill(&mut random).map_err(|_| Fault::Unavailable)?;
     let attempt = hex::encode(random);
@@ -739,7 +745,9 @@ async fn poll(state: &AppState, device: i64, attempt: &str) -> Result<Value, Fau
         return Ok(progress("ready", Some(signed)));
     }
     let profile = registry::profile(&state.pool, &flow.profile).await?;
-    let connection = client(&profile)?.inspect(&flow.app, &flow.connection).await;
+    let connection = client(&state.pool, &profile)?
+        .inspect(&flow.app, &flow.connection)
+        .await;
     let signed = match connection {
         Ok(connection) if connection.status == "pending" => {
             return Ok(progress("pending", None));
@@ -793,7 +801,7 @@ async fn finish(
     }
     let (id, replaced) = attached?;
     let old_connection_kept = match replaced {
-        Some(target) => !discarded(&target).await,
+        Some(target) => !discarded(&state.pool, &target).await,
         None => false,
     };
     Ok(json!({"id": id, "old_connection_kept": old_connection_kept}))
@@ -808,7 +816,10 @@ async fn unchanged(
     signed: &Signed,
 ) -> Result<Option<Profile>, Fault> {
     let profile = registry::profile(&state.pool, &flow.profile).await?;
-    let connection = match client(&profile)?.inspect(&flow.app, &flow.connection).await {
+    let connection = match client(&state.pool, &profile)?
+        .inspect(&flow.app, &flow.connection)
+        .await
+    {
         Ok(connection) => connection,
         Err(Fault::Invalid) => return Ok(None),
         Err(fault) => return Err(stored(fault)),
@@ -870,9 +881,9 @@ async fn attach(
 /// Whether the provider deleted the connection of `replaced`, which its
 /// account no longer uses. The app's own grant is not revoked: the new
 /// connection of the same identity may rest on it.
-async fn discarded(replaced: &Target) -> bool {
+async fn discarded(pool: &sqlx::PgPool, replaced: &Target) -> bool {
     let discard = async {
-        client(&replaced.profile)?
+        client(pool, &replaced.profile)?
             .discard(&replaced.account.connection_id)
             .await
     };
@@ -905,7 +916,7 @@ async fn disconnect(state: &AppState, device: i64, id: &str, revoke: bool) -> Re
         registry::disconnecting(pool, device, &target).await?;
         state.integrations.forget_account(id);
         state.events.notify();
-        let asked = match client(&target.profile) {
+        let asked = match client(pool, &target.profile) {
             Ok(client) => client
                 .disconnect(&target.account.connection_id)
                 .await

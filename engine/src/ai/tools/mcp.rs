@@ -452,15 +452,24 @@ async fn send(
         live(context, device, server, grant).await?;
         return Ok(result);
     }
+    let listed = transport::Listed::for_pool(context.pool);
     let token = store::access(context.pool, &server.id, &server.url, grant).await?;
     let Some(token) = token else {
         let authorize = live(context, device, server, grant);
-        return transport::request(&server.url, method, params, None, authorize).await;
+        return transport::exchange(&server.url, method, params, None, authorize, listed).await;
     };
     let bearer = Bearer::new(&token)?;
     live(context, device, server, grant).await?;
     let authorize = live(context, device, server, grant);
-    let outcome = transport::request(&server.url, method, params, Some(&bearer), authorize).await;
+    let outcome = transport::exchange(
+        &server.url,
+        method,
+        params,
+        Some(&bearer),
+        authorize,
+        listed,
+    )
+    .await;
     if bearer.rejected() {
         store::rejected(context.pool, &server.id, &server.url, &token).await?;
     }

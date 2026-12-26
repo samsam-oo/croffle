@@ -1476,7 +1476,8 @@ async fn person_keys() {
 
     // What is stored for a profile is no key that a device could enter.
     let profile = registry::profile(engine.pool(), &acme).await;
-    let stored = vault::read(&profile.expect("the profile")).expect("the stored credential");
+    let stored =
+        vault::read(engine.pool(), &profile.expect("the profile")).expect("the stored credential");
     let add = personal("Copy", &stored, None);
     for op in [add, replace(&acme, &stored), replace(&developer, &stored)] {
         assert_eq!(engine.refused(op).await, 400);
@@ -1717,16 +1718,49 @@ async fn generated() {
     assert!(generated_key(&home()).is_some());
     engine.assert_secret_free(&home(), &KEYS, &[]).await;
 
-    // An account whose sealed key is lost fails closed and stays connected.
     let sealed = files(&home().join("integrations"));
     assert_eq!(sealed.len(), 1);
-    std::fs::remove_file(&sealed[0].0).expect("lose the sealed key");
+    let owner = registry::profile(&engine.state.pool, &profile)
+        .await
+        .expect("profile");
+    let original = Path::new(&sealed[0].0);
+    isolated_vaults(&engine.state.pool, &owner, original);
+
+    // An account whose sealed key is lost fails closed and stays connected.
+    std::fs::remove_file(original).expect("lose the sealed key");
     let before = engine.composio.requests();
     let refused = engine.ask(assistant, &request).await;
     assert_eq!(refused, Err(Fault::Unavailable));
     assert_eq!(engine.account(&gmail.id).await["status"], CONNECTED);
     assert_eq!(engine.composio.requests(), before);
     engine.finish().await;
+}
+
+/// Even identical provider, profile and generation IDs cannot cause a
+/// cross-workspace overwrite or make a misplaced sealed file readable.
+fn isolated_vaults(primary: &sqlx::PgPool, profile: &Profile, original: &Path) {
+    let [(one, first), (two, second)] = ['1', '2'].map(|digit| {
+        let id = digit.to_string().repeat(32);
+        let name = format!("croffle_user_{id}");
+        let options = primary.connect_options().as_ref().clone().database(&name);
+        let file = home()
+            .join(format!("user-{id}"))
+            .join(vault::DIR)
+            .join(&profile.generation);
+        (crate::db::connect_lazy(options), file)
+    });
+    vault::write(&one, profile, ACME_KEY).expect("seal for one");
+    vault::write(&two, profile, NEW_HOME_KEY).expect("seal for two");
+    assert!(vault::read(primary, profile).expect("primary").as_str() == HOME_KEY);
+    assert!(vault::read(&one, profile).expect("one").as_str() == ACME_KEY);
+    assert!(vault::read(&two, profile).expect("two").as_str() == NEW_HOME_KEY);
+    for misplaced in [original, first.as_path()] {
+        std::fs::copy(misplaced, &second).expect("misplace a sealed file");
+        assert!(matches!(
+            vault::read(&two, profile),
+            Err(Fault::Unavailable)
+        ));
+    }
 }
 
 #[tokio::test]

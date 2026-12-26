@@ -41,11 +41,18 @@ static LISTED: LazyLock<Listed> =
 /// The operator's exact endpoint list. Entries that are not a well-formed
 /// endpoint URL (see [`check`]) are dropped; they could never match.
 #[derive(Default)]
-pub(super) struct Listed(Vec<Url>);
+pub(crate) struct Listed(Vec<Url>);
 
 impl Listed {
-    pub(super) fn from_env() -> &'static Self {
-        &LISTED
+    /// A private endpoint the operator allowed for the original workspace
+    /// can itself convey authority, even with no OAuth credential.
+    pub(crate) fn for_pool(pool: &sqlx::PgPool) -> &'static Self {
+        static PUBLIC_ONLY: Listed = Listed(Vec::new());
+        if crate::accounts::member_id(pool).is_some() {
+            &PUBLIC_ONLY
+        } else {
+            &LISTED
+        }
     }
 
     pub(super) fn parse(text: &str) -> Self {

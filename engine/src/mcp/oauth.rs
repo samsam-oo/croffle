@@ -107,7 +107,9 @@ use subtle::ConstantTimeEq as _;
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
+use super::transport::Listed;
 use super::{KEY, parsed};
+use crate::accounts::routing;
 use crate::api::{device, read_json_within, respond};
 use crate::http::{self, AppState, MAX_MCP_OAUTH_BYTES};
 use crate::ingress::ClientAddr;
@@ -142,7 +144,7 @@ pub(crate) const OUTCOME_LIFETIME: Duration = Duration::from_secs(600);
 pub(crate) const MAX_FLOWS: usize = 2 * settings::MAX_MCP_SERVERS;
 /// Name prefix of the flow cookie; the server ID follows.
 const COOKIE_PREFIX: &str = "croffle_mcp_oauth_";
-/// Random bytes of a state and of a cookie value.
+/// Bytes of a routed state and of a random cookie value.
 const SECRET_BYTES: usize = 32;
 
 const CONNECTED_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
@@ -493,19 +495,34 @@ pub(crate) async fn post_with_completion(
 
 /// `GET /api/mcp/oauth/callback`.
 pub(crate) async fn callback(State(state): State<AppState>, request: Request) -> Response {
-    let headers = request.headers();
-    let accepted = request
-        .extensions()
+    let (parts, _) = request.into_parts();
+    let headers = &parts.headers;
+    let Some(client) = parts
+        .extensions
         .get::<ClientAddr>()
         .filter(|client| http::same_origin(headers, client))
-        .and_then(|client| {
-            let callback = Callback::Browser(callback_url(headers, client)?);
-            let accepted = accept(&state.oauth, headers, &callback, request.uri().query()?)?;
-            Some((accepted, client.https()))
-        });
-    let Some(((hash, claimed, answer), secure)) = accepted else {
+    else {
         return redirect(FAILED_PATH, None);
     };
+    let (Some(url), Some(query)) = (callback_url(headers, client), parts.uri.query()) else {
+        return redirect(FAILED_PATH, None);
+    };
+    let Some(route) = callback_route(query) else {
+        return redirect(FAILED_PATH, None);
+    };
+    let Ok(member) = routing::by_route(&state, &route).await else {
+        return redirect(FAILED_PATH, None);
+    };
+    let state = member.unwrap_or(state);
+    if state.auth.active().await.is_err() {
+        return redirect(FAILED_PATH, None);
+    }
+    let Some((hash, claimed, answer)) =
+        accept(&state.oauth, headers, &Callback::Browser(url), query)
+    else {
+        return redirect(FAILED_PATH, None);
+    };
+    let secure = client.https();
     let clear = expired_cookie(&claimed.server, secure);
     // The exchange runs on its own task, so a dropped request never leaves
     // a claimed flow half done.
@@ -513,6 +530,22 @@ pub(crate) async fn callback(State(state): State<AppState>, request: Request) ->
         .await
         .unwrap_or(false);
     redirect(if ok { CONNECTED_PATH } else { FAILED_PATH }, Some(&clear))
+}
+
+/// A browser has no device bearer on the return trip. Use only the route
+/// from `state`; `accept` still requires the full one-time state, cookie,
+/// issuer and callback URL to match, and rejects duplicate parameters.
+fn callback_route(query: &str) -> Option<[u8; routing::ROUTE_BYTES]> {
+    let (_, encoded) =
+        url::form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == "state")?;
+    let mut bytes = Zeroizing::new([0_u8; SECRET_BYTES]);
+    let len = URL_SAFE_NO_PAD
+        .decode_slice(encoded.as_bytes(), &mut bytes[..])
+        .ok()?;
+    if len != SECRET_BYTES {
+        return None;
+    }
+    bytes[..routing::ROUTE_BYTES].try_into().ok()
 }
 
 /// `POST /api/mcp/oauth/callback`.
@@ -608,10 +641,12 @@ async fn start(
         return Err(Fault::Unavailable);
     }
     let callback = callback.ok_or(Fault::Forbidden)?;
-    let secret = Zeroizing::new(random()?);
+    let bytes = Zeroizing::new(state.auth.credential().await?);
+    let secret = Zeroizing::new(URL_SAFE_NO_PAD.encode(&bytes[..]));
     let value = random()?;
+    let listed = Listed::for_pool(&state.pool);
     let (pending, authorize) =
-        provider::start(&url, &callback.url(), &secret, client_id, scope).await?;
+        provider::start(&url, &callback.url(), &secret, client_id, scope, listed).await?;
     let hash = digest(secret.as_bytes());
     let mut tx = state.pool.begin().await?;
     settings::lock_mcp(&mut tx).await?;
@@ -813,7 +848,8 @@ async fn save(
                     return Ok(None);
                 }
             }
-            match provider::exchange(&claimed.pending, &code).await {
+            let listed = Listed::for_pool(&state.pool);
+            match provider::exchange(&claimed.pending, &code, listed).await {
                 Ok(grant) => Some(grant),
                 Err(fault) => {
                     tracing::warn!(error = fault.code(), "MCP OAuth code exchange failed");
@@ -823,6 +859,7 @@ async fn save(
         }
         Answer::Refused => None,
     };
+    state.auth.active().await?;
     let mut tx = state.pool.begin().await?;
     settings::lock_mcp(&mut tx).await?;
     let current =
@@ -854,7 +891,8 @@ async fn save(
         tx.commit().await?;
         return Ok(None);
     };
-    let installed = store::save(&mut tx, &claimed.server, &claimed.url, &grant).await?;
+    let installed =
+        store::save(&state.pool, &mut tx, &claimed.server, &claimed.url, &grant).await?;
     if let Err(fault) = events::append_in(&mut tx, claimed.device, changed()).await {
         // Not while this transaction holds its locks and connection.
         drop(tx);

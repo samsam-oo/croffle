@@ -558,6 +558,12 @@ impl Run {
     /// Records a signed-in result as the login's success, announcing a
     /// changed default provider.
     async fn record(&self, label: Option<&str>) -> Phase {
+        // The CLI can exit before the next recheck, and the final probe
+        // can outlive a suspension or device revocation.
+        if let Err(fault) = self.auth.check(self.device, Kind::Device).await {
+            self.log(fault);
+            return Phase::Failed;
+        }
         match data::login_succeeded(&self.pool, self.device, self.bot, &self.profile, label).await {
             Ok(switched) => {
                 if switched {

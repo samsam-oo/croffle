@@ -53,20 +53,27 @@ const SALT: &[u8] = b"croffle.engine.secrets.v2";
 pub(crate) const CHANNEL_DOMAIN: &[u8] = b"croffle.channels.secrets.v1";
 /// The domain from which guest engines derive room credentials.
 pub(crate) const PEOPLE_DOMAIN: &[u8] = b"croffle.people.guest.v1";
+/// Member workspaces have their own root under the immutable account ID.
+const MEMBERS_DOMAIN: &[u8] = b"croffle.local.workspaces.v1";
 /// The domain of every purpose that has a key.
-const DOMAINS: [&[u8]; 6] = [
+const DOMAINS: [&[u8]; 7] = [
     mcp::oauth::store::DOMAIN,
     integrations::vault::DOMAIN,
     CHANNEL_DOMAIN,
     notifications::DOMAIN,
     notifications::VAPID_DOMAIN,
     PEOPLE_DOMAIN,
+    MEMBERS_DOMAIN,
 ];
 
 type Key = Zeroizing<[u8; KEY_BYTES]>;
 
-/// The derived keys, in the order of [`DOMAINS`].
-static KEYS: OnceCell<[Key; DOMAINS.len()]> = OnceCell::const_new();
+struct Keys {
+    home: PathBuf,
+    derived: [Key; DOMAINS.len()],
+}
+
+static KEYS: OnceCell<Keys> = OnceCell::const_new();
 
 /// Loads or generates the root key, re-seals files of earlier versions, and
 /// publishes the derived keys. Call it after the database migrations and
@@ -87,15 +94,27 @@ pub async fn initialize(pool: &PgPool) -> Result<(), Fault> {
             );
             return Err(fault);
         }
-        let [grants, integrations, channels, notifications, vapid, people] = DOMAINS;
-        Ok([
-            derive(&root, grants)?,
-            derive(&root, integrations)?,
-            derive(&root, channels)?,
-            derive(&root, notifications)?,
-            derive(&root, vapid)?,
-            derive(&root, people)?,
-        ])
+        let [
+            grants,
+            integrations,
+            channels,
+            notifications,
+            vapid,
+            people,
+            members,
+        ] = DOMAINS;
+        Ok(Keys {
+            home,
+            derived: [
+                derive(&root, grants)?,
+                derive(&root, integrations)?,
+                derive(&root, channels)?,
+                derive(&root, notifications)?,
+                derive(&root, vapid)?,
+                derive(&root, people)?,
+                derive(&root, members)?,
+            ],
+        })
     })
     .await?;
     Ok(())
@@ -104,7 +123,31 @@ pub async fn initialize(pool: &PgPool) -> Result<(), Fault> {
 /// The key of the purpose `domain`; `None` until [`initialize`] succeeded.
 pub(crate) fn key(domain: &[u8]) -> Option<&'static [u8; KEY_BYTES]> {
     let index = DOMAINS.iter().position(|known| *known == domain)?;
-    KEYS.get().map(|keys| &*keys[index])
+    KEYS.get().map(|keys| &*keys.derived[index])
+}
+
+pub(crate) fn home() -> Option<&'static Path> {
+    KEYS.get().map(|keys| keys.home.as_path())
+}
+
+/// Only the server-selected database supplies the account ID. The original
+/// workspace never changes paths or keys, including after ownership transfer.
+pub(crate) fn member_root(id: &str) -> Result<Key, Fault> {
+    derive(
+        key(MEMBERS_DOMAIN).ok_or(Fault::Unavailable)?,
+        id.as_bytes(),
+    )
+}
+
+/// Validate each additional database's sealed files before the workspace
+/// starts. In-process test states without engine keys cannot use vaults.
+pub(crate) async fn check_member(pool: &PgPool) -> Result<(), Fault> {
+    let Some(home) = home() else {
+        return Ok(());
+    };
+    let id = crate::accounts::member_id(pool).ok_or(Fault::Invalid)?;
+    let root = member_root(&id)?;
+    migration::migrate(pool, &root, &ai::member_home(home, &id)?).await
 }
 
 /// The key of the purpose `domain` under `root`.
@@ -190,13 +233,15 @@ async fn load(
     stored(home, sealed).map_err(Problem::report)
 }
 
-/// Whether the database names any sealed file.
+/// The presence of another workspace precludes generating a replacement
+/// key: its sealed files are recorded in a different database.
 async fn sealed(pool: &PgPool) -> Result<bool, Fault> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.mcp_oauth_grants) \
          OR EXISTS (SELECT 1 FROM croffle.integration_profiles) \
          OR EXISTS (SELECT 1 FROM croffle.channel_connections) \
-         OR EXISTS (SELECT 1 FROM croffle.notifications)",
+         OR EXISTS (SELECT 1 FROM croffle.notifications) \
+         OR EXISTS (SELECT 1 FROM croffle.users WHERE NOT is_primary)",
     )
     .fetch_one(pool)
     .await?)

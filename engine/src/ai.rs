@@ -479,14 +479,31 @@ impl Ai {
     /// created until an account is used. CLIs are looked up in the
     /// process's `PATH` (absolute entries only).
     pub fn new(root: PathBuf) -> Self {
+        Self::from_settings(Settings {
+            root,
+            path: std::env::var_os("PATH"),
+            bins: None,
+            idle: IDLE,
+            max: MAX,
+        })
+    }
+
+    /// Inherit the installed CLIs, not the primary workspace's logins,
+    /// model catalog, account locks, or helper slots. Account numbers repeat.
+    pub(crate) fn for_member(&self, id: &str) -> Result<Self, Fault> {
+        let settings = &self.settings;
+        Ok(Self::from_settings(Settings {
+            root: member_home(&settings.root, id)?,
+            path: settings.path.clone(),
+            bins: settings.bins.clone(),
+            idle: settings.idle,
+            max: settings.max,
+        }))
+    }
+
+    fn from_settings(settings: Settings) -> Self {
         Self {
-            settings: Arc::new(Settings {
-                root,
-                path: std::env::var_os("PATH"),
-                bins: None,
-                idle: IDLE,
-                max: MAX,
-            }),
+            settings: Arc::new(settings),
             locks: Locks::default(),
             signing: Signing::default(),
             catalog: catalog::Catalog::default(),
@@ -905,19 +922,7 @@ impl Ai {
             return Err(Fault::Invalid);
         }
         let root = &self.settings.root;
-        if !root.is_absolute() {
-            return Err(Fault::Invalid);
-        }
-        match fs::symlink_metadata(root) {
-            Err(err) if err.kind() == ErrorKind::NotFound => DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(root)
-                .map_err(|_| Fault::Unavailable)?,
-            Err(_) => return Err(Fault::Unavailable),
-            Ok(_) => {}
-        }
-        owner_only(root)?;
+        ensure_root(root)?;
         let home = root.join(dir);
         private_dir(&home)?;
         Ok(home)
@@ -1716,6 +1721,34 @@ fn valid_dir_name(dir: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Never a primary CLI's profile (bare hex) or one of its vaults. Check
+/// both directory components before any member can read, erase or sweep.
+pub(crate) fn member_home(root: &Path, id: &str) -> Result<PathBuf, Fault> {
+    if !valid_dir_name(id) {
+        return Err(Fault::Invalid);
+    }
+    ensure_root(root)?;
+    let home = root.join(format!("user-{id}"));
+    private_dir(&home)?;
+    Ok(home)
+}
+
+pub(crate) fn ensure_root(root: &Path) -> Result<(), Fault> {
+    if !root.is_absolute() {
+        return Err(Fault::Invalid);
+    }
+    match fs::symlink_metadata(root) {
+        Err(err) if err.kind() == ErrorKind::NotFound => DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(root)
+            .map_err(|_| Fault::Unavailable)?,
+        Err(_) => return Err(Fault::Unavailable),
+        Ok(_) => {}
+    }
+    owner_only(root)
+}
+
 /// Creates `dir` as `0700` if missing, then checks it.
 pub(crate) fn private_dir(dir: &Path) -> Result<(), Fault> {
     match DirBuilder::new().mode(0o700).create(dir) {
@@ -2328,6 +2361,25 @@ mod tests {
         assert_eq!(line, Ok(serde_json::json!({})));
         assert_eq!(tool, Ok("done".to_owned().into()));
         assert!(!turn.stalled() && turn.acted());
+    }
+
+    #[test]
+    fn members_have_distinct_profiles_and_independent_account_locks() {
+        let dir = tempfile::tempdir().expect("test directory");
+        let owner = Ai::new(dir.path().join("ai"));
+        let member = owner.for_member(&"a".repeat(32)).expect("member");
+        let other = owner.for_member(&"b".repeat(32)).expect("other member");
+        let name = "a".repeat(32);
+        let profile = member.profile_dir(&name).expect("profile");
+        fs::write(profile.join("login"), b"only here").expect("write");
+        for ai in [&owner, &other] {
+            let path = ai.profile_dir(&name).expect("independent profile");
+            assert!(!path.join("login").exists());
+        }
+        let _locked = member.exclusive(1).expect("member");
+        assert!(owner.exclusive(1).is_ok());
+        assert!(other.exclusive(1).is_ok());
+        assert!(matches!(owner.for_member("../"), Err(Fault::Invalid)));
     }
 
     #[tokio::test]

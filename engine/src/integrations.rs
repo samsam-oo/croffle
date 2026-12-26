@@ -101,8 +101,8 @@ impl Account {
 /// whenever that cannot be used, also when what was sealed is not what this
 /// kind of profile holds: as in [`vault::read`], that says nothing about
 /// the profile's accounts.
-pub(crate) fn client(profile: &Profile) -> Result<Client, Fault> {
-    Client::new(profile, vault::read(profile)?).map_err(|_| Fault::Unavailable)
+pub(crate) fn client(pool: &sqlx::PgPool, profile: &Profile) -> Result<Client, Fault> {
+    Client::new(profile, vault::read(pool, profile)?).map_err(|_| Fault::Unavailable)
 }
 
 /// An account with the profile it is reached through.

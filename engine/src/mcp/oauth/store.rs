@@ -45,11 +45,10 @@
 //! they are older than [`ORPHAN_AGE`].
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, DirBuilder, File, Permissions};
+use std::fs::{self, File, Permissions};
 use std::io::{self, ErrorKind, Read as _, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
@@ -60,6 +59,7 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use super::provider::{self, Grant};
+use crate::mcp::transport::Listed;
 use crate::{Fault, ai, secrets};
 
 /// Directory of the grant files inside the AI home; never a profile name
@@ -98,7 +98,7 @@ pub(crate) struct Installed {
 /// Whether OAuth sign-in can be used: the engine's keys are set up and it
 /// has a usable AI home.
 pub(crate) fn enabled() -> bool {
-    vault().is_some()
+    secrets::key(DOMAIN).is_some()
 }
 
 /// Installs `grant` as the grant of server `id` at `url`, under a new
@@ -106,12 +106,13 @@ pub(crate) fn enabled() -> bool {
 /// refresh in flight. The superseded generation's file stays until
 /// [`discard`]; on error no new file is left behind.
 pub(crate) async fn save(
+    pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
     id: &str,
     url: &str,
     grant: &Grant,
 ) -> Result<Installed, Fault> {
-    let vault = vault().ok_or(Fault::Unavailable)?;
+    let vault = vault(pool)?;
     let generation = new_generation()?;
     vault.write(id, url, &generation, grant)?;
     let installed = install(tx, id, &generation).await;
@@ -190,7 +191,7 @@ pub(crate) async fn remove(
 /// transaction that may have stopped naming it ended, however it ended.
 /// Best effort: a file it cannot decide on is kept for the sweep.
 pub(crate) async fn discard(pool: &PgPool, generation: &str) {
-    let Some(vault) = vault() else {
+    let Ok(vault) = vault(pool) else {
         return;
     };
     if !valid_generation(generation) {
@@ -220,7 +221,7 @@ pub(crate) async fn statuses(pool: &PgPool) -> Result<HashMap<String, &'static s
         statuses.insert(id, status_name(&status)?);
         referenced.insert(generation);
     }
-    if let Some(vault) = vault() {
+    if let Ok(vault) = vault(pool) {
         vault.sweep(&referenced);
     }
     Ok(statuses)
@@ -264,7 +265,7 @@ pub(crate) async fn access(
         };
     };
     usable(&generation, &status, expected)?;
-    let vault = vault().ok_or(Fault::Unavailable)?;
+    let vault = vault(pool)?;
     let Stored::Found(mut grant) = vault.read::<Grant>(id, url, &generation)? else {
         reconnect(pool, id, &generation).await?;
         return Err(Fault::Unauthorized);
@@ -273,7 +274,7 @@ pub(crate) async fn access(
         return Ok(Some(token_of(&mut grant)));
     }
     drop(grant);
-    renew(pool, vault, id, url, &generation).await.map(Some)
+    renew(pool, &vault, id, url, &generation).await.map(Some)
 }
 
 /// Refreshes grant `generation` of server `id` unless a concurrent caller
@@ -321,7 +322,7 @@ async fn renew(
         tx.commit().await?;
         return Err(Fault::Unauthorized);
     }
-    match provider::refresh(&grant).await {
+    match provider::refresh(&grant, Listed::for_pool(pool)).await {
         Ok(mut fresh) => {
             // Removed or signed in again meanwhile: the result is dropped.
             let Some((current, status)) = locked(&mut tx, id).await? else {
@@ -348,7 +349,7 @@ async fn renew(
 /// [`access`] refreshes or asks to reconnect. Any other token is ignored:
 /// the grant was refreshed or replaced meanwhile.
 pub(crate) async fn rejected(pool: &PgPool, id: &str, url: &str, token: &str) -> Result<(), Fault> {
-    let vault = vault().ok_or(Fault::Unavailable)?;
+    let vault = vault(pool)?;
     let mut tx = pool.begin().await?;
     let Some((generation, status)) = locked(&mut tx, id).await? else {
         return Ok(());
@@ -455,15 +456,8 @@ fn valid_generation(generation: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The vault of the grant files, set up once per process; its absence
-/// before the engine's keys are set up is not remembered.
-fn vault() -> Option<&'static Vault> {
-    static VAULT: OnceLock<Vault> = OnceLock::new();
-    if let Some(vault) = VAULT.get() {
-        return Some(vault);
-    }
-    let vault = Vault::from_env(DIR, DOMAIN)?;
-    Some(VAULT.get_or_init(|| vault))
+fn vault(pool: &PgPool) -> Result<Vault, Fault> {
+    Vault::for_pool(pool, DIR, DOMAIN)
 }
 
 /// A sealed file read by [`Vault::read`].
@@ -487,13 +481,21 @@ pub(crate) struct Vault {
 }
 
 impl Vault {
-    /// The vault `dir` in the engine's AI home under the key derived for
-    /// `domain`; `None` before the engine's keys are set up or without a
-    /// usable home.
-    pub(crate) fn from_env(dir: &'static str, domain: &'static [u8]) -> Option<Self> {
-        Some(Self {
-            cipher: Cipher::new(secrets::key(domain)?).ok()?,
-            home: ai::root_from(|name| std::env::var_os(name)).ok()?,
+    /// Every read, write and orphan sweep must use the workspace that
+    /// owns the referencing rows, not a process-wide directory.
+    pub(crate) fn for_pool(
+        pool: &PgPool,
+        dir: &'static str,
+        domain: &'static [u8],
+    ) -> Result<Self, Fault> {
+        let home = secrets::home().ok_or(Fault::Unavailable)?;
+        if let Some(id) = crate::accounts::member_id(pool) {
+            let root = secrets::member_root(&id)?;
+            return Self::new(&root, ai::member_home(home, &id)?, dir, domain);
+        }
+        Ok(Self {
+            cipher: Cipher::new(secrets::key(domain).ok_or(Fault::Unavailable)?)?,
+            home: home.to_path_buf(),
             dir,
             domain,
         })
@@ -557,19 +559,7 @@ impl Vault {
     /// The vault's directory, created `0700` like the AI home if missing;
     /// both must be real directories closed to group and others.
     fn dir(&self) -> Result<PathBuf, Fault> {
-        if !self.home.is_absolute() {
-            return Err(Fault::Unavailable);
-        }
-        match fs::symlink_metadata(&self.home) {
-            Err(err) if err.kind() == ErrorKind::NotFound => DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&self.home)
-                .map_err(|_| Fault::Unavailable)?,
-            Err(_) => return Err(Fault::Unavailable),
-            Ok(_) => {}
-        }
-        ai::owner_only(&self.home)?;
+        ai::ensure_root(&self.home)?;
         let dir = self.home.join(self.dir);
         ai::private_dir(&dir)?;
         Ok(dir)
@@ -620,7 +610,11 @@ impl Vault {
         if !valid_generation(generation) {
             return;
         }
-        match fs::remove_file(self.home.join(self.dir).join(generation)) {
+        let dir = self.home.join(self.dir);
+        if ai::owner_only(&self.home).is_err() || ai::owner_only(&dir).is_err() {
+            return;
+        }
+        match fs::remove_file(dir.join(generation)) {
             Ok(()) => {}
             Err(err) if err.kind() == ErrorKind::NotFound => {}
             Err(_) => tracing::warn!(dir = self.dir, "a sealed file could not be deleted"),
@@ -632,6 +626,9 @@ impl Vault {
     /// change in progress).
     pub(crate) fn sweep(&self, referenced: &HashSet<String>) {
         let dir = self.home.join(self.dir);
+        if ai::owner_only(&self.home).is_err() || ai::owner_only(&dir).is_err() {
+            return;
+        }
         let Ok(entries) = fs::read_dir(&dir) else {
             return;
         };
@@ -791,7 +788,8 @@ impl Write for Count {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::MetadataExt;
+    use std::fs::DirBuilder;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
     use serde_json::{Value, json};
 
