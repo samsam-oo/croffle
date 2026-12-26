@@ -36,16 +36,11 @@ import {
   parseRouteId,
   useCleanAddress,
 } from "./features/shell/navigation";
-import { OfflineServer } from "./features/shell/OfflineServer";
 import { ThemeToggle } from "./features/shell/ThemeToggle";
 import { Workspace, useOpenChat } from "./features/shell/Workspace";
 import type { Theme } from "./features/theme/theme";
 import { useTheme } from "./features/theme/useTheme";
-import {
-  canChangeServer,
-  setupTakesPairingLink,
-  useServerReady,
-} from "./server";
+import { setupTakesPairingLink, useServerReady } from "./server";
 import { WindowDragStrip } from "./ui";
 
 /**
@@ -239,14 +234,7 @@ function Session({
           ai={ai}
           chat={chat}
           appBadge={notifications.appBadge}
-          prompt={
-            <>
-              {status === "offline" && canChangeServer() ? (
-                <OfflineServer />
-              ) : null}
-              <TelemetryNotice telemetry={telemetry} />
-            </>
-          }
+          prompt={<TelemetryNotice telemetry={telemetry} />}
           controls={(botId) => (
             <Controls
               engine={engine}

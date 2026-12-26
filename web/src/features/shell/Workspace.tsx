@@ -72,6 +72,7 @@ import {
   viewerPage,
 } from "./navigation";
 import { Notice } from "./Notice";
+import { OfflineServer } from "./OfflineServer";
 import { PaneColumns } from "./PaneColumns";
 
 /** Which pane a narrow screen shows; wide screens show both. */
@@ -982,6 +983,7 @@ export function Workspace({
   const content = (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <ConnectionStatus status={status} />
+      {status === "offline" && canChangeServer() ? <OfflineServer /> : null}
       {problem === null ? null : (
         <Problem tone={status === "offline" ? "warning" : "destructive"}>
           {problem}
