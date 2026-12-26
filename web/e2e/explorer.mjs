@@ -69,7 +69,7 @@
  * replies (the fake's `HOLD`), "Stop all replies" stops every reply of it
  * while another message to everyone, queued behind it, is still answered
  * by each. New chat from there is to croffle and Scout at once, both chosen
- * under To, which offers only bots, never that chat or a group of its bots;
+ * under To, which lists bots individually, never that chat or a saved group;
  * its first message makes another chat, on its own from the
  * first. Neither sees the other's messages, and renaming one ("Team
  * notes") leaves the other's name alone.
@@ -1561,19 +1561,26 @@ export async function checkChatExplorer(page, kit) {
   );
 
   // A draft opened from a chat with both bots is to both, its lead first.
-  // No group outlives its chat: To offers each bot to pick or take out and
-  // nothing else, also by search, and the draft makes another chat.
+  // No group outlives its chat: My bots offers each bot individually,
+  // also by search, and the draft makes another chat.
   await openDraft(page, "a draft after a chat with both bots", BOTH);
   const again = await openRecipients(page);
   await bothChosen(again);
   check(
-    (await again.getByRole("button").count()) === 4,
-    "To offers more than picking or taking out each of the two bots",
+    (await again
+      .getByRole("list", { name: "My bots" })
+      .getByRole("button")
+      .count()) === 4,
+    "My bots offers more than picking or taking out each of the two bots",
   );
   await none("groups under To", again.getByText("Groups", { exact: true }));
-  const botSearch = again.getByRole("searchbox", { name: "Search bots" });
+  const botSearch = again.getByRole("searchbox", {
+    name: "Search friends and bots",
+  });
   await botSearch.fill(groupTitle);
-  await visible(again.getByText("No matching bots", { exact: true }));
+  await visible(
+    again.getByText("No matching friends or bots", { exact: true }),
+  );
   await botSearch.fill("");
   await bothChosen(again);
   await page.keyboard.press("Escape");
@@ -1980,7 +1987,7 @@ export async function checkChatExplorer(page, kit) {
   );
   await sameBox(recipientsDialog, sheetBox, "opening the recipients sheet");
   const narrowBotSearch = narrowChoices.getByRole("searchbox", {
-    name: "Search bots",
+    name: "Search friends and bots",
     exact: true,
   });
   const searchBox = await boxOf(narrowBotSearch, "the bot search (narrow)");
@@ -1990,7 +1997,9 @@ export async function checkChatExplorer(page, kit) {
   );
   await sameBox(narrowBotSearch, searchBox, "searching for a bot on a phone");
   await narrowBotSearch.fill("no such bot");
-  await visible(narrowChoices.getByText("No matching bots", { exact: true }));
+  await visible(
+    narrowChoices.getByText("No matching friends or bots", { exact: true }),
+  );
   await sameBox(
     narrowBotSearch,
     searchBox,

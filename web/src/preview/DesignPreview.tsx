@@ -95,9 +95,11 @@ export function DesignPreviewApp() {
         ai={ai}
         chat={chat}
         prompt={null}
-        controls={(botId) => (
+        controls={(botId, api, notice) => (
           <Controls
             engine={engine}
+            people={api}
+            peopleNotice={notice}
             telemetry={telemetry}
             notifications={notifications}
             aiRevision={revision}

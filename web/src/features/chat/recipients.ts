@@ -50,6 +50,24 @@ export interface FriendRecipient {
   readonly label: string;
 }
 
+/** Keep revoked recipients removable without falling back to another audience. */
+export type Selection =
+  FriendRecipient | { readonly key: string; readonly friend: null };
+
+/** A friend's bot includes its owner. One slot per person, in pick order. */
+export function toggleFriend(
+  selected: readonly Selection[],
+  choice: FriendRecipient,
+): readonly Selection[] {
+  const current = selected.find(
+    ({ friend }) => friend?.id === choice.friend.id,
+  );
+  if (current === undefined) return [...selected, choice];
+  if (current.key === choice.key)
+    return selected.filter((item) => item !== current);
+  return selected.map((item) => (item === current ? choice : item));
+}
+
 export function friendRecipients(
   contacts: readonly Contact[],
 ): FriendRecipient[] {
