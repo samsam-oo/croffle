@@ -9,6 +9,37 @@ use super::*;
 /// What only the prompt of a lead answering a message naming nobody says.
 const LEAD: &str = "names nobody, so it comes to you as the lead of this group";
 
+impl Env {
+    /// Adds a Codex account signed in with `token`.
+    async fn codex_account(&self, token: &str) -> i64 {
+        let response = self
+            .post(
+                "/api/ai/accounts",
+                &json!({"provider": "codex", "label": "Codex"}),
+            )
+            .await;
+        assert_eq!(response.status, 201, "{response:?}");
+        let account = serde_json::from_str::<Value>(&response.body).expect("JSON")["id"]
+            .as_i64()
+            .expect("numeric account ID");
+        let dir: String = sqlx::query_scalar("SELECT dir FROM croffle.ai_accounts WHERE id = $1")
+            .bind(account)
+            .fetch_one(&self.pool)
+            .await
+            .expect("read account directory");
+        self.fakes.sign_in("codex", &dir, token);
+        account
+    }
+
+    /// The account of the one saved step of `bot`.
+    async fn saved_account(&self, bot: i64) -> i64 {
+        croffle_engine::ai::data::choices(&self.pool, bot)
+            .await
+            .expect("saved steps")[0]
+            .account_id
+    }
+}
+
 /// The `/room call` of `bots`.
 fn call(bots: &[i64]) -> String {
     let ids: Vec<String> = bots.iter().map(i64::to_string).collect();
@@ -195,6 +226,71 @@ async fn several_called_members_answer_as_one_batch() {
     let turns = env.say(room, "@Bea 일정 좀 봐줘").await;
     let user = user_cursor(&turns).to_string();
     assert_eq!(starts(&turns), [(bea, String::new()), (lead, user)]);
+    env.finish().await;
+}
+
+/// Every member answers on its own saved account and model, of another
+/// provider too, never on the caller's; a model choice for the message is
+/// refused and runs nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn called_members_answer_with_their_own_saved_models() {
+    let env = Env::start().await;
+    let lead = env.bot;
+    let (bea, _) = env.bot_with("Bea", TOKEN_B).await;
+    let (cy, _) = env.bot("Cy").await;
+    let codex = env.codex_account(TOKEN_A).await;
+    for (bot, provider, account, model) in [
+        (
+            lead,
+            "claude",
+            env.saved_account(lead).await,
+            "claude-fake-lead",
+        ),
+        (
+            bea,
+            "claude",
+            env.saved_account(bea).await,
+            "claude-fake-bea",
+        ),
+        (cy, "codex", codex, "gpt-fake-cy"),
+    ] {
+        env.post(
+            "/api/ai/settings",
+            &json!({"bot_id": bot, "steps": [
+                {"provider": provider, "account_id": account, "model": model}
+            ]}),
+        )
+        .await
+        .assert_json(200, r#"{"ok":true}"#);
+    }
+    let room = env.group(lead, &[lead, bea, cy], "Trio").await;
+    env.fakes.plan("claude", TOKEN_A, "deltas");
+    env.fakes
+        .deltas_for(TOKEN_A, &[&call(&[bea, cy]), "나는 일정부터 볼게."]);
+
+    let chosen = ModelOverride::new("claude", "claude-fake-once", Some("low"), false, None, None)
+        .expect("valid override");
+    let text = "다들 어떻게 생각해?";
+    let start = env.latest().await;
+    let refused = env
+        .chat
+        .send(env.device, room, text, Some(&chosen), &Channels::default())
+        .await;
+    assert_eq!(refused, Err(Fault::Invalid));
+    assert_eq!(env.latest().await, start, "nothing stored");
+
+    let turns = env.say(room, text).await;
+    let user = user_cursor(&turns).to_string();
+    assert_eq!(
+        starts(&turns),
+        [(lead, String::new()), (bea, user.clone()), (cy, user)]
+    );
+    assert_eq!(of_kind(&turns, "assistant").len(), 3, "{turns:?}");
+    assert_eq!(
+        env.fakes.tuning("claude"),
+        ["alpha claude-fake-lead - -", "bravo claude-fake-bea - -"]
+    );
+    assert_eq!(env.fakes.tuning("codex"), ["alpha gpt-fake-cy - -"]);
     env.finish().await;
 }
 

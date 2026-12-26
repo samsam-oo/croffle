@@ -530,6 +530,43 @@ async fn delegated_work_runs_in_parallel_and_reports_once() {
     env.finish().await;
 }
 
+/// A target that runs away with tool calls ends its job, which the source
+/// is told once, and nothing starts the brief again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_target_that_runs_away_ends_its_job() {
+    let env = Env::start().await;
+    let ((scout, scout_session), _) = crew(&env).await;
+    let delegate = json!({"op": "delegate", "jobs": [{"target": scout, "text": SCOUT_BRIEF}]});
+    let (_, _, answers) = approved(&env, "Ask Scout.", &[bots(&delegate)]).await;
+    let id = ok_json(&answers[0])["id"].as_i64().expect("handoff ID");
+
+    env.fakes.action("/run ls");
+    env.fakes.plan("codex", TOKEN_B, "loop");
+    env.fakes.plan("codex", TOKEN_A, "reply");
+    let mark = env.latest().await;
+    assert_eq!(env.pass().await, 1);
+    let events = events_in(&env, scout_session, mark).await;
+    let ending = events.last().expect("an ending");
+    let calls = events
+        .iter()
+        .filter(|event| event.kind == "ai_tool")
+        .count();
+    assert_eq!(calls, 4, "stop on the fourth offline call");
+    assert_eq!(
+        (ending.kind.as_str(), ending.text.as_str()),
+        ("ai_failed", "runaway")
+    );
+    env.fakes.assert_stopped("codex", "bravo").await;
+    assert_eq!(env.pass().await, 1, "only the report");
+    let (state, _, _, fault) = job(&env, id, scout).await;
+    assert_eq!(
+        (state.as_str(), fault.as_deref()),
+        ("failed", Some("runaway"))
+    );
+    assert_eq!(env.pass().await, 0);
+    env.finish().await;
+}
+
 /// A target that fails still ends its job. The report waits until every
 /// job has ended and the source chat is free, then names the failure with
 /// its fault code beside the other result. It quotes the request that

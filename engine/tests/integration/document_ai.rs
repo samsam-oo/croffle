@@ -9,11 +9,14 @@
 //! to MEMORY from successful turns only, never reading or writing USER, in
 //! a separate one-shot run that never touches a chat's provider session and
 //! falls back through the bot's ordered steps with their models. What the
-//! review accepts and where it files it is in [`capture`]. The fakes are in
-//! [`crate::fakes`]; no test runs a real CLI or uses a real credential.
+//! review accepts and where it files it is in [`capture`], and the guides
+//! built into the engine in [`guides`]. The fakes are in [`crate::fakes`];
+//! no test runs a real CLI or uses a real credential.
 
 mod capture;
+mod guides;
 mod learning;
+mod services;
 mod thread;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -439,6 +442,11 @@ fn entry(kind: &str, text: &str) -> (String, String) {
     (kind.to_owned(), text.to_owned())
 }
 
+/// The `ai_tool` entry of `op` on the memory of `scope`.
+fn memory(op: &str, scope: &str) -> (String, String) {
+    entry("ai_tool", &format!(r#"/memory {op} {{"scope":"{scope}"}}"#))
+}
+
 /// The kind of the event that ended a turn.
 fn ending(events: &[v1::Event]) -> &str {
     events
@@ -508,16 +516,17 @@ fn carries(prompt: &str, soul: &str, user: &str, memory: &str, text: &str) -> bo
     documents == Some(json!({"soul": soul, "user": user, "memory": memory}))
 }
 
-/// `/doc` calls of a turn read, search, and write only the turn's bot and
+/// `/doc` calls read, search, and write only the turn's bot and
 /// the engine's one USER profile: MEMORY, USER, and other documents change
 /// at once with a version check, while another bot's documents, a
 /// `bot_id`, unknown operations, renaming MEMORY, anything of USER but its
 /// content, and links to USER are refused, and search never finds USER.
-/// Only the operation name reaches the event log: as `/memory <op>` for a
-/// `read`, `edit`, or `link` of the bot's own SOUL or MEMORY or the shared
-/// USER by ID, as `/doc <op>` for everything else, another bot's SOUL and
-/// MEMORY and a document only titled `MEMORY` with a memory `role` in its
-/// metadata among them.
+/// Only the operation name reaches the event log: as `/memory <op>` with
+/// its scope for a `read`, `edit`, or `link` of the bot's own SOUL or MEMORY
+/// or the shared USER by ID, as `/doc <op>` for everything else, another
+/// bot's SOUL and MEMORY and a document only titled `MEMORY` with a memory
+/// `role` in its metadata among them. A success is logged only for a
+/// `/memory` call and `context`, as `ok`.
 #[tokio::test(flavor = "multi_thread")]
 async fn doc_calls_stay_within_the_bot_and_its_roles() {
     let env = Env::start("codex").await;
@@ -547,7 +556,7 @@ async fn doc_calls_stay_within_the_bot_and_its_roles() {
     let remembered = "The user deploys on Fridays.";
     let profile = "사용자의 이름은 민지이고 민지님으로 불리기를 원한다.";
     env.fakes.plan("codex", TOKEN_A, "tools");
-    env.fakes.actions(&[
+    let actions = [
         doc(json!({"op": "context"})),
         doc(
             json!({"op": "create", "title": "배포 런북", "content": body,
@@ -576,15 +585,25 @@ async fn doc_calls_stay_within_the_bot_and_its_roles() {
         doc(json!({"op": "edit", "id": lookalike, "version": 7, "content": "x"})),
         doc(json!({"op": "link", "id": lookalike, "version": 7, "target_id": memory})),
         doc(json!({"op": "read", "id": soul})),
-    ]);
+    ];
     let before = env.latest().await;
-    let turn = env.say(env.session, "organize my notes").await;
-    assert_eq!(ending(&turn), "assistant");
-    let started = turn
-        .iter()
-        .find(|event| event.kind == "ai_started")
-        .expect("turn started")
-        .cursor;
+    // Each part of the permission matrix fits in a normal reply, including
+    // the deliberate runs of invalid requests.
+    let mut started = Vec::new();
+    let mut log = Vec::new();
+    for (text, batch) in [
+        ("organize my notes", &actions[..7]),
+        ("check the memory history", &actions[7..12]),
+        ("update my profile", &actions[12..19]),
+        ("compare the other documents", &actions[19..]),
+    ] {
+        env.fakes.actions(batch);
+        let turn = env.say(env.session, text).await;
+        assert_eq!(ending(&turn), "assistant");
+        let start = turn.iter().find(|event| event.kind == "ai_started");
+        started.push(start.expect("turn started").cursor);
+        log.extend(tool_log(&turn));
+    }
     let answers = env.answers("codex");
     assert_eq!(answers.len(), 25, "{answers:?}");
 
@@ -723,32 +742,37 @@ async fn doc_calls_stay_within_the_bot_and_its_roles() {
     // Calls refused before they run leave no event; the rest log only
     // their operation, and a failure only its code.
     assert_eq!(
-        tool_log(&turn),
+        log,
         [
-            entry("ai_tool", "/doc context"),
+            entry("ai_tool", r#"/doc context {"scope":"context"}"#),
+            entry("result", "ok"),
             entry("ai_tool", "/doc create"),
             entry("ai_tool", "/doc search"),
-            entry("ai_tool", "/memory edit"),
-            entry("ai_tool", "/memory edit"),
+            self::memory("edit", "memory"),
+            entry("result", "ok"),
+            self::memory("edit", "memory"),
             entry("error", "conflict"),
             entry("ai_tool", "/doc read"),
             entry("error", "invalid"),
-            entry("ai_tool", "/memory link"),
+            self::memory("link", "memory"),
             entry("error", "invalid"),
-            entry("ai_tool", "/memory edit"),
+            self::memory("edit", "memory"),
             entry("error", "invalid"),
             entry("ai_tool", "/doc history"),
-            entry("ai_tool", "/memory read"),
-            entry("ai_tool", "/memory edit"),
-            entry("ai_tool", "/memory edit"),
+            self::memory("read", "memory"),
+            entry("result", "ok"),
+            self::memory("edit", "user"),
+            entry("result", "ok"),
+            self::memory("edit", "user"),
             entry("error", "invalid"),
-            entry("ai_tool", "/memory edit"),
+            self::memory("edit", "user"),
             entry("error", "invalid"),
-            entry("ai_tool", "/memory link"),
+            self::memory("link", "memory"),
             entry("error", "invalid"),
             entry("ai_tool", "/doc search"),
             entry("ai_tool", "/doc history"),
-            entry("ai_tool", "/memory read"),
+            self::memory("read", "user"),
+            entry("result", "ok"),
             entry("ai_tool", "/doc read"),
             entry("error", "invalid"),
             entry("ai_tool", "/doc edit"),
@@ -758,7 +782,8 @@ async fn doc_calls_stay_within_the_bot_and_its_roles() {
             entry("error", "conflict"),
             entry("ai_tool", "/doc link"),
             entry("error", "conflict"),
-            entry("ai_tool", "/memory read"),
+            self::memory("read", "soul"),
+            entry("result", "ok"),
         ]
     );
     let all = env.after(before).await;
@@ -774,14 +799,15 @@ async fn doc_calls_stay_within_the_bot_and_its_roles() {
         }
     }
 
-    // The writes are the turn's device's, attributed to the turn.
+    // Each write is attributed to its own turn and device.
     assert_eq!(
         env.document(memory).await,
         (env.bot, 2, "MEMORY".to_owned(), remembered.to_owned())
     );
-    assert_eq!(env.versions(memory).await, [(1, env.device, Some(started))]);
+    let version = |turn| [(1, env.device, Some(turn))];
+    assert_eq!(env.versions(memory).await, version(started[0]));
     assert_eq!(env.user().await, (user, 2, profile.to_owned()));
-    assert_eq!(env.versions(user).await, [(1, env.device, Some(started))]);
+    assert_eq!(env.versions(user).await, version(started[2]));
     assert_eq!(env.document(soul).await.1, 1);
     assert_eq!(env.document(lookalike).await.1, 1);
     for id in [other_soul, other_memory, foreign] {
@@ -947,9 +973,10 @@ async fn soul_changes_apply_in_auto_mode() {
     assert_eq!(
         tool_log(&session),
         [
-            entry("ai_tool", "/memory edit"),
+            memory("edit", "soul"),
             entry("error", "conflict"),
-            entry("ai_tool", "/memory edit"),
+            memory("edit", "soul"),
+            entry("result", "ok"),
         ]
     );
     assert!(

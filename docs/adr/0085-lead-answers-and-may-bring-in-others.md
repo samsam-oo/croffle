@@ -7,12 +7,18 @@
   [0075](0075-best-suited-member-answers-in-groups.md) too heavy and
   proposed (summarized from Korean) that the lead be called at once and
   answer, and that, depending on the situation, it can bring in other
-  members without writing a mention: a "shadow mention". Only that
-  direction, in place of the selection, is the owner's. Everything else
-  below (the `/room call` action, which turns may use it, when the
-  called bots start, what they and the caller receive, the guidance,
-  and how the app shows it) is drafted for this change and not approved
-  by the owner.
+  members without writing a mention: a "shadow mention". Later that day
+  the owner firmly directed (summarized from Korean) that a group chat
+  show no account and model choice, no effort control, and no Fast mode
+  button under the message field; that every bot in a group always
+  answer with its own saved default model; and that the message field
+  keep its place and the composer its height all the same. Only these
+  two directions, the first in place of the selection and the second in
+  item 10, are the owner's. Everything else below (the `/room call`
+  action, which turns may use it, when the called bots start, what they
+  and the caller receive, the guidance, how the app shows it, and in
+  item 10 the engine's refusal and what becomes of an earlier choice) is
+  drafted for this change and not approved by the owner.
 - Supersedes: [0075](0075-best-suited-member-answers-in-groups.md). Two
   things drafted with it are kept, as items 7 and 8 say: its guidance
   for short, natural replies, and where the app shows a steered message
@@ -37,10 +43,29 @@
   - [0065](0065-steering-a-running-reply.md) item 6, only as item 8
     below says; and
   - [0067](0067-natural-replies-and-quiet-memory-steps.md) item 6: a
-    successful call is one more quiet step.
+    successful call is one more quiet step; and
+  - by item 10, everything that gave a group chat a choice of account,
+    model, effort, or Fast mode: the group part of
+    [0040](0040-account-and-model-for-this-chat.md) and
+    [0029](0029-per-conversation-model-choice.md), which
+    [0063](0063-group-chat-bots-with-direct-chat-tools.md) item 4 had
+    brought back; that item 4 itself;
+    [0064](0064-several-group-members-answering-at-once.md) item 10, by
+    which a single addressed member kept the choice, and what item 11
+    says about the model picker;
+    [0074](0074-flat-chats-folders-and-a-helper-model.md) item 4, only
+    for a draft with several bots; and
+    [0092](0092-default-model-in-settings-and-for-a-new-bot.md) item 3,
+    only for group chats.
 
   Their texts are not rewritten beyond a note. Direct chats are
   unchanged.
+- Amended in part by:
+  [0137](0137-select-a-bots-default-model-in-chat.md) (proposed), only in
+  item 10: with an account signed in, the button that stays is "Select
+  model", which saves the addressed bot's default for all its chats, so
+  Settings is no longer the only place for it. A group still has no choice
+  of its own.
 - Builds on: [0037](0037-send-during-a-reply-and-paged-history.md) (one
   reply at a time per chat and the linked `ai_started`) and
   [0064](0064-several-group-members-answering-at-once.md) (a batch of
@@ -70,11 +95,10 @@ bot.
 1. **The lead answers at once (owner-directed).** A group message that
    starts with no mention goes to the lead, as in 0047 item 9 and 0064
    item 1, with no model run before it. The selection of 0075 is removed
-   with its prompts, limits, and app states. Storage, steering, the
-   account and model choice of a draft without a mention, and typed node
-   commands are those of 0047, 0063, 0064, and 0065 again: the draft is
-   to the lead and offers the lead's choice, and such a message steers
-   only the lead's running reply.
+   with its prompts, limits, and app states. Storage, steering, and
+   typed node commands are those of 0047, 0063, 0064, and 0065 again:
+   the draft is to the lead, and such a message steers only the lead's
+   running reply.
 2. **A call without a mention (owner-directed; mechanics drafted).** The
    agent's `croffle` tool gains `/room call <bot id> [<bot id>…]` and
    `/room call all`. It only names members; it takes no brief, reason,
@@ -143,6 +167,30 @@ bot.
    is added. The engine keeps a turn's calls while that turn runs and
    never derives them from stored events, so after an engine stop
    nobody is called.
+10. **No model choice in a group (owner-directed; mechanics drafted).**
+    Every bot in a group, whether it is the lead, mentioned alone or
+    with others, called, or asked, always answers with its own saved
+    default: its "Model order", fallbacks included, which is changed
+    only in Settings → Bot settings.
+    - Under the message field of a group chat there is no account and
+      model button, no "Effort for this chat", and no Fast mode button,
+      whoever the draft addresses, and no text in their place. The
+      composer stays as tall as in a direct chat, so the message field
+      does not move between the two. A new-chat draft with several bots
+      is the same, and adding a second bot drops a choice made for the
+      first.
+    - The button to Settings of
+      [0092](0092-default-model-in-settings-and-for-a-new-bot.md) item 2
+      stays: it is no model choice. In a group it stands there only while
+      the draft goes to one bot, the lead or a lone mention, and no
+      account answers that bot.
+    - The app sends no choice with a group message, also not one picked
+      in that chat before this change.
+    - The engine refuses a group message that carries a `ChatModel`,
+      whoever it addresses, with `invalid`, before anything is stored or
+      started. So no other client can make the choice either.
+
+    Direct chats keep the choice of 0040 unchanged.
 
 ## Alternatives considered
 
@@ -162,6 +210,10 @@ bot.
   be done once would have no clear owner.
 - **Called bots may call further.** Not chosen: it needs a limit on
   turns and cost, as in 0054.
+- **Keep the model choice for the lead or a bot mentioned alone**, as in
+  0063 and 0064: rejected by the owner.
+- **Say in place of the controls that each bot uses its own model.** Not
+  chosen: the owner wants the controls gone, not replaced.
 
 ## Consequences
 
@@ -186,6 +238,13 @@ bot.
   approval it can still decide which bots' tools act unattended.
 - One message can still start up to one turn per member, now also
   through `/room call all`, with that many times the cost.
+- Which model answers in a group is decided in Settings alone. Another
+  model, effort, or Fast mode for a group means changing the bot's
+  default, which applies to all its chats that make no choice of their
+  own.
+- An app from before this change that still sends a choice with a group
+  message gets `invalid` until it is reloaded or the choice is set back
+  to "Default".
 - Not verified with a signed-in Codex or Claude Code CLI: how well a
   model judges when to call, and whether called bots avoid repeating the
   caller, are unknown.

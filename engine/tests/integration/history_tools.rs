@@ -5,6 +5,8 @@
 //! prompts, whose replies answer no user message), and nothing at or after
 //! the current turn's message, queued messages included. Replies of group
 //! members running concurrently are paired by bot, never by session alone.
+//! Pictures count as part of their message, or as one of their own when an
+//! AI showed them, and only their number is answered.
 //! Long replies are read in pages on character boundaries, and malformed
 //! requests are `Invalid`.
 
@@ -111,6 +113,24 @@ impl Setup {
             .append(self.device, event)
             .await
             .expect("append event")
+            .cursor
+    }
+
+    /// Appends an event of `bot` in the current session that says it has
+    /// `images` pictures; answers its cursor.
+    async fn picture(&self, bot: i64, kind: &str, text: &str, images: u32) -> i64 {
+        let event = v1::Event {
+            kind: kind.to_owned(),
+            bot_id: bot,
+            session_id: self.session,
+            text: text.to_owned(),
+            image_count: images,
+            ..v1::Event::default()
+        };
+        self.events
+            .append(self.device, event)
+            .await
+            .expect("append pictures")
             .cursor
     }
 
@@ -325,6 +345,71 @@ async fn a_scheduled_reply_is_not_an_answer_to_the_last_user() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn messages_with_pictures_tell_how_many_they_have() {
+    let mut setup = Setup::start().await;
+    let bot = setup.bot;
+    // Pictures alone, answered with a gallery between two parts of a reply.
+    let sent = setup.picture(bot, "user", "", 2).await;
+    setup.add("ai_started", "").await;
+    let part = setup.add("assistant_part", "Here is ").await;
+    let shown = setup.picture(bot, "assistant_images", "A harbor", 3).await;
+    let reply = setup.add("assistant", "the harbor.").await;
+    // An answer of pictures alone, in a turn that failed later.
+    let asked = setup.add("user", "another harbor").await;
+    setup.add("ai_started", "").await;
+    let bare = setup.picture(bot, "assistant_images", "", 1).await;
+    setup.add("ai_failed", "unavailable").await;
+    setup.add("user", "now").await;
+    setup.run("").await;
+    let own = setup
+        .picture(bot, "assistant_images", "harbor now", 1)
+        .await;
+
+    let found = setup.search(json!({"op": "search", "q": "harbor"})).await;
+    assert_eq!(
+        hits(&found),
+        [user(asked), assistant(reply), assistant(shown)]
+    );
+    let gallery = json!({
+        "id": shown, "role": "assistant", "reply_to": sent, "images": 3,
+        "bytes": 8, "snippet": "A harbor",
+    });
+    assert_eq!(found["results"][2], gallery);
+    for text in &found["results"].as_array().expect("results")[..2] {
+        assert!(text.get("images").is_none(), "{text}");
+    }
+
+    let around = json!({"op": "read", "id": part, "before": 5, "after": 5});
+    let read = setup.search(around).await;
+    let message = &read["message"];
+    assert_eq!(
+        (&message["id"], &message["text"]),
+        (&json!(reply), &json!("Here is the harbor."))
+    );
+    assert!(message.get("images").is_none(), "{message}");
+    assert_eq!(ids(&read["before"]), [sent, shown]);
+    let first = json!({"id": sent, "role": "user", "images": 2, "bytes": 0, "preview": ""});
+    assert_eq!(read["before"][0], first);
+    assert_eq!(ids(&read["after"]), [asked, bare]);
+    let last = json!({
+        "id": bare, "role": "assistant", "reply_to": asked, "images": 1, "bytes": 0,
+        "preview": "",
+    });
+    assert_eq!(read["after"][1], last);
+
+    let read = setup.search(json!({"op": "read", "id": sent})).await;
+    let message = json!({
+        "id": sent, "role": "user", "images": 2, "text": "", "offset": 0, "bytes": 0,
+        "next": null,
+    });
+    assert_eq!(read["message"], message);
+    // What the current turn shows is no earlier message.
+    let read = setup.call(json!({"op": "read", "id": own})).await;
+    assert_eq!(read, Err(Fault::Invalid));
+    setup.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn split_replies_are_joined_and_read_in_pages() {
     let mut setup = Setup::start().await;
     let head = format!("{}KEYW", "가".repeat(5000));
@@ -422,6 +507,10 @@ async fn concurrent_group_replies_are_paired_by_bot() {
     setup.say(second, "ai_started", &asked.to_string()).await;
     setup.say(second, "ai_delta", "bravo stream").await;
     let bravo_part = setup.say(second, "assistant_part", "BRAVO 앞부분 ").await;
+    // Shown by the second member while the lead's reply was under way too.
+    let bravo_shown = setup
+        .picture(second, "assistant_images", "delta 사진", 2)
+        .await;
     let bravo = setup.say(second, "assistant", "bravo 끝").await;
     let alpha_part = setup.say(lead, "assistant_part", "ALPHA 앞부분 ").await;
     let alpha = setup.say(lead, "assistant", "alpha 끝").await;
@@ -464,13 +553,20 @@ async fn concurrent_group_replies_are_paired_by_bot() {
         (&hit["reply_to"], &hit["speaker"], &hit["bot_id"]),
         (&json!(asked), &json!("history"), &json!(lead))
     );
+    let found = setup.search(json!({"op": "search", "q": "delta"})).await;
+    assert_eq!(hits(&found), [assistant(bravo_shown)]);
+    let hit = &found["results"][0];
+    assert_eq!(
+        (&hit["reply_to"], &hit["speaker"], &hit["images"]),
+        (&json!(asked), &json!("other"), &json!(2))
+    );
     let read = setup.search(json!({"op": "read", "id": alpha_part})).await;
     let message = &read["message"];
     assert_eq!(
         (&message["id"], &message["text"]),
         (&json!(alpha), &json!("ALPHA 앞부분 alpha 끝"))
     );
-    assert_eq!(ids(&read["before"]), [asked, bravo]);
+    assert_eq!(ids(&read["before"]), [bravo_shown, bravo]);
     assert_eq!(ids(&read["after"]), [again, charlie]);
     assert_eq!(read["after"][1]["reply_to"], again);
     let read = setup.search(json!({"op": "read", "id": bravo_part})).await;

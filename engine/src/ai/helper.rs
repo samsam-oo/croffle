@@ -327,7 +327,7 @@ pub fn main_cli() -> ExitCode {
         Err(Failure::Usage) => (USAGE.to_owned(), 2),
         Err(Failure::Outside) => (OUTSIDE.to_owned(), 1),
         Err(Failure::Ended) => (ENDED.to_owned(), 1),
-        Err(Failure::Refused(fault)) => (format!("croffle: refused: {}", fault.code()), 1),
+        Err(Failure::Refused(fault)) => (format!("croffle: refused: {}", super::told(fault)), 1),
     };
     let _ = writeln!(std::io::stderr(), "{message}");
     ExitCode::from(code)
@@ -399,6 +399,7 @@ fn fault(code: &str) -> Fault {
         Fault::Forbidden,
         Fault::Limited,
         Fault::Conflict,
+        Fault::Runaway,
     ]
     .into_iter()
     .find(|fault| fault.code() == code)

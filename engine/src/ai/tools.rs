@@ -22,7 +22,7 @@
 //!   through [`documents::execute`] as [`Actor::Agent`]; see below;
 //! - `/thread` with a JSON request, the notes kept for the turn's direct
 //!   chat only (see [`thread`]). It is logged like the requests below, but
-//!   as `/memory read` or `/memory edit`;
+//!   as `/memory read` or `/memory edit` with the scope `thread`;
 //! - `/history`, `/task`, `/schedule`, `/skill`, `/nodes`, and `/bots`
 //!   with a JSON request. Only the verb and operation go into
 //!   `ai_tool`, followed by `ok` or a fault code. Where the bot's approval
@@ -31,25 +31,57 @@
 //!   schedule, or sending work to bots instead shows the exact
 //!   instructions for approval. Bot, history and
 //!   node replies are untrusted.
-//! - `/browser[@<node-id>]` with a JSON action, the turn's bot's own browser
-//!   on a node (see [`browser`]), decided by the policy's computer use
-//!   category. Its `ai_tool` event names only the node and the action type,
-//!   its approval hides typed text and private parts of a URL, and its
-//!   outcome is only [`BROWSED`], [`BROWSE_FAILED`], or a fault code.
-//! - `/mcp` with a JSON request, the remote MCP servers assigned to the
-//!   turn's bot (see [`mcp`]). It is logged like the requests above, except
-//!   that where the bot's policy sets commands to [`ApprovalMode::Manual`]
-//!   every `call` instead shows the server, the tool, and the exact
-//!   arguments for approval. Server answers are untrusted. The same request
-//!   reaches the accounts connected through an integration provider; when
-//!   it is not clear which one the user means, a `call` first waits for
-//!   their choice in every mode.
+//! - `/browser` with a JSON action, the turn's bot's own browser in the
+//!   engine's default browser service, or `/browser@<node-id>`, its own
+//!   browser on that node (see [`browser`]), decided by the policy's
+//!   computer use category. Its `ai_tool` event names only that target and
+//!   the action type, and for `open` and `new_tab` the host where its name
+//!   is clearly public, such as `/browser open {"host":"example.com"}`; any
+//!   other host is left out. Its approval hides typed text and private parts
+//!   of a URL, and its outcome is only [`BROWSED`], [`BROWSE_FAILED`], or a
+//!   fault code.
+//! - `/mcp` with a JSON request, the MCP servers assigned to the turn's bot
+//!   (see [`mcp`]). `list` is logged like a `/history` request. [`mcp`] itself
+//!   logs `tools`, with the service and, without a query, the page, and
+//!   `call`, with the service and the tool, such as
+//!   `/mcp call {"service":"Gmail","tool":"GMAIL_FETCH_EMAILS"}`, each only
+//!   where it is known and safe to show; never an ID, URL, account, query,
+//!   argument, or answer. A call the tool answers with an error of its own is logged as
+//!   [`MCP_FAILED`]. Where the bot's policy sets MCP use to
+//!   [`ApprovalMode::Manual`], every `call` instead shows the server, the
+//!   tool, and the exact arguments for approval. So does every `tools` of
+//!   a server registered with its command, which starts that program on its
+//!   node; both then also show that command. Server answers are
+//!   untrusted. The same request reaches the accounts connected through an
+//!   integration provider; when it is not clear which one the user means, a
+//!   `call` first waits for their choice in every mode.
 //! - `/discord`, `/slack`, and `/webhook` with a JSON request, the managed
 //!   channel connections that grant the turn's bot access (see
-//!   [`channel`]). They are logged like the requests above, except that a
+//!   [`channel`]), also to read older messages there. They are logged like a
+//!   `/history` request, never with what was read or looked for, except that a
 //!   risky write instead shows its exact fields for approval where the
 //!   bot's policy sets channel messages to [`ApprovalMode::Manual`]. A
-//!   fixed-room command for a room such a connection names is `Forbidden`.
+//!   fixed-room command for a room such a connection covers is `Forbidden`.
+//! - `/manage` with a JSON request, the app's own API (see [`manage`]), only
+//!   for a bot the user permitted to use it and only in a turn that answers
+//!   the user's message in the app; else `Forbidden`, with nothing logged.
+//!   Every request, reads included, waits for an active device's approval in
+//!   every mode and runs for that device, except the setup of MCP servers
+//!   where the bot's policy sets that to [`ApprovalMode::Auto`]. Only
+//!   `/manage <op>` and `ok` or a fault code are logged; the device sees the
+//!   exact request on its own. [`execute`] refuses it in a channel
+//!   conversation, whose answer has [`manage::execute_channel`] instead.
+//! - `/images` with a JSON object of 1 to 6 pictures, the turn's last
+//!   screenshot among them if it names that, and a caption, shown to
+//!   the user in the chat (see [`images`]). It is logged as `/images send`,
+//!   and only its success adds the `assistant_images` event with the caption
+//!   and the number of pictures. Where the bot's policy sets commands to
+//!   [`ApprovalMode::Manual`], one that needs a download instead shows the
+//!   host of each picture and the caption for approval. No event holds a URL
+//!   or image data.
+//! - `/ask` with a JSON prompt, a question card for the user whose answer is
+//!   the result of the call (see [`asking`]). It is never gated, and its only
+//!   events are `ask_requested` and `ask_resolved`.
 //! - `/room call` with bot IDs or `all`, in the group turn that alone
 //!   answers a user's message: the other members it brings in after its
 //!   reply (see [`room`]). It is never gated: each called member's turn has
@@ -63,11 +95,18 @@
 //! approvals stay bound to its own turn.
 //!
 //! The caller keeps one [`Focus`] for all calls of a turn: what the turn
-//! last saw of each screen and browser. A `/computer` input or `/browser`
-//! action that relies on something the turn has not seen, or not lately, is
-//! not asked for or sent: it is logged with the outcome `conflict`, and the
-//! CLI is told what to look at first. An image the CLI just received is not
-//! sent to it again.
+//! last saw of each screen and browser, and the MCP tools it searched. A
+//! `/computer` input or `/browser` action that relies on something the turn
+//! has not seen, or not lately, is not asked for or sent: it is logged with
+//! the outcome `conflict`, and the CLI is told what to look at first. An
+//! image the CLI just received is not sent to it again.
+//!
+//! An image an answer does carry to the CLI is also handed to
+//! `Events::screenshot` once the outcome is stored, under the cursor of the
+//! `ai_tool` or `approval_requested` event that shows the call, for the
+//! devices that have the chat open at that moment. It is stored only when
+//! the turn then shows it with `/images`, and no other picture is taken for
+//! them.
 //!
 //! Anything else, including plain text and malformed commands, is
 //! `Invalid`; a channel command for a platform without a linked room is
@@ -84,20 +123,21 @@
 //!   that a `/recent` answer is only logged when it fails and a screen
 //!   observation's `result` is only [`OBSERVED`] or [`OBSERVATION_FAILED`]
 //!   and that of an input bound to a window only [`INPUT_DONE`] or
-//!   [`INPUT_FAILED`]: window lists, accessibility trees, and images reach
-//!   the CLI alone.
+//!   [`INPUT_FAILED`]: window lists and accessibility trees reach the CLI
+//!   alone, and images are never logged.
 //! - A `/computer` action, input or observation, or a `/browser` action,
 //!   approved or not in need of an approval, is also logged as
-//!   [`AI_SCREEN`] right after the node's link carried it and before its
-//!   outcome, so a client can show that desktop or the bot's browser.
-//!   Nothing else is, nor a call that never reached a node or whose
+//!   [`AI_SCREEN`] right after the node's link or the default browser's
+//!   socket carried it and before its outcome, so a client can show that
+//!   desktop or the bot's browser.
+//!   Nothing else is, nor a call that was never carried or whose
 //!   turn ended meanwhile. The event is a hint: failing to store it neither
 //!   fails nor repeats the action.
 //! - A risky action is decided by the mode the turn's bot's approval policy
 //!   ([`settings::approvals`]) sets for its category: commands and files
 //!   for `/run`, `/read`, and `/write`, computer use for `/computer` and
 //!   `/browser`, channel messages for `/say` and `/react`. A bot without a
-//!   stored policy uses the context's `approval_mode` for every category. The
+//!   stored policy uses the context's `approval_mode` for all of these. The
 //!   policy is read when the action arrives, so a change applies from the
 //!   next gated action on, within a running turn too, and never to an
 //!   approval already pending. Nothing else reads it.
@@ -115,14 +155,17 @@
 //! A `/doc` request names no bot (`bot_id` is `Invalid`); the turn's bot is
 //! used. It is logged as an `ai_tool` event whose text is only `/doc <op>`,
 //! except that a `read`, `edit`, or `link` whose `id` is the bot's own SOUL
-//! or MEMORY or the shared USER is logged as `/memory <op>`: only a label
+//! or MEMORY or the shared USER is logged as `/memory <op>` with that role
+//! as its scope, such as `/memory read {"scope":"user"}`: only a label
 //! of the same request, never another tool. That role comes from the bot's
 //! `bot_contexts` row and the one document without a bot, never from a
-//! title, metadata, or another bot's document; `context`, `history`, and
-//! anything else keep `/doc`. Queries, contents, document IDs, which of
-//! the three a `/memory` call names, and answers never reach the event
-//! log, and a failure
-//! is logged as an `error` event with its fault code. An `edit` or `link`
+//! title, metadata, or another bot's document; `history` and anything else
+//! keep `/doc <op>`, and `context` is always
+//! `/doc context {"scope":"context"}`, which tells it from the bare label of
+//! older logs without its success. Queries, contents, document IDs, and answers
+//! never reach the event log. A failure is logged as an `error` event with
+//! its fault code; a success only of a `/memory` call or `context`, as `ok`,
+//! which tells how long it took. An `edit` or `link`
 //! of the bot's SOUL document is at most [`MAX_CHAT_TEXT_BYTES`] and runs
 //! with `approved` set. When the bot's policy sets SOUL changes to
 //! [`ApprovalMode::Auto`] it is logged like a MEMORY change. Under
@@ -157,8 +200,9 @@
 //! failure answers the CLI with a [`Fault`] code and nothing else.
 //!
 //! The caller may drop [`execute`] at any point; the only state it can
-//! leave is a pending approval or an open account choice, which [`expire`]
-//! closes when the turn ends, leaving those of still running siblings.
+//! leave is a pending approval, an open account choice, or an open question
+//! card, which [`expire`] closes when the turn ends, leaving those of still
+//! running siblings.
 
 use std::time::Duration;
 
@@ -182,41 +226,29 @@ use crate::nodes::{Hub, ToolOutput};
 use crate::risk::{self, Op};
 use crate::settings::{self, Approvals};
 
+pub(crate) mod asking;
 mod bots;
 mod browser;
 mod channel;
 mod focus;
 mod history;
-mod mcp;
+mod images;
+pub(crate) mod manage;
+pub(super) mod mcp;
 mod nodes;
 mod room;
 pub(crate) mod schedule;
 mod shell;
-pub(super) mod skill;
+pub(crate) mod skill;
 mod task;
 pub(super) mod thread;
+
+pub(crate) use channel::{PlatformDestination, platform_action};
 
 pub use browser::{BROWSE_FAILED, BROWSED};
 pub use focus::Focus;
 pub use room::Calls;
 pub use shell::{COMMAND_FAILED, COMMAND_FINISHED, COMMAND_SUCCEEDED};
-
-pub(super) const HELP: [&str; 14] = [
-    super::TOOL_DESCRIPTION,
-    documents::TOOL_HELP,
-    documents::search::HELP,
-    thread::HELP,
-    history::HELP,
-    task::HELP,
-    schedule::HELP,
-    skill::HELP,
-    nodes::HELP,
-    browser::HELP,
-    bots::HELP,
-    room::HELP,
-    mcp::HELP,
-    channel::HELP,
-];
 
 /// Database poll while waiting for a decision, for decisions made on other
 /// engine instances and for cancellation of the turn.
@@ -235,10 +267,13 @@ pub const INPUT_DONE: &str = "Window input done";
 /// Text of the `result` event of an input bound to a window that the node's
 /// tool refused or failed, in the form of its own fixed error.
 pub const INPUT_FAILED: &str = "error: action failed";
+/// Text of the `result` event of an `/mcp` call that the tool answered with
+/// an error of its own; the CLI gets that answer.
+pub const MCP_FAILED: &str = "MCP tool failed";
 /// Kind of the event that tells which screen the turn started using; its
 /// text is `<ai_started cursor>:<node id>`, both decimal, for the node's
-/// desktop, and the same followed by `:browser` for the event's bot's
-/// browser on that node.
+/// desktop, the same followed by `:browser` for the event's bot's browser
+/// on that node, and `<ai_started cursor>:browser` for its default browser.
 pub const AI_SCREEN: &str = "ai_screen";
 /// Same request budget for all structured actions as `POST /api/documents`.
 const MAX_JSON_ACTION: usize = 128 * 1024;
@@ -288,6 +323,17 @@ struct Aimed<'a> {
     action: Action,
 }
 
+/// A call that may run, as its first event shows it.
+#[derive(Clone, Copy)]
+pub(super) struct Allowed {
+    /// The device it runs for: the one that approved it, or the turn's.
+    device: i64,
+    /// Its approval, or 0 where it needed none.
+    approval: i64,
+    /// Cursor of its `approval_requested` or `ai_tool` event.
+    cursor: i64,
+}
+
 /// Runs one tool call of the turn and answers its output. `focus` is the
 /// turn's own, the same for each of its calls. An action it refuses
 /// answers a text that starts with `error: conflict`.
@@ -297,7 +343,7 @@ struct Aimed<'a> {
 /// `Forbidden` for a denied approval, `Conflict` once the turn is no longer
 /// running, `Unauthorized` for a revoked device, `Limited` for a `/doc`
 /// answer over [`MAX_DOC_ANSWER`], and whatever [`Hub::execute_for_agent`],
-/// [`Hub::browser_node`], [`Hub::browser`], [`Channels::dispatch`],
+/// [`Hub::check_browser`], [`Hub::browser`], [`Channels::dispatch`],
 /// [`Channels::recent`], or [`documents::execute`] answers.
 pub async fn execute(
     context: &Context<'_>,
@@ -306,13 +352,17 @@ pub async fn execute(
 ) -> Result<ToolOutput, Fault> {
     if let Some((
         verb @ ("/doc" | "/thread" | "/history" | "/task" | "/schedule" | "/skill" | "/nodes"
-        | "/bots" | "/mcp" | "/discord" | "/slack" | "/webhook"),
+        | "/bots" | "/mcp" | "/discord" | "/slack" | "/webhook" | "/manage"),
         body,
     )) = action.split_once(char::is_whitespace)
     {
-        return structured(context, action, verb, body)
-            .await
-            .map(Into::into);
+        return structured(context, focus, action, verb, body).await;
+    }
+    if let Some(body) = asking::split(action) {
+        return asking::execute(context, body).await.map(Into::into);
+    }
+    if let Some(body) = images::split(action) {
+        return images::execute(context, focus, body).await.map(Into::into);
     }
     if action.trim().is_empty() || action.len() > MAX_CHAT_TEXT_BYTES || action.contains('\0') {
         return Err(Fault::Invalid);
@@ -347,7 +397,7 @@ pub async fn execute(
         // and the action mean the same node.
         let node = match request.node {
             Some(node) => node,
-            None => match context.nodes.only(SCREEN) {
+            None => match context.nodes.only(context.pool, SCREEN, context.bot).await {
                 Ok(node) => node,
                 Err(fault) => {
                     refused(context, action, fault).await?;
@@ -376,36 +426,41 @@ pub async fn execute(
         Op::Run { command } if !gated => Some(shell::label(command)),
         _ => None,
     };
-    let (device, approval) = if gated {
+    let allowed = if gated {
         if let Some((platform, room)) = room {
             channel::legacy(context.pool, platform, room).await?;
         }
         let shown = room.map(|(_, room)| room);
-        let (decider, approval) = approve(context, &auth, action, shown).await?;
+        let allowed = ask(context, &auth, action, shown).await?;
         // The look it relies on may have grown old while it waited.
         if let Some(aimed) = &aimed
             && let Some(why) = focus.refuse(aimed.node, &aimed.action)
         {
-            record(context, decider, approval, Err(Fault::Conflict)).await?;
+            record(
+                context,
+                allowed.device,
+                allowed.approval,
+                Err(Fault::Conflict),
+            )
+            .await?;
             return Ok(why.into());
         }
-        (decider, approval)
+        allowed
     } else {
-        logged(context, shell.unwrap_or(action)).await?;
-        (context.device, 0)
+        ungated(context, shell.unwrap_or(action)).await?
     };
     let mut outcome = dispatch(
         context,
-        device,
+        allowed,
         action,
         room,
         aimed.as_ref(),
         shell.is_some(),
-        approval,
     )
     .await;
     if let Some(aimed) = &aimed {
-        focus.settle(aimed.node, &aimed.action, &mut outcome);
+        focus.settle(aimed.node, &aimed.action, allowed.cursor, &mut outcome);
+        context.show(allowed, false, &outcome);
     }
     outcome
 }
@@ -420,6 +475,27 @@ async fn approved(
     context: &Context<'_>,
     action: &str,
 ) -> Result<i64, Fault> {
+    preapproved(
+        tx,
+        context.session,
+        context.device,
+        Some(context.turn),
+        action,
+    )
+    .await
+}
+
+/// Stores `action` as requested and approved by `device` in `tx`, without
+/// any event; `turn` is the AI turn that asked, `None` for the engine's own
+/// background work. `Invalid`, before anything is stored, for text an
+/// approval event could not carry.
+async fn preapproved(
+    tx: &mut Transaction<'_, Postgres>,
+    session: i64,
+    device: i64,
+    turn: Option<i64>,
+    action: &str,
+) -> Result<i64, Fault> {
     if action.len() > MAX_CHAT_TEXT_BYTES {
         return Err(Fault::Invalid);
     }
@@ -429,26 +505,63 @@ async fn approved(
          (session_id, requested_by, action, ai_turn, state, decided_by, decided_at) \
          VALUES ($1, $2, $3, $4, 'approved', $2, now()) RETURNING id",
     )
-    .bind(context.session)
-    .bind(context.device)
+    .bind(session)
+    .bind(device)
     .bind(action)
-    .bind(context.turn)
+    .bind(turn)
     .fetch_one(&mut **tx)
     .await?)
 }
 
-/// Asks for an approval of `action` bound to the turn and waits for the
-/// decision; answers the approving device and the approval ID once the
-/// turn still runs. Only for an action its category's mode sets to
-/// [`ApprovalMode::Manual`].
+/// [`ask`] for a call that never answers an image: only the approving
+/// device and the approval ID.
 async fn approve(
     context: &Context<'_>,
     auth: &Auth,
     action: &str,
     room: Option<&str>,
 ) -> Result<(i64, i64), Fault> {
+    ask(context, auth, action, room)
+        .await
+        .map(|allowed| (allowed.device, allowed.approval))
+}
+
+/// Asks for an approval of `action` bound to the turn and waits for the
+/// decision; answers once it is approved and the turn still runs. Only for
+/// an action its category's mode sets to [`ApprovalMode::Manual`].
+pub(super) async fn ask(
+    context: &Context<'_>,
+    auth: &Auth,
+    action: &str,
+    room: Option<&str>,
+) -> Result<Allowed, Fault> {
     let mut tx = context.pool.begin().await?;
     running(&mut *tx, context).await?;
+    let (approval, cursor, ()) = requested(tx, context, action, room, |_| ()).await?;
+    let decider = decision(context, auth, approval).await?;
+    // The decision may have raced a cancellation; an ended turn runs nothing.
+    if let Err(fault) = running(context.pool, context).await {
+        record(context, decider, approval, Err(fault)).await?;
+        return Err(fault);
+    }
+    Ok(Allowed {
+        device: decider,
+        approval,
+        cursor,
+    })
+}
+
+/// Stores a pending approval of `action` bound to the turn, with its
+/// `approval_requested` event, and commits `tx`, in which the caller checked
+/// that the turn still runs. Answers its ID, that event's cursor, and what
+/// `prepare` made of the ID before anyone else could see the approval.
+async fn requested<T>(
+    mut tx: Transaction<'_, Postgres>,
+    context: &Context<'_>,
+    action: &str,
+    room: Option<&str>,
+    prepare: impl FnOnce(i64) -> T,
+) -> Result<(i64, i64, T), Fault> {
     let approval: i64 = sqlx::query_scalar(
         "INSERT INTO croffle.approvals (session_id, requested_by, action, room, ai_turn) \
          VALUES ($1, $2, $3, $4, $5) RETURNING id",
@@ -460,28 +573,35 @@ async fn approve(
     .bind(context.turn)
     .fetch_one(&mut *tx)
     .await?;
-    let requested = context.event("approval_requested", approval, action);
-    events::append_in(&mut tx, context.device, requested).await?;
+    let event = context.event("approval_requested", approval, action);
+    let cursor = events::append_in(&mut tx, context.device, event)
+        .await?
+        .cursor;
+    let prepared = prepare(approval);
     tx.commit().await?;
     context.events.notify();
+    Ok((approval, cursor, prepared))
+}
 
-    let decider = decision(context, auth, approval).await?;
-    // The decision may have raced a cancellation; an ended turn runs nothing.
-    if let Err(fault) = running(context.pool, context).await {
-        record(context, decider, approval, Err(fault)).await?;
-        return Err(fault);
-    }
-    Ok((decider, approval))
+/// Logs `action`, which needs no approval, and answers that it may run for
+/// the turn's device.
+async fn ungated(context: &Context<'_>, action: &str) -> Result<Allowed, Fault> {
+    Ok(Allowed {
+        device: context.device,
+        approval: 0,
+        cursor: logged(context, action).await?,
+    })
 }
 
 /// Only known operation names may reach the event log. The turn supplies
 /// the identity and scope, never fields supplied by the model.
 async fn structured(
     context: &Context<'_>,
+    focus: &Focus,
     action: &str,
     verb: &str,
     body: &str,
-) -> Result<String, Fault> {
+) -> Result<ToolOutput, Fault> {
     if action.len() > MAX_JSON_ACTION || action.contains('\0') {
         return Err(Fault::Invalid);
     }
@@ -491,6 +611,9 @@ async fn structured(
     };
     if request.contains_key("bot_id") || request.contains_key("session_id") {
         return Err(Fault::Invalid);
+    }
+    if verb == "/manage" {
+        return manage::execute(context, request).await.map(Into::into);
     }
     let ops: &[&str] = match verb {
         "/doc" => &DOC_OPS,
@@ -510,6 +633,23 @@ async fn structured(
             "react",
             "unreact",
             "recent",
+            "history",
+            "thread",
+            "message",
+            "around",
+            "search",
+            "upload",
+            "attachments",
+            "read_file",
+            "rich",
+            "edit",
+            "delete",
+            "pin",
+            "unpin",
+            "link",
+            "info",
+            "api",
+            "permissions",
         ],
         "/webhook" => &["connections", "send"],
         _ => return Err(Fault::Invalid),
@@ -522,7 +662,9 @@ async fn structured(
     let auth = Auth::new(context.pool.clone());
     auth.check(context.device, Kind::Device).await?;
     if verb == "/doc" {
-        return doc(context, &auth, action, op, request).await;
+        return doc(context, &auth, action, op, request)
+            .await
+            .map(Into::into);
     }
     request.remove("op");
     let request = Value::Object(request);
@@ -531,7 +673,7 @@ async fn structured(
         "/skill" => op == "enable",
         "/schedule" => matches!(op, "create" | "upgrade"),
         "/bots" => matches!(op, "send" | "delegate"),
-        "/mcp" => op == "call",
+        "/mcp" => mcp::gated(context, op, &request).await?,
         "/discord" | "/slack" | "/webhook" => channel::gated(op, &request),
         _ => false,
     };
@@ -541,7 +683,7 @@ async fn structured(
         context.deciding(match verb {
             "/skill" => approvals.skills,
             "/schedule" => approvals.schedules,
-            "/mcp" => approvals.commands,
+            "/mcp" => approvals.mcp,
             "/discord" | "/slack" | "/webhook" => approvals.channels,
             _ => approvals.bots,
         })
@@ -554,7 +696,8 @@ async fn structured(
         running(context.pool, context).await?;
     } else if verb == "/thread" {
         logged(context, thread::label(op)).await?;
-    } else {
+    } else if verb != "/mcp" || op == "list" {
+        // The other `/mcp` calls name what only `mcp` looks up, so it logs them.
         logged(context, &format!("{verb} {op}")).await?;
     }
     let outcome = match verb {
@@ -565,19 +708,33 @@ async fn structured(
         "/skill" => skill::execute(context, op, request).await,
         "/nodes" => nodes::execute(context, op, request).await,
         "/bots" => bots::execute(context, op, request).await,
-        "/mcp" => mcp::execute(context, op, request).await,
+        // Without its first event nothing ran, and no outcome is recorded.
+        "/mcp" => mcp::execute(context, focus, op, request, gated).await?,
         "/discord" | "/slack" | "/webhook" => {
-            channel::execute(context, verb, op, request, approval).await
+            channel::execute(context, focus, verb, op, request, approval).await
         }
         _ => return Err(Fault::Invalid),
-    }
-    .and_then(answer);
-    if !approval {
+    };
+    let done = match &outcome {
+        Ok(answer) if verb == "/mcp" => mcp::outcome(answer),
+        _ => "ok",
+    };
+    let outcome = match outcome {
+        Ok(value) if op == "read_file" => {
+            let text = value.to_string();
+            channel::image_output(&text)
+                .map(Ok)
+                .unwrap_or_else(|| answer(value).map(Into::into))
+        }
+        Ok(value) => answer(value).map(Into::into),
+        Err(fault) => Err(fault),
+    };
+    if !approval && (!matches!(verb, "/discord" | "/slack") || !channel::extended_op(op)) {
         record(
             context,
             context.device,
             0,
-            outcome.as_ref().map(|_| "ok").map_err(|e| *e),
+            outcome.as_ref().map(|_| done).map_err(|e| *e),
         )
         .await?;
     }
@@ -625,8 +782,13 @@ async fn doc(
     let (device, approval) = if manual {
         approve(context, auth, action, None).await?
     } else {
-        let label = if role.is_some() { "/memory" } else { "/doc" };
-        logged(context, &format!("{label} {op}")).await?;
+        let label = match role {
+            Some(role) => format!(r#"/memory {op} {{"scope":"{}"}}"#, role.scope()),
+            // Tells it from older ones, whose success was not logged.
+            None if op == "context" => r#"/doc context {"scope":"context"}"#.to_owned(),
+            None => format!("/doc {op}"),
+        };
+        logged(context, &label).await?;
         (context.device, 0)
     };
     let actor = Actor::Agent {
@@ -666,6 +828,9 @@ async fn doc(
     });
     match &outcome {
         Ok((Some(changed), _)) => record(context, device, approval, Ok(changed)).await?,
+        Ok((None, _)) if role.is_some() || op == "context" => {
+            record(context, device, approval, Ok("ok")).await?;
+        }
         Ok((None, _)) => {}
         Err(fault) => record(context, device, approval, Err(*fault)).await?,
     }
@@ -681,6 +846,17 @@ enum Role {
     Memory,
     /// The USER profile every bot shares.
     User,
+}
+
+impl Role {
+    /// Its name in the label of a `/memory` call.
+    fn scope(self) -> &'static str {
+        match self {
+            Self::Soul => "soul",
+            Self::Memory => "memory",
+            Self::User => "user",
+        }
+    }
 }
 
 /// The [`Role`] of the document the `id` of `request` names, in one query:
@@ -919,20 +1095,21 @@ async fn refused(context: &Context<'_>, action: &str, fault: Fault) -> Result<()
     record(context, context.device, 0, Err(fault)).await
 }
 
-/// Logs `action` as an `ai_tool` event of the running turn.
-async fn logged(context: &Context<'_>, action: &str) -> Result<(), Fault> {
+/// Logs `action` as an `ai_tool` event of the running turn; answers its
+/// cursor.
+async fn logged(context: &Context<'_>, action: &str) -> Result<i64, Fault> {
     append(context, context.device, context.event("ai_tool", 0, action)).await
 }
 
-/// Stores `event` for `device` while the turn still runs; `Conflict`
-/// otherwise.
-async fn append(context: &Context<'_>, device: i64, event: v1::Event) -> Result<(), Fault> {
+/// Stores `event` for `device` while the turn still runs and answers its
+/// cursor; `Conflict` otherwise.
+async fn append(context: &Context<'_>, device: i64, event: v1::Event) -> Result<i64, Fault> {
     let mut tx = context.pool.begin().await?;
     running(&mut *tx, context).await?;
-    events::append_in(&mut tx, device, event).await?;
+    let cursor = events::append_in(&mut tx, device, event).await?.cursor;
     tx.commit().await?;
     context.events.notify();
-    Ok(())
+    Ok(cursor)
 }
 
 /// Closes every approval `turn` left pending, and any an earlier AI turn of
@@ -940,7 +1117,8 @@ async fn append(context: &Context<'_>, device: i64, event: v1::Event) -> Result<
 /// device, with an `approval_denied` event whose text is [`EXPIRED`]. A
 /// sibling of a concurrent batch that still runs (the session's `ai_turn`
 /// or one of its `parallel_turns`, other than `turn`) keeps its approvals.
-/// Account choices of the same turns close with them.
+/// Account choices and question cards of the same turns close with them,
+/// the cards as [`asking::INTERRUPTED`].
 /// Call in the transaction that ends the turn, or that recovers an
 /// interrupted one, and notify after commit.
 pub async fn expire(
@@ -949,9 +1127,10 @@ pub async fn expire(
     turn: i64,
 ) -> Result<(), Fault> {
     choices::expire(tx, session, turn).await?;
+    asking::end(tx, session, turn, asking::INTERRUPTED).await?;
     // Named for the bot that asked, as its `approval_requested` event is: in
     // a group, the member whose turn it was.
-    let closed: Vec<(i64, i64, i64)> = sqlx::query_as(
+    let closed: Vec<Closed> = sqlx::query_as(
         "UPDATE croffle.approvals a \
          SET state = 'denied', decided_by = a.requested_by, decided_at = now() \
          FROM croffle.sessions s \
@@ -960,7 +1139,7 @@ pub async fn expire(
            AND (a.ai_turn = $2 OR (a.ai_turn < $2 \
                AND a.ai_turn IS DISTINCT FROM s.ai_turn \
                AND NOT a.ai_turn = ANY (s.parallel_turns))) \
-         RETURNING a.id, a.requested_by, COALESCE(( \
+         RETURNING a.id, a.requested_by, a.session_id, COALESCE(( \
              SELECT e.bot_id FROM croffle.events e \
              WHERE e.approval_id = a.id AND e.session_id = a.session_id \
                AND e.kind = 'approval_requested' \
@@ -970,7 +1149,16 @@ pub async fn expire(
     .bind(turn)
     .fetch_all(&mut **tx)
     .await?;
-    for (approval, device, bot) in closed {
+    expired(tx, closed).await
+}
+
+/// An approval closed without a decision: its ID, the device that requested
+/// it, its session, and the bot that asked.
+type Closed = (i64, i64, i64, i64);
+
+/// Appends the `approval_denied` event [`EXPIRED`] of each of `closed`.
+async fn expired(tx: &mut Transaction<'_, Postgres>, closed: Vec<Closed>) -> Result<(), Fault> {
+    for (approval, device, session, bot) in closed {
         let denied = v1::Event {
             kind: "approval_denied".to_owned(),
             bot_id: bot,
@@ -992,8 +1180,8 @@ impl Context<'_> {
         matches!(self.approval_mode, ApprovalMode::Manual)
     }
 
-    /// The bot's stored approval policy, or `approval_mode` for every
-    /// category of a bot without one.
+    /// The bot's stored approval policy, or for a bot without one what
+    /// [`Approvals::fallback`] makes of `approval_mode`.
     async fn approvals(&self) -> Result<Approvals, Fault> {
         settings::approvals(self.pool, self.bot, self.approval_mode).await
     }
@@ -1023,6 +1211,19 @@ impl Context<'_> {
         .await
     }
 
+    /// Shows the image `outcome` still carries to the CLI, if any, beside
+    /// the call's first event to the devices that watch the chat. Call once
+    /// the outcome is stored and settled in the turn's [`Focus`].
+    fn show(&self, allowed: Allowed, browser: bool, outcome: &Result<ToolOutput, Fault>) {
+        if let Ok(ToolOutput {
+            image: Some(image), ..
+        }) = outcome
+        {
+            self.events
+                .screenshot(self.session, allowed.cursor, browser, image);
+        }
+    }
+
     fn event(&self, kind: &str, approval: i64, text: &str) -> v1::Event {
         v1::Event {
             kind: kind.to_owned(),
@@ -1037,7 +1238,10 @@ impl Context<'_> {
 
 /// `Ok` while the turn is the session's running, uncancelled turn with a
 /// live lease (see [`turn_runs`]).
-async fn running<'e>(db: impl PgExecutor<'e>, context: &Context<'_>) -> Result<(), Fault> {
+pub(super) async fn running<'e>(
+    db: impl PgExecutor<'e>,
+    context: &Context<'_>,
+) -> Result<(), Fault> {
     turn_runs(db, context.session, context.bot, context.turn).await
 }
 
@@ -1106,23 +1310,25 @@ async fn decision(context: &Context<'_>, auth: &Auth, approval: i64) -> Result<i
     }
 }
 
-/// Runs `action` for `device` on a node, or sends it to `room`, the platform
+/// Runs `action` as `allowed` on a node, or sends it to `room`, the platform
 /// and room a channel command was bound to, unless a managed connection
 /// names that room by now, and records the outcome. A `/computer` action
 /// goes to the node it is `aimed` at. A screen observation is recorded only
 /// as [`OBSERVED`] or [`OBSERVATION_FAILED`] and an input bound to a window
-/// as [`INPUT_DONE`] or [`INPUT_FAILED`]: the text and image go to the CLI
-/// alone. So does the output of a `/run` logged as a `shell` label, recorded
+/// as [`INPUT_DONE`] or [`INPUT_FAILED`]: neither the text nor the image is
+/// logged. Nor is the output of a `/run` logged as a `shell` label, recorded
 /// as [`shell::outcome`] says.
 async fn dispatch(
     context: &Context<'_>,
-    device: i64,
+    allowed: Allowed,
     action: &str,
     room: Option<(&str, &str)>,
     aimed: Option<&Aimed<'_>>,
     shell: bool,
-    approval: i64,
 ) -> Result<ToolOutput, Fault> {
+    let Allowed {
+        device, approval, ..
+    } = allowed;
     let named = aimed.map(|aimed| format!("/computer@{} {}", aimed.node, aimed.body));
     let outcome = match room {
         Some((platform, room)) => match channel::legacy(context.pool, platform, room).await {
@@ -1139,8 +1345,11 @@ async fn dispatch(
                 .execute_for_agent(
                     context.pool,
                     device,
+                    context.bot,
                     named.as_deref().unwrap_or(action),
-                    |node| screen_used(context, device, node, ""),
+                    |node| async move {
+                        screen_used(context, device, &node.to_string()).await;
+                    },
                 )
                 .await
         }
@@ -1172,14 +1381,13 @@ async fn dispatch(
     outcome
 }
 
-/// Logs that the turn's action for `device` reached the screen of `node`
-/// that `suffix` names in the [`AI_SCREEN`] text: empty for the desktop,
-/// `:browser` for the bot's browser. The node has the action already, so a
-/// failure here is only traced and the action's own outcome stands.
-async fn screen_used(context: &Context<'_>, device: i64, node: i64, suffix: &str) {
+/// Logs that the turn's action for `device` reached `screen`, as the
+/// [`AI_SCREEN`] text names it after the turn. The action was carried
+/// already, so a failure here is only traced and its own outcome stands.
+async fn screen_used(context: &Context<'_>, device: i64, screen: &str) {
     let stored = async {
         active(context, device).await?;
-        let text = format!("{}:{node}{suffix}", context.turn);
+        let text = format!("{}:{screen}", context.turn);
         append(context, device, context.event(AI_SCREEN, 0, &text)).await
     };
     if let Err(fault) = stored.await {
@@ -1188,7 +1396,7 @@ async fn screen_used(context: &Context<'_>, device: i64, node: i64, suffix: &str
 }
 
 /// `Ok` while the turn's device and `device` are both active.
-async fn active(context: &Context<'_>, device: i64) -> Result<(), Fault> {
+pub(super) async fn active(context: &Context<'_>, device: i64) -> Result<(), Fault> {
     let auth = Auth::new(context.pool.clone());
     auth.check(context.device, Kind::Device).await?;
     auth.check(device, Kind::Device).await
@@ -1196,7 +1404,7 @@ async fn active(context: &Context<'_>, device: i64) -> Result<(), Fault> {
 
 /// Stores an outcome as a `result` or `error` event for `device`, unless
 /// that device or the turn's device was revoked meanwhile.
-async fn record(
+pub(super) async fn record(
     context: &Context<'_>,
     device: i64,
     approval: i64,

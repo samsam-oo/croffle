@@ -18,10 +18,13 @@
 //! An attempt marks itself as having acted once input is dispatched, so the
 //! turn is never retried on another account or session after it.
 
+use std::sync::Arc;
+
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::Piece;
 use crate::Fault;
+use crate::images::Picture;
 
 /// Where an interactive turn ([`super::Ai::run_interactive`]) sends its
 /// reply, and the user messages that may steer it; `inbox: None` never
@@ -29,13 +32,22 @@ use crate::Fault;
 pub(crate) struct Stream {
     pub tx: mpsc::Sender<Piece>,
     pub inbox: Option<Inbox>,
+    /// The pictures of the user's message, in order.
+    pub images: Arc<[Picture]>,
+    /// Whether a paired app device started the turn in a chat of the app:
+    /// only then may the model's own pictures come back
+    /// ([`Piece::Images`]) and Codex generate them.
+    pub app_chat: bool,
 }
 
 /// A user message offered to a running turn. Dropped without an answer, it
 /// is uncertain once [`Input::dispatched`], else simply not delivered.
 pub(crate) struct Input {
-    /// The message as the user wrote it, passed to the CLI as is.
+    /// The message as the user wrote it, passed to the CLI as is; may be
+    /// empty with `images`.
     pub text: String,
+    /// The pictures of the message, in order.
+    pub images: Arc<[Picture]>,
     /// The `user` event of the message.
     cursor: i64,
     ack: Option<oneshot::Sender<Result<bool, Fault>>>,
@@ -46,9 +58,19 @@ impl Input {
     /// The message of the `user` event at `cursor`, and where its outcome
     /// arrives.
     pub(crate) fn new(cursor: i64, text: &str) -> (Self, oneshot::Receiver<Result<bool, Fault>>) {
+        Self::with_images(cursor, text, Arc::default())
+    }
+
+    /// [`Input::new`] for a message with pictures.
+    pub(crate) fn with_images(
+        cursor: i64,
+        text: &str,
+        images: Arc<[Picture]>,
+    ) -> (Self, oneshot::Receiver<Result<bool, Fault>>) {
         let (ack, outcome) = oneshot::channel();
         let input = Self {
             text: text.to_owned(),
+            images,
             cursor,
             ack: Some(ack),
             dispatched: false,
