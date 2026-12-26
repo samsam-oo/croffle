@@ -26,12 +26,36 @@
   itself reads "Signing in…" or "Signed in" when that applies. "Sign-in
   expired. Reconnect needed." and "Sign-in did not finish" still show
   under the server's URL. The text below is unchanged.
+- Note (2026-12-24): in windows narrower than 48rem the sign-in of item 12
+  opens in the server's sheet
+  ([0062](0062-mcp-servers-assigned-to-bots.md), its note of the same day),
+  with the client ID, scopes, and callback URL under "Advanced". The flow
+  and the text below are unchanged.
+- Note (2026-12-24, later that day): in wider windows too the sign-in of
+  item 12 is no longer in the row but in the server's dialog, under
+  "Sign-in"; the row only shows its status
+  ([0062](0062-mcp-servers-assigned-to-bots.md), its second note of that
+  day). The flow and the text below are unchanged.
 - Superseded in part by: [0078](0078-one-engine-secret-key.md)
   (proposed; the owner approved its direction on 2026-12-22):
   `CROFFLE_MCP_OAUTH_KEY` of item 2 is replaced by `CROFFLE_SECRET_KEY`,
   the engine generates a key when none is set and does not start without a
   valid one, and the files of item 6 are encrypted with a key derived from
   it. The text below is unchanged.
+- Note: servers called by a node
+  ([0099](0099-mcp-servers-called-from-a-node.md), proposed) cannot be
+  signed in. The text below holds unchanged for servers the engine calls.
+- Amended in part by:
+  [0134](0134-mcp-sign-in-from-the-app-window.md) (proposed): the native
+  app window can start a sign-in too, also over plain HTTP. Its callback
+  returns to the app on the same device, which passes it to the engine
+  (items 3, 5, and 12, and the rejected callback on the device). Sign-ins
+  from a browser are unchanged. The text below is unchanged.
+- Amended in part by:
+  [0140](0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
+  (proposed): access tokens may have any visible ASCII characters but spaces,
+  and the log names a failed exchange by HTTP status and fault code. The text
+  below is unchanged.
 
 ## Context
 

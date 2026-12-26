@@ -813,7 +813,7 @@ mod tests {
     #[tokio::test]
     async fn a_bearer_goes_with_every_request_of_its_session() {
         let (mock, url, listed) = start("2025-06-18", false).await;
-        let bearer = Bearer::new("opaque-token.1~").expect("bearer");
+        let bearer = Bearer::new("user:grant:Secret.1~").expect("bearer");
         let params = json!({ "name": "resume", "arguments": {} });
         let result = exchange(&url, "tools/call", params, Some(&bearer), allow(), &listed)
             .await
@@ -826,7 +826,7 @@ mod tests {
                 "GET session=s-1 version=2025-06-18 last=e1",
             ])
         );
-        assert_eq!(mock.take_bearers(), vec!["Bearer opaque-token.1~"; 5]);
+        assert_eq!(mock.take_bearers(), vec!["Bearer user:grant:Secret.1~"; 5]);
         assert!(!bearer.rejected());
 
         for token in ["", "two words", "line\nbreak", "caf\u{e9}"] {
