@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { StrictMode, type ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -465,7 +465,7 @@ describe("an app whose server setup takes the pairing link", () => {
 
 describe("the node on this computer", () => {
   const root = document.documentElement;
-  const DIALOG = "Node on this computer";
+  const studio = { id: 8, name: "Studio", scopes: 7, online: false };
 
   /** What the app does for the node's entry in the menu of its icon. */
   function showFromMenu() {
@@ -474,9 +474,9 @@ describe("the node on this computer", () => {
     });
   }
 
-  /** The dot of the node, found by its name, which is also its tooltip. */
-  function node(name: string) {
-    return screen.getByRole("button", { name });
+  async function openSettings(user: UserEvent) {
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    return within(await screen.findByRole("dialog", { name: "Settings" }));
   }
 
   /** What the app does when the node changes its state. */
@@ -497,96 +497,119 @@ describe("the node on this computer", () => {
     root.removeAttribute("data-croffle-node");
   });
 
-  it("shows the state it had before the page came up, then each change", () => {
-    root.dataset["croffleNode"] = "stopped";
-    open({ status: "offline" });
-    const button = node("Node: Stopped");
-    for (const [state, name] of [
-      ["connecting", "Node: Connecting…"],
-      ["ready", "Node: Running"],
-      ["error", "Node: Needs attention"],
-    ] as const) {
-      report(state);
-      expect(button).toHaveAccessibleName(name);
-    }
-    expect(commands()).toEqual([]);
-  });
-
-  it("shows no words but in its tooltip, on hover and on keyboard focus", async () => {
+  it("shows live local status in Settings, not in the chat controls", async () => {
     const user = userEvent.setup();
     root.dataset["croffleNode"] = "stopped";
-    open({ status: "offline" });
-    const button = node("Node: Stopped");
-    expect(button.textContent).toBe("");
-    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-
-    await user.hover(button);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Node: Stopped");
-    report("ready");
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Node: Running");
-    await user.unhover(button);
-    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-
-    act(() => {
-      screen.getByRole("button", { name: /^Switch to/u }).focus();
-    });
-    await user.tab();
-    expect(button).toHaveFocus();
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Node: Running");
-    vi.mocked(invoke).mockRejectedValue("unavailable");
-    await user.keyboard("{Enter}");
-    const dialog = await screen.findByRole("dialog", { name: DIALOG });
-    await user.click(within(dialog).getByRole("button", { name: "Close" }));
-    await waitFor(() => {
-      expect(button).toHaveFocus();
-    });
-  });
-
-  it("claims no state that the app did not tell or this page does not know", () => {
-    open({ status: "offline" });
-    const button = node("Node status");
-    report("ready");
-    expect(button).toHaveAccessibleName("Node: Running");
-    report("/Users/example/private");
-    expect(button).toHaveAccessibleName("Node status");
-    expect(document.body.innerHTML).not.toContain("/Users/example");
-  });
-
-  it("opens from the menu of the app's icon also before pairing", async () => {
-    vi.mocked(invoke).mockRejectedValue("unpaired");
-    open(UNPAIRED);
-    showFromMenu();
-    const dialog = screen.getByRole("dialog", { name: DIALOG });
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "Pair this app with your server first.",
-    );
-    expect(
-      within(dialog).queryByRole("button", { name: "Try again" }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("says why a macOS cannot run the node, and asks the app nothing", async () => {
-    const user = userEvent.setup();
-    root.dataset["croffleNode"] = "unsupported";
-    open({ status: "offline" });
-    await user.click(node("Node: Needs macOS 14 or later"));
-    const dialog = screen.getByRole("dialog", { name: DIALOG });
-    expect(within(dialog).getByRole("status")).toHaveTextContent(
-      "Needs macOS 14 or later",
-    );
-    expect(commands()).toEqual([]);
-  });
-
-  it("is not shown in browsers and the iPhone app", () => {
-    root.removeAttribute("data-croffle-desktop");
-    root.dataset["croffleNode"] = "ready";
-    open({ status: "offline" });
+    open({ status: "offline", nodes: [studio] });
     expect(
       screen.queryByRole("button", { name: /^Node/u }),
     ).not.toBeInTheDocument();
-    showFromMenu();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    const settings = await openSettings(user);
+    const nodes = settings.getByRole("button", { name: "Nodes" });
+    expect(nodes).toHaveAccessibleDescription(/This computer: Stopped/u);
+    for (const [state, name] of [
+      ["connecting", /This computer: Connecting…/u],
+      ["error", /This computer: Needs attention/u],
+      ["ready", /This computer: Running/u],
+    ] as const) {
+      report(state);
+      expect(nodes).toHaveAccessibleDescription(name);
+    }
+    expect(commands()).toEqual([]);
+
+    vi.mocked(invoke).mockRejectedValue("unavailable");
+    await user.click(nodes);
+    const local = settings.getByRole("region", { name: "This computer" });
+    expect(
+      within(local).getByRole("button", { name: "Stop node" }),
+    ).toBeEnabled();
+    expect(settings.getByRole("group", { name: "Studio" })).toBeVisible();
+    expect(window.location.pathname).toBe("/settings/nodes");
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
   });
+
+  it("does not expose an unknown local state in Settings", async () => {
+    const user = userEvent.setup();
+    open({ status: "offline" });
+    const settings = await openSettings(user);
+    const nodes = settings.getByRole("button", { name: "Nodes" });
+    report("ready");
+    expect(nodes).toHaveAccessibleDescription(/This computer: Running/u);
+    report("/Users/example/private");
+    expect(nodes).not.toHaveAccessibleDescription(/Running/u);
+    expect(document.body.innerHTML).not.toContain("/Users/example");
+  });
+
+  it("opens Nodes from the desktop menu offline, even over node details", async () => {
+    const user = userEvent.setup();
+    root.dataset["croffleNode"] = "unsupported";
+    open({ status: "offline", nodes: [studio] });
+    showFromMenu();
+    const settings = within(
+      await screen.findByRole("dialog", { name: "Settings" }),
+    );
+    expect(window.location.pathname).toBe("/settings/nodes");
+    expect(
+      settings.getByRole("region", { name: "This computer" }),
+    ).toHaveTextContent("Needs macOS 14 or later");
+    expect(commands()).toEqual([]);
+
+    const remote = settings.getByRole("group", { name: "Studio" });
+    await user.click(within(remote).getByRole("button", { name: "Details" }));
+    const details = await screen.findByRole("dialog", {
+      name: "Details · Studio",
+    });
+    expect(window.location.pathname).toBe("/settings/nodes/8");
+    showFromMenu();
+    await waitFor(() => {
+      expect(details).not.toBeInTheDocument();
+    });
+    expect(window.location.pathname).toBe("/settings/nodes");
+    expect(
+      settings.getByRole("region", { name: "This computer" }),
+    ).toBeVisible();
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  });
+
+  it("keeps pairing in view when the desktop menu is used before pairing", () => {
+    open(UNPAIRED);
+    const hint = "Pair this app with your server first.";
+    expect(screen.queryByText(hint)).not.toBeInTheDocument();
+    showFromMenu();
+    expect(screen.getByText(hint)).toBeVisible();
+    expect(
+      screen.getByRole("textbox", { name: "Pairing link or token" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(commands()).toEqual([]);
+  });
+
+  it.each(["browser", "iOS", "Android"])(
+    "shows only server-managed nodes on %s",
+    async (platform) => {
+      root.removeAttribute("data-croffle-desktop");
+      if (platform === "iOS") root.dataset["croffleIos"] = "true";
+      if (platform === "Android") root.dataset["croffleAndroid"] = "true";
+      root.dataset["croffleNode"] = "ready";
+      const user = userEvent.setup();
+      open({ status: "offline", nodes: [studio] });
+      showFromMenu();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+      const settings = await openSettings(user);
+      const nodes = settings.getByRole("button", { name: "Nodes" });
+      expect(nodes).not.toHaveAccessibleDescription(/This computer/u);
+      await user.click(nodes);
+      expect(settings.getByRole("group", { name: "Studio" })).toBeVisible();
+      expect(
+        settings.queryByRole("region", { name: "This computer" }),
+      ).not.toBeInTheDocument();
+      expect(commands().some(([command]) => command === "computer_info")).toBe(
+        false,
+      );
+    },
+  );
 });
 
 it("shows and asks nothing in browsers and older apps", () => {

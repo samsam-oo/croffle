@@ -22,12 +22,15 @@ import {
   useState,
   useSyncExternalStore,
   type ComponentProps,
+  type ReactNode,
 } from "react";
 
+import { inDesktopApp, subscribeShowNode, useNodeState } from "../../desktop";
 import { canChangeServer } from "../../server";
 import {
   Badge,
   Button,
+  cn,
   Dialog,
   DialogTrigger,
   SettingsPage,
@@ -54,6 +57,7 @@ import {
   ProfileContext,
   useRouteParam,
 } from "../shell/navigation";
+import { NODE_STATES } from "../shell/nodeStates";
 import type { Theme } from "../theme/theme";
 import { AppearancePage } from "./AppearancePage";
 import { ARCHIVE_ID, ArchivePage } from "./ArchivePage";
@@ -104,6 +108,7 @@ const PAGES: readonly {
   title: string;
   group: string;
   icon: LucideIcon;
+  status?: ReactNode;
   items: readonly { id: string; title: string; keywords?: string }[];
 }[] = [
   {
@@ -185,6 +190,9 @@ const PAGES: readonly {
     title: "Nodes",
     group: "Connections",
     icon: Monitor,
+    get status(): ReactNode {
+      return inDesktopApp() ? <LocalNodeStatus /> : null;
+    },
     items: [
       {
         id: NODES_ID,
@@ -396,6 +404,20 @@ function showPlace(
   navigate("settings", place === null ? LIST : placeRoute(place), mode);
 }
 
+function LocalNodeStatus() {
+  const state = NODE_STATES[useNodeState() ?? ""];
+  if (state === undefined) return null;
+  const label = `This computer: ${state.text}`;
+  return (
+    <span
+      title={label}
+      className={cn("h-2 w-2 shrink-0 rounded-full", state.dot)}
+    >
+      <span className="sr-only">{label}</span>
+    </span>
+  );
+}
+
 function DevicesPage(props: ComponentProps<typeof DevicesList>) {
   return (
     <SettingsPage title="Devices" description={DEVICES_DESCRIPTION}>
@@ -480,6 +502,34 @@ export function SettingsDialog({
   readonly online: boolean;
 }) {
   const route = useRouteParam("settings");
+  useEffect(() => {
+    if (!inDesktopApp()) return;
+    let frame: number | undefined;
+    const unsubscribe = subscribeShowNode(() => {
+      const previous = currentRoute().settings;
+      navigate("settings", NODES_ID);
+      if (previous?.split("/", 1)[0] !== NODES_ID || frame !== undefined) {
+        return;
+      }
+      // Returning from a node's sheet keeps the same scrolled page. Reveal
+      // this computer after the sheet has returned focus to its opener.
+      frame = window.requestAnimationFrame(() => {
+        frame = undefined;
+        if (currentRoute().settings !== NODES_ID) return;
+        const title = document.querySelector<HTMLElement>(
+          '[data-slot="settings-page-title"]',
+        );
+        title?.focus({ preventScroll: true });
+        if (typeof title?.scrollIntoView === "function") {
+          title.scrollIntoView({ block: "start" });
+        }
+      });
+    });
+    return () => {
+      unsubscribe();
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
+    };
+  }, []);
   // A new object per address, also when only what its page has open changed.
   const place = useMemo(
     () => (route === null ? undefined : parsePlace(route)),

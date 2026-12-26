@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { inDesktopApp, subscribeShowNode } from "./desktop";
 import { useAiState } from "./features/ai/ChatAi";
 
 import { forgetManageFlows } from "./features/chat/manageFlow";
@@ -37,7 +38,6 @@ import {
 } from "./features/shell/navigation";
 import { OfflineServer } from "./features/shell/OfflineServer";
 import { ThemeToggle } from "./features/shell/ThemeToggle";
-import { ThisComputer } from "./features/shell/ThisComputer";
 import { Workspace, useOpenChat } from "./features/shell/Workspace";
 import type { Theme } from "./features/theme/theme";
 import { useTheme } from "./features/theme/useTheme";
@@ -116,6 +116,22 @@ export default function App({
       notificationLink={session.generation === 0 ? notificationLink : null}
     />
   );
+}
+
+function NodePairingNotice() {
+  const [requested, setRequested] = useState(false);
+  useLayoutEffect(
+    () =>
+      subscribeShowNode(() => {
+        setRequested(true);
+      }),
+    [],
+  );
+  return requested ? (
+    <p role="status" className="px-6 py-3 text-center text-sm">
+      Pair this app with your server first.
+    </p>
+  ) : null;
 }
 
 function Session({
@@ -269,9 +285,7 @@ function Session({
         />
       ) : null}
       <NotificationFailureCard {...notificationOpen} />
-      {status === "suspended" || status === "replaced" ? null : (
-        <ThisComputer />
-      )}
+      {unpaired && inDesktopApp() ? <NodePairingNotice /> : null}
       <WindowDragStrip />
     </div>
   );

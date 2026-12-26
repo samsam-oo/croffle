@@ -200,15 +200,14 @@ with that device
 ([ADR 0138](../docs/adr/0138-desktop-menu-and-linked-node.md),
 [ADR 0146](../docs/adr/0146-desktop-node-uses-the-home-folder-and-the-web-ui.md)).
 On every
-client, Settings → Devices leads from the device to its node and Settings →
-Nodes back, and revoking the device removes both. In that app, which marks
-the page with `data-croffle-desktop`, the Node button at the foot of Chats
-shows this computer's state and opens its dashboard. Like the Nodes list
-and details in Settings, the dashboard puts the current state and available
-actions first. Only the desktop dashboard offers local setup, start,
-restart and stop. The Node entry in the app's menu opens the same dialog
-through the event `croffle-show-node`,
-also before the page is paired. The app gives the page four commands:
+client, Settings → Connections → Devices leads from the device to its node
+and Nodes back, and revoking the device removes both. Only the desktop app,
+which marks the page with `data-croffle-desktop`, shows "This computer"
+above the Nodes list for local setup, start, restart and stop
+([ADR 0171](../docs/adr/0171-this-computer-in-nodes-settings.md), proposed).
+The Node entry in the app's menu sends `croffle-show-node` to open
+`/settings/nodes` even after a lost connection. Before pairing, the page
+shows pairing guidance instead. The app gives the page four commands:
 `computer_info`, `computer_start`, `computer_stop`, and `computer_cancel`.
 Manual starts, restarts, access changes and removing an unfinished setup
 require a separate review window bundled with the desktop app
@@ -219,12 +218,11 @@ error. The page never learns the home folder's path, only
 comes as `data-croffle-node` with a `croffle-node` event on each change. The
 app also tells the page when its window is hidden and shown again
 (`croffle-hide` and `croffle-show`): hiding it ends any screen, also one that
-is pinned or under control. `src/desktop.ts` holds the events, and in
-`src/features/shell/`, `NodeStatus.tsx` the button, `ThisComputer.tsx` the
-dialog, and `computer.ts` the commands.
+is pinned or under control. `src/desktop.ts` holds the events and
+`src/features/shell/computer.ts` the commands.
 
 A Mac app that marks the page with `data-croffle-screen-setup` also answers
-`computer_screen_setup`. While Screen is selected in that dialog, a section
+`computer_screen_setup`. While Screen is selected in "This computer", a section
 below the permissions shows whether croffle has Screen Recording (live view)
 and Accessibility (taking over), and whether Cua Driver, which has access of
 its own, is ready for the bots, each with one button for what is missing. A

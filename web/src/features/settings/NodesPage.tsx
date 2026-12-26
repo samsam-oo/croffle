@@ -23,9 +23,9 @@ import {
   type SetStateAction,
 } from "react";
 
+import { inDesktopApp } from "../../desktop";
 import {
   Button,
-  Checkbox,
   DetailSheet,
   Dialog,
   DialogClose,
@@ -52,13 +52,14 @@ import {
   type NameEdit,
 } from "../screen/NodeNameField";
 import { nodeLabel } from "../screen/nodeLabel";
-import { BROWSER, MCP, SCOPES, SHELL, grantable } from "../screen/scopes";
+import { BROWSER, MCP, SHELL, grantable } from "../screen/scopes";
 import { Address, Exact, deviceName } from "../shell/DevicesList";
+import { ThisComputer } from "../shell/ThisComputer";
 import { useSettingsSheet } from "./detailRoute";
 import { EntryLink } from "./EntryLink";
 import type { Access } from "./mcp";
 import { botCount } from "./McpPage";
-import { AccessFields } from "./McpServerForm";
+import { BotChoices, ScopeChoices, scopeNames } from "./NodeFields";
 import { Problem } from "./Problem";
 
 /** The page's ID in Settings and the DOM ID its search result jumps to. */
@@ -95,13 +96,6 @@ interface Owner {
 function sameAccess(a: Access, b: Access): boolean {
   if (a === null || b === null) return a === b;
   return a.length === b.length && a.every((id, at) => id === b[at]);
-}
-
-/** What the scope bits are called, in their usual order. */
-export function scopeNames(scopes: number): string[] {
-  return SCOPES.filter(({ bit }) => (scopes & bit) !== 0).map(
-    ({ label }) => label,
-  );
 }
 
 /** The same computer mark in the list, details, and access editor. */
@@ -176,111 +170,7 @@ function AllowedBots({ access }: { readonly access: Access }) {
   );
 }
 
-/** The bots that may use a node, chosen with its scopes and saved with them. */
-export function BotChoices({
-  value,
-  bots,
-  labels,
-  disabled,
-  onChange,
-}: {
-  readonly value: Access;
-  readonly bots: readonly Pick<Bot, "id" | "name">[];
-  readonly labels: ReadonlyMap<number, string>;
-  readonly disabled: boolean;
-  readonly onChange: (value: Access) => void;
-}) {
-  return (
-    <div className="flex min-w-0 flex-col gap-2">
-      <div className="flex items-center gap-2">
-        <BotIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-        <span className="text-sm font-semibold text-foreground">
-          Bot access
-        </span>
-        <span className="ml-auto text-xs text-muted-foreground">
-          {value === null ? "All bots" : botCount(value.length)}
-        </span>
-      </div>
-      <AccessFields
-        selectLabel="Bot access"
-        listLabel="Bots"
-        access={value}
-        bots={bots}
-        labels={labels}
-        disabled={disabled}
-        preserveUnknown
-        onChange={onChange}
-      />
-    </div>
-  );
-}
-
-/** The scopes in `offered`, each a checkbox. */
-export function ScopeChoices({
-  offered,
-  value,
-  onChange,
-  disabled,
-  roomy = false,
-}: {
-  readonly offered: number;
-  readonly value: number;
-  readonly onChange: (value: number) => void;
-  readonly disabled: boolean;
-  /** Whether it is in a roomy `NodeDialog`, where every scope fits one row. */
-  readonly roomy?: boolean;
-}) {
-  const labelId = useId();
-  const choices = SCOPES.filter(({ bit }) => (offered & bit) !== 0);
-  const selected = choices.reduce(
-    (count, { bit }) => count + Number((value & bit) !== 0),
-    0,
-  );
-  return (
-    <div
-      role="group"
-      aria-labelledby={labelId}
-      className="flex min-w-0 flex-col gap-2"
-    >
-      <div className="flex items-center gap-2">
-        <ShieldCheck
-          aria-hidden="true"
-          className="size-4 text-muted-foreground"
-        />
-        <span id={labelId} className="text-sm font-semibold text-foreground">
-          Permissions
-        </span>
-        <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-          {selected} of {choices.length}
-        </span>
-      </div>
-      <div
-        className={cn(
-          "grid grid-cols-2 rounded-lg bg-input p-1",
-          roomy && choices.length > 3 ? "sm:grid-cols-5" : "sm:grid-cols-3",
-        )}
-      >
-        {choices.map(({ bit, label }) => (
-          <Checkbox
-            key={bit}
-            label={label}
-            checked={(value & bit) !== 0}
-            disabled={disabled}
-            className="
-              gap-2 px-2
-              enabled:hover:bg-secondary
-            "
-            onCheckedChange={(checked) => {
-              onChange(checked ? value | bit : value & ~bit);
-            }}
-          />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-export function Fact({
+function Fact({
   label,
   wide = false,
   children,
@@ -348,8 +238,9 @@ function Facts({
           </span>
           {owner === null || disabled || node.online ? null : (
             <span className="block text-muted-foreground">
-              Start it from the croffle menu on{" "}
-              {owner.current ? "this" : "that"} computer.
+              {owner.current
+                ? "Start it under This computer on the Nodes page."
+                : "Start it from the croffle menu on that computer."}
             </span>
           )}
         </Fact>
@@ -443,7 +334,7 @@ function RevokeNode({
             It loses access right away, for every bot.{" "}
             {owner === null
               ? "To use it again, pair it with a new link."
-              : `The device ${owner.name} stays paired. To use the node again, set it up from the croffle menu on ${owner.current ? "this" : "that"} computer.`}
+              : `The device ${owner.name} stays paired. To use the node again, set it up ${owner.current ? "under This computer on the Nodes page" : "from the croffle menu on that computer"}.`}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -578,7 +469,7 @@ function Removal({
  * for as long as it is rendered, as `DetailSheet` is, with the same focus and
  * Escape. In both the title, Close, and `footer` stay while the rest scrolls.
  */
-export function NodeDialog({
+function NodeDialog({
   phone,
   title,
   description,
@@ -898,6 +789,12 @@ function NodeRow({
       ) : (
         absence
       )}
+      {owner?.current === true ? (
+        <p className="text-sm text-muted-foreground">
+          This changes server access only. It won’t start the node or change
+          which permissions this computer allows.
+        </p>
+      ) : null}
       <ScopeChoices
         roomy
         offered={known}
@@ -1053,6 +950,9 @@ function NodeRow({
             />
             {pending ? "Pending approval" : "Approved"}
           </span>
+          {owner?.current === true ? (
+            <span>This computer · Server access</span>
+          ) : null}
           {disabled || node.online ? null : (
             <span className="inline-flex items-center gap-1">
               <WifiOff aria-hidden="true" className="size-4" />
@@ -1162,6 +1062,16 @@ export function NodesPage({
   readonly currentId: number | null;
 }) {
   const { nodes, devices } = engine;
+  const desktop = inDesktopApp();
+  const linkedId =
+    desktop && currentId !== null
+      ? devices.find(({ linked_device_id }) => linked_device_id === currentId)
+          ?.id
+      : undefined;
+  const linked =
+    linkedId === undefined
+      ? undefined
+      : nodes.find(({ id }) => id === linkedId);
   const phone = usePhoneLayout();
   const { id: routeId, view, show, close } = useSettingsSheet(NODES_ID);
   const online = engine.status === "online";
@@ -1200,6 +1110,7 @@ export function NodesPage({
   const empty = online
     ? "The node list is loading."
     : "Nodes show here once the engine is connected.";
+  const add = <AddNode engine={engine} />;
   const labels = displayLabels(nodes, nodeLabel);
   const namesOfBots = botLabels(bots);
   const namesOfDevices = displayLabels(devices, deviceName);
@@ -1219,14 +1130,21 @@ export function NodesPage({
     <SettingsPage
       title="Nodes"
       description="Choose which bots can use each computer and what they can do."
-      action={<AddNode engine={engine} />}
+      action={desktop ? undefined : add}
     >
+      {desktop ? <ThisComputer id={NODES_ID} linked={linked} /> : null}
       <SettingsSection
-        id={NODES_ID}
-        busy={!loaded && online}
+        id={desktop ? undefined : NODES_ID}
+        title={desktop ? "Paired nodes" : undefined}
+        action={desktop ? add : undefined}
+        busy={!loaded && online && error === null}
         description={
           online ? undefined : (
-            <span role="status">Connect to the engine to change nodes.</span>
+            <span role="status">
+              {desktop
+                ? "Connect to the engine to change server access."
+                : "Connect to the engine to change nodes."}
+            </span>
           )
         }
       >
@@ -1234,28 +1152,31 @@ export function NodesPage({
         <SettingsGroup>
           <div ref={list} tabIndex={-1} className="outline-none">
             {nodes.length === 0 ? (
-              <div
-                role="status"
-                className="
-                  flex flex-col items-center gap-2 px-6 py-8 text-center text-sm
-                  text-muted-foreground
-                "
-              >
-                <Tile />
-                {loaded ? (
-                  <>
-                    <p className="text-base font-semibold text-foreground">
-                      No nodes yet
-                    </p>
-                    <p>
-                      Use Add node to pair a computer. You’ll review its
-                      permissions before bots can use it.
-                    </p>
-                  </>
-                ) : (
-                  <p>{empty}</p>
-                )}
-              </div>
+              error === null && (
+                <div
+                  role="status"
+                  className="
+                    flex flex-col items-center gap-2 px-6 py-8 text-center
+                    text-sm text-muted-foreground
+                  "
+                >
+                  <Tile />
+                  {loaded && online ? (
+                    <>
+                      <p className="text-base font-semibold text-foreground">
+                        {desktop ? "No paired nodes" : "No nodes yet"}
+                      </p>
+                      <p>
+                        {desktop
+                          ? "Set up this computer above, or use Add node to pair another computer."
+                          : "Use Add node to pair a computer. You’ll review its permissions before bots can use it."}
+                      </p>
+                    </>
+                  ) : (
+                    <p>{empty}</p>
+                  )}
+                </div>
+              )
             ) : (
               <ul aria-label="Nodes">
                 {ordered.map((node) => {

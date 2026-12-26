@@ -348,15 +348,14 @@ prints a summary of the gates that passed. Gates, in order:
   `node/tests/managed.rs` runs the real `croffle-node managed` against a mock
   engine: only the chosen scopes whatever is granted, unsafe folders, and its
   end with the app; the node's unit tests cover what file actions leave out in
-  the home folder. Web tests cover the status button, the approval's
-  preselection, and, against a stand-in for the app, the dialog "Node on this
-  computer": setup, start, and stop, the review of a node with another folder,
+  the home folder. Web tests cover the approval's preselection and, against
+  a stand-in for the app, "This computer" in Settings → Connections → Nodes:
+  setup, start, and stop, the review of a node with another folder,
   a declined confirmation, an unfinished setup, and a home folder or server that
   is not available. Engine tests cover the link and its tokens. No gate shows
   the bundled [review window](adr/0165-people-and-node-controls.md) or
-  runs a tray, a real credential store,
-  or the dialog inside the app, nor `native/scripts/stage-node.mjs` or a
-  package. Check those by hand
+  runs a tray, a real credential store, the Nodes page inside the desktop
+  app, `native/scripts/stage-node.mjs` or a package. Check those by hand
   on a Mac and on Windows, with the *Done when* lists of the ADR and the
   [first-view review](#first-view-review).
   Check that closing a review leaves access unchanged, that the engine
@@ -398,8 +397,8 @@ prints a summary of the gates that passed. Gates, in order:
   browser refuses it as a device link without spending it, pairs the
   node with it through `croffle-node pair` on stdin without
   `CROFFLE_NODE_STATE` (the state file lands on the default path, mode
-  0600 in a 0700 directory), opens Settings → Nodes from the badge of the
-  waiting node, approves the node there in its "Review" dialog with every
+  0600 in a 0700 directory), opens Settings → Connections → Nodes from the
+  waiting node's badge, approves the node there in its "Review" dialog with every
   scope preselected, checks that before any sign-in the chat offers no
   account or model to pick, a message gets no reply but a failure naming
   Settings, and the output and exit status of a `/run printf` command

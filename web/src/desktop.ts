@@ -11,13 +11,8 @@ export function inDesktopApp(): boolean {
   return document.documentElement.dataset["croffleDesktop"] === "true";
 }
 
-/** Sent by the app too, for the node's entry in the menu of its icon. */
+/** Sent by the desktop app's menu bar or tray entry for this computer. */
 const SHOW_NODE = "croffle-show-node";
-
-/** Opens the dialog about the node on this computer. */
-export function showNode(): void {
-  window.dispatchEvent(new Event(SHOW_NODE));
-}
 
 export function subscribeShowNode(onShow: () => void): () => void {
   window.addEventListener(SHOW_NODE, onShow);

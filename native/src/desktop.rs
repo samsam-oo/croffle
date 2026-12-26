@@ -556,20 +556,21 @@ pub(crate) async fn computer_start(
     if setup.is_none() && shown.needs_review {
         return Err(FORBIDDEN);
     }
-    let name = |id: i64| {
-        let bot = shown.bots.iter().find(|bot| bot.id == id)?;
-        Some(bot.name.as_str())
-    };
     let question = match &setup {
         Some(setup) => {
-            if setup.bot_ids.iter().flatten().any(|id| name(*id).is_none()) {
+            if setup
+                .bot_ids
+                .iter()
+                .flatten()
+                .any(|id| !shown.bots.iter().any(|bot| bot.id == *id))
+            {
                 return Err(INVALID);
             }
             let access = Access {
                 origin: &shown.origin,
                 scopes: setup.scopes,
                 bot_ids: setup.bot_ids.as_deref(),
-                name,
+                bots: &shown.bots,
             };
             confirm::allow(&access, menu::running(desktop.state()))
         }
@@ -577,7 +578,7 @@ pub(crate) async fn computer_start(
             origin: &shown.origin,
             scopes: shown.scopes,
             bot_ids: shown.bot_ids.as_deref(),
-            name,
+            bots: &shown.bots,
         }),
     };
     desktop.ask(&app, &caller, epoch, question).await?;

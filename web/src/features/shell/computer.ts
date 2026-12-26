@@ -9,6 +9,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useNodeState } from "../../desktop";
+import type { NodeInfo } from "../connection";
 import type { Access } from "../settings/mcp";
 
 /** What the app tells about the node, for this page's server. */
@@ -54,8 +55,8 @@ export function isRunning(state: string | undefined): boolean {
   return state !== undefined && RUNNING.includes(state);
 }
 
-export function isFresh(state: string | undefined): boolean {
-  return state !== undefined && FRESH.includes(state);
+function isFresh(state: string): boolean {
+  return FRESH.includes(state);
 }
 
 /** The same failure can be reported by a start and by the next snapshot. */
@@ -178,7 +179,7 @@ export interface ComputerControl {
   /** Asks the app again; undefined where that cannot help. */
   readonly retry: (() => void) | undefined;
   readonly choose: (choices: Choices) => void;
-  /** Opens the form for a node that is set up, or closes it. */
+  /** Opens or closes the access form, discarding unsaved choices. */
   readonly edit: (editing: boolean) => void;
   readonly allow: (choices: Choices) => void;
   readonly start: () => void;
@@ -187,10 +188,10 @@ export interface ComputerControl {
 }
 
 /**
- * Follows the node for as long as the dialog about it is open. The state
- * comes by itself; the rest is asked for again whenever that changes.
+ * While Nodes is open, ask the app again on a state change or a change
+ * to the linked node's server grant. A local action already asks on exit.
  */
-export function useComputer(): ComputerControl {
+export function useComputer(linked: NodeInfo | undefined): ComputerControl {
   const live = useNodeState();
   const [view, setView] = useState(EMPTY);
   const [pending, setPending] = useState<Action | null>(null);
@@ -225,9 +226,11 @@ export function useComputer(): ComputerControl {
 
   // The end of a task changes nothing else.
   const phase = live === "busy" ? "ready" : live;
+  // New snapshots may describe the same grant with a different array.
+  const bots = linked?.bot_ids?.join(",");
   useEffect(() => {
     if (phase !== "unsupported" && !acting.current) void refresh();
-  }, [phase, refresh]);
+  }, [phase, linked?.id, linked?.scopes, linked?.effective, bots, refresh]);
 
   const act = async (action: Action, work: () => Promise<unknown>) => {
     if (pending !== null || acting.current) return;
@@ -242,8 +245,9 @@ export function useComputer(): ComputerControl {
     }
     acting.current = false;
     await refresh();
-    if (code === null || code === "forbidden") {
-      // Done, or refused because the form no longer fits.
+    if ((code === null && action !== "retry") || code === "forbidden") {
+      // A retry only refreshes the snapshot. Keep an unfinished form
+      // unless the answer itself invalidated it.
       setView((before) => ({ ...before, editing: false, choices: null }));
     }
     if (code !== null && !QUIET.includes(code)) setProblem(describe(code));

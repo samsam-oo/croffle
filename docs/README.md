@@ -390,6 +390,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0166](adr/0166-bot-profile-and-memory-browser.md) | Bot profile and memory browser | proposed; private profile and memory browsing requested 2026-12-26; identity editing, map, sources, revisions, read-only skills and Forget drafted; supersedes 0031, 0039, 0060, 0090 and 0109 in part and extends 0164 |
 | [0169](adr/0169-unread-messages-on-folders.md) | Unread messages on folders | proposed; replaces the chat count in 0126 item 3 with the unread message total |
 | [0170](adr/0170-unread-messages-on-app-icons.md) | Unread messages on app icons | proposed; per-page Chats total on iOS, Android and macOS, with a best-effort estimate from authenticated reply pushes |
+| [0171](adr/0171-this-computer-in-nodes-settings.md) | This computer in Nodes settings | proposed; desktop node controls in Settings instead of a popup; supersedes 0143, 0146, 0153 and 0165 in part |
 
 
 ## Adding an ADR

@@ -3,7 +3,6 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { showNode } from "../../desktop";
 import type { Computer } from "./computer";
 import type { ScreenStatus } from "./macScreen";
 import { ThisComputer } from "./ThisComputer";
@@ -49,7 +48,7 @@ const mac = {
   run: vi.fn<(command: string, args: unknown) => Promise<void>>(),
 };
 
-/** Opens the dialog for a node the app describes as `info`. */
+/** Opens the panel for a node the app describes as `info`. */
 function open(info: Computer) {
   mac.info.mockResolvedValue(info);
   root.dataset["croffleNode"] = info.state;
@@ -60,8 +59,13 @@ function open(info: Computer) {
     return action === "status" ? mac.status() : mac.open(action);
   });
   render(<ThisComputer />);
-  act(showNode);
-  return within(screen.getByRole("dialog", { name: "Node on this computer" }));
+  return within(screen.getByRole("region", { name: "This computer" }));
+}
+
+async function openSetup(user = userEvent.setup()) {
+  const panel = open(FRESH);
+  await user.click(await panel.findByRole("button", { name: "Set up node" }));
+  return panel;
 }
 
 /** The row of the setup called `name`, once the app answered. */
@@ -96,6 +100,20 @@ afterEach(() => {
   root.removeAttribute("data-croffle-node");
 });
 
+it("waits for setup before checking a new node's screen permissions", async () => {
+  const user = userEvent.setup();
+  const panel = open(FRESH);
+  const setup = await panel.findByRole("button", { name: "Set up node" });
+  expect(mac.status).not.toHaveBeenCalled();
+  await user.click(setup);
+  expect(await row("Live view")).toHaveTextContent("Ready");
+  await user.click(panel.getByRole("button", { name: "Cancel" }));
+  const asked = mac.status.mock.calls.length;
+  comeBack();
+  expect(mac.status).toHaveBeenCalledTimes(asked);
+  expect(mac.open).not.toHaveBeenCalled();
+});
+
 it("tells croffle's access from Cua Driver's, and holds nothing up", async () => {
   mac.status.mockResolvedValue({
     recording: true,
@@ -103,7 +121,7 @@ it("tells croffle's access from Cua Driver's, and holds nothing up", async () =>
     driver: "needs_permissions",
   });
   const user = userEvent.setup();
-  const dialog = open(FRESH);
+  const panel = await openSetup(user);
 
   expect(await row("Live view")).toHaveTextContent(
     "Ready · Screen Recording for croffle",
@@ -115,12 +133,12 @@ it("tells croffle's access from Cua Driver's, and holds nothing up", async () =>
     "Off · Screen Recording and Accessibility for Cua Driver",
   );
   expect(
-    dialog.queryByRole("button", { name: "Allow: Live view" }),
+    panel.queryByRole("button", { name: "Allow: Live view" }),
   ).not.toBeInTheDocument();
-  // Opening the dialog asks macOS for nothing.
+  // Opening the panel asks macOS for nothing.
   expect(mac.open).not.toHaveBeenCalled();
 
-  await user.click(dialog.getByRole("button", { name: "Allow and start" }));
+  await user.click(panel.getByRole("button", { name: "Allow and start" }));
   expect(mac.run.mock.calls).toEqual([
     ["computer_start", { setup: { scopes: 31, bot_ids: null } }],
   ]);
@@ -128,10 +146,10 @@ it("tells croffle's access from Cua Driver's, and holds nothing up", async () =>
 
 it("leaves the Mac alone once Screen is cleared", async () => {
   const user = userEvent.setup();
-  const dialog = open(FRESH);
+  const panel = await openSetup(user);
   await row("Live view");
-  await user.click(dialog.getByRole("checkbox", { name: "Screen" }));
-  expect(dialog.queryByText("Screen on this Mac")).not.toBeInTheDocument();
+  await user.click(panel.getByRole("checkbox", { name: "Screen" }));
+  expect(panel.queryByText("Screen on this Mac")).not.toBeInTheDocument();
 
   const asked = mac.status.mock.calls.length;
   comeBack();
@@ -149,12 +167,12 @@ it("leaves the Mac alone once Screen is cleared", async () => {
     });
     return Promise.resolve();
   });
-  await user.click(dialog.getByRole("button", { name: "Allow and start" }));
+  await user.click(panel.getByRole("button", { name: "Allow and start" }));
   expect(mac.run.mock.calls).toEqual([
     ["computer_start", { setup: { scopes: 27, bot_ids: null } }],
   ]);
   expect(
-    await dialog.findByRole("button", { name: "Change access" }),
+    await panel.findByRole("button", { name: "Change access" }),
   ).toBeVisible();
   comeBack();
   expect(mac.status).toHaveBeenCalledTimes(asked);
@@ -165,9 +183,9 @@ it("checks once more when the user comes back from System Settings", async () =>
   mac.status.mockResolvedValue(off);
   mac.open.mockResolvedValue(off);
   const user = userEvent.setup();
-  const dialog = open(FRESH);
+  const panel = await openSetup(user);
   await user.click(
-    await dialog.findByRole("button", { name: "Allow: Live view" }),
+    await panel.findByRole("button", { name: "Allow: Live view" }),
   );
   expect(mac.open.mock.calls).toEqual([["recording"]]);
   expect(await row("Live view")).toHaveTextContent("Quit and reopen croffle.");
@@ -181,13 +199,13 @@ it("checks once more when the user comes back from System Settings", async () =>
     window.dispatchEvent(new Event("focus"));
   });
   await waitFor(() => {
-    expect(dialog.getByText("Live view").closest("li")).toHaveTextContent(
+    expect(panel.getByText("Live view").closest("li")).toHaveTextContent(
       "Ready · Screen Recording for croffle",
     );
   });
   expect(mac.status).toHaveBeenCalledTimes(asked + 1);
   expect(
-    dialog.queryByRole("button", { name: "Allow: Live view" }),
+    panel.queryByRole("button", { name: "Allow: Live view" }),
   ).not.toBeInTheDocument();
 });
 
@@ -200,33 +218,31 @@ it("shows a failure only where it belongs, and can try again", async () => {
   mac.status.mockResolvedValue(off);
   mac.open.mockRejectedValueOnce("unavailable");
   const user = userEvent.setup();
-  const dialog = open(FRESH);
-  const allow = await dialog.findByRole("button", { name: "Allow: Take over" });
+  const panel = await openSetup(user);
+  const allow = await panel.findByRole("button", { name: "Allow: Take over" });
   await user.click(allow);
 
   const takeOver = await row("Take over");
   expect(await within(takeOver).findByRole("alert")).toHaveTextContent(
     "Go to System Settings → Privacy & Security → Accessibility.",
   );
-  expect(dialog.getAllByRole("alert")).toHaveLength(1);
-  expect(
-    dialog.getByRole("button", { name: "Allow: Live view" }),
-  ).toBeEnabled();
+  expect(panel.getAllByRole("alert")).toHaveLength(1);
+  expect(panel.getByRole("button", { name: "Allow: Live view" })).toBeEnabled();
 
   mac.open.mockResolvedValue({ ...off, accessibility: true });
   await user.click(allow);
   await waitFor(() => {
     expect(takeOver).toHaveTextContent("Ready · Accessibility for croffle");
   });
-  expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
+  expect(panel.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it("takes the user's no in the app without an error", async () => {
   mac.status.mockResolvedValue({ ...READY, driver: "available" });
   mac.open.mockRejectedValue("cancelled");
   const user = userEvent.setup();
-  const dialog = open(FRESH);
-  const button = await dialog.findByRole("button", {
+  const panel = await openSetup(user);
+  const button = await panel.findByRole("button", {
     name: "Check access: Computer Use",
   });
   await user.click(button);
@@ -234,7 +250,7 @@ it("takes the user's no in the app without an error", async () => {
   await waitFor(() => {
     expect(button).toHaveAttribute("aria-busy", "false");
   });
-  expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
+  expect(panel.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it.each([
@@ -248,15 +264,15 @@ it.each([
     mac.status.mockResolvedValue(before);
     mac.open.mockResolvedValue(before);
     const user = userEvent.setup();
-    const dialog = open(RUNNING);
+    const panel = open(RUNNING);
     await user.click(
-      await dialog.findByRole("button", { name: "Set up screen" }),
+      await panel.findByRole("button", { name: "Set up screen" }),
     );
     expect(
-      dialog.getByRole("region", { name: "Screen on this Mac" }),
+      panel.getByRole("region", { name: "Screen on this Mac" }),
     ).toHaveFocus();
     await user.click(
-      dialog.getByRole("button", { name: `${label}: Computer Use` }),
+      panel.getByRole("button", { name: `${label}: Computer Use` }),
     );
     expect(mac.open.mock.calls).toEqual([["install"]]);
     expect(await row("Computer Use")).toHaveTextContent(
@@ -266,7 +282,7 @@ it.each([
     mac.status.mockResolvedValue(READY);
     comeBack();
     expect(
-      await dialog.findByText(
+      await panel.findByText(
         "Restart the node so that bots can use Cua Driver.",
       ),
     ).toBeVisible();
@@ -275,33 +291,33 @@ it.each([
 
 it("does not speak of a restart before the node ever ran", async () => {
   mac.status.mockResolvedValue({ ...READY, driver: "outdated" });
-  const dialog = open(FRESH);
+  const panel = await openSetup();
   expect(await row("Computer Use")).toHaveTextContent(
     "Update it to 0.78.0 or later, then come back.",
   );
   mac.status.mockResolvedValue(READY);
   comeBack();
   await waitFor(() => {
-    expect(dialog.getByText("Computer Use").closest("li")).toHaveTextContent(
+    expect(panel.getByText("Computer Use").closest("li")).toHaveTextContent(
       "Ready",
     );
   });
-  expect(dialog.queryByText(/restart the node/iu)).not.toBeInTheDocument();
+  expect(panel.queryByText(/restart the node/iu)).not.toBeInTheDocument();
 });
 
 it("does not guess about a driver it cannot tell about", async () => {
   mac.status.mockResolvedValue({ ...READY, driver: "unknown" });
   const user = userEvent.setup();
-  const dialog = open(FRESH);
+  const panel = await openSetup(user);
   expect(await row("Computer Use")).toHaveTextContent(
     "Cua Driver could not be checked",
   );
   mac.status.mockResolvedValue(READY);
   await user.click(
-    dialog.getByRole("button", { name: "Check again: Computer Use" }),
+    panel.getByRole("button", { name: "Check again: Computer Use" }),
   );
   await waitFor(() => {
-    expect(dialog.getByText("Computer Use").closest("li")).toHaveTextContent(
+    expect(panel.getByText("Computer Use").closest("li")).toHaveTextContent(
       "Ready",
     );
   });
@@ -311,42 +327,42 @@ it("does not guess about a driver it cannot tell about", async () => {
 it("falls back to the steps by hand while the check fails", async () => {
   mac.status.mockRejectedValue("unavailable");
   const user = userEvent.setup();
-  const dialog = open(FRESH);
-  expect(await dialog.findByRole("alert")).toHaveTextContent(
+  const panel = await openSetup(user);
+  expect(await panel.findByRole("alert")).toHaveTextContent(
     "Could not check what macOS allows.",
   );
-  expect(dialog.getByText("Quit and reopen croffle.")).toBeVisible();
-  expect(dialog.getByRole("button", { name: "Allow and start" })).toBeEnabled();
+  expect(panel.getByText("Quit and reopen croffle.")).toBeVisible();
+  expect(panel.getByRole("button", { name: "Allow and start" })).toBeEnabled();
 
   mac.status.mockResolvedValue(READY);
-  await user.click(dialog.getByRole("button", { name: "Try again" }));
+  await user.click(panel.getByRole("button", { name: "Try again" }));
   expect(await row("Live view")).toHaveTextContent("Ready");
-  expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
+  expect(panel.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it.each(["ready", "available", "custom"] as const)(
   "keeps a running node clean while its driver is %s",
   async (driver) => {
     mac.status.mockResolvedValue({ ...READY, recording: false, driver });
-    const dialog = open(RUNNING);
+    const panel = open(RUNNING);
     expect(
-      await dialog.findByText("Check the screen setup: Live view."),
+      await panel.findByText("Check the screen setup: Live view."),
     ).toBeVisible();
 
     mac.status.mockResolvedValue({ ...READY, driver });
     comeBack();
     await waitFor(() => {
       expect(
-        dialog.queryByRole("button", { name: "Set up screen" }),
+        panel.queryByRole("button", { name: "Set up screen" }),
       ).not.toBeInTheDocument();
     });
-    expect(dialog.getByRole("button", { name: "Change access" })).toBeVisible();
+    expect(panel.getByRole("button", { name: "Change access" })).toBeVisible();
   },
 );
 
 it("does not check for a node whose screen the server withholds", async () => {
-  const dialog = open({ ...RUNNING, granted_scopes: 27, effective_scopes: 27 });
-  const withheld = await dialog.findByText("Off on the server");
+  const panel = open({ ...RUNNING, granted_scopes: 27, effective_scopes: 27 });
+  const withheld = await panel.findByText("Off on the server");
   expect(withheld.parentElement).toHaveTextContent("Screen");
   comeBack();
   expect(mac.status).not.toHaveBeenCalled();
@@ -354,9 +370,9 @@ it("does not check for a node whose screen the server withholds", async () => {
 
 it("gives an older Mac app the steps, and asks it nothing it cannot answer", async () => {
   root.removeAttribute("data-croffle-screen-setup");
-  const dialog = open(FRESH);
-  expect(await dialog.findByText("Screen on this Mac")).toBeVisible();
-  expect(dialog.getByText(/turn on both croffle and CuaDriver/u)).toBeVisible();
+  const panel = await openSetup();
+  expect(await panel.findByText("Screen on this Mac")).toBeVisible();
+  expect(panel.getByText(/turn on both croffle and CuaDriver/u)).toBeVisible();
   comeBack();
   expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
     "computer_info",
@@ -366,7 +382,7 @@ it("gives an older Mac app the steps, and asks it nothing it cannot answer", asy
 it("shows nothing about macOS in the Windows app", async () => {
   root.removeAttribute("data-croffle-mac");
   root.removeAttribute("data-croffle-screen-setup");
-  const dialog = open(FRESH);
-  expect(await dialog.findByRole("checkbox", { name: "Screen" })).toBeChecked();
-  expect(dialog.queryByText("Screen on this Mac")).not.toBeInTheDocument();
+  const panel = await openSetup();
+  expect(await panel.findByRole("checkbox", { name: "Screen" })).toBeChecked();
+  expect(panel.queryByText("Screen on this Mac")).not.toBeInTheDocument();
 });

@@ -8,7 +8,6 @@ import type { Notifications } from "../features/settings/useNotifications";
 import type { Telemetry } from "../features/settings/useTelemetry";
 import { Controls } from "../features/shell/Controls";
 import { useCleanAddress } from "../features/shell/navigation";
-import { ThisComputer } from "../features/shell/ThisComputer";
 import { Workspace, useOpenChat } from "../features/shell/Workspace";
 import { useTheme } from "../features/theme/useTheme";
 import { Button, cn } from "../ui";
@@ -118,7 +117,6 @@ export function DesignPreviewApp() {
           />
         )}
       />
-      <ThisComputer />
     </div>
   );
 }
