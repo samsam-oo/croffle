@@ -80,6 +80,33 @@ export async function nativeNotifications(
     : { fault: "unsupported" };
 }
 
+// One icon per app, even across a change of pairing. Keep only the latest
+// total while the shell is busy, including a clear on disconnect.
+let pendingCount: number | null = null;
+let writingCount = false;
+
+export function setUnreadCount(count: number): void {
+  pendingCount = Math.min(count, 0xffff_ffff);
+  if (writingCount) return;
+  writingCount = true;
+  queueMicrotask(() => {
+    void writeUnreadCount();
+  });
+}
+
+async function writeUnreadCount(): Promise<void> {
+  while (pendingCount !== null) {
+    const count = pendingCount;
+    pendingCount = null;
+    try {
+      await invoke("set_unread_count", { count });
+    } catch {
+      // Older shells lack this command. Badges never gate notifications.
+    }
+  }
+  writingCount = false;
+}
+
 /** Look up the pairing only on origins where the app can share its key. */
 export async function notificationKey(
   getBinding: () => Promise<string | null>,

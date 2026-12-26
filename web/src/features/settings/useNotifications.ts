@@ -60,6 +60,8 @@ interface State {
 
 export interface Notifications extends State {
   readonly platform: NotificationPlatform;
+  /** Native app icon: show unread messages, clear them, or no such icon. */
+  readonly appBadge?: boolean | undefined;
   readonly online: boolean;
   readonly choose: (on: boolean) => void;
   /** Closes this alert; does nothing once another one took its place. */
@@ -464,14 +466,14 @@ export function useNotifications(key: string, online: boolean): Notifications {
     };
   }, [device, key, online, platform]);
 
-  const live =
-    (platform === "mac" || platform === "tab") &&
+  const enabled =
     key !== "" &&
     state.on === true &&
     state.switching === null &&
     state.problem !== "denied" &&
     state.problem !== "unsupported" &&
     state.problem !== "mismatch";
+  const live = enabled && (platform === "mac" || platform === "tab");
   useEffect(() => {
     if (live) return subscribeLiveNotifications(device.alertLive);
     return undefined;
@@ -481,12 +483,16 @@ export function useNotifications(key: string, online: boolean): Notifications {
     () => ({
       ...state,
       platform,
+      appBadge:
+        platform === "mac" || platform === "ios" || platform === "android"
+          ? enabled
+          : undefined,
       online,
       choose: device.choose,
       refresh: device.check,
       dismiss: device.dismiss,
       hold: device.hold,
     }),
-    [state, platform, online, device],
+    [state, platform, enabled, online, device],
   );
 }

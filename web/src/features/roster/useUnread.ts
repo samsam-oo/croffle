@@ -1,10 +1,20 @@
 /**
  * How many new messages wait unread in each chat. Counted on this page only,
- * from what arrives after the first replay, and never stored or sent.
+ * from what arrives after the first replay. Only the total goes to the app.
  */
-import { useLayoutEffect, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
+import { setUnreadCount } from "../../nativeNotifications";
 import type { ChatEvent, Engine } from "../connection";
+import type { SharedThread } from "../people/threads";
+import type { Explorer } from "./explorer";
 
 type Counts = ReadonlyMap<number, number>;
 
@@ -155,4 +165,52 @@ export function useUnread(
     unread.follow(events, deviceId, log, tail, readingId);
   }, [unread, events, deviceId, log, tail, readingId]);
   return useSyncExternalStore(unread.subscribe, unread.getSnapshot);
+}
+
+/** Count each listed chat once, before search, folder disclosure or paging. */
+export function useUnreadBadge(
+  enabled: boolean | undefined,
+  chats: Explorer["chats"],
+  unread: Counts,
+  shared: readonly SharedThread[] | undefined,
+): void {
+  const sharedTotal = useMemo(() => {
+    if (!enabled || shared === undefined) return 0;
+    let count = 0;
+    for (const thread of shared) count += thread.unread;
+    return count;
+  }, [enabled, shared]);
+  const total = useMemo(() => {
+    if (!enabled) return 0;
+    let count = sharedTotal;
+    for (const [id, messages] of unread) {
+      if (chats.has(id)) count += messages;
+    }
+    return count;
+  }, [enabled, chats, unread, sharedTotal]);
+
+  useEffect(() => {
+    if (enabled !== undefined) setUnreadCount(total);
+  }, [enabled, total]);
+
+  // A push may have changed the icon without changing any of the rows.
+  const native = enabled !== undefined;
+  const sync = useEffectEvent(() => {
+    setUnreadCount(total);
+  });
+  useEffect(() => {
+    if (!native) return;
+    const resume = () => {
+      if (document.visibilityState === "visible") sync();
+    };
+    window.addEventListener("focus", resume);
+    window.addEventListener("pageshow", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      window.removeEventListener("focus", resume);
+      window.removeEventListener("pageshow", resume);
+      document.removeEventListener("visibilitychange", resume);
+      setUnreadCount(0);
+    };
+  }, [native]);
 }

@@ -90,6 +90,13 @@ struct OpenAnswer {
 }
 
 impl Phone for IosPlugin {
+    async fn set_unread_count(&self, count: u32) -> Result<(), Failure> {
+        self.0
+            .run_mobile_plugin_async("setUnreadCount", HashMap::from([("count", count)]))
+            .await
+            .map_err(|_| Failure::Unavailable)
+    }
+
     async fn push_token(&self, ask: bool) -> Result<PushToken, Failure> {
         let answer: PushAnswer = self
             .0

@@ -159,6 +159,12 @@ answered. A failed response from a Mac alert shows as "Reply not sent" or
   `croffle.tab-notifications` (`true` only while enabled), or just for
   this page load if storage is unavailable.
 
+On iOS, Android and macOS the page sends `set_unread_count` the absolute
+Chats total, including on resume even if unchanged. Zero clears the count.
+This replaces any estimate from authenticated reply pushes; it never
+restores unread counts into a new page. See proposed
+[ADR 0170](../docs/adr/0170-unread-messages-on-app-icons.md).
+
 Disconnecting or unpairing ends alerts for the device.
 
 `src/preferences.ts` keeps the theme, Compact Mode, and the chat list's width

@@ -253,10 +253,59 @@ struct TargetQueue {
   }
 }
 
+/// Belongs to the preview key, not to a chat or a server name. A live total
+/// replaces the estimate but keeps a short replay window, even at zero.
+private struct BadgeState: Codable {
+  private(set) var count: UInt32 = 0
+  private var recent: [String] = []
+  private var revision = UUID()
+
+  mutating func replace(with count: UInt32) {
+    self.count = count
+    // Invalidate an extension that's still processing an earlier snapshot.
+    revision = UUID()
+  }
+
+  mutating func receive(_ id: String) -> Bool {
+    // The authenticated ID is already an opaque digest. Keep 128 bits.
+    let fingerprint = String(id.prefix(32))
+    guard !recent.contains(fingerprint) else { return false }
+    if recent.count == 64 { recent.removeFirst() }
+    recent.append(fingerprint)
+    if count < .max { count += 1 }
+    return true
+  }
+}
+
+enum BadgeUpdate {
+  case page(UInt32)
+  case push(UNMutableNotificationContent)
+
+  /// Show an authenticated preview even when the badge can't be saved.
+  /// Only a newly accepted reply may change the badge on a delivered alert.
+  fileprivate func apply(record: Data, previous: Data?, save: (Data) -> Bool) {
+    var state = previous.flatMap { try? JSONDecoder().decode(BadgeState.self, from: $0) }
+      ?? BadgeState()
+    switch self {
+    case .page(let count):
+      state.replace(with: count)
+    case .push(let content):
+      let info = content.userInfo
+      guard let alert = PreviewCrypto.open(info, record: record) else { return }
+      alert.show(in: content)
+      guard alert.kind == "reply_finished", let id = info["id"] as? String,
+        state.receive(id)
+      else { return }
+    }
+    guard let data = try? JSONEncoder().encode(state), save(data) else { return }
+    if case .push(let content) = self { content.badge = NSNumber(value: state.count) }
+  }
+}
+
 #if os(macOS)
   /// Where the Mac keeps the preview record: a file only this user can open,
-  /// in the container that the signed app shares with its extension. The app
-  /// writes it, the extension only reads. Never the Keychain.
+  /// in the container that the signed app shares with its extension. Only the
+  /// app writes the key. Both can update the badge attribute. Never the Keychain.
   struct PreviewFile {
     struct Failure: Error {}
 
@@ -288,6 +337,30 @@ struct TargetQueue {
     /// Nil if there is no record. A record that others could read or replace
     /// is an error, not a record.
     func read() throws -> Data? {
+      try withRecord { _, record in record }
+    }
+
+    /// An attribute on the private file goes away with its key, even if an
+    /// old extension still has that file open during replacement.
+    func updateBadge(_ update: BadgeUpdate) {
+      _ = try? withRecord { file, record in
+        let name = "app.croffle.client.badge.v1"
+        // The descriptor is closed immediately after this operation.
+        let locked = flock(file, LOCK_EX) == 0
+        var bytes = Data(count: 4096)
+        let length = bytes.withUnsafeMutableBytes {
+          fgetxattr(file, name, $0.baseAddress, $0.count, 0, 0)
+        }
+        let previous = length < 0 ? nil : bytes.prefix(length)
+        update.apply(record: record, previous: previous) { data in
+          locked && data.withUnsafeBytes {
+            fsetxattr(file, name, $0.baseAddress, $0.count, 0, 0) == 0
+          } && Self.isPrivate(file, type: S_IFREG)
+        }
+      }
+    }
+
+    private func withRecord<T>(_ use: (Int32, Data) -> T) throws -> T? {
       guard let folder = try openFolder() else { return nil }
       defer { close(folder) }
       guard Self.isPrivate(folder, type: S_IFDIR) else { throw Failure() }
@@ -300,7 +373,7 @@ struct TargetQueue {
       var record = Data(count: 97)
       let count = record.withUnsafeMutableBytes { Darwin.read(file, $0.baseAddress, $0.count) }
       guard count == 96 else { throw Failure() }
-      return record.prefix(96)
+      return use(file, record.prefix(96))
     }
 
     /// Readers see the previous record or all of this one.
@@ -412,6 +485,10 @@ enum PreviewCrypto {
       guard let file = PreviewFile.shared else { return nil }
       return try? file.read()
     }
+
+    static func updateBadge(_ update: BadgeUpdate) {
+      PreviewFile.shared?.updateBadge(update)
+    }
   #else
     private struct KeychainError: Error {
       let status: OSStatus
@@ -431,16 +508,32 @@ enum PreviewCrypto {
       ]
     }
 
-    private static func read(_ query: [String: Any]) throws -> Data? {
+    private static func read(_ query: [String: Any]) throws -> (record: Data, badge: Data?)? {
       var search = query
       search[kSecReturnData as String] = true
+      search[kSecReturnAttributes as String] = true
       var result: CFTypeRef?
       let status = SecItemCopyMatching(search as CFDictionary, &result)
       if status == errSecItemNotFound { return nil }
-      guard status == errSecSuccess, let data = result as? Data, data.count == 96 else {
-        throw KeychainError(status: status)
+      guard status == errSecSuccess, let item = result as? [String: Any],
+        let data = item[kSecValueData as String] as? Data, data.count == 96
+      else { throw KeychainError(status: status) }
+      return (data, item[kSecAttrGeneric as String] as? Data)
+    }
+
+    /// Keep the count on the existing shared, device-only item. An extension
+    /// may update only the exact snapshot it authenticated, never add an item
+    /// or overwrite a newer page total. Older items get the attribute on sync.
+    static func updateBadge(_ update: BadgeUpdate) {
+      guard var query, let item = try? read(query) else { return }
+      update.apply(record: item.record, previous: item.badge) { data in
+        if case .push = update {
+          guard let previous = item.badge else { return false }
+          query[kSecAttrGeneric as String] = previous
+        }
+        let changes = [kSecAttrGeneric as String: data]
+        return SecItemUpdate(query as CFDictionary, changes as CFDictionary) == errSecSuccess
       }
-      return data
     }
 
     /// The origin comes from the shell, not from the web page. Even a server
@@ -452,7 +545,7 @@ enum PreviewCrypto {
       }
       let current: Data?
       do {
-        current = try read(query)
+        current = try read(query)?.record
       } catch let error as KeychainError where error.status == errSecMissingEntitlement {
         return nil
       }
@@ -467,6 +560,7 @@ enum PreviewCrypto {
       var item = query
       item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
       item[kSecValueData as String] = record
+      item[kSecAttrGeneric as String] = try JSONEncoder().encode(BadgeState())
       let status = SecItemAdd(item as CFDictionary, nil)
       if status == errSecMissingEntitlement { return nil }
       guard status == errSecSuccess else { throw KeychainError(status: status) }
@@ -484,7 +578,7 @@ enum PreviewCrypto {
 
     private static func stored() -> Data? {
       guard let query else { return nil }
-      return try? read(query)
+      return try? read(query)?.record
     }
   #endif
 
@@ -498,6 +592,10 @@ enum PreviewCrypto {
 
   static func open(_ info: [AnyHashable: Any]) -> PreviewAlert? {
     guard info["sealed"] != nil, let record = stored() else { return nil }
+    return open(info, record: record)
+  }
+
+  fileprivate static func open(_ info: [AnyHashable: Any], record: Data) -> PreviewAlert? {
     return open(
       info, binding: String(decoding: record.prefix(32), as: UTF8.self),
       key: SymmetricKey(data: record.suffix(32)))

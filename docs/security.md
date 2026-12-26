@@ -1447,7 +1447,9 @@ Known risks:
   ([MCP servers](#mcp-servers)). For `ios_notifications`, `macos_notifications`,
   `macos_notify`, `notification_key` and `notification_open` see
   [Apple push](#apple-push); for `android_notifications` and the shared
-  commands on Android see [Android push](#android-push).
+  commands on Android see [Android push](#android-push). The same script
+  can set a misleading icon count via `set_unread_count` on these three
+  platforms (see [Notifications](#notifications)).
 - **Screen takeover.** Takeover sends the user's mouse and keyboard input
   to the node's desktop; preview is view-only, enforced by noVNC in the
   browser, not by the relay or the node, so it is a UI state, not a
@@ -1555,6 +1557,17 @@ action to enable it requests permission; starting the app, synchronizing
 or renewing does not. A refusal requires changing the site's or app's
 permission, not repeated prompts. The AI cannot enable notifications.
 
+- **App icon** (proposed [ADR 0170](adr/0170-unread-messages-on-app-icons.md)).
+  On iOS, Android and macOS only the main webview at the active engine
+  origin can call `set_unread_count` with `{"count":3}` (an unsigned 32-bit
+  integer; zero clears; no return value on success). This cannot request
+  permission or opt the device in. The icon can disclose activity even
+  with previews hidden by the OS. Native badge state adds no chat text,
+  chat identifiers or web storage. The page sends the total, not a read
+  receipt. Only a `reply_finished` push authenticated for the current
+  pairing can increment the estimate, never an untrusted payload field.
+  The engine and gateway receive no count. Turning notifications off,
+  disconnecting or switching servers clears the badge count.
 - **What can be seen.** Previews are automatic, including on devices that
   previously hid them. A bot name, group title, indication of a schedule or question,
   and the start of the actual reply or question can appear on lock screens
@@ -1698,6 +1711,14 @@ existing opt-in is paused, not permission to ask again.
   recorded under that same key.
   A new binding gets a new key; disabling notifications, disconnecting or
   changing servers clears the app's key. Removing the Mac app does not.
+- **Badge estimate.** The app and signed extension share the count, a
+  random revision and the last 64 authenticated reply delivery ID prefixes
+  (128 bits each) as metadata on the preview key: `kSecAttrGeneric` on
+  the iPhone Keychain item, an extended attribute on the Mac App Group
+  file. Zero clears the count but retains the prefixes to suppress repeat
+  deliveries. Removing the key removes this metadata. No new entitlement
+  or APNs field is needed. A Mac with local alerts only needs no shared
+  key for the live count.
 - **Envelope.** With a key, the engine sends `kind`, `id` and `sealed`
   instead of just `kind` and `id`. The [wire format](adr/0130-notification-previews-and-opening-the-chat.md#decision)
   uses AES-256-GCM, a fresh random nonce, a fixed 1,536-byte padded alert
@@ -1766,7 +1787,13 @@ device key and pass a preview key to its paired engine.
 `data-croffle-android` selects the UI, not the permissions. In addition to
 the device commands, only the main webview at the configured engine gets
 `android_notifications` (same `action`, `gateway` and `send_token` contract
-as on iPhone), `notification_key` and `notification_open` for notifications.
+as on iPhone), `notification_key`, `notification_open` and
+[`set_unread_count`](#notifications) for notifications.
+On Android 8 or later a separate silent notification carries the count
+and opens only the app. To avoid counting duplicate replies the encrypted
+preview record keeps up to 50 recent authenticated, opaque delivery IDs,
+not chat IDs. Dismissing the notification loses the estimate.
+
 The Kotlin plugin's secret store, token and proof operations are not page
 commands. The app contacts only its configured HTTPS gateway (public
 Mozilla roots, not a private CA), without redirects. A different gateway

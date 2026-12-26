@@ -106,10 +106,19 @@ export function useThreads(
         ? messages.length
         : (last.counts.get(id) ?? 0);
     counts.set(id, before);
+    // A poll can include a post I sent before leaving the chat. As in the
+    // conversation, my bot's posts are distinct from my own.
+    let unread = 0;
+    for (let index = before; index < messages.length; index += 1) {
+      const message = messages[index];
+      if (message && (message.author !== local.me || message.via_bot)) {
+        unread++;
+      }
+    }
     return {
       ...thread(local, friends),
       pending: pending.has(id),
-      unread: Math.max(0, messages.length - before),
+      unread,
     };
   });
   const labels = displayLabels(threads, ({ title }) => title);

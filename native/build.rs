@@ -23,7 +23,7 @@ fn main() {
         ]);
     }
     if matches!(os.as_str(), "ios" | "macos" | "android") {
-        commands.extend(["notification_key", "notification_open"]);
+        commands.extend(["notification_key", "notification_open", "set_unread_count"]);
     }
     if matches!(os.as_str(), "macos" | "windows") {
         commands.extend([

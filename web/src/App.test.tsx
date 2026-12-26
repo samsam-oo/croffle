@@ -1,4 +1,5 @@
 import { create } from "@bufbuild/protobuf";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   act,
   fireEvent,
@@ -10,7 +11,15 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { StrictMode, useLayoutEffect } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import App from "./App";
 import { applyLocal } from "./features/chat/manageLocal";
 import type {
@@ -742,6 +751,90 @@ describe("People", () => {
     expect(window.location.pathname).toBe("/chats");
     expect(updated).toHaveFocus();
     expect(updated).not.toHaveAccessibleDescription(/unread/u);
+  });
+
+  it("badges all Chats, even behind a search or a closed folder, until read or removed", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    const badges: unknown[] = [];
+    document.documentElement.dataset["croffleMac"] = "true";
+    onTestFinished(() => {
+      document.documentElement.removeAttribute("data-croffle-mac");
+      clearMocks();
+    });
+    mockIPC((command, args) => {
+      if (command === "macos_notifications")
+        return { send_token: null, local: true };
+      if (command === "set_unread_count") badges.push(args);
+      return null;
+    });
+    const messages: unknown[] = [];
+    vi.stubGlobal("fetch", (path: string) => {
+      if (path === "/api/notifications")
+        return Promise.resolve(
+          Response.json({ gateway: null, enabled: false }),
+        );
+      if (path === "/api/people") return Promise.resolve(direct(messages));
+      return directory(path);
+    });
+    const reply = (cursor: bigint, sessionId: bigint) =>
+      create(EventSchema, {
+        kind: "assistant",
+        cursor,
+        botId: 1n,
+        sessionId,
+        text: "Reply",
+      });
+    const past = reply(1n, 21n);
+    fake.set(makeEngine({ tree: TEAM_TREE, events: [past] }));
+    render(<App />);
+    const rail = within(explorer());
+    await rail.findByRole("button", { name: /^Bo,/u });
+    await user.click(rail.getByRole("button", { name: "Weekly" }));
+    await user.type(rail.getByRole("searchbox"), "@bo_here");
+    expect(badges.at(-1)).toEqual({ count: 0 });
+
+    update({
+      events: [
+        past,
+        reply(2n, 21n),
+        reply(3n, 21n),
+        reply(4n, 32n),
+        reply(5n, 99n),
+      ],
+    });
+    const post = {
+      kind: "message",
+      target: null,
+      reply_to: null,
+      text: "Hello",
+      via_bot: false,
+    };
+    messages.push(
+      { ...post, id: "d".repeat(32), author: profile.id },
+      { ...post, id: "e".repeat(32), author: guest.id },
+    );
+    fireEvent(document, new Event("visibilitychange"));
+    const sharedRow = await rail.findByRole("button", {
+      name: /^Bo,/u,
+      description: /1 unread/u,
+    });
+    await waitFor(() => {
+      expect(badges.at(-1)).toEqual({ count: 4 });
+    });
+    await user.click(sharedRow);
+    await waitFor(() => {
+      expect(badges.at(-1)).toEqual({ count: 3 });
+    });
+    update({
+      tree: {
+        chats: TEAM_TREE.chats.filter((chat) => chat.id !== 21),
+        folders: [{ id: 7, title: "Weekly", archived: true }],
+      },
+    });
+    await waitFor(() => {
+      expect(badges.at(-1)).toEqual({ count: 0 });
+    });
   });
 
   it("shows a bot's private request only in a direct chat and drops it on re-pairing", async () => {

@@ -8,15 +8,16 @@ final class NotificationService: UNNotificationServiceExtension {
     withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
   ) {
     let original = request.content
-    guard let alert = PreviewCrypto.open(original.userInfo), alert.title != nil,
+    guard original.userInfo["sealed"] != nil || original.badge != nil,
       let content = original.mutableCopy() as? UNMutableNotificationContent
     else {
       contentHandler(original)
       return
     }
-    // Keep the sealed userInfo for the host to authenticate again on a tap
-    // or response.
-    alert.show(in: content)
+    // Never take a badge from the relay. Keep the original sealed userInfo
+    // for the host to authenticate again on a tap or response.
+    content.badge = nil
+    if original.userInfo["sealed"] != nil { PreviewCrypto.updateBadge(.push(content)) }
     contentHandler(content)
   }
 }

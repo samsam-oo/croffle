@@ -222,6 +222,7 @@ function Session({
           offer={offer}
           ai={ai}
           chat={chat}
+          appBadge={notifications.appBadge}
           prompt={
             <>
               {status === "offline" && canChangeServer() ? (

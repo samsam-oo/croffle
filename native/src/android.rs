@@ -110,6 +110,10 @@ impl AndroidPlugin {
 }
 
 impl Phone for AndroidPlugin {
+    async fn set_unread_count(&self, count: u32) -> Result<(), Failure> {
+        self.call("setUnreadCount", json!({ "count": count })).await
+    }
+
     async fn push_token(&self, ask: bool) -> Result<PushToken, Failure> {
         #[derive(Deserialize)]
         struct Answer {

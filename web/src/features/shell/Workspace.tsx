@@ -469,6 +469,7 @@ export function Workspace({
   offer,
   ai,
   chat,
+  appBadge,
   prompt,
   controls,
 }: {
@@ -477,6 +478,7 @@ export function Workspace({
   readonly ai: AiView;
   /** From `useOpenChat` for `engine`. */
   readonly chat: OpenChat;
+  readonly appBadge?: boolean | undefined;
   /** A further pending decision for the rail, such as the usage report question. */
   readonly prompt: ReactNode;
   /**
@@ -1020,6 +1022,7 @@ export function Workspace({
               },
             }}
             readingId={chatVisible ? selectedId : null}
+            appBadge={appBadge}
             asking={askingChats}
             selectedRef={selectedRow}
             searchRef={search}

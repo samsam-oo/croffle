@@ -12,6 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { notifyLive } from "../../liveNotifications";
 import { openOverHttp, openSecurely } from "../../test/origin";
+import type { ChatRoom } from "../connection";
+import { useUnreadBadge } from "../roster/useUnread";
 import { NotificationsPage } from "./NotificationsPage";
 import { useNotifications, type Notifications } from "./useNotifications";
 
@@ -50,6 +52,8 @@ const engine = {
   previewRequests: [] as unknown[],
   preview: QUESTION as unknown,
 };
+
+const badge = vi.fn<(args: unknown) => Promise<void>>();
 
 /** The app: its registration, and why it refuses an action. */
 const phone = {
@@ -155,10 +159,12 @@ beforeEach(() => {
     asked: [],
   });
   document.documentElement.dataset["croffleIos"] = "true";
+  badge.mockReset().mockResolvedValue(undefined);
   vi.mocked(invoke)
     .mockReset()
     .mockImplementation((command, args) => {
       if (command === "notification_key") return Promise.resolve(PREVIEW_KEY);
+      if (command === "set_unread_count") return badge(args);
       const { action, gateway } = args as { action: Action; gateway: string };
       expect(command).toBe(
         document.documentElement.dataset["croffleAndroid"] === "true"
@@ -181,6 +187,106 @@ afterEach(() => {
   document.documentElement.removeAttribute("data-croffle-android");
   document.documentElement.removeAttribute("data-croffle-mac");
   localStorage.clear();
+});
+
+describe("unread messages on the app icon", () => {
+  const chats = new Map<number, ChatRoom>();
+  const counts = new Map<number, number>();
+
+  function useBadge(unread: number) {
+    const notifications = useNotifications(KEY, true);
+    useUnreadBadge(notifications.appBadge, chats, counts, [
+      {
+        id: "one",
+        title: "Chat",
+        avatar: "",
+        summary: "",
+        search: "",
+        pending: false,
+        unread,
+      },
+    ]);
+    return notifications;
+  }
+
+  it.each(["ios", "android"])(
+    "syncs on %s only when opted in, including an unchanged total on resume",
+    async (platform) => {
+      if (platform === "android") {
+        document.documentElement.removeAttribute("data-croffle-ios");
+        document.documentElement.dataset["croffleAndroid"] = "true";
+      }
+      const { result } = renderHook(useBadge, { initialProps: 123 });
+      await waitFor(() => {
+        expect(result.current.on).toBe(false);
+      });
+      expect(badge).toHaveBeenCalledExactlyOnceWith({ count: 0 });
+      act(() => {
+        result.current.choose(true);
+      });
+      await waitFor(() => {
+        expect(badge).toHaveBeenLastCalledWith({ count: 123 });
+      });
+      badge.mockClear();
+      document.dispatchEvent(new Event("visibilitychange"));
+      await waitFor(() => {
+        expect(badge).toHaveBeenCalledExactlyOnceWith({ count: 123 });
+      });
+      act(() => {
+        result.current.choose(false);
+      });
+      await waitFor(() => {
+        expect(badge).toHaveBeenLastCalledWith({ count: 0 });
+        expect(result.current.on).toBe(false);
+      });
+      expect(phone.asked).toEqual(["renew", "enable", "disable"]);
+    },
+  );
+
+  it("clears on resume when permission was withdrawn despite the opt-in", async () => {
+    turnedOn();
+    phone.refuses = { sync: "denied" };
+    const { result } = renderHook(useBadge, { initialProps: 8 });
+    await waitFor(() => {
+      expect(result.current.problem).toBe("denied");
+    });
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => {
+      expect(badge.mock.calls).toEqual([[{ count: 0 }], [{ count: 0 }]]);
+    });
+    expect(phone.asked).toEqual(["sync"]);
+  });
+
+  it("clears after a slow write, discarding older counts even on failure", async () => {
+    turnedOn();
+    const view = renderHook(useBadge, { initialProps: 0 });
+    await waitFor(() => {
+      expect(view.result.current.on).toBe(true);
+    });
+    badge.mockClear();
+    badge.mockImplementationOnce(async () => {
+      view.rerender(2);
+      await Promise.resolve();
+      view.unmount();
+      throw new Error("Command not found");
+    });
+    view.rerender(1);
+    await waitFor(() => {
+      expect(badge.mock.calls).toEqual([[{ count: 1 }], [{ count: 0 }]]);
+    });
+  });
+
+  it("never sends counts to a browser even with tab alerts on", async () => {
+    document.documentElement.removeAttribute("data-croffle-ios");
+    localStorage.setItem("croffle.tab-notifications", "true");
+    const { result } = renderHook(useBadge, { initialProps: 3 });
+    await waitFor(() => {
+      expect(result.current.on).toBe(true);
+    });
+    window.dispatchEvent(new Event("focus"));
+    await Promise.resolve();
+    expect(invoke).not.toHaveBeenCalled();
+  });
 });
 
 describe("turning notifications on and off", () => {

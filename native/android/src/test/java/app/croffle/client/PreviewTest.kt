@@ -32,6 +32,7 @@ class PreviewTest {
     fun sharedEngineEnvelopeIgnoresPlaintextFieldsAndPreservesLargeSession() {
         val alert = message(fixture).open(binding, key.toHexString())!!
         assertEquals("9007199254740993", alert.session)
+        assertTrue(alert.reply)
         assertEquals("Sample", alert.title)
         assertEquals("Hello, 세계!", alert.body)
     }
@@ -83,6 +84,8 @@ class PreviewTest {
     @Test
     fun authenticatedRoutesOnlyUseCanonicalIdsAndReserveZeroForChannelApprovals() {
         assertEquals("7", open()!!.session)
+        assertFalse(open()!!.reply)
+        assertFalse(open("approval" to true, "session_id" to "0")!!.reply)
         assertNull(open()!!.title)
         assertEquals("0", open("session_id" to "0", "approval" to true)!!.session)
         for (session in listOf("0", "01", "-1", "+7", "9223372036854775808", "../7", "https://example.com")) {
@@ -124,6 +127,20 @@ class PreviewTest {
         val fresh = Preview.create(origin, binding)
         assertNotEquals(first.key, fresh.key)
         assertNull(fresh.consume(ticket))
+    }
+
+    @Test
+    fun redeliveryDoesNotCountAgainEvenAfterTheTapAndProcessDeath() {
+        val preview = Preview.create(origin, binding)
+        assertTrue(preview.remember(id))
+        val ticket = preview.issue("7")
+        val restarted = Preview.restore(preview.encode())
+        assertFalse(restarted.remember(id))
+        assertEquals("7", restarted.consume(ticket)!!.getString("session_id"))
+        val reopened = Preview.restore(restarted.encode())
+        assertFalse(reopened.remember(id))
+        assertTrue(reopened.remember("c".repeat(64)))
+        assertTrue(Preview.create(origin, "c".repeat(32)).remember(id))
     }
 
     @Test
