@@ -21,19 +21,118 @@
           role="progressbar"
           aria-label="Loading"
         ></div>
-        <p class="boot-slow" role="status">
-          This is taking longer than usual. Check the connection to your engine,
-          or <a href="">reload</a>.
-        </p>
+        <div class="boot-message boot-slow" role="status">
+          <h1>Still loading…</h1>
+          <p>Wait a moment or check your connection to the engine.</p>
+          <a class="boot-retry" href="">
+            <svg
+              aria-hidden="true"
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.25"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M21 8l-2.6-2.4A9 9 0 1 0 21 13M21 3v5h-5" />
+            </svg>
+            Reload
+          </a>
+        </div>
       </div>
     </div>
     <div class="boot boot-problem" role="alert">
       <div class="boot-drag" data-tauri-drag-region aria-hidden="true"></div>
-      <p class="boot-name">croffle could not be shown</p>
-      <p>
-        Something went wrong while loading. Check the connection to your engine,
-        then <a href="">reload</a>.
-      </p>
+      <div class="boot-message">
+        <svg
+          class="boot-art"
+          aria-hidden="true"
+          viewBox="0 0 320 120"
+          fill="currentColor"
+          stroke-linecap="round"
+        >
+          <path
+            d="M0 46C29 43 62 67 52 91C42 114 13 98 24 76L31 79C24 93 40 101 45 88C52 68 25 51 0 46Z"
+          />
+          <path
+            d="M36 71Q42 69 55 74"
+            fill="none"
+            stroke="var(--boot-background)"
+            stroke-width="12"
+          />
+          <path
+            d="M27.5 77.5C37 58 57 84 79 76"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="8"
+          />
+          <path
+            d="M232 67C259 76 261 27 291 29C303 29 309 38 320 40C306 43 299 34 290 35C266 35 266 85 230 75Z"
+          />
+          <g transform="translate(105 67) rotate(-19)">
+            <path d="M20-9H41M20 9H41" stroke="currentColor" stroke-width="7" />
+            <rect x="-35" y="-8" width="20" height="16" rx="5" />
+            <path d="M-23 0Q-23-19-4-19H14V19H-4Q-23 19-23 0Z" />
+            <rect x="16.5" y="-22" width="7" height="44" rx="3.5" />
+            <g stroke="var(--boot-background)" fill="none">
+              <path d="M-29-4V4M-24-4V4" stroke-width="2" />
+              <path
+                transform="translate(-15 -12) scale(.75) rotate(45 16 16)"
+                stroke-width="3.5"
+                d="M3 11H16.25M25.75 11H29M3 21H6.25M15.75 21H29M11 3V6.25M11 15.75V29M21 3V16.25M21 25.75V29"
+              />
+            </g>
+          </g>
+          <g transform="translate(205 63) rotate(15)">
+            <rect x="15" y="-8" width="20" height="16" rx="5" />
+            <path d="M-19-22H0Q23-22 23 0T0 22H-19Z" />
+            <ellipse
+              cx="-19"
+              cy="0"
+              rx="11"
+              ry="20"
+              fill="var(--boot-background)"
+              stroke="currentColor"
+              stroke-width="4"
+            />
+            <path
+              d="M-19-11V-7M-19 7V11"
+              stroke="currentColor"
+              stroke-width="5"
+            />
+            <path
+              d="M2-12Q8 0 2 12M10-9Q14 0 10 9M24-4V4M29-4V4"
+              fill="none"
+              stroke="var(--boot-background)"
+              stroke-width="2"
+            />
+          </g>
+          <path
+            fill="var(--boot-spark)"
+            d="M149 34L139 26Q136 23 140 21Q142 20 144 24ZM160 31L160 15Q161 10 165 12Q167 13 166 16ZM172 36L179 25Q182 22 184 25Q185 27 182 29ZM157 74L154 87Q152 91 149 88Q148 86 150 83ZM167 74L176 83Q179 87 175 88Q173 89 172 86Z"
+          />
+        </svg>
+        <h1>Couldn’t load croffle</h1>
+        <p>Check your connection to the engine and try again.</p>
+        <a class="boot-retry" href="">
+          <svg
+            aria-hidden="true"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.25"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M21 8l-2.6-2.4A9 9 0 1 0 21 13M21 3v5h-5" />
+          </svg>
+          Try again
+        </a>
+      </div>
     </div>
     <script type="module" src="/src/boot.ts"></script>
   </body>
