@@ -7,11 +7,12 @@
 # (for example http://localhost:8080) and a pairing link from
 # `croffle-engine pair device http://localhost:8080` opens it directly.
 #
-# Optional linked chat channels and hosted push stay off while their variables
-# are unset. Telemetry reporting sends nothing while CROFFLE_REPORT_URL is
-# unset; once it is set, the in-app usage and crash report choice is
-# preselected on and reports start after a paired user answers the first-use
-# question (see .env.example).
+# Optional linked chat channels and Apple push stay off while their variables
+# are unset. HTTPS browsers may opt into Web Push without a gateway.
+# Telemetry reporting sends nothing while
+# CROFFLE_REPORT_URL is unset; once it is set, the in-app usage and crash
+# report choice is preselected on and reports start after a paired user
+# answers the first-use question (see .env.example).
 #
 # Vendor CLIs (see deploy/engine.Dockerfile): the engine image is built with
 # the OpenAI Codex CLI and Anthropic's Claude Code by default
@@ -26,13 +27,13 @@
 # works); add deploy/compose.semantic.yaml for a local embedding sidecar and
 # pgvector (see that file).
 #
-# The bots' web browser is off in this file alone; add
-# deploy/compose.browser.yaml for a node that runs it in its own container,
-# after pairing (see that file).
+# The bots' default browser is not in this file alone; add
+# deploy/compose.browser.yaml, which runs it in a container of its own
+# without any pairing (see that file).
 #
 # Outbound network: the engine joins the `egress` network and can reach the
-# internet (vendor APIs, linked channels, hosted push, telemetry), and with it
-# every address the Docker host can reach, including the host's LAN. To give
+# internet (vendor APIs, linked channels, the notification gateway, telemetry),
+# and with it every address the Docker host can reach, including its LAN. To give
 # the engine no route out at all, add deploy/compose.isolated.yaml (see that
 # file); every AI account and every outbound integration then fail.
 # Nothing in this stack filters egress. Where the host and its LAN must stay
@@ -166,15 +167,6 @@ services:
       # Only a loopback or private address or a dotless host name is
       # accepted, so documents are never sent to an outside service.
       CROFFLE_EMBEDDING_URL: ${CROFFLE_EMBEDDING_URL:-}
-      # Idle MEMORY review into MEMORY and topic documents (after 2 quiet
-      # minutes or 6 waiting turns) and the hourly cleanup of those notes:
-      # empty or 1 (default) on, 0 off.
-      CROFFLE_IDLE_REVIEW: ${CROFFLE_IDLE_REVIEW:-}
-      # Skill learning: 1 on, empty or 0 (default) off. The second is the
-      # number of successful tool steps that starts a review: 3 to 100,
-      # empty for 10.
-      CROFFLE_SKILL_REVIEW: ${CROFFLE_SKILL_REVIEW:-}
-      CROFFLE_SKILL_REVIEW_STEPS: ${CROFFLE_SKILL_REVIEW_STEPS:-}
       # Approval mode only for bots without their own approval settings
       # (Settings > Bot settings in the app always wins): auto (default
       # while unset) allows risky actions without asking, manual asks for
@@ -189,7 +181,8 @@ services:
       # Optional 64-hex key that encrypts the OAuth sign-ins to MCP servers
       # and the API keys and channel secrets entered under Settings >
       # Connections, in files on the `ai-profiles` volume (mcp-oauth/,
-      # integrations/, and channels/), never in the database. Empty
+      # integrations/, and channels/), plus push credentials under
+      # notifications/. It also supplies the Web Push signing key. Empty
       # (default): the engine generates one once and keeps it on the
       # `engine-secrets` volume below. A value set here always wins and is
       # never written to a volume. Only the engine gets it. See .env.example
@@ -210,7 +203,9 @@ services:
       CROFFLE_DISCORD_ROOM: ${CROFFLE_DISCORD_ROOM:-}
       CROFFLE_TELEGRAM_TOKEN: ${CROFFLE_TELEGRAM_TOKEN:-}
       CROFFLE_TELEGRAM_ROOM: ${CROFFLE_TELEGRAM_ROOM:-}
-      CROFFLE_OLLO_URL: ${CROFFLE_OLLO_URL:-}
+      CROFFLE_GATEWAY_URL: ${CROFFLE_GATEWAY_URL:-}
+      # Optional Web Push contact; required for Safari subscriptions.
+      CROFFLE_WEB_PUSH_SUBJECT: ${CROFFLE_WEB_PUSH_SUBJECT:-}
       CROFFLE_REPORT_URL: ${CROFFLE_REPORT_URL:-}
     # Health: the image runs `croffle-engine healthcheck` (GET /healthz over
     # loopback inside the container, so it needs no proxy key).
