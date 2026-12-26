@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+  <title>croffle — Ribbon</title>
+  <g fill="none" stroke="currentColor" stroke-width="9.5" stroke-linecap="round">
+    <path d="M36 11 C46 11 44 21 52 24
+      M43.5 44.5 C46 48 50 48 52.5 51.5
+      M60 85 C50 85 52 75 44 72"/>
+    <path d="M38 31 C32 38 19 38 23 51
+      M58 38.5 C64 32 78 25 62 13
+      M38 57.5 C32 64 18 71 34 83
+      M58 65 C64 58 77 58 73 45"/>
+  </g>
+</svg>
