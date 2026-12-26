@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -26,6 +26,39 @@ const local: Local = {
       { id: "ben", name: "Ben", bot: "Owl", allow_bots: false },
     ],
     messages: [],
+  },
+};
+
+const group: Local = {
+  ...local,
+  local: true,
+  rules: "",
+  bot_rules: { "1": "Discuss dates only.", "2": "Share lunch plans." },
+  room: {
+    ...local.room,
+    members: [
+      {
+        id: "lea",
+        name: "Lea",
+        bot: null,
+        allow_bots: false,
+        bots: [
+          { id: 1, name: "Echo", allow_bots: false },
+          { id: 2, name: "Note", allow_bots: false },
+        ],
+      },
+      {
+        id: "kai",
+        name: "Kai",
+        bot: null,
+        allow_bots: false,
+        bots: [
+          { id: 1, name: "Echo", allow_bots: false },
+          { id: 2, name: "Scout", allow_bots: true },
+        ],
+      },
+      { id: "ben", name: "Ben", bot: "Owl", allow_bots: false },
+    ],
   },
 };
 
@@ -66,13 +99,130 @@ function setup() {
   };
 }
 
+describe("Direct bot conversation", () => {
+  const direct: Local = {
+    ...local,
+    local: true,
+    bot_id: null,
+    rules: "",
+    room: {
+      ...local.room,
+      direct: true,
+      title: "",
+      members: [
+        { id: "lea", name: "Lea", bot: null, allow_bots: false },
+        { id: "kai", name: "Kai", bot: "Scout", allow_bots: true },
+      ],
+    },
+  };
+
+  it("always sends to the bot, including literal leading mentions", async () => {
+    const { props, user } = setup();
+    render(<Conversation {...props} local={direct} />);
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.queryByText(/everyone/iu)).not.toBeInTheDocument();
+    const field = screen.getByRole("textbox", { name: "Message Scout" });
+    for (const text of ["Hello", "@Scout Friday?", "@all", "@unknown"]) {
+      await user.type(field, text);
+      expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+      await user.keyboard("{Enter}");
+      expect(props.run).toHaveBeenLastCalledWith({
+        op: "send",
+        room: "room",
+        text,
+        target: "kai",
+        via_bot: false,
+      });
+      expect(field).toHaveValue("");
+    }
+  });
+
+  it("keeps direct replies compact but quotes an earlier question when another intervenes", () => {
+    const { props } = setup();
+    const first = { ...question, via_bot: false };
+    const second = { ...first, id: "second", text: "Where?" };
+    const reply: Message = { ...offer, kind: "reply", text: "Friday." };
+    const messages = [
+      first,
+      second,
+      { ...reply, id: "location", reply_to: second.id, text: "Here." },
+      reply,
+    ];
+    render(
+      <Conversation
+        {...props}
+        local={{ ...direct, room: { ...direct.room, messages } }}
+      />,
+    );
+    const [immediate, delayed] = screen.getAllByRole("article", {
+      name: "Bot Scout · Kai",
+    });
+    expect(immediate).toHaveTextContent(/^Here\.$/u);
+    expect(delayed).toHaveTextContent(first.text);
+    expect(delayed).not.toHaveTextContent(second.text);
+  });
+
+  it("identifies the owner and scope before confirming a question", async () => {
+    const { props, user } = setup();
+    const messages = [{ ...question, via_bot: false }, offer];
+    render(
+      <Conversation
+        {...props}
+        local={{ ...direct, room: { ...direct.room, messages } }}
+      />,
+    );
+    const log = screen.getByRole("log");
+    expect(log).toHaveTextContent(
+      "Ask Kai? Only this question will be shared for review, not your chat history.",
+    );
+    expect(log).not.toHaveTextContent(/everyone|To Bot/u);
+    expect(props.run).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Yes, ask" }));
+    expect(props.run).toHaveBeenCalledExactlyOnceWith({
+      op: "confirm",
+      room: direct.room.id,
+      offer: offer.id,
+    });
+  });
+
+  it("lets the owner review only the request and names the sole recipient", async () => {
+    const { props, user } = setup();
+    const owner = { ...direct, me: "kai", bot_id: 2 };
+    const request = { ...pending, requester: "lea", via_bot: false };
+    const review = { ...props, local: owner, pending: [request] };
+    render(
+      <>
+        <Conversation {...review} />
+        <Inbox {...review} request={request.request} />
+      </>,
+    );
+    expect(screen.queryByRole("log")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Send message" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(request.question)).toBeInTheDocument();
+    expect(screen.getByText(/Reply visible only to/u)).toHaveTextContent(
+      "Reply visible only to Lea.",
+    );
+    expect(screen.queryByText(/everyone/iu)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Allow once" }));
+    expect(props.run).toHaveBeenCalledExactlyOnceWith({
+      op: "resolve",
+      room: request.room,
+      request: request.request,
+      action: "once",
+      text: request.draft,
+      rule: "",
+    });
+  });
+});
+
 describe("Shared conversation", () => {
   it("keeps a private brief out of human messages and honors each destination's bot opt-in", async () => {
     const { user, props } = setup();
     render(<Conversation {...props} />);
-    expect(
-      screen.getByText(/Visible to everyone/).parentElement,
-    ).toHaveTextContent("Ben + bot Owl");
+    expect(screen.queryByText(/Visible to everyone/)).not.toBeInTheDocument();
     expect(screen.queryByText(pending.draft)).not.toBeInTheDocument();
     await user.type(screen.getByRole("textbox"), "Hello{Enter}");
     expect(props.run).toHaveBeenCalledExactlyOnceWith({
@@ -82,7 +232,7 @@ describe("Shared conversation", () => {
       via_bot: false,
       text: "Hello",
     });
-    const select = screen.getByRole("combobox");
+    const select = screen.getByRole("combobox", { name: "Ask a bot" });
     const options = await openOptions(user, select);
     expect(options.map((o) => o.textContent)).not.toContain("Ask Echo (Lea)");
     await pickOption(user, select, "Ask Scout (Kai)");
@@ -94,6 +244,12 @@ describe("Shared conversation", () => {
       "Avoid Tuesday",
     );
     await user.click(screen.getByRole("button", { name: "Review" }));
+    const review = screen.getByRole("group", { name: "Review private brief" });
+    expect(review).toHaveFocus();
+    expect(review).toHaveTextContent(
+      "Bot Echo · Lea (yours) will ask Bot Scout · Kai",
+    );
+    expect(review).toHaveTextContent(/Visible to everyone: .*Ben \+ bot Owl/u);
     expect(props.run).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("log")).not.toHaveTextContent("Avoid Tuesday");
     props.run.mockRejectedValueOnce(new Error("offline"));
@@ -120,7 +276,7 @@ describe("Shared conversation", () => {
     });
   });
 
-  it("opens a local bot DM addressed to that bot but lets the person message the whole chat instead", async () => {
+  it("asks even a sole friend’s bot only for the explicitly addressed question", async () => {
     const { props, user } = setup();
     const dm = {
       ...local,
@@ -135,23 +291,34 @@ describe("Shared conversation", () => {
       },
     };
     render(<Conversation {...props} local={dm} />);
-    await user.type(
-      screen.getByRole("textbox", { name: "Question for the bot" }),
-      "Free this weekend?{Enter}",
-    );
+    const field = screen.getByRole("textbox", { name: "Message everyone" });
+    await user.type(field, "Hello{Enter}");
     expect(props.run).toHaveBeenCalledExactlyOnceWith({
+      op: "send",
+      room: "room",
+      target: null,
+      via_bot: false,
+      text: "Hello",
+    });
+    await user.type(field, "Free this weekend?");
+    const select = screen.getByRole("combobox", { name: "Ask a bot" });
+    await pickOption(user, select, "Ask Scout (Kai)");
+    expect(
+      screen.getByRole("textbox", { name: "Question for the bot" }),
+    ).toHaveValue("Free this weekend?");
+    expect(field).toHaveAccessibleDescription(/Everyone sees/u);
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(props.run).toHaveBeenLastCalledWith({
       op: "send",
       room: "room",
       target: "kai",
       via_bot: false,
       text: "Free this weekend?",
     });
-    await pickOption(
-      user,
-      screen.getByRole("combobox"),
-      "Everyone (no bot reply)",
-    );
-    await user.type(screen.getByRole("textbox"), "Thanks!{Enter}");
+    expect(
+      screen.getByRole("textbox", { name: "Message everyone" }),
+    ).toHaveValue("");
+    await user.type(field, "Thanks!{Enter}");
     expect(props.run).toHaveBeenLastCalledWith({
       op: "send",
       room: "room",
@@ -159,6 +326,210 @@ describe("Shared conversation", () => {
       via_bot: false,
       text: "Thanks!",
     });
+  });
+
+  it("can ask one’s own bot explicitly in a local chat, but never delegates to it", async () => {
+    const { props, user } = setup();
+    render(<Conversation {...props} local={{ ...local, local: true }} />);
+    const select = screen.getByRole("combobox", { name: "Ask a bot" });
+    await pickOption(user, select, "Ask Echo (Lea)");
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    await user.type(screen.getByRole("textbox"), "Any news?{Enter}");
+    expect(props.run).toHaveBeenCalledExactlyOnceWith({
+      op: "send",
+      room: "room",
+      target: "lea",
+      via_bot: false,
+      text: "Any news?",
+    });
+    await user.type(
+      screen.getByRole("textbox", { name: "Message everyone" }),
+      "Thanks @Echo{Enter}",
+    );
+    expect(props.run).toHaveBeenLastCalledWith({
+      op: "send",
+      room: "room",
+      target: null,
+      via_bot: false,
+      text: "Thanks @Echo",
+    });
+  });
+
+  it("disambiguates by owner in suggestions and submits multiple leading mentions once in first-mention order", async () => {
+    const { props, user } = setup();
+    render(<Conversation {...props} local={group} />);
+    const field = screen.getByRole("textbox");
+    await user.type(field, "@Ec");
+    const options = within(
+      screen.getByRole("listbox", { name: "Participants" }),
+    );
+    expect(
+      options.getByRole("option", { name: "Echo (1) (Lea)" }),
+    ).toHaveAttribute("aria-selected", "true");
+    expect(
+      options.getByRole("option", { name: "Echo (2) (Kai)" }),
+    ).toBeInTheDocument();
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(field).toHaveValue("@Echo (2) ");
+    expect(props.run).not.toHaveBeenCalled();
+    await user.keyboard("@Ec");
+    await user.click(screen.getByRole("option", { name: "Echo (1) (Lea)" }));
+    expect(field).toHaveValue("@Echo (2) @Echo (1) ");
+    await user.keyboard("@Owl @Owl Lunch tomorrow?{Enter}");
+    expect(props.run).toHaveBeenCalledExactlyOnceWith({
+      op: "send",
+      room: "room",
+      text: "Lunch tomorrow?",
+      via_bot: false,
+      target: null,
+      targets: [
+        { user: "kai", bot_id: 1 },
+        { user: "lea", bot_id: 1 },
+        { user: "ben" },
+      ],
+    });
+    expect(field).toHaveValue("");
+  });
+
+  it("never sends a partial, ambiguous or empty question and preserves all targets on retry", async () => {
+    const { props, user } = setup();
+    render(<Conversation {...props} local={group} />);
+    const field = screen.getByRole("textbox");
+    const send = screen.getByRole("button", { name: "Send message" });
+    for (const value of [
+      "@Echo Friday?",
+      "@Note @Unknown Friday?",
+      "@#1 Friday?",
+      "@all ",
+    ]) {
+      fireEvent.change(field, { target: { value } });
+      expect(send).toBeDisabled();
+    }
+    expect(props.run).not.toHaveBeenCalled();
+    await user.clear(field);
+    await user.type(field, "@");
+    await user.click(screen.getByRole("option", { name: "All bots (@all)" }));
+    props.run.mockRejectedValueOnce(new Error("offline"));
+    await user.keyboard("Friday?{Enter}");
+    expect(field).toHaveValue("@all Friday?");
+    await user.click(send);
+    expect(props.run).toHaveBeenCalledTimes(2);
+    expect(props.run).toHaveBeenLastCalledWith({
+      op: "send",
+      room: "room",
+      text: "Friday?",
+      target: null,
+      via_bot: false,
+      targets: [
+        { user: "lea", bot_id: 1 },
+        { user: "lea", bot_id: 2 },
+        { user: "kai", bot_id: 1 },
+        { user: "kai", bot_id: 2 },
+        { user: "ben" },
+      ],
+    });
+    await user.type(field, "@Note Can we meet?{Enter}");
+    expect(props.run).toHaveBeenLastCalledWith({
+      op: "send",
+      room: "room",
+      target: "lea",
+      target_bot: 2,
+      via_bot: false,
+      text: "Can we meet?",
+    });
+  });
+
+  it("keeps @all literal on independent engines and addresses a sole local bot without a batch", async () => {
+    const { props, user } = setup();
+    const { rerender } = render(<Conversation {...props} />);
+    await user.type(screen.getByRole("textbox"), "@all Welcome{Enter}");
+    expect(props.run).toHaveBeenCalledExactlyOnceWith({
+      op: "send",
+      room: "room",
+      text: "@all Welcome",
+      target: null,
+      via_bot: false,
+    });
+    const members = local.room.members.map((member) =>
+      member.id === local.me
+        ? member
+        : { ...member, bot: null, allow_bots: false },
+    );
+    rerender(
+      <Conversation
+        {...props}
+        local={{ ...local, local: true, room: { ...local.room, members } }}
+      />,
+    );
+    await user.type(screen.getByRole("textbox"), "@all Friday?{Enter}");
+    expect(props.run).toHaveBeenLastCalledWith({
+      op: "send",
+      room: "room",
+      target: "lea",
+      via_bot: false,
+      text: "Friday?",
+    });
+  });
+
+  it("requires a specific sender and opted-in destination, replacing even a reviewed brief on sender change", async () => {
+    const { props, user } = setup();
+    render(<Conversation {...props} local={group} />);
+    const to = screen.getByRole("combobox", { name: "Ask a bot" });
+    await pickOption(user, to, "Ask Echo (2) (Kai)");
+    expect(
+      screen.queryByRole("combobox", { name: "Ask through my bot" }),
+    ).not.toBeInTheDocument();
+    await user.type(screen.getByRole("textbox"), "Plans?{Enter}");
+    expect(props.run).toHaveBeenCalledExactlyOnceWith({
+      op: "send",
+      room: "room",
+      text: "Plans?",
+      target: "kai",
+      target_bot: 1,
+      via_bot: false,
+    });
+    await pickOption(user, to, "Ask Scout (Kai)");
+    const from = screen.getByRole("combobox", { name: "Ask through my bot" });
+    await pickOption(user, from, "Ask through Echo (1)");
+    await user.type(
+      screen.getByRole("textbox", { name: "Private brief" }),
+      "Just for Echo{Enter}",
+    );
+    await pickOption(user, from, "Ask through Note");
+    expect(to).toHaveAccessibleName("Ask Scout (Kai)");
+    expect(from).toHaveAccessibleName("Ask through Note");
+    expect(screen.getByRole("textbox", { name: "Private brief" })).toHaveValue(
+      "",
+    );
+    expect(screen.queryByText("Just for Echo")).not.toBeInTheDocument();
+    await user.type(
+      screen.getByRole("textbox"),
+      "@all is a private instruction{Enter}",
+    );
+    const review = screen.getByRole("group", { name: "Review private brief" });
+    expect(review).toHaveTextContent(
+      "Bot Note · Lea (yours) will ask Bot Scout · Kai",
+    );
+    expect(review).toHaveTextContent(
+      "Lea (you) + bot Echo (1) + bot Note · Kai + bot Echo (2) + bot Scout · Ben + bot Owl",
+    );
+    expect(props.run).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Confirm and ask" }));
+    expect(props.run).toHaveBeenLastCalledWith({
+      op: "send",
+      room: "room",
+      target: "kai",
+      target_bot: 2,
+      author_bot: 2,
+      via_bot: true,
+      text: "@all is a private instruction",
+    });
+    expect(
+      screen.getByRole("textbox", { name: "Message everyone" }),
+    ).toHaveValue("");
+    expect(
+      screen.queryByRole("combobox", { name: "Ask through my bot" }),
+    ).not.toBeInTheDocument();
   });
 
   it("never turns a delegation into a public draft when switching away during review", async () => {
@@ -169,15 +540,225 @@ describe("Shared conversation", () => {
       room: { ...local.room, members: local.room.members.slice(0, 2) },
     };
     render(<Conversation {...props} local={dm} />);
+    expect(
+      screen.getByRole("textbox", { name: "Message everyone" }),
+    ).toHaveValue("");
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    const select = screen.getByRole("combobox", { name: "Ask a bot" });
+    await pickOption(user, select, "Ask Scout (Kai)");
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    await user.click(screen.getByRole("checkbox"));
     await user.type(
       screen.getByRole("textbox", { name: "Private brief" }),
       "Avoid Tuesday{Enter}",
     );
     expect(props.run).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("checkbox"));
-    expect(screen.getByRole("textbox")).toHaveValue("");
+    await user.click(screen.getByRole("button", { name: "Message everyone" }));
+    expect(select).toHaveFocus();
+    expect(
+      screen.getByRole("textbox", { name: "Message everyone" }),
+    ).toHaveValue("");
     expect(screen.queryByText("Avoid Tuesday")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  });
+
+  it("discards a reviewed brief if the target stops accepting bot questions, even if access returns", async () => {
+    const { props, user } = setup();
+    const { rerender } = render(<Conversation {...props} />);
+    const select = screen.getByRole("combobox", { name: "Ask a bot" });
+    await pickOption(user, select, "Ask Scout (Kai)");
+    await user.click(screen.getByRole("checkbox"));
+    await user.type(screen.getByRole("textbox"), "Just between us{Enter}");
+    expect(
+      screen.getByRole("button", { name: "Confirm and ask" }),
+    ).toBeEnabled();
+    const members = local.room.members.map((member) =>
+      member.id === "kai" ? { ...member, allow_bots: false } : member,
+    );
+    rerender(
+      <Conversation
+        {...props}
+        local={{ ...local, room: { ...local.room, members } }}
+      />,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Confirm and ask" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("textbox", { name: "Question for the bot" }),
+    ).toHaveValue("");
+    rerender(<Conversation {...props} />);
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    await user.click(screen.getByRole("checkbox"));
+    const brief = screen.getByRole("textbox", { name: "Private brief" });
+    expect(brief).toHaveValue("");
+    expect(props.run).not.toHaveBeenCalled();
+    await user.type(brief, "Ask about Friday{Enter}");
+    await user.click(screen.getByRole("button", { name: "Confirm and ask" }));
+    expect(props.run).toHaveBeenCalledExactlyOnceWith({
+      op: "send",
+      room: "room",
+      text: "Ask about Friday",
+      target: "kai",
+      via_bot: true,
+    });
+    expect(
+      screen.getByRole("textbox", { name: "Message everyone" }),
+    ).toHaveValue("");
+  });
+
+  it("labels a run once but identifies the sender of each post, including a targeted question", () => {
+    const { props } = setup();
+    const hello = {
+      ...question,
+      author: "kai",
+      target: null,
+      via_bot: false,
+      text: "Hi",
+    };
+    const messages = [
+      hello,
+      { ...hello, id: "next", text: "Still on for lunch?" },
+      { ...hello, id: "mine", author: "lea", text: "Yes" },
+      { ...hello, id: "again", text: "Great!" },
+      { ...question, id: "to-bot", via_bot: false },
+    ];
+    render(
+      <Conversation
+        {...props}
+        local={{ ...local, room: { ...local.room, messages } }}
+      />,
+    );
+    const log = within(screen.getByRole("log"));
+    const incoming = log.getAllByRole("article", { name: "Kai" });
+    expect(incoming[0]).toHaveTextContent("Kai");
+    expect(incoming[1]).toHaveTextContent(/^Still on for lunch\?$/u);
+    expect(incoming[2]).toHaveTextContent("Kai");
+    const own = log.getAllByRole("article", { name: "You" });
+    expect(own[0]).toHaveTextContent(/^Yes$/u);
+    expect(own[1]).toHaveTextContent("To Bot Scout · Kai");
+  });
+
+  it("links each batch question to one post while keeping same-owner replies, waits and decisions independent", async () => {
+    const { props, user } = setup();
+    const batch = "0123456789abcdef0123456789abcdef";
+    const first = { ...question, batch, via_bot: false, target_bot: 1 };
+    const second = { ...first, id: "second", target_bot: 2 };
+    const third = { ...first, id: "third", target: "lea", target_bot: 2 };
+    const messages: Message[] = [
+      first,
+      second,
+      third,
+      { ...offer, author_bot: 2, reply_to: "second" },
+      { ...offer, id: "answer", author_bot: 1, kind: "reply", text: "Friday!" },
+    ];
+    render(
+      <Conversation
+        {...props}
+        local={{ ...group, room: { ...group.room, messages } }}
+        message="second"
+      />,
+    );
+    const log = within(screen.getByRole("log"));
+    const post = log.getByRole("article", { name: "You" });
+    expect(post).toHaveFocus();
+    expect(post).toHaveTextContent(
+      "To Bot Echo (2) · Kai, Bot Scout · Kai, Bot Note · Lea (yours)",
+    );
+    expect(post).toHaveTextContent(
+      "Waiting for Bot Note · Lea (yours) to reply",
+    );
+    expect(post).not.toHaveTextContent("Waiting for Bot Scout");
+    expect(post).not.toHaveTextContent("Waiting for Bot Echo");
+    expect(
+      log.getByRole("article", { name: "Bot Echo (2) · Kai" }),
+    ).toHaveTextContent("Friday!");
+    const decision = log.getByRole("article", { name: "Bot Scout · Kai" });
+    await user.click(
+      within(decision).getByRole("button", { name: "Yes, ask" }),
+    );
+    expect(props.run).toHaveBeenCalledExactlyOnceWith({
+      op: "confirm",
+      room: "room",
+      offer: "offer",
+    });
+  });
+
+  it("does not send when Enter confirms composition or Shift+Enter inserts a line break", async () => {
+    const { props, user } = setup();
+    render(<Conversation {...props} />);
+    const field = screen.getByRole("textbox");
+    await user.click(field);
+    fireEvent.compositionStart(field);
+    await user.keyboard("안녕");
+    fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.compositionEnd(field);
+    await user.keyboard("{Shift>}{Enter}{/Shift}Hello");
+    expect(props.run).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(props.run).toHaveBeenCalledExactlyOnceWith({
+      op: "send",
+      room: "room",
+      text: "안녕\nHello",
+      target: null,
+      via_bot: false,
+    });
+  });
+
+  it("edits only the selected bot’s sharing instructions in a group", async () => {
+    const { props, user } = setup();
+    const submit = vi.fn();
+    render(
+      <Room
+        {...props}
+        local={group}
+        thread={{
+          id: group.room.id,
+          title: group.room.title,
+          avatar: "",
+          search: "",
+          summary: "",
+          pending: false,
+          unread: 0,
+        }}
+        inbox={false}
+        pending={[]}
+        onReview={vi.fn()}
+        submit={submit}
+      />,
+    );
+    const title = screen.getByRole("button", { name: /Members & sharing$/u });
+    await user.click(title);
+    await user.tab();
+    expect(
+      screen.getByRole("region", { name: "Members & sharing" }),
+    ).toHaveFocus();
+    await user.click(title);
+    await user.tab();
+    expect(screen.getByRole("log")).toHaveFocus();
+    await user.click(title);
+    const instructions = { name: "Sharing instructions" };
+    expect(screen.queryByRole("textbox", instructions)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "Echo (1)" }));
+    const echo = screen.getByRole("textbox", instructions);
+    expect(echo).toHaveValue("Discuss dates only.");
+    await user.type(echo, " Never share locations.");
+    await user.click(screen.getByRole("radio", { name: "Note" }));
+    const note = screen.getByRole("textbox", instructions);
+    expect(note).toHaveValue("Share lunch plans.");
+    await user.type(note, " Exclude prices.");
+    await user.click(screen.getByRole("button", { name: "Save instructions" }));
+    expect(submit).toHaveBeenCalledExactlyOnceWith(
+      {
+        op: "rules",
+        room: "room",
+        revision: 1,
+        bot_id: 2,
+        rules: "Share lunch plans. Exclude prices.",
+      },
+      expect.any(Function),
+    );
   });
 
   it("keeps private cards out of the thread and preserves the public draft during a review", async () => {
@@ -185,7 +766,21 @@ describe("Shared conversation", () => {
     function Chat() {
       const [review, setReview] = useState(false);
       return (
-        <Room {...props} inbox={review} onReview={setReview} submit={vi.fn()} />
+        <Room
+          {...props}
+          thread={{
+            id: local.room.id,
+            title: local.room.title,
+            avatar: "",
+            search: "",
+            summary: "",
+            pending: true,
+            unread: 0,
+          }}
+          inbox={review}
+          onReview={setReview}
+          submit={vi.fn()}
+        />
       );
     }
     render(<Chat />);
@@ -214,7 +809,7 @@ describe("Shared conversation", () => {
       target: { value: "日".repeat(1400) },
     });
     expect(screen.getByRole("alert")).toHaveTextContent("4,096");
-    await user.click(screen.getByRole("button", { name: "Send" }));
+    await user.click(screen.getByRole("button", { name: "Send message" }));
     expect(props.run).not.toHaveBeenCalled();
     rerender(
       <Conversation
@@ -432,6 +1027,42 @@ describe("Delegation in a private bot chat", () => {
     expect(screen.queryByText(offer.text)).not.toBeInTheDocument();
   });
 
+  it("shows only the delegated chains authored by the current bot in a multi-bot room", async () => {
+    const { props, user } = direct();
+    const messages: Message[] = [
+      { ...question, author_bot: 1, target_bot: 2, text: "Echo’s question" },
+      {
+        ...question,
+        id: "second",
+        author_bot: 2,
+        target_bot: 2,
+        text: "Note’s question",
+      },
+      { ...offer, author_bot: 2, reply_to: "second" },
+    ];
+    render(
+      <Delegation
+        {...props}
+        botId={2}
+        botName="Note"
+        rooms={[{ ...group, room: { ...group.room, messages } }]}
+      />,
+    );
+    await user.click(
+      screen.getByRole("button", {
+        name: /Questions for friends’ bots|Ask a friend’s bot/u,
+      }),
+    );
+    expect(screen.getByText("Note’s question")).toBeInTheDocument();
+    expect(screen.queryByText("Echo’s question")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "No, cancel" }));
+    expect(props.run).toHaveBeenCalledExactlyOnceWith({
+      op: "cancel",
+      room: "room",
+      offer: "offer",
+    });
+  });
+
   it("discards the brief if access is revoked even when another friend has the same bot number", async () => {
     const { user, props } = direct();
     const { rerender } = render(<Delegation {...props} />);
@@ -459,6 +1090,41 @@ describe("Delegation in a private bot chat", () => {
 });
 
 describe("Private inbox", () => {
+  it("reviews the exact sender and destination and checks rule capacity only for the answering bot", async () => {
+    const { props, user } = setup();
+    const item = { ...pending, author_bot: 1, target_bot: 2 };
+    render(
+      <Inbox
+        {...props}
+        pending={[item]}
+        local={{ ...group, bot_rules: { "1": "", "2": "a".repeat(4090) } }}
+      />,
+    );
+    const request = screen.getByRole("article");
+    expect(request).toHaveTextContent("Note · How should I answer?");
+    expect(request).toHaveTextContent("Bot Echo (2) · Kai asked in Weekend");
+    await user.click(
+      screen.getByRole("checkbox", { name: "Always allow in this room" }),
+    );
+    expect(screen.getByRole("button", { name: "Allow always" })).toBeDisabled();
+    await user.clear(
+      screen.getByRole("textbox", { name: "Rule to add for this room" }),
+    );
+    await user.type(
+      screen.getByRole("textbox", { name: "Rule to add for this room" }),
+      "Time",
+    );
+    await user.click(screen.getByRole("button", { name: "Allow always" }));
+    expect(props.run).toHaveBeenCalledExactlyOnceWith({
+      op: "resolve",
+      room: "room",
+      request: "first",
+      action: "always",
+      text: pending.draft,
+      rule: "Time",
+    });
+  });
+
   it("previews private instructions without granting anything, then shares exactly the edited reply once", async () => {
     const { props, user } = setup();
     props.run.mockResolvedValueOnce({ text: "At one." });

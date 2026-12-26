@@ -19,7 +19,7 @@ pub(crate) use exchange::exchange;
 pub(super) use guest::{join, sync};
 pub(crate) use local::refresh;
 pub(super) use local::{Disclosure, disclosure};
-pub(crate) use local::{chat, post_question};
+pub(crate) use local::{chat, chat_bots, post_question};
 
 const MAX_ROOMS: i64 = 32;
 const INVITE: &str = "Croffle-Invite";
@@ -130,6 +130,7 @@ async fn admission(
             name,
             bot,
             allow_bots,
+            bots: Vec::new(),
         },
     ))
 }
@@ -169,6 +170,7 @@ pub(super) async fn create(
         id: id()?,
         title,
         host: me.id.clone(),
+        direct: false,
         status: "open".into(),
         members: vec![me],
         messages: Vec::new(),
@@ -181,7 +183,7 @@ pub(super) async fn create(
 async fn lobby(tx: &mut Transaction<'_, Postgres>, room: &str) -> Result<Timeline, Fault> {
     let local = locked(tx, room).await?;
     let timeline = local.room;
-    if local.local_policy.is_some() || local.me != timeline.host {
+    if timeline.direct || local.local_policy.is_some() || local.me != timeline.host {
         return Err(Fault::Forbidden);
     }
     if timeline.status != "open" {
@@ -261,6 +263,9 @@ pub(super) async fn start(state: &AppState, room: &str) -> Result<(), Fault> {
 pub(super) async fn close(state: &AppState, room: &str) -> Result<(), Fault> {
     let mut tx = state.pool.begin().await?;
     let mut local = locked(&mut tx, room).await?;
+    if local.room.direct && (local.local_policy.is_none() || local.bot_id.is_some()) {
+        return Err(Fault::Forbidden);
+    }
     if local.local_policy.is_some() {
         tx.commit().await?;
         return local::close(state, room).await;
@@ -295,6 +300,19 @@ fn append(room: &mut Timeline, author: &str, msg: Message) -> Result<bool, Fault
     Ok(room.messages.len() != before)
 }
 
+enum Publication {
+    Single(Message),
+    Batch(Vec<Message>),
+}
+
+pub(super) async fn post_batch(
+    state: &AppState,
+    room: &str,
+    messages: Vec<Message>,
+) -> Result<(), Fault> {
+    publish(state, room, Publication::Batch(messages), None, None).await
+}
+
 pub(super) async fn post(state: &AppState, room: &str, msg: Message) -> Result<(), Fault> {
     post_at_revision(state, room, msg, None).await
 }
@@ -305,7 +323,7 @@ pub(super) async fn post_at_revision(
     msg: Message,
     revision: Option<i64>,
 ) -> Result<(), Fault> {
-    publish(state, room, msg, revision, None).await
+    publish(state, room, Publication::Single(msg), revision, None).await
 }
 
 pub(super) async fn post_delegated(
@@ -315,7 +333,14 @@ pub(super) async fn post_delegated(
     revision: i64,
     device: i64,
 ) -> Result<(), Fault> {
-    publish(state, room, msg, Some(revision), Some(device)).await
+    publish(
+        state,
+        room,
+        Publication::Single(msg),
+        Some(revision),
+        Some(device),
+    )
+    .await
 }
 
 /// Automatic and delegated text is authorized only under the policy which
@@ -323,7 +348,7 @@ pub(super) async fn post_delegated(
 async fn publish(
     state: &AppState,
     room: &str,
-    msg: Message,
+    publication: Publication,
     revision: Option<i64>,
     device: Option<i64>,
 ) -> Result<(), Fault> {
@@ -341,10 +366,13 @@ async fn publish(
         if revision.is_some_and(|expected| expected != local.revision) {
             return Err(Fault::Conflict);
         }
-        local::publish(state, &mut tx, &local, msg).await?;
+        local::publish(state, &mut tx, &local, publication).await?;
         tx.commit().await?;
         return Ok(());
     }
+    let Publication::Single(msg) = publication else {
+        return Err(Fault::Invalid);
+    };
     if !append(&mut local.room, &local.me, msg)? {
         return Ok(());
     }

@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import { cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 
@@ -15,7 +17,29 @@ export function ChatAvatar({
   readonly large?: boolean | undefined;
 }) {
   const [first = "", second] = names;
-  const pairSize = large ? "md" : "sm";
+  const size = large ? (second === undefined ? "lg" : "md") : "sm";
+  return (
+    <AvatarStack
+      large={large}
+      first={<BotAvatar name={first} size={size} />}
+      second={
+        second === undefined ? undefined : (
+          <BotAvatar name={second} size={size} />
+        )
+      }
+    />
+  );
+}
+
+export function AvatarStack({
+  large,
+  first,
+  second,
+}: {
+  readonly large: boolean;
+  readonly first: ReactNode;
+  readonly second?: ReactNode;
+}) {
   return (
     <span
       aria-hidden="true"
@@ -25,11 +49,11 @@ export function ChatAvatar({
       )}
     >
       {second === undefined ? (
-        <BotAvatar name={first} size={large ? "lg" : "sm"} />
+        first
       ) : (
         <>
           <span className="absolute top-0 left-0 origin-top-left scale-75">
-            <BotAvatar name={first} size={pairSize} />
+            {first}
           </span>
           <span
             className="
@@ -37,7 +61,7 @@ export function ChatAvatar({
               rounded-full ring-2 ring-sidebar
             "
           >
-            <BotAvatar name={second} size={pairSize} />
+            {second}
           </span>
         </>
       )}

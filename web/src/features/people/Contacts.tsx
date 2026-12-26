@@ -7,7 +7,6 @@ import { searchKey } from "../roster/TreeDialogModel";
 import { AccountForm } from "./AccountForms";
 import { ContactDetail } from "./ContactDetail";
 import { PersonRow } from "./ProfileAvatar";
-import { ShareBots } from "./ShareBots";
 import type { Contact, PeopleApi } from "./types";
 
 interface Props {
@@ -26,7 +25,7 @@ const titles = {
   outgoing: "Sent requests",
   blocked: "Blocked",
 };
-type Destination = keyof typeof titles | { contact: string; sharing: boolean };
+type Destination = keyof typeof titles | { contact: string };
 type Show = (page: Destination) => void;
 
 function ContactRow({
@@ -40,7 +39,7 @@ function ContactRow({
     <PersonRow
       person={person}
       onClick={() => {
-        show({ contact: person.id, sharing: false });
+        show({ contact: person.id });
       }}
     >
       <ChevronRight
@@ -263,19 +262,6 @@ function Detail({
   }
   const contact = api.contacts.find(({ id }) => id === page.contact);
   if (!contact) return <p>This contact is no longer available.</p>;
-  if (page.sharing && contact.relation === "friend") {
-    return (
-      <ShareBots
-        key={contact.id}
-        api={api}
-        bots={bots}
-        contact={contact}
-        done={() => {
-          if (mounted.current) show({ contact: contact.id, sharing: false });
-        }}
-      />
-    );
-  }
   return (
     <ContactDetail
       key={`${contact.id}:${contact.relation}`}
@@ -283,9 +269,6 @@ function Detail({
       bots={bots}
       contact={contact}
       done={home}
-      share={() => {
-        show({ contact: contact.id, sharing: true });
-      }}
     />
   );
 }
@@ -299,17 +282,12 @@ export function Contacts({
   contact,
 }: Props) {
   const [destination, show] = useState<Destination>(() =>
-    contact === null ? "home" : { contact, sharing: false },
+    contact === null ? "home" : { contact },
   );
   const [query, setQuery] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
-  const sharing = typeof destination === "object" && destination.sharing;
   const title =
-    typeof destination === "string"
-      ? titles[destination]
-      : sharing
-        ? "Share my bots"
-        : "Contact";
+    typeof destination === "string" ? titles[destination] : "Contact";
   useLayoutEffect(() => {
     heading.current?.focus();
   }, [destination]);
@@ -322,11 +300,9 @@ export function Contacts({
           <Button
             variant="ghost"
             size="icon"
-            aria-label={sharing ? "Back to contact" : "Back to Friends"}
+            aria-label="Back to Friends"
             onClick={() => {
-              if (sharing)
-                show({ contact: destination.contact, sharing: false });
-              else show("home");
+              show("home");
             }}
           >
             <ChevronLeft aria-hidden="true" className="size-5" />

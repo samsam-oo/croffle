@@ -13,6 +13,8 @@
 - Item 1 superseded in part by [0180](0180-member-invitations-in-settings.md)
   (proposed): invitations and member management are in Settings →
   Administration → Members. The original decision below is unchanged.
+- Item 2 superseded in part by [0192](0192-share-bots-when-starting-a-chat.md)
+  (proposed): the profile manages existing access only.
 
 ## Context
 

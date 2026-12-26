@@ -114,7 +114,19 @@ export function WorkspaceHistory({
     readonly bar: HTMLDivElement | null | undefined;
     readonly children: ReactNode;
   }) {
-  const { back, forward, recent } = useWorkspaceHistory();
+  const { back, forward, recent: visits } = useWorkspaceHistory();
+  // Direct bot reviews use a shared route but have no chat to revisit.
+  const recent = useMemo(
+    () =>
+      visits.filter(
+        ({ chat, settings, profileId }) =>
+          settings !== null ||
+          profileId !== null ||
+          !chat?.startsWith("shared/") ||
+          threads?.some((thread) => `shared/${thread.id}` === chat),
+      ),
+    [visits, threads],
+  );
   const places = useMemo(() => {
     const items: SearchPlace[] = [];
     if (bar === undefined || bar === null) return items;
@@ -125,11 +137,6 @@ export function WorkspaceHistory({
       if (chat !== null) {
         const id = parseRouteId(chat.split("/", 1)[0] ?? null);
         if (id !== null && !chats.has(id)) continue;
-        if (
-          chat.startsWith("shared/") &&
-          !threads?.some((thread) => `shared/${thread.id}` === chat)
-        )
-          continue;
       }
       items.push({
         key: chat === null ? `page:${page.key}` : `chat:${chat}`,

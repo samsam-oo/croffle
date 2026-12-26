@@ -22,9 +22,11 @@ import type {
   People,
   Profile,
   Result,
+  SharedBot,
   SocialAction,
   User,
 } from "./types";
+import { MAX_ROOM_BOTS, isDirectReview, roomBot } from "./types";
 
 const PATH = "/api/people";
 const READ_MS = 15_000;
@@ -43,16 +45,62 @@ function profile(value: Json): Profile {
   return { id: identifier(fields["id"]), name: text(fields["name"]) };
 }
 
-function member(value: Json): Member {
+function sharedBot(value: Json): SharedBot {
   const fields = record(value);
   return {
-    ...profile(fields),
-    bot: fields["bot"] === null ? null : text(fields["bot"]),
+    id: id(fields["id"]),
+    name: text(fields["name"]),
     allow_bots: flag(fields["allow_bots"]),
   };
 }
 
-function message(value: Json): Message {
+function member(value: Json): Member {
+  const fields = record(value);
+  const result: Member = {
+    ...profile(fields),
+    bot: fields["bot"] === null ? null : text(fields["bot"]),
+    allow_bots: flag(fields["allow_bots"]),
+  };
+  if (fields["bots"] !== undefined) {
+    const bots = list(fields["bots"], MAX_ROOM_BOTS).map(sharedBot);
+    if (result.bot !== null || result.allow_bots || bots.length < 2)
+      throw invalid();
+    let previous = 0;
+    for (const bot of bots) {
+      if (bot.id <= previous) throw invalid();
+      previous = bot.id;
+    }
+    result.bots = bots;
+  }
+  return result;
+}
+
+/** An omitted bot ID is unambiguous only for a single-bot owner. */
+function address(
+  members: readonly Member[],
+  owner: string | null,
+  value: Json | undefined,
+): number | undefined {
+  if (owner === null) {
+    if (value !== undefined) throw invalid();
+    return undefined;
+  }
+  const person = members.find((item) => item.id === owner);
+  if (person === undefined) throw invalid();
+  if (value === undefined) {
+    if (person.bot === null) throw invalid();
+    return undefined;
+  }
+  const botId = id(value);
+  if (roomBot(person, botId) === undefined) throw invalid();
+  return botId;
+}
+
+function message(
+  value: Json,
+  members: readonly Member[],
+  local: boolean,
+): Message {
   const fields = record(value);
   const kind = fields["kind"];
   if (
@@ -64,7 +112,7 @@ function message(value: Json): Message {
     kind !== "decision"
   )
     throw invalid();
-  return {
+  const result: Message = {
     id: identifier(fields["id"]),
     author: identifier(fields["author"]),
     kind,
@@ -74,6 +122,70 @@ function message(value: Json): Message {
     text: text(fields["text"]),
     via_bot: flag(fields["via_bot"]),
   };
+  const author = address(
+    members,
+    result.via_bot ? result.author : null,
+    fields["author_bot"],
+  );
+  const target = address(members, result.target, fields["target_bot"]);
+  if (author !== undefined) result.author_bot = author;
+  if (target !== undefined) result.target_bot = target;
+  if (fields["batch"] !== undefined) {
+    if (
+      !local ||
+      kind !== "message" ||
+      result.target === null ||
+      result.via_bot
+    )
+      throw invalid();
+    result.batch = identifier(fields["batch"]);
+  }
+  return result;
+}
+
+function validateDirect({ local, me, bot_id, room }: Local) {
+  const { members, messages, status, host } = room;
+  const owner = members.find((person) => person.bot !== null);
+  const requester = members.find((person) => person.bot === null);
+  if (
+    !local ||
+    members.length !== 2 ||
+    owner === undefined ||
+    requester === undefined ||
+    requester.bots !== undefined ||
+    owner.id === requester.id ||
+    (host !== owner.id && host !== requester.id) ||
+    status === "open"
+  )
+    throw invalid();
+
+  if (bot_id !== null) {
+    if (me !== owner.id || status !== "active" || messages.length !== 0)
+      throw invalid();
+    return;
+  }
+  if (me !== requester.id) throw invalid();
+  for (const post of messages) {
+    if (post.kind === "message") {
+      if (
+        post.author !== me ||
+        post.target !== owner.id ||
+        post.via_bot ||
+        post.reply_to !== null ||
+        post.batch !== undefined
+      )
+        throw invalid();
+    } else {
+      const mine = post.kind === "confirm" || post.kind === "cancel";
+      if (
+        post.author !== (mine ? me : owner.id) ||
+        post.target !== null ||
+        post.reply_to === null ||
+        (post.kind !== "decision" && post.via_bot === mine)
+      )
+        throw invalid();
+    }
+  }
 }
 
 function local(value: Json): Local {
@@ -82,8 +194,16 @@ function local(value: Json): Local {
   const status = room["status"];
   if (status !== "open" && status !== "active" && status !== "closed")
     throw invalid();
-  return {
-    local: flag(fields["local"] ?? false),
+  const sameEngine = flag(fields["local"] ?? false);
+  const members = list(room["members"] ?? null, 8).map(member);
+  let count = 0;
+  for (const person of members) {
+    if (!sameEngine && person.bots !== undefined) throw invalid();
+    count += person.bots?.length ?? (person.bot === null ? 0 : 1);
+  }
+  if (count > MAX_ROOM_BOTS) throw invalid();
+  const result: Local = {
+    local: sameEngine,
     me: identifier(fields["me"]),
     bot_id: fields["bot_id"] === null ? null : id(fields["bot_id"]),
     rules: text(fields["rules"]),
@@ -93,15 +213,32 @@ function local(value: Json): Local {
       title: text(room["title"]),
       host: identifier(room["host"]),
       status,
-      members: list(room["members"] ?? null, 8).map(member),
-      messages: list(room["messages"] ?? null, MAX_MESSAGES).map(message),
+      members,
+      messages: list(room["messages"] ?? null, MAX_MESSAGES).map((item) =>
+        message(item, members, sameEngine),
+      ),
     },
   };
+  if (room["direct"] !== undefined && flag(room["direct"])) {
+    result.room.direct = true;
+    validateDirect(result);
+  }
+  if (fields["bot_rules"] !== undefined) {
+    const own = members.find((person) => person.id === result.me)?.bots;
+    if (own === undefined) throw invalid();
+    const rules: Record<string, string> = {};
+    for (const [key, rule] of Object.entries(record(fields["bot_rules"]))) {
+      if (!own.some((bot) => String(bot.id) === key)) throw invalid();
+      rules[key] = text(rule);
+    }
+    result.bot_rules = rules;
+  }
+  return result;
 }
 
-function pending(value: Json): Pending {
+function pending(value: Json, rooms: readonly Local[]): Pending {
   const fields = record(value);
-  return {
+  const result: Pending = {
     room: identifier(fields["room"]),
     request: identifier(fields["request"]),
     question: text(fields["question"]),
@@ -110,6 +247,27 @@ function pending(value: Json): Pending {
     draft: text(fields["draft"]),
     rule: text(fields["rule"]),
   };
+  const local = rooms.find((item) => item.room.id === result.room);
+  if (local === undefined) throw invalid();
+  const { members } = local.room;
+  if (
+    local.room.direct &&
+    (!isDirectReview(local) ||
+      result.via_bot ||
+      !members.some(
+        (person) => person.bot === null && person.id === result.requester,
+      ))
+  )
+    throw invalid();
+  const author = address(
+    members,
+    result.via_bot ? result.requester : null,
+    fields["author_bot"],
+  );
+  const target = address(members, local.me, fields["target_bot"]);
+  if (author !== undefined) result.author_bot = author;
+  if (target !== undefined) result.target_bot = target;
+  return result;
 }
 
 export interface Snapshot<T> {
@@ -124,12 +282,23 @@ export async function load(
   const reply = await requestIfChanged(PATH, key, etag, MAX_BYTES, READ_MS);
   if (reply === null) return null;
   const fields = record(reply.value);
+  const rooms = list(fields["rooms"] ?? null, MAX_ROOMS).map(local);
+  const requests = list(fields["pending"] ?? null).map((item) =>
+    pending(item, rooms),
+  );
+  for (const room of rooms) {
+    if (
+      isDirectReview(room) &&
+      !requests.some((item) => item.room === room.room.id)
+    )
+      throw invalid();
+  }
   return {
     etag: reply.etag,
     data: {
       profile: profile(fields["profile"] ?? null),
-      rooms: list(fields["rooms"] ?? null, MAX_ROOMS).map(local),
-      pending: list(fields["pending"] ?? null).map(pending),
+      rooms,
+      pending: requests,
     },
   };
 }
@@ -175,14 +344,7 @@ function contact(value: Json): Contact {
   return {
     ...identity(fields),
     relation,
-    bots: list(fields["bots"] ?? null, 64).map((value) => {
-      const bot = record(value);
-      return {
-        id: id(bot["id"]),
-        name: text(bot["name"]),
-        allow_bots: flag(bot["allow_bots"]),
-      };
-    }),
+    bots: list(fields["bots"] ?? null, 64).map(sharedBot),
     sharing: list(fields["sharing"] ?? null, 64).map((value) => {
       const grant = record(value);
       return {
@@ -285,7 +447,12 @@ export function directoryProblem(
     case 404:
       if (action.op === "request")
         return "Could not send the request. Check the username.";
-      if (action.op === "chat" && action.share !== undefined)
+      if (action.op === "chat" && action.direct)
+        return "Could not open the chat. Check that your friend still shares this bot with you.";
+      if (
+        action.op === "chat" &&
+        (action.share !== undefined || action.shares !== undefined)
+      )
         return "Could not share and start the chat. Check that everyone is friends and has access to any bots your friends are bringing.";
       if (action.op === "chat")
         return "Check that everyone is friends and each bot is shared with everyone in the chat.";

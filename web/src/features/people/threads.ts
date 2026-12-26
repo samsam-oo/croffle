@@ -3,12 +3,22 @@ import { useState, useSyncExternalStore } from "react";
 import { displayLabels } from "../labels";
 import { oneLine } from "../roster/summary";
 import { searchKey } from "../roster/TreeDialogModel";
-import { memberLabel, type Contact, type Local, type People } from "./types";
+import { roomBotLabel, roomParticipants } from "./roomMentions";
+import {
+  isDirectReview,
+  memberLabel,
+  type Contact,
+  type Local,
+  type People,
+} from "./types";
 
 export interface SharedThread {
   id: string;
   title: string;
   avatar: string;
+  peers?: readonly Pick<Contact, "id" | "name" | "avatar">[];
+  bots?: readonly string[];
+  directOwner?: string | undefined;
   summary: string;
   search: string;
   pending: boolean;
@@ -19,38 +29,45 @@ export interface SharedThread {
 function thread(local: Local, friends: Map<string, Contact>) {
   const { room, me } = local;
   const others = room.members.filter((member) => member.id !== me);
-  const peer = local.local && others.length === 1 ? others[0] : undefined;
-  const friend = peer === undefined ? undefined : friends.get(peer.id);
+  const handles: string[] = [];
+  const peers = others.map(({ id, name }) => {
+    const friend = local.local ? friends.get(id) : undefined;
+    if (friend) handles.push(`@${friend.username}`);
+    return { id, name: friend?.name ?? name, avatar: friend?.avatar ?? "" };
+  });
+  const peer = local.local && peers.length === 1 ? peers[0] : undefined;
   const names = others.map((member) => memberLabel(member, room.members));
-  const bots = room.members.flatMap(({ bot }) => (bot === null ? [] : [bot]));
-  const who = peer === undefined ? room.title : (friend?.name ?? peer.name);
+  const bots = roomParticipants(room.members).map(({ label }) => label);
+  const group = room.members.length > 2 || bots.length > 1;
+  const who = group ? room.title : (peer?.name ?? room.title);
   const title = oneLine(who || names.join(", "));
+  const directOwner = room.direct ? (peer?.name ?? names[0]) : undefined;
   const message = room.messages.at(-1);
   const author = room.members.find(({ id }) => id === message?.author);
   const speaker = message?.via_bot
-    ? author?.bot
+    ? `${roomBotLabel(room.members, message.author, message.author_bot)} (bot)`
     : author?.id === me
       ? "You"
-      : author?.name;
+      : author && (peer === undefined || bots.length > 0)
+        ? memberLabel(author, room.members)
+        : undefined;
   const preview =
     message === undefined
       ? room.status === "open"
         ? "Inviting"
         : "No messages yet"
       : oneLine(speaker ? `${speaker}: ${message.text}` : message.text);
-  const handles = local.local
-    ? others.map(({ id }) => {
-        const contact = friends.get(id);
-        return contact === undefined ? "" : `@${contact.username}`;
-      })
-    : [];
   return {
     id: room.id,
-    title:
-      peer === undefined || bots.length === 0
+    title: room.direct
+      ? oneLine(bots[0] ?? room.title)
+      : !local.local || bots.length === 0 || group
         ? title
         : `${title} · ${oneLine(bots.join(", "))}`,
-    avatar: friend?.avatar ?? "",
+    directOwner,
+    avatar: room.direct ? "" : (peer?.avatar ?? ""),
+    peers: room.direct ? [] : peers,
+    bots,
     summary:
       room.status === "closed"
         ? `Closed · ${preview}`
@@ -99,7 +116,9 @@ export function useThreads(
   const counts = new Map<string, number>();
   const pending = new Set(people.pending.map(({ room }) => room));
   const friends = new Map(contacts?.map((contact) => [contact.id, contact]));
-  const threads = people.rooms.map((local) => {
+  const threads: SharedThread[] = [];
+  for (const local of people.rooms) {
+    if (isDirectReview(local)) continue;
     const { id, messages } = local.room;
     const before =
       last.people === null || reading === id
@@ -111,16 +130,21 @@ export function useThreads(
     let unread = 0;
     for (let index = before; index < messages.length; index += 1) {
       const message = messages[index];
-      if (message && (message.author !== local.me || message.via_bot)) {
+      if (!message || (message.author === local.me && !message.via_bot))
+        continue;
+      // A multi-address question is appended atomically in adjacent rows.
+      if (
+        message.batch === undefined ||
+        message.batch !== messages[index - 1]?.batch
+      )
         unread++;
-      }
     }
-    return {
+    threads.push({
       ...thread(local, friends),
       pending: pending.has(id),
       unread,
-    };
-  });
+    });
+  }
   const labels = displayLabels(threads, ({ title }) => title);
   for (const entry of threads)
     entry.title = labels.get(entry.id) ?? entry.title;

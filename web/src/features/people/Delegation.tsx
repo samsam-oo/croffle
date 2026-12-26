@@ -6,7 +6,8 @@ import { PlainText } from "../chat/PlainText";
 import { botLabels } from "../labels";
 import { Audience, label, Speaker, threads, Waiting } from "./Conversation";
 import { MessageField } from "./MessageField";
-import type { Contact, Local, RoomProps } from "./types";
+import { roomParticipants } from "./roomMentions";
+import type { Contact, Local, Message, RoomBot, RoomProps } from "./types";
 
 type Props = Pick<RoomProps, "busy" | "run"> & {
   readonly botId: number;
@@ -34,8 +35,26 @@ function destinations(contacts: readonly Contact[], via: number) {
   });
 }
 
+function askedBy(
+  local: Local,
+  question: Message,
+  bot: RoomBot,
+): question is Message & { target: string } {
+  return (
+    question.author === local.me &&
+    question.via_bot &&
+    question.author_bot === bot.id &&
+    question.target !== null
+  );
+}
+
 /** A reply belongs to its original question, even with several devices asking at once. */
-function Responses({ local, busy, run }: Omit<RoomProps, "pending">) {
+function Responses({
+  local,
+  busy,
+  run,
+  bot,
+}: Omit<RoomProps, "pending"> & { readonly bot: RoomBot }) {
   const { room } = local;
   const { questions, answered } = threads(room.messages);
   const cards = [];
@@ -43,16 +62,26 @@ function Responses({ local, busy, run }: Omit<RoomProps, "pending">) {
     const message = room.messages[i];
     if (!message || answered.has(message.id)) continue;
     const question = questions.get(message.id);
-    if (question?.author !== local.me || !question.via_bot || !question.target)
-      continue;
+    if (!question || !askedBy(local, question, bot)) continue;
     cards.push(
       <article
         key={question.id}
         className="flex min-w-0 flex-col gap-2 rounded-xl bg-surface p-3"
       >
         <p className="text-sm font-medium wrap-anywhere">
-          <Speaker local={local} author={local.me} bot /> asked{" "}
-          <Speaker local={local} author={question.target} bot />
+          <Speaker
+            local={local}
+            author={local.me}
+            bot
+            botId={question.author_bot}
+          />{" "}
+          asked{" "}
+          <Speaker
+            local={local}
+            author={question.target}
+            bot
+            botId={question.target_bot}
+          />
         </p>
         <blockquote className="wrap-anywhere whitespace-pre-wrap">
           <PlainText text={question.text} strict />
@@ -64,6 +93,7 @@ function Responses({ local, busy, run }: Omit<RoomProps, "pending">) {
                 local={local}
                 author={message.author}
                 bot={message.via_bot}
+                botId={message.author_bot}
               />
             </p>
             <p className="whitespace-pre-wrap">
@@ -117,18 +147,17 @@ function BotQuestions({
     [contacts, botId],
   );
   const history = useMemo(() => {
-    const result: Local[] = [];
+    const result = [];
     for (const local of rooms) {
-      if (
-        !local.local ||
-        local.bot_id !== botId ||
-        !local.room.messages.some(
-          (m) => m.author === local.me && m.via_bot && m.target !== null,
-        )
-      )
+      if (!local.local) continue;
+      const bot = roomParticipants(local.room.members).find(
+        (item) =>
+          item.owner === local.me && (item.bot.id ?? local.bot_id) === botId,
+      )?.bot;
+      if (!bot || !local.room.messages.some((m) => askedBy(local, m, bot)))
         continue;
-      if (local.room.id === sent) result.unshift(local);
-      else result.push(local);
+      if (local.room.id === sent) result.unshift({ local, bot });
+      else result.push({ local, bot });
     }
     return result;
   }, [rooms, botId, sent]);
@@ -212,9 +241,10 @@ function BotQuestions({
               Question sent. The reply will appear here and in the shared chat.
             </p>
           ) : null}
-          {history.map((local) => (
+          {history.map(({ local, bot }) => (
             <Responses
               key={local.room.id}
+              bot={bot}
               local={local}
               run={run}
               busy={busy}

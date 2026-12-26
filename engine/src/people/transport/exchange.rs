@@ -106,6 +106,9 @@ async fn handle(pool: &PgPool, op: Exchange, digest: &[u8]) -> Result<Option<Tim
             .fetch_optional(pool)
             .await?
             .ok_or(Fault::Unauthorized)?;
+            if snapshot.as_ref().is_some_and(|room| room.direct) {
+                return Err(Fault::Unauthorized);
+            }
             return Ok(snapshot.map(|json| json.0));
         }
         Exchange::Post { room, message } => (room, Some(message)),
@@ -123,6 +126,9 @@ async fn handle(pool: &PgPool, op: Exchange, digest: &[u8]) -> Result<Option<Tim
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(Fault::Unauthorized)?;
+    if timeline.direct {
+        return Err(Fault::Unauthorized);
+    }
     if let Some(message) = message {
         if super::append(&mut timeline, &member, message)? {
             super::save(&mut tx, &timeline).await?;
@@ -159,7 +165,7 @@ async fn redeem(
     key_hash: &str,
     digest: &[u8],
 ) -> Result<Timeline, Fault> {
-    if !super::valid_key(key_hash) {
+    if !super::valid_key(key_hash) || !member.bots.is_empty() {
         return Err(Fault::Invalid);
     }
     let mut tx = pool.begin().await?;

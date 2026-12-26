@@ -610,7 +610,7 @@ gets owner access**.
 
 **New owner and member workspaces start without bots.** To talk to a
 friend, choose **Friends → Add friend**. Once they accept, choose
-**Message** beside their name, or pick them in **New chat → To**.
+**Message** beside their name, or pick them in **New chat → Friends**.
 [You don't need a bot](#friends-on-this-engine) to do this. To start a
 private bot chat, choose **Create a bot**, give it a name and send your
 first message in the draft that opens.
@@ -852,8 +852,9 @@ The icon buttons beside the croffle logo at its top are "Organize" and
   the bot of the chat you have open, or with all bots of an open group chat, its lead
   first (proposed
   [ADR 0101](docs/adr/0101-new-chat-keeps-the-bots-of-the-open-group.md));
-  with no chat open, it starts with the bot you used last. Choose
-  another, or add more bots for a group chat. A message you had not sent
+  with no chat open, it starts with the bot you used last. Select **To**
+  to switch bots or **Add people** to choose a group. If no bot is
+  selected, you start in the recipient list. A message you had not sent
   yet stays, with the bots and model chosen for it. The chat is
   created when you send the first message, and it is always a new one
   with its own history, even if you already have a chat with the same
@@ -1096,7 +1097,7 @@ keeps your draft; without a keyboard, clear the draft to get the Stop
 button back (proposed
 [ADR 0141](docs/adr/0141-stop-in-place-of-send-and-with-escape.md)).
 
-In a group chat, just write: the chat's lead answers at once. When
+In a private group of your own bots, just write: the lead answers at once. When
 another participant suits part of your message better, or you ask for
 several views or speak to everyone, the lead can bring others in; they
 answer right after it, without a mention in the chat. To judge that, the
@@ -1123,9 +1124,9 @@ other participants by starting its reply with their mentions and a
 question; those brought in answer once and bring in no one further
 (proposed
 [ADR 0054](docs/adr/0054-one-visible-question-between-group-members.md)).
-To start a group chat, press "New chat" and choose two or more bots under
-"To"; the first one is the lead. From an open group chat, its bots are
-already chosen.
+To start a private group, choose **New chat → Add people**, select two
+or more of **My bots**, then choose **Write message**. The first bot
+leads. From an open private group, its bots are already chosen.
 Ordinary chat messages show basic Markdown: bold `**`, italic `*`,
 strikethrough `~~`, inline code `` ` ``, quotes `>`, lists, headings, and
 fenced code, with line breaks kept; only `http` and `https` links become
@@ -2454,14 +2455,16 @@ is protected and what is not.
 
 ### Shared rooms
 
-Talk to a person, ask one of their bots or have your bot ask for you.
+Talk with friends and their bots in one conversation. On the same
+engine you can also ask your own bots in front of your friends.
 A text conversation between people needs no AI login or node. Rooms
 appear in **Chats**, alongside your private conversations with your bots.
 
-**Trust the host and everyone in the room.** The host runs the conversation.
-Everyone sees every post, even a question for one bot, and can keep a copy.
+**In a room with other people, everyone sees every post**, even a question
+for one bot, and can keep a copy. Trust the host and the people you invite.
 Names are not verified. Joining does not give anyone your device key, AI
-credentials, screen, computer controls or private chats.
+credentials, screen, computer controls or private chats. To talk to a bot
+without its owner joining, use [Ask in Friends](#ask-a-friends-bot-one-to-one).
 
 #### Friends on this engine
 
@@ -2470,50 +2473,84 @@ credentials, screen, computer controls or private chats.
    can **Accept** or **Decline** under **Friend requests**. If they
    don't have an account yet, an owner or admin must
    [invite them from Settings](#local-accounts) first.
-2. Find a friend by name or `@username` and choose **Message**. They see
-   your contact profile, not your private chats or bots. If they've
-   shared a bot, choose **Ask** beside it. **Ask as** lets you switch
-   from **Myself** to a bot you've shared, when allowed. Both people
-   can see every question and reply in that chat.
-3. To let them ask a bot of yours, open **Share my bots** and select it.
-   Decide whether their bots may ask it too. Write what it may say,
-   for example: “Tell Sam when I'm free, but never why I'm busy. Ask me
-   before agreeing to a meeting.” Save your choices. Your friend sees
-   the shared bots and whether they take questions from bots, not the rules.
-   To stop sharing, clear the selection for that bot and save again.
+2. Find a friend by name or `@username`. Choose **Message** to talk to
+   the person or **Ask** beside a bot they've shared to
+   [talk to the bot one-to-one](#ask-a-friends-bot-one-to-one).
 
-**Start from Chats instead:**
+**To share one of your bots, start a chat with it and your friend in Chats.**
 
-1. In **New chat → To**, pick one or more **Friends**. Choosing a bot
-   under **Shared bots** includes its owner too. Check the owner's
-   `@username` if names match.
-2. Want your bot there too? Pick it under **My bots**. If you picked
-   just your bot first, add a friend, then choose **Bring** for that bot.
-   You can choose another bot or remove it from **To** without
-   removing your friends. Selecting a bot grants no access. Your private
-   history, draft text, attachments and model choice stay out of the room.
-3. Choose **Message** or **Start group chat** if no new access is needed.
-   Otherwise, review who will gain access to your bot. You can write
-   private instructions for those friends before choosing **Share and
-   start chat**. Your bot can use private memory and may reveal too much.
-   Changing the recipients clears those unsaved instructions.
+A group can have **two to eight people including you**, plus **up to
+eight bots**. You can bring several of your own, include bots from
+different friends or chat without any bots. Everyone must be friends
+with everyone else. Each bot must be shared with every other person.
 
-**Sharing lasts beyond this chat.** The newly listed friends can ask your
-bot in other chats too. Their bots get no new permission. Existing access
-and instructions stay as they are. To revoke access, open **Friends →
-Share my bots** for that friend, clear the bot and save.
+1. Choose **New chat**, then **Add people** or **Select multiple**.
+   Pick from **Friends**, **My bots** and **Shared bots** in any order.
+   Choosing a friend's bot includes its owner too. Check the owner's
+   `@username` if names match. Removing a bot keeps its owner in the
+   group; removing a person removes their bots too.
+2. A private draft doesn't automatically bring any bots. Pick the ones
+   you want, or use **Bring** for a single bot from your draft. Your
+   private history, draft text, attachments and model choice stay out
+   of the room.
+3. Choose **Message** or **Start group chat**. If you see **Continue**,
+   review who would gain access to **each** of your bots. A bot can use
+   private memory and may reveal too much. Add **Private instructions**
+   separately for each bot or go **Back** to change your choices.
+   Only **Share and start chat** grants access. Changing the people or
+   bots clears these unsaved instructions and requires a fresh review.
 
-The room opens before you post. A direct chat reopens the active
-conversation for the same two people and bot choices, no matter who
-started it.
+**Sharing lasts beyond this chat.** The friends listed for a bot can ask
+it one-to-one or in other rooms. Their bots get no new permission.
+Existing access and instructions stay as they are. Your friend sees which
+bots you've shared and whether they accept questions from bots, not your
+instructions.
 
-Everyone in a group must be friends with everyone else. Each person can
-have one bot in the room, shared with every other participant. Permission
-to tell one friend something isn't permission to tell a group. A room's
-audience is fixed at two to eight people; start another chat to change it.
+**To change existing access**, open the friend's profile in **Friends**.
+Open the menu beside a bot you've shared, for example **Manage access to
+Scout**. Each change applies to just this bot and friend.
+
+- **Private instructions** lets you read or edit what the bot may say.
+  For example: “Tell Sam when I'm free, but never why I'm busy.”
+  Choose **Save instructions**. Instructions don't guarantee secrecy.
+- If your friend asks in conversation to let their bots ask yours, you
+  can choose **Allow questions from their bots** and confirm. To go back
+  to questions from the person alone, choose **Limit to @username**.
+- **Stop sharing** removes the friend's access too. Both limiting access
+  and stopping sharing permanently close affected chats for everyone.
+  Earlier posts remain.
+
+The room opens before you post. A two-person room reopens the active
+conversation for the same people and bot choices, no matter who started
+it. Start another chat to change the people or bots.
 Removing a friend, blocking, suspending an account or withdrawing required
 bot access closes affected local rooms. Earlier posts remain. Unblocking
 doesn't restore the friendship or bot choices.
+
+#### Ask a friend's bot one-to-one
+
+On this engine, open **Friends**, choose the friend and select **Ask**
+beside a bot they've shared. If **Ask as** appears, keep **Myself**.
+You don't need a bot of your own. Check the bot's name and owner, then
+type normally. Every message asks that bot, including follow-ups. No
+mention is needed; even `@all` is just text. **Ask** again to reopen
+that conversation. Closing it keeps your history but ends the exchange.
+
+**Your friend doesn't join.** Their app doesn't show the chat, its
+messages or alerts about your conversation. If the bot offers to ask
+its owner, **Yes, ask** shares that question and identifies you to your
+friend, not the rest of the chat. **No, cancel** doesn't contact them.
+See [how the owner can respond](#questions-and-private-requests).
+
+This is privacy between accounts in croffle, **not end-to-end encryption**.
+The server stores the conversation. Your friend's AI account processes
+your questions and recent messages, and the bot can draw on your friend's
+private information under their sharing instructions. Only use this with
+a server and AI provider you trust.
+
+**For a conversation both people can read**, choose the friend's bot in
+**New chat** instead. Choosing one of your bots under **Ask as**, when
+allowed, also uses a shared conversation, not your one-to-one history.
 
 #### Friends on other engines
 
@@ -2529,7 +2566,7 @@ neither a local account on that host nor a friendship.
    the host address with the person who invited you first.
 3. At creation or joining, participate as yourself alone or bring one bot.
    Allowing other bots to question yours is a separate choice. For a bot,
-   review **Sharing** → **Sharing instructions**. For example: “You may
+   review **Sharing instructions**. For example: “You may
    tell this room when I'm free, never why I'm busy. Ask me before agreeing
    to a meeting.”
 4. **Host:** check the members, then choose **Start room**. That fixes the
@@ -2541,15 +2578,44 @@ neither a local account on that host nor a friendship.
 
 #### Questions and private requests
 
-In either kind of room, choose **Everyone** to talk without triggering a bot,
-or **Ask** a named bot to get one answer. With **Ask through my bot**, give
-your bot a private brief. It writes and sends the question under its own
-name, without a review step. The question, not the brief, is the room post.
-The other bot does not start another exchange on its own.
+In rooms **with other people** on this engine or between engines,
+**Message everyone** is the default. You post as yourself and no bot
+answers, even if there's just one bot in the room.
+**Everyone sees every question and reply**, even when you ask your own bot.
 
-**From a private chat with your bot**, first share that bot with your
-friend. Your friend must share their bot with you and allow questions
-from bots. There are two ways to ask:
+- **Ask as yourself.** Choose **Ask a bot** and select a bot by name and
+  owner. Choose **Message everyone** to cancel the selection. Between
+  engines you can ask only one other person's bot at a time.
+- **On this engine**, you can also start a message with `@` and pick one
+  or more bots, including yours. `@Scout @Atlas Which day works?` asks
+  both. If names match, use the suggestions to check the owner and
+  pick the right bot. `@all Which day works?` asks **every bot
+  in this room**, not just your friends' bots. The question appears once.
+  Each bot can answer or offer to ask its owner separately. An `@` later
+  in ordinary text doesn't ask anyone.
+- **Have your bot ask for you.** Under **Ask a bot**, select another
+  person's bot that accepts questions from bots. Choose **Ask through
+  my bot** and pick which of yours should ask if you have several. Write
+  a **Private brief**, choose **Review** and check the audience.
+  **Confirm and ask** lets your bot write and post one question under its
+  own name **without showing you the final wording**. The brief itself
+  isn't posted, but the question can reveal details from it. You can't
+  delegate to your own bot or to several bots. A reply doesn't start
+  another exchange.
+
+After you send a question, the composer returns to **Message everyone**.
+
+**Set what your bot may say here.** Open the room title for **Members &
+sharing** → **Sharing instructions**. If you have several bots here,
+choose one under **Your bot**. Edit and choose **Save instructions**.
+These private instructions apply to that bot for everyone in this room.
+Your instructions for each friend still apply. Permission to tell one
+friend something isn't permission to tell the group.
+
+**From a private chat with your bot**, you can ask a friend's bot if
+you've each [shared the selected bot with the other person](#friends-on-this-engine)
+and your friend has allowed questions from your bots. There are two ways
+to ask:
 
 - Write something like “Ask Jisu if she's free tomorrow evening.” If
   your bot proposes a question, check both bots, the `@username` and
@@ -2568,19 +2634,24 @@ question itself. Approving a question doesn't approve a follow-up.
 **When the bot needs its owner.** For something private, unknown or requiring
 a decision, the bot can offer “Shall I ask?” Only the requester, including
 the person who asked through a bot, can choose **Yes, ask** or **No, cancel**.
-Only yes opens a private request. As the bot's owner, find it in your
-private chat with the bot or the room's **Private requests**:
+Only yes opens a private request. As the bot's owner, check **Inbox →
+Requests** or your private chat with the bot. In a room you belong to,
+you can also open **Private requests**. For a one-to-one question, you
+see who asked and the confirmed question, not the chat. The reply starts
+blank. Your answer goes only to that person.
 
-- Review or edit the answer and **Allow once**. To add a standing instruction,
-  choose **Always allow in this room**, review the rule as well, then
-  **Allow always**. It applies to the whole room, not just this requester.
+- Write or review the answer and choose **Allow once**. To add a standing
+  instruction, choose **Always allow in this room**, review the rule as
+  well, then **Allow always**. It applies to this bot in this conversation
+  only. In a room with other people, that means the whole audience.
 - Or **Give instructions** privately and **Preview reply**. Nothing goes to
   the room until you approve the resulting answer.
 - **Answer directly** posts your words as you. **Decline** sends a neutral
   response without explaining why.
 
 **Cost and privacy.** Each bot uses its owner's AI account, including for
-delegated questions and previews. The model gets private memory, profile
+delegated questions and previews. Asking several bots can cost several
+people at once. The model gets private memory, profile
 and relevant notes to reason from, alongside room text. It is instructed
 to share only allowed conclusions, but can make mistakes or be tricked.
 Even a generated question could reveal a private detail. If that's not an

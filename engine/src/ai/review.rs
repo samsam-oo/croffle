@@ -33,6 +33,13 @@ pub(crate) const MAX_REPLY: usize = 32 * 1024;
 /// How often a running review looks for a foreground turn.
 const POLL: Duration = Duration::from_secs(1);
 
+/// Exceptions to the usual tool-free run with recorded login checks.
+#[derive(Clone, Copy)]
+pub(super) enum Mode<'a> {
+    Private,
+    Lookup(&'a Requests),
+}
+
 /// Why a one-shot run ([`Ai::one_shot`]) gave no reply.
 pub(super) enum Stop {
     /// The account answered, stalled, or ran out of time: nothing else may
@@ -77,6 +84,17 @@ impl Ai {
         self.by_steps(pool, bot, prompt, None).await
     }
 
+    /// A friend's direct question still uses the bot's model choices and
+    /// live login checks, but must not advance `last_check` in the owner's app.
+    pub(crate) async fn answer_privately(
+        &self,
+        pool: &PgPool,
+        bot: i64,
+        prompt: &str,
+    ) -> Result<String, Fault> {
+        self.by_steps(pool, bot, prompt, Some(Mode::Private)).await
+    }
+
     /// [`Ai::answer`] with one tool, which asks `requests` for the
     /// conversation being answered as it is now, or for its older messages,
     /// whichever they allow (module `lookup`). Each request is answered
@@ -90,7 +108,8 @@ impl Ai {
         prompt: &str,
         requests: Requests,
     ) -> Result<String, Fault> {
-        self.by_steps(pool, bot, prompt, Some(&requests)).await
+        self.by_steps(pool, bot, prompt, Some(Mode::Lookup(&requests)))
+            .await
     }
 
     /// The reply of the first of the ordered steps of `bot` that answers
@@ -101,7 +120,7 @@ impl Ai {
         pool: &PgPool,
         bot: i64,
         prompt: &str,
-        requests: Option<&Requests>,
+        mode: Option<Mode<'_>>,
     ) -> Result<String, Fault> {
         if prompt.len() > MAX_PROMPT {
             return Err(Fault::Invalid);
@@ -115,7 +134,7 @@ impl Ai {
                 last = Fault::Unauthorized;
                 continue;
             }
-            let run = self.one_shot(pool, attempt, prompt, limit, requests);
+            let run = self.one_shot(pool, attempt, prompt, limit, mode);
             match run.await {
                 Ok(reply) => return Ok(reply),
                 Err(Stop::Final(fault)) => return Err(fault),
@@ -130,8 +149,8 @@ impl Ai {
     }
 
     /// Runs `prompt` once on the account and model of `attempt`, for at
-    /// most `limit`, isolated: no tool but the [`Lookup`] that `requests`
-    /// gives it, no channel helper, no context, and no stored provider
+    /// most `limit`, isolated: no tool except in [`Mode::Lookup`],
+    /// no channel helper, no context, and no stored provider
     /// session. Returns the reply text, at most [`MAX_REPLY`] bytes
     /// ([`Fault::Invalid`] beyond), not yet checked by the guard.
     pub(super) async fn one_shot(
@@ -140,7 +159,7 @@ impl Ai {
         attempt: &Attempt,
         prompt: &str,
         limit: Duration,
-        requests: Option<&Requests>,
+        mode: Option<Mode<'_>>,
     ) -> Result<String, Stop> {
         let _hold = self.hold(attempt.account_id).await;
         let profile = match data::profile(pool, attempt.account_id).await {
@@ -152,7 +171,14 @@ impl Ai {
         if self.signing_in(profile.id) {
             return Err(Stop::Next(Fault::Unauthorized));
         }
-        match login::signed_in(self, pool, &profile).await {
+        let signed_in = || async {
+            if matches!(mode, Some(Mode::Private)) {
+                login::status(self, &profile).await.map(|(ok, _)| ok)
+            } else {
+                login::signed_in(self, pool, &profile).await
+            }
+        };
+        match signed_in().await {
             Ok(true) => {}
             Ok(false) => return Err(Stop::SignedOut),
             Err(fault) => return Err(Stop::Next(fault)),
@@ -165,7 +191,9 @@ impl Ai {
         turn.effort = attempt.effort.as_deref();
         turn.fast = fast;
         turn.isolated = true;
-        turn.lookup = requests.map(Lookup::new);
+        if let Some(Mode::Lookup(requests)) = mode {
+            turn.lookup = Some(Lookup::new(requests));
+        }
         let run = tokio::time::timeout(limit, async {
             match profile.provider {
                 Provider::Codex => codex::run(command, &turn).await,
@@ -200,7 +228,7 @@ impl Ai {
             return Err(Stop::Final(fault));
         }
         if fault == Fault::Unauthorized
-            && let Ok(false) = login::signed_in(self, pool, &profile).await
+            && let Ok(false) = signed_in().await
         {
             return Err(Stop::SignedOut);
         }

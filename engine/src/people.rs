@@ -7,6 +7,8 @@ mod policy;
 mod transport;
 mod workflow;
 
+use std::collections::BTreeMap;
+use std::iter::repeat_n;
 use std::time::Duration;
 
 use axum::Extension;
@@ -16,18 +18,21 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sqlx::types::Json;
 use sqlx::{Postgres, Transaction};
 use tokio::task::JoinSet;
 use tokio::time::{self, MissedTickBehavior};
 
+use crate::accounts::social::Object;
 use crate::auth::Kind;
 use crate::http::{self, AppState};
 use crate::ingress::ClientAddr;
+use crate::settings::present;
 use crate::{Fault, api, guard};
 
 pub(crate) use policy::label;
 pub(crate) use transport::refresh;
-pub(crate) use transport::{chat, exchange, post_question};
+pub(crate) use transport::{chat, chat_bots, exchange, post_question};
 
 pub(crate) const AI_TIMEOUT: Duration = Duration::from_secs(90);
 pub(crate) const MAX_TEXT: usize = 4096;
@@ -49,6 +54,30 @@ struct Member {
     #[serde(deserialize_with = "Option::deserialize")]
     bot: Option<String>,
     allow_bots: bool,
+    #[serde(
+        default,
+        deserialize_with = "room_bots",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    bots: Vec<RoomBot>,
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RoomBot {
+    id: i64,
+    name: String,
+    allow_bots: bool,
+}
+
+// Absence means the original single-bot protocol. An explicit empty list
+// must not disappear before the exchange policy checks the roster.
+fn room_bots<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<RoomBot>, D::Error> {
+    let bots = Vec::deserialize(de)?;
+    if !(2..=policy::MAX_BOTS).contains(&bots.len()) {
+        return Err(serde::de::Error::custom("invalid room bot count"));
+    }
+    Ok(bots)
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -63,6 +92,24 @@ struct Message {
     reply_to: Option<String>,
     text: String,
     via_bot: bool,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    target_bot: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    author_bot: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    batch: Option<String>,
 }
 
 impl Message {
@@ -80,6 +127,9 @@ impl Message {
             reply_to: None,
             text,
             via_bot,
+            target_bot: None,
+            author_bot: None,
+            batch: None,
         })
     }
 }
@@ -89,6 +139,8 @@ impl Message {
 struct Timeline {
     id: String,
     title: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    direct: bool,
     host: String,
     status: String,
     members: Vec<Member>,
@@ -102,9 +154,42 @@ struct Local {
     me: String,
     bot_id: Option<i64>,
     rules: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    bot_rules: Json<BTreeMap<String, String>>,
     revision: i64,
     #[sqlx(json)]
     room: Timeline,
+}
+
+impl Local {
+    /// For a multi-bot owner, bot_id is a worker marker, never a default
+    /// speaker. Only a local roster may supply another private bot ID.
+    fn acting(&self, bot: Option<i64>) -> Result<(i64, &str), Fault> {
+        let first = self.bot_id.ok_or(Fault::Forbidden)?;
+        let me = self
+            .room
+            .members
+            .iter()
+            .find(|m| m.id == self.me)
+            .ok_or(Fault::Forbidden)?;
+        match bot {
+            None if me.bot.is_some() && me.bots.is_empty() => Ok((first, &self.rules)),
+            Some(id)
+                if self.local_policy.is_some()
+                    && me.bot.is_none()
+                    && me.bots.first().is_some_and(|b| b.id == first)
+                    && me.bots.iter().any(|b| b.id == id) =>
+            {
+                Ok((
+                    id,
+                    self.bot_rules
+                        .get(&id.to_string())
+                        .map_or("", String::as_str),
+                ))
+            }
+            _ => Err(Fault::Invalid),
+        }
+    }
 }
 
 fn is_local<S: serde::Serializer>(policy: &Option<i64>, serializer: S) -> Result<S::Ok, S::Error> {
@@ -118,6 +203,10 @@ struct Pending {
     question: String,
     requester: String,
     via_bot: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_bot: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author_bot: Option<i64>,
     draft: String,
     rule: String,
 }
@@ -169,7 +258,7 @@ async fn device(tx: &mut Transaction<'_, Postgres>, device: i64) -> Result<(), F
 }
 
 async fn local(state: &AppState, room: &str) -> Result<Local, Fault> {
-    sqlx::query_as("SELECT me, bot_id, rules, revision, local_policy, timeline AS room FROM croffle.people_rooms WHERE id = $1")
+    sqlx::query_as("SELECT me, bot_id, rules, bot_rules, revision, local_policy, timeline AS room FROM croffle.people_rooms WHERE id = $1")
         .bind(room)
         .fetch_optional(&state.pool)
         .await?
@@ -177,7 +266,7 @@ async fn local(state: &AppState, room: &str) -> Result<Local, Fault> {
 }
 
 async fn locked(tx: &mut Transaction<'_, Postgres>, room: &str) -> Result<Local, Fault> {
-    sqlx::query_as("SELECT me, bot_id, rules, revision, local_policy, timeline AS room FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
+    sqlx::query_as("SELECT me, bot_id, rules, bot_rules, revision, local_policy, timeline AS room FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
         .bind(room)
         .fetch_optional(&mut **tx)
         .await?
@@ -188,20 +277,26 @@ async fn locked(tx: &mut Transaction<'_, Postgres>, room: &str) -> Result<Local,
 /// private policy. An empty string withdraws all instructions.
 async fn rules(
     tx: &mut Transaction<'_, Postgres>,
-    room: &str,
+    room: &Local,
     rules: &str,
     revision: i64,
+    bot: Option<i64>,
 ) -> Result<(), Fault> {
     if !rules.is_empty() {
         check_text(rules, MAX_TEXT)?;
     }
+    room.acting(bot)?;
     let changed = sqlx::query(
-        "UPDATE croffle.people_rooms SET rules = $2, revision = revision + 1 \
+        "UPDATE croffle.people_rooms SET revision = revision + 1, \
+             rules = CASE WHEN $4::bigint IS NULL THEN $2 ELSE rules END, \
+             bot_rules = CASE WHEN $4 IS NULL THEN bot_rules \
+                         ELSE jsonb_set(bot_rules, ARRAY[$4::text], to_jsonb($2::text)) END \
          WHERE id = $1 AND revision = $3 AND status = 'active' AND bot_id IS NOT NULL",
     )
-    .bind(room)
+    .bind(&room.room.id)
     .bind(rules)
     .bind(revision)
+    .bind(bot)
     .execute(&mut **tx)
     .await?;
     if changed.rows_affected() != 1 {
@@ -237,47 +332,56 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
     hash.update(&profile.id);
     hash.update(&profile.name);
     hash.update([0]);
-    let visible: Vec<(String, i32, i64)> = sqlx::query_as(
-        "SELECT id, version, revision FROM croffle.people_rooms \
-         WHERE status <> 'closed' OR id IN (SELECT id FROM croffle.people_rooms \
-             WHERE status = 'closed' ORDER BY created_at DESC, id DESC LIMIT 32) \
-         ORDER BY created_at DESC, id DESC",
+    // A bot's private worker replica is not a chat for its owner. Even
+    // during review, unrelated posts must not change the owner's validator
+    // or displace a visible room from the closed-room history.
+    let visible: Vec<(String, i32, i64, Option<String>)> = sqlx::query_as(
+        "SELECT r.id, CASE WHEN r.direct_owner THEN 0 ELSE r.version END, r.revision, p.confirmation \
+         FROM croffle.people_rooms r LEFT JOIN croffle.people_requests p \
+           ON r.status = 'active' AND p.room = r.id AND p.confirmation IS NOT NULL AND p.decision IS NULL \
+         WHERE p.confirmation IS NOT NULL OR (NOT r.direct_owner AND (r.status <> 'closed' OR r.id IN ( \
+             SELECT id FROM croffle.people_rooms WHERE status = 'closed' AND NOT direct_owner \
+             ORDER BY created_at DESC, id DESC LIMIT 32))) \
+         ORDER BY r.id, p.confirmation",
     )
     .fetch_all(&state.pool)
     .await?;
     let mut ids = Vec::with_capacity(visible.len());
-    for (room, version, revision) in visible {
-        hash.update(&room);
-        hash.update(version.to_be_bytes());
-        hash.update(revision.to_be_bytes());
-        ids.push(room);
-    }
-    hash.update([0]);
-    let inbox: Vec<(String, String)> = sqlx::query_as(
-        "SELECT room, confirmation FROM croffle.people_requests \
-         WHERE confirmation IS NOT NULL AND decision IS NULL AND room = ANY($1) \
-         ORDER BY room, confirmation",
-    )
-    .bind(&ids)
-    .fetch_all(&state.pool)
-    .await?;
-    for (room, request) in inbox {
-        hash.update(room);
-        hash.update(request);
+    for (room, version, revision, request) in visible {
+        if ids.last() != Some(&room) {
+            hash.update([0]);
+            hash.update(&room);
+            hash.update(version.to_be_bytes());
+            hash.update(revision.to_be_bytes());
+            ids.push(room);
+        }
+        if let Some(request) = request {
+            hash.update(request);
+        }
     }
     let tag = HeaderValue::from_str(&format!("W/\"{}\"", hex::encode(hash.finalize())))
         .map_err(|_| Fault::Unavailable)?;
     let mut response = if headers.get(header::IF_NONE_MATCH) == Some(&tag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        let rooms = sqlx::query_as(
-            "SELECT me, bot_id, rules, revision, local_policy, timeline AS room FROM croffle.people_rooms \
-             WHERE id = ANY($1) ORDER BY created_at DESC, id DESC",
+        let mut rooms = sqlx::query_as(
+            "SELECT me, bot_id, rules, bot_rules, revision, local_policy, timeline AS room FROM croffle.people_rooms \
+             WHERE id = ANY($1) ORDER BY CASE WHEN NOT direct_owner THEN created_at END DESC NULLS LAST, id DESC",
         )
         .bind(&ids)
         .fetch_all(&state.pool)
         .await?;
+        // Validate the exact consent chain against the full log first. A
+        // concurrent decision or closure may already have ended the review.
         let pending = workflow::pending(state, &rooms).await?;
+        rooms.retain_mut(|local| {
+            if !local.room.direct || local.bot_id.is_none() {
+                return true;
+            }
+            local.room.messages.clear();
+            local.rules.clear();
+            pending.iter().any(|request| request.room == local.room.id)
+        });
         api::respond(
             StatusCode::OK,
             &Overview {
@@ -305,6 +409,30 @@ pub(crate) async fn pending(State(state): State<AppState>, headers: HeaderMap) -
         Ok(pending) => api::respond(StatusCode::OK, &Notices { pending }),
         Err(fault) => http::fault(fault),
     }
+}
+
+#[derive(Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Address {
+    user: String,
+    #[serde(default, deserialize_with = "present")]
+    bot_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SendRequest {
+    room: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    target: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    target_bot: Option<i64>,
+    #[serde(default, deserialize_with = "present")]
+    author_bot: Option<i64>,
+    #[serde(default, deserialize_with = "present")]
+    targets: Option<Vec<Object<Address>>>,
+    text: String,
+    via_bot: bool,
 }
 
 #[derive(Deserialize)]
@@ -338,14 +466,10 @@ enum Change {
         room: String,
         rules: String,
         revision: i64,
+        #[serde(default, deserialize_with = "present")]
+        bot_id: Option<i64>,
     },
-    Send {
-        room: String,
-        #[serde(deserialize_with = "Option::deserialize")]
-        target: Option<String>,
-        text: String,
-        via_bot: bool,
-    },
+    Send(SendRequest),
     Confirm {
         room: String,
         offer: String,
@@ -376,7 +500,7 @@ impl Change {
             | Self::Start { room }
             | Self::Close { room }
             | Self::Rules { room, .. } => (room, None),
-            Self::Send { room, target, .. } => (room, target.as_deref()),
+            Self::Send(send) => (&send.room, send.target.as_deref()),
             Self::Confirm { room, offer } | Self::Cancel { room, offer } => {
                 (room, Some(offer.as_str()))
             }
@@ -469,20 +593,19 @@ async fn apply(
             room,
             rules: text,
             revision,
+            bot_id,
         } => {
             let mut tx = state.pool.begin().await?;
             self::device(&mut tx, device).await?;
-            rules(&mut tx, &room, &text, revision).await?;
+            let current = locked(&mut tx, &room).await?;
+            // A direct request can save a rule only through its decision.
+            if current.room.direct {
+                return Err(Fault::Forbidden);
+            }
+            rules(&mut tx, &current, &text, revision, bot_id).await?;
             tx.commit().await?;
         }
-        Change::Send {
-            room,
-            target,
-            text,
-            via_bot,
-        } => {
-            send(state, device, &room, target, text, via_bot).await?;
-        }
+        Change::Send(request) => send(state, device, request).await?,
         Change::Confirm { room, offer } => respond_to_offer(state, &room, offer, true).await?,
         Change::Cancel { room, offer } => respond_to_offer(state, &room, offer, false).await?,
         Change::Preview {
@@ -508,20 +631,84 @@ async fn apply(
     Ok(Receipt::Done {})
 }
 
-async fn send(
-    state: &AppState,
-    device: i64,
-    room: &str,
-    target: Option<String>,
-    text: String,
-    via_bot: bool,
-) -> Result<(), Fault> {
-    check_text(&text, MAX_TEXT)?;
+/// A batch is one human post, with one independent question and consent
+/// chain per address. Check the entire selection before building the log.
+fn batch(owner: Local, targets: Vec<Object<Address>>, text: String) -> Result<Vec<Message>, Fault> {
+    if owner.local_policy.is_none() {
+        return Err(Fault::Forbidden);
+    }
+    if !(2..=policy::MAX_BOTS).contains(&targets.len()) {
+        return Err(Fault::Invalid);
+    }
+    for (index, target) in targets.iter().enumerate() {
+        let address = &target.0;
+        if !policy::valid_id(&address.user) || targets[..index].contains(target) {
+            return Err(Fault::Invalid);
+        }
+        policy::can_address(
+            &owner.room,
+            &owner.me,
+            Some(&address.user),
+            false,
+            None,
+            address.bot_id,
+            true,
+        )?;
+    }
+    let shared = repeat_n((owner.me, text, id()?), targets.len());
+    targets
+        .into_iter()
+        .zip(shared)
+        .map(|(Object(address), (author, text, batch))| {
+            let mut question = Message::question(author, Some(address.user), text, false)?;
+            question.target_bot = address.bot_id;
+            question.batch = Some(batch);
+            Ok(question)
+        })
+        .collect()
+}
+
+async fn send(state: &AppState, device: i64, request: SendRequest) -> Result<(), Fault> {
+    check_text(&request.text, MAX_TEXT)?;
+    let room = &request.room;
     let owner = local(state, room).await?;
-    policy::can_send(&owner.room, &owner.me, target.as_deref(), via_bot)?;
-    let text = if via_bot {
-        let target = target.as_deref().ok_or(Fault::Invalid)?;
-        let public = ai::delegate(state, &owner, target, &text).await?;
+    if owner.room.direct && (owner.bot_id.is_some() || request.targets.is_some()) {
+        return Err(Fault::Forbidden);
+    }
+    if let Some(targets) = request.targets {
+        if request.target.is_some()
+            || request.via_bot
+            || request.author_bot.is_some()
+            || request.target_bot.is_some()
+        {
+            return Err(Fault::Invalid);
+        }
+        let messages = batch(owner, targets, request.text)?;
+        return transport::post_batch(state, room, messages).await;
+    }
+    let authorize = |local: &Local| {
+        policy::can_address(
+            &local.room,
+            &local.me,
+            request.target.as_deref(),
+            request.via_bot,
+            request.author_bot,
+            request.target_bot,
+            local.local_policy.is_some(),
+        )
+    };
+    authorize(&owner)?;
+    let text = if request.via_bot {
+        let target = request.target.as_deref().ok_or(Fault::Invalid)?;
+        let public = ai::delegate(
+            state,
+            &owner,
+            target,
+            &request.text,
+            request.author_bot,
+            request.target_bot,
+        )
+        .await?;
         check_text(&public, MAX_TEXT)?;
         // No lock during inference. A closed room, revoked device or changed
         // policy must not silently authorize publication of the old result.
@@ -533,19 +720,22 @@ async fn send(
         state.auth.check(device, Kind::Device).await?;
         let now = local(state, room).await?;
         if owner.revision != now.revision
+            || owner.local_policy != now.local_policy
             || owner.bot_id != now.bot_id
             || owner.me != now.me
             || owner.room.members != now.room.members
         {
             return Err(Fault::Conflict);
         }
-        policy::can_send(&now.room, &now.me, Some(target), true)?;
+        authorize(&now)?;
         public
     } else {
-        text
+        request.text
     };
-    let message = Message::question(owner.me, target, text, via_bot)?;
-    if via_bot {
+    let mut message = Message::question(owner.me, request.target, text, request.via_bot)?;
+    message.author_bot = request.author_bot;
+    message.target_bot = request.target_bot;
+    if request.via_bot {
         transport::post_delegated(state, room, message, owner.revision, device).await
     } else {
         transport::post(state, room, message).await
@@ -577,6 +767,9 @@ async fn respond_to_offer(
             reply_to: Some(offer),
             text: text.into(),
             via_bot: false,
+            target_bot: None,
+            author_bot: None,
+            batch: None,
         },
     )
     .await
@@ -665,7 +858,7 @@ async fn poll_room(state: &AppState, room: &str) -> Result<(), Fault> {
         // Do not fetch and decode transcripts in a lobby, on a leave,
         // or on an engine that participates without a bot.
         let owner: Option<Local> = sqlx::query_as(
-            "SELECT me, bot_id, rules, revision, local_policy, timeline AS room FROM croffle.people_rooms \
+            "SELECT me, bot_id, rules, bot_rules, revision, local_policy, timeline AS room FROM croffle.people_rooms \
              WHERE id = $1 AND status = 'active' AND bot_id IS NOT NULL AND version >= 100",
         )
         .bind(room)

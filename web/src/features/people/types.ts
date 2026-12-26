@@ -59,6 +59,7 @@ export type AccountAction =
 export interface ChatMember {
   user: string;
   bot_id: number | null;
+  bot_ids?: readonly number[];
 }
 
 export type SocialAction =
@@ -67,10 +68,18 @@ export type SocialAction =
   | { op: "share"; user: string; sharing: readonly Readonly<Grant>[] }
   | {
       op: "chat";
+      /** Ask one friend's bot as yourself, without opening a group chat. */
+      direct?: true;
       members: readonly Readonly<ChatMember>[];
       bot_id: number | null;
+      bot_ids?: readonly number[];
       title: string;
       share?: { users: readonly string[]; rules: string };
+      shares?: readonly {
+        bot_id: number;
+        users: readonly string[];
+        rules: string;
+      }[];
     };
 
 export interface PeopleApi {
@@ -81,9 +90,37 @@ export interface PeopleApi {
   social: (action: SocialAction) => Promise<void>;
 }
 
+export const MAX_ROOM_BOTS = 8;
+
 export interface Member extends Profile {
   bot: string | null;
   allow_bots: boolean;
+  bots?: SharedBot[];
+}
+
+/** A single bot is addressed by the owner's ID alone, even in local rooms. */
+export interface RoomBot {
+  id: number | undefined;
+  name: string;
+  allow_bots: boolean;
+}
+
+export function roomBot(
+  member: Member,
+  id: number | undefined,
+): RoomBot | undefined {
+  if (member.bots !== undefined)
+    return member.bots.find((bot) => bot.id === id);
+  if (id !== undefined || member.bot === null) return undefined;
+  return { id, name: member.bot, allow_bots: member.allow_bots };
+}
+
+const NO_BOTS: readonly RoomBot[] = [];
+
+export function roomBots(member: Member): readonly RoomBot[] {
+  if (member.bots !== undefined) return member.bots;
+  const bot = roomBot(member, undefined);
+  return bot === undefined ? NO_BOTS : [bot];
 }
 
 /** Names are chosen by members. Give equal names different labels in roster order. */
@@ -104,8 +141,11 @@ export function memberLabel(
 export interface Message {
   id: string;
   author: string;
+  author_bot?: number;
   kind: "message" | "reply" | "offer" | "confirm" | "cancel" | "decision";
   target: string | null;
+  target_bot?: number;
+  batch?: string;
   reply_to: string | null;
   text: string;
   via_bot: boolean;
@@ -113,6 +153,7 @@ export interface Message {
 
 export interface Timeline {
   id: string;
+  direct?: boolean;
   title: string;
   host: string;
   status: "open" | "active" | "closed";
@@ -126,8 +167,26 @@ export interface Local {
   me: string;
   bot_id: number | null;
   rules: string;
+  bot_rules?: Record<string, string>;
   revision: number;
   room: Timeline;
+}
+
+/** The bot owner gets a pending review, never the requester's chat. */
+export function isDirectReview(local: Local): boolean {
+  return local.room.direct === true && local.bot_id !== null;
+}
+
+export function ownRoomBot(
+  local: Local,
+  id: number | undefined,
+): RoomBot | undefined {
+  const owner = local.room.members.find((member) => member.id === local.me);
+  return owner === undefined ? undefined : roomBot(owner, id);
+}
+
+export function roomRules(local: Local, id: number | undefined): string {
+  return id === undefined ? local.rules : (local.bot_rules?.[String(id)] ?? "");
 }
 
 export interface Pending {
@@ -136,6 +195,8 @@ export interface Pending {
   question: string;
   requester: string;
   via_bot: boolean;
+  author_bot?: number;
+  target_bot?: number;
   draft: string;
   rule: string;
 }
@@ -150,11 +211,20 @@ export type Action =
   | { op: "create"; title: string; bot_id: number | null; allow_bots: boolean }
   | { op: "join"; code: string; bot_id: number | null; allow_bots: boolean }
   | { op: "invite" | "start" | "close"; room: string }
-  | { op: "rules"; room: string; rules: string; revision: number }
+  | {
+      op: "rules";
+      room: string;
+      rules: string;
+      revision: number;
+      bot_id?: number;
+    }
   | {
       op: "send";
       room: string;
       target: string | null;
+      target_bot?: number;
+      author_bot?: number;
+      targets?: readonly { user: string; bot_id?: number }[];
       text: string;
       via_bot: boolean;
     }

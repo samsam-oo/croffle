@@ -49,17 +49,20 @@ async fn viewer(state: &AppState) -> Result<Viewer, Fault> {
     Ok(viewer)
 }
 
-/// The room version covers appends and closure. A private request can open
-/// or resolve without a new public post. Watch the next expiry as well, but
-/// never read a timeline, draft, or rule on an idle poll.
+/// The room version covers appends and closure, except for a direct bot's
+/// owner: only opening or resolving a confirmed request may change their
+/// validator, even during review. Direct questions are always targeted, so
+/// inbox_append indexes neither messages nor mentions for that owner.
 pub(super) async fn stamp(state: &AppState) -> Result<Vec<u8>, Fault> {
     let viewer = viewer(state).await?;
     let rooms: String = sqlx::query_scalar(
         "SELECT json_build_array( \
-            (SELECT json_agg((r.id, r.version, p.confirmation) ORDER BY r.id, p.confirmation) \
+            (SELECT json_agg((r.id, CASE WHEN NOT r.direct_owner THEN r.version END, p.confirmation) \
+                             ORDER BY r.id, p.confirmation) \
              FROM croffle.people_rooms r LEFT JOIN croffle.people_requests p ON p.room = r.id \
                 AND p.confirmation IS NOT NULL AND p.decision IS NULL \
-             WHERE r.me = $1 AND r.status = 'active' AND r.version >= 100), \
+             WHERE r.me = $1 AND r.status = 'active' AND r.version >= 100 \
+                AND (NOT r.direct_owner OR p.confirmation IS NOT NULL)), \
             (SELECT min(received_at) FROM croffle.inbox_posts WHERE kind IN ('reply', 'group') \
                 AND received_at >= now() - interval '168 hours') \
          )::text",
@@ -92,16 +95,25 @@ const POSTS: &str = "\
                r.timeline->'messages'->a.pos AS post, r.bot_id \
         FROM ranked a JOIN croffle.people_rooms r ON r.id = a.room \
         WHERE a.rank = 1 AND r.me = $1 AND r.status = 'active' \
+          AND (NOT r.direct_owner OR a.activity = 'request') \
     ) \
     SELECT a.room, a.target, a.activity, a.title, a.total, \
            floor(extract(epoch FROM a.received_at) * 1000)::bigint AS at, \
-           CASE WHEN a.post->>'via_bot' = 'true' THEN m->>'bot' ELSE m->>'name' END AS sender, \
-           a.post->>'text' AS body \
+           CASE WHEN a.post->>'via_bot' = 'true' THEN \
+               CASE WHEN a.post ? 'author_bot' THEN ( \
+                   SELECT b->>'name' FROM jsonb_array_elements(m->'bots') b \
+                   WHERE b->'id' = a.post->'author_bot' \
+               ) ELSE m->>'bot' END \
+           ELSE m->>'name' END AS sender, \
+           CASE WHEN a.activity IN ('reply', 'mention') THEN a.post->>'text' ELSE '' END AS body \
     FROM latest a JOIN LATERAL jsonb_array_elements(a.members) m ON m->>'id' = a.post->>'author' \
     WHERE a.activity <> 'request' OR (a.bot_id IS NOT NULL AND EXISTS ( \
         SELECT FROM croffle.people_requests p WHERE p.room = a.room AND p.confirmation = a.target \
            AND p.decision IS NULL AND p.question->>'target' = $1 \
-           AND p.question->>'author' = a.post->>'author' AND p.response->>'id' = a.post->>'reply_to' \
+           AND a.post->>'kind' = 'confirm' AND a.post->>'via_bot' = 'false' \
+           AND p.response->>'author' = $1 AND p.response->>'id' = a.post->>'reply_to' \
+           AND p.question->>'author' = a.post->>'author' \
+           AND p.response->>'author_bot' IS NOT DISTINCT FROM p.question->>'target_bot' \
     ))";
 
 #[derive(sqlx::FromRow)]

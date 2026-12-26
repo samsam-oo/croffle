@@ -511,9 +511,7 @@ impl Run {
                 if !self.follow(&mut child, share_at).await? {
                     return Ok(None);
                 }
-                let probed = tokio::time::timeout(PROBE_TIMEOUT, probe(&self.ai, &self.profile))
-                    .await
-                    .map_err(|_| Fault::Unavailable)??;
+                let probed = status(&self.ai, &self.profile).await?;
                 Ok::<_, Fault>(Some(probed))
             };
             tokio::select! {
@@ -743,11 +741,16 @@ async fn feed(stdin: &mut ChildStdin, code: &str) -> Result<(), Fault> {
 /// records the answer. The caller holds the profile lock, and no login of
 /// the account runs ([`Ai::signing_in`]).
 pub(super) async fn signed_in(ai: &Ai, pool: &PgPool, profile: &Profile) -> Result<bool, Fault> {
-    let (signed_in, label) = tokio::time::timeout(PROBE_TIMEOUT, probe(ai, profile))
-        .await
-        .map_err(|_| Fault::Unavailable)??;
+    let (signed_in, label) = status(ai, profile).await?;
     data::checked(pool, profile.id, signed_in, label.as_deref()).await?;
     Ok(signed_in)
+}
+
+/// Probe under the profile lock without publishing a change to the account.
+pub(super) async fn status(ai: &Ai, profile: &Profile) -> Result<(bool, Option<String>), Fault> {
+    tokio::time::timeout(PROBE_TIMEOUT, probe(ai, profile))
+        .await
+        .map_err(|_| Fault::Unavailable)?
 }
 
 async fn probe(ai: &Ai, profile: &Profile) -> Result<(bool, Option<String>), Fault> {

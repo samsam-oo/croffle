@@ -5,11 +5,12 @@ import {
   createEvent,
   fireEvent,
   render,
+  renderHook,
   screen,
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { createRef } from "react";
+import { createRef, type ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
@@ -23,6 +24,8 @@ import type {
   TreeChange,
 } from "../connection";
 import { RequestError } from "../connection/http";
+import { useThreads } from "../people/threads";
+import type { Contact, Local } from "../people/types";
 import { Roster } from "./Roster";
 
 vi.mock(import("../../ios"), async (importOriginal) => ({
@@ -91,6 +94,7 @@ function show(
   known: readonly Bot[] = bots,
   logged: readonly ChatEvent[] = [],
   asking: ReadonlySet<number> = new Set(),
+  extra: Pick<ComponentProps<typeof Roster>, "shared"> = {},
 ) {
   const onSelect = vi.fn();
   const onNewChat = vi.fn();
@@ -139,6 +143,7 @@ function show(
         onSelect={onSelect}
         onNewChat={onNewChat}
         onCreateBot={vi.fn()}
+        {...extra}
       />
     );
   };
@@ -260,6 +265,67 @@ describe("Roster", () => {
     );
     expect(keysOf("Search results")).toEqual(["r:40", "r:31", "r:30"]);
     expect(notes()).toHaveAccessibleDescription("No messages yet. In Work");
+  });
+
+  it("never matches another engine's member IDs to local photos or handles", async () => {
+    const user = userEvent.setup();
+    const profile = { id: "me", name: "Jo" };
+    const friends: Contact[] = ["Kai", "Ari"].map((name) => ({
+      id: name,
+      name,
+      username: `${name.toLowerCase()}_here`,
+      avatar: `data:image/png;base64,${btoa(name)}`,
+      status: "",
+      relation: "friend",
+      bots: [],
+      sharing: [],
+    }));
+    const room = (id: string, local: boolean): Local => ({
+      local,
+      me: profile.id,
+      bot_id: null,
+      rules: "",
+      revision: 1,
+      room: {
+        id,
+        title: local ? "Weekend" : "Visitors",
+        host: "Kai",
+        status: "active",
+        members: [profile, ...friends].map(({ id, name }) => ({
+          id,
+          name,
+          bot: null,
+          allow_bots: false,
+        })),
+        messages: [],
+      },
+    });
+    const people = {
+      profile,
+      rooms: [room("local", true), room("remote", false)],
+      pending: [],
+    };
+    const { result } = renderHook(() => useThreads(people, friends, null));
+    show(undefined, { chats: [], folders: [] }, [], [], new Set(), {
+      shared: {
+        threads: result.current,
+        selected: null,
+        hasFriends: true,
+        open: vi.fn(),
+      },
+    });
+
+    const photos = within(row(/^Weekend,/u)).getAllByAltText("");
+    expect(photos.map((image) => image.getAttribute("src"))).toEqual(
+      friends.map((friend) => friend.avatar),
+    );
+    expect(within(row(/^Visitors,/u)).queryByAltText("")).toBeNull();
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search chats" }),
+      "@ari_here",
+    );
+    expect(row(/^Weekend,/u)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^Visitors,/u })).toBeNull();
   });
 
   it("pins from the row's actions, which offer no move", async () => {

@@ -18,6 +18,8 @@ use super::directory::{self, Writer};
 use crate::http::{self, AppState};
 use crate::{Fault, api, people};
 
+const MAX_ROOM_BOTS: usize = 8;
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
@@ -47,15 +49,29 @@ enum Change {
         members: Vec<Object<Member>>,
         #[serde(deserialize_with = "Option::deserialize")]
         bot_id: Option<i64>,
+        #[serde(default, deserialize_with = "nonempty")]
+        bot_ids: Vec<i64>,
         title: String,
+        #[serde(default, deserialize_with = "explicit_direct")]
+        direct: bool,
         #[serde(default, deserialize_with = "api::optional_object")]
         share: Option<ChatShare>,
+        #[serde(default, deserialize_with = "nonempty")]
+        shares: Vec<Object<BotShare>>,
     },
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ChatShare {
+    users: Vec<String>,
+    rules: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BotShare {
+    bot_id: i64,
     users: Vec<String>,
     rules: String,
 }
@@ -74,11 +90,31 @@ struct Member {
     user: String,
     #[serde(deserialize_with = "Option::deserialize")]
     bot_id: Option<i64>,
+    #[serde(default, deserialize_with = "nonempty")]
+    bot_ids: Vec<i64>,
 }
 
-// A derived struct also accepts a positional array. Require objects inside
-// the two lists just as api::read_json_within does for their enclosing body.
-struct Object<T>(T);
+// Only absence selects a shared room. Never downgrade a malformed Ask.
+fn explicit_direct<'de, D: Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
+    if !bool::deserialize(de)? {
+        return Err(serde::de::Error::custom("expected true"));
+    }
+    Ok(true)
+}
+
+// Only an omitted list can fall back to the legacy single-bot form.
+fn nonempty<'de, D: Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<Vec<T>, D::Error> {
+    let items = Vec::deserialize(de)?;
+    if items.is_empty() {
+        return Err(serde::de::Error::custom("expected a nonempty array"));
+    }
+    Ok(items)
+}
+
+/// A derived struct also accepts a positional array. Require objects inside
+/// lists just as api::read_json_within does for their enclosing body.
+#[derive(Eq, PartialEq)]
+pub(crate) struct Object<T>(pub(crate) T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
@@ -147,15 +183,32 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
         Change::Chat {
             members,
             bot_id,
+            bot_ids,
             title,
+            direct,
             share,
+            mut shares,
         } => {
-            let members = audience(&me, members, bot_id)?;
-            if let Some(share) = share {
-                let bot = bot_id.ok_or(Fault::Invalid)?;
-                share_for_chat(&mut writer, &me, &members, bot, share).await?;
+            if direct && (share.is_some() || !shares.is_empty()) {
+                return Err(Fault::Invalid);
             }
-            let room = people::chat(state, writer.control(), members, bot_id, title).await?;
+            let bots = selected_bots(bot_id, bot_ids)?;
+            let members = audience(&me, members, bots.len())?;
+            if !shares.is_empty() && bots.len() < 2 {
+                return Err(Fault::Invalid);
+            }
+            if let Some(ChatShare { users, rules }) = share {
+                shares.push(Object(BotShare {
+                    bot_id: bot_id.ok_or(Fault::Invalid)?,
+                    users,
+                    rules,
+                }));
+            }
+            if !shares.is_empty() {
+                share_for_chat(&mut writer, &me, &members, &bots, shares).await?;
+            }
+            let room =
+                people::chat_bots(state, writer.control(), members, bots, title, direct).await?;
             receipt = Receipt::Room { room };
         }
     }
@@ -163,26 +216,46 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
     Ok(receipt)
 }
 
+fn selected_bots(bot_id: Option<i64>, mut ids: Vec<i64>) -> Result<Vec<i64>, Fault> {
+    if ids.is_empty() {
+        return match bot_id {
+            None => Ok(ids),
+            Some(id) if id > 0 => Ok(vec![id]),
+            _ => Err(Fault::Invalid),
+        };
+    }
+    if bot_id.is_some() || !(2..=MAX_ROOM_BOTS).contains(&ids.len()) {
+        return Err(Fault::Invalid);
+    }
+    ids.sort_unstable();
+    if ids[0] <= 0 || ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(Fault::Invalid);
+    }
+    Ok(ids)
+}
+
 /// The room transaction checks every pair of friends and every bot grant,
 /// not just the initiator's. The initiator is never supplied by the device.
 fn audience(
     me: &str,
     members: Vec<Object<Member>>,
-    bot_id: Option<i64>,
-) -> Result<Vec<(String, Option<i64>)>, Fault> {
-    if !(1..=7).contains(&members.len()) || bot_id.is_some_and(|id| id <= 0) {
+    mut bot_count: usize,
+) -> Result<Vec<(String, Vec<i64>)>, Fault> {
+    if !(1..=7).contains(&members.len()) {
         return Err(Fault::Invalid);
     }
     let mut others = Vec::with_capacity(members.len() + 1);
     for Object(member) in members {
-        if !valid_id(&member.user)
+        let bots = selected_bots(member.bot_id, member.bot_ids)?;
+        bot_count += bots.len();
+        if bot_count > MAX_ROOM_BOTS
+            || !valid_id(&member.user)
             || member.user == me
-            || member.bot_id.is_some_and(|id| id <= 0)
             || others.iter().any(|(user, _)| *user == member.user)
         {
             return Err(Fault::Invalid);
         }
-        others.push((member.user, member.bot_id));
+        others.push((member.user, bots));
     }
     Ok(others)
 }
@@ -271,26 +344,56 @@ fn check_rules(rules: &str) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Grant only to the confirmed subset. The normal room admission that follows
-/// must still find grants for everyone else or the entire write rolls back.
+/// Both sharing flows lock the caller's bots in ID order after the users.
+async fn bot_names(writer: &mut Writer, ids: &[i64]) -> Result<Vec<String>, Fault> {
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM croffle.bots WHERE id = ANY($1) ORDER BY id FOR SHARE",
+    )
+    .bind(ids)
+    .fetch_all(writer.workspace())
+    .await?;
+    if names.len() != ids.len() {
+        return Err(Fault::Invalid);
+    }
+    for name in &names {
+        people::label(name, 64 * 4)?;
+    }
+    Ok(names)
+}
+
+/// Grant only to the confirmed subset for each bot. Room admission must
+/// still find every other grant or the entire control transaction rolls back.
 async fn share_for_chat(
     writer: &mut Writer,
     me: &str,
-    members: &[(String, Option<i64>)],
-    bot: i64,
-    share: ChatShare,
+    members: &[(String, Vec<i64>)],
+    bots: &[i64],
+    mut shares: Vec<Object<BotShare>>,
 ) -> Result<(), Fault> {
-    let ChatShare { users, rules } = share;
-    if users.is_empty()
-        || users.len() > members.len()
-        || users
-            .iter()
-            .enumerate()
-            .any(|(i, user)| users[..i].contains(user) || !members.iter().any(|(id, _)| id == user))
-    {
+    if shares.len() > bots.len() {
         return Err(Fault::Invalid);
     }
-    check_rules(&rules)?;
+    shares.sort_unstable_by_key(|Object(share)| share.bot_id);
+    let mut ids = Vec::with_capacity(shares.len());
+    for Object(BotShare {
+        bot_id,
+        users,
+        rules,
+    }) in &shares
+    {
+        if !bots.contains(bot_id)
+            || ids.last() == Some(bot_id)
+            || users.is_empty()
+            || users.len() > members.len()
+            || users.iter().enumerate().any(|(i, user)| {
+                users[..i].contains(user) || !members.iter().any(|(id, _)| id == user)
+            })
+        {
+            return Err(Fault::Invalid);
+        }
+        check_rules(rules)?;
+        ids.push(*bot_id);
+    }
 
     // Take the full room's locks in admission order, not one pair at a time.
     // Read friendships in a separate statement after any concurrent edits.
@@ -302,34 +405,30 @@ async fn share_for_chat(
     .bind(&audience)
     .execute(&mut **writer.control())
     .await?;
-    let name: String = sqlx::query_scalar("SELECT name FROM croffle.bots WHERE id = $1 FOR SHARE")
-        .bind(bot)
-        .fetch_optional(writer.workspace())
-        .await?
-        .ok_or(Fault::Invalid)?;
-    people::label(&name, 64 * 4)?;
-
-    let (friends, added): (i64, i64) = sqlx::query_as(
-        "WITH recipients AS (SELECT id FROM croffle.social_contacts \
+    let names = bot_names(writer, &ids).await?;
+    for (Object(share), name) in shares.into_iter().zip(names) {
+        let (friends, added): (i64, i64) = sqlx::query_as(
+            "WITH recipients AS (SELECT id FROM croffle.social_contacts \
              WHERE me = $1 AND relation = 'friend' AND id = ANY($2)), \
          added AS (INSERT INTO croffle.bot_shares \
              (owner_id, friend_id, bot_id, bot_name, allow_bots, rules) \
              SELECT $1, id, $3, $4, false, $5 FROM recipients \
              ON CONFLICT DO NOTHING RETURNING 1) \
          SELECT (SELECT count(*) FROM recipients), (SELECT count(*) FROM added)",
-    )
-    .bind(me)
-    .bind(&users)
-    .bind(bot)
-    .bind(name)
-    .bind(rules)
-    .fetch_one(&mut **writer.control())
-    .await?;
-    if friends != users.len() as i64 {
-        return Err(Fault::Forbidden);
-    }
-    if added != friends {
-        return Err(Fault::Conflict);
+        )
+        .bind(me)
+        .bind(&share.users)
+        .bind(share.bot_id)
+        .bind(name)
+        .bind(share.rules)
+        .fetch_one(&mut **writer.control())
+        .await?;
+        if friends != share.users.len() as i64 {
+            return Err(Fault::Forbidden);
+        }
+        if added != friends {
+            return Err(Fault::Conflict);
+        }
     }
     Ok(())
 }
@@ -369,18 +468,7 @@ async fn share(
         rules.push(grant.rules);
     }
     if !ids.is_empty() {
-        let names: Vec<String> = sqlx::query_scalar(
-            "SELECT name FROM croffle.bots WHERE id = ANY($1) ORDER BY id FOR SHARE",
-        )
-        .bind(&ids)
-        .fetch_all(writer.workspace())
-        .await?;
-        if names.len() != ids.len() {
-            return Err(Fault::Invalid);
-        }
-        for name in &names {
-            people::label(name, 64 * 4)?;
-        }
+        let names = bot_names(writer, &ids).await?;
         sqlx::query(
             "INSERT INTO croffle.bot_shares AS s \
              (owner_id, friend_id, bot_id, bot_name, allow_bots, rules) \

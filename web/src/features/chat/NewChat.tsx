@@ -1,23 +1,19 @@
+import { ChevronDown, UserPlus } from "lucide-react";
 import { useContext, useId, useMemo, useState, type ReactNode } from "react";
 
 import { useChatAi, type AiView } from "../ai/ChatAi";
 import type { ChatModels } from "../ai/ChatAiModel";
+import { BotAvatar } from "../bots/BotAvatar";
 import type { Bot, Engine } from "../connection";
 import { botLabels } from "../labels";
 import type { PeopleApi } from "../people/types";
 import { ProfileContext } from "../shell/navigation";
-import { Button, cn } from "../../ui";
+import { Button } from "../../ui";
 import { Composer } from "./Composer";
 import { participantsOf } from "./mention";
+import { PlainText } from "./PlainText";
 import { RecipientPicker } from "./RecipientPicker";
-import {
-  friendRecipients,
-  namesOf,
-  type FriendRecipient,
-  type Recipients,
-  type Selection,
-} from "./recipients";
-import { SharedStart, type ChatOptions } from "./SharedStart";
+import { namesOf, sameRecipients, type Recipients } from "./recipients";
 import { NEW_SESSION, type NewChatDraft } from "./useNewChat";
 
 interface BotDraft {
@@ -98,7 +94,10 @@ function BotComposer({
   );
 }
 
-const NO_OPTIONS: ChatOptions = { title: "", bot: null };
+type Stage =
+  | "compose"
+  | "return"
+  | { readonly original: Recipients; readonly multiple: boolean };
 
 /**
  * A private draft creates a chat with its first message. A shared audience
@@ -123,29 +122,46 @@ export function NewChat({
   const { engine, draft, to, drafts } = local;
   const { bots } = engine;
   const labels = useMemo(() => botLabels(bots), [bots]);
-  const contacts = people?.contacts;
-  const friends = useMemo(() => friendRecipients(contacts ?? []), [contacts]);
-  const [open, setOpen] = useState(false);
-  // null shows the private draft from the address. Clearing the last chip
-  // leaves an empty To field, not a fallback to that draft or its first bot.
-  const [keys, setKeys] = useState<readonly string[] | null>(null);
-  const [options, setOptions] = useState(NO_OPTIONS);
-  const [suggestedBot, setSuggestedBot] = useState<number | null>(null);
-  const privateChat = keys === null && lead !== undefined;
-  const myBots = privateChat ? to : options.bot === null ? [] : [options.bot];
-  const changeOptions = (next: ChatOptions) => {
-    if (next.bot !== options.bot) setSuggestedBot(null);
-    setOptions(next);
-  };
-  // Keep only the addresses: re-check availability and permissions on refresh.
-  const selected: Selection[] =
-    keys?.map(
-      (key) =>
-        friends.find((choice) => choice.key === key) ?? { key, friend: null },
-    ) ?? [];
-  const busy = draft.sending || (selected.length > 0 && people?.busy === true);
-  const editing = wide && open;
+  const [stage, setStage] = useState<Stage>("compose");
+  const choosing = typeof stage === "object";
+  // Back/Forward to a different private address cancels an in-progress edit.
+  if (choosing && !sameRecipients(stage.original, to)) setStage("compose");
 
+  if (choosing || lead === undefined) {
+    return (
+      <section
+        aria-labelledby={headingId}
+        className="
+          relative flex min-h-0 flex-1 flex-col bg-background chat-pane
+        "
+      >
+        <RecipientPicker
+          headingId={headingId}
+          navigation={navigation}
+          engine={engine}
+          labels={labels}
+          people={people}
+          initial={to}
+          multiple={choosing && stage.multiple}
+          privateDraft={drafts.has(NEW_SESSION)}
+          wide={wide}
+          onBack={
+            lead === undefined
+              ? undefined
+              : () => {
+                  setStage("return");
+                }
+          }
+          onChoose={(next) => {
+            if (!sameRecipients(next, to)) onChoose(next);
+            setStage("return");
+          }}
+        />
+      </section>
+    );
+  }
+
+  const names = namesOf(to, labels);
   return (
     <section
       aria-labelledby={headingId}
@@ -161,141 +177,100 @@ export function NewChat({
         {navigation}
       </div>
       <div
-        className={cn(
-          `
-            flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3
-            max-lg:flex-col-reverse
-            sm:px-6
-          `,
-          !editing && "new-chat-offset",
-        )}
+        className="
+          flex min-h-0 new-chat-offset flex-1 flex-col overflow-y-auto
+          overscroll-contain px-3
+          max-lg:flex-col-reverse
+          sm:px-6
+        "
       >
         <div
-          className={cn(
-            `
-              mx-auto flex w-full thread-width flex-col gap-3 pt-3 safe-bottom
-              new-chat-short:gap-2 new-chat-short:pt-1
-            `,
-            editing
-              ? `
-                mt-12 shrink-0
-                new-chat-short:mt-0
-              `
-              : "flex-1 justify-end",
-          )}
+          className="
+            mx-auto flex w-full recipient-width flex-1 flex-col justify-end
+            gap-3 pt-3 safe-bottom
+            new-chat-short:gap-2 new-chat-short:pt-1
+          "
         >
-          <h2
-            id={headingId}
+          <div
             className="
-              flex items-center justify-center pb-3 text-2xl font-semibold
-              text-foreground
+              flex items-center justify-between gap-2
               new-chat-short:absolute new-chat-short:top-0
-              new-chat-short:left-16 new-chat-short:h-12 new-chat-short:pb-0
-              new-chat-short:text-lg
-              new-chat-short:sm:left-20
+              new-chat-short:right-3 new-chat-short:left-16 new-chat-short:h-12
+              new-chat-short:sm:right-6 new-chat-short:sm:left-20
               new-chat-short:pointer-coarse:top-1
             "
           >
-            New chat
-          </h2>
-          <RecipientPicker
-            bots={bots}
-            labels={labels}
-            to={myBots}
-            friends={friends}
-            selected={selected}
-            wide={wide}
-            disabled={busy}
-            open={open}
-            setOpen={setOpen}
-            onChoose={(next) => {
-              if (selected.length > 0) {
-                changeOptions({ ...options, bot: next[0] ?? null });
-              } else if (next.length === 0) {
-                setKeys([]);
-              } else {
-                setKeys(null);
-                onChoose(next);
-              }
-            }}
-            onSelect={(next) => {
-              setKeys(next.map((choice) => choice.key));
-              // Only suggest a bot that was still in To when the first friend
-              // joined. Only an explicit shared selection follows more friends.
-              if (selected.length === 0) {
-                setSuggestedBot(
-                  privateChat && to.length === 1 ? (to[0] ?? null) : null,
-                );
-              }
-              setOptions(
-                next.length === 0
-                  ? NO_OPTIONS
-                  : { title: "", bot: options.bot },
-              );
-            }}
-            profile={
-              privateChat && to.length === 1 && profiles !== null ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label={`Open profile for ${lead.name}`}
-                  aria-haspopup="dialog"
-                  disabled={!profiles.online || draft.sending}
-                  onClick={(event) => {
-                    event.currentTarget.focus({ preventScroll: true });
-                    profiles.show(lead.id);
-                  }}
-                >
-                  Profile
-                </Button>
-              ) : null
-            }
-          >
-            {selected.length === 0 ? null : people !== null &&
-              selected.every(
-                (choice): choice is FriendRecipient => choice.friend !== null,
-              ) ? (
-              <SharedStart
-                key={`${keys?.join(",") ?? ""}/${String(options.bot)}`}
-                people={people}
-                selected={selected}
-                labels={labels}
-                online={engine.status === "online"}
-                privateDraft={drafts.has(NEW_SESSION)}
-                suggestedBot={suggestedBot}
-                options={options}
-                onChange={changeOptions}
-                onStart={() => {
-                  setOpen(false);
+            <h2
+              id={headingId}
+              className="
+                text-xl font-semibold
+                new-chat-short:text-lg
+              "
+            >
+              New chat
+            </h2>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="gap-2 text-sm"
+              disabled={draft.sending}
+              onClick={() => {
+                setStage({ original: to, multiple: true });
+              }}
+            >
+              <UserPlus aria-hidden="true" className="size-4" />
+              Add people
+            </Button>
+          </div>
+          <div className="flex min-w-0 items-center gap-2">
+            <Button
+              variant="ghost"
+              className="-ml-1 min-w-0 shrink px-1 text-base text-foreground"
+              title={`To ${names}`}
+              autoFocus={stage === "return"}
+              disabled={draft.sending}
+              onClick={() => {
+                setStage({ original: to, multiple: false });
+              }}
+            >
+              <span className="font-normal text-muted-foreground">To</span>{" "}
+              <BotAvatar name={lead.name} />
+              <bdi className="truncate">
+                <PlainText text={names} strict />
+              </bdi>
+              <ChevronDown
+                aria-hidden="true"
+                className="size-4 shrink-0 text-muted-foreground"
+              />
+            </Button>
+            {to.length === 1 && profiles !== null ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={`Open profile for ${lead.name}`}
+                aria-haspopup="dialog"
+                disabled={!profiles.online || draft.sending}
+                onClick={(event) => {
+                  event.currentTarget.focus({ preventScroll: true });
+                  profiles.show(lead.id);
                 }}
-              />
-            ) : (
-              <p role="alert" className="px-2 py-2 text-sm text-destructive">
-                A friend or bot is no longer available. Remove the unavailable
-                recipient to continue.
-              </p>
-            )}
-          </RecipientPicker>
-          {privateChat ? (
-            <>
-              {to.length > 1 ? (
-                <p className="px-2 text-xs text-muted-foreground">
-                  Start with @ and a name to choose who answers, or @all for
-                  everyone.
-                </p>
-              ) : null}
-              <BotComposer
-                {...local}
-                autoFocus={local.autoFocus && !open}
-                lead={lead}
-                labels={labels}
-              />
-            </>
-          ) : selected.length === 0 && !open ? (
-            <p className="px-2 text-sm text-muted-foreground">
-              Choose a friend or bot to start a chat.
+              >
+                Profile
+              </Button>
+            ) : null}
+          </div>
+          {to.length > 1 ? (
+            <p className="text-xs text-muted-foreground">
+              Start with @ and a name to choose who answers, or @all for
+              everyone.
             </p>
           ) : null}
+          <BotComposer
+            {...local}
+            autoFocus={local.autoFocus && stage === "compose"}
+            lead={lead}
+            labels={labels}
+          />
         </div>
       </div>
     </section>

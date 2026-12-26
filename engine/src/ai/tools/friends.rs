@@ -119,9 +119,9 @@ pub(super) async fn execute(
     // inadvertently authorize reopening it.
     let existing: Option<String> = sqlx::query_scalar(
         "SELECT r.id FROM croffle.local_rooms r \
-         JOIN croffle.local_members a ON a.room = r.id AND a.user_id = $1 AND a.bot_id = $2 \
-         JOIN croffle.local_members b ON b.room = r.id AND b.user_id = $3 AND b.bot_id = $4 \
-         WHERE r.dm IS NOT NULL AND r.status = 'active'",
+         JOIN croffle.local_members a ON a.room = r.id AND a.user_id = $1 AND a.bot_ids = ARRAY[$2::bigint] \
+         JOIN croffle.local_members b ON b.room = r.id AND b.user_id = $3 AND b.bot_ids = ARRAY[$4::bigint] \
+         WHERE r.dm IS NOT NULL AND r.status = 'active' AND r.timeline->>'direct' IS NULL",
     )
     .bind(&me)
     .bind(context.bot)
@@ -244,7 +244,7 @@ async fn reply(db: &sqlx::PgPool, room: &str, question: &str) -> Result<Value, F
             "SELECT status, (SELECT jsonb_build_object('kind', m->>'kind', 'text', m->>'text') \
                 FROM jsonb_array_elements(timeline->'messages') m \
                 WHERE m->>'reply_to' = $2 AND m->>'kind' IN ('reply', 'offer')) \
-             FROM croffle.local_rooms WHERE id = $1",
+             FROM croffle.local_rooms WHERE id = $1 AND timeline->>'direct' IS NULL",
         )
         .bind(room)
         .bind(question)

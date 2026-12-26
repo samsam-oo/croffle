@@ -303,12 +303,20 @@ export function shownMentions(
       );
 }
 
+/** Read draft aliases directly when the destination travels separately from the text. */
+export function draftAddresses(
+  text: string,
+  participants: readonly Participant[],
+) {
+  return leadingMentions(text, participants, draftMentionAt);
+}
+
 /** Where each leading mention of a draft is, like `mentionRanges`. */
 export function draftMentions(
   text: string,
   participants: readonly Participant[],
 ): readonly Span[] {
-  return leadingMentions(text, participants, draftMentionAt).tokens;
+  return draftAddresses(text, participants).tokens;
 }
 
 /**

@@ -63,8 +63,8 @@ chats in an order set by dragging and shared by every device,
 optional folders one level deep, search, pins, renaming, and archiving
 with an archive icon and an "Undo" notice floating above "Settings", all
 kept in the engine, archived chats restored before they
-open from Settings → Other → Archived chats, a new chat that is a draft
-with a "To" choice until its first message, starts with every bot of an
+open from Settings → Other → Archived chats, a new private chat that is a draft
+until its first message, starts with every bot of an
 open group chat, and opens to a new bot on the
 page that created it, titles made in the
 background and an "Organize" button that asks for a second press and has
@@ -198,8 +198,11 @@ with private workspaces, account-bound pairing, first owner setup by
 operator link, member invitations from Settings → Administration →
 Members, the same profile form for both, roles
 and suspension, and [shared rooms](../README.md#shared-rooms) in Chats
-(local friends in People, per-friend bot sharing, disclosure instructions
-and private requests, plus invitations between independent engines;
+(local friends and several bots per person in one conversation, per-bot
+sharing and disclosure instructions, public questions with `@` and `@all`,
+[one-to-one chats with a friend's bot](../README.md#ask-a-friends-bot-one-to-one),
+confirmed questions from private chats and private requests, plus
+separate invitations between independent engines;
 public hosting and real AI behavior unverified)
 are the current code. Everything else described here is planned, not
 implemented. Start with [CONTEXT.md](../CONTEXT.md).
@@ -392,7 +395,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0164](adr/0164-dream-evidence-and-ideas.md) | Dream evidence and actions on ideas | proposed; local scheduling, retries, episodes, related topics, merging and retiring notes, and paired-device actions on ideas; supersedes 0160 in part and extends 0090, 0109 and the exception to 0104 item 1 |
 | [0165](adr/0165-people-and-node-controls.md) | People and Node controls | proposed; People beside Settings and a Node redesign including alerts requested 2026-12-26; separate app-owned review window drafted; supersedes 0146 item 3 in part |
 | [0166](adr/0166-bot-profile-and-memory-browser.md) | Bot profile and memory browser | proposed; private profile and memory browsing requested 2026-12-26; identity editing, map, sources, revisions, read-only skills and Forget drafted; supersedes 0031, 0039, 0060, 0090 and 0109 in part and extends 0164 |
-| [0167](adr/0167-friends-and-asking-a-shared-bot.md) | Friends and asking a shared bot | proposed; Friends, account invitations, recipient selection and confirmed questions from private chats; supersedes 0163 and 0165 in part and extends 0159 with an exception to 0063; location of invitations and member management superseded by 0180 (proposed) |
+| [0167](adr/0167-friends-and-asking-a-shared-bot.md) | Friends and asking a shared bot | proposed; Friends, account invitations, recipient selection and confirmed questions from private chats; supersedes 0163 and 0165 in part and extends 0159 with an exception to 0063; superseded in part by 0180 (invitations and member management) and 0192 (new bot access), both proposed |
 | [0168](adr/0168-settings-navigation.md) | Settings navigation | proposed; General and Integrations as single pages, up to six bots shown directly and the rest under "Show more", existing links preserved; amends 0026, 0056 and 0074 in part |
 | [0169](adr/0169-unread-messages-on-folders.md) | Unread messages on folders | proposed; replaces the chat count in 0126 item 3 with the unread message total |
 | [0170](adr/0170-unread-messages-on-app-icons.md) | Unread messages on app icons | proposed; per-page Chats total on iOS, Android and macOS, with a best-effort estimate from authenticated reply pushes |
@@ -413,6 +416,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0185](adr/0185-chat-search-panel.md) | Chat search panel | proposed; on wide screens, search opens over the workspace without filtering the sidebar; extends 0182 |
 | [0186](adr/0186-explicit-bot-creation.md) | Explicit bot creation | proposed; no automatic default bot (owner-directed); keeps existing bots and routes environment-linked rooms to an existing primary chat; supersedes 0016 in part and amends 0019, 0023 and 0047 |
 | [0187](adr/0187-bring-your-bot-to-new-chat.md) | Bring your bot to New chat with friends | proposed; choose friends and your bot in either order, explicitly grant missing per-friend access when opening the room; extends 0163 and 0167 |
+| [0188](adr/0188-choose-who-answers-in-a-room.md) | Choose who answers in a room | proposed; separate recipient selection from writing, ask a bot or delegate only by explicit choice |
 | [0189](adr/0189-one-cli-for-node-and-channel.md) | One CLI for node and channel | proposed; owner-directed `croffle node` and `croffle channel` only, with `croffle-engine` separate; changes command and executable names in 0017, 0022, 0023, 0069, 0080 and 0138, not turn permissions |
 
 

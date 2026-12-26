@@ -41,7 +41,7 @@
  * notice that goes away by itself.
  *
  * A chat with croffle and Scout is made from the draft too, by adding
- * Scout under To, with no name to give: it goes by its own title, with
+ * Scout in Add people, with no name to give: it goes by its own title, with
  * croffle as the lead, which answers a message without a mention. A
  * message starting with "@Scout " (the mention chooser writes it; typing
  * "@sc" suggests Scout alone and Enter completes it; the sent message
@@ -69,7 +69,7 @@
  * replies (the fake's `HOLD`), "Stop all replies" stops every reply of it
  * while another message to everyone, queued behind it, is still answered
  * by each. New chat from there is to croffle and Scout at once, both chosen
- * under To, which lists bots individually, never that chat or a saved group;
+ * in Add people, which lists bots individually, never a saved group;
  * its first message makes another chat, on its own from the
  * first. Neither sees the other's messages, and renaming one ("Team
  * notes") leaves the other's name alone.
@@ -678,28 +678,31 @@ async function openRecipients(page) {
   return visible(page.getByRole("group", { name: "Recipients", exact: true }));
 }
 
-/** The draft's open `choices` with both bots chosen, croffle leading. */
-async function bothChosen(choices) {
-  for (const [bot, name] of [
-    [LEAD, `${LEAD} Lead`],
-    [OTHER, OTHER],
-  ]) {
-    await visible(
-      choices.getByRole("button", { name, exact: true, pressed: true }),
-    );
-    await visible(
-      choices.getByRole("button", { name: `Remove ${bot}`, exact: true }),
-    );
-  }
+/** Edits the draft's audience without switching to a different bot. */
+async function addPeople(page) {
+  await newChatDraft(page)
+    .getByRole("button", { name: "Add people", exact: true })
+    .click();
+  const choices = await visible(
+    page.getByRole("group", { name: "Recipients", exact: true }),
+  );
+  await none(
+    "the private message field while choosing recipients",
+    message(page),
+  );
+  return choices;
 }
 
-/** Adds Scout to the draft to croffle in its open `choices`. */
-async function addOther(page, choices) {
-  await choices
-    .getByRole("button", { name: `Add ${OTHER}`, exact: true })
-    .click();
-  await visible(recipient(page, BOTH));
-  await bothChosen(choices);
+async function bothChosen(choices) {
+  for (const bot of [LEAD, OTHER]) {
+    await visible(
+      choices.getByRole("button", {
+        name: `Remove ${bot}`,
+        exact: true,
+        pressed: true,
+      }),
+    );
+  }
 }
 
 /** Sends the draft to the bot `name` alone. */
@@ -1253,13 +1256,19 @@ export async function checkChatExplorer(page, kit) {
   await openDraft(page, "a draft for several bots", LEAD);
   await visible(chatPicker(page));
   const draftField = await boxOf(message(page), "the draft's message field");
-  const choices = await openRecipients(page);
-  await addOther(page, choices);
-  await noChoices(page, draftField, "a draft to two bots");
+  const choices = await addPeople(page);
+  await choices
+    .getByRole("button", { name: `Add ${OTHER}`, exact: true, pressed: false })
+    .click();
+  await bothChosen(choices);
   await axe(page, "the recipients of a new chat");
   await screenshot(page, shots, "explorer-recipients");
-  await page.keyboard.press("Escape");
+  await page
+    .getByRole("button", { name: "Write message", exact: true })
+    .click();
   await gone(choices);
+  await visible(recipient(page, BOTH));
+  await noChoices(page, draftField, "a draft to two bots");
   await axe(page, "the draft of a new chat");
   await screenshot(page, shots, "explorer-draft");
   const groupWord = `e2egroup${tag}`;
@@ -1585,16 +1594,19 @@ export async function checkChatExplorer(page, kit) {
   // No group outlives its chat: My bots offers each bot individually,
   // also by search, and the draft makes another chat.
   await openDraft(page, "a draft after a chat with both bots", BOTH);
-  const again = await openRecipients(page);
+  const again = await addPeople(page);
   await bothChosen(again);
   check(
     (await again
       .getByRole("list", { name: "My bots" })
       .getByRole("button")
-      .count()) === 4,
-    "My bots offers more than picking or taking out each of the two bots",
+      .count()) === 2,
+    "My bots should offer each bot once",
   );
-  await none("groups under To", again.getByText("Groups", { exact: true }));
+  await none(
+    "saved groups among recipients",
+    again.getByText("Groups", { exact: true }),
+  );
   const botSearch = again.getByRole("searchbox", {
     name: "Search friends and bots",
   });
@@ -1604,6 +1616,12 @@ export async function checkChatExplorer(page, kit) {
   );
   await botSearch.fill("");
   await bothChosen(again);
+  await again
+    .getByRole("button", { name: `Remove ${OTHER}`, exact: true })
+    .click();
+  await visible(
+    again.getByRole("button", { name: `Add ${OTHER}`, exact: true }),
+  );
   await page.keyboard.press("Escape");
   await gone(again);
   await visible(recipient(page, BOTH));
@@ -1977,44 +1995,27 @@ export async function checkChatExplorer(page, kit) {
   await kit.inView(page, "a group draft on a phone", draftControls);
   await axe(page, "the draft of a new chat (narrow)");
   await screenshot(page, shots, "explorer-draft-narrow");
-  const narrowChoices = await openRecipients(page);
+  const narrowChoices = await addPeople(page);
   await bothChosen(narrowChoices);
-  const list = await boxOf(narrowChoices, "the recipients (narrow)");
-  check(
-    list.x >= 0 &&
-      list.y >= 0 &&
-      list.x + list.width <= NARROW.width &&
-      list.y + list.height <= NARROW.height,
-    "the recipients of a new chat leave a phone's screen",
-  );
-  const recipientsDialog = dialog(page, "Recipients");
-  await visible(recipientsDialog);
-  await recipientsDialog.evaluate(async (element) => {
-    await Promise.all(
-      element
-        .getAnimations({ subtree: true })
-        .map((animation) => animation.finished),
-    );
-  });
-  const sheetBox = await boxOf(
-    recipientsDialog,
-    "the recipients sheet (narrow)",
-  );
-  check(
-    Math.abs(sheetBox.x) <= 0.5 &&
-      Math.abs(sheetBox.width - NARROW.width) <= 0.5 &&
-      Math.abs(sheetBox.y + sheetBox.height - NARROW.height) <= 0.5,
-    "the recipients sheet is not full-width and flush with the bottom on a phone",
-  );
-  await sameBox(recipientsDialog, sheetBox, "opening the recipients sheet");
   const narrowBotSearch = narrowChoices.getByRole("searchbox", {
     name: "Search friends and bots",
     exact: true,
   });
+  const editControls = {
+    Recipients: narrowChoices,
+    Search: narrowBotSearch,
+    Back: page.getByRole("button", { name: "Back to draft", exact: true }),
+    Write: page.getByRole("button", { name: "Write message", exact: true }),
+  };
+  await kit.inView(page, "choosing recipients on a phone", editControls);
   const searchBox = await boxOf(narrowBotSearch, "the bot search (narrow)");
   await narrowBotSearch.fill(OTHER);
   await visible(
-    narrowChoices.getByRole("button", { name: OTHER, exact: true }),
+    narrowChoices.getByRole("button", {
+      name: `Remove ${OTHER}`,
+      exact: true,
+      pressed: true,
+    }),
   );
   await sameBox(narrowBotSearch, searchBox, "searching for a bot on a phone");
   await narrowBotSearch.fill("no such bot");
@@ -2046,21 +2047,31 @@ export async function checkChatExplorer(page, kit) {
   await fits(page, "the recipients of a new chat (narrow)");
   await axe(page, "the recipients of a new chat (narrow)");
   await screenshot(page, shots, "explorer-recipients-narrow");
-  await recipientsDialog
-    .getByRole("button", { name: "Close", exact: true })
-    .click();
-  await gone(narrowChoices);
-  await visible(recipient(page, BOTH));
-  const reopenedChoices = await openRecipients(page);
-  await reopenedChoices
-    .getByRole("button", { name: `${LEAD} Lead`, exact: true })
-    .click();
-  await gone(reopenedChoices);
-  await visible(recipient(page, LEAD));
-  // Shrink the visible area after focusing, before a click can scroll
-  // Send into view on our behalf.
   const touch = await touchscreen(page);
   try {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await fits(page, "the recipients of a new chat (320px)");
+    await kit.inView(
+      page,
+      "choosing recipients by touch (320px)",
+      editControls,
+    );
+    await touch.down(editControls.Back);
+    await touch.up();
+    await gone(narrowChoices);
+    await visible(recipient(page, BOTH));
+    const reopenedChoices = await openRecipients(page);
+    await touch.down(
+      reopenedChoices.getByRole("button", {
+        name: `${LEAD} Lead`,
+        exact: true,
+      }),
+    );
+    await touch.up();
+    await gone(reopenedChoices);
+    await visible(recipient(page, LEAD));
+    // Shrink the visible area after focusing, before a click can scroll
+    // Send into view on our behalf.
     await message(page).focus();
     await page.setViewportSize({ width: 667, height: 240 });
     await page.evaluate(() => new Promise(globalThis.requestAnimationFrame));

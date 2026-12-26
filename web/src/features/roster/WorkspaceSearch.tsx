@@ -6,7 +6,6 @@ import {
   CornerDownLeft,
   FileText,
   MessageSquare,
-  MessagesSquare,
   Search,
   SlidersHorizontal,
   SquarePen,
@@ -33,22 +32,25 @@ import {
   shortcutLabel,
 } from "../../ui";
 import { useFloatingList } from "../ai/floatingList";
+import { ThreadAvatar } from "../people/ThreadAvatar";
+import type { SharedThread } from "../people/threads";
 import { searchKey } from "./TreeDialogModel";
 
-export interface SearchPlace {
+export type SearchPlace = {
   readonly key: string;
   readonly title: string;
   readonly detail?: string;
-  readonly kind: "chat" | "group" | "shared" | "draft" | "page";
   readonly unread: number;
   readonly draft: boolean;
   readonly open: (mouseClick?: boolean) => void;
-}
+} & (
+  | { readonly kind: "chat" | "group" | "draft" | "page" }
+  | { readonly kind: "shared"; readonly thread: SharedThread }
+);
 
 const ICON = {
   chat: MessageSquare,
   group: Users,
-  shared: MessagesSquare,
   draft: SquarePen,
   page: FileText,
   more: ChevronDown,
@@ -162,6 +164,17 @@ function optionLabel(option: Option): string {
   return label;
 }
 
+function ResultIcon({ option }: { readonly option: Option }) {
+  if (option.kind === "shared") return <ThreadAvatar thread={option.thread} />;
+  const Icon = ICON[option.kind];
+  return (
+    <Icon
+      aria-hidden="true"
+      className="size-4 shrink-0 text-muted-foreground"
+    />
+  );
+}
+
 function Result({
   option,
   active,
@@ -169,13 +182,9 @@ function Result({
   readonly option: Option;
   readonly active: boolean;
 }) {
-  const Icon = ICON[option.kind];
   return (
     <>
-      <Icon
-        aria-hidden="true"
-        className="size-4 shrink-0 text-muted-foreground"
-      />
+      <ResultIcon option={option} />
       <span
         className={cn(
           "truncate",
