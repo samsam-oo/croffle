@@ -1,5 +1,11 @@
 import { ArrowLeft, ArrowRight, Clock } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import {
+  useId,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 
 import { Button } from "../../ui";
@@ -7,6 +13,7 @@ import { useFloatingList } from "../ai/floatingList";
 import type { ChatRoom } from "../connection";
 import type { SharedThread } from "../people/threads";
 import { parseRouteId, useWorkspaceHistory } from "../shell/navigation";
+import { WorkspaceSearch, type SearchPlace } from "./WorkspaceSearch";
 
 interface Labels {
   readonly chats: ReadonlyMap<number, ChatRoom>;
@@ -27,7 +34,7 @@ const SETTINGS: Readonly<Record<string, string>> = {
   "archived-chats": "Archived chats",
 };
 
-/** Resolve names only while the list is open. Never display paths or previews. */
+/** Resolve names from the current workspace. Never display paths or previews. */
 function pageLabel(
   {
     chat,
@@ -89,12 +96,43 @@ function pageLabel(
 export function WorkspaceHistory({
   bar,
   children,
-  ...labels
-}: Labels & {
-  readonly bar: HTMLDivElement | null | undefined;
-  readonly children: ReactNode;
-}) {
+  chats,
+  threads,
+  names,
+  ...search
+}: Labels &
+  Omit<ComponentProps<typeof WorkspaceSearch>, "recent"> & {
+    readonly bar: HTMLDivElement | null | undefined;
+    readonly children: ReactNode;
+  }) {
   const { back, forward, recent } = useWorkspaceHistory();
+  const places = useMemo(() => {
+    const items: SearchPlace[] = [];
+    if (bar === undefined || bar === null) return items;
+    for (const page of recent) {
+      const chat =
+        page.settings === null && page.profileId === null ? page.chat : null;
+      // Don't offer a chat that disappeared or was archived after the visit.
+      if (chat !== null) {
+        const id = parseRouteId(chat.split("/", 1)[0] ?? null);
+        if (id !== null && !chats.has(id)) continue;
+        if (
+          chat.startsWith("shared/") &&
+          !threads?.some((thread) => `shared/${thread.id}` === chat)
+        )
+          continue;
+      }
+      items.push({
+        key: chat === null ? `page:${page.key}` : `chat:${chat}`,
+        kind: "page",
+        title: pageLabel(page, { chats, threads, names }),
+        unread: 0,
+        draft: false,
+        open: page.go,
+      });
+    }
+    return items;
+  }, [bar, recent, chats, threads, names]);
   const listId = useId();
   const [open, setOpen] = useState(false);
   const shown = open && bar !== undefined && recent.length > 0;
@@ -197,7 +235,7 @@ export function WorkspaceHistory({
               "
             >
               {recent.map((page) => {
-                const title = pageLabel(page, labels);
+                const title = pageLabel(page, { chats, threads, names });
                 return (
                   <Button
                     key={page.key}
@@ -220,7 +258,7 @@ export function WorkspaceHistory({
           ) : null}
         </div>
       </div>
-      {children}
+      <WorkspaceSearch {...search} recent={places} />
     </>,
     bar,
   );

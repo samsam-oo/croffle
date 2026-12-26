@@ -416,6 +416,38 @@
   height: var(--titlebar-height);
 }
 
+/* The search field holds its place while its surface expands down. Measure
+ * the space from the field itself where anchors are available, so connection
+ * notices above the toolbar take their actual height, even when they wrap. */
+@utility workspace-search-anchor {
+  anchor-name: --workspace-search;
+}
+
+@utility workspace-search-bounds {
+  --search-gap: max(1rem, env(safe-area-inset-bottom));
+  position: absolute;
+  inset: 0 0 auto;
+  height: calc(
+    var(--viewport-height) - var(--edge-top) - 0.5rem - var(--search-gap)
+  );
+  max-height: 40rem;
+
+  @supports (anchor-name: --workspace-search) {
+    position: fixed;
+    position-anchor: --workspace-search;
+    inset: anchor(top) auto calc(var(--keyboard-inset) + var(--search-gap))
+      anchor(left);
+    width: anchor-size(width);
+    height: auto;
+  }
+
+  @supports not (anchor-name: --workspace-search) {
+    [data-slot="workspace-problem"] ~ * & {
+      --search-gap: 8rem;
+    }
+  }
+}
+
 @custom-variant in-titlebar ([data-slot="workspace-titlebar"] &);
 
 /* Only the native window frame needs targets shorter than ordinary buttons.

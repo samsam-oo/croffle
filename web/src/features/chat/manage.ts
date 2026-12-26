@@ -269,7 +269,7 @@ const OPERATIONS = {
       compact_chats: "Change the chat list's density here",
       pane_width: "Resize the chat list here",
       folder: "Open or close a folder here",
-      search_chats: "Filter the chat list here",
+      search_chats: "Search chats here",
       chat_model: "Pick a chat's model here",
       open_chats: "Show the chat list here",
       open_chat: "Open a chat here",

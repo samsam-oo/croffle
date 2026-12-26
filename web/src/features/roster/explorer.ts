@@ -288,17 +288,20 @@ export function landingChanges(
 
 /**
  * Shown chats matching every word of `query`, by title, bot or participant
- * name, or folder; the most recent first.
+ * name, or folder; the most recent first. A null query lists all shown
+ * chats for the workspace's suggestions before the user starts typing.
  */
 export function search(
   explorer: Explorer,
   names: ReadonlyMap<number, string>,
-  query: string,
+  query: string | null,
 ): readonly ChatRoom[] {
-  const words = searchKey(query).split(/\s+/u).filter(Boolean);
-  if (words.length === 0) return [];
-  return Array.from(explorer.chats.values())
-    .filter((chat) => {
+  const words =
+    query === null ? null : searchKey(query).split(/\s+/u).filter(Boolean);
+  if (words?.length === 0) return [];
+  const found: ChatRoom[] = [];
+  for (const chat of explorer.chats.values()) {
+    if (words !== null) {
       const folder =
         chat.folderId === null
           ? undefined
@@ -308,7 +311,9 @@ export function search(
           "\n",
         ),
       );
-      return words.every((word) => text.includes(word));
-    })
-    .sort((a, b) => b.activity - a.activity || b.id - a.id);
+      if (!words.every((word) => text.includes(word))) continue;
+    }
+    found.push(chat);
+  }
+  return found.sort((a, b) => b.activity - a.activity || b.id - a.id);
 }

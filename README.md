@@ -886,8 +886,16 @@ The icon buttons beside the croffle logo at its top are "Organize" and
 On wide screens, the toolbar above both the sidebar and the chat holds
 **Back**, **Forward**, **Recent pages** (the clock), and **Search chats**.
 Use the arrows to retrace your steps or the clock to jump to a page.
-Both work only within the current workspace in this tab. On narrow screens,
-search stays in the chat list.
+Both work only within the current workspace in this tab.
+
+Focus **Search chats** (⌘K on Mac, Ctrl+K elsewhere) to open a panel
+below the field without changing the sidebar. Before you type, you can
+pick up a draft, open an unread chat, or revisit a recent place.
+**Search filters** limits matches to unread chats or drafts. The clock
+inside the panel, **Recent places**, lets you search recent pages by
+title. Use Up and Down to highlight a result, Enter to open it, or Esc
+to close the panel. On narrow screens, typing filters the chat list
+itself. Neither search looks inside messages.
 
 The **Chat list options** menu holds one
 switch, **Compact Mode**. On, as at first, each chat takes one line. Turn

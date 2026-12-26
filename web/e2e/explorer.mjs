@@ -417,7 +417,7 @@ async function touchscreen(page) {
  */
 const STATE = String.raw`(\s*,\s*[A-Z][a-z]+( [a-z]+)?)?$`;
 
-/** A chat's row or search result: its title, then who it is with. */
+/** A chat's row: its title, then who it is with. */
 function owned(scope, title, owner) {
   return scope.getByRole("button", {
     name: new RegExp(`^${escaped(title)}\\s*,\\s*${escaped(owner)}${STATE}`),
@@ -803,6 +803,11 @@ export async function checkChatExplorer(page, kit) {
   const nav = await visible(explorer(page));
   // Wide screens put search above both panes; phones keep it in Chats.
   const search = page.getByRole("searchbox", { name: "Search chats" });
+  const results = page.getByRole("region", { name: "Chat search" });
+  const result = (title, owner = "") =>
+    results.getByRole("option", {
+      name: new RegExp(`^${escaped(title)}.*${escaped(owner)}`),
+    });
   const chatRow = (title) => row(nav, title).first();
 
   // A new chat is a draft until its first message, which makes the chat,
@@ -1063,8 +1068,9 @@ export async function checkChatExplorer(page, kit) {
   await opened(page, LEAD, "Packing list", "the chat brought back");
   await archive();
   await search.fill("packing");
-  await visible(nav.getByText("No matching chats", { exact: true }));
-  await search.fill("");
+  await visible(results.getByText("No matching chats", { exact: true }));
+  await search.press("Escape");
+  await gone(results);
   await none("an archived chat after a search", row(nav, "Packing"));
 
   // A folder is archived with its chats.
@@ -1123,15 +1129,17 @@ export async function checkChatExplorer(page, kit) {
 
   // Search finds chats by title and by bot, and says when nothing does.
   await search.fill("packing");
-  await visible(owned(nav, "Packing list", LEAD).first());
-  await none("a non-matching chat in the results", row(nav, "Trip plans"));
+  await visible(result("Packing list", LEAD));
+  await none("a non-matching chat in the results", result("Trip plans"));
+  await visible(row(ideasContents, "Trip plans"));
   await screenshot(page, shots, "explorer-search");
   await search.fill(OTHER.toLowerCase());
-  await visible(owned(nav, otherTitle, OTHER).first());
-  await none("a chat of croffle in a search for Scout", row(nav, "Packing"));
+  await visible(result(otherTitle, OTHER));
+  await none("a chat of croffle in a search for Scout", result("Packing"));
   await search.fill(`nothing-${tag}`);
-  await visible(nav.getByText("No matching chats", { exact: true }));
-  await search.fill("");
+  await visible(results.getByText("No matching chats", { exact: true }));
+  await search.press("Escape");
+  await gone(results);
   await visible(row(travelContents, "Packing list"));
   log("explorer: search finds chats by title and bot");
 

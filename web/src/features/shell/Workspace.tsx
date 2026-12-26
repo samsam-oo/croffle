@@ -811,6 +811,10 @@ export function Workspace({
 
   useWorkspaceShortcut("searchChats", () => {
     if (wide || shown === "list") {
+      // Escape can close the desktop results without blurring the field.
+      // Focusing that same field again would not fire another focus event.
+      if (wide && search.current === document.activeElement)
+        search.current?.click();
       focusSearch(search.current);
     } else {
       // Hidden, the field takes no focus yet; the effect above gives it.
@@ -1079,7 +1083,8 @@ export function Workspace({
       data-tauri-drag-region={dragRegion}
       className={cn(
         "flex shrink-0 justify-center edge-right edge-left bg-sidebar px-4",
-        titlebar ? "titlebar-height" : "pt-2 pb-1",
+        // Match the chat frame's gap below the 24px title bar controls.
+        titlebar ? "h-8 pt-2" : "pt-2 pb-1",
         !titlebar && !showServer && problem === null && "edge-top",
       )}
     >
@@ -1127,6 +1132,7 @@ export function Workspace({
               when the list is short. Where a phone's keyboard leaves no room
               for a row or two between them, the rail scrolls as a whole. */}
           <Roster
+            key={engine.key}
             engine={engine}
             critical={
               <CriticalCard items={inbox.items} onOpen={openInboxItem} />
@@ -1146,6 +1152,13 @@ export function Workspace({
             selectedRef={selectedRow}
             searchRef={search}
             navigationBar={wide ? navigationBar : undefined}
+            drafts={{
+              has: (id) => drafts.texts.has(BigInt(id)),
+              newChat: () =>
+                canStart && !newChat.sending && drafts.texts.has(NEW_SESSION)
+                  ? present(newChat.to, bots)
+                  : null,
+            }}
             onSelect={openChat}
             onNewChat={startNew}
             onCreateBot={newBot.create}
