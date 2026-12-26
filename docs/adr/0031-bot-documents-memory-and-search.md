@@ -24,6 +24,13 @@
     search uses a local, Korean-capable embedding model and pgvector;
     the automatic memory review runs in a model session separate from
     the user's chat.
+- Note (2026-12-22): the proposed
+  [0093](0093-connected-apps-read-the-bots-live-knowledge.md) amends item
+  4, only for reading: an app connected over `/mcp` with `knowledge:read`
+  reads the MEMORY and current knowledge documents of its one bot. It
+  writes none itself; an app allowed to chat with the bot
+  ([0098](0098-connected-apps-chat-with-the-bot.md), proposed) can have
+  the bot write them, as the user can. The text below is unchanged.
 - The owner agreed to proceed with two points the assistant proposed in
   the same conversation: a separate `bot_contexts` table that links a bot
   to its SOUL and MEMORY documents, and the edit policy of item 4 (a
@@ -77,6 +84,10 @@
   item 4, only that the review writes no other document: the engine may
   also write topic documents, an archive, and disabled skill drafts that
   it made itself. SOUL stays out of reach. The rest of this ADR stands.
+- Superseded in part by:
+  [0109](0109-automatic-learning-on-by-default-and-set-per-bot.md)
+  (proposed): `CROFFLE_IDLE_REVIEW` of item 11 is gone; the reviews are set
+  per bot in the app.
 
 ## Context
 

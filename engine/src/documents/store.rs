@@ -386,7 +386,8 @@ pub(super) async fn write(
 ///   activation, whatever its version, or that somebody else changed.
 /// - The status is `active` or `archived`. A skill's summary and content are
 ///   within what `/skill enable` accepts.
-/// - `sources` are `assistant` events of direct chats.
+/// - `sources` are `assistant` events of direct chats, or answers on Discord
+///   in `croffle.discord_turns`.
 pub(super) async fn review(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
@@ -831,8 +832,9 @@ async fn add_links(
 }
 
 /// Records `sources`, which must be event cursors of `bot`, as provenance
-/// of document `id`. Those of a `review` must be replies in direct chats;
-/// a note keeps its sources when their chat later gets notes of its own.
+/// of document `id`. Those of a `review` must be replies in direct chats or
+/// answers in `croffle.discord_turns`; a note keeps its sources when their
+/// chat later gets notes of its own.
 async fn add_sources(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
@@ -847,7 +849,8 @@ async fn add_sources(
         "SELECT count(*) FROM croffle.events e WHERE e.cursor = ANY($1) AND e.bot_id = $2 \
          AND (NOT $3 OR (e.kind = 'assistant' AND EXISTS (\
          SELECT 1 FROM croffle.sessions s WHERE s.id = e.session_id \
-         AND s.members = '{}' AND NOT s.channel_only)))",
+         AND s.members = '{}' AND NOT s.channel_only)) \
+         OR EXISTS (SELECT 1 FROM croffle.discord_turns d WHERE d.reply_cursor = e.cursor))",
     )
     .bind(sources)
     .bind(bot)
@@ -988,6 +991,7 @@ mod tests {
         let idle = Actor::Idle {
             device: 1,
             source: 1,
+            memory: true,
         };
         assert_eq!(authorize(device(), Role::Soul), Ok(()));
         assert_eq!(authorize(agent(false), Role::Soul), Err(Fault::Forbidden));
