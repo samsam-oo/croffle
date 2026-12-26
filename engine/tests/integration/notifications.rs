@@ -584,6 +584,20 @@ async fn pair(pool: &PgPool, kind: Kind) -> Device {
     }
 }
 
+/// Seed an existing pairing on schemas that predate account-bound issuance.
+async fn legacy_device(pool: &PgPool) -> Device {
+    let key = "de".repeat(32);
+    let id = sqlx::query_scalar(
+        "INSERT INTO croffle.devices (kind, key_hash) \
+         VALUES ('device', sha256(decode($1, 'hex'))) RETURNING id",
+    )
+    .bind(&key)
+    .fetch_one(pool)
+    .await
+    .expect("insert a legacy device");
+    Device { id, key }
+}
+
 fn bearer(key: &str) -> String {
     format!("Authorization: Bearer {key}")
 }
@@ -736,7 +750,7 @@ async fn live_previews_follow_the_pairing_without_a_push_registration() {
         let db = TestDb::create().await;
         let pool = db.pool().await;
         db::migrator().run_to(75, &pool).await.expect("migrate to preview settings");
-        let tab = pair(&pool, Kind::Device).await;
+        let tab = legacy_device(&pool).await;
         let tab_binding: String = sqlx::query_scalar(
             "UPDATE croffle.devices SET notification_previews = false WHERE id = $1 RETURNING notification_binding",
         )
@@ -1192,7 +1206,7 @@ async fn an_upgrade_drops_tokens_of_the_earlier_format() {
             .run_to(EARLIER_TOKENS, &pool)
             .await
             .expect("migrate to before the current tokens");
-        let phone = pair(&pool, Kind::Device).await;
+        let phone = legacy_device(&pool).await;
         sqlx::query(
             "INSERT INTO croffle.notifications (device_id, gateway, generation) \
              VALUES ($1, $2, $3)",

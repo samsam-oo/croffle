@@ -1,7 +1,7 @@
 //! Shared bots, sessions, chat turns, and approvals of risky node actions.
 //!
-//! An engine has one bot roster and one conversation: every active device
-//! sees and may act on every bot, session, and pending approval. Each
+//! A workspace has one bot roster and conversation: every active device of
+//! its user sees and may act on its bots, sessions, and pending approvals. Each
 //! operation checks the device against the database first and again before
 //! anything is dispatched on its behalf. The conversation itself lives only
 //! in the event log; this module stores the roster, per-session reply
@@ -401,6 +401,16 @@ impl Chat {
             queue: Queue::default(),
             drain: Drain::default(),
             approval_mode: ApprovalMode::default(),
+        }
+    }
+
+    /// Use this workspace's authority and the process-wide drain gate.
+    #[must_use]
+    pub(crate) fn with_runtime(self, auth: Auth, drain: Drain) -> Self {
+        Self {
+            auth,
+            drain,
+            ..self
         }
     }
 
@@ -1233,6 +1243,7 @@ impl Chat {
     /// Whether `running` has to stop: its batch cancelled, its device or
     /// connection revoked, or the turn no longer live in its session.
     async fn check(&self, running: &Running<'_>) -> Result<Option<End>, Fault> {
+        self.auth.active().await?;
         stopped(&self.pool, live_turn!(), running).await
     }
 

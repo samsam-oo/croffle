@@ -180,8 +180,7 @@ pub(super) struct Sender {
 }
 
 impl Sender {
-    pub(super) fn new() -> Result<Self, Fault> {
-        let seed = secrets::key(super::VAPID_DOMAIN).ok_or(Fault::Unavailable)?;
+    pub(super) fn new(seed: &[u8; 32]) -> Result<Self, Fault> {
         Self::from_seed(seed, subject(std::env::var_os(SUBJECT))?)
     }
 

@@ -187,11 +187,9 @@ impl Connection {
             Ok(Ok(_)) => return Err(Fault::Invalid.into()),
             Ok(Err(stop)) => return Err(stop),
         };
-        let principal = self.state.auth.verify(&auth.key).await?;
-        if principal.kind != Kind::Device {
-            return Err(Fault::Forbidden.into());
-        }
-        self.device = principal.id;
+        self.device =
+            crate::accounts::routing::authenticate(&mut self.state, &auth.key, Kind::Device)
+                .await?;
         self.state
             .auth
             .connected(self.device, self.from, None)

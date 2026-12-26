@@ -33,7 +33,7 @@ use croffle_proto::{MAX_ENVELOPE_BYTES, decode_envelope, encode_envelope};
 use tokio::time::{self, MissedTickBehavior};
 
 use crate::Fault;
-use crate::auth::{Auth, Kind};
+use crate::auth::Kind;
 use crate::http::{self, AppState};
 use crate::node_wire::{MAX_DATA, SCREEN};
 use crate::nodes::Stream;
@@ -118,7 +118,7 @@ impl Viewer {
     /// Authenticates the device and opens the node stream; returns the
     /// device id and the stream once [`READY`] was sent.
     async fn open(&mut self) -> Result<(i64, Stream), Stop> {
-        let device = authenticate(&mut self.socket, &self.state.auth).await?;
+        let device = authenticate(&mut self.socket, &mut self.state).await?;
         let stream = self.state.nodes.open(&self.state.pool, self.node).await?;
         send(&mut self.socket, Message::Binary(READY.into())).await?;
         Ok((device, stream))
@@ -148,7 +148,10 @@ impl Viewer {
 
 /// The active device that authenticates as the first message of `socket`;
 /// a node's key is `Forbidden`.
-pub(crate) async fn authenticate(socket: &mut WebSocket, auth: &Auth) -> Result<i64, Stop> {
+pub(crate) async fn authenticate(
+    socket: &mut WebSocket,
+    state: &mut AppState,
+) -> Result<i64, Stop> {
     let key = match time::timeout(AUTH_TIMEOUT, receive(socket)).await {
         Err(_) => return Err(Fault::Unauthorized.into()),
         Ok(Ok(bytes)) => match decode_envelope(&bytes) {
@@ -159,11 +162,7 @@ pub(crate) async fn authenticate(socket: &mut WebSocket, auth: &Auth) -> Result<
         },
         Ok(Err(stop)) => return Err(stop),
     };
-    let principal = auth.verify(&key).await?;
-    if principal.kind != Kind::Device {
-        return Err(Fault::Forbidden.into());
-    }
-    Ok(principal.id)
+    Ok(crate::accounts::routing::authenticate(state, &key, Kind::Device).await?)
 }
 
 /// Next non-empty binary message. Text is `Invalid`; a close, a transport

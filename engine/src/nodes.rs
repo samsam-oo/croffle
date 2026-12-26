@@ -1697,7 +1697,7 @@ pub async fn upgrade(
                 address,
                 last_seen: Instant::now(),
             };
-            let code = match link.run(&state.nodes, &state.pool).await {
+            let code = match link.run(state).await {
                 Stop::Gone => return,
                 Stop::Rescope => close_code::AGAIN,
                 Stop::Close(fault) => {
@@ -1747,26 +1747,23 @@ struct Connection {
 }
 
 impl Connection {
-    async fn run(&mut self, hub: &Hub, pool: &PgPool) -> Stop {
-        match self.serve(hub, pool).await {
+    async fn run(&mut self, state: AppState) -> Stop {
+        match self.serve(state).await {
             Ok(never) => match never {},
             Err(stop) => stop,
         }
     }
 
-    async fn serve(&mut self, hub: &Hub, pool: &PgPool) -> Result<std::convert::Infallible, Stop> {
+    async fn serve(&mut self, mut state: AppState) -> Result<std::convert::Infallible, Stop> {
         let auth = time::timeout(AUTH_TIMEOUT, self.receive())
             .await
             .map_err(|_| Fault::Unauthorized)??;
         if auth.kind != "auth" {
             return Err(Fault::Invalid.into());
         }
-        let keys = Auth::new(pool.clone());
-        let principal = keys.verify(&auth.text).await?;
-        if principal.kind != Kind::Node {
-            return Err(Fault::Forbidden.into());
-        }
-        let node = principal.id;
+        let node =
+            crate::accounts::routing::authenticate(&mut state, &auth.text, Kind::Node).await?;
+        let (hub, pool, keys) = (&state.nodes, &state.pool, &state.auth);
         let grant = granted(pool, node, None)
             .await
             .map_err(|fault| match fault {
@@ -1810,7 +1807,7 @@ impl Connection {
                     Ok(Kick::Replaced) | Err(_) => Fault::Conflict.into(),
                 }),
                 _ = poll.tick() => match granted(pool, node, None).await {
-                    Ok(now) if now == grant => {}
+                    Ok(now) if now == grant => keys.active().await?,
                     Ok(_) => return Err(Stop::Rescope),
                     Err(Fault::Invalid) => return Err(Fault::Unauthorized.into()),
                     Err(fault) => return Err(fault.into()),

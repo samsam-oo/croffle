@@ -264,7 +264,7 @@ pub(crate) async fn pair(
         Ok(body) => body,
         Err(response) => return response,
     };
-    match state.auth.redeem(&body.token, body.kind, from).await {
+    match crate::accounts::routing::pair(&state, &body.token, body.kind, from).await {
         Ok(credentials) => respond(
             StatusCode::OK,
             &Paired {
@@ -415,20 +415,23 @@ pub(crate) async fn chat_history(State(state): State<AppState>, request: Request
 
 /// The active device named by exactly one `Authorization: Bearer <key>`.
 pub(crate) async fn device(state: &AppState, headers: &HeaderMap) -> Result<i64, Fault> {
-    let mut values = headers.get_all(header::AUTHORIZATION).iter();
-    let (Some(value), None) = (values.next(), values.next()) else {
-        return Err(Fault::Unauthorized);
-    };
-    let key = value
-        .to_str()
-        .ok()
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .ok_or(Fault::Unauthorized)?;
-    let principal = state.auth.verify(key).await?;
+    let principal = state.auth.verify(bearer(headers)?).await?;
     if principal.kind != Kind::Device {
         return Err(Fault::Forbidden);
     }
     Ok(principal.id)
+}
+
+pub(crate) fn bearer(headers: &HeaderMap) -> Result<&str, Fault> {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return Err(Fault::Unauthorized);
+    };
+    value
+        .to_str()
+        .ok()
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or(Fault::Unauthorized)
 }
 
 /// Reads a JSON object of at most [`MAX_JSON_BYTES`] into `T`, rejecting

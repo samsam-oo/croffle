@@ -131,11 +131,11 @@ fn view(
 /// [`READY`] was sent.
 async fn open(
     socket: &mut WebSocket,
-    state: AppState,
+    mut state: AppState,
     target: Target,
     bot: i64,
 ) -> Result<Session, Stop> {
-    let device = viewer::authenticate(socket, &state.auth).await?;
+    let device = viewer::authenticate(socket, &mut state).await?;
     // Bots are never deleted, so this holds for the whole connection.
     let known: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.bots WHERE id = $1)")

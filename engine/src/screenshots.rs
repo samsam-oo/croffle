@@ -136,7 +136,7 @@ impl Feed {
     /// Authenticates the device and checks the session; answers the device
     /// and its pictures from here on once [`READY`] was sent.
     async fn open(&mut self) -> Result<(i64, Receiver<Shot>), Stop> {
-        let device = viewer::authenticate(&mut self.socket, &self.state.auth).await?;
+        let device = viewer::authenticate(&mut self.socket, &mut self.state).await?;
         if !self.state.events.shows(self.session).await? {
             return Err(Fault::Invalid.into());
         }
@@ -171,6 +171,7 @@ impl Feed {
                     if last_seen.elapsed() >= IDLE_TIMEOUT {
                         return Err(Stop::Gone);
                     }
+                    self.state.auth.check(device, Kind::Device).await?;
                     viewer::send(&mut self.socket, Message::Ping(Bytes::new())).await?;
                 }
                 shot = shots.recv() => match shot {
