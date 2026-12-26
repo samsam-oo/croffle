@@ -24,7 +24,7 @@ export function ConnectionStatus({
 }) {
   const label = labels[status];
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-0 z-overlay">
+    <div className="pointer-events-none absolute connection-edge z-overlay">
       <p role="status" className="sr-only">
         {label === undefined ? "" : `${label.name} to the engine…`}
       </p>
