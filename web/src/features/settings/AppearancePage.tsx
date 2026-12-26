@@ -1,5 +1,7 @@
+import { isTauri } from "@tauri-apps/api/core";
 import { Check } from "lucide-react";
 
+import { keepsPreferences } from "../../preferences";
 import {
   Button,
   SettingsGroup,
@@ -57,8 +59,9 @@ function Preview({ theme }: { readonly theme: Theme }) {
 }
 
 /**
- * Light or dark, side by side as previews. The theme applies at once to
- * this browser only and lasts while croffle stays open.
+ * Light or dark, side by side as previews. The theme applies at once, to
+ * this browser or app only, which remembers it. An app that does not keep
+ * the preferences, as on iOS, forgets it when it is closed.
  */
 export function AppearancePage({
   theme,
@@ -67,14 +70,17 @@ export function AppearancePage({
   readonly theme: Theme;
   readonly onToggleTheme: () => void;
 }) {
+  const inApp = isTauri();
+  const host = inApp ? "this app" : "this browser";
+  const remembered = !inApp || keepsPreferences();
   return (
     <SettingsPage
       title="Appearance"
-      description="How croffle looks in this browser."
+      description={`How croffle looks in ${host}.`}
     >
       <SettingsSection
         title="Theme"
-        description="Applies right away, only in this browser. croffle starts in Light each time it opens."
+        description={`Applies right away, only in ${host}. ${remembered ? "Your choice is remembered." : "croffle starts in Light each time it opens."}`}
       >
         <SettingsGroup id="theme">
           <div

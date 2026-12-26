@@ -8,10 +8,10 @@ import { clearSealed, loadSealed, saveSealed } from "./vault";
 /**
  * Persistence of this device's key across restarts (ADR 0007 owner
  * clarification). This module stores only the device key, never chat or
- * metadata. The local theme preference is kept separately, outside this
- * module (proposed ADR 0033).
+ * metadata. The local display preferences are kept separately, outside this
+ * module (../../preferences.ts, proposed ADR 0033).
  *
- * - Native shell: the OS keychain only.
+ * - Native shell: the shell's own key store only (native.ts).
  * - Browser with WebCrypto and IndexedDB (secure contexts, including
  *   loopback): ciphertext under a non-extractable AES-GCM key.
  * - Other browsers, such as plain HTTP on a LAN address: localStorage.

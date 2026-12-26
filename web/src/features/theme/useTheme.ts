@@ -1,11 +1,20 @@
 import { useLayoutEffect, useState } from "react";
 
+import { syncTheme } from "../../ios";
+import {
+  changePreferences,
+  currentPreferences,
+  keepsPreferences,
+} from "../../preferences";
+import { useLocalAction } from "../chat/manageLocal";
+
 export type Theme = "light" | "dark";
 
 /**
- * The theme chosen on this device, kept in this origin's localStorage and
- * nowhere else: not sent to the engine, not tied to the pairing, and kept
- * through Disconnect. Only the literal values `light` and `dark` are written.
+ * The theme chosen on this device, kept by the app where it keeps the
+ * preferences (preferences.ts), otherwise in this origin's localStorage: not
+ * sent to the engine, not tied to the pairing, and kept through Disconnect.
+ * Only the literal values `light` and `dark` are written.
  */
 const THEME_ENTRY = "croffle.theme";
 
@@ -14,6 +23,7 @@ const THEME_ENTRY = "croffle.theme";
  * is not one of ours, or the browser denies storage access.
  */
 function loadTheme(): Theme {
+  if (keepsPreferences()) return currentPreferences().theme;
   try {
     return localStorage.getItem(THEME_ENTRY) === "dark" ? "dark" : "light";
   } catch {
@@ -23,6 +33,10 @@ function loadTheme(): Theme {
 
 /** Without storage access the choice still applies, for this page load only. */
 function saveTheme(theme: Theme): void {
+  if (keepsPreferences()) {
+    changePreferences({ theme });
+    return;
+  }
   try {
     localStorage.setItem(THEME_ENTRY, theme);
   } catch {
@@ -30,9 +44,14 @@ function saveTheme(theme: Theme): void {
   }
 }
 
-/** Dark is a token swap through the `.dark` class on <html>. */
+/**
+ * Dark is a token swap through the `.dark` class on <html>; the iOS app
+ * follows with its own surfaces.
+ */
 function applyTheme(theme: Theme): void {
-  document.documentElement.classList.toggle("dark", theme === "dark");
+  const dark = theme === "dark";
+  document.documentElement.classList.toggle("dark", dark);
+  syncTheme(dark);
 }
 
 /**
@@ -43,7 +62,7 @@ export function restoreTheme(): void {
   applyTheme(loadTheme());
 }
 
-/** The theme in use, starting from the saved choice; a toggle is saved. */
+/** The theme in use, starting from the saved choice; a change is saved. */
 export function useTheme() {
   const [theme, setTheme] = useState<Theme>(loadTheme);
 
@@ -51,11 +70,16 @@ export function useTheme() {
     applyTheme(theme);
   }, [theme]);
 
-  const toggleTheme = () => {
-    const next = theme === "dark" ? "light" : "dark";
+  const chooseTheme = (next: Theme) => {
     saveTheme(next);
     setTheme(next);
   };
+  const toggleTheme = () => {
+    chooseTheme(theme === "dark" ? "light" : "dark");
+  };
+  useLocalAction("theme", (action) => {
+    chooseTheme(action.theme);
+  });
 
   return { theme, toggleTheme };
 }
