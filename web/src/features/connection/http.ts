@@ -16,6 +16,7 @@ import type {
   ChatTree,
   Device,
   HistoryPage,
+  JoinProfile,
   LastMessage,
   NodeInfo,
   TreeChange,
@@ -97,6 +98,8 @@ const ORGANIZE_LIMIT_MS = 95_000;
 const PLACEMENT_LIMIT_MS = 15_000;
 /** Longest wait for a pairing, during which the app offers nothing else. */
 const PAIR_LIMIT_MS = 30_000;
+/** Creating a member provisions a new workspace database. */
+const JOIN_LIMIT_MS = 125_000;
 /** Longest wait for an image upload, which the engine ends after a minute. */
 const UPLOAD_LIMIT_MS = 65_000;
 /** Most participants of a group chat. */
@@ -575,15 +578,25 @@ function errorCode(raw: string): string {
  * token of another kind like an invalid one, without spending it; a reply
  * for any other kind breaks the contract and is refused.
  */
-export async function redeem(token: string): Promise<Paired> {
+export async function redeem(
+  token: string,
+  profile?: JoinProfile,
+): Promise<Paired> {
   const fields = record(
     await request(
       "POST",
       "/api/pair",
       null,
-      { token, kind: "device" },
+      profile === undefined
+        ? { token, kind: "device" }
+        : {
+            token,
+            kind: "device",
+            username: profile.username,
+            name: profile.name,
+          },
       undefined,
-      PAIR_LIMIT_MS,
+      profile === undefined ? PAIR_LIMIT_MS : JOIN_LIMIT_MS,
     ),
   );
   const key = text(fields["key"]);

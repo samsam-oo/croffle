@@ -9,19 +9,21 @@ chat there.
 
 [Local accounts](../README.md#local-accounts) share an origin but not
 a workspace. `pnpm dev:pair` pairs the original account. To create a second
-account as owner or admin, choose **Friends → Add friend → Invite by link**,
-enter **Username** and **Display name**, then **Create invite**. Copy the
-link before **Done**. Open it within five minutes in another browser
-profile, not another tab. It's a single-use account credential: keep it
-out of chat, screenshots and logs. Request friendship separately by
+account, as owner or admin choose **Settings → Administration → Members →
+Invite member**. Copy the link and open it in another browser profile,
+not another tab. The recipient chooses **Username** and **Display name**
+and submits them within five minutes of issue. Only then is a member
+account created and the device paired. The link works once: keep it out
+of chat, screenshots and logs. Request friendship separately by exact
 `@username`. Use the [database upgrade](../README.md#local-accounts)
 first for a pre-existing development volume. A pairing change replaces the
 stored key for that origin; device preferences such as the theme can
 survive it. Never identify a workspace by a bot, device or session number.
 
 The friends icon beside Settings at the foot of Chats opens **Friends**
-(`/chats/people`) in the main pane. **Settings → Connections** has
-**Members** (owner and admins) and **Other engines**.
+(`/chats/people`) in the main pane. **Add friend** only sends friend
+requests. Only the owner and admins can find or open `/settings/members`.
+**Other engines** stays in **Settings → Connections**.
 `GET` and `POST /api/accounts` cover the current profile, pairing and
 membership; `/api/social` covers local contacts, bot sharing and opening
 a shared chat. The app talks only to its own engine. Local and independent
@@ -198,18 +200,28 @@ in either place opens the app's own server setup. `src/server.ts` holds this; th
 marks the page with `data-croffle-server`, and browsers and older apps show
 none of it.
 
-The current iPhone and Mac apps also set `data-croffle-pairing-address`
-(proposed [ADR 0152](../docs/adr/0152-pair-with-the-server-address.md)). There
-the user pastes the full pairing link, `<origin>/#pair=<PAIRING_TOKEN>`,
-into the app's own setup, and the app opens this page with that link. The page
-removes the fragment before it renders and redeems it once, or asks first if a
-key is stored. Without a key it returns to the app's setup through
+Apps with `data-croffle-pairing-address` (iPhone, Mac and Windows;
+proposed [ADR 0152](../docs/adr/0152-pair-with-the-server-address.md) and
+[ADR 0179](../docs/adr/0179-windows-app.md)) take the full pairing link,
+`<origin>/#pair=<PAIRING_TOKEN>`, in the app's own setup. The app opens
+this page with that link. The page removes the fragment before rendering
+and asks before replacing a stored key.
+
+For a [member invitation](../docs/security.md#member-invitations), the
+initial `POST /api/pair` with `kind: "device"` and `token` returns `422`,
+not a refusal. Stay on the page, keep the token in memory and ask for
+both profile fields. Submit `username` and `name` with the same token
+and kind. Let the recipient correct invalid fields (`400`) or a taken
+username (`409`) without another paste. Only a successful pairing
+replaces the key. Ordinary device links skip the profile step.
+
+Without a key the page returns to the app's setup through
 `show_server_setup`, with `{"pairing":"required"}` when it has no link and
 `{"pairing":"failed"}` when the engine refused the link, never with an address,
 link, or message. After any other failure it stays, shows the exact message, and
 offers a button to the setup. The page's own form with "Pairing link
-or token" stays for browsers, the Android, Linux and Windows apps, older iPhone and Mac
-apps, and while an app's connection request waits for a decision.
+or token" stays for browsers, Android, Linux, older apps without the
+mark, and while an app's connection request waits for a decision.
 
 A node that the macOS or Windows app set up on its own computer is linked
 with that device

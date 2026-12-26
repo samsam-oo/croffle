@@ -4,7 +4,7 @@
 use std::net::SocketAddr;
 
 use croffle_engine::ai::Ai;
-use croffle_engine::auth::Kind;
+use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::db;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
@@ -38,7 +38,7 @@ pub(super) async fn start() -> (Harness, Fakes) {
     (Harness { db, pool, server }, fakes)
 }
 
-/// Drop only this test's member databases, including any unpaired invitees.
+/// Drop only this test's member databases.
 pub(super) async fn finish(harness: Harness) {
     harness.server.stop().await;
     let drops: Vec<String> = sqlx::query_scalar(
@@ -64,13 +64,18 @@ fn parsed(response: RawResponse, expected: u16) -> Value {
     serde_json::from_str(&response.body).expect("JSON response")
 }
 
+async fn pairing(addr: SocketAddr, body: &Value) -> RawResponse {
+    support::request_with_body(addr, "POST", "/api/pair", &[JSON], &body.to_string()).await
+}
+
 async fn redeem(addr: SocketAddr, token: &Value, kind: &str) -> RawResponse {
-    support::request_with_body(
+    pairing(addr, &json!({"kind":kind, "token":token})).await
+}
+
+async fn onboard(addr: SocketAddr, token: &Value, username: &str, name: &str) -> RawResponse {
+    pairing(
         addr,
-        "POST",
-        "/api/pair",
-        &[JSON],
-        &json!({"kind":kind, "token":token}).to_string(),
+        &json!({"kind":"device", "token":token, "username":username, "name":name}),
     )
     .await
 }
@@ -106,16 +111,26 @@ impl Device {
         Self::authenticated(harness.addr(), number, key).await
     }
 
-    pub(super) async fn join(&self, link: &Value) -> Self {
-        let body = parsed(redeem(self.addr, &link["token"], "device").await, 200);
+    async fn from_pairing(addr: SocketAddr, response: RawResponse) -> Self {
+        let body = parsed(response, 200);
+        assert_eq!(body["kind"], "device");
         let number = body["id"].as_i64().expect("device ID");
         let key = body["key"].as_str().expect("device key").to_owned();
-        Self::authenticated(self.addr, number, key).await
+        Self::authenticated(addr, number, key).await
+    }
+
+    pub(super) async fn join(&self, link: &Value) -> Self {
+        Self::from_pairing(self.addr, redeem(self.addr, &link["token"], "device").await).await
+    }
+
+    async fn invitation(&self) -> Value {
+        self.post(ACCOUNTS, &json!({"op":"invite"})).await
     }
 
     pub(super) async fn invite(&self, username: &str) -> Self {
-        let invite = json!({"op":"invite", "username":username, "name":username});
-        self.join(&self.post(ACCOUNTS, &invite).await).await
+        let link = self.invitation().await;
+        let response = onboard(self.addr, &link["token"], username, username).await;
+        Self::from_pairing(self.addr, response).await
     }
 
     pub(super) async fn read(&self, path: &str) -> RawResponse {
@@ -207,21 +222,41 @@ async fn invitations_are_single_use_and_authority_follows_the_role_not_the_datab
         assert_eq!(response.status, 403);
     }
     assert_eq!(owner.get(PEOPLE).await["profile"]["id"], owner.user);
-    let invite = json!({"op":"invite", "name":"Bob", "username":"bob"});
-    let link = owner.post(ACCOUNTS, &invite).await;
+    let invite = json!({"op":"invite"});
+    let header = format!("Authorization: Bearer {node}");
+    for (headers, expected) in [(&[JSON][..], 401), (&[JSON, &header][..], 403)] {
+        let response =
+            support::request_with_body(owner.addr, "POST", ACCOUNTS, headers, &invite.to_string())
+                .await;
+        assert_eq!(response.status, expected);
+    }
+    let link = owner.invitation().await;
+    assert_eq!(link.as_object().expect("invitation").len(), 1);
     let token = &link["token"];
+    let secret = token.as_str().expect("token");
+    assert_eq!(secret.len(), 64);
+    assert!(
+        secret
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    );
     assert_eq!(redeem(owner.addr, token, "node").await.status, 401);
-    let bob = owner.join(&link).await;
+    let probe = redeem(owner.addr, token, "device").await;
+    assert_eq!(probe.status, 422);
+    assert!(!probe.body.contains(secret));
+    let response = onboard(owner.addr, token, "@Bob", "Bob Kim").await;
+    let bob = Device::from_pairing(owner.addr, response).await;
     assert_eq!(redeem(owner.addr, token, "device").await.status, 401);
     assert_ne!(bob.user, owner.user);
     let member = bob.get(ACCOUNTS).await;
     assert_eq!(member["me"]["username"], "bob");
+    assert_eq!(member["me"]["name"], "Bob Kim");
+    assert_eq!(bob.get(PEOPLE).await["profile"]["name"], "Bob Kim");
+    assert_eq!(bob.get(SOCIAL).await["contacts"], json!([]));
     assert_eq!(member["me"]["role"], "member");
     assert_eq!(member["can_invite"], false);
     assert_eq!(member["members"], json!([]));
-    assert_eq!(owner.write(ACCOUNTS, &invite).await.status, 409);
-    let invite_eve = json!({"op":"invite", "username":"eve", "name":"Eve"});
-    bob.deny(ACCOUNTS, &invite_eve).await;
+    assert_eq!(bob.write(ACCOUNTS, &invite).await.status, 403);
     let promote = json!({"op":"role", "user":bob.user, "role":"admin"});
     bob.deny(ACCOUNTS, &promote).await;
     owner.post(ACCOUNTS, &promote).await;
@@ -245,9 +280,190 @@ async fn invitations_are_single_use_and_authority_follows_the_role_not_the_datab
     owner.post(ACCOUNTS, &transfer).await;
     assert_eq!(eve.get(ACCOUNTS).await["me"]["role"], "owner");
     assert_eq!(owner.get(ACCOUNTS).await["me"]["role"], "admin");
+    let outstanding = bob.invitation().await;
     let demote = json!({"op":"role", "user":bob.user, "role":"member"});
     owner.deny(ACCOUNTS, &demote).await;
     eve.post(ACCOUNTS, &demote).await;
     assert_eq!(bob.get(ACCOUNTS).await["members"], json!([]));
+    let token = &outstanding["token"];
+    assert_eq!(redeem(owner.addr, token, "device").await.status, 401);
+    let denied = onboard(owner.addr, token, "sam", "Sam").await;
+    assert_eq!(denied.status, 401);
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn only_the_recipient_chooses_a_profile_and_can_correct_it_before_joining() {
+    let (harness, _home) = start().await;
+    let owner = Device::owner(&harness).await;
+    let addr = owner.addr;
+    let preset = json!({"op":"invite", "username":"bob", "name":"Bob"});
+    assert_eq!(owner.write(ACCOUNTS, &preset).await.status, 400);
+    let link = owner.invitation().await;
+    let token = &link["token"];
+    for (username, name) in [("a!", "Bob"), ("bob", " "), ("bob", "Bob\nSmith")] {
+        let invalid = onboard(addr, token, username, name).await;
+        assert_eq!(invalid.status, 400);
+    }
+    let forged = json!({
+        "kind":"device", "token":token, "username":"bob", "name":"Bob", "role":"admin"
+    });
+    assert_eq!(pairing(addr, &forged).await.status, 400);
+    let conflict = onboard(addr, token, "@OWNER", "Bob").await;
+    assert_eq!(conflict.status, 409);
+    assert_eq!(redeem(addr, token, "device").await.status, 422);
+    let snapshot = owner.get(ACCOUNTS).await;
+    assert_eq!(snapshot["members"], json!([snapshot["me"]]));
+    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.users")
+        .fetch_one(&harness.pool)
+        .await
+        .expect("count all accounts, including unfinished ones");
+    assert_eq!(users, 1);
+    let bob = Device::from_pairing(addr, onboard(addr, token, "bob", "김보라").await).await;
+    let member = bob.get(ACCOUNTS).await;
+    assert_eq!(member["me"]["username"], "bob");
+    assert_eq!(member["me"]["name"], "김보라");
+    assert_eq!(member["me"]["role"], "member");
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn interrupted_workspace_setup_neither_publishes_a_member_nor_spends_the_link() {
+    let (harness, _home) = start().await;
+    let owner = Device::owner(&harness).await;
+    let link = owner.invitation().await;
+    let token = &link["token"];
+    let database: String =
+        sqlx::query_scalar("SELECT format('%I', 'croffle_user_' || id) FROM croffle.member_setup")
+            .fetch_one(&harness.pool)
+            .await
+            .expect("next workspace name");
+    // An open database without an ownership marker must not be adopted.
+    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {database}")))
+        .execute(&harness.pool)
+        .await
+        .expect("create unmarked database");
+    let failed = onboard(owner.addr, token, "bob", "Bob").await;
+    assert_eq!(failed.status, 503);
+    let snapshot = owner.get(ACCOUNTS).await;
+    assert_eq!(snapshot["members"], json!([snapshot["me"]]));
+    assert_eq!(redeem(owner.addr, token, "device").await.status, 422);
+
+    // Restore the state left by a crash just after CREATE DATABASE.
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "ALTER DATABASE {database} ALLOW_CONNECTIONS false"
+    )))
+    .execute(&harness.pool)
+    .await
+    .expect("close unmarked database");
+    let retry = onboard(owner.addr, token, "sam", "Sam").await;
+    let sam = Device::from_pairing(owner.addr, retry).await;
+    assert_eq!(sam.get(ACCOUNTS).await["me"]["username"], "sam");
+    let bob = owner.invite("bob").await;
+    assert_ne!(sam.user, bob.user);
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn concurrent_recipients_cannot_spend_the_same_invitation_twice() {
+    let (harness, _home) = start().await;
+    let owner = Device::owner(&harness).await;
+    let link = owner.invitation().await;
+    let token = &link["token"];
+    let (bob, eve) = tokio::join!(
+        onboard(owner.addr, token, "bob", "Bob"),
+        onboard(owner.addr, token, "eve", "Eve")
+    );
+    let (winner, other, username) = if bob.status == 200 {
+        (bob, eve, "bob")
+    } else {
+        (eve, bob, "eve")
+    };
+    assert_eq!(other.status, 401);
+    let member = Device::from_pairing(owner.addr, winner).await;
+    assert_eq!(member.get(ACCOUNTS).await["me"]["username"], username);
+    let replay = onboard(owner.addr, token, "sam", "Sam").await;
+    assert_eq!(replay.status, 401);
+    let snapshot = owner.get(ACCOUNTS).await;
+    assert_eq!(snapshot["members"].as_array().expect("members").len(), 2);
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn expired_invitations_cannot_start_or_complete_onboarding() {
+    let (harness, _home) = start().await;
+    let owner = Device::owner(&harness).await;
+    let link = owner.invitation().await;
+    let token = &link["token"];
+    assert_eq!(redeem(owner.addr, token, "device").await.status, 422);
+    sqlx::query("UPDATE croffle.member_invites SET expires_at = clock_timestamp()")
+        .execute(&harness.pool)
+        .await
+        .expect("expire the link while the recipient chooses a name");
+    let expired = onboard(owner.addr, token, "bob", "Bob").await;
+    assert_eq!(expired.status, 401);
+    assert_eq!(redeem(owner.addr, token, "device").await.status, 401);
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn an_outstanding_invite_cannot_exceed_the_account_limit() {
+    let (harness, _home) = start().await;
+    let owner = Device::owner(&harness).await;
+    let link = owner.invitation().await;
+    sqlx::query(
+        "INSERT INTO croffle.users (username, name, provisioned) \
+         SELECT 'member' || n, 'Member', true FROM generate_series(1, 15) AS n",
+    )
+    .execute(&harness.pool)
+    .await
+    .expect("fill the directory before redemption");
+    let full = onboard(owner.addr, &link["token"], "sam", "Sam").await;
+    assert_eq!(full.status, 429);
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn profile_probes_and_registration_share_the_pairing_limit() {
+    let (harness, _home) = start().await;
+    let owner = Device::owner(&harness).await;
+    let link = owner.invitation().await;
+    let token = &link["token"];
+    // The owner's pairing already used one of ten attempts from this address.
+    for _ in 1..10 {
+        assert_eq!(redeem(owner.addr, token, "device").await.status, 422);
+    }
+    let limited = onboard(owner.addr, token, "bob", "Bob").await;
+    assert_eq!(limited.status, 429);
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn profile_fields_never_redeem_a_regular_pairing_token() {
+    let (harness, _home) = start().await;
+    let owner = Device::owner(&harness).await;
+    let link = owner.post(ACCOUNTS, &json!({"op":"pair"})).await;
+    let token = &link["token"];
+    let response = onboard(owner.addr, token, "bob", "Bob").await;
+    assert_eq!(response.status, 401);
+    for body in [
+        json!({"kind":"device", "token":token, "username":"bob"}),
+        json!({"kind":"device", "token":token, "name":"Bob"}),
+        json!({"kind":"device", "token":token, "username":null, "name":null}),
+    ] {
+        assert_eq!(pairing(owner.addr, &body).await.status, 400);
+    }
+    let second = owner.join(&link).await;
+    assert_eq!(second.user, owner.user);
+    assert_ne!(second.number, owner.number);
+    let node = Auth::new(harness.pool.clone())
+        .issue(Kind::Node)
+        .await
+        .expect("issue node pairing");
+    let token = Value::String(node);
+    let response = onboard(owner.addr, &token, "bob", "Bob").await;
+    assert_eq!(response.status, 401);
+    let node = parsed(redeem(owner.addr, &token, "node").await, 200);
+    assert_eq!(node["kind"], "node");
     finish(harness).await;
 }

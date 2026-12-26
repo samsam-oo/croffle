@@ -1,9 +1,9 @@
-//! Membership is authoritative in the control database. Pairing tokens and
-//! actors live only in the database of the account they authenticate.
+//! Membership and invitations live in the control database. Pairing tokens
+//! and actors live only in the database of the account they authenticate.
 
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{PgConnection, PgExecutor, Postgres, Transaction};
 
-use crate::auth::{Auth, Kind};
+use crate::auth::{self, Auth, Contact, Credentials, Kind};
 use crate::http::AppState;
 use crate::{Fault, guard};
 
@@ -22,6 +22,15 @@ pub(crate) fn username(input: &str) -> Result<String, Fault> {
     }
     guard::check(name)?;
     Ok(name.to_ascii_lowercase())
+}
+
+pub(super) fn display_name(input: &str) -> Result<&str, Fault> {
+    let name = input.trim();
+    if name.is_empty() || name.len() > 80 || name.chars().any(char::is_control) {
+        return Err(Fault::Invalid);
+    }
+    guard::check(name)?;
+    Ok(name)
 }
 
 /// Keep the authenticating device locked through a control-plane change. On
@@ -61,13 +70,8 @@ impl Writer {
         Ok(())
     }
 
-    /// Serialize rare membership changes, including account reservations,
-    /// against each other and profile writes before checking authority. Never
-    /// keep this lock across database provisioning.
     async fn manager(&mut self, me: &str) -> Result<bool, Fault> {
-        sqlx::query("LOCK TABLE croffle.users IN SHARE ROW EXCLUSIVE MODE")
-            .execute(&mut *self.control)
-            .await?;
+        lock_users(&mut self.control).await?;
         sqlx::query_scalar(
             "SELECT role = 'owner' FROM croffle.users WHERE id = $1 AND provisioned \
              AND NOT suspended AND role IN ('owner', 'admin')",
@@ -100,91 +104,154 @@ pub(super) async fn pair(state: &AppState, device: i64, me: &str) -> Result<Stri
     Ok(token)
 }
 
-/// A failed CREATE DATABASE or interrupted migration leaves a durable
-/// reservation. Only the original inviter may resume it, with the same input.
-async fn reserve(
-    state: &AppState,
-    device: i64,
-    me: &str,
-    username: &str,
-    name: &str,
-) -> Result<String, Fault> {
-    let mut tx = writer(state, device).await?;
-    tx.manager(me).await?;
-    let existing: Option<(String, bool)> = sqlx::query_as(
-        "SELECT id, invited_by IS NOT DISTINCT FROM $2 AND name = $3 \
-         AND role = 'member' AND NOT suspended FROM croffle.users WHERE username = $1",
-    )
-    .bind(username)
-    .bind(me)
-    .bind(name)
-    .fetch_optional(&mut *tx.control)
-    .await?;
-    if let Some((id, retry)) = existing {
-        return if retry { Ok(id) } else { Err(Fault::Conflict) };
-    }
+/// Serialize membership changes against each other and profile writes. Never
+/// keep this lock across database creation or migration.
+async fn lock_users(conn: &mut PgConnection) -> Result<(), Fault> {
+    sqlx::query("LOCK TABLE croffle.users IN SHARE ROW EXCLUSIVE MODE")
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+async fn capacity(conn: &mut PgConnection) -> Result<(), Fault> {
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.users")
-        .fetch_one(&mut *tx.control)
+        .fetch_one(conn)
         .await?;
     if count >= MAX_USERS {
         return Err(Fault::Limited);
     }
-    let id = sqlx::query_scalar(
-        "INSERT INTO croffle.users (username, name, invited_by) VALUES ($1, $2, $3) RETURNING id",
+    Ok(())
+}
+
+pub(super) async fn invite(state: &AppState, device: i64, me: &str) -> Result<String, Fault> {
+    let mut tx = writer(state, device).await?;
+    tx.manager(me).await?;
+    capacity(&mut tx.control).await?;
+    let token = auth::secret()?;
+    sqlx::query(
+        "WITH pruned AS (DELETE FROM croffle.member_invites WHERE expires_at <= now()) \
+         INSERT INTO croffle.member_invites (hash, invited_by, expires_at) \
+         VALUES ($1, $2, clock_timestamp() + interval '5 minutes')",
     )
-    .bind(username)
-    .bind(name)
+    .bind(auth::digest(&token).as_slice())
     .bind(me)
-    .fetch_one(&mut *tx.control)
+    .execute(&mut *tx.control)
     .await?;
     tx.commit().await?;
+    Ok(hex::encode(token))
+}
+
+pub(super) async fn pending(db: impl PgExecutor<'_>, hash: &[u8; 32]) -> Result<bool, Fault> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.member_invites i \
+         JOIN croffle.users u ON u.id = i.invited_by \
+         WHERE i.hash = $1 AND i.expires_at > clock_timestamp() \
+         AND u.provisioned AND NOT u.suspended AND u.role IN ('owner', 'admin'))",
+    )
+    .bind(hash.as_slice())
+    .fetch_one(db)
+    .await?)
+}
+
+/// Lock the single unpublished workspace across creation and migration, not
+/// the directory. A cancelled request leaves neither a username nor a slot
+/// behind. Recheck the invitation after waiting for any earlier redemption.
+async fn stage(tx: &mut Tx, hash: &[u8; 32], username: &str) -> Result<String, Fault> {
+    let id: String = sqlx::query_scalar("SELECT id FROM croffle.member_setup FOR UPDATE")
+        .fetch_one(&mut **tx)
+        .await?;
+    if !pending(&mut **tx, hash).await? {
+        return Err(Fault::Unauthorized);
+    }
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.users WHERE username = $1 OR id = $2)",
+    )
+    .bind(username)
+    .bind(&id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if taken {
+        return Err(Fault::Conflict);
+    }
+    capacity(tx).await?;
     Ok(id)
 }
 
-pub(super) async fn invite(
+pub(super) async fn join(
     state: &AppState,
-    device: i64,
-    me: &str,
-    username: &str,
+    hash: &[u8; 32],
+    handle: &str,
     name: &str,
-) -> Result<String, Fault> {
-    let id = reserve(state, device, me, username, name).await?;
-    let workspace = state.accounts.provision(&id).await?;
-    let token = workspace.auth.credential().await?;
-    let mut caller = writer(state, device).await?;
-    caller.manager(me).await?;
-    sqlx::query(
-        "SELECT id FROM croffle.users WHERE id = $1 AND provisioned AND NOT suspended \
-         AND role = 'member' AND invited_by = $2 AND username = $3 AND name = $4",
+    from: Contact,
+) -> Result<Credentials, Fault> {
+    let username = username(handle)?;
+    let name = display_name(name)?;
+    let pass = state.drain().interactive()?;
+    let accounts = &state.accounts;
+    let registry = accounts.registry()?;
+    let _setup = registry.provisioning.lock().await;
+    let mut tx = accounts.control().begin().await?;
+    let id = stage(&mut tx, hash, &username).await?;
+    let workspace = accounts.load(&id, false).await?;
+    let mut local = workspace.pool.begin().await?;
+    sqlx::query("LOCK TABLE croffle.devices IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *local)
+        .await?;
+    // Even if the process died between the two commits, never hand a
+    // workspace that has recorded a device to another claimant. Retire
+    // that unpublished database without spending the link or a user slot.
+    let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.actors)")
+        .fetch_one(&mut *local)
+        .await?;
+    sqlx::query("UPDATE croffle.member_setup SET id = DEFAULT")
+        .execute(&mut *tx)
+        .await?;
+    if used {
+        tx.commit().await?;
+        return Err(Fault::Unavailable);
+    }
+
+    lock_users(&mut tx).await?;
+    let inviter: String = sqlx::query_scalar(
+        "DELETE FROM croffle.member_invites i USING croffle.users u \
+         WHERE i.hash = $1 AND i.expires_at > clock_timestamp() AND u.id = i.invited_by \
+         AND u.provisioned AND NOT u.suspended AND u.role IN ('owner', 'admin') \
+         RETURNING i.invited_by",
+    )
+    .bind(hash.as_slice())
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Fault::Unauthorized)?;
+    capacity(&mut tx).await?;
+    let route: Vec<u8> = sqlx::query_scalar(
+        "INSERT INTO croffle.users (id, username, name, invited_by, provisioned) \
+         VALUES ($1, $2, $3, $4, true) ON CONFLICT (username) DO NOTHING RETURNING route",
     )
     .bind(&id)
-    .bind(me)
     .bind(username)
     .bind(name)
-    .fetch_optional(&mut *caller.control)
+    .bind(inviter)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or(Fault::Conflict)?;
 
-    // Exclude concurrent redemptions (DELETE of the token and INSERT of the
-    // device in one statement) before taking the snapshot below. Actors are
-    // permanent even after revoking every device. A manager can replace an
-    // expired initial invitation, never sign into an account that was used.
-    let mut local = workspace.pool.begin().await?;
-    sqlx::query("LOCK TABLE croffle.pairing_tokens IN SHARE ROW EXCLUSIVE MODE")
-        .execute(&mut *local)
-        .await?;
-    let claimed_or_pending: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM croffle.actors) OR EXISTS \
-         (SELECT 1 FROM croffle.pairing_tokens WHERE kind = 'device' AND expires_at > now())",
-    )
-    .fetch_one(&mut *local)
-    .await?;
-    if claimed_or_pending {
-        return Err(Fault::Conflict);
-    }
-    let token = Auth::issue_in(&mut local, Kind::Device, token).await?;
+    // Only the directory commit publishes this route. An interrupted local
+    // commit cannot leave a reachable device or an account without a key.
+    let credentials = Auth::first_device(&mut local, &route, from).await?;
     local.commit().await?;
-    Ok(token)
+    let accounts = accounts.clone();
+    tokio::spawn(async move {
+        let _pass = pass;
+        tx.commit().await?;
+        if let Err(fault) = accounts.refresh(&id).await {
+            // The device is active. Do not discard its only copy of the key.
+            tracing::error!(fault = fault.code(), "member workers failed to start");
+        }
+        Ok::<_, Fault>(())
+    })
+    .await
+    .map_err(|_| Fault::Unavailable)??;
+    Ok(credentials)
 }
 
 pub(super) enum Action {

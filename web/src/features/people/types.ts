@@ -51,8 +51,7 @@ export type AccountAction =
       status: string;
       avatar: string;
     }
-  | { op: "invite"; username: string; name: string }
-  | { op: "pair" }
+  | { op: "invite" | "pair" }
   | { op: "role"; user: string; role: "admin" | "member" }
   | { op: "transfer"; user: string }
   | { op: "suspend"; user: string; suspended: boolean };

@@ -4,7 +4,9 @@
 //!   redeems a pairing token issued for exactly that kind and answers
 //!   `{"id":n,"key":"<device key>","kind":"device"|"node"}`. A token of the
 //!   other kind is `unauthorized` like an unknown one, counts against the
-//!   limiter, and stays unused.
+//!   limiter, and stays unused. A member invitation instead returns 422
+//!   until the recipient supplies both `username` and `name`. Only that
+//!   invitation accepts these two extra fields.
 //! - `POST /api/nodes/pair` `{}` mints a single-use node pairing token,
 //!   valid for five minutes, and answers `{"token":"<pairing token>"}`. It
 //!   never mints device tokens; while
@@ -98,6 +100,10 @@ use crate::user_agent::Client;
 struct PairRequest {
     token: String,
     kind: Kind,
+    #[serde(default, deserialize_with = "crate::settings::present")]
+    username: Option<String>,
+    #[serde(default, deserialize_with = "crate::settings::present")]
+    name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -266,12 +272,23 @@ pub(crate) async fn pair(
         ip: client.ip(),
         client: Client::from_headers(request.headers()),
     };
-    let body: PairRequest = match read_json(request).await {
-        Ok(body) => body,
-        Err(response) => return response,
+    let read = tokio::time::timeout(http::REQUEST_TIMEOUT, read_json(request));
+    let body: PairRequest = match read.await {
+        Ok(Ok(body)) => body,
+        Ok(Err(response)) => return response,
+        Err(_) => return http::timed_out(),
     };
-    match crate::accounts::routing::pair(&state, &body.token, body.kind, from).await {
-        Ok(credentials) => respond(
+    let profile = match (body.username.as_deref(), body.name.as_deref()) {
+        (Some(username), Some(name)) => Some((username, name)),
+        (None, None) => None,
+        _ => return http::fault(Fault::Invalid),
+    };
+    match crate::accounts::routing::pair(&state, &body.token, body.kind, profile, from).await {
+        Ok(None) => http::json(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            r#"{"error":"profile_required"}"#,
+        ),
+        Ok(Some(credentials)) => respond(
             StatusCode::OK,
             &Paired {
                 id: credentials.id,

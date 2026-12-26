@@ -29,6 +29,9 @@ import {
   Button,
   cn,
   Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
   DialogTrigger,
   SettingsPage,
   SettingsShell,
@@ -237,20 +240,6 @@ const PAGES: readonly {
     ],
   },
   {
-    id: MEMBERS_ID,
-    title: "Members",
-    group: "Connections",
-    icon: Users,
-    items: [
-      {
-        id: MEMBERS_ID,
-        title: "Members",
-        keywords:
-          "local accounts users invite link access roles admin suspend restore transfer ownership",
-      },
-    ],
-  },
-  {
     id: OTHER_ENGINES,
     title: "Other engines",
     group: "Connections",
@@ -274,6 +263,20 @@ const PAGES: readonly {
         title: "Channels",
         keywords:
           "discord slack bot token server room webhook hook incoming outgoing github signing secret mention keyword trigger thread reply direct message dm allow users roles typing reaction messenger answering bot memory profile context read platform history older messages",
+      },
+    ],
+  },
+  {
+    id: MEMBERS_ID,
+    title: "Members",
+    group: "Administration",
+    icon: Users,
+    items: [
+      {
+        id: MEMBERS_ID,
+        title: "Members",
+        keywords:
+          "local accounts users invite invitation link access roles admin suspend restore transfer ownership",
       },
     ],
   },
@@ -595,10 +598,11 @@ export function SettingsDialog({
   // Keep a direct link while the directory loads, but never offer management
   // to a member or keep it open after an admin loses access.
   const showMembers =
-    people === null
-      ? place?.section === MEMBERS_ID
-      : people.accounts.can_invite;
-  const denied = !showMembers && place?.section === MEMBERS_ID;
+    people !== null &&
+    people.accounts.can_invite &&
+    people.accounts.me.role !== "member";
+  const waiting = place?.section === MEMBERS_ID && people === null;
+  const denied = place?.section === MEMBERS_ID && !waiting && !showMembers;
   useEffect(() => {
     if (denied && currentRoute().settings === route) {
       navigate("settings", LIST, "replace");
@@ -809,7 +813,7 @@ export function SettingsDialog({
       case MEMBERS_ID:
         // The phone list keeps the last page mounted behind it. Leaving
         // Members must also dismiss its sheet and discard any one-use link.
-        return place?.section === MEMBERS_ID ? (
+        return place?.section === MEMBERS_ID && showMembers ? (
           <MembersPage api={people} notice={peopleNotice} />
         ) : null;
       case "integrations":
@@ -910,7 +914,13 @@ export function SettingsDialog({
         </Tooltip>
       )}
       {/* Gone at once when closed, so it never names a page after that. */}
-      {visible ? (
+      {visible && waiting ? (
+        <DialogContent>
+          <DialogTitle>Settings</DialogTitle>
+          <DialogDescription>Checking access…</DialogDescription>
+          {peopleNotice}
+        </DialogContent>
+      ) : visible ? (
         <SettingsShell
           sections={sections}
           place={denied ? null : place}

@@ -402,16 +402,42 @@ impl Auth {
     ) -> Result<Credentials, Fault> {
         let from = from.into();
         self.admit(from.ip).await?;
-        self.redeem_admitted(token, kind, from).await
+        let hash = decode(token).ok_or(Fault::Unauthorized)?;
+        self.redeem_admitted(&hash, kind, from).await
+    }
+
+    /// The control transaction holds the invitation and the new account's
+    /// route. Neither is visible in this workspace; there is no intermediate
+    /// pairing token that could admit another device.
+    pub(crate) async fn first_device(
+        conn: &mut sqlx::PgConnection,
+        route: &[u8],
+        Contact { ip, client }: Contact,
+    ) -> Result<Credentials, Fault> {
+        let mut key = secret()?;
+        key[..ROUTE_BYTES].copy_from_slice(route);
+        let id = sqlx::query_scalar(
+            "INSERT INTO croffle.devices (kind, key_hash, last_ip, client) \
+             VALUES ('device', $1, CAST($2::text AS inet), $3) RETURNING id",
+        )
+        .bind(digest(&key).as_slice())
+        .bind(ip.to_canonical().to_string())
+        .bind(client.map(|client| client.to_string()))
+        .fetch_one(conn)
+        .await?;
+        Ok(Credentials {
+            id,
+            key: hex::encode(key),
+            kind: Kind::Device,
+        })
     }
 
     pub(crate) async fn redeem_admitted(
         &self,
-        token: &str,
+        hash: &[u8; 32],
         kind: Kind,
         Contact { ip, client }: Contact,
     ) -> Result<Credentials, Fault> {
-        let hash = decode(token).ok_or(Fault::Unauthorized)?;
         // A suspended account must not reveal whether a token is valid or
         // spend it. Device keys, in contrast, are checked before suspension.
         let key = self.credential().await.map_err(|fault| match fault {
@@ -440,7 +466,7 @@ impl Auth {
         .await?;
         let id = match (id, kind) {
             (Some(id), _) => id,
-            (None, Kind::Node) => self.redeem_linked(&hash, &digest(&key), ip).await?,
+            (None, Kind::Node) => self.redeem_linked(hash, &digest(&key), ip).await?,
             (None, Kind::Device) => return Err(Fault::Unauthorized),
         };
         Ok(Credentials {

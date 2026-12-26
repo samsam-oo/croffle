@@ -314,8 +314,10 @@ prints a summary of the gates that passed. Gates, in order:
   cover the page's side against a stand-in for the app: a link redeemed once,
   consent when a key is stored, and the return to the app's setup. No gate runs
   the setup page with the app. By hand on iPhone, Mac, and Windows, with a throwaway
-  link that is never put into a report: pasting the full pairing link pairs
-  in one step; the address alone opens a paired server, and otherwise asks for
+  link that is never put into a report: pasting an ordinary device link pairs
+  in one step; a [member invitation](#shared-room-checks) opens the profile
+  form on the engine's page without asking for the link again; the address
+  alone opens a paired server, and otherwise asks for
   the full one on the same screen; a used link, "Disconnect", and a revoked
   device lead back there with the origin alone in the field; a second link for
   a paired server asks first, and declining keeps the pairing; and no token is
@@ -988,17 +990,37 @@ data. Report the device, Android version and which steps actually ran.
 ### Shared room checks
 
 For [ADR 0159](adr/0159-independent-accounts.md),
-[ADR 0163](adr/0163-local-accounts-and-friends.md) and
-[ADR 0167](adr/0167-friends-and-asking-a-shared-bot.md) (proposed), distinguish
+[ADR 0163](adr/0163-local-accounts-and-friends.md),
+[ADR 0167](adr/0167-friends-and-asking-a-shared-bot.md) and
+[ADR 0180](adr/0180-member-invitations-in-settings.md) (proposed), distinguish
 protocol and storage checks from judgments about the model. Use synthetic
 identities, isolated PostgreSQL databases, loopback transport and fake AI
 output. Report which scenarios were actually exercised:
 
 - Upgrade an installation with devices, private history and a shared room.
-  Check that the first owner keeps them. Invite a second user on the same
-  engine, using a separate browser profile. Check single use and expiry,
-  restart, role limits, ownership transfer without data transfer, and
-  suspension and resumption with paired devices and open sockets.
+  Check that the first owner keeps them. Check restart, ownership transfer
+  without data transfer, and suspension and resumption with paired devices
+  and open sockets.
+- Check **Settings → Administration → Members**, search and the direct
+  `/settings/members` link as owner, admin and ordinary member. Only the
+  first two can see the page or issue a link. Check the API independently.
+  Nobody can invite from Friends. Issue a link without entering names.
+- Open it in a separate browser profile. Check that issue and the initial
+  `422` create no account or device. Correct an invalid profile and a
+  taken username on the same link. Check that only the recipient's final
+  choices are stored, exactly one device joins a new member account, and
+  replay fails. Check the fragment is removed before the form appears,
+  cancellation keeps a prior pairing and the native address flow stays
+  on the page for profile entry. Keep secrets out of captures and logs.
+- Exercise the [invitation contract](security.md#member-invitations):
+  expiry while filling in the form, loss of inviter authority, simultaneous
+  claims, the last of 16 places and shared pairing rate limits. Try a
+  member link as a node, and profile fields on ordinary device and node
+  links. None of these attempts may spend a valid link for another use.
+- Interrupt setup before and after the first device is written but before
+  the account appears in the directory. Check that retries cannot inherit
+  a previous device and that a lost response after success does not allow
+  a second redemption.
 - Use matching bot, device and session numbers in two workspaces. Check
   private reads, event replay, files, approvals and actions on both sides,
   then change the pairing and check that nothing from the old account
@@ -1038,8 +1060,9 @@ output. Report which scenarios were actually exercised:
 - Close with work outstanding. Check local behavior offline, host closure
   on reconnection, no new answers and the distinction between closing a
   room and erasing history.
-- In the [first-view review](#first-view-review), distinguish an invite
-  from pairing, the whole audience from the bot addressed, a private brief
+- In the [first-view review](#first-view-review), distinguish joining as a
+  new member from adding one's own device or joining an independent room,
+  the whole audience from the bot addressed, a private brief
   from the generated post and a one-time answer from a standing rule.
 
 These are review targets, not a claim of coverage. Loopback does not verify

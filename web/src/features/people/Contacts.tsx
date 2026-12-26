@@ -1,10 +1,4 @@
-import {
-  ChevronLeft,
-  ChevronRight,
-  Link2,
-  Search,
-  UserPlus,
-} from "lucide-react";
+import { ChevronLeft, ChevronRight, Search, UserPlus } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { Button, Input } from "../../ui";
@@ -29,12 +23,10 @@ const titles = {
   home: "Friends",
   profile: "Edit profile",
   request: "Add friend",
-  invite: "Invite by link",
   outgoing: "Sent requests",
   blocked: "Blocked",
 };
-type Page = keyof typeof titles | { contact: string; sharing: boolean };
-type Destination = Page | "directInvite";
+type Destination = keyof typeof titles | { contact: string; sharing: boolean };
 type Show = (page: Destination) => void;
 
 function ContactRow({
@@ -193,9 +185,7 @@ function Directory({
                 ? "Try another name or use Add friend to send a request."
                 : incoming.length > 0
                   ? "Accept a request above to start chatting."
-                  : api.accounts.can_invite
-                    ? "Use Add friend for an existing @username, or invite someone new."
-                    : "Choose Add friend to send a request by @username."}
+                  : "Choose Add friend to send a request by @username."}
             </p>
             {key ? (
               <Button
@@ -205,16 +195,6 @@ function Directory({
                 }}
               >
                 Clear search
-              </Button>
-            ) : incoming.length === 0 && api.accounts.can_invite ? (
-              <Button
-                variant="ghost"
-                className="text-foreground"
-                onClick={() => {
-                  show("directInvite");
-                }}
-              >
-                <Link2 aria-hidden="true" className="size-4" /> Invite by link
               </Button>
             ) : null}
           </div>
@@ -250,7 +230,7 @@ function Detail({
   bots,
   onPair,
 }: Pick<Props, "api" | "bots" | "onPair"> & {
-  readonly page: Exclude<Page, "home">;
+  readonly page: Exclude<Destination, "home">;
   readonly show: Show;
 }) {
   // A write can finish after Back has already opened another page.
@@ -279,36 +259,7 @@ function Detail({
     );
   }
   if (typeof page === "string") {
-    if (page === "invite" && !api.accounts.can_invite)
-      return <p role="alert">Only owners and admins can invite new members.</p>;
-    return (
-      <>
-        <AccountForm
-          mode={page}
-          api={api}
-          onPair={onPair}
-          done={home}
-          offerRequest={page === "invite"}
-        />
-        {page === "request" && api.accounts.can_invite ? (
-          <div className="mt-4 flex flex-col items-start gap-2">
-            <p className="font-medium">New to this server?</p>
-            <p className="text-sm text-muted-foreground">
-              Create a separate account for them first.
-            </p>
-            <Button
-              variant="secondary"
-              disabled={api.busy}
-              onClick={() => {
-                show("invite");
-              }}
-            >
-              <Link2 aria-hidden="true" className="size-4" /> Invite by link
-            </Button>
-          </div>
-        ) : null}
-      </>
-    );
+    return <AccountForm mode={page} api={api} onPair={onPair} done={home} />;
   }
   const contact = api.contacts.find(({ id }) => id === page.contact);
   if (!contact) return <p>This contact is no longer available.</p>;
@@ -350,38 +301,32 @@ export function Contacts({
   const [destination, show] = useState<Destination>(() =>
     contact === null ? "home" : { contact, sharing: false },
   );
-  const page = destination === "directInvite" ? "invite" : destination;
   const [query, setQuery] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
-  const sharing = typeof page === "object" && page.sharing;
+  const sharing = typeof destination === "object" && destination.sharing;
   const title =
-    typeof page === "string"
-      ? titles[page]
+    typeof destination === "string"
+      ? titles[destination]
       : sharing
         ? "Share my bots"
         : "Contact";
   useLayoutEffect(() => {
     heading.current?.focus();
-  }, [page]);
+  }, [destination]);
   return (
     <div key={title} className="flex min-w-0 flex-col gap-4">
       <header className="flex min-h-12 items-center gap-2">
-        {page === "home" ? (
+        {destination === "home" ? (
           navigation
         ) : (
           <Button
             variant="ghost"
             size="icon"
-            aria-label={
-              sharing
-                ? "Back to contact"
-                : destination === "invite"
-                  ? "Back to Add friend"
-                  : "Back to Friends"
-            }
+            aria-label={sharing ? "Back to contact" : "Back to Friends"}
             onClick={() => {
-              if (sharing) show({ contact: page.contact, sharing: false });
-              else show(destination === "invite" ? "request" : "home");
+              if (sharing)
+                show({ contact: destination.contact, sharing: false });
+              else show("home");
             }}
           >
             <ChevronLeft aria-hidden="true" className="size-5" />
@@ -397,7 +342,7 @@ export function Contacts({
         >
           {title}
         </h2>
-        {page === "home" ? (
+        {destination === "home" ? (
           <Button
             size="sm"
             className="
@@ -414,10 +359,16 @@ export function Contacts({
         ) : null}
       </header>
       {notices}
-      {page === "home" ? (
+      {destination === "home" ? (
         <Directory api={api} show={show} query={query} setQuery={setQuery} />
       ) : (
-        <Detail page={page} show={show} api={api} bots={bots} onPair={onPair} />
+        <Detail
+          page={destination}
+          show={show}
+          api={api}
+          bots={bots}
+          onPair={onPair}
+        />
       )}
     </div>
   );

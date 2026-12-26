@@ -212,7 +212,8 @@ export function usePeople(
                 if (action.op === "suspend") await refresh();
                 else if (action.op === "update")
                   await Promise.all([users.refresh(), rooms.refresh()]);
-                else if (action.op !== "pair") await users.refresh();
+                else if (action.op === "role" || action.op === "transfer")
+                  await users.refresh();
                 return reply;
               },
               (reason) => directoryProblem(reason, action),
