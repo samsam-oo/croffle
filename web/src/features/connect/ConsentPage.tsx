@@ -110,8 +110,18 @@ export function ConsentPage({
   };
 
   return (
-    <main className="flex min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-12">
-      <div className="m-auto flex w-full pairing-width flex-col gap-6">
+    <main
+      className="
+        flex min-h-0 min-w-0 flex-1 overflow-y-auto edge-top edge-right
+        edge-bottom edge-left px-6 py-12
+      "
+    >
+      <div
+        className="
+          m-auto flex w-full pairing-width flex-col gap-6
+          motion-safe:animate-rise-in
+        "
+      >
         <CroffleMark />
         <h1
           ref={heading}

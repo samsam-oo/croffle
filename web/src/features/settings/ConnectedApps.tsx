@@ -11,21 +11,18 @@ import {
 import {
   Badge,
   Button,
-  Checkbox,
-  Input,
   SettingsGroup,
   SettingsRow,
   SettingsSection,
   Textarea,
+  useSettingsTarget,
 } from "../../ui";
 import { displayLabels } from "../labels";
+import { APP_INBOX_ID, botPanelHref, CONNECTED_APPS_ID } from "./botPanels";
 import * as api from "./connect";
 import { Announcer, Confirm } from "./McpPage";
 import { Problem } from "./Problem";
-
-/** The DOM IDs Settings search jumps to. */
-export const CONNECTED_APPS_ID = "connected-apps";
-export const APP_SHARING_ID = "app-sharing";
+import { ScopeChecks } from "./ScopeChecks";
 
 /** Texts longer than this many characters start out cut. */
 const LONG_TEXT = 600;
@@ -60,9 +57,9 @@ function failureText(code: string): string {
   }
 }
 
-function lengthProblem(value: string, max: number): string | null {
-  return api.bytes(value.trim()) > max
-    ? `Use a shorter text, up to ${String(max)} bytes.`
+function lengthProblem(value: string): string | null {
+  return api.bytes(value.trim()) > api.MAX_TEXT_BYTES
+    ? `Use a shorter text, up to ${String(api.MAX_TEXT_BYTES)} bytes.`
     : null;
 }
 
@@ -122,7 +119,6 @@ function TextField({
   help,
   value,
   problem,
-  multiline = false,
   readOnly,
   onChange,
 }: {
@@ -130,43 +126,31 @@ function TextField({
   readonly help?: string | undefined;
   readonly value: string;
   readonly problem: string | null;
-  readonly multiline?: boolean | undefined;
   /** Read-only, not disabled, while it is sent: the focus stays put. */
   readonly readOnly: boolean;
   readonly onChange: (value: string) => void;
 }) {
   const id = useId();
   const noteId = useId();
-  const field = {
-    id,
-    value,
-    readOnly,
-    autoComplete: "off",
-    "aria-invalid": problem !== null,
-    "aria-describedby":
-      problem === null && help === undefined ? undefined : noteId,
-  };
   return (
     <div className="flex flex-col gap-1">
       <label htmlFor={id} className="text-sm font-medium text-foreground">
         {label}
       </label>
-      {multiline ? (
-        <Textarea
-          {...field}
-          rows={3}
-          onChange={(event) => {
-            onChange(event.target.value);
-          }}
-        />
-      ) : (
-        <Input
-          {...field}
-          onChange={(event) => {
-            onChange(event.target.value);
-          }}
-        />
-      )}
+      <Textarea
+        id={id}
+        value={value}
+        readOnly={readOnly}
+        autoComplete="off"
+        aria-invalid={problem !== null}
+        aria-describedby={
+          problem === null && help === undefined ? undefined : noteId
+        }
+        rows={3}
+        onChange={(event) => {
+          onChange(event.target.value);
+        }}
+      />
       {problem !== null ? (
         <p
           key="problem"
@@ -214,8 +198,6 @@ function TextForm({
   label,
   help,
   submit,
-  max,
-  multiline,
   change,
   request,
   done,
@@ -225,9 +207,6 @@ function TextForm({
   readonly label: string;
   readonly help?: string | undefined;
   readonly submit: string;
-  /** The longest text, in UTF-8 bytes. */
-  readonly max: number;
-  readonly multiline?: boolean | undefined;
   readonly change: Change;
   readonly request: (text: string) => api.ConnectChange;
   readonly done: string;
@@ -237,7 +216,7 @@ function TextForm({
   const [value, setValue] = useState("");
   const { busy, problem, run } = useRun(change);
   const text = value.trim();
-  const tooLong = lengthProblem(value, max);
+  const tooLong = lengthProblem(value);
   return (
     <form
       noValidate
@@ -257,7 +236,6 @@ function TextForm({
         help={help}
         value={value}
         problem={tooLong}
-        multiline={multiline}
         readOnly={busy}
         onChange={setValue}
       />
@@ -339,7 +317,18 @@ function GrantRow({
     grant.lastUsedMs === null
       ? "Not used yet"
       : `Last used ${when.format(grant.lastUsedMs)}`;
-  const on = `${String(current.length)} of ${String(grant.allowedScopes.length)} permissions on`;
+  // Whether it can chat and gets private information shows without opening
+  // the row. An app allowed less under the same permission before has it off
+  // until turned on.
+  const mayChat = grant.allowedScopes.includes(api.CHAT);
+  let chat = "Chat not allowed";
+  if (current.includes(api.CHAT)) chat = "Chat on, full access";
+  else if (mayChat) chat = "Chat off";
+  const knowledge = !grant.allowedScopes.includes(api.KNOWLEDGE)
+    ? ""
+    : current.includes(api.KNOWLEDGE)
+      ? " · knowledge search on"
+      : " · knowledge search off";
 
   const close = () => {
     setOpen(false);
@@ -347,16 +336,21 @@ function GrantRow({
     opener.current?.focus();
   };
 
-  const allow = (scope: string, allowed: boolean) => {
-    const next = grant.allowedScopes.filter((entry) =>
-      entry === scope ? allowed : current.includes(entry),
-    );
+  const allow = (next: string[]) => {
     newest.current += 1;
     const mine = newest.current;
+    const turnsOn = (scope: string) =>
+      next.includes(scope) && !current.includes(scope);
     setWanted(next);
     setRefused(null);
     void change(
-      { op: "permissions", id: grant.id, scopes: next },
+      {
+        op: "permissions",
+        id: grant.id,
+        scopes: next,
+        ...(turnsOn(api.KNOWLEDGE) ? { enable_knowledge: true } : {}),
+        ...(turnsOn(api.CHAT) ? { enable_chat: true } : {}),
+      },
       "Permissions saved.",
     ).then((failure) => {
       if (mine !== newest.current) return;
@@ -369,7 +363,7 @@ function GrantRow({
     <li>
       <SettingsRow
         label={name}
-        description={`${used} · ${on}`}
+        description={`${chat} · ${used}${knowledge}`}
         control={
           <Button
             ref={opener}
@@ -389,47 +383,46 @@ function GrantRow({
       />
       {open ? (
         <Panel id={panelId} label={`Settings of ${name}`} onClose={close}>
-          <div
-            role="group"
-            aria-label={`Permissions of ${name}`}
-            className="flex flex-col items-start"
-          >
-            {grant.allowedScopes.map((scope) => (
-              <Checkbox
-                key={scope}
-                label={api.scopeLabels[scope] ?? scope}
-                checked={current.includes(scope)}
-                onCheckedChange={(checked) => {
-                  allow(scope, checked);
-                }}
+          {mayChat ? null : (
+            <p className="text-sm text-foreground">
+              To allow chat, reconnect the app.
+            </p>
+          )}
+          {grant.allowedScopes.length === 0 ? null : (
+            <div
+              role="group"
+              aria-label={`Permissions of ${name}`}
+              className="flex flex-col items-start"
+            >
+              <ScopeChecks
+                scopes={grant.allowedScopes}
+                allowed={current}
+                onChange={allow}
               />
-            ))}
-          </div>
+            </div>
+          )}
           <p className="text-xs text-muted-foreground">
-            It can always read the profile below. To allow more than you did
-            when connecting, or to choose another bot, connect the app again.
+            The app can always read the bot&apos;s name. Reconnect it to add
+            permissions or change bots.
           </p>
           <Problem>{refused}</Problem>
           {grant.scopes.includes("messages:read") ? (
             <TextForm
               label={`Message to ${name}`}
-              help="The app sees it the next time it checks its messages."
+              help="The app sees it when it next checks its messages."
               submit="Send message"
-              max={api.MAX_TEXT_BYTES}
-              multiline
               change={change}
               request={(text) => ({ op: "send", grant_id: grant.id, text })}
               done="Message sent."
             />
           ) : (
             <p className="text-sm text-muted-foreground">
-              You cannot write to this app: it is not allowed to read the
-              messages you send it.
+              This app is not allowed to read messages from you.
             </p>
           )}
           {leaving ? (
             <Confirm
-              question={`Disconnect ${name}? It loses access at once, and its messages here are deleted.`}
+              question={`Disconnect ${name}? Its items in the app inbox are deleted. Its chat stays under Chats.`}
               confirm="Disconnect"
               keep="Keep"
               destructive
@@ -466,12 +459,15 @@ function GrantRow({
   );
 }
 
-/** What an item is, before the name of its app. */
+/**
+ * What an item is, before the name of its app. Questions and answers are from
+ * before apps could chat with the bot; newer ones are in that chat.
+ */
 const KINDS: Readonly<Record<string, string>> = {
   message: "Message from",
   reply: "Reply from",
-  question: "Question from",
-  answer: "Bot's answer to",
+  question: "Earlier question from",
+  answer: "Bot's earlier answer to",
   information: "Information from",
   task: "Task request from",
   outgoing: "You to",
@@ -496,9 +492,9 @@ function StatusBadge({ item }: { readonly item: api.Item }) {
 
 /**
  * One message, question, task request, or piece of information of an app,
- * or an answer to it. Nothing here acts by itself: the owner replies,
- * dismisses it, or keeps a piece of information as a shared note. A reply is
- * offered only while the app is allowed to read it.
+ * or an answer to it. Nothing here acts by itself: the owner replies or
+ * dismisses it. A reply is offered only while the app is allowed to read it,
+ * and never to information, which is only there to be read.
  */
 function ItemRow({
   item,
@@ -524,8 +520,9 @@ function ItemRow({
   const pending = item.status === "pending";
   const task = item.kind === "task";
   const information = item.kind === "information";
-  const readable = scopes.includes(task ? "tasks:read" : "messages:read");
-  const expanded = open && pending && (information || readable);
+  const replyable =
+    !information && scopes.includes(task ? "tasks:read" : "messages:read");
+  const expanded = open && pending && replyable;
 
   const close = () => {
     setOpen(false);
@@ -561,14 +558,14 @@ function ItemRow({
           </p>
         )}
         <LongText text={item.text} full={expanded} />
-        {pending && !information && !readable ? (
+        {pending && !information && !replyable ? (
           <p className="text-sm text-muted-foreground">
             You cannot reply: this app is not allowed to read your answer.
           </p>
         ) : null}
         {pending ? (
           <div className="flex flex-wrap gap-2">
-            {information || readable ? (
+            {replyable ? (
               <Button
                 ref={opener}
                 variant="secondary"
@@ -581,7 +578,7 @@ function ItemRow({
                   setOpen(!expanded);
                 }}
               >
-                {information ? "Save as note" : "Reply"}
+                Reply
               </Button>
             ) : null}
             <Button
@@ -604,246 +601,16 @@ function ItemRow({
         <Problem>{problem}</Problem>
       </div>
       {expanded ? (
-        <Panel
-          id={panelId}
-          label={information ? "Save as note" : "Reply"}
-          onClose={close}
-        >
-          {information ? (
-            <TextForm
-              label="Note title"
-              help="Every connected app that may search notes can read this text."
-              submit="Share note"
-              max={api.MAX_TITLE_BYTES}
-              change={change}
-              request={(title) => ({ op: "publish", id: item.id, title })}
-              done="Shared as a note."
-              onDone={handled}
-              onCancel={close}
-            />
-          ) : (
-            <TextForm
-              label={task ? `Result for ${app}` : `Reply to ${app}`}
-              submit={task ? "Send result" : "Send reply"}
-              max={api.MAX_TEXT_BYTES}
-              multiline
-              change={change}
-              request={(text) => ({ op: "reply", id: item.id, text })}
-              done={task ? "Result sent." : "Reply sent."}
-              onDone={handled}
-              onCancel={close}
-            />
-          )}
-        </Panel>
-      ) : null}
-    </li>
-  );
-}
-
-/** The name, description, and capabilities every connected app may read. */
-function ProfileForm({
-  profile,
-  change,
-  onClose,
-}: {
-  readonly profile: api.Profile;
-  readonly change: Change;
-  readonly onClose: () => void;
-}) {
-  const [name, setName] = useState(profile.name);
-  const [description, setDescription] = useState(profile.description);
-  const [lines, setLines] = useState(profile.capabilities.join("\n"));
-  const { busy, problem, run } = useRun(change);
-  const capabilities = lines
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "");
-  const nameProblem = lengthProblem(name, api.MAX_NAME_BYTES);
-  const descriptionProblem = lengthProblem(
-    description,
-    api.MAX_DESCRIPTION_BYTES,
-  );
-  let linesProblem: string | null = null;
-  if (capabilities.length > api.MAX_CAPABILITIES) {
-    linesProblem = `List up to ${String(api.MAX_CAPABILITIES)} capabilities.`;
-  } else if (
-    capabilities.some((line) => api.bytes(line) > api.MAX_CAPABILITY_BYTES)
-  ) {
-    linesProblem = `Use shorter lines, up to ${String(api.MAX_CAPABILITY_BYTES)} bytes each.`;
-  }
-  const blocked =
-    busy ||
-    name.trim() === "" ||
-    nameProblem !== null ||
-    descriptionProblem !== null ||
-    linesProblem !== null;
-  return (
-    <form
-      noValidate
-      aria-busy={busy}
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (blocked) return;
-        run(
-          {
-            op: "profile",
-            name: name.trim(),
-            description: description.trim(),
-            capabilities,
-          },
-          "Profile saved.",
-          onClose,
-        );
-      }}
-      className="flex flex-col gap-3"
-    >
-      <TextField
-        label="Name"
-        value={name}
-        problem={nameProblem}
-        readOnly={busy}
-        onChange={setName}
-      />
-      <TextField
-        label="Description"
-        help="What the bot is for. Leave out anything private."
-        value={description}
-        problem={descriptionProblem}
-        multiline
-        readOnly={busy}
-        onChange={setDescription}
-      />
-      <TextField
-        label="Capabilities"
-        help="What apps may ask it about, one per line."
-        value={lines}
-        problem={linesProblem}
-        multiline
-        readOnly={busy}
-        onChange={setLines}
-      />
-      <Problem>{problem}</Problem>
-      <FormButtons
-        submit="Save profile"
-        disabled={blocked}
-        onCancel={onClose}
-      />
-    </form>
-  );
-}
-
-function NoteForm({
-  change,
-  onClose,
-}: {
-  readonly change: Change;
-  readonly onClose: () => void;
-}) {
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const { busy, problem, run } = useRun(change);
-  const titleProblem = lengthProblem(title, api.MAX_TITLE_BYTES);
-  const bodyProblem = lengthProblem(body, api.MAX_TEXT_BYTES);
-  const blocked =
-    busy ||
-    title.trim() === "" ||
-    body.trim() === "" ||
-    titleProblem !== null ||
-    bodyProblem !== null;
-  return (
-    <form
-      noValidate
-      aria-busy={busy}
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (blocked) return;
-        run(
-          { op: "share", title: title.trim(), body: body.trim() },
-          "Note shared.",
-          onClose,
-        );
-      }}
-      className="flex flex-col gap-3"
-    >
-      <TextField
-        label="Title"
-        value={title}
-        problem={titleProblem}
-        readOnly={busy}
-        onChange={setTitle}
-      />
-      <TextField
-        label="Note"
-        help="Leave out passwords, keys, and anything private."
-        value={body}
-        problem={bodyProblem}
-        multiline
-        readOnly={busy}
-        onChange={setBody}
-      />
-      <Problem>{problem}</Problem>
-      <FormButtons submit="Share note" disabled={blocked} onCancel={onClose} />
-    </form>
-  );
-}
-
-/** One shared note; removing it asks first, as its text is deleted. */
-function NoteRow({
-  note,
-  change,
-  onGone,
-}: {
-  readonly note: api.Note;
-  readonly change: Change;
-  /** Called once it is removed, for the focus the row held. */
-  readonly onGone: () => void;
-}) {
-  const panelId = useId();
-  const opener = useRef<HTMLButtonElement>(null);
-  const [removing, setRemoving] = useState(false);
-  const { busy, problem, run } = useRun(change);
-  const close = () => {
-    setRemoving(false);
-    opener.current?.focus();
-  };
-  return (
-    <li>
-      <SettingsRow
-        label={note.title}
-        control={
-          <Button
-            ref={opener}
-            size="sm"
-            variant="ghost"
-            aria-label={`Remove ${note.title}`}
-            aria-expanded={removing}
-            aria-controls={removing ? panelId : undefined}
-            onClick={() => {
-              if (removing) close();
-              else setRemoving(true);
-            }}
-          >
-            Remove
-          </Button>
-        }
-      />
-      <div className="flex flex-col items-start gap-2 px-3 pb-2">
-        <LongText text={note.body} />
-      </div>
-      {removing ? (
-        <Panel id={panelId} label={`Remove ${note.title}`} onClose={close}>
-          <Confirm
-            question={`Remove ${note.title}? Its text is deleted, and connected apps can no longer find it.`}
-            confirm="Remove note"
-            keep="Keep"
-            destructive
-            busy={busy}
-            onConfirm={() => {
-              run({ op: "unshare", id: note.id }, "Note removed.", onGone);
-            }}
-            onKeep={close}
+        <Panel id={panelId} label="Reply" onClose={close}>
+          <TextForm
+            label={task ? `Result for ${app}` : `Reply to ${app}`}
+            submit={task ? "Send result" : "Send reply"}
+            change={change}
+            request={(text) => ({ op: "reply", id: item.id, text })}
+            done={task ? "Result sent." : "Reply sent."}
+            onDone={handled}
+            onCancel={close}
           />
-          <Problem>{problem}</Problem>
         </Panel>
       ) : null}
     </li>
@@ -853,11 +620,13 @@ function NoteRow({
 /**
  * On a bot's settings page: the apps connected to this bot over the engine's
  * MCP server. It shows the one URL an app is given (the bot is chosen when
- * signing in there), each connected app with its permissions, what the apps
- * sent, and the profile and notes they may read. Loaded when shown and on
- * "Refresh"; every change answers with the new state. Requests run one after
- * another, so an older answer never replaces a newer one. Mount it anew for
- * another bot. Nothing shows on an engine without connected apps.
+ * signing in there), each connected app with its permissions, and what the
+ * apps sent. What an app says to the bot is in their chat, not here. Loaded
+ * when shown and on "Refresh"; every change answers with the new state.
+ * Requests run one after another, so an older answer never replaces a newer
+ * one. Mount it anew for another bot. Nothing shows on an engine without
+ * connected apps, nor an inbox without one, unless a link or search opened
+ * that part: then its place says why it is not there.
  */
 export function ConnectedApps({
   engineKey,
@@ -871,14 +640,10 @@ export function ConnectedApps({
   const [failure, setFailure] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [copy, setCopy] = useState<"idle" | "copied" | "refused">("idle");
-  const [editing, setEditing] = useState<"profile" | "note" | null>(null);
   /** The newest request; the next one waits for it. It never rejects. */
   const queue = useRef<Promise<string | null>>(Promise.resolve(null));
   const refresh = useRef<HTMLButtonElement>(null);
-  const editProfile = useRef<HTMLButtonElement>(null);
-  const addNote = useRef<HTMLButtonElement>(null);
-  const profileId = useId();
-  const noteId = useId();
+  const targetId = useSettingsTarget()?.id;
 
   /** Resolves to the error code of a failed request, else to null. */
   const send = useCallback(
@@ -910,18 +675,39 @@ export function ConnectedApps({
   };
   const change: Change = async (request, done) => {
     const code = await send(request, done);
+    if (code === "invalid" && request.op === "permissions") {
+      // This page was out of date: show what is really allowed.
+      setFailure(await send({ op: "get" }, null));
+      return "These permissions were out of date, so nothing was saved. Check them and try again.";
+    }
     return code === null ? null : failureText(code);
   };
 
   if (state === null) {
-    return failure === "not_found" ? null : (
+    const inboxOpened = targetId === APP_INBOX_ID;
+    if (failure === "not_found") {
+      return !inboxOpened && targetId !== CONNECTED_APPS_ID ? null : (
+        <SettingsSection id={targetId} title="Connected apps">
+          <SettingsGroup>
+            <SettingsRow
+              label="Connected apps are not available on this engine."
+              control={null}
+            />
+          </SettingsGroup>
+        </SettingsSection>
+      );
+    }
+    return (
       <SettingsSection
         id={CONNECTED_APPS_ID}
+        href={botPanelHref(botId, CONNECTED_APPS_ID)}
         title="Connected apps"
         busy={failure === null}
       >
         <SettingsGroup>
           <SettingsRow
+            // While it loads, the inbox itself may still come.
+            id={failure !== null && inboxOpened ? APP_INBOX_ID : undefined}
             label={
               failure === null ? (
                 "Loading connected apps…"
@@ -947,27 +733,20 @@ export function ConnectedApps({
     );
   }
 
-  const { url, profile, grants, notes, items } = state;
+  const { url, grants, items } = state;
   const names = displayLabels(grants, ({ clientName }) => clientName);
   const scopesOf = new Map(grants.map((grant) => [grant.id, grant.scopes]));
   const texts = new Map(items.map((item) => [item.id, item.text]));
   // Browsers offer the clipboard only on HTTPS or localhost.
   const canCopy = window.isSecureContext && "clipboard" in navigator;
-  const closeProfile = () => {
-    setEditing(null);
-    editProfile.current?.focus();
-  };
-  const closeNote = () => {
-    setEditing(null);
-    addNote.current?.focus();
-  };
 
   return (
     <>
       <SettingsSection
         id={CONNECTED_APPS_ID}
+        href={botPanelHref(botId, CONNECTED_APPS_ID)}
         title="Connected apps"
-        description="Add this URL to an app that supports MCP, such as Claude or ChatGPT. The app opens croffle in your browser, where you choose the bot it may use and what it may do. The URL is the same for every bot. Apps never see your chats, memory, or documents."
+        description="Add this URL to an app that supports MCP, such as Claude or ChatGPT, then choose the bot and permissions in your browser. The app's chat is under Chats, titled “MCP · app name”."
       >
         <SettingsGroup>
           <SettingsRow
@@ -1057,14 +836,23 @@ export function ConnectedApps({
         )}
         <Announcer note={note} />
       </SettingsSection>
-      {grants.length === 0 ? null : (
+      {grants.length === 0 && targetId !== APP_INBOX_ID ? null : (
         <SettingsSection
+          id={APP_INBOX_ID}
+          href={botPanelHref(botId, APP_INBOX_ID)}
           title="App inbox"
-          description="What connected apps sent to this bot, newest first. Nothing here is acted on by itself: the bot does not see it, and you decide what happens."
+          description="Messages, information, and task requests for you to review. The bot does not see them in its chats."
         >
           <SettingsGroup>
             {items.length === 0 ? (
-              <SettingsRow label="Nothing yet." control={null} />
+              <SettingsRow
+                label={
+                  grants.length === 0
+                    ? "Nothing here while no app is connected to this bot."
+                    : "Nothing yet."
+                }
+                control={null}
+              />
             ) : (
               <ul aria-label="App inbox" className="flex flex-col gap-2">
                 {items.map((item) => (
@@ -1086,100 +874,6 @@ export function ConnectedApps({
           </SettingsGroup>
         </SettingsSection>
       )}
-      <SettingsSection
-        id={APP_SHARING_ID}
-        title="Shared with apps"
-        description="Every connected app can read the profile. Notes are found only by apps allowed to search them, and are used when such an app asks this bot a question."
-      >
-        <SettingsGroup>
-          <SettingsRow
-            label={`Profile: ${profile.name}`}
-            description={
-              <>
-                <span className="wrap-break-word">
-                  {profile.description === ""
-                    ? "No description yet."
-                    : profile.description}
-                </span>
-                {profile.capabilities.length === 0 ? null : (
-                  <span className="block wrap-break-word">
-                    {`Capabilities: ${profile.capabilities.join(", ")}`}
-                  </span>
-                )}
-              </>
-            }
-            control={
-              <Button
-                ref={editProfile}
-                size="sm"
-                variant="secondary"
-                aria-label="Edit profile"
-                aria-expanded={editing === "profile"}
-                aria-controls={editing === "profile" ? profileId : undefined}
-                onClick={() => {
-                  if (editing === "profile") closeProfile();
-                  else setEditing("profile");
-                }}
-              >
-                Edit
-              </Button>
-            }
-          />
-          {editing === "profile" ? (
-            <Panel id={profileId} label="Edit profile" onClose={closeProfile}>
-              <ProfileForm
-                profile={profile}
-                change={change}
-                onClose={closeProfile}
-              />
-            </Panel>
-          ) : null}
-          <SettingsRow
-            label="Shared notes"
-            description={
-              notes.length === 0
-                ? "No notes shared."
-                : `${String(notes.length)} ${notes.length === 1 ? "note" : "notes"} shared`
-            }
-            control={
-              <Button
-                ref={addNote}
-                size="sm"
-                variant="secondary"
-                aria-expanded={editing === "note"}
-                aria-controls={editing === "note" ? noteId : undefined}
-                onClick={() => {
-                  if (editing === "note") closeNote();
-                  else setEditing("note");
-                }}
-              >
-                Add note
-              </Button>
-            }
-          />
-          {editing === "note" ? (
-            <Panel id={noteId} label="Add note" onClose={closeNote}>
-              <NoteForm change={change} onClose={closeNote} />
-            </Panel>
-          ) : null}
-        </SettingsGroup>
-        {notes.length === 0 ? null : (
-          <SettingsGroup>
-            <ul aria-label="Shared notes" className="flex flex-col">
-              {notes.map((entry) => (
-                <NoteRow
-                  key={entry.id}
-                  note={entry}
-                  change={change}
-                  onGone={() => {
-                    addNote.current?.focus();
-                  }}
-                />
-              ))}
-            </ul>
-          </SettingsGroup>
-        )}
-      </SettingsSection>
     </>
   );
 }

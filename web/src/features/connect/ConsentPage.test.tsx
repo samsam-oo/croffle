@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { openOptions, pickOption } from "../../test/select";
 import { ConsentPage } from "./ConsentPage";
 
 /** Not real credentials; only prove what each request carries. */
@@ -67,9 +68,9 @@ function open() {
   return { user: userEvent.setup(), onLeave, onClose };
 }
 
+const CHAT = "Chat with the bot, with full access";
 const allow = () => screen.findByRole("button", { name: "Allow access" });
-const botField = () =>
-  screen.getByRole("combobox", { name: "Bot it may reach" });
+const botField = () => screen.getByRole("combobox", { name: "Bot to connect" });
 
 describe("ConsentPage", () => {
   it("allows only the bot and permissions the owner picked, once", async () => {
@@ -88,7 +89,9 @@ describe("ConsentPage", () => {
     expect(botField()).toHaveFocus();
     expect(server.answers).toEqual([]);
 
-    await user.selectOptions(botField(), "Inbox");
+    await pickOption(user, botField(), "Inbox");
+    expect(botField().textContent).toBe("Inbox");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     await user.click(
       screen.getByRole("checkbox", { name: "Read the messages you send it" }),
     );
@@ -106,6 +109,88 @@ describe("ConsentPage", () => {
       },
     ]);
     expect(onLeave).toHaveBeenCalledExactlyOnceWith(RETURN);
+  });
+
+  it("leaves full chat off until the owner turns it on, saying what it gives", async () => {
+    server.inspect = [
+      200,
+      { ...APP, scopes: ["messages:read", "questions:ask", "tasks:read"] },
+    ];
+    server.answer = [503, { error: "unavailable" }];
+    const { user } = open();
+    const button = await allow();
+    const [first] = screen.getAllByRole("checkbox");
+    const chat = screen.getByRole("checkbox", { name: CHAT });
+    expect(chat).toBe(first);
+    expect(chat).not.toBeChecked();
+    expect(chat).toHaveAccessibleDescription(
+      /Auto runs actions without asking.*Private data may reach the app/u,
+    );
+    expect(screen.getByText(/^Chat is off/u)).toBeInTheDocument();
+    expect(screen.getByText(/reconnect the app/u)).toBeInTheDocument();
+    await pickOption(user, botField(), "Inbox");
+    await user.click(button);
+    await screen.findByRole("alert");
+
+    server.answer = [200, { redirect_uri: RETURN }];
+    await user.click(chat);
+    expect(screen.queryByText(/^Chat is off/u)).not.toBeInTheDocument();
+    await user.click(button);
+    await screen.findByRole("heading", { name: "Returning to Helper" });
+    const choice = { op: "allow", request: REQUEST, bot_id: 2 };
+    expect(server.answers).toEqual([
+      { ...choice, scopes: ["messages:read", "tasks:read"] },
+      {
+        ...choice,
+        scopes: ["messages:read", "questions:ask", "tasks:read"],
+        enable_chat: true,
+      },
+    ]);
+  });
+
+  it("says that searching knowledge is separate from chat, and lets it be refused", async () => {
+    server.inspect = [
+      200,
+      { ...APP, scopes: ["messages:read", "knowledge:read"] },
+    ];
+    const { user } = open();
+    const button = await allow();
+    const knowledge = screen.getByRole("checkbox", {
+      name: "Search the bot's memory and knowledge documents",
+    });
+    expect(knowledge).toBeChecked();
+    expect(knowledge).toHaveAccessibleDescription(/doesn't limit chat/u);
+    await user.click(knowledge);
+    await pickOption(user, botField(), "Inbox");
+    await user.click(button);
+    await screen.findByRole("heading", { name: "Returning to Helper" });
+    expect(server.answers).toEqual([
+      { op: "allow", request: REQUEST, bot_id: 2, scopes: ["messages:read"] },
+    ]);
+  });
+
+  it("explains no permission an app did not ask for", async () => {
+    open();
+    await allow();
+    expect(
+      screen.queryByText(/Private data may reach|doesn't limit chat/u),
+    ).not.toBeInTheDocument();
+  });
+
+  it("connects an app that asks for nothing, which reads only the bot's name", async () => {
+    server.inspect = [200, { ...APP, scopes: [] }];
+    const { user } = open();
+    const button = await allow();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/^The app can always read the bot's name\./u),
+    ).toBeInTheDocument();
+    await pickOption(user, botField(), "Inbox");
+    await user.click(button);
+    await screen.findByRole("heading", { name: "Returning to Helper" });
+    expect(server.answers).toEqual([
+      { op: "allow", request: REQUEST, bot_id: 2, scopes: [] },
+    ]);
   });
 
   it("denies without a bot and tells the app", async () => {
@@ -182,13 +267,13 @@ describe("ConsentPage", () => {
     ];
     const { user } = open();
     await allow();
-    expect(
-      Array.from(
-        botField().querySelectorAll("option"),
-        (option) => option.textContent,
-      ),
-    ).toEqual(["Choose a bot", "Research (1)", "Research (2)"]);
-    await user.selectOptions(botField(), "Research (2)");
+    const options = await openOptions(user, botField());
+    expect(options.map((option) => option.textContent)).toEqual([
+      "Choose a bot",
+      "Research (1)",
+      "Research (2)",
+    ]);
+    await pickOption(user, botField(), "Research (2)");
     await user.click(await allow());
     await screen.findByRole("heading", { name: "Returning to Helper" });
     expect(server.answers).toEqual([expect.objectContaining({ bot_id: 5 })]);
@@ -211,7 +296,7 @@ describe("ConsentPage", () => {
     server.answer = [503, { error: "unavailable" }];
     const { user, onLeave } = open();
     const button = await allow();
-    await user.selectOptions(botField(), "Inbox");
+    await pickOption(user, botField(), "Inbox");
     await user.click(
       screen.getByRole("checkbox", { name: "Request tasks for you to accept" }),
     );
