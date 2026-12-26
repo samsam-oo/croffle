@@ -3,6 +3,11 @@
 - Status: accepted
 - Date: 2026-12-19
 - Deciders: project owner
+- Superseded in part by:
+  [0107](0107-phone-notifications-without-an-account.md) (proposed,
+  owner-directed), only the last point of the Decision: push goes through
+  a notification gateway without accounts that has nothing to do with
+  OLLO. The channels are unchanged, and so is the text below.
 
 ## Context
 

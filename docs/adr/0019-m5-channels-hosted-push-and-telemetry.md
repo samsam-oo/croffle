@@ -58,6 +58,11 @@
   [0087](0087-typing-shown-in-channels-and-channel-messages-kept-out-of-the-app.md)
   (proposed, owner-directed), only where item 3 has the app show channel
   events: they are still stored, but no longer sent to the app.
+- Superseded in part by:
+  [0107](0107-phone-notifications-without-an-account.md) (proposed,
+  owner-directed): the OLLO login and push of item 6, their routes in item
+  8, and their mock in item 9 are removed, with `CROFFLE_OLLO_URL`. The
+  text below is unchanged.
 
 ## Context
 
