@@ -1,7 +1,9 @@
-//! croffle node command line.
+//! croffle command line.
 //!
-//! - `croffle-node --version` prints the name and version.
-//! - `croffle-node pair` reads one pairing link `<origin>/#pair=<token>`
+//! - `croffle --version` and `croffle node --version` print the name and version.
+//! - `croffle channel` delegates to the AI turn's channel client, including
+//!   its help and exit statuses.
+//! - `croffle node pair` reads one pairing link `<origin>/#pair=<token>`
 //!   (never from arguments, which other users can see, nor from the shell
 //!   history): from a pipe, which must hold exactly that one line, or, when
 //!   stdin is a terminal, from one line typed or pasted at a prompt. It
@@ -9,7 +11,7 @@
 //!   [`croffle_node::paths`] for its default location and
 //!   `CROFFLE_NODE_STATE`). The engine keeps the node pending until it is
 //!   approved in the app.
-//! - `croffle-node run` keeps the outbound engine link up, serving the
+//! - `croffle node run` keeps the outbound engine link up, serving the
 //!   capabilities in `CROFFLE_NODE_SCOPES` (default `shell,files,mcp`, plus
 //!   `screen` on macOS; `none` or an explicit list always wins) that the
 //!   engine granted, inside `CROFFLE_NODE_ROOT`. The root has no default on
@@ -30,9 +32,9 @@
 //!   the start.
 //!   `SIGINT` or `SIGTERM` closes the link, then any open bot browsers, and
 //!   exits with status 0.
-//! - `croffle-node run --computer-use` (macOS only) is `run` with Computer
+//! - `croffle node run --computer-use` (macOS only) is `run` with Computer
 //!   Use through a Cua-signed app: the `CuaDriver.app` beside the real
-//!   `croffle-node` executable, as in croffle's macOS bundle, or, only when
+//!   `croffle` executable, as in croffle's macOS bundle, or, only when
 //!   nothing is there, `/Applications/CuaDriver.app`, which croffle's
 //!   `install-macos.sh` installs. It is checked at start, before the state
 //!   file, and any problem fails the start with the next step instead of
@@ -44,15 +46,14 @@
 //!   private directory of this run, and its own window asks for the macOS
 //!   permissions it lacks. It ignores `CROFFLE_CUA_DRIVER` entirely.
 //!   Elsewhere the flag is refused.
-//! - `croffle-node managed` is not for people, so the usage leaves it out:
+//! - `croffle node managed` is not for people, so the usage leaves it out:
 //!   croffle's desktop app runs its bundled node this way, over private pipes
 //!   and without a state file, serving the capabilities the user chose there
 //!   (see [`croffle_node::managed`], also for its exit statuses).
 //!
-//! Any other invocation prints the usage and exits with status 64; failures
-//! print one line on stderr and exit with status 1. Arguments and
-//! environment values are compared as raw OS strings, so input that is not
-//! valid UTF-8 is rejected instead of panicking.
+//! At the top level and under `node`, `--help` prints usage; invalid commands
+//! print usage on stderr and exit with status 64. Read arguments as OS
+//! strings so invalid UTF-8 can be rejected without panicking.
 
 use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
@@ -66,19 +67,14 @@ use croffle_node::paths::StatePath;
 use croffle_node::shutdown;
 use tokio::sync::watch;
 
-const VERSION_LINE: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"));
+const VERSION_LINE: &str = concat!(env!("CARGO_BIN_NAME"), " ", env!("CARGO_PKG_VERSION"));
+const USAGE: &str = "usage: croffle [--help | --version]
+       croffle node <command>      Pair or run a node
+       croffle channel <command>   Use a linked channel during an AI turn";
 #[cfg(target_os = "macos")]
-const USAGE: &str = concat!(
-    "usage: ",
-    env!("CARGO_PKG_NAME"),
-    " [--version | pair | run [--computer-use]]"
-);
+const NODE_USAGE: &str = "usage: croffle node [--help | --version | pair | run [--computer-use]]";
 #[cfg(not(target_os = "macos"))]
-const USAGE: &str = concat!(
-    "usage: ",
-    env!("CARGO_PKG_NAME"),
-    " [--version | pair | run]"
-);
+const NODE_USAGE: &str = "usage: croffle node [--help | --version | pair | run]";
 
 /// Exit status for invalid command-line usage (BSD `EX_USAGE`).
 const EXIT_USAGE: u8 = 64;
@@ -88,6 +84,7 @@ const SCOPES_ENV: &str = "CROFFLE_NODE_SCOPES";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
+    Help,
     Version,
     Pair,
     /// `run`, with `--computer-use` when `computer_use`.
@@ -98,13 +95,14 @@ enum Command {
     Usage,
 }
 
-/// Parses the arguments after the program name.
+/// Parses the arguments after `croffle node`.
 fn parse<I>(args: I) -> Command
 where
     I: IntoIterator<Item = OsString>,
 {
     let mut args = args.into_iter();
     match (args.next(), args.next(), args.next()) {
+        (Some(first), None, None) if first == "--help" => Command::Help,
         (Some(first), None, None) if first == "--version" => Command::Version,
         (Some(first), None, None) if first == "pair" => Command::Pair,
         (Some(first), None, None) if first == "managed" => Command::Managed,
@@ -118,24 +116,39 @@ where
     }
 }
 
+fn print_line(line: &str) -> ExitCode {
+    match writeln!(std::io::stdout(), "{line}") {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+fn usage(message: &str) -> ExitCode {
+    let _ = writeln!(std::io::stderr(), "{message}");
+    ExitCode::from(EXIT_USAGE)
+}
+
 fn main() -> ExitCode {
-    let result = match parse(std::env::args_os().skip(1)) {
-        Command::Version => {
-            return match writeln!(std::io::stdout(), "{VERSION_LINE}") {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(_) => ExitCode::FAILURE,
-            };
-        }
-        Command::Usage => {
-            // Nothing useful can be done if stderr itself is unwritable.
-            let _ = writeln!(std::io::stderr(), "{USAGE}");
-            return ExitCode::from(EXIT_USAGE);
-        }
+    let mut args = std::env::args_os().skip(1);
+    match args.next().as_deref().and_then(|arg| arg.to_str()) {
+        Some("channel") => croffle_channel::run(args),
+        Some("node") => node(parse(args)),
+        Some("--help") if args.next().is_none() => print_line(USAGE),
+        Some("--version") if args.next().is_none() => print_line(VERSION_LINE),
+        _ => usage(USAGE),
+    }
+}
+
+fn node(command: Command) -> ExitCode {
+    let result = match command {
+        Command::Help => return print_line(NODE_USAGE),
+        Command::Version => return print_line(VERSION_LINE),
+        Command::Usage => return usage(NODE_USAGE),
         Command::Managed => {
             return match managed::run() {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
-                    let _ = writeln!(std::io::stderr(), "croffle-node: {error}");
+                    let _ = writeln!(std::io::stderr(), "croffle node: {error}");
                     ExitCode::from(error.status())
                 }
             };
@@ -146,7 +159,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            let _ = writeln!(std::io::stderr(), "croffle-node: {message}");
+            let _ = writeln!(std::io::stderr(), "croffle node: {message}");
             ExitCode::FAILURE
         }
     }
@@ -230,9 +243,9 @@ fn run(computer_use: bool) -> Result<(), String> {
         Computer::from_env(scopes)
     };
     let config = Config::new(path, &root, scopes, computer).map_err(at(path))?;
-    eprintln!("croffle-node: {}", config.computer());
+    eprintln!("croffle node: {}", config.computer());
     if let Some(summary) = mcp::browser_summary(scopes) {
-        eprintln!("croffle-node: {summary}");
+        eprintln!("croffle node: {summary}");
     }
     let app = config.computer().app();
     runtime()?.block_on(async {
@@ -247,7 +260,7 @@ fn run(computer_use: bool) -> Result<(), String> {
             if let Some(app) = &app
                 && !app.start().await?
             {
-                eprintln!("croffle-node: {NEEDS_PERMISSIONS}");
+                eprintln!("croffle node: {NEEDS_PERMISSIONS}");
             }
             client::run(config, stopped).await
         }
@@ -258,7 +271,7 @@ fn run(computer_use: bool) -> Result<(), String> {
             app.stop().await;
         }
         ended?;
-        eprintln!("croffle-node: stopped");
+        eprintln!("croffle node: stopped");
         Ok::<(), String>(())
     })
 }
@@ -274,6 +287,7 @@ mod tests {
 
     #[test]
     fn accepts_exactly_one_known_command() {
+        assert_eq!(parse(args(&["--help"])), Command::Help);
         assert_eq!(parse(args(&["--version"])), Command::Version);
         assert_eq!(parse(args(&["pair"])), Command::Pair);
         assert_eq!(parse(args(&["managed"])), Command::Managed);
@@ -294,7 +308,7 @@ mod tests {
         for case in [
             &[][..],
             &["-V"],
-            &["--help"],
+            &["--help", "extra"],
             &["version"],
             &["--version=1"],
             &["--version", "--version"],

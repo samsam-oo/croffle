@@ -356,11 +356,17 @@ plain chat text for the bot. During a reply the agent can use:
 shell tools stay off, so the agents normally use the croffle tool; the
 helper offers the same actions as a program for a CLI that can run one.
 
-The helper `croffle` is installed next to `croffle-engine`
-(`/usr/local/bin/croffle` in the image). For each account attempt of a
-reply, the engine creates a `0700` directory `/tmp/croffle-<random>`
-holding the socket `s` and a `bin/croffle` link put first on the CLI's
-`PATH`, and sets `CROFFLE_HELPER_SOCKET`, `CROFFLE_HELPER_TOKEN` (a fresh
+The [standalone `croffle`](../README.md#self-hosted-nodes) also offers
+these `channel` commands, but installing it grants no access to a room.
+The engine uses a **channel-only** helper, `croffle-channel`, beside
+`croffle-engine`. The image exposes that helper as `/usr/local/bin/croffle`,
+not the standalone CLI. It cannot start or pair a node
+(proposed [ADR 0189](adr/0189-one-cli-for-node-and-channel.md)).
+
+For each account attempt of a reply, the engine creates a `0700`
+directory `/tmp/croffle-<random>` holding the socket `s` and a
+`bin/croffle` link to `croffle-channel` put first on the CLI's `PATH`,
+and sets `CROFFLE_HELPER_SOCKET`, `CROFFLE_HELPER_TOKEN` (a fresh
 random 256-bit credential, kept only in engine memory and that CLI's
 environment, never stored or logged), `CROFFLE_HELPER_BOT`, and
 `CROFFLE_HELPER_SESSION`. The credential works only for that bot and
@@ -594,6 +600,11 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   check-backs, and bot work) run at once per workspace.
 
 ### Without Docker
+
+Build both engine binaries with `cargo build -p croffle-engine --bins`.
+Keep `croffle-channel` beside `croffle-engine`. `cargo run` alone can
+start the engine without building the helper, but AI turns that need it
+will fail. Installing the standalone `croffle` is not a substitute.
 
 `cargo run -p croffle-engine` finds `codex` and `claude` through absolute
 `PATH` entries of the engine's own environment; install them yourself

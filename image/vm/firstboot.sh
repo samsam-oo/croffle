@@ -14,9 +14,9 @@
 #     Root only, run once by cloud-init. Copies the bundle from the NoCloud
 #     seed volume (label CIDATA or cidata) into a private directory, verifies
 #     the copy, then installs:
-#       - /usr/local/bin/croffle-node and the unprivileged user croffle-node
+#       - /usr/local/bin/croffle and the unprivileged user croffle-node
 #         (not paired, not started, no service);
-#       - /usr/local/sbin/croffle-node-session, which runs croffle-node as
+#       - /usr/local/sbin/croffle-node-session, which runs croffle node as
 #         that user with a fixed environment, for the operator;
 #       - the Compose bundle in /opt/croffle, a fresh /etc/croffle/engine.env
 #         (0600, random secrets generated on this VM, engine on loopback),
@@ -66,7 +66,7 @@ allowed_path() {
 	case $1 in
 	'' | /* | */ | *//* | .* | */.* | -* | */-*) return 1 ;;
 	*[!A-Za-z0-9._/-]*) return 1 ;;
-	croffle-node | SOURCE | VERSION) return 0 ;;
+	croffle | SOURCE | VERSION) return 0 ;;
 	images/*/* | LICENSES/*/* | source/*/*) return 1 ;;
 	images/*.tar | LICENSES/*.txt | source/*.tar.gz | deploy/*) return 0 ;;
 	esac
@@ -111,7 +111,7 @@ verify() {
 	(cd "$dir" && find . -type f ! -path ./SHA256SUMS -print) | sed 's|^\./||' | LC_ALL=C sort >"$present"
 	cmp -s "$listed" "$present" || fail 'the bundle has files that SHA256SUMS does not list'
 
-	for required in croffle-node SOURCE VERSION deploy/compose.yaml images/engine.tar \
+	for required in croffle SOURCE VERSION deploy/compose.yaml images/engine.tar \
 		images/postgres.tar images/caddy.tar LICENSES/AGPL-3.0-or-later.txt LICENSES/Apache-2.0.txt; do
 		grep -Fqx "$required" "$listed" || fail "required file missing: $required"
 	done
@@ -159,7 +159,7 @@ EOF
 
 install_node() {
 	bundle=$1
-	install -o root -g root -m 0755 "$bundle/croffle-node" /usr/local/bin/croffle-node
+	install -o root -g root -m 0755 "$bundle/croffle" /usr/local/bin/croffle
 	if ! id -u croffle-node >/dev/null 2>&1; then
 		useradd --system --user-group --home-dir "$node_home" --no-create-home \
 			--shell /usr/sbin/nologin croffle-node
@@ -171,7 +171,7 @@ install_node() {
 	done
 	cat >/usr/local/sbin/croffle-node-session <<EOF
 #!/bin/sh
-# Runs croffle-node as the unprivileged croffle-node user with a fixed,
+# Runs croffle node as the unprivileged croffle-node user with a fixed,
 # minimal environment. The operator starts it explicitly:
 #   croffle-node-session pair   (paste the pairing link on stdin)
 #   croffle-node-session run    (foreground; Ctrl-C stops it)
@@ -184,7 +184,7 @@ exec runuser -u croffle-node -- env -i \\
 	CROFFLE_NODE_ROOT=$node_home/work \\
 	CROFFLE_NODE_STATE=$node_home/state/node.state \\
 	CROFFLE_NODE_SCOPES=shell,files \\
-	/usr/local/bin/croffle-node "\$@"
+	/usr/local/bin/croffle node "\$@"
 EOF
 	chmod 0755 /usr/local/sbin/croffle-node-session
 }

@@ -654,8 +654,8 @@ impl Post for Quartz {
         }
         // Fixed wording for the operator; never the input itself.
         eprintln!(
-            "croffle-node: Accessibility is not allowed, so the viewer cannot control \
-             this Mac; allow it for the app that runs croffle-node in System Settings > \
+            "croffle node: Accessibility is not allowed, so the viewer cannot control \
+             this Mac; allow it for the app that runs croffle node in System Settings > \
              Privacy & Security > Accessibility, then take over again"
         );
         Err(io::Error::new(

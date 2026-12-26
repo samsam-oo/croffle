@@ -11,7 +11,7 @@
 #     crates; run it on your own build machine. Requires a clean git tree and
 #     builds from an export of HEAD, so the bundled corresponding source is
 #     exactly what the binaries were built from:
-#       - croffle-node via image/vm/node.Dockerfile;
+#       - croffle via image/vm/node.Dockerfile;
 #       - croffle-engine:local via deploy/engine.Dockerfile;
 #       - every third-party image in deploy/compose.yaml, pulled by the
 #         digest pinned in <file> (one `<image>:<tag>@sha256:<digest>` per
@@ -165,7 +165,7 @@ cmd_artifacts() {
 		-t croffle-engine:local "$ctx"
 	docker build --platform "$platform" -f "$ctx/image/vm/node.Dockerfile" \
 		--output "type=local,dest=$tmp/node" "$ctx"
-	install -m 0755 "$tmp/node/croffle-node" "$out/croffle-node"
+	install -m 0755 "$tmp/node/croffle" "$out/croffle"
 	docker image save --output "$out/images/engine.tar" croffle-engine:local
 
 	while IFS= read -r pin; do
@@ -192,8 +192,9 @@ cmd_artifacts() {
 croffle bundle built from git commit $commit.
 
 croffle-engine (in images/engine.tar) is licensed under AGPL-3.0-or-later
-(LICENSES/AGPL-3.0-or-later.txt). croffle-node and the image definitions are
-licensed under Apache-2.0 (LICENSES/Apache-2.0.txt). The complete
+(LICENSES/AGPL-3.0-or-later.txt). The croffle CLI (croffle-node and
+croffle-channel) and the image definitions are licensed under Apache-2.0
+(LICENSES/Apache-2.0.txt). The complete
 corresponding source of both is source/croffle-$commit.tar.gz in this bundle;
 on the VM it is kept in /opt/croffle/source.
 

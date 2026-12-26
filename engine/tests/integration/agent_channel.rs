@@ -625,7 +625,7 @@ async fn the_agent_posts_reacts_and_reads_through_the_helper() {
     // The helper's directory went with the attempt; its credential no
     // longer works, and it was never kept.
     assert!(!socket_dir(&run).exists(), "helper directory removed");
-    let late = tokio::process::Command::new(env!("CARGO_BIN_EXE_croffle"))
+    let late = tokio::process::Command::new(env!("CARGO_BIN_EXE_croffle-channel"))
         .args(["channel", "say", "slack", "too late"])
         .env_clear()
         .env("CROFFLE_HELPER_SOCKET", &run.socket)
@@ -649,17 +649,18 @@ async fn the_agent_posts_reacts_and_reads_through_the_helper() {
 #[tokio::test]
 async fn denied_malformed_and_user_typed_commands_send_nothing() {
     let setup = Setup::start("claude").await;
-    let node: &[&str] = &["channel", "run", "slack", "ls"];
+    let malformed: &[&str] = &["channel", "run", "slack", "ls"];
+    let node: &[&str] = &["node", "--version"];
     let shell: &[&str] = &["run", "ls"];
     let unlinked: &[&str] = &["channel", "say", "discord", "hello"];
     let unknown: &[&str] = &["channel", "react", "slack", "m99", "eyes"];
     let sensitive: &[&str] = &["channel", "say", "slack", SENSITIVE];
     let after: &[&str] = &["channel", "say", "slack", "after the denial"];
-    setup.plan(&[node, shell, unlinked, unknown, sensitive, after]);
+    setup.plan(&[malformed, node, shell, unlinked, unknown, sensitive, after]);
     let turn = setup.send("tell the room something");
 
     // The helper's grammar has no node actions.
-    for n in [1, 2] {
+    for n in [1, 2, 3] {
         let call = setup.call(n).await;
         assert_eq!((call.exit, call.out.as_str()), (2, ""), "call {n}");
         assert!(
@@ -667,8 +668,8 @@ async fn denied_malformed_and_user_typed_commands_send_nothing() {
             "call {n}"
         );
     }
-    assert_eq!(setup.call(3).await, refused("unavailable"));
-    assert_eq!(setup.call(4).await, refused("invalid"));
+    assert_eq!(setup.call(4).await, refused("unavailable"));
+    assert_eq!(setup.call(5).await, refused("invalid"));
 
     let (approval, room, _) = setup.pending().await;
     assert_eq!(room.as_deref(), Some(ROOM));
@@ -677,8 +678,8 @@ async fn denied_malformed_and_user_typed_commands_send_nothing() {
         setup.chat.decide(setup.other, approval, false).await,
         Ok(None)
     );
-    assert_eq!(setup.call(5).await, refused("forbidden"));
-    assert_eq!(setup.call(6).await, ok("sent\n"));
+    assert_eq!(setup.call(6).await, refused("forbidden"));
+    assert_eq!(setup.call(7).await, ok("sent\n"));
     assert_eq!(ended(turn).await, Ok(None));
     assert_eq!(
         setup.approval(approval).await,

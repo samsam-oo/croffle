@@ -65,8 +65,10 @@ jobs:
               $file = Get-Item "$dir/licenses/croffle-node/$name"
               if (!$file.Length) { throw "Empty notice: $file" }
             }
-            & "$dir/croffle-node.exe" --version
-            if ($LASTEXITCODE -ne 0) { throw "Bundled node failed in $dir" }
+            $version = & "$dir/croffle-node.exe" node --version
+            if ($LASTEXITCODE -ne 0 -or $version -cnotmatch '^croffle [0-9][0-9A-Za-z.+-]*$') {
+              throw "Bundled node failed in $dir"
+            }
           }
 
           $package = New-Item -ItemType Directory "$env:RUNNER_TEMP/package"

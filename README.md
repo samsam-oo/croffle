@@ -23,8 +23,8 @@ light and dark themes, a local Docker Compose stack, and one quality runner.
 Milestone M2 adds the engine core: pairing and device keys, one
 conversation per bot shared by all paired devices over a WebSocket, chat
 through an AI adapter, and approval of risky `/run`, `/write`, and
-`/read` actions. Milestone M3 adds self-hosted nodes: a `croffle-node`
-program you pair and start yourself, per-node scopes, shell, file, and
+`/read` actions. Milestone M3 adds self-hosted nodes: you pair and
+start them yourself with `croffle node`, with per-node scopes, shell, file, and
 Computer Use actions, a screen relay, a checksum-verified installer, and
 a VM image definition. Milestone M4 adds
 the app: the engine serves the web client, which pairs, chats, approves
@@ -142,8 +142,8 @@ zoom) and check what its clicks did; the images go to the AI vendor
 (proposed
 [ADR 0058](docs/adr/0058-ai-screen-observation-through-cua-driver.md);
 not run against a real Cua Driver). For a Mac there is a bundle, one
-folder with a compiled `croffle-node` and the signed Cua Driver app:
-nothing to install, `./croffle-node run --computer-use` turns AI control
+folder with a compiled `croffle` and the signed Cua Driver app:
+nothing to install, `./croffle node run --computer-use` turns AI control
 on, and Cua's own AI cursor shows where the AI acts (proposed
 [ADR 0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md);
 none is published, and it has not been built or run on a real Mac). An
@@ -181,6 +181,7 @@ pnpm install --frozen-lockfile    # web dependencies
 pnpm --dir web exec playwright install --only-shell chromium  # e2e gate
 pnpm quality                      # every gate (bash scripts/quality.sh)
 pnpm --dir web build              # web UI into web/dist
+cargo build -p croffle-engine --bins  # engine and its channel-only helper
 DATABASE_URL='postgres://<USER>:<PASSWORD>@localhost/<DB>' \
   cargo run -p croffle-engine     # 127.0.0.1:3000: the app at /, GET /healthz
 ```
@@ -814,7 +815,7 @@ On iPhone, Mac, and Windows, paste the whole
 link into ["Server address"](#choose-the-server-iphone-and-mac) instead;
 there is no separate field for a token. A node link is refused like
 an invalid or expired one and stays unused, so you can still give it to
-`croffle-node pair` before it expires; likewise `croffle-node pair`
+`croffle node pair` before it expires; likewise `croffle node pair`
 refuses a device link without using it. If the browser already holds a key for
 that address, the app asks
 before replacing it. Before it uses the link, the app checks that it can
@@ -1455,9 +1456,11 @@ cd native
 cargo tauri build --bundles app --config tauri.node.conf.json
 ```
 
-`tauri.node.conf.json` builds `croffle-node` first and puts it into the app
-with its licence notices. Without that option, or with `cargo build` alone,
-the app has no node inside and cannot
+`tauri.node.conf.json` builds `croffle` from the `croffle-node` package
+and bundles it with its licence notices. The app's private copy is named
+`croffle-node` to avoid a conflict with the app itself. The app starts
+that copy with `node managed`, not a program from your `PATH`. Without
+that option, or with `cargo build` alone, the app has no node inside and cannot
 [share the computer](#share-this-computer-from-the-desktop-app). Cargo may
 download crates. The build stops if the notices cannot be made, for example
 with Homebrew's Rust. Without a signing identity the Mac node is signed ad hoc
@@ -1471,6 +1474,7 @@ To run the desktop app from a checkout with a node beside it:
 
 ```sh
 cargo build -p croffle-node -p croffle-native
+cp target/debug/croffle target/debug/croffle-node
 CROFFLE_ENGINE_ORIGIN=http://127.0.0.1:8080 target/debug/croffle-native
 ```
 
@@ -1739,6 +1743,7 @@ For a development run without installing, from the repository root:
 
 ```powershell
 cargo build -p croffle-node -p croffle-native
+Copy-Item target/debug/croffle.exe target/debug/croffle-node.exe
 .\target\debug\croffle-native.exe
 ```
 
@@ -2888,10 +2893,11 @@ remain commands you type. During a reply the agent can call croffle's
 tool with `/say <platform> <text>`, `/react <platform> <message-id>
 <emoji>`, or `/recent <platform>` (up to the last 10 messages from the
 linked room, marked as untrusted data, only in the primary chat that
-received them),
-or run the same through the `croffle channel` helper on its `PATH` (see
-[docs/ai-engines.md](docs/ai-engines.md#channel-tools)). The helper works
-only inside that one reply, with a credential that exists only for it.
+received them). For AI CLIs that can run programs, the engine puts a
+channel-only `croffle` on the turn's `PATH`. Its
+[`croffle channel` commands](docs/ai-engines.md#channel-tools) need the
+same temporary authorization as those in the standalone CLI. Installing
+`croffle` does not let you post outside a turn.
 A reaction works only on a message received from that room. Slack takes
 emoji names, Discord a Unicode or custom `name:id` emoji, and Telegram
 only its own reaction set. Posts go only to the platform's linked room,
@@ -2926,10 +2932,10 @@ server still sees the engine's address.
 On a Mac or Windows computer with the desktop app you can let your bots use
 that computer without a terminal; see
 [Share this computer](#share-this-computer-from-the-desktop-app). The rest of
-this section is about `croffle-node` on its own.
+this section is about running `croffle node` yourself.
 
 A node is a computer the engine may control, as the OS user that runs
-`croffle-node`. Granting `shell` hands that user's rights to every paired
+`croffle node run`. Granting `shell` hands that user's rights to every paired
 device; it is not a sandbox. Read
 [docs/security.md](docs/security.md#m3-nodes) first, and run the node as a
 dedicated, unprivileged user.
@@ -2940,11 +2946,23 @@ croffle checkout you trust (needs Rust; `~/.cargo/bin` must be on
 
 ```sh
 cargo install --locked --path node
+croffle --help
+croffle --version                 # croffle 0.0.0
 ```
 
+**Upgrading?** The `croffle-node` Cargo package now installs `croffle`.
+Use `croffle node` in scripts and services; there is no old command alias.
+Stop the old process and start the new one with the same settings. Keep
+your state file and skip pairing if already paired. `croffle node --help`
+lists node commands; `croffle node --version` prints the same version.
+The other command group, [`croffle channel`](docs/ai-engines.md#channel-tools),
+is for AI turns only. [Operator commands](#pairing-and-operator-commands)
+still use `croffle-engine` (proposed [ADR 0189](docs/adr/0189-one-cli-for-node-and-channel.md)).
+
 Alternatively, `image/install.sh --source <FILE> --sha256 <SHA256>`
-installs a binary you built (`cargo build --release -p croffle-node`)
-after checking its hash; it also takes an `https` URL. Do not pipe a
+installs `croffle` after checking its hash. Build `target/release/croffle`
+with `cargo build --release -p croffle-node` or supply an `https` URL.
+Do not pipe a
 downloaded script into `sh`: the hash protects the binary, not the
 script, so download `install.sh`, read it, then run it.
 
@@ -2965,7 +2983,7 @@ one folder:
 
 ```text
 croffle-node-0.0.0/
-  croffle-node     the compiled node
+  croffle          the compiled CLI
   CuaDriver.app    the official app, unmodified, signed by Cua
   LICENSE          croffle-node's licence
   licenses/        notices for Cua Driver and the Rust code in the node
@@ -2983,9 +3001,9 @@ one-time node link (valid once for 5 minutes) and shows a command for
 Linux, macOS, or Windows that installs and pairs in one go. With
 "Clipboard" (the default) the link is never part of the command: paste
 the command into a terminal without pressing Enter, press "Copy link",
-then press Enter; the command pipes the clipboard into `croffle-node
-pair`. With "Terminal prompt" (SSH or no clipboard tool) the command runs
-`croffle-node pair`, which asks for the link; paste it there. If the app
+then press Enter; the command pipes the clipboard into `croffle node pair`.
+With "Terminal prompt" (SSH or no clipboard tool) the command runs
+`croffle node pair`, which asks for the link; paste it there. If the app
 is open at `localhost` or `127.0.0.1`, the link points there too and
 works only for a node on the same computer: open the app at an address
 the node can reach first.
@@ -2994,10 +3012,10 @@ the node can reach first.
 
 ```sh
 dc exec engine croffle-engine pair node        # one-time link for http://localhost:8080
-croffle-node pair          # paste the link at the prompt; prints the node <ID>
+croffle node pair          # paste the link at the prompt; prints the node <ID>
 ```
 
-On a terminal, `croffle-node pair` asks `Paste the node pairing link from
+On a terminal, `croffle node pair` asks `Paste the node pairing link from
 the app and press Enter:` (the link is shown as you paste it); from a
 pipe it reads one link. On success it prints `paired node <ID> with
 <ORIGIN>; approve it in the app before it can act` and where it saved
@@ -3018,7 +3036,7 @@ overrides that path (absolute, in an existing directory). It refuses
 symlinks (and junctions on Windows), loose permissions, and overwriting
 an existing pairing; to
 pair again, remove the node in the app (or `croffle-engine revoke
-<ID>`), delete the state file, and run `croffle-node pair` with a new
+<ID>`), delete the state file, and run `croffle node pair` with a new
 link.
 
 Approve and run (`CROFFLE_NODE_ROOT` is required: an existing absolute
@@ -3027,7 +3045,7 @@ directory outside the state directory that only you can write):
 ```sh
 dc exec engine croffle-engine grant <ID> shell,files   # or approve in the app; or: none
 mkdir -p -m 700 "$HOME/croffle-work"
-CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle-node run   # foreground; Ctrl-C stops
+CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle node run   # foreground; Ctrl-C stops
 ```
 
 A paired node is pending until a device approves it under "Review" in Settings →
@@ -3047,12 +3065,12 @@ ever offered when listed). In chat, `/run`,
 above); grant `shell` and `screen` only where that is acceptable.
 Plain `http` links are for a trusted LAN only; elsewhere use `https`.
 
-A node is shown by its computer's host name once `croffle-node run` has
+A node is shown by its computer's host name once `croffle node run` has
 connected, and as "Unnamed node" before that. To give it another name, open
 Settings → Connections → Nodes or Devices, open the node's details, and
 type in its name field; Enter saves it, and an empty name goes back to
 the host name. Commands still take the number, as in `/run@2 ls`, which
-the app does not show: `croffle-node pair` prints it, and
+the app does not show: `croffle node pair` prints it, and
 `croffle-engine devices` lists the original workspace's devices and nodes. The
 engine and the node can be updated in either order; until both are, the
 host name does not show.
@@ -3119,7 +3137,7 @@ personal documents included. Hidden files such as `.ssh` and `.env`, `Library`,
 programs are off limits to file actions. A key with an ordinary name, say in
 Downloads, is not. The app has no setting for another folder. To share only a
 smaller one, run
-[`croffle-node` on its own](#self-hosted-nodes) with `CROFFLE_NODE_ROOT`, or
+[`croffle node run`](#self-hosted-nodes) with `CROFFLE_NODE_ROOT`, or
 turn Files off here; neither helps while Shell is on. If your home folder
 cannot be used, the node does not start and "This computer" offers "Try again".
 
@@ -3184,7 +3202,7 @@ stay where they are. The same review comes up if your home folder has changed.
 
 "Disconnect" in the app stops the node and forgets its key here, but both
 entries stay on the engine until you revoke the device. A node you set up with
-`croffle-node` is separate: the app does not see, start, or stop it, and both
+`croffle node pair` is separate: the app does not see, start, or stop it, and both
 can run on one computer. What to watch out for is in
 [docs/security.md](docs/security.md#node-in-the-desktop-app).
 
@@ -3420,20 +3438,20 @@ sends no screenshot by itself; the AI gets one only when it calls
 not yet run on a real Mac). You need macOS 14 or later and the bundle for
 your Mac's processor (see "Mac bundle" above):
 
-1. Unpack it where you like and keep `croffle-node` and `CuaDriver.app`
+1. Unpack it where you like and keep `croffle` and `CuaDriver.app`
    in the same folder. Open Terminal in that folder, in your desktop
-   session (not over SSH). `croffle-node` is not notarized by Apple, so
+   session (not over SSH). `croffle` is not notarized by Apple, so
    macOS may block a copy you downloaded with a browser until you allow
    it in System Settings → Privacy & Security.
 2. The first time only, pair: in "Add node" choose macOS and "Let AI see
    and control this Mac", copy the link, and run
-   `pbpaste | ./croffle-node pair`, or `./croffle-node pair` to paste it
+   `pbpaste | ./croffle node pair`, or `./croffle node pair` to paste it
    at a prompt. If this Mac is already paired, skip this step and stop
    the running node; the bundle uses the same pairing.
 3. Grant the node Screen in the app. The agent's `/nodes capabilities`
    then lists `computer` and `computer_observe`, always together.
 4. Start it:
-   `mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" ./croffle-node run --computer-use`
+   `mkdir -p ~/croffle-work && CROFFLE_NODE_ROOT="$HOME/croffle-work" ./croffle node run --computer-use`
 5. The first time, Cua Driver's own window should ask for Accessibility
    and Screen Recording. Allow both for `CuaDriver` in System Settings →
    Privacy & Security. They belong to Cua Driver, not to your terminal,
@@ -3462,7 +3480,7 @@ not yet run on a real Mac):
    needs macOS 14 or later, Apple's developer tools with Swift (see
    "Build tools" below), and `cargo` on `PATH`. It puts the official,
    signed `CuaDriver.app` in `/Applications` and installs
-   `croffle-node` with `cargo install --locked --force`. When it needs
+   `croffle` with `cargo install --locked --force`. When it needs
    the app, it downloads the pinned driver release from GitHub and checks
    its SHA-256. It pairs nothing, asks for no permission, changes no
    shell profile, and uses no `sudo`. "Add node" in the app does not show
@@ -3476,8 +3494,8 @@ not yet run on a real Mac):
    too, because coordinates come from a screenshot.
 3. Start the node from a terminal in your desktop session (not over
    SSH):
-   `CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle-node run --computer-use`.
-   With no `CuaDriver.app` beside `croffle-node`, it uses only
+   `CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle node run --computer-use`.
+   With no `CuaDriver.app` beside `croffle`, it uses only
    `/Applications/CuaDriver.app` and checks its signature
    (Cua AI, team `YCK386LBJ7`, `com.trycua.driver`) once at start;
    `CROFFLE_CUA_DRIVER` is ignored with `--computer-use`. Without the
@@ -3497,10 +3515,10 @@ not yet run on a real Mac):
 2. Start the node from a terminal in that desktop session with
    `CROFFLE_CUA_DRIVER` set to the driver's absolute path
    (`command -v cua-driver` prints it), for example
-   `CROFFLE_CUA_DRIVER="$HOME/.local/bin/cua-driver" CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle-node run`.
+   `CROFFLE_CUA_DRIVER="$HOME/.local/bin/cua-driver" CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle node run`.
    Keep that file writable only by you: the node runs whatever it
    names. The same still works on a Mac without `--computer-use`.
-3. Check the line `croffle-node run` prints at start: AI control is on
+3. Check the line `croffle node run` prints at start: AI control is on
    (with the driver's path) or off with the reason: Screen not among the
    node's own scopes, `CROFFLE_CUA_DRIVER` unset or empty, a relative
    path or bare name, a missing path or one that is not a file, or a
@@ -3511,8 +3529,8 @@ not yet run on a real Mac):
 
 **If the AI cannot see or act.**
 
-- `croffle-node run --computer-use` stops at start with a message: it
-  names the next step. The `CuaDriver.app` beside `croffle-node` is
+- `croffle node run --computer-use` stops at start with a message: it
+  names the next step. The `CuaDriver.app` beside `croffle` is
   modified, not signed by Cua, or too old: unpack the bundle again. No
   app there or at `/Applications/CuaDriver.app`: keep the bundle's two
   parts together, or run the installer from a checkout. The app in
@@ -3615,7 +3633,7 @@ Anthropic's per-image limit; normal captures are far smaller.
 
 ### Screen on a Mac
 
-On macOS (14 or later) `croffle-node` captures the main display itself
+On macOS (14 or later) `croffle node run` captures the main display itself
 and posts your "Take over" input as mouse and keyboard events; no VNC
 server, port, or password is needed (proposed
 [ADR 0051](docs/adr/0051-built-in-screen-on-macos-nodes.md); not yet
@@ -3635,7 +3653,7 @@ approval stay as they are; the state file is not touched:
    `MACOSX_DEPLOYMENT_TARGET=14.0 cargo install --locked --force --path node`,
    or, for AI control with the driver in `/Applications`,
    `bash node/install-macos.sh`. With the Mac bundle, unpack the new one
-   instead and use its `./croffle-node`; nothing is built (see "AI control
+   instead and use its `./croffle`; nothing is built (see "AI control
    and vision with Cua Driver").
 3. Unset `CROFFLE_VNC_PORT` unless you want your own VNC server (see
    below). If you set `CROFFLE_NODE_SCOPES` yourself, add `screen` to
@@ -3645,7 +3663,7 @@ approval stay as they are; the state file is not touched:
    Connections → Nodes), or run
    `dc exec engine croffle-engine grant <ID> shell,files,screen`.
 5. Start it again, from a terminal in your logged-in desktop session
-   (not over SSH): `CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle-node run`,
+   (not over SSH): `CROFFLE_NODE_ROOT="$HOME/croffle-work" croffle node run`,
    or with `--computer-use` at the end if you use AI control.
 
 **Permissions on first use.** The node asks macOS for nothing at start.
@@ -3653,9 +3671,9 @@ approval stay as they are; the state file is not touched:
 - *Screen Recording*: the first time the app opens the screen, macOS
   asks to allow screen recording, that attempt ends with "The node is
   offline or does not offer its screen.", and the node prints
-  `croffle-node: Screen Recording is not allowed; …`. macOS usually
+  `croffle node: Screen Recording is not allowed; …`. macOS usually
   names the app that started the node (Terminal, iTerm2, …), not
-  `croffle-node`. Allow it in System Settings → Privacy & Security →
+  `croffle`. Allow it in System Settings → Privacy & Security →
   Screen & System Audio Recording (Screen Recording on older versions),
   quit and reopen that app if macOS asks, start the node again, and open
   Screen again.
@@ -3669,9 +3687,9 @@ Both grants cover everything that terminal app runs. Turn them off in
 the same places when you no longer need them.
 
 **Take over versus AI control.** "Take over" is you: your mouse and
-keyboard from the app, posted by `croffle-node` itself. The AI agent and
+keyboard from the app, posted by the node itself. The AI agent and
 `/computer` never use that path; they need Cua Driver
-(`croffle-node run --computer-use` with the app from the Mac bundle or
+(`croffle node run --computer-use` with the app from the Mac bundle or
 `node/install-macos.sh`, or your own `CROFFLE_CUA_DRIVER`), which
 macOS asks to allow separately, and by
 default they act without asking, unless the bot's "Computer use"
@@ -3809,7 +3827,8 @@ Boot a Debian 13 cloud image verified against Debian's signed checksums
 with `seed.iso` attached. On the VM: `sudo croffle-compose exec engine
 croffle-engine pair node http://localhost:8080`, then
 `sudo croffle-node-session pair` (link on stdin), approve, and
-`sudo croffle-node-session run`. The engine listens on loopback only;
+`sudo croffle-node-session run`. This VM wrapper runs `croffle node`
+as the unprivileged node user. The engine listens on loopback only;
 reach it through an SSH tunnel or a trusted LAN address. The bundle ships
 the corresponding source of the AGPL engine. Its engine image is built
 with `INSTALL_CODEX_CLI=0` and `INSTALL_CLAUDE_CLI=0`, so it contains
@@ -3841,9 +3860,11 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 ## License
 
 The engine is licensed under AGPL-3.0-or-later (see [LICENSE](LICENSE)); the
-root license also covers `proto/` and `web/`; no shared code is linked into
-the node, which implements the node wire format independently. The `node/`
-and `image/` directories carry their own Apache-2.0 licenses
+root license also covers `proto/` and `web/`. The node implements the
+node wire format independently and links no root-licensed code. The
+standalone CLI and the engine's channel-only helper share an Apache-2.0
+channel client in `node/channel/`. The `node/` and `image/` directories
+carry their own Apache-2.0 licenses
 ([node/LICENSE](node/LICENSE), [image/LICENSE](image/LICENSE)). Cua Driver
 is a separate MIT program (Copyright (c) 2025 Cua AI, Inc.) that the node
 runs as its own process and never links. On Linux and Windows croffle

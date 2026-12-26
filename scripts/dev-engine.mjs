@@ -34,7 +34,13 @@ const ENGINE = join(process.env.CARGO_TARGET_DIR, 'debug', 'croffle-engine');
 // Sources whose change needs a new engine binary, relative to /src:
 // directories watched recursively, and files watched through their directory
 // so that editors that save by renaming a new file into place are still seen.
-const SOURCE_DIRS = ['engine/src', 'engine/migrations', 'proto/croffle', 'proto/src'];
+const SOURCE_DIRS = [
+  'engine/src',
+  'engine/migrations',
+  'node/channel/src',
+  'proto/croffle',
+  'proto/src',
+];
 const SOURCE_FILE = /\.(rs|sql|proto|md)$/;
 const MANIFESTS = {
   '.': ['Cargo.toml', 'Cargo.lock'],
@@ -42,6 +48,7 @@ const MANIFESTS = {
   proto: ['Cargo.toml', 'build.rs'],
   native: ['Cargo.toml'],
   node: ['Cargo.toml'],
+  'node/channel': ['Cargo.toml'],
 };
 
 const buildEnv = { ...process.env };
@@ -109,7 +116,7 @@ async function shutdown(code) {
 process.on('SIGINT', () => shutdown(130));
 process.on('SIGTERM', () => shutdown(143));
 
-// Builds the engine (ENGINE) and its `croffle` helper incrementally; resolves
+// Builds the engine and its `croffle-channel` helper incrementally; resolves
 // to whether the build succeeded.
 async function build() {
   const child = spawnGroup('cargo', ['build', '--locked', '-p', 'croffle-engine', '--bins'], {

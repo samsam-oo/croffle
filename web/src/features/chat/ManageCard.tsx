@@ -11,7 +11,7 @@ import {
 } from "react";
 
 import type { Engine } from "../connection";
-import { inviteLink, isLoopback } from "../screen/invite";
+import { inviteLink, isLoopback, PAIR_COMMAND } from "../screen/invite";
 import { secretsProblem, type SecretsProblem } from "../settings/channels";
 import { blankSecrets, CopyText, SecretFields } from "../settings/ChannelForms";
 import { ComposioLink } from "../settings/ComposioLink";
@@ -823,8 +823,7 @@ function FollowSteps({
       return token === null ? null : (
         <>
           <Hint>
-            On the computer to add, run croffle-node pair and paste this link.
-            Anyone with it can pair a node, once.
+            {`On the computer to add, run ${PAIR_COMMAND} and paste this link at the prompt. Anyone with it can pair a node, once.`}
           </Hint>
           <CopyText
             label="Pairing link"

@@ -211,7 +211,9 @@ prints a summary of the gates that passed. Gates, in order:
   sponsor checks, and dispatch (since M6 only from the agent's tool
   path; `/say` and `/react` typed by a user are plain chat),
   `agent_channel.rs` the agent's channel tools and the `croffle channel`
-  helper through a real AI turn, risk approval, and the room bound to an
+  helper through a real AI turn (the turn's `croffle` must be the
+  channel-only `croffle-channel`, never the standalone CLI), risk
+  approval, and the room bound to an
   approval across a reconfiguration, and `telemetry.rs` the preference and
   reports against a mock
   collector, including no report before the answer or after an opt-out.
@@ -281,7 +283,11 @@ prints a summary of the gates that passed. Gates, in order:
     tests cannot establish delivery through a browser push service, APNs
     or the separately operated gateway.
 - **Node tests.** Unit tests in `node/src/` and integration tests in
-  `node/tests/` (`cli.rs`, `client.rs`) run in gate 10. They use mock
+  `node/tests/` (`cli.rs`, `client.rs`) run in gate 10. The `croffle-node`
+  package builds `croffle`: check help and version, `croffle node pair`
+  and `croffle node run`, and that `croffle channel` cannot act without
+  a turn ([ADR 0189](adr/0189-one-cli-for-node-and-channel.md), proposed).
+  The tests use mock
   engines, a mock VNC server, and throwaway directories on loopback; the
   Computer Use tests run a fake `cua-driver` executable on Unix only. The
   built-in macOS screen's RFB server, pixel and Zlib encoder, and input
@@ -364,7 +370,7 @@ prints a summary of the gates that passed. Gates, in order:
   and that a node that was started starts again with a new run of the app and a
   stopped one does not
   ([ADR 0149](adr/0149-desktop-node-starts-again-with-the-app.md)).
-  `node/tests/managed.rs` runs the real `croffle-node managed` against a mock
+  `node/tests/managed.rs` runs the real `croffle node managed` against a mock
   engine: only the chosen scopes whatever is granted, unsafe folders, and its
   end with the app; the node's unit tests cover what file actions leave out in
   the home folder. Web tests cover the approval's preselection and, against
@@ -405,8 +411,8 @@ prints a summary of the gates that passed. Gates, in order:
   image scripts have no format or lint gate.
 - **End-to-end demo (gate 15).** `web/e2e/demo.mjs` drives the built app
   in the Playwright Chromium headless shell against the release
-  `croffle-engine` (with the `croffle` helper beside it) and `croffle-node`
-  and `web/dist`. The runner creates a
+  `croffle-engine` (with `croffle-channel` beside it), the standalone
+  `croffle` for the node, and `web/dist`. The runner creates a
   fresh database `croffle_e2e` in the throwaway cluster and runs the
   script with an empty environment (`env -i`) except `PATH`, `LANG`, a
   private `HOME` and `TMPDIR` under a fresh 0700 directory, `DATABASE_URL`,
@@ -427,7 +433,7 @@ prints a summary of the gates that passed. Gates, in order:
   them), copies the
   one-time node link with the dialog's button, checks that an unpaired
   browser refuses it as a device link without spending it, pairs the
-  node with it through `croffle-node pair` on stdin without
+  node with it through `croffle node pair` on stdin without
   `CROFFLE_NODE_STATE` (the state file lands on the default path, mode
   0600 in a 0700 directory), opens Settings → Connections → Nodes from the
   waiting node's badge, approves the node there in its "Review" dialog with every
@@ -645,7 +651,7 @@ prints a summary of the gates that passed. Gates, in order:
   `macos-26-intel` (x86_64) runners. It runs Clippy on the node with its
   macOS code, builds the bundle with `image/package-macos.sh`, and checks
   the unpacked result: its SHA-256, processor type, Cua AI's signature,
-  and `croffle-node --version`. It runs no tests and never starts Cua
+  and `./croffle --version`. It runs no tests and never starts Cua
   Driver, asks for a macOS permission, or uses the screen. Its permission
   is read-only `contents`, it uses no secrets, and it publishes nothing;
   the bundles stay as artifacts for 14 days. It has never run.

@@ -4,11 +4,11 @@
 # Builds the ready-to-run macOS node package on a Mac: a .tar.gz with one top
 # directory, croffle-node-<version>/, that works from wherever it is unpacked,
 # without an installer, Rust, or an app in /Applications:
-#   - croffle-node, the compiled program for this Mac's CPU, macOS 14 or later;
+#   - croffle, the compiled program for this Mac's CPU, macOS 14 or later;
 #   - CuaDriver.app, the official Cua Driver app, byte for byte, with Cua AI's
 #     own signature;
-#   - LICENSE (croffle-node) and licenses/ (its Rust crates, the Rust standard
-#     library, and Cua Driver's LICENSE and THIRD_PARTY_NOTICES.md).
+#   - LICENSE (croffle-node and croffle-channel) and licenses/ (third-party
+#     Rust crates, the Rust standard library, and Cua Driver's notices).
 #
 #   bash image/package-macos.sh <out.tar.gz> [<cua-driver-rs-V-darwin-universal.tar.gz>]
 #
@@ -16,16 +16,14 @@
 # app come from node/install-macos.sh. Pass the official archive if you have
 # it; without it the pinned release is downloaded over HTTPS. Cargo builds the
 # locked dependencies into a private temporary target directory, fetching
-# missing ones. Outside the full repository, this script and, as node/, the
-# unpacked crate of `cargo package -p croffle-node` with install-macos.sh are
-# enough.
+# missing ones. Build from a checkout that includes node/channel.
 #
 # The notices of the Rust standard library come from the active toolchain. If
 # its copy is missing or incomplete, as with Homebrew's Rust, the official one
 # of the same Rust release must be next to this script, at
 # licenses/rust-<release>-COPYRIGHT-library.html.
 #
-# croffle-node is signed ad hoc, not with an Apple Developer ID, and is not
+# croffle is signed ad hoc, not with an Apple Developer ID, and is not
 # notarized. No Cua Driver code is run and no macOS permission or Gatekeeper
 # setting is touched. <out.tar.gz> must not exist yet; it appears atomically,
 # after the package was unpacked again and checked. Exit status: 0 written,
@@ -48,20 +46,20 @@ package_usage() {
 # loads only libraries every Mac has.
 check_node() {
 	local node=$1 archs header minos lib
-	archs=$(xcrun lipo -archs "$node" | awk '{ $1 = $1; print }') || die 'croffle-node is not a Mach-O file'
-	[ "$archs" = "$arch" ] || die "croffle-node is built for '$archs', not $arch"
+	archs=$(xcrun lipo -archs "$node" | awk '{ $1 = $1; print }') || die 'croffle is not a Mach-O file'
+	[ "$archs" = "$arch" ] || die "croffle is built for '$archs', not $arch"
 	header=$(xcrun otool -hv "$node")
-	[[ $header =~ [[:space:]]EXECUTE[[:space:]] ]] || die 'croffle-node is not a Mach-O executable'
+	[[ $header =~ [[:space:]]EXECUTE[[:space:]] ]] || die 'croffle is not a Mach-O executable'
 	minos=$(xcrun otool -l "$node" | awk '$1 == "minos" { print $2 }')
-	[ "$minos" = "$MIN_MACOS" ] || die "croffle-node is built for macOS '$minos', not $MIN_MACOS"
+	[ "$minos" = "$MIN_MACOS" ] || die "croffle is built for macOS '$minos', not $MIN_MACOS"
 	xcrun otool -L "$node" | awk 'NR > 1 { print $1 }' >"$WORK/libraries"
 	while IFS= read -r lib; do
 		case $lib in
 		/usr/lib/* | /System/Library/*) ;;
-		*) die "croffle-node needs $lib, which is not part of macOS" ;;
+		*) die "croffle needs $lib, which is not part of macOS" ;;
 		esac
 	done <"$WORK/libraries"
-	"$CODESIGN" --verify --strict "$node" || die 'the signature of croffle-node is not valid'
+	"$CODESIGN" --verify --strict "$node" || die 'the signature of croffle is not valid'
 }
 
 # True when $1 is the standard library's notice page with the notices of its
@@ -93,17 +91,20 @@ find_rust_notices() {
 		"Then run this script again. Do not use the file of another Rust release."
 }
 
-# Writes the license files of every crate linked into croffle-node to $1.
+# Writes the license files of third-party crates linked into croffle to $1.
 write_crate_licenses() {
 	local out=$1 package license name version dir candidate file
 	cargo tree --locked -p croffle-node --target "$triple" -e normal,no-proc-macro --prefix none \
 		-f '{p}|{l}' >"$WORK/tree" || die 'cargo tree failed'
 	# Cargo marks repeated crates with " (*)".
 	sed 's/ (\*)$//' "$WORK/tree" | sort -u >"$WORK/crates"
-	printf 'croffle-node contains the following Rust crates.\n' >"$out"
+	printf 'croffle-node and croffle-channel are covered by ../LICENSE.\n' >"$out"
+	printf 'croffle contains the following third-party Rust crates.\n' >>"$out"
 	while IFS='|' read -r package license; do
 		read -r name version _ <<<"$package"
-		[ "$name" != croffle-node ] || continue
+		case $name in
+		croffle-node | croffle-channel) continue ;;
+		esac
 		version=${version#v}
 		dir=
 		for candidate in "$cargo_home"/registry/src/*/"$name-$version"; do
@@ -141,7 +142,6 @@ case $given in
 esac
 
 check_build_tools
-# Finds the workspace in the repository, and the crate alone without it.
 cd -- "$repo_root/node"
 rustc_version=$(rustc -vV) || die 'rustc -vV failed'
 triple=$(sed -n 's/^host: //p' <<<"$rustc_version")
@@ -174,16 +174,16 @@ MACOSX_DEPLOYMENT_TARGET=$MIN_MACOS \
 	CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$cargo_home=cargo$sep--remap-path-prefix=$repo_root=croffle$sep--remap-path-prefix=$WORK=build" \
 	cargo build --release --locked -p croffle-node --target "$triple" --target-dir "$WORK/target" ||
 	die 'cargo build failed'
-built=$WORK/target/$triple/release/croffle-node
-version_line=$("$built" --version) || die 'the built croffle-node does not run'
-[[ $version_line =~ ^croffle-node\ [0-9][0-9A-Za-z.+-]*$ ]] || die "unexpected croffle-node version: $version_line"
-top=croffle-node-${version_line#croffle-node }
+built=$WORK/target/$triple/release/croffle
+version_line=$("$built" --version) || die 'the built croffle does not run'
+[[ $version_line =~ ^croffle\ [0-9][0-9A-Za-z.+-]*$ ]] || die "unexpected croffle version: $version_line"
+top=croffle-node-${version_line#croffle }
 
 pkg=$WORK/stage/$top
 mkdir -p "$pkg/licenses/cua-driver"
-cp -- "$built" "$pkg/croffle-node"
-chmod 0755 "$pkg/croffle-node"
-"$CODESIGN" --force --sign - --identifier croffle-node "$pkg/croffle-node" || die 'could not sign croffle-node'
+cp -- "$built" "$pkg/croffle"
+chmod 0755 "$pkg/croffle"
+"$CODESIGN" --force --sign - --identifier croffle-node "$pkg/croffle" || die 'could not sign croffle'
 mv -- "$RELEASE/CuaDriver.app" "$pkg/CuaDriver.app"
 cp -- "$repo_root/node/LICENSE" "$pkg/LICENSE"
 for notice in $NOTICES; do
@@ -192,8 +192,8 @@ done
 cp -- "$RUST_NOTICES" "$pkg/licenses/rust-standard-library.html"
 write_crate_licenses "$pkg/licenses/croffle-node-third-party.txt"
 chmod 0644 "$pkg/LICENSE" "$pkg"/licenses/*.* "$pkg"/licenses/cua-driver/*
-if [[ ${HOME:-} == /?* ]] && grep -Fq -- "$HOME/" "$pkg/croffle-node"; then
-	say "Note: croffle-node contains this account's home directory path, $HOME."
+if [[ ${HOME:-} == /?* ]] && grep -Fq -- "$HOME/" "$pkg/croffle"; then
+	say "Note: croffle contains this account's home directory path, $HOME."
 fi
 
 # No builder account, extended attributes, or AppleDouble files in the
@@ -210,8 +210,8 @@ COPYFILE_DISABLE=1 "$TAR" --format=ustar "${tar_flags[@]}" -C "$WORK/stage" -cf 
 mkdir "$WORK/unpacked"
 "$TAR" -xzf "$STAGE/package.tar.gz" -C "$WORK/unpacked"
 diff -r "$WORK/stage" "$WORK/unpacked" >/dev/null || die 'the unpacked package differs from what was packed'
-check_node "$WORK/unpacked/$top/croffle-node"
-[ "$("$WORK/unpacked/$top/croffle-node" --version)" = "$version_line" ] || die 'the unpacked croffle-node does not run'
+check_node "$WORK/unpacked/$top/croffle"
+[ "$("$WORK/unpacked/$top/croffle" --version)" = "$version_line" ] || die 'the unpacked croffle does not run'
 inspect_app "$WORK/unpacked/$top/CuaDriver.app" || die "the unpacked CuaDriver.app $PROBLEM"
 
 if ! ln -- "$STAGE/package.tar.gz" "$out"; then

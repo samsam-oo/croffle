@@ -20,8 +20,6 @@ use super::{FOLDER, UNSUPPORTED};
 use crate::UNAVAILABLE;
 use crate::keystore::well_formed;
 
-const MODE: &str = "managed";
-
 /// Longer than any line the child writes.
 const MAX_LINE_BYTES: usize = 1024;
 /// More than the child's own limits for one pairing.
@@ -230,7 +228,7 @@ impl Child {
         }
         let mut command = Command::new(program);
         command
-            .arg(MODE)
+            .args(["node", "managed"])
             .current_dir(directory)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

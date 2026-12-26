@@ -19,7 +19,7 @@ path = "src/main.rs"
 # The channel helper a CLI runs during an AI turn (`ai::helper`), installed
 # beside `croffle-engine`.
 [[bin]]
-name = "croffle"
+name = "croffle-channel"
 path = "src/bin/croffle.rs"
 
 [dependencies]
@@ -33,6 +33,7 @@ base64 = "0.22.1"
 # Cron schedules: the calendar search, on wall-clock time in an IANA zone.
 chrono = { version = "0.4.42", default-features = false }
 chrono-tz = { version = "0.10.4", default-features = false }
+croffle-channel = { path = "../node/channel" }
 croffle-proto = { path = "../proto" }
 croner = { version = "5.1.0", default-features = false, features = ["chrono"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }

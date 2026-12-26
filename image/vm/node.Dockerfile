@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # SPDX-License-Identifier: Apache-2.0
 #
-# Builds the croffle-node release binary for the VM bundle with the same Rust
+# Builds the croffle release binary for the VM bundle with the same Rust
 # toolchain and Debian release as deploy/engine.Dockerfile, so the binary
 # links the glibc of Debian 13. Used by `image/build.sh artifacts`, which
 # runs it on an export of one git commit:
@@ -22,7 +22,7 @@ COPY node node
 COPY proto proto
 
 RUN cargo build --locked --release --package croffle-node \
-    && install -D -m 0755 target/release/croffle-node /out/croffle-node
+    && install -D -m 0755 target/release/croffle /out/croffle
 
 FROM scratch
-COPY --from=build /out/croffle-node /croffle-node
+COPY --from=build /out/croffle /croffle

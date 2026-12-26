@@ -1,4 +1,4 @@
-//! Runs `croffle-node managed` as the desktop app does, over pipes, against
+//! Runs `croffle node managed` as the desktop app does, over pipes, against
 //! mock engines on loopback.
 
 use std::path::{Path, PathBuf};
@@ -39,9 +39,9 @@ fn home() -> Home {
 }
 
 fn command(home: &Home) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_croffle-node"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_croffle"));
     command
-        .arg("managed")
+        .args(["node", "managed"])
         .env_clear()
         .env("HOME", home.dir.path())
         .env("USERPROFILE", home.dir.path())
@@ -323,8 +323,8 @@ async fn only_files_are_served_whatever_the_engine_and_environment_say() {
         .env("CROFFLE_NODE_ROOT", home.dir.path())
         .env("CROFFLE_NODE_SCOPES", "shell,files,screen,browser,mcp")
         .env("CROFFLE_NODE_MCP_STDIO", "not JSON")
-        .env("CROFFLE_CUA_DRIVER", env!("CARGO_BIN_EXE_croffle-node"))
-        .env("CROFFLE_AGENT_BROWSER", env!("CARGO_BIN_EXE_croffle-node"))
+        .env("CROFFLE_CUA_DRIVER", env!("CARGO_BIN_EXE_croffle"))
+        .env("CROFFLE_AGENT_BROWSER", env!("CARGO_BIN_EXE_croffle"))
         .env("CROFFLE_BROWSER_PROFILES", home.dir.path())
         .env("CROFFLE_VNC_PORT", "5900");
     let mut node = Node::start(command, &run_line(&origin, &home.root)).await;
@@ -551,7 +551,7 @@ async fn unsafe_folders_are_refused_without_connecting() {
     let hidden = home.dir.path().join(".config").join("croffle");
     std::fs::create_dir_all(&hidden).expect("hidden");
     let missing = home.root.join("missing");
-    let program = Path::new(env!("CARGO_BIN_EXE_croffle-node"));
+    let program = Path::new(env!("CARGO_BIN_EXE_croffle"));
     let canonical = home.dir.path().canonicalize().expect("canonical");
     // The home folder itself, but not by its own path.
     let around = canonical.join("croffle-work").join("..");

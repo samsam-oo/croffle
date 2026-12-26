@@ -4,7 +4,7 @@
  *   DATABASE_URL=postgres://... node web/e2e/demo.mjs
  *
  * Needs: `cargo build --workspace --release` (target/release/croffle-engine
- * and croffle-node), `pnpm --dir web run build` (web/dist), an empty
+ * and croffle), `pnpm --dir web run build` (web/dist), an empty
  * PostgreSQL database in DATABASE_URL that this run may migrate, and the
  * Playwright Chromium headless shell (`pnpm --dir web exec playwright
  * install --only-shell chromium`). `pnpm quality` provides all of this with
@@ -23,7 +23,7 @@
  * origin in them), and copies the one-time
  * node link with the dialog's button; checks that an unpaired browser
  * refuses that link as a device link without spending it; pairs the node
- * with it through `croffle-node pair` on stdin with no state variable set,
+ * with it through `croffle node pair` on stdin with no state variable set,
  * so the state lands on the default path in a 0700 directory as a 0600
  * file; and grants the node from its review in Settings → Nodes, opened
  * straight from the pending badge beside Settings, after which Screen in the
@@ -175,7 +175,7 @@
  * in Settings, opened from the first draft, runs only the chat explorer
  * journey, and ends. With CROFFLE_E2E_ONLY=learning, it runs only the
  * Automatic learning check in Bot settings and ends; that one needs no
- * croffle-node binary.
+ * croffle binary.
  *
  * Everything runs in a private temporary directory that is deleted at the
  * end, also after a failure; every child process gets an empty HOME inside
@@ -266,7 +266,7 @@ const EXE = process.platform === "win32" ? ".exe" : "";
 const PROFILE = process.env.CROFFLE_E2E_PROFILE || "release";
 const BIN_DIR = path.join(REPO, "target", PROFILE);
 const ENGINE_BIN = path.join(BIN_DIR, `croffle-engine${EXE}`);
-const NODE_BIN = path.join(BIN_DIR, `croffle-node${EXE}`);
+const NODE_BIN = path.join(BIN_DIR, `croffle${EXE}`);
 const WEB_ROOT = path.join(REPO, "web/dist");
 
 /** Upper bound for the whole run, including startup and cleanup. */
@@ -6926,8 +6926,8 @@ async function addNodeLink(page, nodes, context, origin, shots) {
   });
   await choose(ai, "Let AI see and control this Mac");
   for (const [way, expected] of [
-    ["Clipboard", "pbpaste | ./croffle-node pair"],
-    ["Terminal prompt", "./croffle-node pair"],
+    ["Clipboard", "pbpaste | ./croffle node pair"],
+    ["Terminal prompt", "./croffle node pair"],
   ]) {
     await choose(method, way);
     check(
@@ -6938,7 +6938,7 @@ async function addNodeLink(page, nodes, context, origin, shots) {
   check(
     (
       await commandText(dialog, "Start the node with AI screen control")
-    ).endsWith(" ./croffle-node run --computer-use"),
+    ).endsWith(" ./croffle node run --computer-use"),
     "Add node (Mac bundle): the start command does not run the bundled node",
   );
   await countIs(
@@ -6963,7 +6963,7 @@ async function addNodeLink(page, nodes, context, origin, shots) {
       );
       for (const command of [install, pairOnly]) {
         check(
-          command.includes("croffle-node pair"),
+          command.includes("croffle node pair"),
           `${stage}: a command does not pair`,
         );
         check(
@@ -6979,7 +6979,7 @@ async function addNodeLink(page, nodes, context, origin, shots) {
       }
       const start = await commandText(dialog, "Start the node");
       check(
-        start.includes("croffle-node run") &&
+        start.includes("croffle node run") &&
           !HEX_KEY.test(start) &&
           !/pair=/i.test(start),
         `${stage}: the start command does not just run the node`,
@@ -7008,7 +7008,7 @@ async function addNodeLink(page, nodes, context, origin, shots) {
   return { dialog, link };
 }
 
-/** Where `croffle-node` keeps its state when CROFFLE_NODE_STATE is unset. */
+/** Where `croffle node` keeps its state when CROFFLE_NODE_STATE is unset. */
 function defaultNodeState() {
   switch (process.platform) {
     case "darwin":
@@ -7029,7 +7029,7 @@ function defaultNodeState() {
 /** The node state is a regular file only its owner can use (on Unix). */
 async function assertPrivateState(file) {
   const state = await fs.lstat(file).catch(() => {
-    throw new Error("croffle-node pair wrote no state on the default path");
+    throw new Error("croffle node pair wrote no state on the default path");
   });
   check(state.isFile(), "the node state is no regular file");
   if (process.platform === "win32") {
@@ -7212,7 +7212,7 @@ async function demo(work) {
 
   // Node: the app issues a one-time link in Add node on Settings → Nodes,
   // an unpaired browser refuses it as a device link without spending it,
-  // and `croffle-node pair` redeems it on stdin with only HOME set, onto
+  // and `croffle node pair` redeems it on stdin with only HOME set, onto
   // the default state path. The badge beside Settings then opens Nodes,
   // where the node is granted.
   await countIs("pending nodes before one paired", pendingBadge(page), 0);
@@ -7247,7 +7247,7 @@ async function demo(work) {
   log("an unpaired browser refused the app's node link");
 
   const nodeState = defaultNodeState();
-  const paired = await run("croffle-node pair", NODE_BIN, ["pair"], {
+  const paired = await run("croffle node pair", NODE_BIN, ["node", "pair"], {
     env: childEnv({}),
     input: `${nodeLink}\n`,
   });
@@ -7262,7 +7262,7 @@ async function demo(work) {
   );
   check(
     paired.includes(`state saved in ${nodeState}`),
-    "croffle-node pair did not report the default state path",
+    "croffle node pair did not report the default state path",
   );
   await assertPrivateState(nodeState);
   log("the node paired with the app's link; its state is private");
@@ -7280,9 +7280,9 @@ async function demo(work) {
   const keep = path.join(nodeRoot, "e2e-keep.txt");
   await fs.writeFile(keep, "kept until an approved removal\n");
   const node = service(
-    "croffle-node",
+    "croffle node run",
     NODE_BIN,
-    ["run"],
+    ["node", "run"],
     childEnv({
       CROFFLE_NODE_ROOT: nodeRoot,
       CROFFLE_NODE_SCOPES: "shell,files,screen",

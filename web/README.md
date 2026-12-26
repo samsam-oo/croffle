@@ -61,6 +61,13 @@ desktop) and `src/features/browser/` (a bot's browser). The floating
 screen opens on its own only from an `ai_screen` event that arrives live,
 never from replayed events or from the text of a tool call.
 
+In **Add node**, choose the computer’s operating system. `croffle node pair`
+reads the one-time link from the clipboard or at a terminal prompt. Copy
+the link separately; never put it in a command. After approval, use the
+`croffle node run` line to start the node. For AI screen control on macOS,
+run `./croffle node pair` and `./croffle node run --computer-use` from the
+expanded bundle beside `CuaDriver.app`. Skip pairing if already paired.
+
 The screenshots the AI itself gets show in the open chat only inside the
 opened tool call that asked for them, or under a line in the approval card
 that is closed at first, whether or not the live screen is open

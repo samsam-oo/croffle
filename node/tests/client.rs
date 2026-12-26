@@ -203,7 +203,7 @@ fn state_file_is_fresh_private_and_checked_on_load() {
         State::check_new(&paths.state),
         Err(
             "this node is already paired; to pair it again, remove the node in the app, delete \
-             the state file, and run `croffle-node pair`"
+             the state file, and run `croffle node pair`"
         )
     );
     let engine = Engine::parse("https://engine.example.com").expect("engine");
@@ -415,9 +415,9 @@ async fn run_offers_mcp_unless_an_explicit_scope_list_leaves_it_out() {
         let paths = paths();
         let (listener, origin) = bind().await;
         save(&paths.state, &origin);
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_croffle-node"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_croffle"));
         command
-            .arg("run")
+            .args(["node", "run"])
             .env_clear()
             .env("CROFFLE_NODE_STATE", &paths.state)
             .env("CROFFLE_NODE_ROOT", &paths.root)
