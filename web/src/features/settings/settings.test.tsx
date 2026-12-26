@@ -16,6 +16,7 @@ import type {
   TreeChange,
 } from "../connection";
 import { RequestError } from "../connection/http";
+import type { PeopleApi, User } from "../people/types";
 import { useTheme } from "../theme/useTheme";
 import {
   closedConfig,
@@ -271,6 +272,7 @@ const revoked: number[] = [];
 
 function Harness({
   revision = 0n,
+  people = null,
   bots = [],
   botId,
   tree,
@@ -281,6 +283,7 @@ function Harness({
   channelsRevision = 0n,
 }: {
   readonly nodes?: readonly NodeInfo[];
+  readonly people?: PeopleApi | null;
   /** Empty until the device's stored key is read. */
   readonly engineKey?: string;
   readonly revision?: bigint;
@@ -300,6 +303,7 @@ function Harness({
       <TelemetryNotice telemetry={telemetry} />
       <SettingsDialog
         telemetry={telemetry}
+        people={people}
         notifications={notifications}
         engineKey={engineKey}
         bots={bots}
@@ -742,6 +746,112 @@ describe("settings", () => {
     expect(choices()).toEqual([{ enabled: false }, { enabled: false }]);
     expect(server.telemetry).toMatchObject({ enabled: false });
     expect(toggle).not.toBeChecked();
+  });
+});
+
+describe("server membership", () => {
+  function directory(role: User["role"]): PeopleApi {
+    const me = {
+      id: "self",
+      username: "river",
+      name: "River",
+      role,
+      avatar: "",
+      status: "",
+      suspended: false,
+    };
+    const guest: User = {
+      ...me,
+      id: "guest",
+      username: "sky",
+      name: "Sky",
+      role: "member",
+    };
+    const admin: User = {
+      ...me,
+      id: "admin",
+      username: "ash",
+      name: "Ash",
+      role: "admin",
+    };
+    return {
+      accounts: {
+        me,
+        members: role === "member" ? [] : [me, guest, admin],
+        can_invite: role !== "member",
+      },
+      contacts: [],
+      busy: false,
+      account: vi.fn<PeopleApi["account"]>().mockResolvedValue({}),
+      social: vi.fn(),
+    };
+  }
+
+  it("opens Other engines from search and leaves the previous Settings page on Back", async () => {
+    const user = userEvent.setup();
+    render(<Harness people={directory("member")} />);
+    const dialog = await openSettings(user, "Devices");
+    expect(
+      within(dialog).queryByRole("button", { name: "Members" }),
+    ).toBeNull();
+    await searchFor(user, dialog, "join room");
+    await user.keyboard("{Enter}");
+    expect(window.location.pathname).toBe("/chats/people/other");
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+    window.history.back();
+    expect(
+      await screen.findByRole("region", { name: "Devices" }),
+    ).toBeVisible();
+  });
+
+  it("drops a pending transfer when the owner's role changes", async () => {
+    const user = userEvent.setup();
+    const owner = directory("owner");
+    const view = render(<Harness people={owner} />);
+    const dialog = await openSettings(user);
+    await searchFor(user, dialog, "transfer ownership");
+    await user.keyboard("{Enter}");
+    expect(window.location.pathname).toBe("/settings/members/items/members");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Manage @sky" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Transfer ownership" }),
+    );
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(
+      screen.getByText(/must already have a paired device/u),
+    ).toBeVisible();
+    view.rerender(<Harness people={directory("admin")} />);
+    expect(
+      screen.queryByRole("button", { name: "Transfer ownership" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Suspend account" }),
+    ).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(
+      within(dialog).queryByRole("button", { name: "Manage @ash" }),
+    ).toBeNull();
+    expect(owner.account).not.toHaveBeenCalled();
+  });
+
+  it("waits for the account on a phone link and returns ordinary members to the list", async () => {
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      matches: false,
+      media,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    window.history.replaceState(null, "", "/settings/members");
+    const view = render(<Harness />);
+    expect(await screen.findByText("Loading members…")).toBeVisible();
+    view.rerender(<Harness people={directory("member")} />);
+    expect(
+      await screen.findByRole("button", { name: "Other engines" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Members" })).toBeNull();
+    expect(window.location.pathname).toBe("/settings");
   });
 });
 

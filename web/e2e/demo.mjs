@@ -33,7 +33,7 @@
  * offering its AI sign-in in Settings under the message field,
  * the first-use usage report question (opted out)
  * and Settings (General shown first with the theme switched from it, the
- * reports switch off, tab notifications off, the paired devices,
+ * reports switch off, tab notifications off, the paired devices, Members,
  * Integrations and the only bot listed directly under Bots; the
  * bot's page, opened from there, keeps its only model as the primary one on
  * Auto, asking for an account when there is none, with no effort, Fast
@@ -2794,6 +2794,8 @@ const SETTINGS_SECTIONS = [
   "Integrations",
   "Nodes",
   "Devices",
+  "Members",
+  "Other engines",
   "Channels",
   "Archived chats",
 ];
@@ -4274,7 +4276,8 @@ async function assertCompactSteps(bot, count, stage) {
  * Escape and Cancel close into the list, which Back then leaves), and the
  * paired devices with this one are shown, nothing revocable until this
  * device's details are opened with Enter, showing the full dates it last
- * connected and paired and its whole address, and closed again; Notifications
+ * connected and paired and its whole address, and closed again; Members
+ * offers an invitation to the owner; Notifications
  * offers alerts in this tab; Helper model is on Automatic, offering the
  * signed-in accounts of `steps` and no model; and Archived chats is empty.
  * Each page, also Devices with those details open, fits and
@@ -7658,6 +7661,9 @@ async function demo(work) {
   log("a second device waited for the screen and then viewed it");
 
   // The rail foot has no Devices shortcut; Settings holds the list.
+  await visible(
+    appControls(page).getByRole("button", { name: "Friends", exact: true }),
+  );
   check(
     (await appControls(page)
       .getByRole("button", { name: "Devices", exact: true })
