@@ -31,6 +31,10 @@
 //!   schedule, or sending work to bots instead shows the exact
 //!   instructions for approval. Bot, history and
 //!   node replies are untrusted.
+//! - `/friends` lists eligible local friends' bots or asks one a question.
+//!   Only a private app turn answering the user may do either. Even on Auto
+//!   an active device must approve the exact question and both identities.
+//!   Only the public reply or offer is returned, never as an instruction.
 //! - `/browser` with a JSON action, the turn's bot's own browser in the
 //!   engine's default browser service, or `/browser@<node-id>`, its own
 //!   browser on that node (see [`browser`]), decided by the policy's
@@ -232,6 +236,7 @@ mod bots;
 mod browser;
 mod channel;
 mod focus;
+mod friends;
 mod history;
 mod images;
 pub(crate) mod manage;
@@ -353,7 +358,7 @@ pub async fn execute(
 ) -> Result<ToolOutput, Fault> {
     if let Some((
         verb @ ("/doc" | "/thread" | "/history" | "/task" | "/schedule" | "/skill" | "/nodes"
-        | "/bots" | "/mcp" | "/discord" | "/slack" | "/webhook" | "/manage"),
+        | "/bots" | "/friends" | "/mcp" | "/discord" | "/slack" | "/webhook" | "/manage"),
         body,
     )) = action.split_once(char::is_whitespace)
     {
@@ -594,6 +599,25 @@ async fn ungated(context: &Context<'_>, action: &str) -> Result<Allowed, Fault> 
     })
 }
 
+/// Connected apps produce user events too. Their sessions stay marked even
+/// after revocation. Group and channel turns cannot act as a private owner.
+async fn private_app(context: &Context<'_>) -> Result<(), Fault> {
+    schedule::interactive(context).await?;
+    let direct: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.sessions WHERE id = $1 \
+         AND bot_id = $2 AND members = '{}' AND NOT channel_only AND NOT connected_app)",
+    )
+    .bind(context.session)
+    .bind(context.bot)
+    .fetch_one(context.pool)
+    .await?;
+    if direct {
+        Ok(())
+    } else {
+        Err(Fault::Forbidden)
+    }
+}
+
 /// Only known operation names may reach the event log. The turn supplies
 /// the identity and scope, never fields supplied by the model.
 async fn structured(
@@ -623,6 +647,7 @@ async fn structured(
         "/task" => &["create", "list", "read", "update", "complete"],
         "/schedule" => &["now", "create", "list", "cancel", "upgrade"],
         "/bots" => &["list", "send", "delegate", "status", "cancel"],
+        "/friends" => &["list", "ask"],
         "/skill" => &["create", "list", "read", "update", "enable", "disable"],
         "/nodes" => &["list", "capabilities"],
         "/mcp" => &["list", "tools", "call"],
@@ -662,27 +687,16 @@ async fn structured(
         .ok_or(Fault::Invalid)?;
     let auth = Auth::new(context.pool.clone());
     auth.check(context.device, Kind::Device).await?;
+    if verb == "/friends" {
+        private_app(context).await?;
+    }
     if verb == "/doc" {
         if let Some(name) = request.get("bot_name") {
-            // Refuse before a proposal can be shown. Automatic turns are
-            // not interactive. Connected apps *do* produce user events, but
-            // their sessions are permanently marked, even after revocation.
             if op != "edit" {
                 return Err(Fault::Invalid);
             }
             crate::chat::bot_name(name.as_str().ok_or(Fault::Invalid)?)?;
-            schedule::interactive(context).await?;
-            let direct: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM croffle.sessions WHERE id = $1 \
-                 AND bot_id = $2 AND members = '{}' AND NOT channel_only AND NOT connected_app)",
-            )
-            .bind(context.session)
-            .bind(context.bot)
-            .fetch_one(context.pool)
-            .await?;
-            if !direct {
-                return Err(Fault::Forbidden);
-            }
+            private_app(context).await?;
         }
         return doc(context, &auth, action, op, request)
             .await
@@ -713,7 +727,7 @@ async fn structured(
         *context
     };
     // These operations log their own outcome against the approval ID.
-    let approval = gated && context.manual();
+    let approval = (gated && context.manual()) || (verb == "/friends" && op == "ask");
     if approval {
         running(context.pool, context).await?;
     } else if verb == "/thread" {
@@ -730,6 +744,7 @@ async fn structured(
         "/skill" => skill::execute(context, op, request).await,
         "/nodes" => nodes::execute(context, op, request).await,
         "/bots" => bots::execute(context, op, request).await,
+        "/friends" => friends::execute(context, focus, &auth, op, request).await,
         // Without its first event nothing ran, and no outcome is recorded.
         "/mcp" => mcp::execute(context, focus, op, request, gated).await?,
         "/discord" | "/slack" | "/webhook" => {

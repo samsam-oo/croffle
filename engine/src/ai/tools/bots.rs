@@ -38,7 +38,7 @@ use crate::chat::handoff;
 use crate::guard;
 
 /// How the agent's `croffle` tool uses `/bots`.
-pub(super) const HELP: &str = "/bots <JSON object> works with the other bots of this engine; \
+pub(super) const HELP: &str = "/bots <JSON object> works with the other bots of this account; \
 never add bot_id or session_id. op is one of: \
 {\"op\":\"list\"} answers {\"bots\":[{\"id\":n,\"name\":s}]}, every other bot; \
 {\"op\":\"send\",\"target\":id,\"text\":\"…\"} queues a one-way message to that bot, after the \

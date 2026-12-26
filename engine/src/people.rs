@@ -26,10 +26,10 @@ use crate::ingress::ClientAddr;
 use crate::{Fault, api, guard};
 
 pub(crate) use policy::label;
-pub(crate) use transport::{chat, exchange};
+pub(crate) use transport::{chat, exchange, post_question};
 
 pub(crate) const AI_TIMEOUT: Duration = Duration::from_secs(90);
-const MAX_TEXT: usize = 4096;
+pub(crate) const MAX_TEXT: usize = 4096;
 const CONFIRM: &str = "Yes, please ask.";
 const CANCEL: &str = "No, thanks.";
 
@@ -62,6 +62,25 @@ struct Message {
     reply_to: Option<String>,
     text: String,
     via_bot: bool,
+}
+
+impl Message {
+    fn question(
+        author: String,
+        target: Option<String>,
+        text: String,
+        via_bot: bool,
+    ) -> Result<Self, Fault> {
+        Ok(Self {
+            id: id()?,
+            author,
+            kind: "message".into(),
+            target,
+            reply_to: None,
+            text,
+            via_bot,
+        })
+    }
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -524,15 +543,7 @@ async fn send(
     } else {
         text
     };
-    let message = Message {
-        id: id()?,
-        author: owner.me,
-        kind: "message".into(),
-        target,
-        reply_to: None,
-        text,
-        via_bot,
-    };
+    let message = Message::question(owner.me, target, text, via_bot)?;
     if via_bot {
         transport::post_delegated(state, room, message, owner.revision, device).await
     } else {

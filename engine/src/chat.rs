@@ -1032,10 +1032,29 @@ impl Chat {
         tokio::pin!(run);
         let deadline = time::sleep(MAX_TURN);
         tokio::pin!(deadline);
-        // The first tick is immediate, so the device is checked before the
-        // adapter is first polled.
-        let mut poll = time::interval(CANCEL_POLL);
-        poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        // Check before polling the adapter at all. Keep later checks in the
+        // select, not in a branch body: loading direct chat context can use
+        // the entire member pool. Those reads must keep making progress
+        // while the check waits for a connection.
+        let check = || async {
+            self.check(running)
+                .await
+                .unwrap_or_else(|fault| Some(End::Failed(fault)))
+        };
+        if let Some(end) = check().await {
+            return end;
+        }
+        let stop = async {
+            let mut poll = time::interval_at(Instant::now() + CANCEL_POLL, CANCEL_POLL);
+            poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            loop {
+                poll.tick().await;
+                if let Some(end) = check().await {
+                    return end;
+                }
+            }
+        };
+        tokio::pin!(stop);
         let mut flush_at: Option<Instant> = None;
         // Each step with the reply offset at which it came.
         let mut steps: VecDeque<(Step, usize)> = VecDeque::new();
@@ -1086,11 +1105,7 @@ impl Chat {
             tokio::select! {
                 biased;
                 () = &mut deadline => return End::Failed(Fault::Unavailable),
-                _ = poll.tick() => match self.check(running).await {
-                    Ok(None) => {}
-                    Ok(Some(end)) => return end,
-                    Err(fault) => return End::Failed(fault),
-                },
+                end = &mut stop => return end,
                 piece = pieces.recv(), if open => {
                     let stored = match piece {
                         None => {
@@ -1166,12 +1181,10 @@ impl Chat {
                 Some((done, answer)) = asks.next(), if !asks.is_empty() => {
                     // A waiting card may notice a stop before the poll above
                     // does; the CLI must not go on with that failure.
-                    if done.is_err() {
-                        match self.check(running).await {
-                            Ok(None) => {}
-                            Ok(Some(end)) => return end,
-                            Err(fault) => return End::Failed(fault),
-                        }
+                    if done.is_err()
+                        && let Some(end) = check().await
+                    {
+                        return end;
                     }
                     if limits.finished(&done) {
                         return End::Failed(self.overrun(running, reply, &limits).await);

@@ -1,0 +1,367 @@
+//! A real private app turn and device approval, two local workspaces and
+//! two fake CLIs. The recipient's normal room worker runs one pass at a time.
+
+use croffle_engine::config::ApprovalMode;
+use croffle_engine::people;
+
+use super::*;
+use crate::accounts::{ACCOUNTS, Device, finish};
+
+const SOCIAL: &str = "/api/social";
+const PEOPLE: &str = "/api/people";
+const LIST: &str = r#"/friends {"op":"list"}"#;
+const BRIEF: &str = "A surprise birthday party. Ask Jisu if she's free tomorrow evening.";
+const PUBLIC: &str = "Is Jisu free tomorrow evening?";
+const RULE: &str = "You may share free times but never reveal my itinerary.";
+
+async fn choose(
+    device: &Device,
+    bot: i64,
+    pool: &PgPool,
+    fakes: &Fakes,
+    prefix: &str,
+    token: &str,
+) {
+    let bearer = format!("Authorization: Bearer {}", device.key);
+    let response = request_with_body(
+        device.addr,
+        "POST",
+        "/api/ai/accounts",
+        &["Content-Type: application/json", &bearer],
+        r#"{"provider":"codex","label":"Main"}"#,
+    )
+    .await;
+    assert_eq!(response.status, 201);
+    let id = serde_json::from_str::<Value>(&response.body).expect("account")["id"]
+        .as_i64()
+        .expect("account ID");
+    let dir: String = sqlx::query_scalar("SELECT dir FROM croffle.ai_accounts WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .expect("profile");
+    fakes.sign_in("codex", &format!("{prefix}{dir}"), token);
+    let settings =
+        json!({"bot_id":bot, "steps":[{"provider":"codex", "account_id":id, "model":""}]});
+    device.post("/api/ai/settings", &settings).await;
+}
+
+async fn share(owner: &Device, peer: &Device, bot: i64, allow: bool, rules: &str) {
+    let grant = json!({"bot_id":bot, "allow_bots":allow, "rules":rules});
+    let change = json!({"op":"share", "user":peer.user, "sharing":[grant]});
+    owner.post(SOCIAL, &change).await;
+}
+
+fn answers(fakes: &Fakes) -> Vec<String> {
+    let name = "tool-codex-alpha";
+    let replies = fakes.lines(name);
+    std::fs::remove_file(fakes.rec().join(name)).expect("consume tool answers");
+    replies
+        .iter()
+        .map(|line| {
+            let reply: Value = serde_json::from_str(line).expect("tool response");
+            reply["result"]["contentItems"][0]["text"]
+                .as_str()
+                .expect("tool text")
+                .to_owned()
+        })
+        .collect()
+}
+
+/// Fail on the first failed turn or socket error, not a later close frame.
+async fn until(client: &mut Client, kind: &str) -> v1::Event {
+    let mut last = String::new();
+    loop {
+        match client.next().await {
+            Payload::Event(event) if event.kind == kind => return event,
+            Payload::Event(event) => {
+                assert!(
+                    !matches!(
+                        event.kind.as_str(),
+                        "ai_failed" | "ai_cancelled" | "assistant" | "approval_requested"
+                    ),
+                    "expected {kind} after {last}, got {event:?}"
+                );
+                last = event.kind;
+            }
+            frame => panic!("expected {kind} after {last}, got {frame:?}"),
+        }
+    }
+}
+
+async fn review(client: &mut Client, session: i64) -> i64 {
+    client.send(send_chat(session, BRIEF)).await;
+    let event = until(client, "approval_requested").await;
+    assert_eq!(event.session_id, session);
+    assert!(event.text.starts_with("Ask @jisu’s shared bot?"));
+    assert!(event.text.contains("From: @mina · \"Scout\""));
+    assert!(event.text.contains("To: @jisu · \"Planner\""));
+    assert!(event.text.contains("Both of you"));
+    assert!(event.text.ends_with(PUBLIC));
+    assert!(!event.text.contains(BRIEF));
+    event.approval_id
+}
+
+fn decide(approval_id: i64, approve: bool) -> Payload {
+    Payload::Decide(v1::Decide {
+        approval_id,
+        approve,
+    })
+}
+
+#[tokio::test]
+async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_returns() {
+    let db = TestDb::create().await;
+    let pool = db.pool().await;
+    db::migrate(&pool).await.expect("migrate");
+    let fakes = Fakes::new();
+    fakes.install();
+    let ai = Ai::new(fakes.home()).with_bins(fakes.codex(), fakes.claude());
+    let state = AppState::with_ai(pool.clone(), ai).with_approval_mode(ApprovalMode::Auto);
+    let server = TestServer::serve(http::router(state.clone()), IngressPolicy::default()).await;
+    let harness = Harness { db, pool, server };
+    let jisu = Device::owner(&harness).await;
+    let profile = |username| json!({"op":"update", "username":username, "name":"Jisu", "avatar":"", "status":""});
+    jisu.post(ACCOUNTS, &profile("jisu")).await;
+    let mina = jisu.invite("mina").await;
+    mina.post(SOCIAL, &json!({"op":"request", "username":"jisu"}))
+        .await;
+    jisu.post(SOCIAL, &json!({"op":"accept", "user":mina.user}))
+        .await;
+    let session = mina.bot("Scout").await["session_id"]
+        .as_i64()
+        .expect("session");
+    jisu.bot("Planner").await;
+    let bot = |owner: &Value, name: &str| {
+        owner
+            .as_array()
+            .expect("bots")
+            .iter()
+            .find(|b| b["name"] == name)
+            .expect("named bot")["id"]
+            .as_i64()
+            .expect("bot ID")
+    };
+    let sender = bot(&mina.get("/api/bots").await, "Scout");
+    let recipient = bot(&jisu.get("/api/bots").await, "Planner");
+    let member = db::connect(
+        harness
+            .db
+            .options()
+            .database(&format!("croffle_user_{}", mina.user)),
+    )
+    .await
+    .expect("sender workspace");
+    let prefix = format!("user-{}/", mina.user);
+    choose(&mina, sender, &member, &fakes, &prefix, TOKEN_A).await;
+    member.close().await;
+    choose(&jisu, recipient, &harness.pool, &fakes, "", TOKEN_B).await;
+    let (mut client, _, _) = Client::connect(mina.addr, &mina.key, 0).await;
+    let target = format!("{}:{recipient}", jisu.user);
+    let ask = format!(
+        "/friends {}",
+        json!({"op":"ask", "target":target, "text":PUBLIC})
+    );
+    fakes.plan("codex", TOKEN_A, "tools");
+    fakes.actions(&[LIST.to_owned(), ask.clone()]);
+
+    // Neither a one-way grant nor an incoming grant for humans only works.
+    share(&jisu, &mina, recipient, true, RULE).await;
+    for reciprocal in [false, true] {
+        if reciprocal {
+            share(&mina, &jisu, sender, false, "Just ask about times.").await;
+            share(&jisu, &mina, recipient, false, RULE).await;
+        }
+        client.send(send_chat(session, BRIEF)).await;
+        until(&mut client, "assistant").await;
+        let replies = answers(&fakes);
+        assert_eq!(
+            serde_json::from_str::<Value>(&replies[0]).expect("list")["bots"],
+            json!([])
+        );
+        assert!(replies[1].contains("forbidden"));
+    }
+    share(&jisu, &mina, recipient, true, RULE).await;
+    let approval = review(&mut client, session).await;
+    assert_eq!(jisu.get(PEOPLE).await["rooms"], json!([]));
+    client.send(decide(approval, false)).await;
+    until(&mut client, "assistant").await;
+    let replies = answers(&fakes);
+    let listed: Value = serde_json::from_str(&replies[0]).expect("list");
+    assert_eq!(
+        listed["bots"],
+        json!([{"name":"Jisu", "username":"jisu", "bot":"Planner", "target":target}])
+    );
+    assert!(replies[1].contains("forbidden"));
+    assert_eq!(jisu.get(PEOPLE).await["rooms"], json!([]));
+
+    // Restoring a withdrawn grant with identical labels cannot resurrect
+    // the approval. Nor can a handle change redirect a pending question.
+    fakes.actions(std::slice::from_ref(&ask));
+    for rename in [false, true] {
+        let approval = review(&mut client, session).await;
+        if rename {
+            jisu.post(ACCOUNTS, &profile("renamed")).await;
+        } else {
+            share(&jisu, &mina, recipient, false, RULE).await;
+            share(&jisu, &mina, recipient, true, RULE).await;
+        }
+        client.send(decide(approval, true)).await;
+        until(&mut client, "assistant").await;
+        assert!(answers(&fakes)[0].contains("conflict"));
+        assert_eq!(jisu.get(PEOPLE).await["rooms"], json!([]));
+    }
+    jisu.post(ACCOUNTS, &profile("jisu")).await;
+
+    // One send even when the model repeats the call. A subsequent turn
+    // uses the same chat, and cannot receive the earlier reply by mistake.
+    fakes.actions(&[ask.clone(), ask]);
+    let reply = json!({"kind":"reply", "text":"After 7 pm."});
+    let offer = json!({"kind":"offer", "language":"en", "draft":"Private draft", "rule":"Private suggestion"});
+    for (index, output) in [&reply, &offer].into_iter().enumerate() {
+        fakes.review(&output.to_string());
+        let approval = review(&mut client, session).await;
+        client.send(decide(approval, true)).await;
+        let sent = until(&mut client, "result").await;
+        assert_eq!(sent.approval_id, approval);
+        people::tick(&state).await.expect("answer shared question");
+        let end = until(&mut client, "assistant").await;
+        assert_eq!(end.session_id, session);
+        let replies = answers(&fakes);
+        let answer: Value = serde_json::from_str(&replies[0]).expect("answer in private turn");
+        if index == 0 {
+            assert_eq!(answer, reply);
+        } else {
+            assert_eq!(answer, json!({"kind":"offer", "text":"Shall I ask?"}));
+        }
+        assert!(replies[1].contains("limited"));
+        let view = mina.get(PEOPLE).await;
+        let rooms = view["rooms"].as_array().expect("shared chats");
+        assert_eq!(rooms.len(), 1);
+        let messages = rooms[0]["room"]["messages"].as_array().expect("timeline");
+        assert_eq!(messages.len(), (index + 1) * 2);
+        let question = &messages[index * 2];
+        assert_eq!(question["author"], mina.user);
+        assert_eq!(question["target"], jisu.user);
+        assert_eq!(question["via_bot"], true);
+        assert_eq!(question["text"], PUBLIC);
+        assert_eq!(messages[index * 2 + 1]["reply_to"], question["id"]);
+        assert!(!view.to_string().contains(BRIEF));
+        assert!(!view.to_string().contains(RULE));
+        assert!(!view.to_string().contains("Private draft"));
+    }
+    let prompt = fakes.record("review-codex-bravo");
+    assert!(prompt.contains(RULE));
+    assert!(!prompt.contains(BRIEF));
+    // Even with a real offer ID, no tool op can accept it for Mina.
+    let view = mina.get(PEOPLE).await;
+    let room = &view["rooms"][0]["room"];
+    let confirm = json!({"op":"confirm", "room":room["id"], "offer":room["messages"][3]["id"]});
+    fakes.actions(&[format!("/friends {confirm}")]);
+    client.send(send_chat(session, "Continue")).await;
+    until(&mut client, "assistant").await;
+    assert!(answers(&fakes)[0].contains("invalid"));
+    people::tick(&state)
+        .await
+        .expect("check for owner requests");
+    assert_eq!(jisu.get(PEOPLE).await["pending"], json!([]));
+    client.close().await;
+    drop(state);
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn only_a_private_user_turn_can_discover_or_ask_friends() {
+    let harness = Harness::start().await;
+    let device = Device::owner(&harness).await;
+    device.bot("First").await;
+    device.bot("Second").await;
+    let bots = device.get("/api/bots").await;
+    let bot = bots[0]["id"].as_i64().expect("first");
+    let other = bots[1]["id"].as_i64().expect("second");
+    let events = Events::new(harness.pool.clone());
+    for cause in [
+        "group",
+        "channel",
+        "connected",
+        "assignment",
+        "report",
+        "bot_message",
+        "scheduled",
+        "check_back",
+    ] {
+        let members = if cause == "group" {
+            vec![bot, other]
+        } else {
+            Vec::new()
+        };
+        let session = sqlx::query_scalar(
+            "INSERT INTO croffle.sessions (bot_id, is_primary, members, channel_only, connected_app) \
+             VALUES ($1, false, $2, $3, $4) RETURNING id",
+        )
+        .bind(bot)
+        .bind(members)
+        .bind(cause == "channel")
+        .bind(cause == "connected")
+        .fetch_one(&harness.pool)
+        .await
+        .expect("session");
+        let event = |kind: &str, text: String| v1::Event {
+            session_id: session,
+            bot_id: bot,
+            kind: kind.to_owned(),
+            text,
+            ..v1::Event::default()
+        };
+        let kind = match cause {
+            "group" | "channel" | "connected" => "user",
+            _ => cause,
+        };
+        let origin = events
+            .append(device.number, event(kind, BRIEF.into()))
+            .await
+            .expect("cause");
+        let turn = events
+            .append(
+                device.number,
+                event("ai_started", origin.cursor.to_string()),
+            )
+            .await
+            .expect("turn")
+            .cursor;
+        sqlx::query(
+            "UPDATE croffle.sessions SET ai_turn = $2, lease = nextval('croffle.session_leases'), \
+             lease_expires = now() + interval '1 hour' WHERE id = $1",
+        )
+        .bind(session)
+        .bind(turn)
+        .execute(&harness.pool)
+        .await
+        .expect("lease");
+        let context = tools::Context {
+            pool: &harness.pool,
+            nodes: &Hub::default(),
+            channels: &Channels::default(),
+            events: &events,
+            session,
+            turn,
+            device: device.number,
+            bot,
+            approval_mode: ApprovalMode::Auto,
+            calls: None,
+        };
+        for action in [
+            LIST,
+            r#"/friends {"op":"ask","target":"someone","text":"When?"}"#,
+        ] {
+            assert!(
+                matches!(
+                    tools::execute(&context, &tools::Focus::default(), action).await,
+                    Err(Fault::Forbidden)
+                ),
+                "{cause}: {action}"
+            );
+        }
+    }
+    harness.finish().await;
+}

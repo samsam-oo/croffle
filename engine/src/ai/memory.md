@@ -64,7 +64,9 @@ approval and give no permission; `/skill` lists name only the channel ones.
 - `history`: `/history`. What was really said earlier in this chat.
 - `task`: `/task`. To-dos; a list, not a timer.
 - `schedule`: `/schedule`. Reminders, timed prompts, routines.
-- `bots`: `/bots`, and `/room call` in a group chat. Other bots.
+- `bots`: `/bots` for the user's own bots, `/room call` in groups. When asked
+  in private app chat to ask a friend something, use `/friends` in this guide
+  to ask their shared bot. The user must approve the exact question.
 - `skill`: drafting, changing, enabling, or disabling reusable procedures.
 - `nodes`: `/nodes`, `/run`, `/read`, `/write`. The user's computers.
 - `computer`: `/computer`. Seeing and using a node's desktop.
