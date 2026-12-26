@@ -121,6 +121,140 @@ fn share(peer: &Device, grants: &[&Value]) -> Value {
 }
 
 #[tokio::test]
+async fn chat_shares_only_the_callers_bot_with_the_confirmed_recipient() {
+    let (harness, _home) = start().await;
+    let alice = Device::owner(&harness).await;
+    let bob = alice.invite("bob").await;
+    let carol = alice.invite("carol").await;
+    friends(&alice, &bob, "bob").await;
+    friends(&bob, &carol, "carol").await;
+    bob.bot("Planner").await;
+    let planner = &bob.get("/api/bots").await[0]["id"];
+    let rule = "Keep the guest list private.";
+    let mut chat = dm(&alice);
+    chat["share"] = Value::Null;
+    bob.deny(SOCIAL, &chat).await;
+    chat["share"] = json!({"users":[alice.user], "rules":rule});
+    bob.deny(SOCIAL, &chat).await;
+    chat["bot_id"] = planner.clone();
+    for users in [
+        json!([alice.user, carol.user]),
+        json!([alice.user, bob.user]),
+        json!([alice.user, alice.user]),
+        json!(["owner"]),
+    ] {
+        chat["share"]["users"] = users;
+        bob.deny(SOCIAL, &chat).await;
+    }
+    chat["share"] = json!({"users":[alice.user], "rules":"가".repeat(1366)});
+    bob.deny(SOCIAL, &chat).await;
+    let before = bob.get(SOCIAL).await;
+    for friend in [&alice, &carol] {
+        assert_eq!(contact(&before, friend)["sharing"], json!([]));
+    }
+    assert_eq!(bob.get(PEOPLE).await["rooms"], json!([]));
+
+    // Alice has no bot, even though this number exists in Bob's workspace.
+    let mut forged = dm(&bob);
+    forged["bot_id"] = planner.clone();
+    forged["share"] = json!({"users":[bob.user], "rules":""});
+    alice.deny(SOCIAL, &forged).await;
+
+    chat["share"]["rules"] = json!(rule);
+    let created = bob.post(SOCIAL, &chat).await;
+    let after = bob.get(SOCIAL).await;
+    assert_eq!(
+        contact(&after, &alice)["sharing"],
+        json!([grant(planner, false, rule)])
+    );
+    assert_eq!(contact(&carol.get(SOCIAL).await, &bob)["bots"], json!([]));
+    let visible = alice.get(SOCIAL).await;
+    assert_eq!(
+        contact(&visible, &bob)["bots"],
+        json!([{"id":planner, "name":"Planner", "allow_bots":false}])
+    );
+    assert!(!visible.to_string().contains(rule));
+    let mut reverse = dm(&bob);
+    reverse["members"][0]["bot_id"] = planner.clone();
+    assert_eq!(alice.post(SOCIAL, &reverse).await, created);
+    let id = &created["room"];
+    let question = send(id, Some(&bob), "When is the party?", false);
+    alice.post(PEOPLE, &question).await;
+    assert_eq!(
+        room(&bob.get(PEOPLE).await, id)["messages"][0]["target"],
+        bob.user
+    );
+    assert!(!alice.get(PEOPLE).await.to_string().contains(rule));
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn group_chat_commits_only_missing_grants_and_only_if_every_bot_can_join() {
+    let (harness, _home) = start().await;
+    let alice = Device::owner(&harness).await;
+    let bob = alice.invite("bob").await;
+    let carol = alice.invite("carol").await;
+    friends(&alice, &bob, "bob").await;
+    friends(&alice, &carol, "carol").await;
+    friends(&bob, &carol, "carol").await;
+    alice.bot("Scout").await;
+    alice.bot("Weather").await;
+    bob.bot("Planner").await;
+    let bots = alice.get("/api/bots").await;
+    let scout = &bots[0]["id"];
+    let weather = grant(&bots[1]["id"], true, "Forecasts only.");
+    let planner = &bob.get("/api/bots").await[0]["id"];
+    let dates = grant(planner, false, "Dates only.");
+    alice.post(SOCIAL, &share(&bob, &[&weather])).await;
+    bob.post(SOCIAL, &share(&alice, &[&dates])).await;
+
+    let mut group = json!({"op":"chat", "bot_id":scout, "title":"Trip", "members":[
+        {"user":bob.user, "bot_id":planner}, {"user":carol.user, "bot_id":null}
+    ], "share":{"users":[bob.user,carol.user], "rules":""}});
+    // Alice's consent cannot grant Bob's bot to Carol, even when IDs coincide.
+    let before = alice.get(SOCIAL).await;
+    alice.deny(SOCIAL, &group).await;
+    assert_eq!(alice.get(SOCIAL).await, before);
+    assert_eq!(
+        contact(&bob.get(SOCIAL).await, &carol)["sharing"],
+        json!([])
+    );
+    assert_eq!(alice.get(PEOPLE).await["rooms"], json!([]));
+
+    bob.post(SOCIAL, &share(&carol, &[&dates])).await;
+    group["share"]["users"] = json!([bob.user]);
+    assert_eq!(alice.write(SOCIAL, &group).await.status, 403);
+    assert_eq!(
+        contact(&alice.get(SOCIAL).await, &bob)["sharing"],
+        json!([weather])
+    );
+    group["share"]["users"] = json!([bob.user, carol.user]);
+    alice.post(SOCIAL, &group).await;
+    let shared = grant(scout, false, "");
+    let after = alice.get(SOCIAL).await;
+    assert_eq!(contact(&after, &bob)["sharing"], json!([shared, weather]));
+    assert_eq!(contact(&after, &carol)["sharing"], json!([shared]));
+
+    // A stale confirmation cannot replace Carol's rules or silently regrant Bob.
+    alice.post(SOCIAL, &share(&bob, &[&weather])).await;
+    group["share"]["rules"] = json!("Trails only.");
+    assert_eq!(alice.write(SOCIAL, &group).await.status, 409);
+    group.as_object_mut().expect("chat").remove("share");
+    alice.deny(SOCIAL, &group).await;
+    group["share"] = json!({"users":[bob.user], "rules":"Trails only."});
+    alice.post(SOCIAL, &group).await;
+    let updated = alice.get(SOCIAL).await;
+    let trails = grant(scout, false, "Trails only.");
+    assert_eq!(contact(&updated, &bob)["sharing"], json!([trails, weather]));
+    assert_eq!(contact(&updated, &carol)["sharing"], json!([shared]));
+    assert_eq!(
+        contact(&bob.get(SOCIAL).await, &carol)["sharing"],
+        json!([dates])
+    );
+    finish(harness).await;
+}
+
+#[tokio::test]
 async fn every_listener_must_have_a_grant_and_revocation_stops_existing_rooms() {
     let (harness, _home) = start().await;
     let alice = Device::owner(&harness).await;

@@ -48,7 +48,16 @@ enum Change {
         #[serde(deserialize_with = "Option::deserialize")]
         bot_id: Option<i64>,
         title: String,
+        #[serde(default, deserialize_with = "api::optional_object")]
+        share: Option<ChatShare>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatShare {
+    users: Vec<String>,
+    rules: String,
 }
 
 #[derive(Deserialize)]
@@ -139,8 +148,13 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             members,
             bot_id,
             title,
+            share,
         } => {
             let members = audience(&me, members, bot_id)?;
+            if let Some(share) = share {
+                let bot = bot_id.ok_or(Fault::Invalid)?;
+                share_for_chat(&mut writer, &me, &members, bot, share).await?;
+            }
             let room = people::chat(state, writer.control(), members, bot_id, title).await?;
             receipt = Receipt::Room { room };
         }
@@ -250,6 +264,76 @@ async fn edit(db: &mut PgConnection, me: &str, user: &str, sql: &'static str) ->
     Ok(())
 }
 
+fn check_rules(rules: &str) -> Result<(), Fault> {
+    if !rules.is_empty() {
+        people::check_text(rules, 4096)?;
+    }
+    Ok(())
+}
+
+/// Grant only to the confirmed subset. The normal room admission that follows
+/// must still find grants for everyone else or the entire write rolls back.
+async fn share_for_chat(
+    writer: &mut Writer,
+    me: &str,
+    members: &[(String, Option<i64>)],
+    bot: i64,
+    share: ChatShare,
+) -> Result<(), Fault> {
+    let ChatShare { users, rules } = share;
+    if users.is_empty()
+        || users.len() > members.len()
+        || users
+            .iter()
+            .enumerate()
+            .any(|(i, user)| users[..i].contains(user) || !members.iter().any(|(id, _)| id == user))
+    {
+        return Err(Fault::Invalid);
+    }
+    check_rules(&rules)?;
+
+    // Take the full room's locks in admission order, not one pair at a time.
+    // Read friendships in a separate statement after any concurrent edits.
+    let audience: Vec<_> = members.iter().map(|(id, _)| id.as_str()).collect();
+    sqlx::query(
+        "SELECT FROM croffle.users WHERE id = $1 OR id = ANY($2) ORDER BY id FOR NO KEY UPDATE",
+    )
+    .bind(me)
+    .bind(&audience)
+    .execute(&mut **writer.control())
+    .await?;
+    let name: String = sqlx::query_scalar("SELECT name FROM croffle.bots WHERE id = $1 FOR SHARE")
+        .bind(bot)
+        .fetch_optional(writer.workspace())
+        .await?
+        .ok_or(Fault::Invalid)?;
+    people::label(&name, 64 * 4)?;
+
+    let (friends, added): (i64, i64) = sqlx::query_as(
+        "WITH recipients AS (SELECT id FROM croffle.social_contacts \
+             WHERE me = $1 AND relation = 'friend' AND id = ANY($2)), \
+         added AS (INSERT INTO croffle.bot_shares \
+             (owner_id, friend_id, bot_id, bot_name, allow_bots, rules) \
+             SELECT $1, id, $3, $4, false, $5 FROM recipients \
+             ON CONFLICT DO NOTHING RETURNING 1) \
+         SELECT (SELECT count(*) FROM recipients), (SELECT count(*) FROM added)",
+    )
+    .bind(me)
+    .bind(&users)
+    .bind(bot)
+    .bind(name)
+    .bind(rules)
+    .fetch_one(&mut **writer.control())
+    .await?;
+    if friends != users.len() as i64 {
+        return Err(Fault::Forbidden);
+    }
+    if added != friends {
+        return Err(Fault::Conflict);
+    }
+    Ok(())
+}
+
 /// Replace just this direction. Deleting a grant revokes existing rooms;
 /// preserving the row on policy edits lets the room apply its new revision.
 async fn share(
@@ -279,9 +363,7 @@ async fn share(
         if grant.bot_id <= 0 || ids.last() == Some(&grant.bot_id) {
             return Err(Fault::Invalid);
         }
-        if !grant.rules.is_empty() {
-            people::check_text(&grant.rules, 4096)?;
-        }
+        check_rules(&grant.rules)?;
         ids.push(grant.bot_id);
         permissions.push(grant.allow_bots);
         rules.push(grant.rules);

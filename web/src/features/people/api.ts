@@ -285,6 +285,8 @@ export function directoryProblem(
     case 404:
       if (action.op === "request")
         return "Could not send the request. Check the username.";
+      if (action.op === "chat" && action.share !== undefined)
+        return "Could not share and start the chat. Check that everyone is friends and has access to any bots your friends are bringing.";
       if (action.op === "chat")
         return "Check that everyone is friends and each bot is shared with everyone in the chat.";
       return "The engine refused this change. Check the details and your permissions.";

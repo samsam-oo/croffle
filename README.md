@@ -1345,8 +1345,8 @@ reload or Back you see what the browser shows now, not the page it was on
 before: the address never names a site or tab, and cannot send a browser
 anywhere. The address of a new private bot chat names only the bots
 chosen under "To"; nothing is sent or created until the first message.
-For a conversation with friends, **Message** or **Start group chat**
-opens the room itself.
+For a conversation with friends, **Message**, **Start group chat** or
+[**Share and start chat**](#friends-on-this-engine) opens the room itself.
 
 Only the address of a new chat may have a part after a `?`: the numbers of
 its bots, as in `/chats/new?bots=7,3`, and never the text you are writing.
@@ -2473,17 +2473,28 @@ credentials, screen, computer controls or private chats.
 
 **Start from Chats instead:**
 
-1. In **New chat → To**, use **Search friends and bots**. Choosing one
-   of **My bots** starts a private draft. For a shared chat, pick a
-   person under **Friends**, or choose a
-   bot under **Shared bots** to include its owner too. Check the owner's
-   `@username` if names match. Add more friends for a group, or use ×
-   to remove a recipient. **Chat options** lets you name a group or
-   **Bring a bot** you've shared with everyone there.
-2. Choose **Message** or **Start group chat**. This opens the shared
-   conversation before you post. A direct chat reopens the existing
-   active conversation for the same two people and bot choices, no
-   matter who started it.
+1. In **New chat → To**, pick one or more **Friends**. Choosing a bot
+   under **Shared bots** includes its owner too. Check the owner's
+   `@username` if names match.
+2. Want your bot there too? Pick it under **My bots**. If you picked
+   just your bot first, add a friend, then choose **Bring** for that bot.
+   You can choose another bot or remove it from **To** without
+   removing your friends. Selecting a bot grants no access. Your private
+   history, draft text, attachments and model choice stay out of the room.
+3. Choose **Message** or **Start group chat** if no new access is needed.
+   Otherwise, review who will gain access to your bot. You can write
+   private instructions for those friends before choosing **Share and
+   start chat**. Your bot can use private memory and may reveal too much.
+   Changing the recipients clears those unsaved instructions.
+
+**Sharing lasts beyond this chat.** The newly listed friends can ask your
+bot in other chats too. Their bots get no new permission. Existing access
+and instructions stay as they are. To revoke access, open **Friends →
+Share my bots** for that friend, clear the bot and save.
+
+The room opens before you post. A direct chat reopens the active
+conversation for the same two people and bot choices, no matter who
+started it.
 
 Everyone in a group must be friends with everyone else. Each person can
 have one bot in the room, shared with every other participant. Permission

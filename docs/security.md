@@ -2943,17 +2943,36 @@ request or friendship exists. Removing a friendship or blocking withdraws
 bot grants in both directions. `unblock` restores neither. A block here
 does not revoke an independent room invitation, connected app or channel.
 
-`share` replaces the caller's selection for one friend. The friend sees
+`op: "share"` replaces the caller's selection for one friend. The friend sees
 the identities of shared bots and whether each accepts bot questions,
 never the private rules. Each grant is for a bot from the grantor's own
 roster, with up to 4096 bytes of instructions. A bot number by itself
-is meaningless outside that workspace. `chat` names the other people
-and optional bot choices; the server adds the authenticated caller. A
-two-person chat reuses an active room for the same people and bots in
-either order. Groups have no automatic audience expansion: everyone must
-be friends with everyone else, and each included bot must be shared with
-**all** the other people. A bot asking another bot additionally needs the
+is meaningless outside that workspace.
+
+`op: "chat"` names up to seven other people and their optional bots in
+`members`. The server adds the authenticated caller, whose optional
+`bot_id` selects their own bot. A two-person chat reuses an active room
+for the same people and bots in either order. Everyone must be friends
+with everyone else, and each included bot must be shared with **all**
+the other people. A bot asking another bot additionally needs the
 target's permission. See [asking a bot](#asking-a-bot) before sharing.
+
+Without a `share` field, `chat` grants nothing, even if access was revoked
+after selection. Only after **Share and start chat** in New chat does the
+client include `"share": {"users": ["<USER_ID>"], "rules": ""}`
+([ADR 0187](adr/0187-bring-your-bot-to-new-chat.md), proposed):
+
+- The caller must explicitly select their own bot. `users` must be the
+  exact nonempty set of selected friends still lacking access to it,
+  by stable user ID, not username. A stale set fails rather than granting
+  access to anyone else or overwriting an existing grant.
+- Each new grant uses the same private `rules` (up to 4096 UTF-8 bytes)
+  and `allow_bots: false`. It lets the person ask the bot beyond this
+  room until revoked in Friends. No other permissions or rules change.
+- The engine checks access, adds the grants and opens the room in one
+  transaction. Failure rolls back the grants. No private chat history,
+  draft text, attachments or model selection accompany the request.
+  The shared bot can still use private memory when answering.
 
 ### Storage and operator trust
 

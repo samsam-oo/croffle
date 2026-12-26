@@ -411,6 +411,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0184](adr/0184-inbox-ideas-and-chat-blockers.md) | Inbox ideas and chat blockers | proposed; quiet Ideas in All and at most one pending bot decision above Pinned; extends 0172 and supersedes 0181 for placement |
 | [0185](adr/0185-chat-search-panel.md) | Chat search panel | proposed; on wide screens, search opens over the workspace without filtering the sidebar; extends 0182 |
 | [0186](adr/0186-explicit-bot-creation.md) | Explicit bot creation | proposed; no automatic default bot (owner-directed); keeps existing bots and routes environment-linked rooms to an existing primary chat; supersedes 0016 in part and amends 0019, 0023 and 0047 |
+| [0187](adr/0187-bring-your-bot-to-new-chat.md) | Bring your bot to New chat with friends | proposed; choose friends and your bot in either order, explicitly grant missing per-friend access when opening the room; extends 0163 and 0167 |
 
 
 ## Adding an ADR

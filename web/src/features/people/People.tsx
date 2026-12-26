@@ -222,8 +222,10 @@ export function usePeople(
             await change(
               async () => {
                 const id = await changeContacts(key, action);
-                if (action.op === "chat") await rooms.refresh();
-                else if (
+                if (action.op === "chat" && action.share === undefined) {
+                  await rooms.refresh();
+                } else if (
+                  action.op === "chat" ||
                   action.op === "share" ||
                   action.op === "block" ||
                   action.op === "remove"
