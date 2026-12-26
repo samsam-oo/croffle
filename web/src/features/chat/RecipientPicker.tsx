@@ -19,11 +19,11 @@ import { BotAvatar } from "../bots/BotAvatar";
 import type { Bot } from "../connection";
 import { MAX_MEMBERS } from "../connection/tree";
 import { ProfileAvatar } from "../people/ProfileAvatar";
-import { searchKey } from "../roster/TreeDialogModel";
 import {
   BottomSheetContent,
   Button,
   cn,
+  composes,
   Dialog,
   DialogClose,
   DialogDescription,
@@ -32,6 +32,7 @@ import {
   Input,
 } from "../../ui";
 import { PlainText } from "./PlainText";
+import { searchRecipients } from "./recipientSearch";
 import {
   MAX_FRIENDS,
   namesOf,
@@ -42,6 +43,7 @@ import {
 } from "./recipients";
 
 const SEARCH = "Search friends and bots";
+const NO_RESULTS = { people: [], mine: [], received: [] };
 
 function recipientName(choice: Selection): string {
   if (choice.friend === null) return "Unavailable";
@@ -71,7 +73,7 @@ function Chip({
       aria-label={`Remove ${name} from recipients`}
       title={`Remove ${name}`}
       disabled={disabled}
-      className="max-w-full gap-2 rounded-full px-2 text-sm"
+      className="max-w-full gap-1 rounded-full px-2 text-sm"
       onClick={onRemove}
     >
       {avatar}
@@ -87,7 +89,7 @@ function Chip({
 }
 
 const ROW = `
-  min-w-0 flex-1 justify-start gap-3 px-2 py-1 text-left font-normal
+  min-w-0 flex-1 justify-start gap-2 px-2 py-1 text-left font-normal
   whitespace-normal text-foreground
   aria-pressed:bg-muted aria-pressed:text-foreground
   aria-pressed:hover:bg-secondary aria-pressed:hover:text-foreground
@@ -126,7 +128,11 @@ function FriendChoice({
         ) : (
           <BotAvatar name={bot.name} />
         )}
-        <span className="flex min-w-0 flex-1 flex-col items-start wrap-anywhere">
+        <span
+          className="
+            flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 wrap-anywhere
+          "
+        >
           <bdi className="font-medium">
             <PlainText text={label} strict />
           </bdi>
@@ -185,6 +191,12 @@ export function RecipientPicker({
 }) {
   const listId = useId();
   const search = useRef<HTMLInputElement>(null);
+  const focusOnOpen = useRef(false);
+  const composition = useRef({
+    active: false,
+    confirmed: false,
+    endedAt: Number.NEGATIVE_INFINITY,
+  });
   const [query, setQuery] = useState("");
   const shown = open && !disabled;
   const { root, trigger, list, close, onBlur } =
@@ -207,9 +219,19 @@ export function RecipientPicker({
     else setOpen(false);
     onChoose([id]);
   };
+  const filter = (value: string) => {
+    setQuery(value);
+    if (typeof list.current?.scrollTo === "function")
+      list.current.scrollTo(0, 0);
+  };
+  const continueSearch = () => {
+    // Don't raise the phone keyboard while browsing the unfiltered list.
+    if (wide || query !== "") search.current?.focus();
+    if (query !== "") filter("");
+  };
   const select = (choice: FriendRecipient) => {
     onSelect(toggleFriend(selected, choice));
-    setQuery("");
+    continueSearch();
   };
   const remove = (index: number) => {
     if (shared) onSelect(selected.filter((_, i) => i !== index));
@@ -218,50 +240,34 @@ export function RecipientPicker({
     else trigger.current?.focus();
     show();
   };
-  const key = searchKey(query);
-  const mine =
-    !shown || key === ""
-      ? bots
-      : bots.filter((bot) =>
-          searchKey(labels.get(bot.id) ?? bot.name).includes(key),
-        );
-  const people: FriendRecipient[] = [];
-  const received: FriendRecipient[] = [];
-  if (shown) {
-    for (const choice of friends) {
-      const { friend, label, bot } = choice;
-      if (
-        key !== "" &&
-        !searchKey(`${label} @${friend.username} ${friend.name}`).includes(key)
-      )
-        continue;
-      (bot === null ? people : received).push(choice);
-    }
-  }
+  const { people, mine, received } = shown
+    ? searchRecipients(query, friends, bots, labels)
+    : NO_RESULTS;
   const atLimit = selected.length >= MAX_FRIENDS;
   const inSearch = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    const ime = composition.current;
+    const confirming = event.timeStamp - ime.endedAt < 100;
+    ime.endedAt = Number.NEGATIVE_INFINITY;
+    if (ime.active || composes(event.nativeEvent)) {
+      ime.confirmed = event.key === "Enter";
+      return;
+    }
     if (event.key === "Backspace" && query === "" && !empty) {
       event.preventDefault();
-      remove((shared ? selected : to).length - 1);
+      if (!event.repeat) remove((shared ? selected : to).length - 1);
     } else if (event.key === "Enter") {
       event.preventDefault();
-      if (key === "") return;
-      const first = people[0] ?? received[0];
-      if (mine[0] !== undefined) pick(mine[0].id);
-      else if (
-        first &&
-        (!atLimit ||
-          selected.some(({ friend }) => friend?.id === first.friend.id))
-      )
-        select(first);
+      if (event.repeat || confirming || query.trim() === "") return;
+      // Use the visible order and the button's own disabled state. Never
+      // skip a disabled match and pick a different audience instead.
+      list.current?.querySelector("button")?.click();
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       moveInList(event, list.current);
     }
   };
 
-  const chips = empty ? null : (
-    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+  const chips = (
+    <>
       {to.map((id, index) => {
         const label = labels.get(id) ?? "Unknown bot";
         return (
@@ -308,7 +314,7 @@ export function RecipientPicker({
           }}
         />
       ))}
-    </div>
+    </>
   );
   const triggerButton = (
     <Button
@@ -330,10 +336,10 @@ export function RecipientPicker({
             }
           : undefined
       }
-      className="min-w-0 gap-1 self-start px-2 text-base"
+      className="min-w-0 gap-1 px-2 text-base"
     >
       To
-      {empty ? (
+      {empty && !wide ? (
         <span className="truncate font-normal">Choose recipients</span>
       ) : null}
       <ChevronDown
@@ -345,8 +351,15 @@ export function RecipientPicker({
   const choices = (title: string, rows: readonly FriendRecipient[]) =>
     rows.length === 0 ? null : (
       <>
-        <h3 className="px-2 pt-3 pb-1 text-sm font-semibold">{title}</h3>
-        <ul aria-label={title} className="flex flex-col gap-1">
+        <h3
+          className="
+            px-2 pt-2 pb-1 text-sm font-semibold
+            first:pt-0
+          "
+        >
+          {title}
+        </h3>
+        <ul aria-label={title}>
           {rows.map((choice) => {
             const current = selected.find(
               ({ friend }) => friend?.id === choice.friend.id,
@@ -366,36 +379,70 @@ export function RecipientPicker({
         </ul>
       </>
     );
+  const field = (
+    <div
+      className={cn(
+        "relative flex min-w-0 items-center",
+        wide ? "grow basis-1/2" : "shrink-0 px-1",
+      )}
+    >
+      <SearchIcon
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none absolute size-4 text-muted-foreground",
+          wide ? "left-2" : "left-4",
+        )}
+      />
+      <Input
+        ref={search}
+        type="search"
+        aria-label={SEARCH}
+        aria-controls={shown ? listId : undefined}
+        placeholder={SEARCH}
+        autoComplete="off"
+        spellCheck={false}
+        disabled={disabled}
+        value={shown ? query : ""}
+        onFocus={show}
+        onChange={(event) => {
+          filter(event.target.value);
+        }}
+        onCompositionStart={() => {
+          composition.current.active = true;
+          composition.current.confirmed = false;
+        }}
+        onCompositionEnd={(event) => {
+          const ime = composition.current;
+          ime.active = false;
+          // Safari may send the confirming Enter after compositionend.
+          // If it already arrived, the next Enter belongs to the picker.
+          ime.endedAt = ime.confirmed
+            ? Number.NEGATIVE_INFINITY
+            : event.timeStamp;
+        }}
+        onKeyDown={inSearch}
+        className={cn(wide ? "bg-transparent py-1 pl-8" : "pl-10")}
+      />
+    </div>
+  );
   const editor = (
     <div
       role={shown ? "group" : undefined}
       aria-label={shown ? "Recipients" : undefined}
-      className={cn("flex flex-col gap-2", !wide && "min-h-24 flex-1")}
+      className={cn("flex min-w-0 flex-col gap-2", !wide && "min-h-24 flex-1")}
     >
-      <div className="relative flex shrink-0 items-center px-1">
-        <SearchIcon
-          aria-hidden="true"
-          className="
-            pointer-events-none absolute left-4 size-4 text-muted-foreground
-          "
-        />
-        <Input
-          ref={search}
-          type="search"
-          aria-label={SEARCH}
-          placeholder={SEARCH}
-          autoComplete="off"
-          spellCheck={false}
-          disabled={disabled}
-          value={shown ? query : ""}
-          onFocus={show}
-          onChange={(event) => {
-            setQuery(event.target.value);
-          }}
-          onKeyDown={inSearch}
-          className="pl-10"
-        />
-      </div>
+      {wide ? (
+        <div className="flex items-center gap-1">
+          {triggerButton}
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+            {chips}
+            {field}
+          </div>
+          {profile}
+        </div>
+      ) : (
+        field
+      )}
       {shown ? (
         <div
           id={listId}
@@ -416,11 +463,14 @@ export function RecipientPicker({
               No matching friends or bots
             </p>
           ) : null}
+          {choices("Friends", people)}
           {mine.length > 0 ? (
             <>
               <div
                 className="
-                  flex flex-wrap items-baseline justify-between gap-1 px-2 pb-1
+                  flex flex-wrap items-baseline justify-between gap-1 px-2 pt-2
+                  pb-1
+                  first:pt-0
                 "
               >
                 <h3 className="text-sm font-semibold">My bots</h3>
@@ -428,7 +478,7 @@ export function RecipientPicker({
                   {shared ? "Switch to a private chat" : "Private chat"}
                 </span>
               </div>
-              <ul aria-label="My bots" className="flex flex-col gap-1">
+              <ul aria-label="My bots">
                 {mine.map((bot) => {
                   const label = labels.get(bot.id) ?? bot.name;
                   const on = to.includes(bot.id);
@@ -467,6 +517,7 @@ export function RecipientPicker({
                                 ? to.filter((id) => id !== bot.id)
                                 : [...to, bot.id],
                             );
+                            continueSearch();
                           }}
                         >
                           {on ? (
@@ -485,7 +536,6 @@ export function RecipientPicker({
               </ul>
             </>
           ) : null}
-          {choices("Friends", people)}
           {choices("Shared bots", received)}
         </div>
       ) : null}
@@ -499,27 +549,23 @@ export function RecipientPicker({
         className="flex min-w-0 flex-col gap-2"
         onBlur={onBlur}
         onKeyDown={(event) => {
-          if (
-            shown &&
-            event.key === "Escape" &&
-            !event.nativeEvent.isComposing
-          ) {
+          if (shown && event.key === "Escape" && !composes(event.nativeEvent)) {
             event.preventDefault();
             close();
           }
         }}
       >
-        <div className="flex items-center gap-1">
-          {triggerButton}
-          {chips}
-          {profile}
-        </div>
         {editor}
         {children}
       </div>
     );
   }
 
+  const mobileChips = (
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+      {chips}
+    </div>
+  );
   return (
     <Dialog
       open={shown}
@@ -528,24 +574,25 @@ export function RecipientPicker({
         else setOpen(false);
       }}
     >
-      <div className="flex min-w-0 items-center gap-1">
+      <div className="flex min-w-0 items-start gap-1">
         <DialogTrigger asChild>{triggerButton}</DialogTrigger>
-        {chips}
+        {mobileChips}
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={SEARCH}
+          title={SEARCH}
+          aria-haspopup="dialog"
+          disabled={disabled}
+          onClick={() => {
+            focusOnOpen.current = true;
+            show();
+          }}
+        >
+          <SearchIcon aria-hidden="true" className="size-4" />
+        </Button>
         {profile}
       </div>
-      <Button
-        variant="ghost"
-        onClick={show}
-        disabled={disabled}
-        aria-haspopup="dialog"
-        className="
-          min-w-0 justify-start bg-input px-3 font-normal
-          new-chat-short:hidden
-        "
-      >
-        <SearchIcon aria-hidden="true" className="size-4 shrink-0" />
-        <span className="truncate">{SEARCH}</span>
-      </Button>
       {shown ? (
         <BottomSheetContent
           className="recipient-dialog-height"
@@ -553,9 +600,15 @@ export function RecipientPicker({
             setOpen(false);
           }}
           tabIndex={-1}
+          onEscapeKeyDown={(event) => {
+            if (composes(event)) event.preventDefault();
+          }}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
-            const content = event.currentTarget;
+            const content = focusOnOpen.current
+              ? search.current
+              : event.currentTarget;
+            focusOnOpen.current = false;
             if (content instanceof HTMLElement)
               content.focus({ preventScroll: true });
           }}
@@ -585,21 +638,23 @@ export function RecipientPicker({
               overscroll-contain px-3
             "
           >
-            <div
-              className="
-                flex max-h-24 shrink-0 items-start gap-2 overflow-y-auto p-1
-              "
-            >
-              <span
+            {empty ? null : (
+              <div
                 className="
-                  flex min-h-8 items-center text-muted-foreground
-                  pointer-coarse:min-h-11
+                  flex max-h-24 shrink-0 items-start gap-2 overflow-y-auto p-1
                 "
               >
-                To
-              </span>
-              {chips}
-            </div>
+                <span
+                  className="
+                    flex min-h-8 items-center text-muted-foreground
+                    pointer-coarse:min-h-11
+                  "
+                >
+                  To
+                </span>
+                {mobileChips}
+              </div>
+            )}
             {editor}
             {children}
           </div>

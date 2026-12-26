@@ -61,8 +61,14 @@ the newest 12 in page memory; `src/features/chat/ShotStrip.tsx` shows them.
 
 The chat list is `src/features/roster/`, and the new-chat draft with its
 "To" picker is in `src/features/chat/` (`NewChat.tsx`, `useNewChat.ts`,
-`RecipientPicker.tsx`). A private bot chat is created only when its first
-message is sent; until then the draft lives in page memory. For friends,
+`RecipientPicker.tsx`). In **New chat**, type a name in the **To** line
+or tap its search button on a phone. Friends appear before bots. Use
+`@mina` to search only friends by username or `@mina Atlas` to find a
+bot named Atlas that Mina shared with you. Choosing that bot includes
+Mina in the chat. Choose only your own bots for a private chat.
+
+A private bot chat is created only when its first message is sent;
+until then the draft lives in page memory. For friends,
 choose **Message** or **Start group chat** from **To** to open a room
 before the first post. A direct chat can reopen an existing room.
 [Asking a friend's bot](../README.md#questions-and-private-requests)

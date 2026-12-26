@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -138,10 +138,50 @@ describe("New chat with friends", () => {
     expect(drafts.get(NEW_SESSION)).toBe("Private planning notes");
   });
 
-  it("starts a human chat by handle even when I have no bots", async () => {
-    const { user, click, social } = setup([]);
+  it("waits for composition to finish and picks the person over matching private and shared bots", async () => {
+    const { user, click, refresh, social, send } = setup([
+      { ...mine, name: "봄" },
+    ]);
+    refresh([
+      { ...kai, bots: [{ id: 1, name: "봄", allow_bots: true }] },
+      { ...lea, name: "봄" },
+    ]);
+    const search = screen.getByRole("searchbox");
+    await user.click(search);
+    fireEvent.compositionStart(search);
+    fireEvent.change(search, { target: { value: "봄" } });
+    fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+    fireEvent.compositionEnd(search);
+    expect(search).toHaveValue("봄");
+    expect(screen.getByRole("button", { name: "Add 봄 (@lea)" })).toBeVisible();
+    await user.keyboard("{Enter}");
+    expect(send).not.toHaveBeenCalled();
+    expect(social).not.toHaveBeenCalled();
+    await click("Message");
+    expect(social).toHaveBeenCalledExactlyOnceWith({
+      op: "chat",
+      members: [{ user: "l", bot_id: null }],
+      bot_id: null,
+      title: "",
+    });
+  });
+
+  it("filters by handle prefix and prefers an exact friend even when I have no bots", async () => {
+    const { user, click, refresh, social } = setup([]);
+    refresh([
+      { ...kai, username: "leandro" },
+      { ...lea, id: "c", username: "cleo" },
+      lea,
+    ]);
     await click(/^To /);
-    await user.type(screen.getByRole("searchbox"), "@lea{Enter}");
+    const search = screen.getByRole("searchbox");
+    await user.type(search, "@le");
+    expect(
+      screen.getByRole("button", { name: "Add Kai (@leandro)" }),
+    ).toBeVisible();
+    expect(screen.queryByText(/@cleo/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Shared bots" })).toBeNull();
+    await user.keyboard("a{Enter}");
     await click("Message");
     expect(social).toHaveBeenCalledExactlyOnceWith({
       op: "chat",
@@ -202,13 +242,22 @@ describe("New chat with friends", () => {
 
   it("starts a group from the phone picker without naming it or bringing a previously chosen bot", async () => {
     const { click, user, social, refresh } = setup([mine], false);
-    refresh([kai, { ...lea, sharing: kai.sharing }]);
+    refresh([kai, { ...lea, name: "리아", sharing: kai.sharing }]);
     await click("To Scout");
     const picker = within(screen.getByRole("dialog", { name: "Recipients" }));
     await click("Add Kai (@kai)");
     await click("Chat options");
     await pickOption(user, picker.getByRole("combobox"), "Scout");
-    await click("Add Owl (bot of @lea)");
+    const search = picker.getByRole("searchbox");
+    await user.type(search, "리아");
+    expect(
+      picker.getByRole("button", { name: "Add 리아 (@lea)" }),
+    ).toBeVisible();
+    expect(picker.queryByRole("list", { name: "Shared bots" })).toBeNull();
+    await user.clear(search);
+    await user.type(search, "@lea owl");
+    expect(picker.queryByRole("button", { name: /Owl .*@kai/ })).toBeNull();
+    await user.keyboard("{Enter}");
     expect(picker.queryByRole("textbox")).not.toBeInTheDocument();
     expect(picker.getByText(/You and @kai, @lea/)).toBeVisible();
     await user.click(picker.getByRole("button", { name: "Start group chat" }));
@@ -256,7 +305,7 @@ describe("New chat with friends", () => {
     const { user, click, refresh, social } = setup([]);
     const contacts = Array.from({ length: 8 }, (_, index) => {
       const id = `member${String(index)}`;
-      return { ...kai, id, username: id };
+      return { ...kai, id, username: index === 7 ? "member" : id };
     });
     refresh(contacts);
     await click(/^To /);
@@ -265,9 +314,9 @@ describe("New chat with friends", () => {
       await user.type(search, `@member${String(i)}{Enter}`);
     }
     expect(
-      screen.getByRole("button", { name: "Add Kai (@member7)" }),
+      screen.getByRole("button", { name: "Add Kai (@member)" }),
     ).toBeDisabled();
-    await user.type(search, "@member7{Enter}");
+    await user.type(search, "@member{Enter}");
     await user.clear(search);
     await click("Switch to Owl (bot of @member0)");
     await click("Start group chat");
