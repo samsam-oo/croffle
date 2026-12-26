@@ -381,26 +381,29 @@ describe("turning notifications on and off", () => {
     expect(localStorage).toHaveLength(0);
   });
 
-  it("does not request or send an Apple key to a remote HTTP origin", async () => {
-    openOverHttp();
-    turnedOn();
-    render(<Page />);
-    expect(await toggle()).toBeChecked();
-    expect(engine.registrations).toEqual([
-      { send_token: FIRST, push_only: true },
-    ]);
-    expect(fetch).not.toHaveBeenCalledWith(
-      "/api/notifications/binding",
-      expect.anything(),
-    );
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("ios_notifications", {
-      action: "sync",
-      gateway: GATEWAY,
-    });
-  });
+  it.each(["http://engine.example.com:8080", LAN_ORIGIN])(
+    "keeps push generic at %s without the native HTTP preview signal",
+    async (origin) => {
+      openOverHttp(origin);
+      turnedOn();
+      render(<Page />);
+      expect(await toggle()).toBeChecked();
+      expect(engine.registrations).toEqual([
+        { send_token: FIRST, push_only: true },
+      ]);
+      expect(fetch).not.toHaveBeenCalledWith(
+        "/api/notifications/binding",
+        expect.anything(),
+      );
+      expect(invoke).toHaveBeenCalledExactlyOnceWith("ios_notifications", {
+        action: "sync",
+        gateway: GATEWAY,
+      });
+    },
+  );
 
   it.each(["enable", "sync", "renew"])(
-    "shares the preview key on HTTP when iOS opts in during %s",
+    "shares the preview key on private HTTP when iOS signals support during %s",
     async (action) => {
       openOverHttp(LAN_ORIGIN);
       const user = userEvent.setup();
@@ -433,27 +436,30 @@ describe("turning notifications on and off", () => {
   it.each([
     { platform: "ios", flag: "true" },
     { platform: "android", flag: true },
-  ])("rejects invalid HTTP opt-in on $platform", async ({ platform, flag }) => {
-    openOverHttp(LAN_ORIGIN);
-    if (platform === "android") {
-      document.documentElement.removeAttribute("data-croffle-ios");
-      document.documentElement.dataset["croffleAndroid"] = "true";
-    }
-    turnedOn();
-    vi.mocked(invoke).mockResolvedValueOnce({
-      send_token: FIRST,
-      http_preview: flag,
-    });
-    render(<Page />);
-    expect(await toggle()).toBeChecked();
-    expect(engine.registrations).toEqual([
-      { send_token: FIRST, push_only: true },
-    ]);
-    expect(fetch).not.toHaveBeenCalledWith(
-      "/api/notifications/binding",
-      expect.anything(),
-    );
-  });
+  ])(
+    "rejects invalid HTTP preview signals on $platform",
+    async ({ platform, flag }) => {
+      openOverHttp(LAN_ORIGIN);
+      if (platform === "android") {
+        document.documentElement.removeAttribute("data-croffle-ios");
+        document.documentElement.dataset["croffleAndroid"] = "true";
+      }
+      turnedOn();
+      vi.mocked(invoke).mockResolvedValueOnce({
+        send_token: FIRST,
+        http_preview: flag,
+      });
+      render(<Page />);
+      expect(await toggle()).toBeChecked();
+      expect(engine.registrations).toEqual([
+        { send_token: FIRST, push_only: true },
+      ]);
+      expect(fetch).not.toHaveBeenCalledWith(
+        "/api/notifications/binding",
+        expect.anything(),
+      );
+    },
+  );
 
   it("keeps generic delivery on an older app without a key command", async () => {
     turnedOn();
@@ -1247,6 +1253,27 @@ describe("the Mac app", () => {
       expect(engine.previewRequests).toEqual([{ cursor: "2" }]);
     },
   );
+
+  it("syncs the preview key on private HTTP when macOS signals support", async () => {
+    openOverHttp(LAN_ORIGIN);
+    turnedOn();
+    vi.mocked(invoke).mockResolvedValueOnce({
+      send_token: FIRST,
+      http_preview: true,
+    });
+    render(<Page />);
+    expect(await toggle()).toBeChecked();
+    expect(invoke).toHaveBeenCalledWith("macos_notifications", {
+      action: "sync",
+      gateway: GATEWAY,
+    });
+    expect(invoke).toHaveBeenCalledWith("notification_key", {
+      binding: BINDING,
+    });
+    expect(engine.registrations).toEqual([
+      { send_token: FIRST, preview_key: PREVIEW_KEY },
+    ]);
+  });
 
   it("shows the question and bound chat on a Mac even when Apple push is generic", async () => {
     openOverHttp();
