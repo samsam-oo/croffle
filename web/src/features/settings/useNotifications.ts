@@ -1,0 +1,481 @@
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+
+import {
+  appleNotifications,
+  notificationKey,
+  notifyMac,
+  type NotificationsAnswer,
+  type NotificationsFault,
+} from "../../appleNotifications";
+import {
+  browserPushSupported,
+  checkBrowserPush,
+  disableBrowserPush,
+  enableBrowserPush,
+} from "../../browserPush";
+import {
+  CHANNEL_APPROVALS,
+  subscribeLiveNotifications,
+  type LiveEvent,
+  type NotificationAlert,
+} from "../../liveNotifications";
+import * as api from "./api";
+import {
+  TAB_NOTIFICATIONS,
+  notificationPlatform,
+  saveTabNotifications,
+  tabNotificationsOn,
+  type NotificationPlatform,
+} from "./notificationPlatform";
+
+/**
+ * What did not work, as far as the user can tell: reading the state
+ * (`check`), registering this device again (`renew`), turning notifications
+ * on or off (`on`, `off`), telling the gateway that they are off (`leave`),
+ * or what the app answered.
+ */
+type NotificationsProblem =
+  | "check"
+  | "renew"
+  | "on"
+  | "off"
+  | "leave"
+  | "delivery"
+  | Exclude<NotificationsFault, "unavailable">;
+
+interface State {
+  /** The engine's notification gateway, null for none; undefined until known. */
+  readonly gateway: string | null | undefined;
+  /** The Mac app has opted into live alerts without remote delivery. */
+  readonly local?: boolean;
+  /** Whether this device wants notifications; null until known. */
+  readonly on: boolean | null;
+  /** The choice being applied, or null. */
+  readonly switching: boolean | null;
+  readonly problem: NotificationsProblem | null;
+  readonly banner: NotificationAlert | null;
+}
+
+export interface Notifications extends State {
+  readonly platform: NotificationPlatform;
+  readonly online: boolean;
+  readonly choose: (on: boolean) => void;
+  /** Closes this alert; does nothing once another one took its place. */
+  readonly dismiss: (alert: NotificationAlert) => void;
+  /** Keeps this alert in place while the user answers in it. */
+  readonly hold: (alert: NotificationAlert, held: boolean) => void;
+  /** Reads the state again and registers this device again if it has to be. */
+  readonly refresh: () => void;
+}
+
+const UNKNOWN: State = {
+  gateway: undefined,
+  on: null,
+  switching: null,
+  problem: null,
+  banner: null,
+};
+
+/** The paired device's choice. Credentials stay with the app or browser. */
+class DeviceNotifications {
+  readonly platform = notificationPlatform();
+  #state = UNKNOWN;
+  /** A check in progress must not overwrite a newer browser choice. */
+  #browserRevision = 0;
+  #browserReady = false;
+  readonly #listeners = new Set<() => void>();
+  #key = "";
+  /** Steps run one at a time, so the engine ends up with the last token. */
+  #steps = Promise.resolve();
+  /** Which device already has an Apple registration check queued. */
+  #checkWaits = "";
+  #revision = 0;
+  #latest = 0n;
+  /** The banner has a draft in it, so a later alert waits in `#waiting`. */
+  #held = false;
+  #waiting: NotificationAlert | null = null;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  };
+
+  getSnapshot(key: string): State {
+    return this.#key === key ? this.#state : UNKNOWN;
+  }
+
+  /** Follows the paired device; each time it comes online, checks again. */
+  follow(key: string, online: boolean): void {
+    if (key !== this.#key) {
+      this.#key = key;
+      ++this.#revision;
+      // Another engine numbers its events on its own.
+      this.#latest = 0n;
+      this.#checkWaits = "";
+      this.#browserReady = false;
+      this.#set(UNKNOWN);
+      if (key === "") return;
+      if (this.platform === "tab") {
+        this.check();
+      } else if (
+        this.platform === "unsupported" ||
+        (this.platform === "web" && !browserPushSupported())
+      ) {
+        this.#set({ ...UNKNOWN, on: false, problem: "unsupported" });
+      }
+    }
+    if (online && this.platform !== "tab") this.check();
+  }
+
+  readonly check = (): void => {
+    if (this.#key === "" || this.#state.problem === "unsupported") return;
+    if (this.platform === "tab") {
+      this.#set({ ...this.#state, on: tabNotificationsOn() });
+      return;
+    }
+    if (this.platform === "web") {
+      if (this.#state.switching === null) void this.#browser("check");
+      return;
+    }
+    if (this.#checkWaits === this.#key) return;
+    this.#checkWaits = this.#key;
+    this.#run((key) => {
+      this.#checkWaits = "";
+      return this.#check(key);
+    });
+  };
+
+  readonly choose = (on: boolean): void => {
+    if (this.#key === "") return;
+    if (this.platform === "tab") {
+      saveTabNotifications(on);
+      this.#set({ ...this.#state, on });
+      return;
+    }
+    this.#set({ ...this.#state, switching: on, problem: null });
+    if (this.platform === "web") {
+      // Do not enqueue this: browsers require the click's user activation.
+      void this.#browser(on ? "on" : "off");
+    } else if (on) {
+      this.#run((key) => this.#turnOn(key));
+    } else {
+      // At once: it also ends a registration that a step still waits for.
+      const app = appleNotifications("disable", "");
+      this.#run((key) => this.#turnOff(key, app));
+    }
+  };
+
+  #canRegister(key: string): boolean {
+    return (
+      key === this.#key &&
+      this.#state.switching !== false &&
+      this.#listeners.size !== 0
+    );
+  }
+
+  /** The native preview key goes straight to the paired engine, never state. */
+  async #hand(key: string, token: string | null): Promise<boolean> {
+    let previewKey: string | null = null;
+    if (token !== null) {
+      previewKey = await notificationKey(async () => {
+        const binding = await api.notificationBinding(key);
+        return this.#canRegister(key) ? binding : null;
+      });
+      if (!this.#canRegister(key)) return false;
+    }
+    try {
+      await api.setNotifications(key, token, previewKey);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  readonly dismiss = (alert: NotificationAlert): void => {
+    if (alert === this.#state.banner) this.#showBanner(this.#waiting);
+  };
+
+  readonly hold = (alert: NotificationAlert, held: boolean): void => {
+    if (alert !== this.#state.banner) return;
+    this.#held = held;
+    if (!held && this.#waiting !== null) this.#showBanner(this.#waiting);
+  };
+
+  #showBanner(banner: NotificationAlert | null): void {
+    this.#held = false;
+    this.#waiting = null;
+    this.#set({ ...this.#state, banner });
+  }
+
+  readonly alertLive = (...event: LiveEvent): void => {
+    void this.#deliver(...event);
+  };
+
+  async #deliver(...[cursor, uncertain]: LiveEvent): Promise<void> {
+    if (!this.#state.on || this.#state.switching !== null) return;
+    const key = this.#key;
+    const revision = this.#revision;
+    // An event that may come to nothing leaves the alert shown until it does
+    // bring another one.
+    if (uncertain !== true) {
+      this.#latest = cursor;
+      if (this.#state.banner !== null && !this.#held) this.#showBanner(null);
+    }
+    // The paired lookup supplies both content and destination. Unlike a push,
+    // the banner lives only for this pairing and is cleared on a key change.
+    const alert = await api.notificationPreview(key, cursor).catch(() => null);
+    if (
+      revision !== this.#revision ||
+      this.#listeners.size === 0 ||
+      alert === null
+    ) {
+      return;
+    }
+    if (this.platform === "tab") {
+      if (cursor < this.#latest) return;
+      this.#latest = cursor;
+      if (this.#held) this.#waiting = alert;
+      else this.#showBanner(alert);
+      return;
+    }
+    const fault = await notifyMac(alert);
+    // An app from before channel approvals refuses them like a missing
+    // permission. That must not end the alerts it can show.
+    if (fault === "denied" && alert.session_id === CHANNEL_APPROVALS) return;
+    if (fault !== null && revision === this.#revision) {
+      this.#apply(key, {
+        problem: fault === "unavailable" ? "delivery" : fault,
+      });
+    }
+  }
+
+  async #browser(action: "check" | "on" | "off"): Promise<void> {
+    const key = this.#key;
+    const revision = ++this.#browserRevision;
+    try {
+      let on = false;
+      if (action === "on") on = await enableBrowserPush(key);
+      else if (action === "off") await disableBrowserPush(key);
+      else on = await checkBrowserPush(key);
+      if (key !== this.#key || revision !== this.#browserRevision) return;
+      if (action !== "off") this.#browserReady = true;
+      this.#apply(key, {
+        on,
+        switching: null,
+        problem: !this.#browserReady
+          ? "check"
+          : action === "on" && !on
+            ? "on"
+            : null,
+      });
+    } catch (error) {
+      if (key !== this.#key || revision !== this.#browserRevision) return;
+      const reason = error instanceof Error ? error.message : "";
+      const refused = reason === "denied" || reason === "unsupported";
+      if (action === "check") this.#browserReady = reason === "denied";
+      this.#apply(key, {
+        on: refused || action === "on" ? false : this.#state.on,
+        switching: null,
+        problem: refused ? reason : action,
+      });
+    }
+  }
+
+  #set(state: State): void {
+    if (this.#state.on && (!state.on || state.switching === false)) {
+      ++this.#revision;
+      this.#state = { ...state, banner: null };
+    } else {
+      this.#state = state;
+    }
+    if (this.#state.banner === null) {
+      this.#held = false;
+      this.#waiting = null;
+    }
+    for (const listener of this.#listeners) {
+      listener();
+    }
+  }
+
+  /** Applies `patch`, unless the device was unpaired meanwhile. */
+  #apply(key: string, patch: Partial<State>): void {
+    if (key === this.#key) {
+      this.#set({ ...this.#state, ...patch });
+    }
+  }
+
+  /** Queues `step`, which never rejects. */
+  #run(step: (key: string) => Promise<void>): void {
+    const key = this.#key;
+    this.#steps = this.#steps.then(() => {
+      if (key === this.#key) return step(key);
+      return undefined;
+    });
+  }
+
+  async #check(key: string): Promise<void> {
+    let known: api.NotificationsState;
+    try {
+      known = await api.getNotifications(key);
+    } catch {
+      this.#apply(key, { problem: "check" });
+      return;
+    }
+    if (key !== this.#key) return;
+    const { gateway, enabled } = known;
+    if (gateway === null && this.platform === "ios") {
+      this.#apply(key, { gateway, on: false, problem: null });
+      return;
+    }
+    // The engine drops a token the gateway no longer takes, so without one
+    // there, the one the app still has is of no use either.
+    const answer = await appleNotifications(
+      enabled || gateway === null ? "sync" : "renew",
+      gateway ?? "",
+    );
+    if (key !== this.#key) {
+      return;
+    }
+    if ("fault" in answer) {
+      const { fault } = answer;
+      this.#apply(key, {
+        gateway,
+        // A denied sync is an existing opt-in with permission withdrawn.
+        // Leave the user able to turn it off or restore permission.
+        on: fault !== "unsupported",
+        problem: fault === "unavailable" ? "renew" : fault,
+      });
+      return;
+    }
+    const on = answer.token !== null || answer.local === true;
+    // Always hand over an existing token: the app may have replaced it.
+    const handed =
+      answer.token !== null || enabled
+        ? await this.#hand(key, answer.token)
+        : true;
+    this.#apply(key, {
+      gateway,
+      local: answer.local === true,
+      on,
+      problem: on && !handed ? "renew" : null,
+    });
+  }
+
+  async #turnOn(key: string): Promise<void> {
+    const { gateway } = this.#state;
+    if (gateway === undefined) {
+      this.#apply(key, { switching: null });
+      return;
+    }
+    const answer = await appleNotifications("enable", gateway ?? "");
+    // Unpairing turned them off in the app; the token is for no one else.
+    if (!this.#canRegister(key)) {
+      return;
+    }
+    if ("fault" in answer) {
+      const { fault } = answer;
+      this.#apply(key, {
+        on: false,
+        switching: null,
+        problem: fault === "unavailable" ? "on" : fault,
+      });
+      return;
+    }
+    const { token } = answer;
+    const handed = token === null || (await this.#hand(key, token));
+    if (!handed && key === this.#key) {
+      // Shown as off, so it must not come on by itself later.
+      await appleNotifications("disable", "");
+    }
+    const on = answer.local === true || (token !== null && handed);
+    this.#apply(key, {
+      local: answer.local === true,
+      on,
+      switching: null,
+      problem: on ? null : "on",
+    });
+  }
+
+  /** Either answer is enough for none to arrive any more. */
+  async #turnOff(
+    key: string,
+    app: Promise<NotificationsAnswer>,
+  ): Promise<void> {
+    const [answer, forgotten] = await Promise.all([
+      app,
+      this.#state.gateway === null || this.#hand(key, null),
+    ]);
+    if ("token" in answer) {
+      this.#apply(key, {
+        on: false,
+        switching: null,
+        // Turning them on again needs what no check could read so far.
+        problem: this.#state.gateway === undefined ? "check" : null,
+      });
+    } else if (forgotten || answer.fault === "unavailable") {
+      this.#apply(key, { on: false, switching: null, problem: "leave" });
+    } else {
+      this.#apply(key, { switching: null, problem: "off" });
+    }
+  }
+}
+
+/** Refresh registrations on connection, never requesting permission here. */
+export function useNotifications(key: string, online: boolean): Notifications {
+  const [device] = useState(() => new DeviceNotifications());
+  const state = useSyncExternalStore(device.subscribe, () =>
+    device.getSnapshot(key),
+  );
+  const { platform } = device;
+
+  useEffect(() => {
+    device.follow(key, online);
+    if (key === "") return;
+    if (platform === "tab") {
+      const changed = (event: StorageEvent) => {
+        if (event.key === TAB_NOTIFICATIONS || event.key === null)
+          device.check();
+      };
+      window.addEventListener("storage", changed);
+      return () => {
+        window.removeEventListener("storage", changed);
+      };
+    }
+    if (!online || (platform !== "mac" && platform !== "web")) return;
+    const shown = () => {
+      if (document.visibilityState === "visible") device.check();
+    };
+    document.addEventListener("visibilitychange", shown);
+    return () => {
+      document.removeEventListener("visibilitychange", shown);
+    };
+  }, [device, key, online, platform]);
+
+  const live =
+    (platform === "mac" || platform === "tab") &&
+    key !== "" &&
+    state.on === true &&
+    state.switching === null &&
+    state.problem !== "denied" &&
+    state.problem !== "unsupported" &&
+    state.problem !== "mismatch";
+  useEffect(() => {
+    if (live) return subscribeLiveNotifications(device.alertLive);
+    return undefined;
+  }, [device, live]);
+
+  return useMemo(
+    () => ({
+      ...state,
+      platform,
+      online,
+      choose: device.choose,
+      refresh: device.check,
+      dismiss: device.dismiss,
+      hold: device.hold,
+    }),
+    [state, platform, online, device],
+  );
+}
